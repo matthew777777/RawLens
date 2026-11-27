@@ -6744,7 +6744,13 @@ class RawCameraController(
         if (!wbPresetsEnabled && wbSetting != null) {
             CameraWhiteBalance.apply(builder, wbSetting)
         } else {
-            builder.set(CaptureRequest.CONTROL_AWB_LOCK, false)
+            // ETTR stills expose up to ~2 EV over the metered preview with AE off. Left free,
+            // the HAL re-runs AWB on that frame, where clipped neutrals (sky, walls) drop out of
+            // its statistics and it drifts warm: the photo came out much warmer than the Kelvin
+            // shown live. Lock to the converged preview AWB, as the bracket frames do.
+            val lockEttrAwb = applyDynamicCurve && sensorExposure?.ettrDriven == true &&
+                characteristics?.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true
+            builder.set(CaptureRequest.CONTROL_AWB_LOCK, lockEttrAwb)
             builder.set(CaptureRequest.CONTROL_AWB_MODE, coerceAwbMode(if (wbPresetsEnabled) selectedWbPreset else CaptureRequest.CONTROL_AWB_MODE_AUTO))
             builder.set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_FAST)
             // X200 Ultra: clearing a template entry loses the provider on the first frame.
