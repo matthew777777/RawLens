@@ -7,6 +7,8 @@ package com.matthew.rawlens
 internal data class SensorExposure(val iso: Int, val exposureNanos: Long) {
     /** PROGRAM AE chose this pair (its digital gain applies); not part of equality. */
     var programDriven: Boolean = false
+    /** The RAW-measured ETTR pair chose this exposure; not part of equality. */
+    var ettrDriven: Boolean = false
 }
 
 /**
@@ -78,7 +80,9 @@ internal object RequestExposure {
             i.exposureRange?.first ?: i.lastExposureNanos,
             i.exposureRange?.last ?: i.lastExposureNanos
         )
-        return SensorExposure(iso, exposure).apply { programDriven = programDriving &&
-                !ettrExposure }
+        return SensorExposure(iso, exposure).apply {
+            programDriven = programDriving && !ettrExposure
+            ettrDriven = ettrExposure && i.selectedIso == null && i.selectedExposureNanos == null
+        }
     }
 }
