@@ -5278,6 +5278,7 @@ class RawCameraController(
         val generation = lifecycleGeneration
         val sampleTimestamp = image.timestamp
         val meteringMode = programAeProfile.metering
+        val meteringLevels = dngMetadataOverrides(selectedCameraId)
         try {
         meteringExecutor.execute {
             try {
@@ -5286,9 +5287,9 @@ class RawCameraController(
                 // sparse region-cropped path, which shares one sample when both
                 // loops are due.
                 val sample = sampleSafely("metering") {
-                    if (ettrDue) RawEttrSampler.sample(image, cameraCharacteristics, frameResult)
+                    if (ettrDue) RawEttrSampler.sample(image, cameraCharacteristics, frameResult, meteringLevels)
                     else RawEttrSampler.sampleProgram(
-                        image, cameraCharacteristics, meteringMode, frameResult
+                        image, cameraCharacteristics, meteringMode, frameResult, meteringLevels
                     )
                 }
                     val sampleMs = SystemClock.elapsedRealtime() - sampleStartMs
