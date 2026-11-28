@@ -206,7 +206,7 @@ internal class RawVideoRecorder(
      */
     @Volatile private var vfView: VfEngine? = null
     private var vfChars: CameraCharacteristics? = null
-    @Volatile private var vfLevels: DngMetadataOverrides? = null
+    private var vfLevels = DngMetadataOverrides()
 
     fun attachViewfinder(view: VfEngine?) {
         vfView = view
@@ -496,7 +496,7 @@ internal class RawVideoRecorder(
         vfLevels = if (LapisRootSession.spec(chars)?.dcg == true)
             EncodedVideoRecorder.blackWhite(chars, null).let { (lv, wh) ->
                 DngMetadataOverrides(blackLevels = lv.map { it.toDouble() }, whiteLevel = wh.toDouble())
-            } else null
+            } else DngMetadataOverrides()
         val sensorCfa = chars.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
         binActive = binningActive(binning, sensorCfa, frameSize.width)
         binRgbActive = binningRgb
@@ -658,8 +658,11 @@ internal class RawVideoRecorder(
                     try {
                         RawImageOwnership.adopt(img, rd)
                         try {
-                            vfLevels?.let { view.setSensorLevels(it) }
-                            view.offer(img, chars, null)
+                            // The standalone recorder opens its own sensor mode. Replace
+                            // any calibration left on this view by the photo session.
+                            view.setSensorLevels(vfLevels)
+                            val result = synchronized(resultLock) { captureResults[img.timestamp] }
+                            view.offer(img, chars, result)
                             previewFramesOffered++
                         } catch (e: Exception) {
                             Log.w(TAG, "vf offer failed: ${e.message}")

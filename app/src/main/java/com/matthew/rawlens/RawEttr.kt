@@ -223,11 +223,14 @@ object RawEttrSampler {
      */
     internal const val GUARD_PIXELS = 16_384
 
-    fun sample(image: Image, characteristics: CameraCharacteristics, result: CaptureResult? = null): EttrRawSample? {
-        val s = sampleGrid(image, characteristics, TARGET_BLOCKS * 4, fullFrame(image.width, image.height), result)
+    fun sample(
+        image: Image, characteristics: CameraCharacteristics, result: CaptureResult? = null,
+        overrides: DngMetadataOverrides = DngMetadataOverrides()
+    ): EttrRawSample? {
+        val s = sampleGrid(image, characteristics, TARGET_BLOCKS * 4, fullFrame(image.width, image.height), result, overrides)
             ?: return null
         return EttrRawSample(s.levels, s.bins, s.saturated, s.totals, s.centerWeightedGreen,
-            s.spotGreen, s.guardHottest, s.frameBins, sampleQuads(image, characteristics, TARGET_QUADS, result))
+            s.spotGreen, s.guardHottest, s.frameBins, sampleQuads(image, characteristics, TARGET_QUADS, result, overrides))
     }
 
     /**
@@ -235,16 +238,16 @@ object RawEttrSampler {
      * LiveView at ~720x480 / 4): max(R, G, B) as a log-EV histogram and
      * average-RGB clipping (see [EttrQuadStats]); G is the Gr/Gb mean.
      */
-    internal fun sampleQuads(image: Image, characteristics: CameraCharacteristics, targetQuads: Int, result: CaptureResult? = null): EttrQuadStats? {
+    internal fun sampleQuads(
+        image: Image, characteristics: CameraCharacteristics, targetQuads: Int,
+        result: CaptureResult? = null, overrides: DngMetadataOverrides = DngMetadataOverrides()
+    ): EttrQuadStats? {
         val plane = image.planes.singleOrNull() ?: return null
         val width = image.width and 1.inv()
         val height = image.height and 1.inv()
         if (width < 2 || height < 2) return null
         val cfa = characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT) ?: return null
         if (cfa !in 0..3) return null
-        val black = characteristics.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)
-        val white = (result?.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL)
-            ?: characteristics.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL))?.coerceAtLeast(1) ?: return null
         val buffer = plane.buffer.duplicate().order(ByteOrder.nativeOrder())
         val packed = if (plane.pixelStride < 2) {
             val format = PackedRawFormat.ofInt(image.format) ?: return null
@@ -257,9 +260,7 @@ object RawEttrSampler {
         val rowStride = plane.rowStride
         val pixelStride = plane.pixelStride
         val limit = buffer.limit()
-        val dynamicBlack = result?.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)
-            ?.takeIf { it.size == 4 && it.all(Float::isFinite) }
-        val blackLut = FloatArray(4) { i -> dynamicBlack?.get(i) ?: (black?.getOffsetForIndex(i % 2, i / 2) ?: 0).toFloat() }
+        val (blackLut, white) = calibratedLevels(characteristics, result, overrides) ?: return null
         val invLut = FloatArray(4) { i -> 1f / (white - blackLut[i]).coerceAtLeast(1f) }
         val channelLut = phaseChannelLut(cfa)
         val quadCount = (width / 2).toLong() * (height / 2)
@@ -299,6 +300,21 @@ object RawEttrSampler {
         return if (total > 0) EttrQuadStats(hist, total, over, minHist) else null
     }
 
+    private fun calibratedLevels(
+        characteristics: CameraCharacteristics, result: CaptureResult?, overrides: DngMetadataOverrides
+    ): Pair<FloatArray, Float>? {
+        val staticBlack = characteristics.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)
+        val dynamicBlack = result?.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)
+            ?.takeIf { it.size == 4 && it.all(Float::isFinite) }
+        val black = FloatArray(4) { i ->
+            dynamicBlack?.get(i) ?: (staticBlack?.getOffsetForIndex(i % 2, i / 2) ?: 0).toFloat()
+        }
+        val white = (result?.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL)
+            ?: characteristics.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL))?.toFloat() ?: 0f
+        val levels = VfLevels.calibrated(black, white, overrides)
+        return levels.takeIf { VfLevels.isSane(it.first, it.second) }
+    }
+
     /**
      * Sparse metering for PROGRAM alone (~4k blocks): means need far fewer pixels
      * than ETTR's 99.9th-percentile tail and clip band, so the PROGRAM-only loop
@@ -310,13 +326,14 @@ object RawEttrSampler {
         image: Image,
         characteristics: CameraCharacteristics,
         metering: ProgramMetering,
-        result: CaptureResult? = null
+        result: CaptureResult? = null,
+        overrides: DngMetadataOverrides = DngMetadataOverrides()
     ): EttrRawSample? {
         val region = meteringScanRegion(image.width, image.height, metering)
-        val sample = sampleGrid(image, characteristics, TARGET_BLOCKS_PROGRAM * 4, region, result)
+        val sample = sampleGrid(image, characteristics, TARGET_BLOCKS_PROGRAM * 4, region, result, overrides)
             ?: return null
         if (metering == ProgramMetering.AVERAGE || metering == ProgramMetering.HIGHLIGHT_WEIGHTED) return sample
-        val frame = sampleGrid(image, characteristics, GUARD_PIXELS, fullFrame(image.width, image.height), result)
+        val frame = sampleGrid(image, characteristics, GUARD_PIXELS, fullFrame(image.width, image.height), result, overrides)
         return EttrRawSample(
             sample.levels, sample.bins, sample.saturated, sample.totals,
             sample.centerWeightedGreen, sample.spotGreen,
@@ -357,7 +374,8 @@ object RawEttrSampler {
         characteristics: CameraCharacteristics,
         targetPixels: Int,
         region: IntArray,
-        result: CaptureResult? = null
+        result: CaptureResult?,
+        overrides: DngMetadataOverrides
     ): EttrRawSample? {
         val plane = image.planes.singleOrNull() ?: return null
         if (image.width < 2 || image.height < 2) return null
@@ -365,10 +383,6 @@ object RawEttrSampler {
         val cfa = characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
             ?: return null
         if (cfa !in 0..3) return null
-        val black = characteristics.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)
-        val white = (result?.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL)
-            ?: characteristics.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL))
-            ?.coerceAtLeast(1) ?: return null
         val width = image.width
         val height = image.height
         val rowStride = plane.rowStride
@@ -394,9 +408,7 @@ object RawEttrSampler {
         val shortCapacity = shortView.capacity()
         val bulkRows = pixelStride == 2 && rowStride % 2 == 0
         val rowSamples = if (bulkRows) ShortArray(width) else null
-        val dynamicBlack = result?.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)
-            ?.takeIf { it.size == 4 && it.all(Float::isFinite) }
-        val blackLut = FloatArray(4) { i -> dynamicBlack?.get(i) ?: (black?.getOffsetForIndex(i % 2, i / 2) ?: 0).toFloat() }
+        val (blackLut, white) = calibratedLevels(characteristics, result, overrides) ?: return null
         val invLut = FloatArray(4) { i -> 1f / (white - blackLut[i]).coerceAtLeast(1f) }
         val channelLut = phaseChannelLut(cfa)
         val bins = Array(4) { IntArray(BIN_COUNT) }
