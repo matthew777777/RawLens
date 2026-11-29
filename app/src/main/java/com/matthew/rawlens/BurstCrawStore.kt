@@ -100,7 +100,8 @@ internal object BurstCrawStore {
         characteristics: CameraCharacteristics,
         realtimeTimestamps: Boolean,
         output: File,
-        deviceOrientationDegrees: Int = 0
+        deviceOrientationDegrees: Int = 0,
+        boundPhysicalId: String? = null
     ): BurstDumpStats {
         require(frames.isNotEmpty()) { "Empty ZSL ring" }
         val cfa = characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
@@ -114,6 +115,15 @@ internal object BurstCrawStore {
         require(width % 2 == 0 && height % 4 == 0) {
             "Encoder requires even width and height % 4 == 0, got ${width}x$height"
         }
+        // Verified Lapis maps cover the current readout. Standard Camera2
+        // maps cover the active array, so require a matching full-frame extent.
+        val verifiedReadout = LapisRootSession.spec(characteristics)?.takeIf {
+            it.metadataVerified && it.width == width && it.height == height
+        }
+        val shadingArea = if (verifiedReadout != null) IntRectSnapshot(0, 0, width, height)
+        else characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+            ?.let { IntRectSnapshot(it.left, it.top, it.right, it.bottom) }
+            ?.takeIf { it.width == width && it.height == height }
         val orientation =
             characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
         val exifOrientation = CaptureOrientation.exif(orientation, deviceOrientationDegrees,
@@ -147,8 +157,10 @@ internal object BurstCrawStore {
                         ?: frame.timestampNanos
                     val relTs = maxOf(0L, absTs - originNs)
                     require(relTs > lastRel) { "Non-increasing burst timestamp" }
+                    val shading = shadingArea?.let { frameShading(frame, boundPhysicalId, cfa, it) }
+                    val shadingJson = shading?.let { ",${CrawLensShading.toFrameJson(it)}" }.orEmpty()
                     val baseJson = "{\"width\":$width,\"height\":$height," +
-                        "\"codec\":\"CRAW-Fast\",\"timestamp\":$absTs,\"crop\":\"FULL\"}"
+                        "\"codec\":\"CRAW-Fast\",\"timestamp\":$absTs,\"crop\":\"FULL\"$shadingJson}"
                     val frameJson = CrawMetadata.frame(baseJson, frame.result, originNs)
                     dst.clear()
                     val src = plane.buffer
@@ -176,6 +188,28 @@ internal object BurstCrawStore {
             height = height,
             durationMs = System.currentTimeMillis() - startedMs
         )
+    }
+
+    private fun frameShading(
+        frame: BufferedRawFrame,
+        boundPhysicalId: String?,
+        cfa: Int,
+        area: IntRectSnapshot
+    ): CrawLensShading.Grid? {
+        val result = frame.result
+        if (frame.metadataApproximate || result.get(CaptureResult.SENSOR_TIMESTAMP) != frame.timestampNanos) {
+            return null
+        }
+        val physicalId = RawFrameMetadataFactory.previewPhysicalId(result, boundPhysicalId)
+        val key = CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP
+        val map = physicalCaptureResult(result, physicalId)?.get(key) ?: result.get(key) ?: return null
+        if (map.rowCount !in 1..CrawLensShading.MAX_EXTENT || map.columnCount !in 1..CrawLensShading.MAX_EXTENT) {
+            return null
+        }
+        val factors = FloatArray(map.gainFactorCount)
+        map.copyGainFactors(factors, 0)
+        val snapshot = LensShadingSnapshot(map.rowCount, map.columnCount, ImmutableFloatValues(factors))
+        return CrawLensShading.resample(snapshot, cfa, area, area.width, area.height, 0, area.height)
     }
 
     /**
