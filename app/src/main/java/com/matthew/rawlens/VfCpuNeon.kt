@@ -42,7 +42,7 @@ internal object VfCpuNeon {
     }
 
     /**
-     * Native RAW10/RAW12 unpack to tight native-order 16-bit codes. False (nothing
+     * Native packed RAW unpack to tight native-order 16-bit codes. False (nothing
      * usable written) when the library or direct buffers are missing: the caller
      * decodes in Kotlin. Geometry and [source] size are validated by the caller.
      */

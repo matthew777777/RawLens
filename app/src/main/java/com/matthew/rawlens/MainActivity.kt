@@ -695,13 +695,6 @@ class MainActivity : Activity() {
                 }
             },
             initialFocusPeakingEnabled = focusPeakingEnabled,
-            onFocusPeaking = { frame ->
-                runOnUiThread {
-                    if (!videoRecording && focusPeakingEnabled && focusPeakingOverlay.isShown) {
-                        focusPeakingOverlay.update(frame)
-                    }
-                }
-            },
             onFocusPeakingActive = { active ->
                 runOnUiThread { if (!videoRecording) setFocusPeakingVisible(active && focusPeakingEnabled) }
             },
@@ -2705,7 +2698,6 @@ class MainActivity : Activity() {
                     focusPeakingOverlay.contentTransform = RectF(cover[0], cover[1], cover[2], cover[3])
                     focusPeakingOverlay.clipBounds = Rect(clip[0], clip[1], clip[2], clip[3])
                 }
-                focusPeakingOverlay.update(frame)
             }
         }
     }

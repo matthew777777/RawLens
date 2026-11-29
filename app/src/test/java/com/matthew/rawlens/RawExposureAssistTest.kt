@@ -84,6 +84,13 @@ class RawExposureAssistTest {
         assertEquals(-10.0, black.spot.ev, 0.0)
     }
 
+    @Test fun clippedRedWinsOverTheGreenNoiseFloor() {
+        val frame = sample(range = 9.0) { x, y ->
+            if (x % 2 == 0 && y % 2 == 0) 1024 else 0
+        }
+        assertTrue(frame.colors!!.all { it == 0xffff0000.toInt() })
+    }
+
     @Test fun tapMapsBackThroughRotationAndMirroringAndClipsRoiAtEdges() {
         for (rotation in listOf(0, 90, 180, 270)) for (mirror in listOf(false, true)) {
             for ((u, v) in listOf(0f to 0f, 0.2f to 0.7f, 1f to 1f)) {

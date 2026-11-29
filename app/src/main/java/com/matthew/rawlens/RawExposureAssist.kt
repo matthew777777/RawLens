@@ -177,8 +177,11 @@ internal object RawExposureAssistSampler {
             for (dy in 0..1) for (dx in 0..1) quad[channels[dy * 2 + dx]] = level(x + dx, y + dy)
             val g = maxOf(quad[1], quad[2]) // Camera2 has two individually calibrated green phases.
             colors[row * cols + col] = if (settings.overlay == RawExposureOverlayMode.ZEBRAS) {
-                MagicLanternRawExposure.zebraColor(g <= under,
-                    quad[0] >= 1.0, g >= 1.0, quad[3] >= 1.0)
+                val clipR = quad[0] >= 1.0
+                val clipG = g >= 1.0
+                val clipB = quad[3] >= 1.0
+                MagicLanternRawExposure.zebraColor(g <= under && !clipR && !clipG && !clipB,
+                    clipR, clipG, clipB)
             } else {
                 val ev = MagicLanternRawExposure.rawToEv(maxOf(quad[0], g, quad[3]), oneCode)
                 TurboColormap.argb((ev + MagicLanternRawExposure.PREVIEW_RANGE_EV) / MagicLanternRawExposure.PREVIEW_RANGE_EV)

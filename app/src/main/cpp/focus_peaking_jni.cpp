@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Native equivalent of FocusPeakingDetail; RAW input, no ISP surface or display filtering.
+// Display-preview mask and native RAW detail detection.
 #include <jni.h>
 #include <algorithm>
 #include <array>
@@ -7,6 +7,65 @@
 #include <cstdint>
 #include <cstring>
 #include <vector>
+#include "monitor/overlays/cpu_reference.h"
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_matthew_rawlens_NativeFocusPeaking_displayMaskNative(
+        JNIEnv* env, jobject, jintArray bitmapPixels, jint width, jint height) {
+    using namespace monitoring_overlays;
+    const int count = width * height;
+    static thread_local std::vector<jint> pixels;
+    static thread_local std::vector<float> luma, clean, core, mask;
+    pixels.resize(count);
+    env->GetIntArrayRegion(bitmapPixels, 0, count, pixels.data());
+    if (env->ExceptionCheck()) return;
+
+    luma.resize(count);
+    core.resize(count);
+    mask.resize(count);
+    for (int i = 0; i < count; ++i) {
+        const auto rgb = static_cast<uint32_t>(pixels[i]);
+        luma[i] = (0.2126f * ((rgb >> 16) & 255) + 0.7152f * ((rgb >> 8) & 255) +
+                   0.0722f * (rgb & 255)) / 255.0f;
+    }
+    clean = luma;
+    for (int y = 1; y < height - 1; ++y) {
+        for (int x = 1; x < width - 1; ++x) {
+            const int i = y * width + x;
+            const float center = luma[i];
+            const float axialLow = std::min({luma[i - 1], luma[i + 1], luma[i - width], luma[i + width]});
+            const float axialHigh = std::max({luma[i - 1], luma[i + 1], luma[i - width], luma[i + width]});
+            if (axialHigh - axialLow > 0.025f || (center >= axialLow && center <= axialHigh)) continue;
+            const float low = std::min({axialLow, luma[i - width - 1], luma[i - width + 1],
+                                       luma[i + width - 1], luma[i + width + 1]});
+            const float high = std::max({axialHigh, luma[i - width - 1], luma[i - width + 1],
+                                        luma[i + width - 1], luma[i + width + 1]});
+            // Suppress isolated bright or dark pixels while retaining thin diagonal edges.
+            if (high - low <= 0.025f) clean[i] = std::clamp(center, low, high);
+        }
+    }
+    FocusPeakingParams params{};
+    params.sensitivity = 0.50f;  // RAWr's live monitoring default.
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            std::array<float, 9> neighborhood;
+            int n = 0;
+            for (int dy = -1; dy <= 1; ++dy) {
+                const int row = std::clamp(y + dy, 0, height - 1) * width;
+                for (int dx = -1; dx <= 1; ++dx) {
+                    neighborhood[n++] = clean[row + std::clamp(x + dx, 0, width - 1)];
+                }
+            }
+            core[y * width + x] = cpu_reference::focusAlphaFromScore(
+                    cpu_reference::focusScore3x3(neighborhood, params), params);
+        }
+    }
+    cpu_reference::dilateFocusAlpha(core.data(), mask.data(), width, height, 0.25f);
+    for (int i = 0; i < count; ++i) {
+        pixels[i] = static_cast<jint>(static_cast<uint32_t>(mask[i] * 255.0f + 0.5f) << 24);
+    }
+    env->SetIntArrayRegion(bitmapPixels, 0, count, pixels.data());
+}
 
 namespace {
 constexpr int N = 16, P = 32, COUNT = N * N, STRIDE = N + 1;

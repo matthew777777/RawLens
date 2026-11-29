@@ -2,6 +2,8 @@
 package com.matthew.rawlens
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.ImageFormat
 import android.hardware.camera2.*
 import android.media.Image
@@ -28,6 +30,31 @@ class FocusPeakingDeviceTest {
     private val context = instrumentation.targetContext
     private fun enabled() = assumeTrue("Pass -e rawlensPeaking true",
         InstrumentationRegistry.getArguments().getString("rawlensPeaking") == "true")
+
+    @Test fun displayMaskHighlightsSharpEdgesWithDimmerHalo() {
+        val size = 32
+        fun mask(level: (Int) -> Int): Bitmap {
+            val pixels = IntArray(size * size) { i -> level(i % size).let { Color.rgb(it, it, it) } }
+            val image = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+            return checkNotNull(NativeFocusPeaking.displayMask(image))
+        }
+        val sharp = mask { if (it < 16) 0 else 255 }
+        fun Bitmap.alpha(x: Int) = Color.alpha(getPixel(x, 16))
+        assertTrue(sharp.alpha(15) > sharp.alpha(14))
+        assertTrue(sharp.alpha(14) > 0)
+        assertEquals(0, sharp.alpha(13))
+        assertEquals(0, mask { 128 }.alpha(15))
+        val soft = mask { ((it - 8) * 16).coerceIn(0, 255) }
+        assertTrue((0 until size).all { soft.alpha(it) == 0 })
+
+        val speckle = IntArray(size * size) { Color.DKGRAY }
+        speckle[16 * size + 16] = Color.WHITE
+        val image = Bitmap.createBitmap(speckle, size, size, Bitmap.Config.ARGB_8888)
+        val mask = checkNotNull(NativeFocusPeaking.displayMask(image))
+        for (y in 14..18) for (x in 14..18) {
+            assertEquals(0, Color.alpha(mask.getPixel(x, y)))
+        }
+    }
 
     @Test fun detailFixturesOnDevice() {
         enabled()
@@ -264,27 +291,28 @@ class FocusPeakingDeviceTest {
                                 override fun touchFocusActive() = false
                                 override fun onRawHistogram(histogram: RgbHistogram) = Unit
                                 override fun onRawWaveform(waveform: RgbWaveform) = Unit
-                                override fun onFocusPeaking(frame: FocusPeakingFrame) {
-                                    delivered.complete(frame to Thread.currentThread().name)
-                                }
                                 override fun onFocusPeakingActive(active: Boolean) { visibility += active }
                             }
                             val scopes = LiveScopes(host, SamplerGuard(), false, false,
                                 ScopeMode.HISTOGRAM, true)
+                            val worker = RecordingFocusPeaking("raw-peaking-test")
                             RawImageOwnership.adopt(image, reader)
                             try {
                                 scopes.publishPeakingActiveIfChanged()
-                                scopes.publishFocusPeakingIfDue(image, c, result)
+                                worker.offer(image, c, scopes.peakingActive(), { sampled ->
+                                    if (sampled != null) delivered.complete(sampled to Thread.currentThread().name)
+                                }, result = result)
                                 // The camera can release immediately: the worker must keep its own lease.
                                 RawImageOwnership.release(image)
                                 val (published, workerThread) = delivered.get(5, TimeUnit.SECONDS)
                                 assertEquals(timestamp, published.timestampNanos)
                                 assertEquals("native", published.backend)
-                                assertEquals("photo-peaking", workerThread)
+                                assertEquals("raw-peaking-test", workerThread)
                                 scopes.stopPeaking()
                                 assertEquals(false, visibility.last())
                                 note("WORKER_PASS thread=$workerThread timestamp=$timestamp stopHidden=${!visibility.last()}")
                             } finally {
+                                worker.close()
                                 scopes.close()
                                 RawImageOwnership.release(image)
                             }

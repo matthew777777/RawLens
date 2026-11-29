@@ -1,12 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.matthew.rawlens
 
+import android.graphics.Bitmap
 import java.nio.ByteBuffer
 
-/** Native RAW16/10/12 fast path. Kotlin reference remains the fallback and device parity gate. */
+/** Native preview mask and RAW16/10/12 fast path. */
 internal object NativeFocusPeaking {
     private val available = try { System.loadLibrary("rawLensFocusPeaking"); true }
         catch (_: LinkageError) { false } catch (_: SecurityException) { false }
+    private val displayPixels = ThreadLocal<IntArray>()
+
+    fun displayMask(preview: Bitmap): Bitmap? {
+        if (!available) return null
+        val width = preview.width
+        val height = preview.height
+        val count = width * height
+        val pixels = displayPixels.get()?.takeIf { it.size >= count }
+            ?: IntArray(count).also(displayPixels::set)
+        preview.getPixels(pixels, 0, width, 0, 0, width, height)
+        return try {
+            displayMaskNative(pixels, width, height)
+            Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+        } catch (_: LinkageError) {
+            null
+        }
+    }
+
+    private external fun displayMaskNative(pixels: IntArray, width: Int, height: Int)
 
     fun sample(raw: ByteBuffer, width: Int, height: Int, rowStride: Int, pixelStride: Int,
                packedBits: Int, cfa: Int, black: FloatArray, white: Float,
