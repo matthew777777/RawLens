@@ -101,7 +101,9 @@ internal fun MainActivity.showExposureSettings(p: SettingsPage) {
         content.addView(SettingsSwitch(this).apply {
             text = "RAW-driven Program AE"
             setTextColor(getColor(R.color.text_primary))
-            isChecked = dynamicSettings.enabled
+            val shutterPriority = captureExposureMode == CaptureExposureMode.SHUTTER_PRIORITY
+            isChecked = shutterPriority || dynamicSettings.enabled
+            isEnabled = !shutterPriority
             setOnCheckedChangeListener { _, enabled ->
                 dynamicSettings = dynamicSettings.copy(enabled = enabled)
                 applyDynamicSettings()

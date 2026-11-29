@@ -43,6 +43,13 @@ class CaptureModeDial(context: Context, attrs: AttributeSet) : TextView(context,
     private var rimGesture = false
     private var animation: ValueAnimator? = null
     private var videoMode = false
+    var compact = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (value) translationX = 0f
+            requestLayout()
+        }
     var onStep: ((Int) -> Unit)? = null
 
     override var contentRotation = 0f
@@ -52,21 +59,25 @@ class CaptureModeDial(context: Context, attrs: AttributeSet) : TextView(context,
         }
 
     private var mode = CaptureExposureMode.AUTO
+    private val modeName get() = if (mode == CaptureExposureMode.SHUTTER_PRIORITY) "SHUTTER" else mode.name
 
     fun showMode(value: CaptureExposureMode, video: Boolean) {
         val changed = mode != value
         mode = value
         videoMode = video
         if (changed && !dragging) settleWheel()
-        val name = value.name
-        text = "${MARKS[value.ordinal]}\n$name"
-        contentDescription = if (video) "Return to photo mode" else "Exposure mode: $name. Tap to cycle modes."
+        text = "${value.dialMark}\n$modeName"
+        contentDescription = when {
+            video -> "Return to photo mode"
+            value == CaptureExposureMode.SHUTTER_PRIORITY -> "Shutter priority. Tap to cycle modes."
+            else -> "Exposure mode: $modeName. Tap to cycle modes."
+        }
         invalidate()
     }
 
     private fun settleWheel() {
         animation?.cancel()
-        val target = wheelAngle + shortestTurn(-mode.ordinal * 90f - wheelAngle)
+        val target = wheelAngle + shortestTurn(-CaptureExposureMode.dialOrder.indexOf(mode) * MODE_STEP_DEGREES - wheelAngle)
         if (!isShown || abs(target - wheelAngle) < 0.1f) {
             wheelAngle = target
             invalidate()
@@ -90,9 +101,23 @@ class CaptureModeDial(context: Context, attrs: AttributeSet) : TextView(context,
 
     override fun onDetachedFromWindow() {
         animation?.cancel()
-        wheelAngle = -mode.ordinal * 90f
+        wheelAngle = -CaptureExposureMode.dialOrder.indexOf(mode) * MODE_STEP_DEGREES
         dragging = false
         super.onDetachedFromWindow()
+    }
+
+    internal fun alignWithGallery(gallerySlotWidth: Int) {
+        if (compact || width == 0 || gallerySlotWidth == 0) return
+        val offset = (width - gallerySlotWidth) / 2f
+        translationX = if (layoutDirection == LAYOUT_DIRECTION_RTL) -offset else offset
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val preferredSize = resources.getDimensionPixelSize(
+            if (compact) R.dimen.mode_dial_compact_size else R.dimen.mode_dial_size
+        )
+        val size = min(resolveSize(preferredSize, widthMeasureSpec), resolveSize(preferredSize, heightMeasureSpec))
+        setMeasuredDimension(size, size)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -102,7 +127,7 @@ class CaptureModeDial(context: Context, attrs: AttributeSet) : TextView(context,
         if (radius <= 0f) return
         // Marks, ticks and the name scale with the face, so a larger dial
         // reads as the same control (drawn at 28dp radius originally).
-        val scale = (radius / (28f * density)).coerceAtLeast(1f)
+        val scale = radius / (28f * density)
         val checkpoint = canvas.save()
         canvas.rotate(contentRotation, cx, cy)
 
@@ -131,19 +156,20 @@ class CaptureModeDial(context: Context, attrs: AttributeSet) : TextView(context,
         dialPaint.textSize = 10f * density * scale
         val markRadius = radius * 0.76f
         val baseline = -(dialPaint.ascent() + dialPaint.descent()) / 2
-        MARKS.indices.forEach { position ->
-            val degrees = position * 90f + wheelAngle
+        CaptureExposureMode.dialOrder.forEachIndexed { position, option ->
+            val degrees = position * MODE_STEP_DEGREES + wheelAngle
             val angle = Math.toRadians(degrees.toDouble())
-            dialPaint.color = if (abs(shortestTurn(degrees)) < 45f) gold else muted
-            canvas.drawText(MARKS[position],
+            dialPaint.color = if (abs(shortestTurn(degrees)) < MODE_STEP_DEGREES / 2f) gold else muted
+            canvas.drawText(option.dialMark,
                 cx + markRadius * sin(angle).toFloat(),
                 cy - markRadius * cos(angle).toFloat() + baseline, dialPaint)
         }
         dialPaint.color = ivory
         dialPaint.textSize = 8f * density * scale
-        val nameWidth = dialPaint.measureText(mode.name)
+        val name = modeName
+        val nameWidth = dialPaint.measureText(name)
         dialPaint.textScaleX = (radius * 1.08f / nameWidth).coerceAtMost(1f)
-        canvas.drawText(mode.name, cx, cy - (dialPaint.ascent() + dialPaint.descent()) / 2, dialPaint)
+        canvas.drawText(name, cx, cy - (dialPaint.ascent() + dialPaint.descent()) / 2, dialPaint)
         dialPaint.textScaleX = 1f
         canvas.restoreToCount(checkpoint)
     }
@@ -188,9 +214,9 @@ class CaptureModeDial(context: Context, attrs: AttributeSet) : TextView(context,
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (dragging) {
                 dragging = false
                 parent?.requestDisallowInterceptTouchEvent(false)
-                val steps = (-dragAngle / 90f).roundToInt()
-                if (event.actionMasked == MotionEvent.ACTION_UP && steps % MARKS.size != 0) {
-                    onStep?.invoke(steps % MARKS.size)
+                val steps = (-dragAngle / MODE_STEP_DEGREES).roundToInt()
+                if (event.actionMasked == MotionEvent.ACTION_UP && steps % CaptureExposureMode.dialOrder.size != 0) {
+                    onStep?.invoke(steps % CaptureExposureMode.dialOrder.size)
                 }
                 settleWheel()
                 return true
@@ -200,6 +226,6 @@ class CaptureModeDial(context: Context, attrs: AttributeSet) : TextView(context,
     }
 
     private companion object {
-        val MARKS = listOf("A", "P", "Z", "M")
+        val MODE_STEP_DEGREES = 360f / CaptureExposureMode.dialOrder.size
     }
 }

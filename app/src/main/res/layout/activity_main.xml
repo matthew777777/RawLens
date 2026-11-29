@@ -462,20 +462,17 @@
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
         android:background="@drawable/control_panel"
+        android:clipChildren="false"
+        android:clipToPadding="false"
         android:gravity="top"
-        android:minHeight="232dp"
+        android:minHeight="@dimen/capture_panel_min_height"
         android:orientation="vertical"
         android:paddingStart="16dp"
         android:paddingTop="8dp"
         android:paddingEnd="16dp"
         android:paddingBottom="16dp">
 
-        <!-- Lens row: horizontal focal pills (populated at runtime by
-             refreshLensSwitcher; the static child is a first-frame
-             placeholder). Same row in photo and video (video records on the
-             selected lens) so the bottom panel keeps one exact structure
-             across the mode switch. No bed of its own: the pills sit
-             straight on the panel surface, one piece with the island. -->
+        <!-- Lens strip and its adjacent capture controls. -->
         <LinearLayout
             android:id="@+id/captureInfoRow"
             android:layout_width="match_parent"
@@ -487,14 +484,15 @@
 
             <com.matthew.rawlens.RotatingTextView
                 android:id="@+id/afOnButton"
-                android:layout_width="54dp"
+                android:layout_width="36dp"
                 android:layout_height="48dp"
                 android:background="@drawable/exposure_control_state"
                 android:contentDescription="Focus at selected point"
+                android:fontFamily="sans-serif-condensed"
                 android:gravity="center"
                 android:text="AF-ON"
                 android:textColor="@color/text_primary"
-                android:textSize="12sp"
+                android:textSize="10sp"
                 android:textStyle="bold" />
 
             <!-- Keep oversized content start-aligned: centering the child
@@ -543,7 +541,7 @@
 
             <com.matthew.rawlens.RotatingTextView
                 android:id="@+id/aeLockButton"
-                android:layout_width="54dp"
+                android:layout_width="48dp"
                 android:layout_height="48dp"
                 android:background="@drawable/exposure_control_state"
                 android:contentDescription="Lock exposure"
@@ -552,6 +550,15 @@
                 android:textColor="@color/text_primary"
                 android:textSize="12sp"
                 android:textStyle="bold" />
+            <com.matthew.rawlens.RotatingImageButton
+                android:id="@+id/quickButton"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="@drawable/capture_control_round"
+                android:contentDescription="Quick controls"
+                android:padding="12dp"
+                android:src="@drawable/ic_tune"
+                android:tint="@color/capture_control_tint" />
 
         </LinearLayout>
 
@@ -596,10 +603,7 @@
                 android:text="LIGHT OFF" />
         </LinearLayout>
 
-        <!-- Shutter area, mirrored around the shutter: each side has one large
-             control (gallery | mode dial). The dial is ring-sized (its face
-             is 12dp smaller than the view) and mirrors the shutter. The spacers centre the area in any spare height, so it
-             sits lower on tall screens. Same XML in photo and video. -->
+        <!-- The spacers centre the capture controls in the available height. -->
         <Space
             android:layout_width="match_parent"
             android:layout_height="0dp"
@@ -609,132 +613,96 @@
             android:id="@+id/capturePanel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:minHeight="@dimen/capture_row_min_height"
+            android:clipChildren="false"
+            android:baselineAligned="false"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingTop="6dp">
 
-            <!-- Newest capture; quick controls and the photo/video toggle. -->
-            <FrameLayout
+            <LinearLayout
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_weight="1">
+                android:layout_weight="1"
+                android:baselineAligned="false"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
 
-                <LinearLayout
-                    android:layout_width="104dp"
+                <FrameLayout
+                    android:id="@+id/captureGallerySlot"
+                    android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:layout_gravity="start"
-                    android:gravity="center_horizontal"
-                    android:orientation="vertical">
+                    android:layout_weight="1">
 
                     <ImageView
                         android:id="@+id/galleryThumb"
-                        android:layout_marginVertical="6dp"
                         android:layout_width="56dp"
                         android:layout_height="56dp"
+                        android:layout_gravity="center"
                         android:background="@drawable/glass_button"
                         android:contentDescription="Open last capture"
                         android:padding="15dp"
                         android:scaleType="fitCenter"
                         android:src="@drawable/ic_gallery" />
+                </FrameLayout>
 
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:baselineAligned="false"
-                        android:orientation="horizontal">
+                <View
+                    android:id="@+id/videoRecordButton"
+                    android:layout_marginEnd="4dp"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="@drawable/video_enter"
+                    android:clickable="true"
+                    android:contentDescription="Enter video mode"
+                    android:focusable="true" />
+            </LinearLayout>
 
-                        <com.matthew.rawlens.RotatingImageButton
-                            android:id="@+id/quickButton"
-                            android:layout_width="48dp"
-                            android:layout_height="48dp"
-                            android:background="@drawable/capture_control_round"
-                            android:contentDescription="Quick controls"
-                            android:padding="12dp"
-                            android:tint="@color/capture_control_tint"
-                            android:src="@drawable/ic_tune" />
+            <FrameLayout
+                android:layout_width="@dimen/shutter_ring_size"
+                android:layout_height="@dimen/shutter_ring_size"
+                android:background="@drawable/shutter_ring"
+                android:padding="8dp">
 
-                        <View
-                            android:id="@+id/videoRecordButton"
-                            android:layout_marginStart="8dp"
-                            android:layout_width="48dp"
-                            android:layout_height="48dp"
-                            android:background="@drawable/video_enter"
-                            android:contentDescription="Enter video mode"
-                            android:clickable="true"
-                            android:focusable="true" />
-                    </LinearLayout>
-                </LinearLayout>
+                <View
+                    android:id="@+id/shutter"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:background="@drawable/shutter_core"
+                    android:contentDescription="Capture RAW photo" />
             </FrameLayout>
 
             <LinearLayout
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:gravity="center_horizontal"
-                android:orientation="vertical">
-
-                <!-- The 20dp bottom margin lifts the centred ring 10dp. -->
-                <FrameLayout
-                    android:layout_width="@dimen/shutter_ring_size"
-                    android:layout_height="@dimen/shutter_ring_size"
-                    android:layout_marginBottom="20dp"
-                    android:background="@drawable/shutter_ring"
-                    android:padding="8dp">
-
-                    <View
-                        android:id="@+id/shutter"
-                        android:layout_width="match_parent"
-                        android:layout_height="match_parent"
-                        android:background="@drawable/shutter_core"
-                        android:contentDescription="Capture RAW photo" />
-                </FrameLayout>
-            </LinearLayout>
-
-            <!-- Exposure mode. -->
-            <FrameLayout
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_weight="1">
+                android:layout_weight="1"
+                android:clipChildren="false"
+                android:baselineAligned="false"
+                android:gravity="center_vertical|end"
+                android:orientation="horizontal">
 
-                <!-- Fixed height so the row never shifts when the chip shows or hides.
-                     The 20dp bottom padding gives the same lift as the shutter ring, and both
-                     children centre in the remaining 76dp, so they share the shutter's centre.
-                     Not a child bottom margin: center_vertical subtracts it from the child's
-                     top, which pushed the dial 10dp above the row and clipped its top. -->
-                <LinearLayout
+                <com.matthew.rawlens.RotatingTextView
+                    android:id="@+id/lkrResChip"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:layout_marginStart="4dp"
+                    android:layout_marginEnd="6dp"
+                    android:background="@drawable/control_chip_round"
+                    android:gravity="center"
+                    android:includeFontPadding="false"
+                    android:lineSpacingMultiplier="0.9"
+                    android:text="12.5\nMP"
+                    android:textColor="@color/text_primary"
+                    android:textSize="9sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+
+                <com.matthew.rawlens.CaptureModeDial
+                    android:id="@+id/modeButton"
                     android:layout_width="wrap_content"
-                    android:layout_height="96dp"
-                    android:layout_gravity="end"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingBottom="20dp">
-
-                    <com.matthew.rawlens.RotatingTextView
-                        android:id="@+id/lkrResChip"
-                        android:layout_width="48dp"
-                        android:layout_height="48dp"
-                        android:layout_marginEnd="6dp"
-                        android:background="@drawable/control_chip_round"
-                        android:gravity="center"
-                        android:includeFontPadding="false"
-                        android:lineSpacingMultiplier="0.9"
-                        android:text="12.5\nMP"
-                        android:textColor="@color/text_primary"
-                        android:textSize="9sp"
-                        android:textStyle="bold"
-                        android:visibility="gone" />
-
-                    <!-- Larger than the gallery thumb, smaller than the ring; lifted like the ring so the
-                         dial sits level with the shutter. -->
-                    <com.matthew.rawlens.CaptureModeDial
-                        android:id="@+id/modeButton"
-                        android:layout_width="@dimen/mode_dial_size"
-                        android:layout_height="@dimen/mode_dial_size"
-                        android:background="?android:attr/selectableItemBackgroundBorderless"
-                        android:focusable="true" />
-
-                </LinearLayout>
-            </FrameLayout>
+                    android:layout_height="wrap_content"
+                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:focusable="true" />
+            </LinearLayout>
         </LinearLayout>
 
         <Space

@@ -46,7 +46,18 @@ import kotlin.math.roundToInt
 enum class ManualControl { ISO, SHUTTER, WHITE_BALANCE, FOCUS_DISTANCE, EXPOSURE_COMPENSATION }
 
 /** DSLR-style capture intent exposed by the viewfinder mode switcher. */
-enum class CaptureExposureMode { AUTO, PROGRAM, ZSL, MANUAL }
+internal const val DEFAULT_SHUTTER_PRIORITY_NANOS = 1_000_000L
+
+enum class CaptureExposureMode(val dialMark: String) {
+    AUTO("A"), PROGRAM("P"), ZSL("Z"), MANUAL("M"), SHUTTER_PRIORITY("S");
+
+    internal val usesProgramAe: Boolean
+        get() = this == PROGRAM || this == SHUTTER_PRIORITY
+
+    companion object {
+        internal val dialOrder = listOf(AUTO, PROGRAM, SHUTTER_PRIORITY, ZSL, MANUAL)
+    }
+}
 
 /**
  * Adaptive development-exposure strength shared by saves and the JPEG VF
@@ -56,7 +67,7 @@ internal fun adaptivePreviewStrength(mode: CaptureExposureMode, settings: JpegOu
     when (mode) {
         CaptureExposureMode.AUTO, CaptureExposureMode.ZSL ->
             if (settings.adaptiveExposureAuto) 1f else 0f
-        CaptureExposureMode.PROGRAM -> settings.adaptiveExposureProgramStrength
+        CaptureExposureMode.PROGRAM, CaptureExposureMode.SHUTTER_PRIORITY -> settings.adaptiveExposureProgramStrength
         CaptureExposureMode.MANUAL -> 0f
     }
 
@@ -344,6 +355,9 @@ class RawCameraController(
     @Volatile private var captureTimeout: Runnable? = null
     private var characteristics: CameraCharacteristics? = null
     private var camera: CameraDevice? = null
+    private val closingDevices = mutableSetOf<CameraDevice>() // Guarded by cameraStateLock.
+    private var pendingDeviceOpen: CameraDevice.StateCallback? = null // Camera thread only.
+    private var deferredDeviceOpen: Int? = null // Camera thread only.
     private var session: CameraCaptureSession? = null
     private val deviceFaultRecovery = DeviceFaultRecovery()
     private var rawReader: ImageReader? = null
@@ -396,6 +410,24 @@ class RawCameraController(
     internal fun rawStreamMode(): RawStreamMode =
         RawStreamMode.fromPreference(rawStreamPreferences.getString(RawStreamMode.KEY, null))
 
+    internal fun physicalCameraCompatibilityEnabled(): Boolean =
+        rawStreamPreferences.getBoolean(
+            PHYSICAL_CAMERA_COMPATIBILITY_KEY, Build.DEVICE.equals("ishtar", ignoreCase = true)
+        )
+
+    internal fun setPhysicalCameraCompatibilityEnabled(enabled: Boolean) {
+        if (enabled == physicalCameraCompatibilityEnabled()) return
+        rawStreamPreferences.edit().putBoolean(PHYSICAL_CAMERA_COMPATIBILITY_KEY, enabled).apply()
+        cameraHandler.post {
+            cameraRouteCache.clear()
+            ladder.clearDenylist()
+            ladder.reset()
+            deviceFaultRecovery.reset()
+            rawOnlyStillTemplate = false
+            restartCameraForConfigurationChange()
+        }
+    }
+
     private var sessionStreamMode = rawStreamMode()
 
     internal fun setRawStreamMode(mode: RawStreamMode) {
@@ -414,8 +446,7 @@ class RawCameraController(
     private var selectedCameraId: String? = null
     private var rawCameraIds: List<String> = emptyList()
     private var activePhysicalCameraId: String? = null
-    private val isXiaomi13Ultra = Build.DEVICE.equals("ishtar", ignoreCase = true)
-    private var pinnedIshtarRoute = false
+    private var pinnedPhysicalRoute = false
     private var physical3aRequestKeys = emptySet<CaptureRequest.Key<*>>()
     /**
      * Bound physical lens (Moto 2x via logical 0) whose logical camera accepts OIS as a physical
@@ -557,6 +588,7 @@ class RawCameraController(
     private var activeCaptureFormat = CaptureFormat.DNG_ONLY
     private var activeOutputOrientation = 1
     @Volatile private var captureExposureMode = CaptureExposureMode.AUTO
+    @Volatile private var shutterPriorityNanos = DEFAULT_SHUTTER_PRIORITY_NANOS
     private var activeCaptureExposureMode = CaptureExposureMode.AUTO
     private var activeAdaptiveExposure = SharedAdaptiveExposure()
     @Volatile private var jpegOutputSettings = JpegOutputSettings()
@@ -778,6 +810,13 @@ class RawCameraController(
             return
         }
         if (!running || destroyed || opening || camera != null) return
+        // Rapid lens changes can invalidate an open before onOpened arrives.
+        // Wait for that device and any previously active lens to finish closing.
+        if (pendingDeviceOpen != null || synchronized(cameraStateLock) { closingDevices.isNotEmpty() }) {
+            deferredDeviceOpen = lifecycleGeneration
+            return
+        }
+        deferredDeviceOpen = null
         // The root worker owns camera 0 during a 200→50 MP shot; its completion restarts us.
         if (hexadecaBusy.get() && !cameraReleasedForHexadeca) { running = false; return }
         if (LapisRootProfile.supported()) {
@@ -862,18 +901,18 @@ class RawCameraController(
             vendorKeyCharacteristics = if (effectiveRoute.physicalCameraId == null) effectiveRoute.characteristics
                 else runCatching { cameraManager.getCameraCharacteristics(openCameraId) }
                     .getOrDefault(effectiveRoute.characteristics)
-            pinnedIshtarRoute = isXiaomi13Ultra && effectiveRoute.physicalCameraId != null &&
+            pinnedPhysicalRoute = physicalCameraCompatibilityEnabled() && effectiveRoute.physicalCameraId != null &&
                 vendorKeyCharacteristics?.physicalCameraIds?.contains(effectiveRoute.physicalCameraId) == true
-            physical3aRequestKeys = if (pinnedIshtarRoute) {
+            physical3aRequestKeys = if (pinnedPhysicalRoute) {
                 runCatching { vendorKeyCharacteristics?.availablePhysicalCameraRequestKeys.orEmpty().toSet() }
                     .getOrDefault(emptySet())
             } else emptySet()
-            physicalOisRoute = !pinnedIshtarRoute && effectiveRoute.physicalCameraId != null &&
+            physicalOisRoute = !pinnedPhysicalRoute && effectiveRoute.physicalCameraId != null &&
                 effectiveRoute.physicalCameraId != openCameraId &&
                 runCatching { vendorKeyCharacteristics?.availablePhysicalCameraRequestKeys
                     ?.contains(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE) == true }.getOrDefault(false)
-            if (pinnedIshtarRoute) {
-                Log.i(LOG_TAG, "Ishtar pinned route: lens=$id open=$openCameraId sensor=$activePhysicalCameraId " +
+            if (pinnedPhysicalRoute) {
+                Log.i(LOG_TAG, "Pinned physical route: lens=$id open=$openCameraId sensor=$activePhysicalCameraId " +
                     "physicalRequestKeys=${physical3aRequestKeys.size}")
             }
             lastVendorSessionReport = null
@@ -937,7 +976,9 @@ class RawCameraController(
                 else vivoGateHeld = gate.acquire(vcf = mode == VivoCameraGate.Mode.ON_VCF)
             }
             try {
-                cameraManager.openCamera(openCameraId, deviceCallback(generation), cameraHandler)
+                val callback = deviceCallback(generation)
+                cameraManager.openCamera(openCameraId, callback, cameraHandler)
+                pendingDeviceOpen = callback
             } catch (failure: IllegalArgumentException) {
                 // Queryable but not openable: hidden/vendor IDs answer
                 // getCameraCharacteristics yet the service reports them as unknown
@@ -1002,9 +1043,10 @@ class RawCameraController(
 
     private fun deviceCallback(generation: Int) = object : CameraDevice.StateCallback() {
         override fun onOpened(device: CameraDevice) {
+            if (pendingDeviceOpen === this) pendingDeviceOpen = null
             synchronized(cameraStateLock) {
                 if (!isCurrent(generation)) {
-                    device.close()
+                    closeCameraDevice(device)
                     return
                 }
                 opening = false
@@ -1027,8 +1069,9 @@ class RawCameraController(
             createSession(device, generation)
         }
         override fun onDisconnected(device: CameraDevice) {
+            if (pendingDeviceOpen === this) pendingDeviceOpen = null
             synchronized(cameraStateLock) {
-                device.close()
+                closeCameraDevice(device)
                 if (camera === device) camera = null
             }
             if (!isCurrent(generation)) return
@@ -1038,8 +1081,9 @@ class RawCameraController(
             recoverDeviceFault(generation, "Camera ${device.id} disconnected")
         }
         override fun onError(device: CameraDevice, error: Int) {
+            if (pendingDeviceOpen === this) pendingDeviceOpen = null
             synchronized(cameraStateLock) {
-                device.close()
+                closeCameraDevice(device)
                 if (camera === device) camera = null
             }
             if (!isCurrent(generation)) return
@@ -1071,11 +1115,18 @@ class RawCameraController(
         // a later session or precapture waiter.
         override fun onClosed(device: CameraDevice) {
             synchronized(cameraStateLock) {
+                closingDevices.remove(device)
                 if (camera === device) camera = null
             }
+            if (deferredDeviceOpen?.let(::isCurrent) == true) open()
             if (!isCurrent(generation)) return
             Log.i(LOG_TAG, "Camera device closed: ${device.id}")
         }
+    }
+
+    /** Called with cameraStateLock held. */
+    private fun closeCameraDevice(device: CameraDevice) {
+        if (closingDevices.add(device)) device.close()
     }
 
     /** Both synchronous open failure and onDisconnected can report the same fault. */
@@ -1223,7 +1274,7 @@ class RawCameraController(
         // raw-only jump straight to the first preview combo; everyone else
         // starts raw-only (the probe below renders the verdict once).
         if (mode == RawStreamMode.AUTO && ladder.comboIndex == 0 && photoStream == null &&
-            (pinnedIshtarRoute || ispPreviewRequestNeeded(selectedCameraId) ||
+            (pinnedPhysicalRoute || ispPreviewRequestNeeded(selectedCameraId) ||
                 threeAPreviewWanted(selectedCameraId) || ispPreviewWanted())
         ) {
             SessionStreamSelection.firstPreviewComboIndex(combos).takeIf { it > 0 }?.let { ladder.comboIndex = it }
@@ -1343,12 +1394,12 @@ class RawCameraController(
                 HardwareBuffer.USAGE_CPU_READ_OFTEN or HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE
             )
         } else {
-            ImageReader.newInstance(
-                rawSize.width,
-                rawSize.height,
-                sessionRawFormat,
-                readerMaxImages
-            )
+            try {
+                ImageReader.newInstance(rawSize.width, rawSize.height, sessionRawFormat, readerMaxImages)
+            } catch (failure: RuntimeException) {
+                handleSessionSetupFailed(generation, "RAW reader ${rawSize.width}x${rawSize.height} rejected: ${failure.message}")
+                return
+            }
         }
         // Not a trailing `.also`: after an else-if chain that binds to the inner
         // `if` only, leaving the first branch's reader without a listener.
@@ -1363,7 +1414,7 @@ class RawCameraController(
         // this camera has no persisted verdict. Any rebuild disarms via this
         // reset; degraded raw-only tail steps never arm (their preview steps
         // were already rejected — jumping back would loop the ladder).
-        fpsProbeArmed = mode == RawStreamMode.AUTO && photoStream == null && !pinnedIshtarRoute &&
+        fpsProbeArmed = mode == RawStreamMode.AUTO && photoStream == null && !pinnedPhysicalRoute &&
             combo.label == SessionStreamSelection.RAW_ONLY_FULL_LABEL &&
             selectedCameraId != null && !ispPreviewVerdictKnown(selectedCameraId)
         fpsProbeCameraId = selectedCameraId
@@ -1371,7 +1422,7 @@ class RawCameraController(
         fpsProbeShot = captureSequence.get()
         // Arm the 3A probe on the first raw-only step only: a degraded
         // raw-only tail means the preview steps were already refused.
-        threeAProbeArmed = mode == RawStreamMode.AUTO && photoStream == null && !pinnedIshtarRoute &&
+        threeAProbeArmed = mode == RawStreamMode.AUTO && photoStream == null && !pinnedPhysicalRoute &&
             combo.preview == null && ladder.comboIndex == 0 && sessionOffersPreview &&
             lapisSessionSpec == null && selectedCameraId != null &&
             threeAPreviewState(selectedCameraId) < THREE_A_MAX_TRIALS
@@ -1835,7 +1886,7 @@ class RawCameraController(
             return SessionPerformancePlan(configuration(null, null), "RAW ONLY")
         }
 
-        if (pinnedIshtarRoute) return SessionPerformancePlan(configuration(null, null), "DEFAULT (Ishtar physical)")
+        if (pinnedPhysicalRoute) return SessionPerformancePlan(configuration(null, null), "DEFAULT (pinned physical)")
 
         if (rawStreamCompatMode) {
             // Stillborn-stream fallback (Samsung): no stream-use-case hints at
@@ -1972,6 +2023,7 @@ class RawCameraController(
             }
             // No RAW frame will arrive to trigger this in a still-only RAW session.
             if (rawStillOnlySession) refreshIspDisplay()
+            republishInfo()
             photoStream?.let { Log.i(LOG_TAG, "Full-size photo route ${it.width}x${it.height} separate=${it.separateSession} gate=$vivoGateHeld") }
             Log.i(LOG_TAG, "Session ready (zsl=$rawZslStreaming vf=$rawViewfinderStreaming) camera=$selectedCameraId " +
                 "oisModes=${characteristics?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)?.contentToString()} oisWanted=$oisEnabled " +
@@ -2046,7 +2098,7 @@ class RawCameraController(
     private fun clearPackedFormatPreference(reason: String): Boolean {
         val id = selectedCameraId ?: return false
         if (lastSessionRawFormat == android.graphics.ImageFormat.RAW_SENSOR) return false
-        rawFormatPreferenceStore.set(id, null)
+        rawFormatPreferenceStore.set(settingsKey(id) ?: id, null)
         lastSessionRawFormat = android.graphics.ImageFormat.RAW_SENSOR
         ladder.comboIndex = 0
         Log.w(LOG_TAG, "$reason; packed format refused, retrying $id as RAW_SENSOR")
@@ -2243,7 +2295,11 @@ class RawCameraController(
 
     /** PROGRAM custom by user choice, or forced by [autoRawAeActive]. */
     private fun programAeEngaged(): Boolean =
-        (captureExposureMode == CaptureExposureMode.PROGRAM && dynamicExposureSettings.enabled) || autoRawAeActive()
+        when (captureExposureMode) {
+            CaptureExposureMode.SHUTTER_PRIORITY -> shutterPriorityRange() != null
+            CaptureExposureMode.PROGRAM -> dynamicExposureSettings.enabled || autoRawAeActive()
+            else -> autoRawAeActive()
+        }
 
     private fun noteHalAwbVerdict(result: TotalCaptureResult) {
         val identity = awbVerdictIdentity ?: return
@@ -2383,12 +2439,13 @@ class RawCameraController(
     }
 
     /** Probe AF independently: working AE/AWB does not prove the lens is focusing. */
-    private fun noteThreeAProbe(result: TotalCaptureResult) {
+    private fun noteThreeAProbe(request: CaptureRequest, result: TotalCaptureResult) {
         if (!threeAProbeArmed || selectedFocusDistanceDiopters != null || touchFocus.active) return
-        val afMode = result.get(CaptureResult.CONTROL_AF_MODE)
-        val continuousAf = afMode == CaptureResult.CONTROL_AF_MODE_CONTINUOUS_PICTURE ||
-            afMode == CaptureResult.CONTROL_AF_MODE_CONTINUOUS_VIDEO
-        if (!continuousAf) return
+        // A silent HAL can omit both AF mode and state while the request still asks for AF-C.
+        if (!PhotoAutoFocus.isContinuousProbeFrame(
+                request.get(CaptureRequest.CONTROL_AF_MODE),
+                result.get(CaptureResult.CONTROL_AF_MODE)
+            )) return
         val now = SystemClock.elapsedRealtime()
         if (threeAProbeFirstMs == 0L) threeAProbeFirstMs = now
         threeAProbeAfFrames++
@@ -2569,7 +2626,7 @@ class RawCameraController(
             restartCameraForConfigurationChange()
             return
         }
-        if (rawStreamImages == 0 && retryIshtarWithLogicalRequestKeys()) return
+        if (rawStreamImages == 0 && retryPhysicalRouteWithLogicalRequestKeys()) return
         // A repeating RAW stream that delivered zero buffers cannot recover at
         // the request level: the stall is the session/stream configuration
         // itself (Samsung: request retries 1..4 change nothing while zero RAW
@@ -2777,8 +2834,10 @@ class RawCameraController(
         val result = latestPreviewResult
         val gains = result?.get(CaptureResult.COLOR_CORRECTION_GAINS)
         val settings = LapisRootCapture.Settings(
-            iso = (result?.get(CaptureResult.SENSOR_SENSITIVITY) ?: 400).coerceIn(50, 6400),
-            exposureNanos = (result?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 20_000_000L).coerceIn(100_000L, 1_000_000_000L),
+            iso = ((if (captureExposureMode == CaptureExposureMode.SHUTTER_PRIORITY) program.iso else null)
+                ?: result?.get(CaptureResult.SENSOR_SENSITIVITY) ?: 400).coerceIn(50, 6400),
+            exposureNanos = ((if (captureExposureMode == CaptureExposureMode.SHUTTER_PRIORITY) shutterPriorityRange()?.current else null)
+                ?: result?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 20_000_000L).coerceIn(100_000L, 1_000_000_000L),
             orientation = dngOrientation(characteristics, orientationDegrees).coerceIn(1, 8),
             gains = gains?.let { listOf(it.red, it.greenEven, it.greenOdd, it.blue) }
                 ?.takeIf { g -> g.all { it.isFinite() && it > 0f } } ?: listOf(2f, 1f, 1f, 1.5f),
@@ -3215,6 +3274,7 @@ class RawCameraController(
 
     private fun applyMfsrCameraState(settings: MfsrSettings) {
         if (mfsrSettings != settings) return
+        republishInfo()
         // Merge acquisition follows the selected exposure mode. Only the reader
         // budget is shared with ZSL; enabling a merger never enables the ring.
         if (rawZslRequested && rawZslCapacity < zslSelectedFrameCount(captureFormat) &&
@@ -3855,7 +3915,7 @@ class RawCameraController(
         jxl = activeJxlOutputSettings,
         exposureMode = activeCaptureExposureMode,
         focusView = developFocusView,
-        boundPhysicalId = activePhysicalCameraId.takeIf { pinnedIshtarRoute },
+        boundPhysicalId = activePhysicalCameraId.takeIf { pinnedPhysicalRoute },
     )
 
     private fun saveMfsrMerge(selected: List<BufferedRawFrame>, hdrTail: Int = 0) {
@@ -4481,6 +4541,10 @@ class RawCameraController(
         builder.set(CaptureRequest.SENSOR_SENSITIVITY, iso)
         builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, time)
 
+        if (captureExposureMode == CaptureExposureMode.SHUTTER_PRIORITY) {
+            builder.set(CaptureRequest.SENSOR_FRAME_DURATION, time)
+        }
+
         // DSLR-style exposure bracketing changes shutter only. Freeze the last settled focus
         // position and AWB state so focus breathing or per-frame colour adaptation cannot become
         // false motion/chroma between bracket frames.
@@ -4986,7 +5050,7 @@ class RawCameraController(
     private fun rawLensAutoExposureOwnsCapture(): Boolean = !isAutoFlashAvailable()
 
     fun isAutoFlashAvailable(): Boolean = FlashStillPolicy.allowsAutoFlash(
-        captureExposureMode == CaptureExposureMode.PROGRAM || dynamicExposureSettings.enabled,
+        captureExposureMode.usesProgramAe || dynamicExposureSettings.enabled,
         ettr.settings.enabled && ettrModeAvailable()
     )
 
@@ -5111,7 +5175,10 @@ class RawCameraController(
             cameraHandler.post { setDynamicExposureSettings(settings) }
             return
         }
-        dynamicExposureSettings = settings.copy(balance = settings.balance.coerceIn(0.25f, 4f))
+        dynamicExposureSettings = settings.copy(
+            enabled = settings.enabled || captureExposureMode == CaptureExposureMode.SHUTTER_PRIORITY,
+            balance = settings.balance.coerceIn(0.25f, 4f)
+        )
         enforceAutoFlashAvailability()
         publishControls()
         program.clearLivePair()
@@ -5130,13 +5197,17 @@ class RawCameraController(
             return
         }
         programAeProfile = profile.validated()
+        resetProgramExposure()
+        updateRepeatingRequest()
+    }
+
+    private fun resetProgramExposure() {
         // Re-seed the live pair so a new balance/limits/lock takes effect immediately;
         // the next sampled RAW frame reconverges from the current sensor exposure.
         program.iso = null
         program.shutterNanos = null
         cancelProgramRampTick()
         program.resetLoop()
-        updateRepeatingRequest()
     }
 
     private fun programCustomActive(): Boolean =
@@ -5341,9 +5412,10 @@ class RawCameraController(
         // AE runs OFF here, so the HAL never sees CONTROL_AE_EXPOSURE_COMPENSATION: the
         // user's EV trims this loop's target on top of the profile's own bias.
         val evStep = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: 0f
+        val activeProfile = effectiveProgramProfile()
         val profile = if (exposureCompensation != 0 && evStep > 0f)
-            programAeProfile.copy(evBias = programAeProfile.evBias + exposureCompensation * evStep)
-        else programAeProfile
+            activeProfile.copy(evBias = activeProfile.evBias + exposureCompensation * evStep)
+        else activeProfile
         val limits = ProgramAeSolver.resolveLimits(
             profile, isoRange.lower, isoRange.upper, shutterRange.lower, shutterRange.upper
         ) { resolveDynamicShutterLimit(DynamicExposureSettings(enabled = true), shutterRange.upper) } ?: return
@@ -5352,7 +5424,8 @@ class RawCameraController(
         val step = program.onSample(
             sample, profile, limits, baselineIso, baselineShutter, sceneFlickerPeriodNanos(frameResult),
             lighting = jpegOutputSettings.activeDLighting,
-            analogIsoMax = c.get(CameraCharacteristics.SENSOR_MAX_ANALOG_SENSITIVITY) ?: 0
+            analogIsoMax = if (captureExposureMode == CaptureExposureMode.SHUTTER_PRIORITY) isoRange.upper
+                else c.get(CameraCharacteristics.SENSOR_MAX_ANALOG_SENSITIVITY) ?: 0
         ) ?: return
         if (step == ProgramAeLoop.Step.START) {
             programRampTick()
@@ -5541,20 +5614,17 @@ class RawCameraController(
             captureExposureMode, snapshotVideoManual(), wbPresetsEnabled)
         clearEttrLiveState()
         touchFocus.dropForManualFocus()
-        setCaptureExposureMode(CaptureExposureMode.AUTO)
-        if (vendorRawReaderActive) {
-            ladder.reset()
-            restartCameraForConfigurationChange()
-        }
-        if (jpegOutputSettings.photoLut != null) pushVfRenderState()
+        applyCaptureExposureMode(CaptureExposureMode.AUTO)
+        refreshCaptureExposureMode(restartCamera = vendorRawReaderActive)
     }
 
     fun endVideoPreview() {
         if (!isOnCameraThread()) { cameraHandler.post(::endVideoPreview); return }
         val saved = photoControlsBeforeVideo ?: return
         photoControlsBeforeVideo = null
-        setCaptureExposureMode(saved.mode)
-        if (jpegOutputSettings.photoLut != null) pushVfRenderState()
+        torchEnabled = false
+        applyCaptureExposureMode(saved.mode)
+        // Restore focus and exposure before submitting a request to the HAL.
         selectedIso = saved.manual.iso
         selectedExposureNanos = saved.manual.shutterNanos
         selectedWbKelvin = saved.manual.wbKelvin
@@ -5563,18 +5633,22 @@ class RawCameraController(
         selectedFocusDistanceDiopters = saved.manual.focusDiopters
         exposureCompensation = saved.manual.evIndex ?: 0
         clampControlsToCamera()
-        controlsChanged()
-        if (XiaomiUltraRaw50.enabled(context) || customRawReaderSize() != null || photoLens() != null) {
-            ladder.reset()
-            restartCameraForConfigurationChange()
-        }
+        refreshCaptureExposureMode(
+            restartCamera = XiaomiUltraRaw50.enabled(context) || customRawReaderSize() != null || photoLens() != null
+        )
     }
 
-    fun setCaptureExposureMode(mode: CaptureExposureMode) {
+    fun setCaptureExposureMode(mode: CaptureExposureMode, shutterNanos: Long? = null) {
         if (!isOnCameraThread()) {
-            cameraHandler.post { setCaptureExposureMode(mode) }
+            cameraHandler.post { setCaptureExposureMode(mode, shutterNanos) }
             return
         }
+        if (shutterNanos != null) shutterPriorityNanos = shutterNanos
+        applyCaptureExposureMode(mode)
+        refreshCaptureExposureMode()
+    }
+
+    private fun applyCaptureExposureMode(mode: CaptureExposureMode) {
         clearExposureHold()
         captureExposureMode = mode
         enforceAutoFlashAvailability()
@@ -5585,7 +5659,7 @@ class RawCameraController(
             // histogram when entering ZSL, rather than waiting for the periodic throttle.
             scopes.requestImmediateSample()
         }
-        dynamicExposureSettings = dynamicExposureSettings.copy(enabled = mode == CaptureExposureMode.PROGRAM)
+        dynamicExposureSettings = dynamicExposureSettings.copy(enabled = mode.usesProgramAe)
         program.clearLivePair()
         cancelProgramRampTick()
         program.resetLoop()
@@ -5612,12 +5686,19 @@ class RawCameraController(
         if (!rawZslRequested) {
             rawZslStreaming = false
             clearRawZslBuffer()
-            updateRepeatingRequest(allowRawZsl = false)
         } else {
             rawZslDisabledForSession = false
             rawZslFallbackDetail = null
             zslHealth.clearLatches()
-            updateRepeatingRequest()
+        }
+    }
+
+    private fun refreshCaptureExposureMode(restartCamera: Boolean = false) {
+        if (restartCamera) {
+            ladder.reset()
+            restartCameraForConfigurationChange()
+        } else {
+            updateRepeatingRequest(allowRawZsl = rawZslRequested)
         }
         publishControls()
         publishRawZslStatus()
@@ -5978,8 +6059,43 @@ class RawCameraController(
         if (extendedManualShutterEnabled() && photoControlsBeforeVideo == null && lapisSessionSpec == null)
             maxOf(advertised, 30_000_000_000L) else advertised
 
+    internal fun shutterPriorityRange(): ManualControlRange? {
+        if (!hasManualSensorControl() || lapisSessionSpec?.dcg == true) return null
+        val c = characteristics ?: return null
+        if (c[CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE] == null) return null
+        val range = c[CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE] ?: return null
+        val frameMax = c[CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION]?.takeIf { it > 0L } ?: range.upper
+        val hexadeca = selectedCameraId == "0" && LapisRootProfile.mode(context) == LapisRootProfile.Mode.HEXADECA_200
+        val minimum = if (hexadeca) maxOf(range.lower, 100_000L) else range.lower
+        val maximum = if (hexadeca) minOf(range.upper, frameMax, 1_000_000_000L) else minOf(range.upper, frameMax)
+        if (maximum < minimum) return null
+        return ManualControlRange(minimum, maximum, shutterPriorityNanos.coerceIn(minimum, maximum), false)
+    }
+
+    internal fun setShutterPrioritySpeed(nanos: Long) {
+        if (!isOnCameraThread()) {
+            cameraHandler.post { setShutterPrioritySpeed(nanos) }
+            return
+        }
+        if (captureExposureMode != CaptureExposureMode.SHUTTER_PRIORITY || shutterPriorityRange() == null) return
+        if (shutterPriorityNanos == nanos) return
+        clearExposureHold()
+        shutterPriorityNanos = nanos
+        resetProgramExposure()
+        updateRepeatingRequest()
+    }
+
+    private fun effectiveProgramProfile(): ProgramAeProfile {
+        val profile = programAeProfile
+        val shutter = if (captureExposureMode == CaptureExposureMode.SHUTTER_PRIORITY)
+            shutterPriorityRange()?.current else null
+        return if (shutter == null) profile else profile.forShutterPriority(shutter)
+    }
+
     fun manualControlRange(control: ManualControl): ManualControlRange? {
         if(lapisSessionSpec?.dcg==true && (control==ManualControl.ISO || control==ManualControl.SHUTTER))return null
+        if (control == ManualControl.SHUTTER && captureExposureMode == CaptureExposureMode.SHUTTER_PRIORITY)
+            return shutterPriorityRange()
         return when (control) {
         ManualControl.ISO -> {
             if (!supportsCapability(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)) return null
@@ -6220,7 +6336,7 @@ class RawCameraController(
             // Rawr Device AE lets the HAL trade preview cadence for exposure time.
             val photoDeviceAe = photoControlsBeforeVideo == null &&
                 (captureExposureMode == CaptureExposureMode.AUTO || captureExposureMode == CaptureExposureMode.ZSL)
-            val deviceAeRange = if (photoDeviceAe && !rawStreamCompatMode && !pinnedIshtarRoute && !xiaomiRaw50Session && explicitFps == 0 &&
+            val deviceAeRange = if (photoDeviceAe && !rawStreamCompatMode && !pinnedPhysicalRoute && !xiaomiRaw50Session && explicitFps == 0 &&
                 lapisSessionSpec == null && flashRepeatingAeModeOverride == null
             ) {
                 characteristics?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
@@ -6246,7 +6362,7 @@ class RawCameraController(
                     get(CaptureRequest.CONTROL_AE_MODE) == CaptureRequest.CONTROL_AE_MODE_ON
                 // Retain the existing RAW cadence when flexible device AE is unavailable.
                 if (!useDeviceAeRange && !xiaomiRaw50Session && (includeRaw || useRawZsl) &&
-                    ((!rawStreamCompatMode && !pinnedIshtarRoute) || explicitFps != 0)
+                    ((!rawStreamCompatMode && !pinnedPhysicalRoute) || explicitFps != 0)
                 ) {
                     rawZslTargetFpsRange?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
                 }
@@ -6353,7 +6469,7 @@ class RawCameraController(
                 cameraAccessReason(failure), if (running) "CONTROL ERROR" else null)
         } catch (failure: IllegalArgumentException) {
             Log.w(LOG_TAG, "Repeating request rejected: ${failure.message}", failure)
-            if (retryIshtarWithLogicalRequestKeys()) return
+            if (retryPhysicalRouteWithLogicalRequestKeys()) return
             onRepeatingRequestFailed(useRawStream, useRawZsl, useRawHistogram,
                 failure.message ?: "stream combination rejected", "NOT SUPPORTED")
         } catch (failure: IllegalStateException) {
@@ -6397,8 +6513,8 @@ class RawCameraController(
                 diagnostics.result(request, result)
                 val physical = pinnedSensorResult(result)
                 fun <T> sensor(key: CaptureResult.Key<T>): T? = physical?.get(key) ?: result.get(key)
-                if (pinnedIshtarRoute && latestPreviewResult == null) {
-                    Log.i(LOG_TAG, "Ishtar 3A: sensor=$activePhysicalCameraId " +
+                if (pinnedPhysicalRoute && latestPreviewResult == null) {
+                    Log.i(LOG_TAG, "Pinned physical 3A: sensor=$activePhysicalCameraId " +
                         "logicalActive=${result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)} " +
                         "physicalResult=${physical != null} " +
                         "af=${sensor(CaptureResult.CONTROL_AF_STATE)} ae=${sensor(CaptureResult.CONTROL_AE_STATE)} " +
@@ -6428,7 +6544,7 @@ class RawCameraController(
                 val bits = whiteLevelBitDepth(effectiveWhite)
                 if (bits != lastWhiteLevelBits) {
                     lastWhiteLevelBits = bits
-                    onInfo(String.format(java.util.Locale.US, "DNG\n%d-bit RAW", bits), lastSensorInfo)
+                    republishInfo()
                 }
                 val firstPreviewResult = latestPreviewResult == null
                 latestPreviewResult = result
@@ -6450,7 +6566,7 @@ class RawCameraController(
                     }
                 }
                 noteMeteringResult(result)
-                noteThreeAProbe(result)
+                noteThreeAProbe(request, result)
                 noteHalAwbVerdict(result)
                 noteHalAeVerdict(result)
                 // P0: feed the flash precapture wait with every result's AE state.
@@ -6516,7 +6632,8 @@ class RawCameraController(
                 }
                 val displayShutter = when {
                     showEttr -> ettr.shutterNanos ?: shutter
-                    showDynamic -> program.shutterNanos ?: shutter
+                    showDynamic -> if (captureExposureMode == CaptureExposureMode.SHUTTER_PRIORITY)
+                        shutterPriorityRange()?.current ?: shutter else program.shutterNanos ?: shutter
                     else -> shutter
                 }
                 publishPreviewMetadata(displayIso, displayShutter, wb)
@@ -6552,11 +6669,11 @@ class RawCameraController(
      * Legacy hardware-AE rebalance is retained only as a seed before the first RAW
      * sample arrives.
      */
-    private fun retryIshtarWithLogicalRequestKeys(): Boolean {
+    private fun retryPhysicalRouteWithLogicalRequestKeys(): Boolean {
         if (physical3aRequestKeys.isEmpty()) return false
         physical3aRequestKeys = emptySet()
         val generation = lifecycleGeneration
-        Log.w(LOG_TAG, "Retrying Ishtar sensor $activePhysicalCameraId with logical request keys")
+        Log.w(LOG_TAG, "Retrying pinned sensor $activePhysicalCameraId with logical request keys")
         cameraHandler.post { if (isCurrent(generation)) updateRepeatingRequest() }
         return true
     }
@@ -6572,7 +6689,7 @@ class RawCameraController(
                 device.createCaptureRequest(template)
             }
         }
-        if (!pinnedIshtarRoute || id == null || physical3aRequestKeys.isEmpty()) {
+        if (!pinnedPhysicalRoute || id == null || physical3aRequestKeys.isEmpty()) {
             return device.createCaptureRequest(template)
         }
         return try {
@@ -6614,7 +6731,7 @@ class RawCameraController(
     }
 
     private fun pinnedSensorResult(result: TotalCaptureResult): CaptureResult? =
-        if (pinnedIshtarRoute) physicalCaptureResult(result, activePhysicalCameraId) else null
+        if (pinnedPhysicalRoute) physicalCaptureResult(result, activePhysicalCameraId) else null
 
     private fun applyCameraControls(
         builder: CaptureRequest.Builder,
@@ -6671,15 +6788,23 @@ class RawCameraController(
         applyFaceDetectMode(builder)
         val isoRange = characteristics?.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
         val exposureRange = characteristics?.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+        val shutterPriority = if (captureExposureMode == CaptureExposureMode.SHUTTER_PRIORITY)
+            shutterPriorityRange() else null
+        if (shutterPriority != null && program.shutterNanos != shutterPriority.current) {
+            updateDynamicExposureFromMetering(lastIso, lastExposureNanos)
+        }
+        // Still-only RAW routes have no RAW preview meter. Keep HAL AE running in
+        // preview there and transfer its metered exposure to the fixed-shutter still.
+        val useLiveProgram = programCustomActive() && !(shutterPriority != null && rawStillOnlySession)
         val sensorExposure = heldProgramExposure ?: RequestExposure.resolve(RequestExposure.Inputs(
             selectedIso = selectedIso,
             selectedExposureNanos = selectedExposureNanos,
             applyDynamicCurve = applyDynamicCurve,
-            programCustomActive = programCustomActive(),
+            programCustomActive = useLiveProgram,
             dynamicExposureEnabled = (dynamicExposureSettings.enabled || autoRawAeActive()) && !exposureHoldRequested,
             rawZslRequested = rawZslRequested,
-            programIso = program.iso,
-            programShutterNanos = program.shutterNanos,
+            programIso = program.iso ?: shutterPriority?.let { lastIso },
+            programShutterNanos = shutterPriority?.current ?: program.shutterNanos,
             programTargetIso = program.targetIso,
             programTargetShutterNanos = program.targetShutterNanos,
             ettrCaptureActive = ettrCaptureActive(),
@@ -6710,9 +6835,10 @@ class RawCameraController(
             builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
             builder.set(CaptureRequest.SENSOR_SENSITIVITY, sensorExposure.iso)
             builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, sensorExposure.exposureNanos)
-            if (selectedExposureNanos != null && extendedManualShutterEnabled() &&
-                photoControlsBeforeVideo == null && lapisSessionSpec == null)
+            if (shutterPriority != null || (selectedExposureNanos != null && extendedManualShutterEnabled() &&
+                    photoControlsBeforeVideo == null && lapisSessionSpec == null)) {
                 builder.set(CaptureRequest.SENSOR_FRAME_DURATION, sensorExposure.exposureNanos)
+            }
         } else {
             // P0: while a flash precapture converges the repeating request
             // meters under the flash AE mode; otherwise plain AE ON.
@@ -7067,7 +7193,7 @@ class RawCameraController(
         if (program.iso != null && programStreaming) return
         val isoRange = characteristics?.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) ?: return
         val shutterRange = characteristics?.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return
-        val profile = programAeProfile
+        val profile = effectiveProgramProfile()
         val limits = ProgramAeSolver.resolveLimits(
             profile, isoRange.lower, isoRange.upper, shutterRange.lower, shutterRange.upper
         ) { resolveDynamicShutterLimit(DynamicExposureSettings(enabled = true), shutterRange.upper) }
@@ -7227,7 +7353,7 @@ class RawCameraController(
             iso = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0,
             exposureNanos = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L,
             programEnabled = dynamicExposureSettings.enabled,
-            programProfile = programAeProfile,
+            programProfile = effectiveProgramProfile(),
             isoCapHit = program.isoLimited,
             shutterCapHit = program.shutterLimited,
             ettrCaptureActive = ettrCaptureActive(),
@@ -7281,19 +7407,48 @@ class RawCameraController(
     }
 
     /**
-     * Re-emits the last stills info labels ([onInfo]): bit depth from the
-     * current white level plus the cached sensor line. MainActivity calls
-     * this when leaving video mode — video overwrites the info chips and
-     * nothing else republishes them (open and dynamic-white paths only fire
-     * on their own events, and any publication while still in video mode is
-     * routed to the video labels). No-op before the first camera open.
+     * Publishes the stills bit depth and selected photo resolution for the header.
+     * MainActivity also calls this when leaving video mode to restore the photo labels.
      */
     fun republishInfo() {
         if (lastSensorInfo.isEmpty()) return
         onInfo(
             String.format(java.util.Locale.US, "DNG\n%d-bit RAW", lastWhiteLevelBits),
-            lastSensorInfo
+            photoOutputSize()?.let { "RAW\n${it.width}x${it.height}" } ?: lastSensorInfo
         )
+    }
+
+    private fun photoOutputSize(): Size? {
+        val reader = rawReader ?: return null
+        if (selectedCameraId == "0" && photoControlsBeforeVideo == null &&
+            LapisRootProfile.mode(context) == LapisRootProfile.Mode.HEXADECA_200
+        ) {
+            return Size(8160, 6120)
+        }
+        val photo = photoStream
+        if (photo != null || (vivoGateHeld && rawStillOnlySession)) {
+            val pixels = characteristics?.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+            val (width, height) = FullSizeRaw.cropSize(
+                photo?.width ?: reader.width, photo?.height ?: reader.height,
+                pixels?.width ?: 0, pixels?.height ?: 0
+            )
+            val divisor = if (photo?.block == 4) 2 else 1
+            return Size(width / divisor, height / divisor)
+        }
+        if (rawStillOnlySession || xiaomiRaw50Session ||
+            (selectedCameraId == "0" && lapisSessionSpec?.mode == LapisRootProfile.Mode.FULL)
+        ) {
+            return Size(reader.width, reader.height)
+        }
+        val settings = mfsrSettings
+        if (settings.isOn(MfsrEngine.MFSR) && settings.mfsrFullRes) {
+            return Size(reader.width * 2, reader.height * 2)
+        }
+        if (settings.isOn(MfsrEngine.LKR) && (settings.lkrFullRes || settings.lkrZoom == LkrZoom.FULL_2X)) {
+            val crop = settings.lkrZoom.crop(reader.width, reader.height)
+            return Size((crop?.get(2) ?: reader.width) * 2, (crop?.get(3) ?: reader.height) * 2)
+        }
+        return null
     }
 
     private fun captureCallback(generation: Int, captureId: Int) = object : CameraCaptureSession.CaptureCallback() {
@@ -7791,7 +7946,7 @@ class RawCameraController(
             try { releaseFrames() } finally { postSaveCompletion(0) }
         }
         val input = HdrBracketSaveInput(
-            characteristics = c, orientation = orientation, cameraId = cameraId, boundPhysicalId = activePhysicalCameraId.takeIf { pinnedIshtarRoute },
+            characteristics = c, orientation = orientation, cameraId = cameraId, boundPhysicalId = activePhysicalCameraId.takeIf { pinnedPhysicalRoute },
             captureId = captureId, gps = captureGps,
             dngBackend = captureDngBackend, dngOverrides = captureDngOverrides,
             dngCompression = captureDngCompression
@@ -8639,7 +8794,8 @@ class RawCameraController(
             meteringResults.clear()
             pairing.clearForTeardown(ignoreReleaseFailures = true)
             rawReader?.setOnImageAvailableListener(null, null)
-            session?.close(); camera?.close()
+            session?.close()
+            camera?.let(::closeCameraDevice)
             vivoGate?.release()
             vivoGateHeld = false
             rawReader?.let(retiredRawReaders::add)
@@ -8855,9 +9011,9 @@ class RawCameraController(
             }
             Triple(logicalId, physicalId, logical)
         } ?: return directRawCharacteristics(cameraId)?.let { direct ->
-            // Xiaomi 13 Ultra only (its standalone IDs need the logical parent). Elsewhere a
-            // bound route loses per-lens behaviour: Moto 3x (5 via 0) ran without OIS.
-            val parentId = if (isXiaomi13Ultra &&
+            // Ishtar needs the logical parent. Keep standalone routing by default on other
+            // devices because binding through the parent can change per-lens behavior.
+            val parentId = if (physicalCameraCompatibilityEnabled() &&
                 direct.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
             ) findAdvertisedLogicalParent(cameraId, direct) else null
             CameraRoute(cameraId, parentId ?: cameraId, cameraId.takeIf { parentId != null }, direct)
@@ -8870,7 +9026,7 @@ class RawCameraController(
         } catch (_: Exception) {
             null
         }
-        val directPhysical = if (isXiaomi13Ultra) directRawCharacteristics(physicalId) else null
+        val directPhysical = if (physicalCameraCompatibilityEnabled()) directRawCharacteristics(physicalId) else null
         val advertisedParent = directPhysical?.takeIf {
             it.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
         }?.let { findAdvertisedLogicalParent(physicalId, it, logicalId) }
@@ -9293,7 +9449,7 @@ class RawCameraController(
             customRawReaderSize()?.let { it.width.toLong() * it.height >= 47_000_000L } == true)
         val composite = sensorId != route.identity
         if (composite && !(fullSize && XiaomiUltraRaw50.supported())) return route
-        val ownKeys = !isXiaomi13Ultra &&
+        val ownKeys = !physicalCameraCompatibilityEnabled() &&
             runCatching { vendorKeys(route.identity).sessionEntries() }.getOrDefault(emptyList()).isNotEmpty()
         if (!fullSize && !ownKeys) return route
         val direct = if (composite) directRawCharacteristics(sensorId) ?: return route else route.characteristics
@@ -9516,6 +9672,7 @@ class RawCameraController(
          * verdict (~1.5 s at full rate, ~2.25 s on a stalled 20 fps stream).
          */
         internal const val ISP_PROBE_FRAMES = 45
+        private const val PHYSICAL_CAMERA_COMPATIBILITY_KEY = "physical_camera_compatibility"
         /**
          * 3A remedy state per camera, in the same device-local store: 0
          * unknown, 1..[THREE_A_MAX_TRIALS] RAW+preview trial pending (attempt

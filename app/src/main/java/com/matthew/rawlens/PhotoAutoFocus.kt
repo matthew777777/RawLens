@@ -159,8 +159,7 @@ internal class PhotoAutoFocus(private val host: Host) {
     private fun startContinuousPoint(region: MeteringRectangle, viewX: Float, viewY: Float,
                                      updateAe: Boolean): Boolean {
         val idle = idleMode(host.afAvailableModes())
-        if (host.maxAfRegions() <= 0 ||
-            idle != CONTROL_AF_MODE_CONTINUOUS_PICTURE && idle != CONTROL_AF_MODE_CONTINUOUS_VIDEO) return false
+        if (host.maxAfRegions() <= 0 || !isContinuousMode(idle)) return false
         // Leave any AF-S lock / ∞ hold first; its CANCEL runs in the mode that owns it.
         if (active || aeLockIndefinite) {
             cancelTimers()
@@ -266,8 +265,11 @@ internal class PhotoAutoFocus(private val host: Host) {
             // PASSIVE_FOCUSED on the tap region is a real focus; hold that distance manually.
             // Only after a scan seen since START: a stale PASSIVE_FOCUSED is the old subject.
             CONTROL_AF_STATE_PASSIVE_FOCUSED ->
-                if (previous == CONTROL_AF_STATE_PASSIVE_SCAN && requestedMode == CONTROL_AF_MODE_CONTINUOUS_PICTURE ||
-                    requestedMode == CONTROL_AF_MODE_CONTINUOUS_VIDEO) holdManually(focusDiopters)
+                if (previous == CONTROL_AF_STATE_PASSIVE_SCAN &&
+                    (requestedMode == CONTROL_AF_MODE_CONTINUOUS_PICTURE ||
+                        requestedMode == CONTROL_AF_MODE_CONTINUOUS_VIDEO)) {
+                    holdManually(focusDiopters)
+                }
         }
     }
 
@@ -389,6 +391,12 @@ internal class PhotoAutoFocus(private val host: Host) {
         const val LOCK_HOLD_MS = 10_000L
         const val FAILURE_HOLD_MS = 1_500L
         const val SCAN_TIMEOUT_MS = 3_500L
+
+        internal fun isContinuousProbeFrame(requestedMode: Int?, reportedMode: Int?): Boolean =
+            isContinuousMode(requestedMode) && isContinuousMode(reportedMode ?: requestedMode)
+
+        private fun isContinuousMode(mode: Int?): Boolean =
+            mode == CONTROL_AF_MODE_CONTINUOUS_PICTURE || mode == CONTROL_AF_MODE_CONTINUOUS_VIDEO
 
         fun idleMode(modes: IntArray): Int = listOf(CONTROL_AF_MODE_CONTINUOUS_PICTURE,
             CONTROL_AF_MODE_CONTINUOUS_VIDEO, CONTROL_AF_MODE_AUTO, CONTROL_AF_MODE_MACRO,

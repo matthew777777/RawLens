@@ -72,6 +72,14 @@ data class ProgramAeProfile(
     /** Digital gain allowed past the highest real ISO and shutter (EV, rawr default +2). */
     val digitalGainEv: Float = 0f
 ) {
+    internal fun forShutterPriority(shutterNanos: Long): ProgramAeProfile = copy(
+        shutterMinNanos = shutterNanos,
+        shutterMaxNanos = shutterNanos,
+        lockMode = ProgramLockMode.SHUTTER_LOCK,
+        lockedShutterNanos = shutterNanos,
+        digitalGainEv = 0f
+    )
+
     fun validated(): ProgramAeProfile {
         require(listOf(darkTarget, dimTarget, normalTarget, brightTarget).all { it.isFinite() && it in 0.01..0.50 }) { "Brightness targets must be between 1% and 50%" }
         require(balance.isFinite()) { "Balance must be finite" }

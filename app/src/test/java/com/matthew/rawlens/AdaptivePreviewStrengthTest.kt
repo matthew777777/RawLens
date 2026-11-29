@@ -14,6 +14,7 @@ class AdaptivePreviewStrengthTest {
         assertEquals(0f, adaptivePreviewStrength(CaptureExposureMode.ZSL, off), 0f)
         val program = JpegOutputSettings(adaptiveExposureProgramStrength = 0.25f)
         assertEquals(0.25f, adaptivePreviewStrength(CaptureExposureMode.PROGRAM, program), 0f)
+        assertEquals(0.25f, adaptivePreviewStrength(CaptureExposureMode.SHUTTER_PRIORITY, program), 0f)
         assertEquals(0f, adaptivePreviewStrength(CaptureExposureMode.MANUAL, auto), 0f)
     }
 }

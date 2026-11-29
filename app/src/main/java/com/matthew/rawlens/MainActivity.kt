@@ -36,6 +36,7 @@ import android.widget.ImageButton
 import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.ScrollView
+import android.widget.Toast
 import android.graphics.Typeface
 import android.graphics.Color
 import android.graphics.Rect
@@ -154,6 +155,7 @@ class MainActivity : Activity() {
     internal var releaseMode = 0 // 0 single, 1 burst
     internal var hdrEnabled = false
     internal var captureExposureMode = CaptureExposureMode.AUTO
+    private var shutterPriorityAfterReadoutSwitch = false
     internal var hdrPlusSettings = HdrPlusSettings()
     internal var mfsrSettings = MfsrSettings()
     internal lateinit var mfsrQuick: TextView
@@ -536,13 +538,16 @@ class MainActivity : Activity() {
             { iso, shutterSpeed, wb ->
                 runOnUiThread {
                     val lock = if (::controller.isInitialized &&
-                        captureExposureMode == CaptureExposureMode.PROGRAM
+                        captureExposureMode.usesProgramAe
                     ) {
                         runCatching { controller.getProgramAeProfile().lockMode }
                             .getOrDefault(ProgramLockMode.NONE)
                     } else ProgramLockMode.NONE
-                    val isoLabel = if (lock == ProgramLockMode.ISO_LOCK) "ISO🔒" else "ISO"
-                    val shutterLabel = if (lock == ProgramLockMode.SHUTTER_LOCK) "S🔒" else "S"
+                    val isoLabel = if (captureExposureMode == CaptureExposureMode.PROGRAM && lock == ProgramLockMode.ISO_LOCK) "ISO🔒" else "ISO"
+                    val shutterLocked = if (captureExposureMode == CaptureExposureMode.SHUTTER_PRIORITY)
+                        !isVideoMode && controllerIfReady?.shutterPriorityRange() != null
+                    else lock == ProgramLockMode.SHUTTER_LOCK
+                    val shutterLabel = if (shutterLocked) "S🔒" else "S"
                     isoControl.setTextIfChanged(controlText(isoLabel, iso.toString()))
                     shutterControl.setTextIfChanged(controlText(shutterLabel, formatShutter(shutterSpeed)))
                     wbControl.setTextIfChanged(controlText("WB", controller.whiteBalanceLabel()))
@@ -662,6 +667,17 @@ class MainActivity : Activity() {
                     // PROGRAM profile synchronously instead of timed re-pushes.
                     if (cameraId != null) {
                         lensPreferences().edit().putString(KEY_LAST_CAMERA_ID, cameraId).apply()
+                        if (shutterPriorityAfterReadoutSwitch) {
+                            shutterPriorityAfterReadoutSwitch = false
+                            if (!isVideoMode && cameraId == "0" && redmiRootMode() == LapisRootProfile.Mode.NORMAL) {
+                                applyCaptureExposureMode(CaptureExposureMode.SHUTTER_PRIORITY)
+                            }
+                        }
+                        if (!isVideoMode && captureExposureMode == CaptureExposureMode.SHUTTER_PRIORITY &&
+                            controller.shutterPriorityRange() == null) {
+                            applyCaptureExposureMode(CaptureExposureMode.AUTO)
+                            setStatus("SHUTTER PRIORITY UNAVAILABLE ON THIS LENS")
+                        }
                         controller.setProgramAeProfile(programProfile())
                         refreshLensSwitcher()
                         updateProgramChipStates()
@@ -757,7 +773,7 @@ class MainActivity : Activity() {
     private fun applyControllerSettings(shutter: View) {
         if (gpsEnabled()) gpsProvider?.start()
         // The mode switcher owns the practical capture intent; Settings remain advanced defaults.
-        controller.setCaptureExposureMode(captureExposureMode)
+        controller.setCaptureExposureMode(captureExposureMode, storedShutterPriorityNanos())
         controller.setZslReactionLatencyMs(lensPreferences().getInt(KEY_ZSL_REACTION_LATENCY_MS, 0))
         controller.setZslHybridTopup(lensPreferences().getBoolean(KEY_ZSL_HYBRID_TOPUP, true))
         applyIspPreviewSettings()
@@ -848,9 +864,7 @@ class MainActivity : Activity() {
 
     /** onCreate stage: Photo/video mode toggle, gallery thumbnail and the quick panel. */
     private fun wireModeAndQuickControls(shutter: View) {
-        // Dedicated red dot below the quick-panel access: a MODE toggle, never
-        // part of the switcher. Tap = photo <-> video, long-press in video =
-        // exit back to photo too. Recording itself lives on the shutter ring.
+        // The small button switches photo/video modes. The central shutter records.
         findViewById<View>(R.id.videoRecordButton).apply {
             setOnClickListener {
                 if (!isVideoMode) enterVideoMode() else exitVideoMode()
@@ -862,6 +876,12 @@ class MainActivity : Activity() {
         }
         findViewById<View>(R.id.quickButton).setOnClickListener { toggleQuickControls() }
         val galleryThumb = findViewById<android.widget.ImageView>(R.id.galleryThumb)
+        val gallerySlot = findViewById<View>(R.id.captureGallerySlot)
+        val alignModeDial = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            modeButton.alignWithGallery(gallerySlot.width)
+        }
+        gallerySlot.addOnLayoutChangeListener(alignModeDial)
+        modeButton.addOnLayoutChangeListener(alignModeDial)
         galleryThumb.clipToOutline = true
         lastCapture = LastCaptureThumbnail(this) { _, _, thumb ->
             // Use the gallery glyph until a thumbnail is available.
@@ -1054,6 +1074,7 @@ class MainActivity : Activity() {
         manualAuto.setOnClickListener {
             cancelPendingSliderUpdate()
             activeProgramAxis?.let {
+                if (captureExposureMode == CaptureExposureMode.SHUTTER_PRIORITY) return@setOnClickListener
                 saveProgramProfile(programProfile().copy(lockMode = ProgramLockMode.NONE))
                 updateProgramChipStates()
                 setStatus("PROGRAM • BOTH AUTO")
@@ -1567,7 +1588,7 @@ class MainActivity : Activity() {
             val margins = child.layoutParams as ViewGroup.MarginLayoutParams
             contentHeight += child.measuredHeight + margins.topMargin + margins.bottomMargin
         }
-        val naturalPanelHeight = contentHeight.coerceAtLeast(dp(232))
+        val naturalPanelHeight = contentHeight.coerceAtLeast(resources.getDimensionPixelSize(R.dimen.capture_panel_min_height))
         var panelHeight = naturalPanelHeight
         // Square islands meet the preview exactly: they must not cover the
         // picture, or the visible field of view is smaller than the saved one.
@@ -1801,11 +1822,8 @@ class MainActivity : Activity() {
         if (!::histogramView.isInitialized || !::waveformView.isInitialized ||
             !::manualPanel.isInitialized || !::quickPanel.isInitialized) return
         val quarterTurn = deviceOrientationDegrees == 90 || deviceOrientationDegrees == 270
-        // One seat in every mode: above the measured panel (whose 232dp
-        // minimum the old fixed video override never cleared — the scope hid
-        // behind the opaque panel in video and peeked out "cut" in landscape).
-        val panelHeight =
-            findViewById<View>(R.id.controlPanel).height.takeIf { it > 0 } ?: dp(232)
+        val panelHeight = findViewById<View>(R.id.controlPanel).height.takeIf { it > 0 }
+            ?: resources.getDimensionPixelSize(R.dimen.capture_panel_min_height)
         val floatingPanel = when {
             manualPanel.visibility == View.VISIBLE -> manualPanel
             quickPanel.visibility == View.VISIBLE -> quickPanel
@@ -2335,11 +2353,7 @@ class MainActivity : Activity() {
         aeLockButton.visibility = View.VISIBLE
         recordingTools.stop()
         recordingTools.hide()
-        // The video light never follows the user back into photo.
-        if (videoTorchOn) {
-            videoTorchOn = false
-            controller.setTorchEnabled(false)
-        }
+        videoTorchOn = false
         updateQuickControls()
         guideOverlay.videoActive = false
         findViewById<View>(R.id.shutter).background = getDrawable(R.drawable.shutter_core)
@@ -2368,10 +2382,7 @@ class MainActivity : Activity() {
 
     /** Floating scope re-seats above the capture panel on video transitions. */
     private fun repositionScopeForVideo() {
-        // One seat in every mode (see seatScopeSlot): the old fixed 150dp
-        // video override sat inside the 232dp-minimum panel, hiding the scope
-        // behind it. The panel height settles async after the chrome flips,
-        // so re-seat again after layout in both directions.
+        // Re-seat after layout so the scope follows the capture panel in both modes.
         seatScopeSlot()
         activeScopeView().post { if (!isFinishing && !isDestroyed) seatScopeSlot() }
     }
@@ -2381,11 +2392,11 @@ class MainActivity : Activity() {
         val button = findViewById<View>(R.id.videoRecordButton) ?: return
         when {
             videoRecording -> {
-                button.background = getDrawable(R.drawable.record_active)
+                button.background = android.graphics.drawable.InsetDrawable(getDrawable(R.drawable.record_active), dp(4))
                 button.contentDescription = "Recording. Tap to go back to photo after stopping."
             }
             isVideoMode -> {
-                button.background = getDrawable(R.drawable.record_ready)
+                button.background = android.graphics.drawable.InsetDrawable(getDrawable(R.drawable.record_ready), dp(4))
                 button.contentDescription =
                     "${if (encodedVideoEnabled) "Encoded Video" else "RAW Video"} mode on. Tap to go back to photo."
             }
@@ -3699,8 +3710,36 @@ class MainActivity : Activity() {
             exitVideoMode()
             return
         }
-        val modes = CaptureExposureMode.entries
-        applyCaptureExposureMode(modes[(captureExposureMode.ordinal + step + modes.size) % modes.size])
+        val modes = CaptureExposureMode.dialOrder
+        val index = modes.indexOf(captureExposureMode)
+        val next = (index + step).mod(modes.size)
+        if (modes[next] != CaptureExposureMode.SHUTTER_PRIORITY || controller.shutterPriorityRange() != null) {
+            applyCaptureExposureMode(modes[next])
+            return
+        }
+
+        val fallback = modes[(next + if (step < 0) -1 else 1).mod(modes.size)]
+        when (val readout = redmiRootMode()) {
+            LapisRootProfile.Mode.DCG14, LapisRootProfile.Mode.CROP_2X_DSG -> {
+                val readoutName = readout.label.substringBefore(" · ")
+                RawLensDialogBuilder(this)
+                    .setTitle("Shutter priority")
+                    .setMessage("$readoutName requires automatic exposure. Switch to the 12.5 MP readout to set shutter speed in S.")
+                    .setPositiveButton("Switch to 12.5 MP") { _, _ ->
+                        shutterPriorityAfterReadoutSwitch = true
+                        controller.selectLens("0", LapisRootProfile.Mode.NORMAL.argument)
+                    }
+                    .setNegativeButton("Continue to ${fallback.dialMark}") { _, _ ->
+                        applyCaptureExposureMode(fallback)
+                    }
+                    .show()
+            }
+            else -> {
+                applyCaptureExposureMode(fallback)
+                Toast.makeText(this, "Shutter priority requires manual sensor control on this lens.",
+                    Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     private fun cycleCaptureFormat() {
@@ -3859,6 +3898,14 @@ class MainActivity : Activity() {
     internal fun applyCaptureExposureMode(mode: CaptureExposureMode) {
         // Photo-mode editors must not activate PROGRAM/ZSL or rewrite photo preferences in video.
         if (isVideoMode) return
+        shutterPriorityAfterReadoutSwitch = false
+        val shutterPriorityNanos = if (mode == CaptureExposureMode.SHUTTER_PRIORITY) {
+            if (controller.shutterPriorityRange() == null) {
+                setStatus("SHUTTER PRIORITY UNAVAILABLE ON THIS LENS")
+                return
+            }
+            storedShutterPriorityNanos()
+        } else null
         // A RAW gap holds the last scope frame until new sensor samples arrive.
         if (::histogramView.isInitialized && histogramEnabled) {
             rawScopeLive = false
@@ -3872,23 +3919,26 @@ class MainActivity : Activity() {
             lensPreferences().edit().putBoolean(KEY_BURST_CRAW_ENABLED, false).apply()
             modeBeforeBurst = null
         }
-        val dynamic = dynamicExposureSettings().copy(enabled = mode == CaptureExposureMode.PROGRAM)
+        val dynamic = dynamicExposureSettings().copy(enabled = mode.usesProgramAe)
         lensPreferences().edit()
             .putInt(KEY_CAPTURE_EXPOSURE_MODE, mode.ordinal)
             .putBoolean(KEY_RAW_ZSL, mode == CaptureExposureMode.ZSL)
             .putBoolean(KEY_DYNAMIC_EXPOSURE, dynamic.enabled)
             .apply()
         closeFloatingPanels()
-        controller.setCaptureExposureMode(mode)
+        controller.setCaptureExposureMode(mode, shutterPriorityNanos)
+        if (mode.usesProgramAe) controller.setProgramAeProfile(programProfile())
         if (mode == CaptureExposureMode.PROGRAM) {
-            // Ensure the live loop uses this lens's profile (migrated on first entry).
-            controller.setProgramAeProfile(programProfile())
-            isoControl.postDelayed({ showProgramPanelHintOnce() }, 400L)
+            isoControl.postDelayed({
+                if (captureExposureMode == CaptureExposureMode.PROGRAM && !isVideoMode) showProgramPanelHintOnce()
+            }, 400L)
         }
+        refreshExposureAutoIndicators()
         modeButton.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         setStatus(when (mode) {
             CaptureExposureMode.AUTO -> "AUTO AE"
             CaptureExposureMode.PROGRAM -> "PROGRAM"
+            CaptureExposureMode.SHUTTER_PRIORITY -> "SHUTTER PRIORITY • TAP SS TO SET SPEED"
             CaptureExposureMode.ZSL -> "ZSL"
             CaptureExposureMode.MANUAL -> "MANUAL"
         })
@@ -3900,6 +3950,10 @@ class MainActivity : Activity() {
         // While rolling the recorder owns the sensor: same tile, live take request.
         if (isVideoMode) {
             showManualControl(ManualControl.ISO)
+            return
+        }
+        if (captureExposureMode == CaptureExposureMode.SHUTTER_PRIORITY) {
+            setStatus("SHUTTER PRIORITY • ISO AUTO")
             return
         }
         if (captureExposureMode == CaptureExposureMode.PROGRAM) {
@@ -3915,7 +3969,7 @@ class MainActivity : Activity() {
             showManualControl(ManualControl.SHUTTER)
             return
         }
-        if (captureExposureMode == CaptureExposureMode.PROGRAM) {
+        if (captureExposureMode.usesProgramAe) {
             showProgramShift(isIso = false)
             return
         }
@@ -3931,6 +3985,10 @@ class MainActivity : Activity() {
         // PROGRAM locks need the live preview loop; while rolling use the take request instead.
         if (isVideoMode) {
             setStatus("PROGRAM IS PHOTO ONLY")
+            return
+        }
+        if (captureExposureMode == CaptureExposureMode.SHUTTER_PRIORITY) {
+            if (isIso) setStatus("SHUTTER PRIORITY • ISO AUTO") else showProgramShift(isIso = false)
             return
         }
         if (captureExposureMode != CaptureExposureMode.PROGRAM) {
@@ -4006,6 +4064,14 @@ class MainActivity : Activity() {
 
     internal val controllerIfReady: RawCameraController?
         get() = if (::controller.isInitialized) controller else null
+
+    private fun storedShutterPriorityNanos(): Long =
+        lensPreferences().getLong(KEY_SHUTTER_PRIORITY_NANOS, DEFAULT_SHUTTER_PRIORITY_NANOS)
+            .takeIf { it > 0L } ?: DEFAULT_SHUTTER_PRIORITY_NANOS
+
+    internal fun storeShutterPriorityNanos(nanos: Long) {
+        lensPreferences().edit().putLong(KEY_SHUTTER_PRIORITY_NANOS, nanos).apply()
+    }
 
     /** Per-lens PROGRAM profile with one-time migration from legacy global keys. */
     internal fun programProfile(): ProgramAeProfile {
@@ -4281,12 +4347,15 @@ class MainActivity : Activity() {
         val lock = runCatching { controller.getProgramAeProfile().lockMode }
             .getOrDefault(ProgramLockMode.NONE)
         val inProgram = captureExposureMode == CaptureExposureMode.PROGRAM
+        val inShutterPriority = !isVideoMode && captureExposureMode == CaptureExposureMode.SHUTTER_PRIORITY
         isoControl.contentDescription = when {
+            inShutterPriority -> "ISO automatic in shutter priority"
             !inProgram -> "ISO control"
             lock == ProgramLockMode.ISO_LOCK -> "ISO locked. Tap for slider, hold to release. Auto in slider releases both locks."
             else -> "ISO auto. Tap for ISO slider (locks ISO, shutter adjusts), hold to lock."
         }
         shutterControl.contentDescription = when {
+            inShutterPriority -> "Shutter speed. Tap to set speed."
             !inProgram -> "Shutter control"
             lock == ProgramLockMode.SHUTTER_LOCK -> "Shutter locked. Tap for slider, hold to release. Auto in slider releases both locks."
             else -> "Shutter auto. Tap for shutter slider (locks shutter, ISO adjusts), hold to lock."
@@ -4347,7 +4416,7 @@ class MainActivity : Activity() {
             PreviewPanelSwipe.Action.SETTINGS ->
                 when {
                     isVideoMode -> showSettings(SETTINGS_VIDEO_TAB)
-                    captureExposureMode == CaptureExposureMode.PROGRAM -> showSettings(SETTINGS_EXPOSURE_TAB)
+                    captureExposureMode.usesProgramAe -> showSettings(SETTINGS_EXPOSURE_TAB)
                     else -> showSettings()
                 }
         }
@@ -4565,7 +4634,7 @@ class MainActivity : Activity() {
         level.contentDescription =
             "Virtual horizon ${if (levelEnabled) "on" else "off"}. Tap to turn ${if (levelEnabled) "off" else "on"}."
         aeMeteringMode = controller.getAeMeteringMode()
-        if (captureExposureMode == CaptureExposureMode.PROGRAM) {
+        if (captureExposureMode.usesProgramAe) {
             val rawMetering = runCatching { controller.getProgramAeProfile().metering }
                 .getOrDefault(ProgramMetering.CENTER_WEIGHTED)
             aeMetering.text = "AE METER\n${programMeteringLabel(rawMetering)}"
@@ -4617,7 +4686,7 @@ class MainActivity : Activity() {
         ettr.alpha = if (ettrAvailable) 1f else 0.4f
         findViewById<TextView>(R.id.dLightingQuick).apply {
             visibility = if (!isVideoMode &&
-                (captureExposureMode == CaptureExposureMode.PROGRAM || ettrEnabled)) View.VISIBLE else View.GONE
+                (captureExposureMode.usesProgramAe || ettrEnabled)) View.VISIBLE else View.GONE
             val lighting = jpegOutputSettings().activeDLighting
             text = "D-LIGHTING\n${lighting.label.uppercase(Locale.US)}"
             contentDescription = "Active D-Lighting ${lighting.label}. Tap to cycle Off, Low, Normal, High, Extra High."
@@ -4809,6 +4878,7 @@ class MainActivity : Activity() {
         const val KEY_ETTR_HEADROOM_EV = "ettr_headroom_ev"
         const val KEY_ETTR_ISO_LIMIT = "ettr_iso_limit"
         const val KEY_CAPTURE_EXPOSURE_MODE = "capture_exposure_mode"
+        private const val KEY_SHUTTER_PRIORITY_NANOS = "shutter_priority_nanos"
         const val KEY_CAPTURE_FORMAT = "capture_format"
         const val KEY_VF_PREVIEW_MODE = "vf_preview_mode"
         const val KEY_VF_RESOLUTION = "vf_resolution"

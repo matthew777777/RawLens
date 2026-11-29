@@ -71,6 +71,31 @@ class ProgramAeSolverTest {
     }
 
     @Test
+    fun shutterPriorityOverridesProgramShutterBoundsButKeepsIsoLimits() {
+        val program = ProgramAeProfile(
+            isoMin = 200, isoMax = 1600, shutterMaxNanos = 16_000_000L,
+            lockMode = ProgramLockMode.ISO_LOCK, lockedIso = 400
+        )
+        val shutter = 250_000_000L
+        val priority = program.forShutterPriority(shutter)
+        val bounds = requireNotNull(
+            ProgramAeSolver.resolveLimits(priority, 100, 6400, 1_000_000L, 1_000_000_000L) {
+                error("The handheld limit does not apply to shutter priority")
+            }
+        )
+        for ((meteredIso, expectedIso) in listOf(100 to 200, 800 to 800, 6400 to 1600)) {
+            val result = AutoExposureBalance.applyProgram(
+                meteredIso, shutter, priority.balance, bounds, priority.lockMode,
+                priority.lockedIso, priority.lockedShutterNanos
+            )
+            assertEquals(shutter, result.shutterNanos)
+            assertEquals(expectedIso, result.iso)
+        }
+        assertEquals(ProgramLockMode.ISO_LOCK, program.lockMode)
+        assertEquals(16_000_000L, program.shutterMaxNanos)
+    }
+
+    @Test
     fun energyEntryPointPreservesExposure() {
         val energy = 100.0 * 20_000_000L
         val result = AutoExposureBalance.applyProgramEnergy(energy, 0.5f, limits)
