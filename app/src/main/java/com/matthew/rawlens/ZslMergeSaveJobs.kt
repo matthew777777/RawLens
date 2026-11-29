@@ -116,10 +116,12 @@ internal class HdrPlusZslSaveJob(private val context: Context, private val host:
                 ?: throw UnsupportedOperationException("HDR+ normalization metadata is missing")
             metadata.rawDevelopmentUnsupportedReason?.let { error(it) }
             val plane = frame.view()
+            val packed = PackedRawFormat.ofInt(plane.format) != null
             HdrPlusFrameInput(
                 frame = frame, metadata = metadata, result = frame.result,
                 layout = RawPlaneLayout(metadata.imageWidth, metadata.imageHeight,
-                    plane.rowStride, plane.pixelStride,
+                    if (packed) plane.width * Short.SIZE_BYTES else plane.rowStride,
+                    if (packed) Short.SIZE_BYTES else plane.pixelStride,
                     geometry.sensorOriginX, geometry.sensorOriginY),
                 normalization = normalization, crop = geometry.processingCrop
             )

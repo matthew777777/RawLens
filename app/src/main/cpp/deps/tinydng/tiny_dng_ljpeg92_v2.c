@@ -316,12 +316,12 @@ static inline int bitio_check_overrun(const bitio_t* bio) {
          bio->available_bits - consumed_bits > 7u;
 }
 
-// Fused Huffman + ssss-value decode with branchless sign-extension.
+// Fused Huffman and residual decode.
 // The LUT entry packs (mask << 6) | total, where mask = (1 << ssss) - 1 and
 // total = code_length + ssss, so ONE shift of the accumulator consumes the
 // code and its residual together and the residual mask comes straight from
 // the table (no per-sample `1 << ssss` recomputation; mask is 0 for
-// ssss == 0 with no special case).
+// ssss == 0). Bit 30 marks the symbol-only category 16.
 // Assumes nbits >= 32 (caller refilled) and maxbits <= 16 (total <= 32 fits
 // the pre-refill bits; the single `bb <<= total` is defined for total < 64).
 static inline int bitio_decode_diff(bitio_t* restrict bio,
@@ -339,6 +339,7 @@ static inline int bitio_decode_diff(bitio_t* restrict bio,
   int m = (int)(mask + 1u);  // m == 1 << ssss
   int half = m >> 1;
   int sign = ((int)resid - half) >> 31;     // 0 or -1
+  if (e & 0x40000000u) return -32768;     // Category 16 has no appended bits.
   return (int)resid + (sign & (1 - m));     // sign-extend JPEG-style
 }
 
@@ -429,8 +430,9 @@ static int build_huff_lut(const tdng_lj92_allocator* allocator, const u8* table,
     // from the table (total <= 32 fits 6 bits, mask <= 0xFFFF fits 16).
     {
       u32 sym = huffvals[hv];
-      hufflut[i++] =
-          ((sym ? ((1u << sym) - 1u) : 0u) << 6) | (u32)(bitsused + (int)sym);
+      hufflut[i++] = sym == 16
+          ? 0x40000000u | (u32)bitsused
+          : (((1u << sym) - 1u) << 6) | (u32)(bitsused + (int)sym);
     }
     rv++;
   }
@@ -2723,7 +2725,8 @@ static TDNG_ALWAYS_INLINE int enc_emit_diff_ssss(lje* self, int diff,
    * here had hist[ssss] > 0 and therefore a nonzero code (validated once in
    * encode_begin). No per-sample validity check on this hot path. */
   uint32_t e = self->emitlut[ssss];
-  if (ssss == 0) {
+  // Lossless JPEG codes -32768 with the category symbol alone.
+  if (ssss == 0 || ssss == 16) {
     enc_put_bits_raw(self, e >> 16, (int)(e & 0xFFFFu));
   } else {
     /* Fuse Huffman code + residual into ONE accumulator update:
@@ -3227,24 +3230,8 @@ static int enc_write_rows(lje* self, int row0, int row_count) {
         int Px = enc_px_from_neighbors(self->predictor, left, above, abovel,
                                        initpx, row, col);
         int diff = td_wrap_diff_u16((int)p, Px);
-        int ssss = enc_ssss(diff);
         thisrow[base + c] = p;
-
-        /* See enc_emit_diff: the scan pass guarantees a code exists. */
-        {
-          uint32_t e = self->emitlut[ssss];
-          if (ssss == 0) {
-            enc_put_bits_raw(self, e >> 16, (int)(e & 0xFFFFu));
-          } else {
-            uint32_t bits_val;
-            int len = (int)(e & 0xFFFFu);
-            if (diff < 0)
-              bits_val = (uint32_t)(diff + (1 << ssss) - 1);
-            else
-              bits_val = (uint32_t)diff;
-            enc_put_bits_raw(self, (e >> 16 << ssss) | bits_val, len + ssss);
-          }
-        }
+        enc_emit_diff(self, diff);
 
         if (--self->scan_remain == 0) {
           self->pix += self->skipLength;

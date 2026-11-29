@@ -397,13 +397,25 @@ class HdrPlusMerge(context: Context) {
      * (black/white travel separately, exactly like the upstream ring views).
      */
     private fun packFrame(frame: FrameInput, index: Int): ByteBuffer {
-        val planeBuffer = frame.pixels
-            ?: frame.image?.planes?.single()?.buffer
+        val plane = frame.image?.planes?.single()
+        val planeBuffer = frame.pixels ?: plane?.buffer
             ?: throw IllegalStateException("HDR+ frame $index has no pixels")
         val input = planeBuffer.duplicate().order(ByteOrder.nativeOrder())
         val dataOrigin = input.position()
         val layout = frame.layout
         val crop = frame.crop
+        val packed = frame.image?.let { PackedRawFormat.ofInt(it.format) }
+        if (packed != null) {
+            val out = HdrPlusVulkan.allocBuffer(crop.width.toLong() * crop.height * U16_BYTES)
+            try {
+                RawPackedUnpacker.unpackNativeCodes(input, layout.width, layout.height,
+                    requireNotNull(plane).rowStride, packed, out, crop)
+                return out
+            } catch (failure: Throwable) {
+                HdrPlusVulkan.freeBuffer(out)
+                throw failure
+            }
+        }
         val lastIndex = dataOrigin +
             (crop.top + crop.height - 1).toLong() * layout.rowStride +
             (crop.left + crop.width - 1).toLong() * layout.pixelStride

@@ -543,14 +543,10 @@ class RawDevelopmentCoordinator(context: Context) {
                 quadRowStride, requireNotNull(metadata.rawPlanePixelStride),
                 geometry.sensorOriginX, geometry.sensorOriginY)
         } else {
-            val shorts = RawPackedUnpacker.decodePlaneToShorts(
-                rawPlane, metadata.imageWidth, metadata.imageHeight, quadRowStride, 0,
-                quadPacked, ByteOrder.nativeOrder()
-            )
-            val bytes = ByteBuffer.allocateDirect(shorts.size * 2).order(ByteOrder.nativeOrder())
-            bytes.asShortBuffer().put(shorts)
-            bytes.rewind()
-            quadPlane = bytes
+            val width = metadata.imageWidth
+            val height = metadata.imageHeight
+            quadPlane = ByteBuffer.allocateDirect(Math.multiplyExact(Math.multiplyExact(width, height), Short.SIZE_BYTES))
+            RawPackedUnpacker.unpackNativeCodes(rawPlane, width, height, quadRowStride, quadPacked, quadPlane)
             quadLayout = RawPlaneLayout(metadata.imageWidth, metadata.imageHeight,
                 metadata.imageWidth * 2, 2,
                 geometry.sensorOriginX, geometry.sensorOriginY)

@@ -9,11 +9,14 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.DngCreator
 import android.media.Image
+import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.OutputStream
 import java.nio.ByteOrder
 
 /**
@@ -54,17 +57,9 @@ class DngSaver(private val context: Context) {
         val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
             ?: throw IOException("Could not create HDR DNG media entry")
         try {
-            // JXL only covers the 16-bit CFA path (the JNI encode is
-            // uint16-grayscale): float merges stay uncompressed, and unlike
-            // the single-frame fallback there is no platform writer for
-            // merges, so merged JXL files carry GPS in their own GPS IFD.
-            if (!sixteenBit && dngCompression == DngCompression.JXL) {
-                Log.w(LOG_TAG, "JXL DNG compression needs the 16-bit merged path; " +
-                    "$resolvedName stays uncompressed")
-            }
             val mergedCompression =
                 if (sixteenBit) dngCompression else DngCompression.UNCOMPRESSED
-            resolver.openOutputStream(uri, "w")?.use {
+            openDngOutput(uri, mergedCompression)?.use {
                 if (sixteenBit) HdrPlusDngWriter.write(it, cfa, metadata, gps,
                     captureTimeMillis = captureId, provenance = hdrPlusProvenance,
                     compression = mergedCompression)
@@ -82,12 +77,10 @@ class DngSaver(private val context: Context) {
     }
 
     /**
-     * @param dngCompression JXL stores the single-frame mosaic losslessly as
-     * a JPEG XL codestream (DNG 1.7, Compression 52546 — the iPhone ProRAW
-     * flavor). Applies to the single-frame path only: packed frames and
-     * merged DNGs stay uncompressed. JXL forces the TinyDNG backend (the
-     * platform writer cannot emit 52546). Capture/GPS directories are appended
-     * before publication for both backends.
+     * @param dngCompression Selects the encoding for integer CFA samples.
+     * Both compressed formats use TinyDNG. Lossless JPEG also supports
+     * packed frames by unpacking the native sensor codes to 16-bit storage.
+     * Capture and GPS directories are appended before publication.
      */
     @Throws(IOException::class)
     internal fun save(
@@ -165,33 +158,29 @@ class DngSaver(private val context: Context) {
             DngWriterBackend.TINY_DNG
         } else backend
 
-        // Packed frames cannot enter either Image-direct writer (DngCreator
-        // and the native writer assume 16-bit planes): they unpack to CFA
-        // first and save through the 16-bit HDR+ writer, which keeps GPS.
-        // White/black levels stay format-independent Camera2 sensor
-        // properties, so the same metadata normalizes both containers.
+        // Lossless JPEG stores the native codes of packed frames. The
+        // original packed export path uses the 16-bit HDR+ writer.
         val packedFormat = PackedRawFormat.ofInt(view.format)
         if (dngCompression == DngCompression.JXL && packedFormat != null) {
             Log.w(LOG_TAG, "JXL DNG compression needs the single-frame path; " +
                 "packed frame $displayName stays uncompressed")
         }
-        val useJxl = dngCompression == DngCompression.JXL && packedFormat == null &&
-            effectiveBackend != DngWriterBackend.SHADED_FLOAT
-        val compressionBackend = if (useJxl && effectiveBackend != DngWriterBackend.TINY_DNG) {
-            Log.i(LOG_TAG, "JXL DNG compression forces TinyDNG backend for $displayName")
+        val compression = when {
+            effectiveBackend == DngWriterBackend.SHADED_FLOAT -> DngCompression.UNCOMPRESSED
+            packedFormat != null && dngCompression == DngCompression.JXL -> DngCompression.UNCOMPRESSED
+            else -> dngCompression
+        }
+        val compressionBackend = if (compression != DngCompression.UNCOMPRESSED) {
             DngWriterBackend.TINY_DNG
         } else effectiveBackend
         try {
             val actualBackend = if (effectiveBackend == DngWriterBackend.SHADED_FLOAT) {
-                if (dngCompression == DngCompression.JXL) {
-                    Log.i(LOG_TAG, "Shading compatibility DNG uses uncompressed float samples")
-                }
                 resolver.openOutputStream(uri, "w")?.use { output ->
                     ShadedFloatDngWriter.write(output,requireNotNull(view.buffer),view.rowStride,view.pixelStride,
                         view.format,metadata,overrides,gps,captureId)
                 } ?: throw IOException("Could not open DNG output stream")
                 DngWriterBackend.SHADED_FLOAT
-            } else if (packedFormat != null) {
+            } else if (packedFormat != null && compression != DngCompression.LOSSLESS_JPEG) {
                 savePackedCfa(uri, view, metadata, gps, overrides, displayName)
                 DngWriterBackend.TINY_DNG
             } else when (compressionBackend) {
@@ -203,8 +192,10 @@ class DngSaver(private val context: Context) {
                 }
 
                 DngWriterBackend.TINY_DNG -> {
-                    resolver.openOutputStream(uri, "w")?.use { output ->
-                        NativeDngWriter.write(output, view, metadata, result, overrides, jxl = useJxl)
+                    openDngOutput(uri, compression)?.use { output ->
+                        NativeDngWriter.write(output, view, metadata, result, overrides,
+                            jxl = compression == DngCompression.JXL,
+                            losslessJpeg = compression == DngCompression.LOSSLESS_JPEG)
                     } ?: throw IOException("Could not open DNG output stream")
                     DngWriterBackend.TINY_DNG
                 }
@@ -246,7 +237,7 @@ class DngSaver(private val context: Context) {
             }
             Log.i(LOG_TAG, "DNG requestedBackend=$backend actualBackend=$actualBackend" +
                 (packedFormat?.let { " packed=${it.name}" } ?: "") +
-                (if (useJxl) " compression=jxl" else "") + " saved=$displayName")
+                " compression=${compression.preferenceValue}" + " saved=$displayName")
             return displayName
         } catch (failure: Exception) {
             resolver.delete(uri, null, null)
@@ -280,6 +271,15 @@ class DngSaver(private val context: Context) {
         if (!overrides.isEmpty()) {
             runCatching { DngMetadataPatcher.apply(context, uri, overrides) }
                 .onFailure { Log.w(LOG_TAG, "Packed DNG calibration patch skipped for $displayName", it) }
+        }
+    }
+
+    private fun openDngOutput(uri: Uri, compression: DngCompression): OutputStream? {
+        val resolver = context.contentResolver
+        return if (compression == DngCompression.LOSSLESS_JPEG) {
+            resolver.openFileDescriptor(uri, "rw")?.let { ParcelFileDescriptor.AutoCloseOutputStream(it) }
+        } else {
+            resolver.openOutputStream(uri, "w")
         }
     }
 

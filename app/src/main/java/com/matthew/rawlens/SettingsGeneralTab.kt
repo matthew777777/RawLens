@@ -169,13 +169,25 @@ internal fun MainActivity.showGeneralSettings(p: SettingsPage) {
         })
         content.addView(TextView(this).apply {
             tag = "settings-description"
-            text = "JXL stores the mosaic losslessly (DNG 1.7, like iPhone ProRAW) at roughly half the size. " +
+            text = "Lossless JPEG uses standard DNG compression for Bayer DNGs, including packed captures and 16-bit HDR+ merges. " +
+                "JXL stores the mosaic losslessly (DNG 1.7, like iPhone ProRAW) at roughly half the size. " +
                 "Needs Lightroom / Adobe DNG Converter 16+ or Apple Photos — darktable and most LibRaw tools cannot read JXL DNGs yet. " +
-                "Single-frame and HDR+ merged DNGs; packed and float/linear merges stay uncompressed. " +
-                "Single-frame GPS files stay uncompressed to preserve location; merged JXL keeps GPS."
+                "Single-frame and HDR+ merged DNGs; packed, float, and linear DNGs do not use JXL. " +
+                "Both compression formats preserve capture location."
             setTextColor(getColor(R.color.text_secondary))
             textSize = 11f
         })
+
+        content.addView(SettingsSwitch(this).apply {
+            text = "Lossless compression for linear DNGs"
+            isChecked = lensPreferences().getBoolean(LinearRgbDngSaver.KEY_LOSSLESS_JPEG, false)
+            setOnCheckedChangeListener { _, checked ->
+                lensPreferences().edit().putBoolean(LinearRgbDngSaver.KEY_LOSSLESS_JPEG, checked).apply()
+            }
+        })
+        content.addView(sectionDesc(
+            "Uses lossless JPEG for MFSR and LK-R Lite DNGs. Leave off for the widest RAW editor compatibility."
+        ))
 
         content.addView(sectionTitle("Viewfinder"))
         content.addView(Button(this).apply {

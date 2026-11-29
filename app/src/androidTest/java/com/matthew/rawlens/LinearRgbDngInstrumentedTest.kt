@@ -51,6 +51,45 @@ class LinearRgbDngInstrumentedTest {
         }
     }
 
+    @Test fun losslessTilesPreserveRgb16AndHdrMetadata() {
+        val width = 35
+        val height = 33
+        val white = 2f
+        // The first JPEG predictor is 32768. A zero code exercises the
+        // special category-16 residual, and both tile edges need padding.
+        val samples = FloatArray(width * height * 3) { i ->
+            if (i < 3) -1f else (i % 131) / 70f
+        }
+        val cache = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
+        val plain = File.createTempFile("rawlens-linear-plain", ".dng", cache)
+        val compressed = File.createTempFile("rawlens-linear-lossless", ".dng", cache)
+        try {
+            for (file in listOf(plain, compressed)) {
+                FileOutputStream(file).use { output ->
+                    LinearRgbDngWriter.writeStriped(
+                        output, width, height, metadata(), provenance(),
+                        stripRows = 16, white = white, losslessJpeg = file == compressed
+                    ) { startY, rows, band ->
+                        val start = startY * width * 3
+                        samples.copyInto(band, endIndex = start + rows * width * 3, startIndex = start)
+                    }
+                }
+            }
+            val tags = DngImportReader.readTags(compressed)
+            assertEquals(7.0, tags.getValue(259).single(), 0.0)
+            assertEquals(34892.0, tags.getValue(262).single(), 0.0)
+            assertEquals(1.0, tags.getValue(50730).single(), 0.0)
+            val expected = DngImportReader.read(plain)
+            val actual = DngImportReader.read(compressed)
+            assertEquals(width, actual.width)
+            assertEquals(height, actual.height)
+            assertEquals(expected.rgb, actual.rgb)
+        } finally {
+            plain.delete()
+            compressed.delete()
+        }
+    }
+
     @Test fun provenanceOrientationAndScalingSurvive() {
         val w = 64; val h = 48
         val bytes = writeRead(

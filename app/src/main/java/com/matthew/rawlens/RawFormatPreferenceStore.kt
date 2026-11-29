@@ -6,7 +6,7 @@ package com.matthew.rawlens
 import android.content.Context
 
 /**
- * Per-lens RAW stream format preference (`"RAW10"` / `"RAW12"`).
+ * Per-lens RAW stream format preference.
  * Absent means auto, which is `RAW_SENSOR`: packed capture is strictly
  * opt-in per lens, never a default. Unknown names read back as auto, so
  * stale choices can never wedge a session.

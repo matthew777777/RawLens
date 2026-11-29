@@ -8,7 +8,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DngImportReaderTest {
-    private fun fixture(cycle: Boolean=false): File {
+    private fun fixture(cycle: Boolean=false, rawOrientation: Int? = null): File {
         val root=TiffFields().apply {
             longs(256,4);longs(257,3);shorts(262,2);shorts(274,6)
             bytes(50706,byteArrayOf(1,4,0,0));rationals(50728,doubleArrayOf(.5,1.0,.7))
@@ -19,6 +19,7 @@ class DngImportReaderTest {
         root.longs(330,if(cycle) 8 else subOffset)
         val sub=TiffFields().apply {
             longs(256,32);longs(257,24);shorts(262,32803);shorts(277,1)
+            rawOrientation?.let { shorts(274,it) }
             shorts(33421,2,2);bytes(33422,byteArrayOf(0,1,1,2))
         }
         val b=ByteBuffer.allocate(2048).order(ByteOrder.LITTLE_ENDIAN)
@@ -47,6 +48,12 @@ class DngImportReaderTest {
             assertEquals(9,tags.getValue(50721).size)
         } finally { f.delete() }
     }
+    @Test fun fileOrientationWinsOverConflictingRawSubIfdOrientation() {
+        val f = fixture(rawOrientation = 1)
+        try { assertEquals(6.0, DngImportReader.readTags(f).getValue(274)[0], 0.0) }
+        finally { f.delete() }
+    }
+
     @Test fun rejectsDirectoryCyclesBeforeReadingPixels() {
         val f=fixture(cycle=true)
         try { assertThrows(IllegalArgumentException::class.java) { DngImportReader.readTags(f) } }

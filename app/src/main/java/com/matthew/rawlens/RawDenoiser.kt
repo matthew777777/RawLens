@@ -163,10 +163,9 @@ class RawDenoiser(context: Context) : Closeable {
                 source = rawPlane.slice().order(ByteOrder.nativeOrder())
                 sourceLayout = RawPlaneLayout(w, h, stride, 2, geometry.sensorOriginX, geometry.sensorOriginY)
             } else {
-                val shorts = RawPackedUnpacker.decodePlaneToShorts(rawPlane, w, h,
-                    metadata.rawPlaneRowStride ?: return null, 0, packed, ByteOrder.nativeOrder())
-                source = ByteBuffer.allocateDirect(shorts.size * 2).order(ByteOrder.nativeOrder())
-                source.asShortBuffer().put(shorts)
+                val stride = metadata.rawPlaneRowStride ?: return null
+                source = ByteBuffer.allocateDirect(Math.multiplyExact(Math.multiplyExact(w, h), Short.SIZE_BYTES))
+                RawPackedUnpacker.unpackNativeCodes(rawPlane, w, h, stride, packed, source)
                 sourceLayout = RawPlaneLayout(w, h, w * 2, 2, geometry.sensorOriginX, geometry.sensorOriginY)
             }
             if (!source.isDirect) return null

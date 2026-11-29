@@ -134,9 +134,9 @@ Java_com_matthew_rawlens_NativeDngWriter_writeNative(
 }
 
 /* ------------------------------------------------------------------ */
-/* TinyDngImageWriter: header-first streaming for the merged-output     */
-/* writers (linear RGB, mosaic CFA, float CFA). One open, N appends and */
-/* one close per file; strips arrive as quantized little-endian bytes.  */
+/* TinyDngImageWriter: streamed bands for merged-output DNGs.           */
+/* One open, N appends and one close per file. Quantized little-endian  */
+/* bands become uncompressed strips or lossless JPEG tiles.           */
 /* Single-threaded per handle: the JNIEnv is captured at open.         */
 /* ------------------------------------------------------------------ */
 
@@ -147,9 +147,14 @@ struct ImageHandle {
     tinydng_writer* writer = nullptr;
     jobject output = nullptr; /* global ref */
     jmethodID writeMethod = nullptr;
+    jobject channel = nullptr; /* global ref, for lossless JPEG */
+    jmethodID seekMethod = nullptr;
     JNIEnv* env = nullptr;
     uint64_t pos = 0;
-    uint32_t nextStrip = 0;
+    uint64_t size = 0;
+    uint32_t height = 0;
+    uint32_t rowsPerBand = 0;
+    uint64_t rowBytes = 0;
     bool finished = false;
 };
 
@@ -161,8 +166,15 @@ void throwIo(JNIEnv* env, const char* what) {
 
 size_t imageSinkWrite(tinydng_write_io* io, uint64_t off, const void* data, size_t len) {
     auto* h = static_cast<ImageHandle*>(io->backend);
-    if (off != h->pos) return 0; /* header-first must stay sequential */
     JNIEnv* env = h->env;
+    if (env->ExceptionCheck()) return 0;
+    if (off != h->pos) {
+        if (!h->channel) return 0;
+        jobject result = env->CallObjectMethod(h->channel, h->seekMethod, static_cast<jlong>(off));
+        if (result) env->DeleteLocalRef(result);
+        if (env->ExceptionCheck()) return 0;
+        h->pos = off;
+    }
     /* Chunked handoff: one modest Java array per sink write. */
     static constexpr size_t kChunk = 256 * 1024;
     size_t done = 0;
@@ -178,13 +190,13 @@ size_t imageSinkWrite(tinydng_write_io* io, uint64_t off, const void* data, size
         done += static_cast<size_t>(n);
     }
     env->DeleteLocalRef(chunk);
-    if (done != len) return done;
-    h->pos += len;
-    return len;
+    h->pos += done;
+    h->size = std::max(h->size, h->pos);
+    return done;
 }
 
 uint64_t imageSinkSize(tinydng_write_io* io) {
-    return static_cast<ImageHandle*>(io->backend)->pos;
+    return static_cast<ImageHandle*>(io->backend)->size;
 }
 
 void destroyHandle(ImageHandle* h) {
@@ -196,10 +208,9 @@ void destroyHandle(ImageHandle* h) {
         tinydng_writer_finish(h->writer, &err);
         h->writer = nullptr;
     }
-    if (h->ctx) {
-        if (h->env && h->output) h->env->DeleteGlobalRef(h->output);
-        tinydng_context_destroy(h->ctx);
-    }
+    if (h->output) h->env->DeleteGlobalRef(h->output);
+    if (h->channel) h->env->DeleteGlobalRef(h->channel);
+    if (h->ctx) tinydng_context_destroy(h->ctx);
     delete h;
 }
 
@@ -250,7 +261,7 @@ Java_com_matthew_rawlens_TinyDngImageWriter_nativeOpen(
     jint sampleFormat, jint photometric, jint rowsPerStrip,
     jintArray descriptors, jobjectArray payloads,
     jintArray exifDescriptors, jobjectArray exifPayloads,
-    jintArray gpsDescriptors, jobjectArray gpsPayloads, jobject output) {
+    jintArray gpsDescriptors, jobjectArray gpsPayloads, jobject output, jobject channel) {
     std::unique_ptr<ImageHandle> handle(new (std::nothrow) ImageHandle());
     try {
         if (!handle) throw std::runtime_error("Out of memory");
@@ -271,6 +282,15 @@ Java_com_matthew_rawlens_TinyDngImageWriter_nativeOpen(
         if (!handle->output) throw std::runtime_error("Output global ref failed");
         handle->writeMethod = write;
         handle->env = env;
+        if (channel) {
+            jclass channelClass = env->FindClass("java/nio/channels/FileChannel");
+            if (!channelClass) throw std::runtime_error("FileChannel unavailable");
+            handle->seekMethod = env->GetMethodID(channelClass, "position", "(J)Ljava/nio/channels/FileChannel;");
+            env->DeleteLocalRef(channelClass);
+            if (!handle->seekMethod) throw std::runtime_error("FileChannel.position unavailable");
+            handle->channel = env->NewGlobalRef(channel);
+            if (!handle->channel) throw std::runtime_error("Channel global ref failed");
+        }
         tinydng_error error{};
         handle->ctx = tinydng_context_create(nullptr, &error);
         if (!handle->ctx) throw std::runtime_error(error.message);
@@ -289,10 +309,21 @@ Java_com_matthew_rawlens_TinyDngImageWriter_nativeOpen(
         image.gps_field_count = gpsFields.size();
         tinydng_write_options options{};
         options.as_dng = 1;
-        options.compression = 1;
-        options.header_first = 1;
+        options.compression = channel ? TINYDNG_COMPRESSION_NEW_JPEG : TINYDNG_COMPRESSION_NONE;
+        options.header_first = channel ? 0 : 1;
         tinydng_tiling tiling{};
-        tiling.rows_per_strip = static_cast<uint32_t>(rowsPerStrip);
+        handle->height = static_cast<uint32_t>(height);
+        handle->rowsPerBand = static_cast<uint32_t>(rowsPerStrip);
+        handle->rowBytes = static_cast<uint64_t>(width) * spp * (bps / 8);
+        if (channel) {
+            // LibRaw's lossless JPEG DNG loader expects tiles for multiple segments.
+            if (width > 65520 || width % 16 != 0 || rowsPerStrip > 65520 || rowsPerStrip % 16 != 0)
+                throw std::runtime_error("Invalid lossless JPEG DNG tile dimensions");
+            tiling.tile_width = static_cast<uint32_t>(width);
+            tiling.tile_length = handle->rowsPerBand;
+        } else {
+            tiling.rows_per_strip = handle->rowsPerBand;
+        }
         tinydng_write_io sink{};
         sink.write = imageSinkWrite;
         sink.size = imageSinkSize;
@@ -317,15 +348,17 @@ Java_com_matthew_rawlens_TinyDngImageWriter_nativeAppend(
         if (!h || h->finished) throw std::runtime_error("Writer handle is closed");
         if (!strip) throw std::runtime_error("Null strip bytes");
         const jsize length = env->GetArrayLength(strip);
-        if (length <= 0) throw std::runtime_error("Empty strip");
+        const uint64_t start = static_cast<uint64_t>(stripIndex) * h->rowsPerBand;
+        if (stripIndex < 0 || start >= h->height ||
+            static_cast<uint64_t>(length) != h->rowBytes * std::min<uint64_t>(h->rowsPerBand, h->height - start))
+            throw std::runtime_error("Image band size does not match DNG geometry");
         std::vector<uint8_t> bytes(static_cast<size_t>(length));
         env->GetByteArrayRegion(strip, 0, length, reinterpret_cast<jbyte*>(bytes.data()));
         if (env->ExceptionCheck()) return;
         tinydng_error error{};
-        if (tinydng_writer_write_strip(h->writer, static_cast<uint32_t>(stripIndex),
-                                       bytes.data(), &error) != TINYDNG_OK)
+        const auto writeBand = h->channel ? tinydng_writer_write_tile : tinydng_writer_write_strip;
+        if (writeBand(h->writer, static_cast<uint32_t>(stripIndex), bytes.data(), &error) != TINYDNG_OK)
             throw std::runtime_error(error.message);
-        h->nextStrip++;
     } catch (const std::exception& error) {
         throwIo(env, error.what());
     }
@@ -343,13 +376,7 @@ Java_com_matthew_rawlens_TinyDngImageWriter_nativeClose(
         st = tinydng_writer_finish(h->writer, &error);
         h->writer = nullptr;
     }
-    if (h->ctx) {
-        if (h->output) env->DeleteGlobalRef(h->output);
-        h->output = nullptr;
-        tinydng_context_destroy(h->ctx);
-        h->ctx = nullptr;
-    }
-    delete h;
+    destroyHandle(h);
     if (st != TINYDNG_OK) throwIo(env, error.message);
 }
 

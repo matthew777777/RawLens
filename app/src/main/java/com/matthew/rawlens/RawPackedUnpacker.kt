@@ -6,26 +6,11 @@ package com.matthew.rawlens
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/**
- * Densely packed Bayer formats from `StreamConfigurationMap`, decoded to
- * 16-bit sample codes (left-justified) that the rest of the pipeline
- * consumes exactly like `RAW_SENSOR` planes.
- *
- * Layouts follow the `ImageFormat` documentation: RAW10 packs 4 pixels into
- * 5 bytes, RAW12 packs 2 pixels into 3 bytes (top 8 bits first, low bits
- * shared in the trailing byte). Pixel stride is always 0; rows may carry
- * padding past the packed pixels.
- *
- * RAW14 (API 37, value 44) is refused: confirmed so far is 4 pixels per
- * 7 bytes with the top 8 bits in bytes 0..3, width multiple of 4, even
- * height, stride 0 — but the published documentation references a
- * low-bits table it does not ship, so which bits of bytes 4..6 hold
- * each pixel's low 6 bits is unpublished. Implement only with a
- * same-scene parity proof against `RAW_SENSOR` on device.
- */
+/** Densely packed Bayer formats advertised by Camera2. */
 enum class PackedRawFormat(val bitsPerPixel: Int) {
     RAW10(10),
-    RAW12(12);
+    RAW12(12),
+    RAW14(14);
 
     /** Packed data bytes per row, excluding padding. */
     fun packedRowBytes(width: Int): Int = width * bitsPerPixel / 8
@@ -34,6 +19,7 @@ enum class PackedRawFormat(val bitsPerPixel: Int) {
     fun toImageFormat(): Int = when (this) {
         RAW10 -> android.graphics.ImageFormat.RAW10
         RAW12 -> android.graphics.ImageFormat.RAW12
+        RAW14 -> IMAGE_FORMAT_RAW14
     }
 
     companion object {
@@ -41,13 +27,14 @@ enum class PackedRawFormat(val bitsPerPixel: Int) {
         fun ofInt(format: Int): PackedRawFormat? = when (format) {
             android.graphics.ImageFormat.RAW10 -> RAW10
             android.graphics.ImageFormat.RAW12 -> RAW12
+            IMAGE_FORMAT_RAW14 -> RAW14
             else -> null
         }
     }
 }
 
 /**
- * Totally ordered hypotheses for the unpublished RAW14 low-bits layout.
+ * Candidate layouts for comparing vendor RAW14 output with a RAW_SENSOR reference.
  * Bytes 0..3 of each 7-byte group hold the top 8 bits of P0..P3 (per the
  * API documentation); the hypotheses differ only in how the 24 bits of
  * bytes 4..6 map to the four 6-bit tails. Exactly one should reproduce a
@@ -97,9 +84,38 @@ object RawPackedUnpacker {
         require(lastRow <= input.limit().toLong()) { "Packed buffer truncated for its stride" }
 
         val output = ShortArray(width * height)
-        return when (format) {
-            PackedRawFormat.RAW10 -> decodeRaw10(input, origin, output, width, height, rowStrideBytes)
-            PackedRawFormat.RAW12 -> decodeRaw12(input, origin, output, width, height, rowStrideBytes)
+        val shift = 16 - format.bitsPerPixel
+        for (y in 0 until height) {
+            val offset = y * width
+            decodeRow(input, origin + y * rowStrideBytes, output, offset, width, format)
+            for (i in offset until offset + width) output[i] = (output[i].toInt() shl shift).toShort()
+        }
+        return output
+    }
+
+    /** Writes tight RAW16 rows in the sensor's native code range. */
+    internal fun unpackNativeCodes(
+        source: ByteBuffer, width: Int, height: Int, rowStride: Int, format: PackedRawFormat,
+        destination: ByteBuffer, crop: RawCrop = RawCrop(0, 0, width, height),
+        scratchRow: ShortArray? = null
+    ) {
+        require(width > 0 && width % 4 == 0 && height > 0)
+        val rowBytes = format.packedRowBytes(width)
+        require(rowStride >= rowBytes && (height - 1L) * rowStride + rowBytes <= source.remaining())
+        require(crop.left >= 0 && crop.top >= 0 &&
+            crop.left.toLong() + crop.width <= width && crop.top.toLong() + crop.height <= height)
+        val bytes = crop.width.toLong() * crop.height * Short.SIZE_BYTES
+        require(bytes <= destination.capacity())
+        destination.clear()
+        destination.limit(bytes.toInt())
+        destination.order(ByteOrder.nativeOrder())
+        if (crop == RawCrop(0, 0, width, height) &&
+            VfCpuNeon.unpackPacked(source, rowStride, destination, width, height, format)) return
+        val row = scratchRow ?: ShortArray(width)
+        val shorts = destination.asShortBuffer()
+        for (y in crop.top until crop.top + crop.height) {
+            decodeRow(source, source.position() + y * rowStride, row, 0, width, format)
+            shorts.put(row, crop.left, crop.width)
         }
     }
 
@@ -110,25 +126,12 @@ object RawPackedUnpacker {
 
         fun unpack(source: ByteBuffer, width: Int, height: Int, rowStride: Int,
                    format: PackedRawFormat): ByteBuffer {
-            require(width > 0 && width % 4 == 0 && height > 0)
-            val packedBytes = format.packedRowBytes(width)
-            require(rowStride >= packedBytes)
-            val required = (height - 1L) * rowStride + packedBytes
-            require(required <= source.remaining())
             val bytes = 2L * width * height
-            require(bytes <= Int.MAX_VALUE)
+            require(bytes in 1..Int.MAX_VALUE)
             val output = storage?.takeIf { it.capacity() >= bytes }
-                ?: ByteBuffer.allocateDirect(bytes.toInt()).order(ByteOrder.nativeOrder()).also { storage = it }
-            output.clear()
-            output.limit(bytes.toInt())
-            if (VfCpuNeon.unpackPacked(source, rowStride, output, width, height, format)) return output
+                ?: ByteBuffer.allocateDirect(bytes.toInt()).also { storage = it }
             if (row.size < width) row = ShortArray(width)
-            val shorts = output.asShortBuffer()
-            val origin = source.position()
-            for (y in 0 until height) {
-                decodeRow(source, origin + y * rowStride, row, 0, width, format)
-                shorts.put(row, 0, width)
-            }
+            unpackNativeCodes(source, width, height, rowStride, format, output, scratchRow = row)
             return output
         }
     }
@@ -218,25 +221,20 @@ object RawPackedUnpacker {
                 base += 3
                 x += 2
             }
+            // Android 17 RAW14: four high bytes followed by a little-endian
+            // 24-bit word containing the six low bits of each pixel.
+            PackedRawFormat.RAW14 -> while (x < width) {
+                val low = (input.get(base + 4).toInt() and 0xff) or
+                    ((input.get(base + 5).toInt() and 0xff) shl 8) or
+                    ((input.get(base + 6).toInt() and 0xff) shl 16)
+                for (i in 0 until 4) {
+                    val high = input.get(base + i).toInt() and 0xff
+                    output[out++] = ((high shl 6) or ((low ushr (6 * i)) and 0x3f)).toShort()
+                }
+                base += 7
+                x += 4
+            }
         }
-    }
-
-    private fun decodeRaw10(
-        input: ByteBuffer,
-        origin: Int,
-        output: ShortArray,
-        width: Int,
-        height: Int,
-        rowStrideBytes: Int
-    ): ShortArray {
-        var out = 0
-        for (y in 0 until height) {
-            decodeRow(input, origin + y * rowStrideBytes, output, out, width, PackedRawFormat.RAW10)
-            // Left-justify to 16 bits like the RAW_SENSOR container.
-            for (i in out until out + width) output[i] = (output[i].toInt() shl 6).toShort()
-            out += width
-        }
-        return output
     }
 
     /**
@@ -304,8 +302,7 @@ object RawPackedUnpacker {
      * Format-aware unpack for retained frames. Takes raw plane geometry
      * (never a [RawPlaneLayout], which rightly refuses packed strides):
      * `RAW_SENSOR` delegates untouched; known packed formats decode to
-     * tight 16-bit samples first (left-justified, so existing white-level
-     * math holds) and flow through the same normalizer with the same crop
+     * tight 16-bit samples in the native sensor range and flow through the same normalizer with the same crop
      * coordinates. Unknown formats throw: callers fall back to
      * `RAW_SENSOR` instead.
      */
@@ -331,14 +328,10 @@ object RawPackedUnpacker {
         }
         val packed = PackedRawFormat.ofInt(format)
             ?: throw IllegalArgumentException("Unsupported RAW stream format $format")
-        val shorts = decodePlaneToShorts(
-            source, width, height, rowStride, 0, packed, byteOrder
-        )
-        val bytes = ByteBuffer.allocateDirect(shorts.size * 2).order(byteOrder)
-        bytes.asShortBuffer().put(shorts)
-        bytes.rewind()
+        val bytes = ByteBuffer.allocateDirect(Math.multiplyExact(Math.multiplyExact(width, height), Short.SIZE_BYTES))
+        unpackNativeCodes(source, width, height, rowStride, packed, bytes)
         val tight = RawPlaneLayout(width, height, width * 2, 2, sensorOriginX, sensorOriginY)
-        return RawSensorUnpacker.unpackNormalized(bytes, tight, normalization, crop, byteOrder)
+        return RawSensorUnpacker.unpackNormalized(bytes, tight, normalization, crop, ByteOrder.nativeOrder())
     }
 
     /**
@@ -356,21 +349,4 @@ object RawPackedUnpacker {
         return hits.toDouble() / a.size
     }
 
-    private fun decodeRaw12(
-        input: ByteBuffer,
-        origin: Int,
-        output: ShortArray,
-        width: Int,
-        height: Int,
-        rowStrideBytes: Int
-    ): ShortArray {
-        var out = 0
-        for (y in 0 until height) {
-            decodeRow(input, origin + y * rowStrideBytes, output, out, width, PackedRawFormat.RAW12)
-            // Left-justify to 16 bits like the RAW_SENSOR container.
-            for (i in out until out + width) output[i] = (output[i].toInt() shl 4).toShort()
-            out += width
-        }
-        return output
-    }
 }

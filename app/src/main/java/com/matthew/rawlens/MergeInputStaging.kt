@@ -33,6 +33,32 @@ internal data class RawImageView(
     val pixelStride: Int,
     val planeCount: Int,
 ) {
+    fun sampleReader(): (Int, Int) -> Int {
+        val pixels = requireNotNull(buffer)
+        val packed = PackedRawFormat.ofInt(format)
+        if (packed != null) {
+            return RawPackedUnpacker.PackedSampleReader(pixels, width, height, rowStride, format = packed)::codeAt
+        }
+        require(pixelStride >= Short.SIZE_BYTES)
+        val input = pixels.duplicate().order(java.nio.ByteOrder.nativeOrder())
+        val origin = input.position()
+        return { x, y -> input.getShort(origin + y * rowStride + x * pixelStride).toInt() and 0xffff }
+    }
+
+    fun unpackPackedForMerge(packed: PackedRawFormat): ByteBuffer {
+        val pixels = requireNotNull(buffer)
+        SrpBridge.loadLibrary()
+        val decoded = SrpBridge.nativeAllocDirect(width.toLong() * height * Short.SIZE_BYTES)
+            ?: throw OutOfMemoryError("Could not allocate unpacked RAW merge input")
+        try {
+            RawPackedUnpacker.unpackNativeCodes(pixels, width, height, rowStride, packed, decoded)
+            return decoded
+        } catch (failure: Throwable) {
+            SrpBridge.nativeFreeDirect(decoded)
+            throw failure
+        }
+    }
+
     companion object {
         fun of(image: Image): RawImageView {
             val planes = image.planes

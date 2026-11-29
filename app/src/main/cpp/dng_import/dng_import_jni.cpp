@@ -38,6 +38,9 @@ void decodeJxl(const char* path,const tinydng_image_info* img,float* destination
         if(!input) throw std::runtime_error("Truncated JPEG XL DNG");
         std::unique_ptr<JxlDecoder,decltype(&JxlDecoderDestroy)> decoder(JxlDecoderCreate(nullptr),JxlDecoderDestroy);
         if(!decoder) throw std::runtime_error("Cannot create JPEG XL decoder");
+        // DNG coordinates (crop, CFA and gain maps) address stored pixels.
+        // Apply the TIFF orientation once, when writing the developed file.
+        JxlDecoderSetKeepOrientation(decoder.get(), JXL_TRUE);
         JxlDecoderSubscribeEvents(decoder.get(),JXL_DEC_BASIC_INFO|JXL_DEC_FULL_IMAGE);
         JxlDecoderSetInput(decoder.get(),bytes.data(),bytes.size());JxlDecoderCloseInput(decoder.get());
         JxlBasicInfo info{};JxlPixelFormat format{uint32_t(channels),JXL_TYPE_FLOAT,JXL_NATIVE_ENDIAN,0};

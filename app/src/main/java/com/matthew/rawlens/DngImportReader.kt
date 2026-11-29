@@ -124,6 +124,8 @@ internal object DngImportReader {
             50710,50711,50712,50713,50714,50715,50716,50717,50719,50720,50721,50722,50723,50724,
             50727,50728,50730,50778,50779,50829,50964,50965,51008,51009)
         val candidates=mutableListOf<Map<Int,DoubleArray>>();val visited=mutableSetOf<Long>()
+        val firstIfd = u32(head, 4)
+        var fileOrientation: DoubleArray? = null
         fun visit(offset: Long,parent: Map<Int,DoubleArray>) {
             if(offset==0L) return
             require(visited.add(offset) && visited.size<=64 && offset in 8..input.length()-2) { "Invalid or cyclic DNG directory" }
@@ -158,15 +160,21 @@ internal object DngImportReader {
                     }
                 }
             }
+            if (offset == firstIfd) {
+                fileOrientation = tags[274]?.takeIf { (it.firstOrNull()?.toInt() ?: 0) in 1..8 }
+            }
             val photo=tags[262]?.first()?.toInt()
             if(photo==32803 || photo==34892) candidates+=tags.toMap()
             tags[330]?.forEach { visit(it.toLong(),tags) }
             input.seek(offset+2+count*12L);val next=u32(buffer(ByteArray(4).also(input::readFully)),0)
             visit(next,parent)
         }
-        visit(u32(head,4),emptyMap())
+        visit(firstIfd, emptyMap())
         require(candidates.isNotEmpty()) { "No RAW image found in DNG" }
-        candidates.maxBy { (it[256]?.first() ?: 0.0)*(it[257]?.first() ?: 0.0) }
+        val raw = candidates.maxBy { (it[256]?.first() ?: 0.0)*(it[257]?.first() ?: 0.0) }
+        // IFD0 carries the file's display orientation. SubIFDs may contain a
+        // different orientation on a derivative image or an unrotated RAW IFD.
+        fileOrientation?.let { raw + (274 to it) } ?: raw
     }
 
     private data class Gain(val top: Int,val left: Int,val bottom: Int,val right: Int,val plane: Int,val planes: Int,

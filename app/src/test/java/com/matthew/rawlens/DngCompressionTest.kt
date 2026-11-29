@@ -12,6 +12,7 @@ class DngCompressionTest {
         assertEquals(DngCompression.UNCOMPRESSED, DngCompression.fromPreference(null))
         assertEquals(DngCompression.UNCOMPRESSED, DngCompression.fromPreference("UNKNOWN"))
         assertEquals(DngCompression.JXL, DngCompression.fromPreference("jxl"))
+        assertEquals(DngCompression.LOSSLESS_JPEG, DngCompression.fromPreference("lossless_jpeg"))
     }
 
     @Test
