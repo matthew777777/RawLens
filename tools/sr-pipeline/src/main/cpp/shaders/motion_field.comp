@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #version 450
-// Flow tiles + motion strength (robustness.comp op 6) -> image (flow.xy, S).
-// width/height = tiles, pad[0..2] = Mt, s1, s2 bits.
+// Flow tiles + motion strength (robustness.comp op 6) -> image (flow.xy, S, UV spread).
+// width/height = tiles, pad[0..4] = Mt, s1, s2, raw width, raw height (float bits).
 layout(local_size_x = 16, local_size_y = 16) in;
 struct HmsrPush {
   uint width; uint height; uint pixelCount; uint tileCount;
@@ -27,5 +27,5 @@ void main() {
   }
   vec2 d = hi - lo;
   float s = (d.x * d.x + d.y * d.y > Mt * Mt) ? uintBitsToFloat(p.pad[1]) : uintBitsToFloat(p.pad[2]);
-  imageStore(out_, q, vec4(f_[q.y * sz.x + q.x], s, 0.0));
+  imageStore(out_, q, vec4(f_[q.y * sz.x + q.x], s, length(d / vec2(uintBitsToFloat(p.pad[3]), uintBitsToFloat(p.pad[4])))));
 }

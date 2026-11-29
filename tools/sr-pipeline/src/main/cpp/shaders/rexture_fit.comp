@@ -13,7 +13,7 @@
 //          samples around the cell centre's warped position vs the base green at their scene points,
 //          e = mean (y - base)^2 / (2 sigma^2 + KAPPA sd^2), w = clamp((T2 - e) / (T2 - T1))
 //   mode 1 (finish, on the merged RGB): fitBg.x = the step's change dg (scaled by support / texture)
-//   mode 2: rgb += dg * (1/wbR, 1, 1/wbB): the green detail added as grey, colour untouched
+//   mode 2: add dg to G in the colour-difference buffer (the R-G and B-G planes stay unchanged)
 layout(local_size_x = 16, local_size_y = 16) in;
 struct HmsrPush {
   uint width; uint height; uint pixelCount; uint tileCount;
@@ -22,17 +22,21 @@ struct HmsrPush {
   uint pad[21];
 };
 layout(push_constant) uniform Push { HmsrPush p; };
-// alpha/beta = green noise model; robustness = wbR; pad[0] = wbB bits; pad[1..2] = flow tiles x/y.
+// alpha/beta = green noise model; pad[1..2] = flow tiles x/y.
 layout(set = 0, binding = 0) uniform highp sampler2D tex0_;   // mode 0: green plane, mode 3: colour-diff (raw green at green sites)
 layout(set = 0, binding = 1) uniform highp sampler2D field_;  // mode 3: per-tile flow
 layout(set = 0, binding = 2) buffer FitBg { float bg_[]; };   // 2 per pixel
 layout(set = 0, binding = 3) buffer FitW { float fw_[]; };    // 1 per half-res cell
-layout(set = 0, binding = 4) buffer FitAcc { float acc_[]; }; // 6 per pixel: bs c0 cE cS cSE cSW
-layout(set = 0, binding = 5) buffer Rgb { float rgb_[]; };    // 3 per pixel (modes 1, 2)
+layout(set = 0, binding = 4) buffer FitCenter { float center_[]; }; // bs, c0
+layout(set = 0, binding = 5) buffer Rgb { float rgb_[]; };    // wbR-G, G, wbB-G
+layout(set = 0, binding = 6) buffer FitAxial { float axial_[]; }; // cE, cS
+layout(set = 0, binding = 7) buffer FitDiagonal { float diagonal_[]; }; // cSE, cSW
 
 const float OMEGA = 2.0, DELTA = 1.0, CLIP = 0.95;
 const float KAPPA = 4.0, T1 = 3.0, T2 = 9.0;
 const float DS_FULL = 1.0, TEXF_LO = 1.5, TEXF_HI = 3.0;
+// Zipper gate alternation ratio (mode 2): below LO untouched, above HI fully smoothed on that axis.
+const float ZIP_LO = 0.55, ZIP_HI = 0.85;
 
 int W() { return int(p.width); }
 int H() { return int(p.height); }
@@ -85,33 +89,47 @@ void main() {
     float m = s / 9.0;
     bg_[id * 2u] = texelFetch(tex0_, q, 0).x;
     bg_[id * 2u + 1u] = sqrt(max(s2 / 9.0 - m * m, 0.0));
-    for (uint k = 0u; k < 6u; ++k) acc_[id * 6u + k] = 0.0;
+    center_[id * 2u] = 0.0;
+    center_[id * 2u + 1u] = 0.0;
+    axial_[id * 2u] = 0.0;
+    axial_[id * 2u + 1u] = 0.0;
+    diagonal_[id * 2u] = 0.0;
+    diagonal_[id * 2u + 1u] = 0.0;
     return;
   }
   if (mode == 1u) {
     float base = bg_[id * 2u], sd = bg_[id * 2u + 1u];
     float z0 = rgb_[id * 3u + 1u];
     #define Z(dx, dy) (rgb_[pix(q + ivec2(dx, dy)) * 3u + 1u] - base)
-    float c0 = acc_[id * 6u + 1u], cE = acc_[id * 6u + 2u], cS = acc_[id * 6u + 3u];
-    float cSE = acc_[id * 6u + 4u], cSW = acc_[id * 6u + 5u];
-    float cW = q.x > 0 ? acc_[pix(q - ivec2(1, 0)) * 6u + 2u] : 0.0;
-    float cN = q.y > 0 ? acc_[pix(q - ivec2(0, 1)) * 6u + 3u] : 0.0;
-    float cNW = q.x > 0 && q.y > 0 ? acc_[pix(q - ivec2(1, 1)) * 6u + 4u] : 0.0;
-    float cNE = q.x < W() - 1 && q.y > 0 ? acc_[pix(q + ivec2(1, -1)) * 6u + 5u] : 0.0;
+    float c0 = center_[id * 2u + 1u], cE = axial_[id * 2u], cS = axial_[id * 2u + 1u];
+    float cSE = diagonal_[id * 2u], cSW = diagonal_[id * 2u + 1u];
+    float cW = q.x > 0 ? axial_[pix(q - ivec2(1, 0)) * 2u] : 0.0;
+    float cN = q.y > 0 ? axial_[pix(q - ivec2(0, 1)) * 2u + 1u] : 0.0;
+    float cNW = q.x > 0 && q.y > 0 ? diagonal_[pix(q - ivec2(1, 1)) * 2u] : 0.0;
+    float cNE = q.x < W() - 1 && q.y > 0 ? diagonal_[pix(q + ivec2(1, -1)) * 2u + 1u] : 0.0;
     float az = c0 * (z0 - base) + cE * Z(1, 0) + cS * Z(0, 1) + cSE * Z(1, 1) + cSW * Z(-1, 1)
              + cW * Z(-1, 0) + cN * Z(0, -1) + cNW * Z(-1, -1) + cNE * Z(1, -1);
     float ds = c0 + cE + cS + cSE + cSW + cW + cN + cNW + cNE;
     float bt = 0.0, bd = 0.0;
     if (((q.x + q.y) & 1) == 1 && base < CLIP) { bt = base - z0; bd = 1.0; }
-    float dg = OMEGA * (acc_[id * 6u] - az + bt) / (ds + bd + DELTA)
+    float dg = OMEGA * (center_[id * 2u] - az + bt) / (ds + bd + DELTA)
              * max(clamp(ds / DS_FULL, 0.0, 1.0), smoothstep(TEXF_LO, TEXF_HI, sd / sqrt(noiseVar(base))));
     if (isnan(dg) || isinf(dg)) dg = 0.0;
     bg_[id * 2u] = dg;
     return;
   }
-  // mode 2
+  // mode 2. Zipper gate: where the step alternates pixel to pixel along an axis (Bayer-period
+  // zipper on edges) its [1 2 1] smoothing along that axis replaces it; ordinary detail (no
+  // alternation) passes untouched. Alternation = |sum (-1)^k dg(k)| / sum |dg(k)| over 5 taps.
   float dg = bg_[id * 2u];
-  rgb_[id * 3u] += dg / p.robustness;
+  #define D(dx, dy) bg_[pix(q + ivec2(dx, dy)) * 2u]
+  float ax = abs(D(-2,0) - D(-1,0) + dg - D(1,0) + D(2,0));
+  float sx = abs(D(-2,0)) + abs(D(-1,0)) + abs(dg) + abs(D(1,0)) + abs(D(2,0)) + 1e-9;
+  float ay = abs(D(0,-2) - D(0,-1) + dg - D(0,1) + D(0,2));
+  float sy = abs(D(0,-2)) + abs(D(0,-1)) + abs(dg) + abs(D(0,1)) + abs(D(0,2)) + 1e-9;
+  float gx = smoothstep(ZIP_LO, ZIP_HI, ax / sx), gy = smoothstep(ZIP_LO, ZIP_HI, ay / sy);
+  float smx = 0.25 * D(-1,0) + 0.5 * dg + 0.25 * D(1,0);
+  float smy = 0.25 * D(0,-1) + 0.5 * dg + 0.25 * D(0,1);
+  dg += gx * (smx - dg) + gy * (smy - dg);
   rgb_[id * 3u + 1u] += dg;
-  rgb_[id * 3u + 2u] += dg / uintBitsToFloat(p.pad[0]);
 }

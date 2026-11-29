@@ -158,6 +158,9 @@ if (isPackagingBuild && !freezeVersion) {
 }
 
 android {
+    providers.gradleProperty("halideProbeLibraries").orNull?.let {
+        sourceSets.getByName("main").jniLibs.srcDir(it)
+    }
     // Lint vital ran on every release build (Kotlin analysis over the whole app) and was the
     // slowest step: 10+ min on an 8 GB Mac. Run `./gradlew lint` explicitly when wanted.
     lint {
@@ -293,9 +296,16 @@ android {
         }
     }
 
+    val mfsrAlignmentCheck = project.findProperty("mfsrAlignmentCheck")?.toString()
     buildTypes {
+        configureEach {
+            buildConfigField("boolean", "MFSR_ALIGNMENT_CHECK", (mfsrAlignmentCheck == "v2").toString())
+        }
         release {
-            if (project.hasProperty("lapisStandalone")) {
+            if (mfsrAlignmentCheck != null) {
+                applicationIdSuffix = ".mfsraligncheck"
+                manifestPlaceholders["appLabel"] = "RawLens Alignment Test"
+            } else if (project.hasProperty("lapisStandalone")) {
                 applicationIdSuffix = ".redmi"
                 manifestPlaceholders["appLabel"] = "RawLens Redmi"
             }

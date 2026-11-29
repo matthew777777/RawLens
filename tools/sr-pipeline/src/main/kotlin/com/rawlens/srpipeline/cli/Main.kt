@@ -68,7 +68,7 @@ internal data class Plan(
     /** Alignment v2 (binomial pyramid, candidate hand-off, overlap + median); app: off. */
     val alignV2: Boolean = false,
     /** Alignment grey: FFT (IPOL) or FIR7 (app, resident GPU pyramid). */
-    val grey: String = "FFT",
+    val grey: String = "FIR7",
     /** App tuning (`SrTuning`, "k=v,..."): app-parity kernels/robustness/colour diff; null = IPOL CLI defaults. */
     val tune: String? = "app",
     val organicReconstruction: Boolean = false,
@@ -81,19 +81,19 @@ internal data class Plan(
 )
 
 private fun usage(): String = """
-    Usage: sr-pipeline --in DIR --out DIR [--ref N] [--crop x,y,w,h] [--limit N] --backend cpu|vulkan [--scale F] [--lib PATH] [--spv-dir DIR] [--lut PATH] [--heap-budget-mb N] [--kernel wronski] [--s3 on|off] [--s1 F --s2 F] [--kernel-gat on|off] [--noise-ab a,b]
+    Usage: sr-pipeline --in DIR --out DIR [--ref N] [--crop x,y,w,h] [--limit N] [--backend cpu|vulkan] [--scale F] [--lib PATH] [--spv-dir DIR] [--lut PATH] [--heap-budget-mb N] [--kernel wronski] [--s3 on|off] [--s1 F --s2 F] [--kernel-gat on|off] [--noise-ab a,b]
       --in DIR       input frame directory with .dng burst frames (required)
       --out DIR      output directory, receives merged.dng (required)
       --ref N        reference frame index into the sorted frames, >= 0 (default 0)
       --crop x,y,w,h crop rectangle on the raw frames, all values >= 0 and w,h > 0 (optional;
                      x,y must be even so the RGGB phase is preserved)
       --limit N      max total frames to merge, > 0 (optional; reference + first comparisons)
-      --backend NAME compute backend, one of: cpu, vulkan (required)
-      --scale F      super-resolution factor, >= 1 (default 1, mirroring the Python default)
+      --backend NAME compute backend, one of: cpu, vulkan (default vulkan)
+      --scale F      super-resolution factor, >= 1 (default 1, as in RawLens)
       --lib PATH     JNI library file to load (default: System.loadLibrary lookup)
       --spv-dir DIR  directory with the compiled stage .spv modules (required for --backend vulkan)
-      --lut PATH     noise LUT .npz (or "auto" to simulate it in-process); enables noise correction with its curves, validated
-                     against the DNG noise profile (without it, noise correction is off)
+      --lut PATH     noise LUT .npz, "auto" to simulate it in-process, or "off" to disable correction
+                     (Vulkan default: auto; CPU default: off)
       --rt-sharpen on|off
                      apply RT capture sharpening to the merged linear DNG (default off)
       --colour-diff auto|off|R,B
@@ -107,7 +107,7 @@ private fun usage(): String = """
       --black-pedestal on|off
                      subtract the neutral black floor measured on the reference (default on, as the app)
       --align v1|v2     alignment v2: binomial pyramid, candidate hand-off, flow median (default v1)
-      --grey FFT|FIR7            alignment grey (FIR7 = app, resident GPU pyramid; default FFT)
+      --grey FFT|FIR7            alignment grey (Vulkan default: FIR7; CPU default: FFT)
       --ghost-grow on|off
                      grow coherent motion rejection past the motion smoothing, drop speckles (default on, as the app)
       --lateral-ca on|off
@@ -152,7 +152,7 @@ internal fun parseArgs(args: Array<String>): Plan {
     var crop: Crop? = null
     var limit: Int? = null
     var heapBudgetMb: Int? = null
-    var backend: String? = null
+    var backend = "vulkan"
     var scale = 1f
     var lib: String? = null
     var spvDir: String? = null
@@ -175,7 +175,7 @@ internal fun parseArgs(args: Array<String>): Plan {
     var blurGamma = 1f
     var blackPedestal = true
     var alignV2 = false
-    var grey = "FFT"
+    var grey: String? = null
     var tune: String? = "app"
     var organicReconstruction = false
     var tiledPolynomial = false
@@ -355,7 +355,7 @@ internal fun parseArgs(args: Array<String>): Plan {
 
     if (inDir.isNullOrBlank()) fail("--in DIR is required")
     if (outDir.isNullOrBlank()) fail("--out DIR is required")
-    val b = backend ?: fail("--backend cpu|vulkan is required")
+    val b = backend
     if (b != "cpu" && b != "vulkan") fail("--backend must be cpu or vulkan (got \"$b\")")
     if (b == "vulkan" && spvDir.isNullOrBlank()) fail("--spv-dir DIR is required for --backend vulkan")
 
@@ -370,7 +370,7 @@ internal fun parseArgs(args: Array<String>): Plan {
         scale = scale,
         lib = lib,
         spvDir = if (spvDir == null) null else Paths.get(spvDir),
-        lut = lut,
+        lut = (lut ?: "auto".takeIf { b == "vulkan" && tune != null }).takeUnless { it == "off" },
         kernel = kernel,
         s3 = s3,
         s1 = s1,
@@ -389,7 +389,7 @@ internal fun parseArgs(args: Array<String>): Plan {
         blurGamma = blurGamma,
         blackPedestal = blackPedestal,
         alignV2 = alignV2,
-        grey = grey,
+        grey = grey ?: if (b == "vulkan" && tune != null) "FIR7" else "FFT",
         tune = tune,
         organicReconstruction = organicReconstruction,
         tiledPolynomial = tiledPolynomial,
@@ -468,10 +468,12 @@ internal fun colourDiffGains(plan: Plan, neutral: DoubleArray?): FloatArray? {
     if (plan.colourDiffDisabled) return null
     plan.colourDiff?.let { return it.copyOf() }
     if ((plan.tune == null && !plan.organicReconstruction && !plan.mobilePolynomial) || (plan.backend != "vulkan" && !plan.organicReconstruction && !plan.mobilePolynomial)) return null
-    if (neutral == null || neutral.size != 3 || neutral.any { !it.isFinite() || it <= 0.0 }) return null
+    val fallback = if (plan.backend == "vulkan" && plan.tune != null &&
+        !plan.organicReconstruction && !plan.mobilePolynomial) floatArrayOf(1f, 1f) else null
+    if (neutral == null || neutral.size != 3 || neutral.any { !it.isFinite() || it <= 0.0 }) return fallback
     val r = (neutral[1] / neutral[0]).toFloat()
     val b = (neutral[1] / neutral[2]).toFloat()
-    return if (r.isFinite() && b.isFinite() && r > 0f && b > 0f) floatArrayOf(r,b) else null
+    return if (r.isFinite() && b.isFinite() && r > 0f && b > 0f) floatArrayOf(r, b) else fallback
 }
 
 private fun merge(plan: Plan) {
@@ -523,8 +525,14 @@ private fun merge(plan: Plan) {
     val curves = plan.lut?.let {
         if (it == "auto") {
             val t0 = System.nanoTime()
-            NoiseLutGen.generate(alpha, beta,
-                trials = System.getenv("SRP_LUT_TRIALS")?.toInt() ?: NoiseLutGen.DEFAULT_TRIALS).also {
+            val trials = System.getenv("SRP_LUT_TRIALS")?.toInt() ?: NoiseLutGen.DEFAULT_TRIALS
+            val generated = try {
+                NoiseLutGen.generate(alpha, beta, trials = trials)
+            } catch (failure: Exception) {
+                System.err.println("sr-pipeline: noise LUT unavailable: ${failure.message}")
+                null
+            }
+            generated?.also {
                 System.err.println("noise LUT generated in ${(System.nanoTime() - t0) / 1_000_000} ms")
                 System.getenv("SRP_LUT_DUMP")?.let { d -> java.io.File(d).writeText(
                     it.sigmaSq.joinToString(",") + "\n" + it.dSq.joinToString(",") + "\n") }
@@ -555,9 +563,16 @@ private fun merge(plan: Plan) {
     require(!plan.mobilePolynomial || (plan.backend == "vulkan" && plan.kernel == "wronski" && colourDiff != null)) {
         "mobile reconstruction requires Vulkan Wronski with valid colour-difference white-balance gains"
     }
+    val useMobile = System.getenv("SRP_MOBILE")?.let { it == "1" }
+        ?: (tuning != null && plan.grey.startsWith("FIR"))
     val greenResidual = System.getenv("SRP_GREEN_RESIDUAL") == "1"
-    val greenOnline = System.getenv("SRP_GREEN_ONLINE") == "1"
-    val residentOnline = greenOnline && System.getenv("SRP_GREEN_RESIDENT") == "1"
+    val greenOnlineOverride = System.getenv("SRP_GREEN_ONLINE")
+    val appGreenFit = greenOnlineOverride == null && useMobile && tuning != null &&
+        plan.backend == "vulkan" && plan.scale == 1f && colourDiff != null && !greenResidual &&
+        !plan.tiledPolynomial && !plan.organicReconstruction && !plan.mobilePolynomial &&
+        !plan.twoBand && !plan.twoBandGpu
+    val greenOnline = greenOnlineOverride == "1" || appGreenFit
+    val residentOnline = greenOnline && (System.getenv("SRP_GREEN_RESIDENT")?.let { it == "1" } ?: appGreenFit)
     require(!greenOnline || (plan.backend == "vulkan" && plan.kernel == "wronski" &&
         plan.scale == 1f && colourDiff != null && !greenResidual &&
         !plan.tiledPolynomial && !plan.organicReconstruction && !plan.mobilePolynomial &&
@@ -569,6 +584,9 @@ private fun merge(plan: Plan) {
         !plan.organicReconstruction && !plan.mobilePolynomial && !plan.twoBand && !plan.twoBandGpu)) {
         "SRP_GREEN_RESIDUAL requires Vulkan Wronski with Bayer colour differences at 1x or 2x"
     }
+    if (useMobile && tuning != null && System.getProperty("srpipeline.rexture") == null) {
+        System.setProperty("srpipeline.rexture", if (plan.scale == 1f) "1" else "0")
+    }
     val config = PipelineConfig(
         scale = plan.scale,
         bayer = true,
@@ -576,6 +594,7 @@ private fun merge(plan: Plan) {
         tileSizes = levels.tileSizes,
         searchRadii = levels.searchRadii,
         greyMethod = plan.grey,
+        icaIterations = tuning?.icaIterations ?: PipelineConfig().icaIterations,
         alignV2 = plan.alignV2,
         kernelParams = tuning?.kernelParams(fin) ?: KernelParams(
             kDetail = fin.kDetail.toFloat(),
@@ -646,8 +665,15 @@ private fun merge(plan: Plan) {
                     ?: com.rawlens.srpipeline.stages.TwoBandReconstruction.Params())
             var online: com.rawlens.srpipeline.stages.GreenNormalTile? = null
             try {
-                online = onlineShaders?.let {
-                    com.rawlens.srpipeline.stages.GreenNormalTile(handle, it.first, w, h, config.tileSizes.first(), comps.size + 1, it.second.takeIf { residentOnline })
+                online = onlineShaders?.let { (gather, solve) ->
+                    try {
+                        com.rawlens.srpipeline.stages.GreenNormalTile(handle, gather, w, h,
+                            config.tileSizes.first(), comps.size + 1, solve.takeIf { residentOnline })
+                    } catch (failure: Exception) {
+                        if (!appGreenFit) throw failure
+                        System.err.println("sr-pipeline: green fit unavailable: ${failure.message}")
+                        null
+                    }
                 }
                 val fft = spv(dir, "fft")
                 val buf = VulkanPipeline.run(
@@ -673,6 +699,9 @@ private fun merge(plan: Plan) {
                         // SRP_LEGACY_FFT=1: the Bluestein FFT paths (A/B checks).
                         corrDirect = if (System.getenv("SRP_LEGACY_FFT") == "1") null else spv(dir, "corr_direct"),
                         icaWg = if (System.getenv("SRP_LEGACY_ICA") == "1") null else spv(dir, "ica_wg"),
+                        alignWg = if (useMobile) spv(dir, "align_wg") else null,
+                        argminWg = if (useMobile) spv(dir, "corr_argmin_wg") else null,
+                        l2Fused = if (useMobile) spv(dir, "corr_l2_fused") else null,
                         flowPick = if (plan.alignV2) spv(dir, "flow_pick") else null,
                     ),
                     VulkanPipeline.Spirvs(
@@ -696,13 +725,13 @@ private fun merge(plan: Plan) {
                         twoBandDct = if (plan.twoBandGpu) spv(dir, "twoband_dct") else null,
                         twoBandTensor = if (plan.twoBandGpu) spv(dir, "twoband_tensor") else null,
                         robFeather = if (plan.twoBandGpu) spv(dir, "rob_feather") else null,
-                        // SRP_MOBILE=1: the app's MobileMerge path (used when the config supports it).
-                        mobile = if (System.getenv("SRP_MOBILE") == "1") VulkanPipeline.MobileSpirvs.load { spv(dir, it) } else null,
+                        mobile = if (useMobile) VulkanPipeline.MobileSpirvs.load { spv(dir, it) } else null,
                     ),
                     frameObserver = cache?.let { c -> { f, flow, r -> c.record(f,flow,r) } }
                         ?: twoBand?.let { t -> { f, flow, r -> t.record(f, flow, r) } }
                         ?: greenFit?.let { it::record } ?: online?.takeUnless { residentOnline }?.let { it::record },
                     greenFit = online?.takeIf { residentOnline },
+                    comparisonsUseStaging = false,
                 )
                 cache?.finish(buf)
                 twoBand?.let { t -> println("sr-pipeline: two-band reconstruction over ${t.frames} frames"); t.finish(buf) }

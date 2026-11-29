@@ -65,6 +65,14 @@ class SrpPipelineFullresDeviceTest {
         // Phase heap + stage clock: the live-set curve is load-bearing
         // under the 512 MB ceiling (set before first VulkanPipeline use).
         System.setProperty("srpipeline.profile", "true")
+        // Change one precision policy per headless A/B run.
+        for ((argument, property) in listOf(
+            "rawlensSrpHalfRaw" to "srpipeline.halfRaw",
+            "rawlensSrpHalfAcc" to "srpipeline.halfAcc",
+            "rawlensSrpHalfStorage" to "srpipeline.half",
+        )) {
+            args.getString(argument)?.let { System.setProperty(property, it) }
+        }
         // -e rawlensSrpDump DIR: per-frame flows and robustness maps of either path.
         System.setProperty("srpipeline.rDump", args.getString("rawlensSrpDump") ?: "")
         System.setProperty("srpipeline.sync", args.getString("rawlensSrpSync") ?: "false")
@@ -146,8 +154,13 @@ class SrpPipelineFullresDeviceTest {
             val app = args.getString("rawlensSrpApp") == "true"
             val tuning = com.rawlens.srpipeline.stages.SrTuning.APP_DEFAULT
             val config = if (app) PipelineConfig(
-                scale = srpScale, bayer = true, factors = listOf(1, 2, 4, 4), tileSizes = fin.tileSizes,
+                scale = srpScale, bayer = true, factors = factors, tileSizes = levels.tileSizes,
+                searchRadii = levels.searchRadii, alignV2 = alignV2,
                 greyMethod = "FIR7",
+                refineMobileCpuFlow = args.getString("rawlensSrpHalideRefine") != "false",
+                mobileCpuMatcher = if (args.getString("rawlensSrpHalide") == "true") {
+                    { raw, width, height -> HalideAlignmentProbe.open(raw, width, height) }
+                } else null,
                 kernelParams = tuning.kernelParams(fin),
                 kernelPreprocessing = "gat",
                 kernelAlpha = FloatArray(4) { alpha[it].toFloat() },

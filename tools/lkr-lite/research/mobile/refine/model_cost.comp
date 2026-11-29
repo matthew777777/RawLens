@@ -1,0 +1,48 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// Score predicted motion against all four CFA planes, at one cell per lane.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(push_constant) uniform Params {
+    ivec4 shape; // width, height, hypotheses, reserved
+    vec4 invScale;
+} pc;
+layout(std430, binding = 0) readonly buffer A { vec4 reference[]; };
+layout(std430, binding = 1) readonly buffer B { vec4 coeff[]; };
+layout(std430, binding = 2) readonly buffer F { vec2 flow[]; };
+layout(std430, binding = 3) writeonly buffer C { float costs[]; };
+
+int reflect101(int x, int length) {
+    int period = 2 * (length - 1);
+    int t = abs(x) % period;
+    return min(t, period - t);
+}
+
+vec4 cubic(float t) {
+    float u = 1.0 - t;
+    return vec4(u*u*u, 4.0 - 6.0*t*t + 3.0*t*t*t,
+                4.0 - 6.0*u*u + 3.0*u*u*u, t*t*t) / 6.0;
+}
+
+void main() {
+    ivec3 p = ivec3(gl_GlobalInvocationID.xyz);
+    ivec3 size = pc.shape.xyz;
+    if (any(greaterThanEqual(p, size))) return;
+    int index = p.y * size.x + p.x;
+    int item = p.z * size.x * size.y + index;
+    vec2 q = vec2(p.xy) + flow[item];
+    ivec2 origin = ivec2(floor(q)) - 1;
+    vec4 wx = cubic(fract(q.x)), wy = cubic(fract(q.y));
+    ivec4 xs = ivec4(reflect101(origin.x, size.x),
+                     reflect101(origin.x + 1, size.x),
+                     reflect101(origin.x + 2, size.x),
+                     reflect101(origin.x + 3, size.x));
+    vec4 predicted = vec4(0.0);
+    for (int j = 0; j < 4; ++j) {
+        int row = reflect101(origin.y + j, size.y) * size.x;
+        vec4 sampleRow = wx.x * coeff[row + xs.x] + wx.y * coeff[row + xs.y]
+                       + wx.z * coeff[row + xs.z] + wx.w * coeff[row + xs.w];
+        predicted += wy[j] * sampleRow;
+    }
+    vec4 e = (predicted - reference[index]) * pc.invScale;
+    costs[item] = dot(sqrt(e * e + .0012), vec4(.25));
+}

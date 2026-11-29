@@ -94,7 +94,7 @@ object VulkanPipeline {
             val ACC_NAMES = listOf("merge_app", "merge_app_ref", "mfsr_divide")
             val HALF_NAMES = listOf("raw_image", "rob_means", "kern_cov", "ref_stats", "ref_hf", "rob_test", "rob_window", "kern_pre")
             private val NAMES = listOf("raw_image", "colour_diff", "kern_pre", "kern_cov", "ref_stats", "ref_hf", "motion_field",
-                "rob_means", "rob_test", "rob_window", "noise_acc_img", "grey_fir_img", "green_gather",
+                "rob_means", "rob_test", "rob_window", "unblocker", "noise_acc_img", "grey_fir_img", "green_gather",
                 "merge_app", "merge_app_ref", "mfsr_finish", "mfsr_divide", "img_dump",
                 "pyr_img", "hess_img", "flow_up", "align_l2_img", "align_l2_tie", "align_l2_tie64", "align_l1_img", "align_l1_tie", "ica_img")
             /** From SPIR-V by shader name. */

@@ -133,6 +133,10 @@ internal class MobileMerge(
     private val ghost = halfImage(gw, gh, 1)
     private val work = halfImage(gw, gh, 1)
     private val rImg = halfImage(gw, gh, 1)
+    private val scoreW = maxOf(1, w / 8)
+    private val scoreH = maxOf(1, h / 8)
+    private val scores = res(scoreW.toLong() * scoreH)
+    private val coverage = res(n)
     /** S.3 map of the reference (unused without S.3). */
     private val hfImg = if (rp.s3) halfImage(gw, gh, 1) else kernGrey
     /**
@@ -148,9 +152,14 @@ internal class MobileMerge(
     private val evenAcc = if (evening) res(4 * n) else 0L
     /** Rexturation (rawr detail fit, rexture_fit.comp): 1x only; 32 B/px + 1 B/px while on. */
     private val rexture = VulkanPipeline.rexture && scale == 1f && mobile.has("rexture_fit")
-    private val fitBg = if (rexture) res(2 * px) else res(2)
-    private val fitAcc = if (rexture) res(6 * px) else res(6)
-    private val fitW = if (rexture) res(n) else res(1)
+    // Separate FP32 coefficient planes keep each descriptor below 128 MiB at 12.6 MP.
+    private val fitPlaneSize = if (rexture) 2 * px else 2L
+    private val fitWeightSize = if (rexture) n else 1L
+    private val fitBg = res(fitPlaneSize)
+    private val fitCenter = res(fitPlaneSize)
+    private val fitAxial = res(fitPlaneSize)
+    private val fitDiagonal = res(fitPlaneSize)
+    private val fitW = res(fitWeightSize)
     private val lutN = config.sigmaSqCurve.size
     private val lutRes = upload(config.sigmaSqCurve + config.dSqCurve)
     private val abRes = upload(config.kernelAlpha + config.kernelBeta)
@@ -226,15 +235,15 @@ internal class MobileMerge(
         ok(what, SrpBridge.nativeDispatchRes(handle, mobile[what], b, sizes, push, 64, minOf(count, 65535))) }
 
     /** Coarse-to-fine block matching and ICA (AlignGpu.alignLevelsGpuResident), all on the GPU. */
-    private fun align(slot: Int) {
-        for (p in 0 until levels) {
+    private fun align(slot: Int, firstLevel: Int = 0) {
+        for (p in firstLevel until levels) {
             val c = levels - 1 - p
             val (lh, lw) = shapes[p]
             val nx = tilesX(p); val ny = tilesY(p); val count = nx * ny; val ts = tileOf(p)
             val flow = if (c == 0) flowRes[slot] else coarseFlow[p]
             val flowSize = 2L * count
             if (p == 0) run2d("flow_up", longArrayOf(flow, flow), longArrayOf(flowSize, flowSize), push(0 to nx, 1 to ny, 10 to 1), nx, ny)
-            else {
+            else if (p > firstLevel) {
                 val f = loop.factors[c + 1]
                 run2d("flow_up", longArrayOf(coarseFlow[p - 1], flow), longArrayOf(2L * tilesX(p - 1) * tilesY(p - 1), flowSize),
                     push(0 to nx, 1 to ny, 7 to f.toFloat(), 11 to tilesX(p - 1), 12 to tilesY(p - 1),
@@ -253,20 +262,21 @@ internal class MobileMerge(
         }
     }
 
-    private fun window(src: Long, dst: Long, axis: Int, kind: Int, taps: Int, span: Int, ramp: Boolean = false, cap: Long = 0L, gain: Float = 1f) =
-        run2d("rob_window", longArrayOf(src, dst, if (cap != 0L) cap else src), longArrayOf(SAMPLED, STORAGE, SAMPLED),
-            push(0 to gw, 1 to gh, 7 to gain, 11 to axis, 12 to kind, 13 to taps, 14 to span,
+    private fun window(src: Long, dst: Long, axis: Int, kind: Int, taps: Int, span: Int, ramp: Boolean = false, cap: Long = 0L, gain: Float = 1f, coverageMode: Int = 0) =
+        run2d("rob_window", longArrayOf(src, dst, if (cap != 0L) cap else src, coverage),
+            longArrayOf(SAMPLED, STORAGE, SAMPLED, n),
+            push(0 to gw, 1 to gh, 7 to gain, 10 to coverageMode, 11 to axis, 12 to kind, 13 to taps, 14 to span,
                 15 to (if (ramp) 1 else 0), 16 to (if (cap != 0L) 1 else 0)), gw, gh)
 
     private fun motionField(slot: Int) = run2d("motion_field", longArrayOf(flowRes[slot], fieldImg),
-        longArrayOf(2L * ftx * fty, STORAGE), push(0 to ftx, 1 to fty, 11 to rp.mt, 12 to rp.s1, 13 to rp.s2), ftx, fty)
+        longArrayOf(2L * ftx * fty, STORAGE), push(0 to ftx, 1 to fty, 11 to rp.mt, 12 to rp.s1, 13 to rp.s2, 14 to w.toFloat(), 15 to h.toFloat()), ftx, fty)
 
-    private fun robustness(slot: Int, blur: Float) {
+    private fun robustness(slot: Int, blur: Float, first: Boolean) {
         run2d("rob_means", longArrayOf(rawImg[slot], covImg), longArrayOf(SAMPLED, STORAGE), push(0 to gw, 1 to gh), gw, gh)
         val noiseA = VulkanPipeline.GHOST_VISIBILITY * (config.kernelAlpha[1] + config.kernelAlpha[3]) / 2f / frames
         val noiseB = VulkanPipeline.GHOST_VISIBILITY * (config.kernelBeta[1] + config.kernelBeta[3]) / 2f / frames
-        run2d("rob_test", longArrayOf(covImg, refImg, fieldImg, lutRes, hfImg, rTmp, ghost),
-            longArrayOf(SAMPLED, SAMPLED, SAMPLED, 2L * lutN, SAMPLED, STORAGE, STORAGE),
+        run2d("rob_test", longArrayOf(covImg, refImg, fieldImg, lutRes, hfImg, rTmp, ghost, scores),
+            longArrayOf(SAMPLED, SAMPLED, SAMPLED, 2L * lutN, SAMPLED, STORAGE, STORAGE, scoreW.toLong() * scoreH),
             push(0 to gw, 1 to gh, 5 to tile / 2, 11 to lutN, 12 to rp.t, 13 to (if (rp.s3) 1 else 0), 14 to rp.s1,
                 15 to (if (rp.noiseCorrection) 1 else 0), 16 to ftx, 17 to fty,
                 18 to (if (config.ghostGrow) 1 else 0), 19 to noiseA, 20 to noiseB), gw, gh)
@@ -282,43 +292,59 @@ internal class MobileMerge(
             }
         }
         window(rTmp, work, 0, 2, 5, 2)
-        window(work, rImg, 1, 2, 5, 2, cap = if (config.ghostGrow) ghost else 0L, gain = blur)
+        window(work, rImg, 1, 2, 5, 2, cap = if (config.ghostGrow) ghost else 0L, gain = blur, coverageMode = if (first) 1 else 2)
     }
 
     /** rexture_fit.comp op [mode]; [tex] is the mode's sampled input, [rgb] the merged image (modes 1, 2). */
     private fun fit(mode: Int, tex: Long, gridW: Int, gridH: Int, rgb: Long = fitBg, rgbSize: Long = 2 * px) =
-        run2d("rexture_fit", longArrayOf(tex, fieldImg, fitBg, fitW, fitAcc, rgb),
-            longArrayOf(SAMPLED, SAMPLED, 2 * px, n, 6 * px, rgbSize),
-            push(0 to w, 1 to h, 5 to tile, 7 to config.kernelAlpha[1], 8 to config.kernelBeta[1], 9 to wb[0],
-                10 to mode, 11 to wb[1], 12 to ftx, 13 to fty), gridW, gridH)
+        run2d("rexture_fit", longArrayOf(tex, fieldImg, fitBg, fitW, fitCenter, rgb, fitAxial, fitDiagonal),
+            longArrayOf(SAMPLED, SAMPLED, fitPlaneSize, fitWeightSize, fitPlaneSize, rgbSize, fitPlaneSize, fitPlaneSize),
+            push(0 to w, 1 to h, 5 to tile, 7 to config.kernelAlpha[1], 8 to config.kernelBeta[1],
+                10 to mode, 12 to ftx, 13 to fty), gridW, gridH)
 
-    private fun merge(index: Int) {
+    private fun merge(index: Int, auxiliaryOnly: Boolean = false) {
         val raw = rawImg[index and 1]
+        run2d("colour_diff", longArrayOf(raw, cdImg, greenImg), longArrayOf(SAMPLED, STORAGE, STORAGE),
+            push(0 to w, 1 to h, 7 to wb[0], 8 to wb[1]), w, h)
+        val isReference = index == 0
+        val greenW = greenWeights[index]
+        if (auxiliaryOnly || !isReference) {
+            greenFit?.let { timed("gpu.greenFit") { it.recordImages(mobile["green_gather"], cdImg, fieldImg, rImg) } }
+            if (rexture) {
+                if (isReference) fit(0, greenImg, w, h)
+                else fit(3, cdImg, gw, gh)
+            }
+            if (evening) {
+                run2d("noise_acc_img", longArrayOf(rImg, evenAcc), longArrayOf(SAMPLED, 4 * n),
+                    push(0 to gw, 1 to gh, 8 to greenW, 10 to (if (isReference) 1 else 0)), gw, gh)
+                evenSumG += greenW
+                evenSumG2 += greenW.toDouble() * greenW
+            }
+        }
+        if (auxiliaryOnly) return
+
         run2d("kern_pre", longArrayOf(raw, kernGrey, abRes), longArrayOf(SAMPLED, STORAGE, 8), push(0 to w, 1 to h), gw, gh)
         run2d("kern_cov", longArrayOf(kernGrey, covImg, kpRes), longArrayOf(SAMPLED, STORAGE, 11), push(0 to gw, 1 to gh), gw, gh)
-        run2d("colour_diff", longArrayOf(raw, cdImg, greenImg), longArrayOf(SAMPLED, STORAGE, STORAGE), push(0 to w, 1 to h, 7 to wb[0], 8 to wb[1]), w, h)
-        greenFit?.let { timed("gpu.greenFit") { it.recordImages(mobile["green_gather"], cdImg, fieldImg, rImg) } }
-        if (rexture) {
-            if (index == 0) fit(0, greenImg, w, h)          // base green + SD, zero the sums
-            else fit(3, cdImg, gw, gh)                       // this companion's motion weight
+        val narrow = isReference && greenW == 1f
+        val num = if (packedAcc) accRes else numRes
+        val den = if (packedAcc) accRes else denRes
+        val bindings = longArrayOf(cdImg, if (narrow) cdImg else fieldImg, covImg,
+            if (narrow) cdImg else rImg, num, den, greenImg)
+        val sizes = longArrayOf(SAMPLED, SAMPLED, SAMPLED, SAMPLED, total, total, SAMPLED)
+        // The reference never uses the rexturation weights. Reuse that binding for coverage.
+        val mode = when {
+            isReference -> if (frames == 1) 2 else 3
+            index == 1 -> 1
+            else -> 0
         }
-        val greenW = greenWeights[index]
-        // A unit-weight reference keeps its own narrow green gather; the first frame initialises the accumulators.
-        val ref = index == 0 && greenW == 1f
-        run2d(if (ref) "merge_app_ref" else "merge_app",
-            (if (packedAcc) { if (ref) longArrayOf(cdImg, cdImg, covImg, rImg, accRes, accRes, greenImg) else longArrayOf(cdImg, fieldImg, covImg, rImg, accRes, accRes, greenImg) }
-            else if (ref) longArrayOf(cdImg, cdImg, covImg, rImg, numRes, denRes, greenImg) else longArrayOf(cdImg, fieldImg, covImg, rImg, numRes, denRes, greenImg))
-            .let { if (ref) it else it + longArrayOf(fitAcc, fitW, fitBg) },
-            longArrayOf(SAMPLED, SAMPLED, SAMPLED, SAMPLED, total, total, SAMPLED)
-                .let { if (ref) it else it + longArrayOf(if (rexture) 6 * px else 6, if (rexture) n else 1, if (rexture) 2 * px else 2) },
-            push(0 to w, 1 to h, 5 to tile, 6 to scale, 7 to config.chromaScale, 8 to greenW, 10 to (if (index == 0) 1 else 0),
+        run2d(if (narrow) "merge_app_ref" else "merge_app",
+            bindings + if (narrow) longArrayOf(coverage) else
+                longArrayOf(fitCenter, if (isReference) coverage else fitW, fitBg, fitAxial, fitDiagonal),
+            sizes + if (narrow) longArrayOf(n) else
+                longArrayOf(fitPlaneSize, if (isReference) n else fitWeightSize, fitPlaneSize, fitPlaneSize, fitPlaneSize),
+            push(0 to w, 1 to h, 5 to tile, 6 to scale, 7 to config.chromaScale, 8 to greenW, 10 to mode,
                 12 to ftx, 13 to outW, 14 to outH, 15 to (if (VulkanPipeline.greenKernel) 1 else 0),
-                16 to (if (rexture && index > 0) 1 else 0)), outW, outH)
-        if (evening) {
-            run2d("noise_acc_img", longArrayOf(rImg, evenAcc), longArrayOf(SAMPLED, 4 * n),
-                push(0 to gw, 1 to gh, 8 to greenW, 10 to (if (index == 0) 1 else 0)), gw, gh)
-            evenSumG += greenW; evenSumG2 += greenW.toDouble() * greenW
-        }
+                16 to (if (rexture && !isReference) 1 else 0)), outW, outH)
     }
 
     private fun pack(rows: Array<FloatArray>, buf: ByteBuffer) {
@@ -335,21 +361,25 @@ internal class MobileMerge(
         flowMap[slot].duplicate().order(ByteOrder.nativeOrder()).asFloatBuffer().put(flat)
     }
 
-    private class Ready(val blur: Float)
+    private class Ready(val blur: Float, val motion: java.util.concurrent.Future<FloatArray?>?)
 
     fun run(reference: Array<FloatArray>, comparisons: List<(ByteBuffer) -> Array<FloatArray>>,
             staging: ByteBuffer, output: () -> ByteBuffer): ByteBuffer {
         val start = System.nanoTime()
-        var refRows: Array<FloatArray>? = reference
         val sharpA = (config.kernelAlpha[1] + config.kernelAlpha[3]) / 2f
         val sharpB = (config.kernelBeta[1] + config.kernelBeta[3]) / 2f
         val pool = Executors.newFixedThreadPool(3)
         var result: ByteBuffer? = null
+        var matcher: MobileCpuMatcher? = null
         try {
-            val refFuture = refRows!!.let { r ->
+            val refFuture = reference.let { r ->
                 val ped = pool.submit(Callable { if (config.blackPedestal) timed("cpu.pedestal") { BlackPedestal.estimate(r, config.kernelAlpha, config.kernelBeta) } else null })
                 val energy = pool.submit(Callable { if (config.blurGamma > 0f) timed("cpu.sharpness") { FrameSharpness.energy(r, sharpA, sharpB) } else 0.0 })
                 ped to energy
+            }
+            config.mobileCpuMatcher?.let { create ->
+                timed("cpu.pack") { pack(reference, frameMap[0]) }
+                matcher = timed("cpu.matcherReference") { create(frameMap[0], w, h) }
             }
             // Frame f (1-based) owns upload buffer, raw image and batches f & 1; its upload buffer is
             // free again once the alignment of frame f - 2 is done.
@@ -360,11 +390,13 @@ internal class MobileMerge(
                 val ref = refFuture.second.get()
                 val blur = if (ref > 0.0) FrameSharpness.weight(energy, ref, config.blurGamma).also {
                     println("sr-pipeline frame sharpness %.3f of reference -> weight %.3f".format(energy / ref, it)) } else 1f
-                Ready(blur)
+                val motion = matcher?.let { cpu -> pool.submit(Callable {
+                    timed("cpu.matcher") { cpu.estimate(frameMap[f and 1], ftx, fty, tile) }
+                }) }
+                Ready(blur, motion)
             })
             val first = if (comparisons.isEmpty()) null else prepare(1)
-            timed("cpu.pack") { pack(refRows!!, frameMap[0]) }
-            refRows = null
+            if (config.mobileCpuMatcher == null) timed("cpu.pack") { pack(reference, frameMap[0]) }
             begin(2)
             pyramid(0, refLevels)
             for (p in 0 until levels) run("hess_img", mobile["hess_img"], longArrayOf(refLevels[p], hessRes[p]),
@@ -381,9 +413,14 @@ internal class MobileMerge(
             setFlow(0, FloatArray(flowN.toInt()))
             motionField(0)
             window(work, rImg, 0, 3, 0, 0)   // r = 1
-            merge(0)
+            if (comparisons.isNotEmpty()) run2d("unblocker", longArrayOf(rawImg[0], scores),
+                longArrayOf(SAMPLED, scoreW.toLong() * scoreH),
+                push(0 to w, 1 to h, 7 to sharpA, 8 to sharpB), scoreW, scoreH)
+            if (greenFit != null || rexture || evening) merge(0, auxiliaryOnly = true)
+            if (comparisons.isEmpty()) merge(0)
             submit()
             fun alignAsync(f: Int) {
+                if (matcher != null) return
                 begin(2 + (f and 1))
                 pyramid(f and 1, movLevels)
                 align(f and 1)
@@ -403,8 +440,33 @@ internal class MobileMerge(
             val field = MotionField(ftx, fty, hess)
             for (f in 1..last) {
                 val slot = f and 1
-                timed("align") { waitFor(slot + 2) }
-                val flow = FloatArray(flowN.toInt()).also { flowMap[slot].duplicate().order(ByteOrder.nativeOrder()).asFloatBuffer().get(it) }
+                if (matcher == null) timed("align") { waitFor(slot + 2) }
+                val cpuFlow = timed("cpu.waitMatcher") { current!!.motion?.get() }
+                if (matcher != null) {
+                    if (cpuFlow == null) timed("gpu.matcherFallback") {
+                        println("sr-pipeline CPU matcher fallback for frame $f")
+                        begin(slot + 2)
+                        pyramid(slot, movLevels)
+                        align(slot)
+                        submit()
+                        waitFor(slot + 2)
+                    } else {
+                        begin(slot + 2)
+                        setFlow(slot, cpuFlow)
+                        if (config.refineMobileCpuFlow) {
+                            rawAndGrey(slot, movLevels.last())
+                            align(slot, levels - 1)
+                        } else {
+                            run2d("raw_image", longArrayOf(frameRes[slot], rawImg[slot]),
+                                longArrayOf(px, STORAGE), push(0 to w, 1 to h), w, h)
+                        }
+                        submit()
+                        waitFor(slot + 2)
+                    }
+                }
+                val flow = FloatArray(flowN.toInt()).also {
+                    flowMap[slot].duplicate().order(ByteOrder.nativeOrder()).asFloatBuffer().get(it)
+                }
                 val dump = VulkanPipeline.dumpDir
                 dump?.let { writeFloats(java.io.File(it, "pre_%02d.f32".format(f - 1)), flow) }
                 val blur = current!!.blur
@@ -418,7 +480,7 @@ internal class MobileMerge(
                 setFlow(slot, flow)
                 begin(slot)
                 motionField(slot)
-                robustness(slot, blur)
+                robustness(slot, blur, first = f == 1)
                 merge(f)
                 submit()
                 dump?.let { dir ->
@@ -433,13 +495,33 @@ internal class MobileMerge(
                 }
             }
             timed("cpu.finalWait") { for (s in 0..3) waitFor(s) }
+            if (last > 0) {
+                VulkanPipeline.dumpDir?.let { dir ->
+                    val buffer = SrpBridge.directFloats(n.toInt())
+                    ok("coverage dump", SrpBridge.downloadResident(handle, coverage, buffer, n))
+                    val values = FloatArray(n.toInt())
+                    buffer.asFloatBuffer().get(values)
+                    writeFloats(java.io.File(dir, "accumulated_rejection_${gw}x${gh}.f32"), values)
+                }
+                // The comparison uploads reuse both RAW slots. Restore the reference for the final gather.
+                timed("cpu.pack") { pack(reference, frameMap[0]) }
+                setFlow(0, FloatArray(flowN.toInt()))
+                begin(0)
+                run2d("raw_image", longArrayOf(frameRes[0], rawImg[0]), longArrayOf(px, STORAGE),
+                    push(0 to w, 1 to h), w, h)
+                motionField(0)
+                window(work, rImg, 0, 3, 0, 0)
+                merge(0)
+                submit()
+                waitFor(0)
+            }
             val ped = refFuture.first.get()?.also {
                 println("sr-pipeline black pedestal %.5f (R %.5f G %.5f B %.5f, se %.6f, %d blocks, neutral %b)".format(
                     it.pedestal, it.r, it.g, it.b, it.sigma, it.blocks, it.neutral)) }?.pedestal ?: 0f
             result = finish(ped, output)
         } finally {
             pool.shutdownNow()
-            pool.awaitTermination(60, java.util.concurrent.TimeUnit.SECONDS)
+            if (pool.awaitTermination(60, java.util.concurrent.TimeUnit.SECONDS)) matcher?.close()
         }
         if (profile) {
             println("sr-pipeline mobile %.0f ms%s".format((System.nanoTime() - start) / 1e6, if (sync) " (sync)" else ""))
@@ -466,7 +548,7 @@ internal class MobileMerge(
     private fun finish(pedestal: Float, output: () -> ByteBuffer): ByteBuffer {
         if (packedAcc) {
             // Free the frame loop's images/buffers (accumulator + evening sums stay), then unpack.
-            releaseAllBut(accRes, evenAcc, fitBg, fitAcc, fitW, cdImg, fieldImg)
+            releaseAllBut(accRes, evenAcc, fitBg, fitCenter, fitAxial, fitDiagonal, fitW, cdImg, fieldImg)
             numRes = host(total)
             begin(0)
             run("mfsr_divide", mobile.acc("mfsr_divide")!!, longArrayOf(accRes, numRes), longArrayOf(total, total), push(2 to total.toInt()), total)

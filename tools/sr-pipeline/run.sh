@@ -8,7 +8,7 @@ if [[ $# == 0 || ${1:-} == --help || ${1:-} == -h ]]; then
     cat <<'HELP'
 Usage: tools/sr-pipeline/run.sh --in BURST_DIR --out OUTPUT_DIR [options]
 
-Defaults: --backend vulkan --kernel wronski --scale 2 --lut auto
+Defaults: RawLens MFSR (Vulkan, Wronski, 1×, FIR7, automatic noise LUT).
 Builds the desktop CLI, native DNG/Vulkan library and shaders automatically.
 Additional sr-pipeline options (e.g. --ref, --crop, --limit) are forwarded.
 Requires JDK 21+, CMake, Vulkan headers/loader, glslangValidator and a Vulkan
@@ -37,6 +37,10 @@ targets=(srpipeline_jni)
 for shader in merge_accumulate gat align corr fft ica demosaic grad kernels divide robustness merge_splat green_residual green_normal_solve green_normal_resident merge_polynomial grey_fft corr_direct ica_wg noise_even noise_acc ca_warp grey_fir pyr_down flow_pick merge_twoband twoband_resolve twoband_dct twoband_tensor rob_feather; do
     targets+=("srp_${shader}_spv")
 done
+# The app's Vulkan path also uses these image-backed shaders and storage variants.
+for shader in raw_image colour_diff kern_pre kern_cov ref_stats ref_hf motion_field rob_means rob_test unblocker rob_window noise_acc_img grey_fir_img green_gather merge_app merge_app_ref mfsr_finish mfsr_divide img_dump pyr_img hess_img flow_up align_l2_img align_l2_tie align_l2_tie64 align_l1_img align_l1_tie ica_img rexture_fit align_wg corr_argmin_wg corr_l2_fused raw_image_h kern_pre_h kern_cov_h ref_stats_h ref_hf_h rob_means_h rob_test_h rob_window_h merge_app_a merge_app_ref_a mfsr_divide_a; do
+    targets+=("srp_${shader}_spv")
+done
 cmake --build "$native_dir" --parallel 8 --target "${targets[@]}"
 (cd "$repo_dir" && ./gradlew :tools:sr-pipeline:installDist --console=plain)
 case "$(uname -s)" in
@@ -46,5 +50,4 @@ case "$(uname -s)" in
 esac
 export JAVA_OPTS="${JAVA_OPTS:--Xmx6g}"
 exec "$module_dir/build/install/sr-pipeline/bin/sr-pipeline" \
-    --backend vulkan --kernel wronski --scale 2 --lut auto \
     --lib "$native_lib" --spv-dir "$native_dir" "$@"
