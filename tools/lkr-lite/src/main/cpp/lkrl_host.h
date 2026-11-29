@@ -52,7 +52,10 @@ struct LkRef {
   std::vector<int> hs, ws;
 };
 LkRef LkPrepare(const float* ref, int h, int w, int levels);
-std::array<double, 6> LkAffine(const LkRef& ref, const float* mov, int iters, const std::array<double, 6>* p0 = nullptr);
+// With a seed, seed_prior weights the patch-wide displacement from it
+// relative to the total image gradient energy.
+std::array<double, 6> LkAffine(const LkRef& ref, const float* mov, int iters,
+                               const std::array<double, 6>* p0 = nullptr, double seed_prior = 0.0);
 struct LkFitComparison {
   double seed_error = 0;
   double candidate_error = 0;
@@ -71,6 +74,10 @@ LkFitComparison LkCompareFits(const LkRef& ref, const float* mov,
 // LkAffine's pieces for the batched GPU version (lkrl_gpulk): the moving image's pyramid (same
 // blur / decimation as LkAffine) and its 6x6 solve.
 std::vector<std::vector<double>> LkMovPyramid(const LkRef& ref, const float* mov);
+// Adds the coherence-gated parent warp prior to the upper triangle and RHS.
+void LkApplySeedPrior(double A[6][6], double b[6], int h, int w, int level,
+                      const std::array<double, 6>& warp, const std::array<double, 6>& seed,
+                      double strength);
 bool LkSolve6(double A[6][6], double b[6], double x[6]);
 
 }  // namespace lkrl

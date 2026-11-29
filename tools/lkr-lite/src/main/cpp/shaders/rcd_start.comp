@@ -58,10 +58,11 @@ float fetchN(ivec2 s) {
     return tile[s.y - base.y + 4][s.x - base.x + 4];
 }
 
-// Prior-mode rgb read (imageLoad neither clamps nor mirrors).
-vec4 rgbAt(ivec2 s) {
-    return rgbb[idx(mirrorTap(s))];
-}
+// Modes 2 and 3 read channels produced by earlier dispatches. Keep
+// these accesses scalar so a read cannot overlap a neighbouring write.
+float greenAt(ivec2 s) { return rgbb[idx(mirrorTap(s))].g; }
+float redAt(ivec2 s) { return rgbb[idx(mirrorTap(s))].r; }
+float blueAt(ivec2 s) { return rgbb[idx(mirrorTap(s))].b; }
 
 // Scratch direction read (mode 0 output, mirrored like rgb).
 vec4 dirAt(ivec2 s) {
@@ -234,28 +235,26 @@ void main() {
         // Diagonal gradients over mosaic (tile) + interpolated green.
         float nw = RCD_EPS + abs(fetchN(ij + ivec2(-1, -1)) - fetchN(ij + ivec2(1, 1)))
             + abs(fetchN(ij + ivec2(-1, -1)) - fetchN(ij + ivec2(-3, -3)))
-            + abs(gHere - rgbAt(ij + ivec2(-2, -2)).g);
+            + abs(gHere - greenAt(ij + ivec2(-2, -2)));
         float ne = RCD_EPS + abs(fetchN(ij + ivec2(1, -1)) - fetchN(ij + ivec2(-1, 1)))
             + abs(fetchN(ij + ivec2(1, -1)) - fetchN(ij + ivec2(3, -3)))
-            + abs(gHere - rgbAt(ij + ivec2(2, -2)).g);
+            + abs(gHere - greenAt(ij + ivec2(2, -2)));
         float sw = RCD_EPS + abs(fetchN(ij + ivec2(1, -1)) - fetchN(ij + ivec2(-1, 1)))
             + abs(fetchN(ij + ivec2(-1, 1)) - fetchN(ij + ivec2(-3, 3)))
-            + abs(gHere - rgbAt(ij + ivec2(-2, 2)).g);
+            + abs(gHere - greenAt(ij + ivec2(-2, 2)));
         float se = RCD_EPS + abs(fetchN(ij + ivec2(-1, -1)) - fetchN(ij + ivec2(1, 1)))
             + abs(fetchN(ij + ivec2(1, 1)) - fetchN(ij + ivec2(3, 3)))
-            + abs(gHere - rgbAt(ij + ivec2(2, 2)).g);
+            + abs(gHere - greenAt(ij + ivec2(2, 2)));
         // Diagonal color differences (opp mosaic minus green).
-        float nwE = fetchN(ij + ivec2(-1, -1)) - rgbAt(ij + ivec2(-1, -1)).g;
-        float neE = fetchN(ij + ivec2(1, -1)) - rgbAt(ij + ivec2(1, -1)).g;
-        float swE = fetchN(ij + ivec2(-1, 1)) - rgbAt(ij + ivec2(-1, 1)).g;
-        float seE = fetchN(ij + ivec2(1, 1)) - rgbAt(ij + ivec2(1, 1)).g;
+        float nwE = fetchN(ij + ivec2(-1, -1)) - greenAt(ij + ivec2(-1, -1));
+        float neE = fetchN(ij + ivec2(1, -1)) - greenAt(ij + ivec2(1, -1));
+        float swE = fetchN(ij + ivec2(-1, 1)) - greenAt(ij + ivec2(-1, 1));
+        float seE = fetchN(ij + ivec2(1, 1)) - greenAt(ij + ivec2(1, 1));
         float pEst = (nw * seE + se * nwE) / (nw + se);
         float qEst = (ne * swE + sw * neE) / (ne + sw);
-        vec4 px = rgbb[idx(ij)];
-        // Select, not px[opp]: a dynamic vector index put px on the stack.
         float est = gHere + intp(pqDisc, qEst, pEst);
-        if (opp == 0) px.r = est; else px.b = est;
-        RST(ij, px);
+        if (opp == 0) rgbb[idx(ij)].r = est;
+        else rgbb[idx(ij)].b = est;
         return;
     }
     // RT 4.3: R/B at green sites, red then blue (sequential keeps live
@@ -266,25 +265,24 @@ void main() {
         dirAt(ij + ivec2(-1, -1)).r, dirAt(ij + ivec2(1, -1)).r,
         dirAt(ij + ivec2(-1, 1)).r, dirAt(ij + ivec2(1, 1)).r);
     float rgb1 = rgbb[idx(ij)].g;
-    float n1 = RCD_EPS + abs(rgb1 - rgbAt(ij + ivec2(0, -2)).g);
-    float s1 = RCD_EPS + abs(rgb1 - rgbAt(ij + ivec2(0, 2)).g);
-    float w1 = RCD_EPS + abs(rgb1 - rgbAt(ij + ivec2(-2, 0)).g);
-    float e1 = RCD_EPS + abs(rgb1 - rgbAt(ij + ivec2(2, 0)).g);
-    float gN = rgbAt(ij + ivec2(0, -1)).g;
-    float gS = rgbAt(ij + ivec2(0, 1)).g;
-    float gW = rgbAt(ij + ivec2(-1, 0)).g;
-    float gE = rgbAt(ij + ivec2(1, 0)).g;
-    vec4 px = rgbb[idx(ij)];
+    float n1 = RCD_EPS + abs(rgb1 - greenAt(ij + ivec2(0, -2)));
+    float s1 = RCD_EPS + abs(rgb1 - greenAt(ij + ivec2(0, 2)));
+    float w1 = RCD_EPS + abs(rgb1 - greenAt(ij + ivec2(-2, 0)));
+    float e1 = RCD_EPS + abs(rgb1 - greenAt(ij + ivec2(2, 0)));
+    float gN = greenAt(ij + ivec2(0, -1));
+    float gS = greenAt(ij + ivec2(0, 1));
+    float gW = greenAt(ij + ivec2(-1, 0));
+    float gE = greenAt(ij + ivec2(1, 0));
     // c = 0 (red): cardinals +-1 are mosaic (tile), +-3 mode-2 (image).
     {
-        float cN = (colorAt(ij + ivec2(0, -1)) == 0) ? fetchN(ij + ivec2(0, -1)) : rgbAt(ij + ivec2(0, -1)).r;
-        float cS = (colorAt(ij + ivec2(0, 1)) == 0) ? fetchN(ij + ivec2(0, 1)) : rgbAt(ij + ivec2(0, 1)).r;
-        float cW = (colorAt(ij + ivec2(-1, 0)) == 0) ? fetchN(ij + ivec2(-1, 0)) : rgbAt(ij + ivec2(-1, 0)).r;
-        float cE = (colorAt(ij + ivec2(1, 0)) == 0) ? fetchN(ij + ivec2(1, 0)) : rgbAt(ij + ivec2(1, 0)).r;
-        float cN3 = (colorAt(ij + ivec2(0, -3)) == 0) ? fetchN(ij + ivec2(0, -3)) : rgbAt(ij + ivec2(0, -3)).r;
-        float cS3 = (colorAt(ij + ivec2(0, 3)) == 0) ? fetchN(ij + ivec2(0, 3)) : rgbAt(ij + ivec2(0, 3)).r;
-        float cW3 = (colorAt(ij + ivec2(-3, 0)) == 0) ? fetchN(ij + ivec2(-3, 0)) : rgbAt(ij + ivec2(-3, 0)).r;
-        float cE3 = (colorAt(ij + ivec2(3, 0)) == 0) ? fetchN(ij + ivec2(3, 0)) : rgbAt(ij + ivec2(3, 0)).r;
+        float cN = (colorAt(ij + ivec2(0, -1)) == 0) ? fetchN(ij + ivec2(0, -1)) : redAt(ij + ivec2(0, -1));
+        float cS = (colorAt(ij + ivec2(0, 1)) == 0) ? fetchN(ij + ivec2(0, 1)) : redAt(ij + ivec2(0, 1));
+        float cW = (colorAt(ij + ivec2(-1, 0)) == 0) ? fetchN(ij + ivec2(-1, 0)) : redAt(ij + ivec2(-1, 0));
+        float cE = (colorAt(ij + ivec2(1, 0)) == 0) ? fetchN(ij + ivec2(1, 0)) : redAt(ij + ivec2(1, 0));
+        float cN3 = (colorAt(ij + ivec2(0, -3)) == 0) ? fetchN(ij + ivec2(0, -3)) : redAt(ij + ivec2(0, -3));
+        float cS3 = (colorAt(ij + ivec2(0, 3)) == 0) ? fetchN(ij + ivec2(0, 3)) : redAt(ij + ivec2(0, 3));
+        float cW3 = (colorAt(ij + ivec2(-3, 0)) == 0) ? fetchN(ij + ivec2(-3, 0)) : redAt(ij + ivec2(-3, 0));
+        float cE3 = (colorAt(ij + ivec2(3, 0)) == 0) ? fetchN(ij + ivec2(3, 0)) : redAt(ij + ivec2(3, 0));
         float sn = abs(cN - cS), ew = abs(cW - cE);
         float nG = n1 + sn + abs(cN - cN3);
         float sG = s1 + sn + abs(cS - cS3);
@@ -292,18 +290,18 @@ void main() {
         float eG = e1 + ew + abs(cE - cE3);
         float vEst = (nG * (cS - gS) + sG * (cN - gN)) / (nG + sG);
         float hEst = (eG * (cW - gW) + wG * (cE - gE)) / (eG + wG);
-        px.r = rgb1 + intp(vhDisc, hEst, vEst);
+        rgbb[idx(ij)].r = rgb1 + intp(vhDisc, hEst, vEst);
     }
     // c = 2 (blue): same with mosaic/blue selection.
     {
-        float cN = (colorAt(ij + ivec2(0, -1)) == 2) ? fetchN(ij + ivec2(0, -1)) : rgbAt(ij + ivec2(0, -1)).b;
-        float cS = (colorAt(ij + ivec2(0, 1)) == 2) ? fetchN(ij + ivec2(0, 1)) : rgbAt(ij + ivec2(0, 1)).b;
-        float cW = (colorAt(ij + ivec2(-1, 0)) == 2) ? fetchN(ij + ivec2(-1, 0)) : rgbAt(ij + ivec2(-1, 0)).b;
-        float cE = (colorAt(ij + ivec2(1, 0)) == 2) ? fetchN(ij + ivec2(1, 0)) : rgbAt(ij + ivec2(1, 0)).b;
-        float cN3 = (colorAt(ij + ivec2(0, -3)) == 2) ? fetchN(ij + ivec2(0, -3)) : rgbAt(ij + ivec2(0, -3)).b;
-        float cS3 = (colorAt(ij + ivec2(0, 3)) == 2) ? fetchN(ij + ivec2(0, 3)) : rgbAt(ij + ivec2(0, 3)).b;
-        float cW3 = (colorAt(ij + ivec2(-3, 0)) == 2) ? fetchN(ij + ivec2(-3, 0)) : rgbAt(ij + ivec2(-3, 0)).b;
-        float cE3 = (colorAt(ij + ivec2(3, 0)) == 2) ? fetchN(ij + ivec2(3, 0)) : rgbAt(ij + ivec2(3, 0)).b;
+        float cN = (colorAt(ij + ivec2(0, -1)) == 2) ? fetchN(ij + ivec2(0, -1)) : blueAt(ij + ivec2(0, -1));
+        float cS = (colorAt(ij + ivec2(0, 1)) == 2) ? fetchN(ij + ivec2(0, 1)) : blueAt(ij + ivec2(0, 1));
+        float cW = (colorAt(ij + ivec2(-1, 0)) == 2) ? fetchN(ij + ivec2(-1, 0)) : blueAt(ij + ivec2(-1, 0));
+        float cE = (colorAt(ij + ivec2(1, 0)) == 2) ? fetchN(ij + ivec2(1, 0)) : blueAt(ij + ivec2(1, 0));
+        float cN3 = (colorAt(ij + ivec2(0, -3)) == 2) ? fetchN(ij + ivec2(0, -3)) : blueAt(ij + ivec2(0, -3));
+        float cS3 = (colorAt(ij + ivec2(0, 3)) == 2) ? fetchN(ij + ivec2(0, 3)) : blueAt(ij + ivec2(0, 3));
+        float cW3 = (colorAt(ij + ivec2(-3, 0)) == 2) ? fetchN(ij + ivec2(-3, 0)) : blueAt(ij + ivec2(-3, 0));
+        float cE3 = (colorAt(ij + ivec2(3, 0)) == 2) ? fetchN(ij + ivec2(3, 0)) : blueAt(ij + ivec2(3, 0));
         float sn = abs(cN - cS), ew = abs(cW - cE);
         float nG = n1 + sn + abs(cN - cN3);
         float sG = s1 + sn + abs(cS - cS3);
@@ -311,7 +309,6 @@ void main() {
         float eG = e1 + ew + abs(cE - cE3);
         float vEst = (nG * (cS - gS) + sG * (cN - gN)) / (nG + sG);
         float hEst = (eG * (cW - gW) + wG * (cE - gE)) / (eG + wG);
-        px.b = rgb1 + intp(vhDisc, hEst, vEst);
+        rgbb[idx(ij)].b = rgb1 + intp(vhDisc, hEst, vEst);
     }
-    RST(ij, px);
 }

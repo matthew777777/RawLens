@@ -421,7 +421,41 @@ std::vector<std::vector<double>> LkMovPyramid(const LkRef& ref, const float* mov
 
 bool LkSolve6(double A[6][6], double b[6], double x[6]) { return solve6(A, b, x); }
 
-std::array<double, 6> LkAffine(const LkRef& ref, const float* mov, int iters, const std::array<double, 6>* p0) {
+void LkApplySeedPrior(double A[6][6], double b[6], int h, int w, int level,
+                      const std::array<double, 6>& warp, const std::array<double, 6>& seed,
+                      double strength) {
+  // The 2x2 gradient tensor measures how well the patch constrains motion
+  // in two directions. Keep the full local fit where both are observable.
+  const double energy = A[2][2] + A[5][5];
+  if (energy <= 0.0) return;
+  const double gap = std::hypot(A[2][2] - A[5][5], 2.0 * A[2][5]);
+  const double anisotropy = std::min(gap / energy, 1.0);
+  const double weight = strength * energy * std::clamp((anisotropy - 0.78) / 0.18, 0.0, 1.0);
+  if (weight == 0.0) return;
+
+  // Penalize mean squared pixel displacement from the parent warp over
+  // the patch, using the moments of its pixel-centre coordinates.
+  const double x = w * 0.5, y = h * 0.5;
+  const double gram[3][3] = {
+      {x * x + (double(w) * w - 1.0) / 12.0, x * y, x},
+      {x * y, y * y + (double(h) * h - 1.0) / 12.0, y},
+      {x, y, 1.0}};
+  const double scale = std::ldexp(1.0, -level);
+  for (int axis : {0, 3}) {
+    const double delta[3] = {seed[axis] - warp[axis], seed[axis + 1] - warp[axis + 1],
+                             scale * seed[axis + 2] - warp[axis + 2]};
+    for (int j = 0; j < 3; ++j) {
+      for (int k = 0; k < 3; ++k) {
+        const double v = weight * gram[j][k];
+        b[axis + j] += v * delta[k];
+        if (k >= j) A[axis + j][axis + k] += v;
+      }
+    }
+  }
+}
+
+std::array<double, 6> LkAffine(const LkRef& ref, const float* mov, int iters,
+                               const std::array<double, 6>* p0, double seed_prior) {
   const int levels = int(ref.r.size());
   std::array<double, 6> p{1, 0, 0, 0, 1, 0};
   if (p0) p = *p0;
@@ -481,6 +515,8 @@ std::array<double, 6> LkAffine(const LkRef& ref, const float* mov, int iters, co
         b[0] += ex[1]; b[1] += ex[0] * uy; b[2] += ex[0];
         b[3] += ey[1]; b[4] += ey[0] * uy; b[5] += ey[0];
       }
+      if (p0 && seed_prior > 0.0)
+        LkApplySeedPrior(A, b, H, W, lv, p, *p0, seed_prior);
       for (int a = 0; a < 6; ++a) {
         for (int c = 0; c < a; ++c) A[a][c] = A[c][a];
         A[a][a] += 1e-6;

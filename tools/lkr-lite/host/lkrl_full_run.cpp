@@ -59,6 +59,7 @@ int main(int argc, char** argv) {
   bool profile = false;
   int hdr_mode = 1;
   std::string model_error_path, learned_prior;
+  if (const char* v = std::getenv("LKRL_PHASE_SEED")) prm.phase_seed = std::atoi(v) != 0;
   for (int i = 3; i < argc; ++i) {
     std::string k = argv[i];
     auto nx = [&] { return std::atoi(argv[++i]); };
@@ -103,6 +104,8 @@ int main(int argc, char** argv) {
     else if (k == "--refine") prm.solve.refine_motion = nx() != 0;
     else if (k == "--mean") prm.solve.mean_preserve = nx();
     else if (k == "--reference") reference = nx();
+    else if (k == "--fixed-reference") prm.sharpest_ref = false;
+    else if (k == "--phase-seed") prm.phase_seed = nx() != 0;
     else if (k == "--profile") profile = nx() != 0;
     else if (k == "--hdr") hdr_mode = nx();   // 1 (default): exposure-bracket merge when the DNGs' exposures differ; 0: ignore
     else if (k == "--holdout") prm.holdout = nx();   // frame index (after --reference / --frames) kept out of the merge

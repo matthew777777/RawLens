@@ -11,6 +11,10 @@
 #include <cstdlib>
 #include <deque>
 
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
+
 #include "lkrl_image.h"
 #include "lkrl_mhc.h"
 
@@ -605,6 +609,8 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
     frames = frames_lb.data();
   }
   PackHalf(frames, nLR, y.as<uint32_t>());   // fp16 frames, two per uint (shaders: yv())
+  trace("raw-staged.f16", y.map, nLR * 2);
+  if (!prm.exposure.empty()) trace("exposure.f32", prm.exposure.data(), prm.exposure.size()*4);
   if (dense_path) {
     for (int k = 0; k < K; ++k) {
       const float identity[6] = {1, 0, 0, 0, 1, 0};
@@ -960,6 +966,7 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
   }
   local_search_pending = local_search_pending && local_search_.pipe;
   int trace_j = 0;
+  trace("schedule.txt",sched.data(),sched.size());
   trace("affine-initial.f32",pb.map,size_t(K)*24);
   const size_t field_bytes = dense_path ? nLR * 2 * sizeof(float) : size_t(K) * nb * 8;
   trace("local-initial.f32",db.map,field_bytes);
@@ -986,10 +993,9 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
         weights_stale = true;
         fine_pending = false;
       }
-      // Rejection rescue (on by default; LKRL_RESCUE=0 turns it off): the weights compare every frame with the reference alone, whose aliased fine
-      // pattern (perforated panels, railings: 133623) no other frame matches, so all are rejected and its false colour
-      // stays. A 1x merge WITHOUT rejection that explains a frame AND the reference to within noise over 5x5 samples,
-      // on texture clearly above the noise, is a static scene: the frame's weight is restored there (rescue_e/_apply).
+      // Reference-only tests can reject static detail whose Bayer alias changes with sampling phase.
+      // Probe all aligned frames with a 1x merge and restore weight only where both the frame and
+      // the reference agree with the probe throughout the neighbourhood (rescue_e / rescue_apply).
       static const int rescue = std::getenv("LKRL_RESCUE") ? std::atoi(std::getenv("LKRL_RESCUE")) : 1;
       // Auto-exposure drift (car burst 184641: 2.4 %) is not a bracket: the noise model still holds.
       const bool bracket = hdr && *std::max_element(prm.exposure.begin(), prm.exposure.end()) >
@@ -1053,6 +1059,10 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
         static const float lim = std::getenv("LKRL_RESCUE_LIM") ? float(std::atof(std::getenv("LKRL_RESCUE_LIM"))) : 4.0f;
         static const float snr = std::getenv("LKRL_RESCUE_SNR") ? float(std::atof(std::getenv("LKRL_RESCUE_SNR"))) : 0.5f;
         Push pe = q; pe.robk = lim; pe.tau = snr;
+        static const float alias_tolerance = std::getenv("LKRL_RESCUE_ALIAS")
+            ? std::clamp(float(std::atof(std::getenv("LKRL_RESCUE_ALIAS"))), 0.0f, 16.0f) : 16.0f;
+        // Exposure-normalised residuals need a per-frame noise model before using this test.
+        pe.rpow = s == 2 && !hdr ? alias_tolerance : 0.0f;
         const uint32_t tx = div_up(uint32_t(w), 16), ty = div_up(uint32_t(h), 16);
         gpu_->dispatch(rescue_e_, gpu_->set(rescue_e_, {&r, &vm, &y, &s3}), &pe, tx, ty, uint32_t(K));
         gpu_->dispatch(rescue_apply_, gpu_->set(rescue_apply_, {&s3, rvm ? &wl : &s4, &pb, &db, &wl}), &q, tx, ty, uint32_t(K));   // in place: own sample only
@@ -1182,15 +1192,18 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
         gpu_->dispatch(cub ? adj_cubic_ : adjP, cub ? sAdjC : sAdj, &mk, uint32_t(mk.K) * div_up(uint32_t(w), 16), gy);
       }
       if (!avg) ++trace_j;
-      if (!trace_prefix.empty() && !avg && trace_j==1) {
+      const std::string audit_step = trace_prefix.empty() ? std::string() : "S" + std::to_string(si) + c;
+      if (!trace_prefix.empty()) {
         if (!submit()) return fail("trace adjoint submit");
-        trace("pre-J1.f32",z.map,nHR*4);
-        trace("gradient-J1.i32",acc.map,nHR*4);
-        trace("coverage-J1.i32",cov.map,nHR*4);
-        trace("weights.f32",wt.map,nLR*4);
-        trace("affine.f32",pb.map,size_t(K)*24);
-        trace("local.f32",db.map,fine ? size_t(K) * nbf * 8 : field_bytes);
-        trace("adjoint-push.bin",&m,sizeof(m));
+        trace(audit_step+"-pre.f32",z.map,nHR*4);
+        trace(audit_step+"-gradient.i32",acc.map,nHR*4);
+        trace(audit_step+"-coverage.i32",cov.map,nHR*4);
+        trace(audit_step+"-weights.f32",wt.map,nLR*4);
+        trace(audit_step+"-affine.f32",pb.map,size_t(K)*24);
+        trace(audit_step+"-local.f32",db.map,size_t(K)*((h+q.LB-1)/q.LB)*((w+q.LB-1)/q.LB)*8);
+        trace(audit_step+"-adj.bin",&m,sizeof(m));
+        const char* kind = ne ? "normal" : ((cubic&1) && !avg ? "cubic" : "scatter");
+        trace(audit_step+"-kind.txt",kind,std::strlen(kind));
         gpu_->begin();
       }
       const int Kf = avg ? K : fitK;
@@ -1213,7 +1226,7 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
       u.rpow = omega;
       static const int avg_r = std::getenv("LKRL_AVGR") ? std::atoi(std::getenv("LKRL_AVGR")) : -1;
       if (avg) { u.a = 0.0f; u.rpow = hdr_in ? -2.0f : -1.0f; u.robk = 0.0f; u.LB = avg_r >= 0 ? avg_r : (s == 1 ? 0 : 1); }
-      if (!avg && trace_j==1) trace("update-push.bin",&u,sizeof(u));
+      if (!trace_prefix.empty()) trace(audit_step+"-update.bin",&u,sizeof(u));
       // At native resolution, fit each camera channel independently. The shared
       // green step in the colour-difference fit moves all three by the same
       // raw increment, which shifts chromaticity along fine brightness edges
@@ -1241,6 +1254,12 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
           if (cd_sep) gpu_->dispatch(cdrow_, gpu_->set(cdrow_, {&acc, &cov, &cdb}), &pc2, div_up(uint32_t(H * W), 256));
           gpu_->dispatch(cdupd_, gpu_->set(cdupd_, {&z, &acc, &cov, &z, &cdb}), &pc2, div_up(uint32_t(H * W), 256));
         }
+        if (!trace_prefix.empty()) {
+          trace(audit_step+"-cd.bin",&pc2,sizeof(pc2));
+          if (!submit()) return fail("trace cd submit");
+          trace(audit_step+"-post.f32",z.map,nHR*4);
+          gpu_->begin();
+        }
         gpu_->fill(acc, 0);
         need_cov = false;
         continue;
@@ -1257,6 +1276,12 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
         gpu_->dispatch(zupd_, sUpd, &u, div_up(uint32_t(nHR), 256));
       }
       if (u.robk > 0.0f || avg) gpu_->fill(acc, 0);
+      if (!trace_prefix.empty()) {
+        if (!submit()) return fail("trace update submit");
+        trace(audit_step+"-post.f32",z.map,nHR*4);
+        if (!avg) trace(audit_step+"-divisor.f32",dvb.map,nHR*4);
+        gpu_->begin();
+      }
       need_cov = avg;   // the next J recomputes its (gain) divisor
       if (avg && cavg && gpu_hyb) {   // keep the average on the GPU for the combine
         gpu_->copy(z, zavgB, nHR * 4);
@@ -1281,9 +1306,20 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
       if (K < 2 || dense_path) continue;
       if (weights_stale && qg.mode == 0) weights();
       static const bool g_noaff = std::getenv("LKRL_G_NOAFF") && std::atoi(std::getenv("LKRL_G_NOAFF")) != 0;
+      const std::string motion_tag = trace_prefix.empty() ? std::string() : "S"+std::to_string(si)+"G";
+      if (!trace_prefix.empty()) {
+        if (!submit()) return fail("trace motion input");
+        trace(motion_tag+"-pre.f32",z.map,nHR*4);
+        trace(motion_tag+"-pre-affine.f32",pb.map,size_t(K)*24);
+        trace(motion_tag+"-pre-local.f32",db.map,size_t(K)*nb*8);
+        if (qg.mode==0) trace(motion_tag+"-weights.f32",wt.map,nLR*4);
+        trace(motion_tag+"-jac.bin",&qg,sizeof(qg));
+        gpu_->begin();
+      }
       if (!g_noaff) {   // the affine step (LKRL_G_NOAFF=1: block offsets only, no host round trip)
       gpu_->dispatch(jacP, sJac, &qg, jg, uint32_t(K - 1));
       if (!submit()) return fail("submit (jac)");
+      if (!trace_prefix.empty()) trace(motion_tag+"-moments.f32",part.map,size_t(K-1)*jg*24*4);
       const double th = now_ms();
       const float* P = part.as<float>();
       float* pm = pb.as<float>();
@@ -1322,8 +1358,22 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
       // overwhelms dark wall texture and pins real subpixel misalignment.
       const float noise_floor = float(LB * LB) * std::max(prm.noise_a * 0.18f + prm.noise_b, 1e-12f);
       Push m = q; m.robk = lam; m.tau = std::min(prm.local_floor, noise_floor);
+      if (!trace_prefix.empty()) {
+        if (!submit()) return fail("trace block jacobian");
+        trace(motion_tag+"-block-moments.f32",blk.map,size_t(K-1)*nb*5*4);
+        trace(motion_tag+"-mid-affine.f32",pb.map,size_t(K)*24);
+        trace(motion_tag+"-block-solve.bin",&m,sizeof(m));
+        gpu_->begin();
+      }
       gpu_->dispatch(solveblk_, sSolveBlk, &m, div_up(uint32_t(K * nb), 64));
       gpu_->copy(dtmp, db, size_t(K) * nb * 8);
+      if (!trace_prefix.empty()) {
+        if (!submit()) return fail("trace motion submit");
+        const std::string tag = "S"+std::to_string(si)+"G";
+        trace(tag+"-affine.f32",pb.map,size_t(K)*24);
+        trace(tag+"-local.f32",db.map,size_t(K)*nb*8);
+        gpu_->begin();
+      }
       weights_stale = true;
     } else {
       return fail("schedule: only J, A and G");
@@ -1488,6 +1538,14 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
       cq.a = 100.0f * std::sqrt(std::max(prm.noise_a, 1e-6f) * 0.18f);
       cq.b = PriorColourOnly() ? 0.0f : 1.0f;   // last layer: colour-only correction (prior_conv.comp)
       const uint32_t ggx = div_up(uint32_t(W), 16), ggy = div_up(uint32_t(H), 16);
+      if (!trace_prefix.empty()) {
+        if (!submit()) return fail("trace prior input submit");
+        trace("prior-input.f32",merged.map,nHR*4);
+        trace("prior-weights.f32",pwb.data(),pwb.size()*4);
+        trace("prior-layers.i32",pinfo.data(),pinfo.size()*sizeof(PriorLayerInfo));
+        trace("prior-push.bin",&cq,sizeof(cq));
+        gpu_->begin();
+      }
       Buffer* in = &actA; Buffer* out = &actB;
       for (size_t li = 0; li < pinfo.size(); ++li) {
         const PriorLayerInfo& L = pinfo[li];
@@ -1495,6 +1553,11 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
         cq.K = L.cin; cq.LB = L.cout; cq.s = L.relu; cq.h = L.woff; cq.w = L.boff;
         gpu_->dispatch(prior_conv_, gpu_->set(prior_conv_, {&merged, in, out, &wbB}), &cq, ggx, ggy, div_up(uint32_t(L.cout), 8));
         std::swap(in, out);
+      }
+      if (!trace_prefix.empty()) {
+        if (!submit()) return fail("trace prior output submit");
+        trace("prior-output.f32",merged.map,nHR*4);
+        gpu_->begin();
       }
     }
   }
@@ -1906,10 +1969,49 @@ bool LiteSolver::denoiseDct(const std::vector<float>& fit, int H, int W, const L
       }
   gpu_->dispatch(kdyuv_, sc, &d, uint32_t(W / 4 + 15) / 16, uint32_t(H + 15) / 16);
   if (!gpu_->submit()) return fail("dct submit");
-  x_out->assign(xb.as<float>(), xb.as<float>() + nHR);
+  // DCT keeps each block's DC component. A large change in a plane's
+  // mean indicates a broken GPU result, even when every sample is finite.
+  const float* filtered = xb.as<float>();
+  const size_t pixels = size_t(H) * W;
+  double before[3]{}, after[3]{};
+  bool sane = true;
+  for (int c = 0; c < 3; ++c) {
+    for (size_t i = c * pixels; i < (c + 1) * pixels; ++i) {
+      before[c] += fit[i];
+      after[c] += filtered[i];
+      sane &= std::isfinite(filtered[i]);
+    }
+    before[c] /= pixels;
+    after[c] /= pixels;
+    sane &= std::abs(after[c] - before[c]) <= 0.003 + 0.10 * std::abs(before[c]);
+  }
+  if (sane && d.k_y2 == 0.0f && d.grain_rel2 == 0.0f) {
+    // Colour-only filtering also preserves the white-balanced luma at each pixel.
+    const auto luma = [&](const float* rgb, size_t i) {
+      return 0.25f * (prm.wb[0] * rgb[i] + prm.wb[2] * rgb[2 * pixels + i]) +
+             0.5f * prm.wb[1] * rgb[pixels + i];
+    };
+    for (size_t i = 0; i < pixels && sane; i += 17) {
+      const float y = luma(fit.data(), i);
+      sane = std::abs(luma(filtered, i) - y) <= 0.001f + 0.01f * std::abs(y);
+    }
+  }
   st->ms_prior += now_ms() - prior_start;
-  ++st->prior_calls;
   ++st->submits;
+  if (!sane) {
+    const char* message = "DCT rejected: RGB means %.4f %.4f %.4f -> %.4f %.4f %.4f, using fitted RGB";
+#ifdef __ANDROID__
+    __android_log_print(ANDROID_LOG_WARN, "RawLensLkr", message,
+                        before[0], before[1], before[2], after[0], after[1], after[2]);
+#else
+    std::fprintf(stderr, message, before[0], before[1], before[2], after[0], after[1], after[2]);
+    std::fputc('\n', stderr);
+#endif
+    *x_out = fit;
+    return true;
+  }
+  x_out->assign(xb.as<float>(), xb.as<float>() + nHR);
+  ++st->prior_calls;
   return true;
 }
 
