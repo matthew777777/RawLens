@@ -41,18 +41,17 @@ From the repo root:
 ```bash
 tools/sr-pipeline/run.sh \
   --in "/Users/monikamalinowska/Documents/IMG_20261112_125318_179" \
-  --out "$PWD/output/IMG_20261112_125318_179-kernelnet-vulkan-2x"
+  --out "$PWD/output/IMG_20261112_125318_179-mfsr"
 ```
 
 The result is `merged.dng` inside the output directory (an existing file of
 that name is replaced). This is a demosaiced linear RGB DNG, with camera color
 metadata and orientation copied from the reference, rather than a CFA mosaic.
 `--scale 2` doubles both pixel dimensions. Paths with spaces must be quoted.
-Override defaults by appending flags, e.g. `--scale 1 --kernel wronski`.
-KernelNet's colour-difference path uses a narrower, area-normalized comparison
-detail footprint at both 1x and 2x. The wider reference fallback and chroma
-kernels remain active. This reduces reconstruction softness and exposes more
-grain; it does not add display sharpening.
+The CLI defaults to the RawLens 1× Vulkan MFSR path with FIR7 alignment,
+automatic color-difference gains, an automatic noise LUT, and the resident
+green fit and rexturation when supported. Desktop estimates the noise model
+from the reference DNG. Use `--noise-ab a,b` to supply a calibrated model.
 For a quick check, append `--crop 0,0,512,512 --limit 2` and use a separate
 output directory. Use `JAVA_OPTS='-Xmx8g' tools/sr-pipeline/run.sh ...` to
 change the heap limit.
@@ -91,14 +90,14 @@ CLI flags (see `Main.kt` usage text):
 | ---- | -------- | ------- |
 | `--in DIR` | yes | input directory of `.dng` burst frames |
 | `--out DIR` | yes | output directory, receives `merged.dng` |
-| `--backend cpu\|vulkan` | yes | compute backend |
+| `--backend cpu\|vulkan` | no, default `vulkan` | compute backend |
 | `--ref N` | no, default `0` | reference frame index, `>= 0` |
 | `--crop x,y,w,h` | no | crop rectangle, `x,y >= 0`, `w,h > 0` |
 | `--limit N` | no | max frames to process, `> 0` |
 | `--scale F` | no, default `1` | super-resolution factor, `>= 1` |
 | `--spv-dir DIR` | with `--backend vulkan` | directory with the compiled stage `.spv` modules; supplied by launcher |
 | `--lib PATH` | no | JNI library to load (default: `System.loadLibrary`) |
-| `--lut PATH\|auto` | no | noise LUT `.npz`, or `auto` to simulate it in-process; enables noise correction |
+| `--lut PATH\|auto\|off` | no | noise LUT `.npz`, automatically simulated on Vulkan by default, or disabled with `off` |
 | `--rt-sharpen on\|off` | no | RT capture sharpening on the merged linear DNG, with up to four Richardson–Lucy iterations (default off) |
 | `--kernel wronski\|kernelnet` | no | reconstruction kernel (`--kn-scale F`, `--kn-cap F` tune KernelNet) |
 | `--kn-floor F` | no | override the base KernelNet width floor (including reference support); positive and no greater than `--kn-cap` |

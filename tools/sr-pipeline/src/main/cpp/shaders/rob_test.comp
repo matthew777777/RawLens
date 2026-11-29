@@ -29,6 +29,16 @@ layout(set = 0, binding = 3) readonly buffer Lut { float lut[]; };
 layout(set = 0, binding = 4) uniform highp sampler2D hf_;
 layout(set = 0, binding = 5, SRP_R) uniform writeonly highp image2D r_;
 layout(set = 0, binding = 6, SRP_R) uniform writeonly highp image2D ghost_;
+layout(set = 0, binding = 7) readonly buffer Scores { float score[]; };
+
+float unblocker(ivec2 q, ivec2 size) {
+  ivec2 grid = max(ivec2(1), size / 4);
+  vec2 at = clamp((vec2(q) + 0.5) / 4.0 - 0.5, vec2(0), vec2(grid - 1));
+  ivec2 lo = ivec2(at), hi = min(lo + 1, grid - 1);
+  vec2 f = fract(at);
+  return mix(mix(score[lo.y * grid.x + lo.x], score[lo.y * grid.x + hi.x], f.x),
+             mix(score[hi.y * grid.x + lo.x], score[hi.y * grid.x + hi.x], f.x), f.y);
+}
 
 float dogson_q(float x) {
   float ax = abs(x);
@@ -50,14 +60,15 @@ void main() {
   ivec2 base = ivec2(floor(g));
   vec4 wx = flowWeights(fract(g.x)), wy = flowWeights(fract(g.y));
   vec2 flow = vec2(0);
-  float Sv = 0.0, motionFraction = 0.0;
+  float Sv = 0.0, motionFraction = 0.0, spread = 0.0;
   for (int yy = 0; yy < 4; ++yy) {
     float vy = yy == 0 ? wy.x : yy == 1 ? wy.y : yy == 2 ? wy.z : wy.w;
     for (int xx = 0; xx < 4; ++xx) {
-      vec3 f = texelFetch(field_, clamp(base + ivec2(xx, yy) - 1, ivec2(0), tiles - 1), 0).xyz;
+      vec4 f = texelFetch(field_, clamp(base + ivec2(xx, yy) - 1, ivec2(0), tiles - 1), 0);
       float weight = (xx == 0 ? wx.x : xx == 1 ? wx.y : xx == 2 ? wx.z : wx.w) * vy;
       flow += weight * f.xy;
       Sv += weight * f.z;
+      spread += weight * f.w;
       motionFraction += weight * (f.z == s1 ? 1.0 : 0.0);
     }
   }
@@ -93,6 +104,7 @@ void main() {
     Rv = isnan(Rv) ? 0.0 : clamp(Rv, 0.0, 1.0);
     if (p.pad[2] != 0u && texelFetch(hf_, q, 0).x > 0.5) Rv *= clamp(1.0 - motionFraction, 0.0, 1.0);
   }
+  if (spread > 1e-4) Rv = min(Rv, 1.0 - unblocker(q, sz));
   imageStore(r_, q, vec4(Rv));
   if (p.pad[7] != 0u) {
     float v = 0.0;

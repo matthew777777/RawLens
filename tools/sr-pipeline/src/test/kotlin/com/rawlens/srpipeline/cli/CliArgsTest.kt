@@ -167,3 +167,20 @@ class CliArgsTest {
         }
     }
 }
+
+class AppCliDefaultsTest {
+    @Test
+    fun `Vulkan defaults match RawLens and explicit overrides still work`() {
+        val input = arrayOf("--in", "burst", "--out", "merged", "--spv-dir", "shaders")
+        val defaults = parseArgs(input)
+        assertEquals("vulkan", defaults.backend)
+        assertEquals(1f, defaults.scale)
+        assertEquals("FIR7", defaults.grey)
+        assertEquals("auto", defaults.lut)
+
+        val overrides = parseArgs(input + arrayOf("--scale", "2", "--grey", "FFT", "--lut", "off"))
+        assertEquals(2f, overrides.scale)
+        assertEquals("FFT", overrides.grey)
+        assertEquals(null, overrides.lut)
+    }
+}

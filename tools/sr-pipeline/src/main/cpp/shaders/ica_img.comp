@@ -18,6 +18,7 @@ layout(set = 0, binding = 2) readonly buffer Hess { vec4 hess[]; };
 layout(set = 0, binding = 3) buffer Flow { vec2 flow[]; };
 shared vec2 red[256];
 shared vec2 cur;
+shared bool converged;
 float movAt(int x, int y, int W, int H) {
   return (y >= 0 && y < H && x >= 0 && x < W) ? texelFetch(mov_, ivec2(x, y), 0).x : 0.0;
 }
@@ -33,9 +34,14 @@ void main() {
     float det = A00 * A11 - A01 * A10;
     bool solvable = abs(det) >= 1e-10;          // uniform across the group
     float det_inv = solvable ? 1.0 / det : 0.0;
-    if (lid == 0u) cur = flow[t];
+    if (lid == 0u) {
+      cur = flow[t];
+      converged = false;
+    }
     barrier();
-    for (uint it = 0u; solvable && it < p.pad[3]; it++) {
+    // Give the finest level extra iterations only where the update stays large.
+    uint limit = p.pad[3] + (clip_radius == 1.0 && p.pad[3] > 0u ? 2u : 0u);
+    for (uint it = 0u; solvable && it < limit; it++) {
       vec2 a = cur;
       vec2 b = vec2(0.0);
       for (uint q = lid; q < T * T; q += 256u) {
@@ -81,9 +87,12 @@ void main() {
       if (lid == 0u) {
         vec2 B = red[0];
         vec2 d = vec2(det_inv * (A11 * B.x - A01 * B.y), det_inv * (-A10 * B.x + A00 * B.y));
-        cur = a + (small ? d : clamp(d, -clip_radius, clip_radius));
+        vec2 step = small ? d : clamp(d, -clip_radius, clip_radius);
+        cur = a + step;
+        converged = dot(step, step) < 0.000025;
       }
       barrier();
+      if (converged) break;
     }
     if (lid == 0u) flow[t] = cur;
     barrier();

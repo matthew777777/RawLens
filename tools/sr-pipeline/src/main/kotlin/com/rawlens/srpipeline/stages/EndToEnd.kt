@@ -27,6 +27,10 @@ package com.rawlens.srpipeline.stages
  * flow upscaling)). Pass a custom [alignFrame] to override the default
  * loop wiring; the reference-frame merge and the final divide always run.
  */
+interface MobileCpuMatcher : AutoCloseable {
+    fun estimate(raw: java.nio.ByteBuffer, columns: Int, rows: Int, tile: Int): FloatArray?
+}
+
 data class PipelineConfig(
     val scale: Float = 2f,
     val bayer: Boolean = true,
@@ -126,6 +130,8 @@ data class PipelineConfig(
      * SRP_ALIGN2_OFF=binomial,transfer,median drops parts (A/B).
      */
     val alignV2: Boolean = false,
+    val refineMobileCpuFlow: Boolean = true,
+    val mobileCpuMatcher: ((java.nio.ByteBuffer, Int, Int) -> MobileCpuMatcher?)? = null,
     /** Opt-in pooled polynomial green / colour-difference fitting (CPU prototype). */
     val organicReconstruction: Boolean = false,
     /** Mobile separable polynomial equivalent-kernel path; Vulkan only. */

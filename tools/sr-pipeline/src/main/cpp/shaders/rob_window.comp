@@ -15,6 +15,7 @@
 // pad: [0] axis [1] 0 mean / 1 max / 2 min / 3 constant [2] taps [3] half span
 //      [4] ramp the input into a blob seed [5] cap the result by 1 - cap
 // alpha: factor on the result (blurry-frame weight).
+// mode 1 starts the coverage sum before blur weighting. Mode 2 adds to it.
 layout(local_size_x = 16, local_size_y = 16) in;
 struct HmsrPush {
   uint width; uint height; uint pixelCount; uint tileCount;
@@ -26,6 +27,7 @@ layout(push_constant) uniform Push { HmsrPush p; };
 layout(set = 0, binding = 0) uniform highp sampler2D in_;
 layout(set = 0, binding = 1, SRP_R) uniform writeonly highp image2D out_;
 layout(set = 0, binding = 2) uniform highp sampler2D cap_;
+layout(set = 0, binding = 3) buffer Coverage { float coverage[]; };
 void main() {
   ivec2 q = ivec2(gl_GlobalInvocationID.xy), sz = ivec2(p.width, p.height);
   if (any(greaterThanEqual(q, sz))) return;
@@ -44,5 +46,9 @@ void main() {
   }
   if (kind == 0u) m /= float(taps);
   if (p.pad[5] != 0u) m = min(m, 1.0 - texelFetch(cap_, q, 0).x);
+  if (p.mode != 0u) {
+    uint id = uint(q.y) * p.width + uint(q.x);
+    coverage[id] = p.mode == 1u ? m : coverage[id] + m;
+  }
   imageStore(out_, q, vec4(m * p.alpha));
 }

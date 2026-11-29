@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+// Score one 8x8 RAW tile per invocation using green detail before and after decimation.
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(push_constant) uniform Push {
+  uint width; uint height; uint pixelCount; uint tileCount;
+  uint level; uint tileSize; float scale;
+  float alpha; float beta; float robustness; uint mode;
+  uint pad[21];
+} p;
+layout(set = 0, binding = 0) uniform highp sampler2D raw_;
+layout(set = 0, binding = 1) writeonly buffer Scores { float score[]; };
+
+float greenTap(ivec2 at) {
+  ivec2 parity = at & 1;
+  ivec2 last = ivec2(p.width, p.height) / 2 * 2 - 2 + parity;
+  return texelFetch(raw_, clamp(at, parity, last), 0).x;
+}
+
+float green(ivec2 at) {
+  if (((at.x + at.y) & 1) != 0) return greenTap(at);
+  return 0.25 * (greenTap(at + ivec2(-1, 0)) + greenTap(at + ivec2(1, 0)) +
+                 greenTap(at + ivec2(0, -1)) + greenTap(at + ivec2(0, 1)));
+}
+
+void main() {
+  uvec2 tile = gl_GlobalInvocationID.xy;
+  uvec2 grid = max(uvec2(1), uvec2(p.width, p.height) / 8u);
+  if (any(greaterThanEqual(tile, grid))) return;
+  uint id = tile.y * grid.x + tile.x;
+  if (p.width < 8u || p.height < 8u) {
+    score[id] = 0.0;
+    return;
+  }
+
+  // One quad of halo for the binomial filter. Clamp on the decimated grid.
+  float quads[36];
+  float fineSum = 0.0, coarseSum = 0.0;
+  ivec2 last = ivec2(p.width, p.height) / 2 - 1;
+  for (int y = 0; y < 6; ++y) for (int x = 0; x < 6; ++x) {
+    ivec2 at = clamp(ivec2(tile) * 4 + ivec2(x - 1, y - 1), ivec2(0), last) * 2;
+    vec4 samples = vec4(green(at), green(at + ivec2(1, 0)),
+                        green(at + ivec2(0, 1)), green(at + ivec2(1, 1)));
+    quads[y * 6 + x] = dot(samples, vec4(0.25));
+    if (x >= 1 && x <= 4 && y >= 1 && y <= 4) fineSum += dot(samples, vec4(1.0));
+  }
+  float coarse[16];
+  for (int y = 0; y < 4; ++y) for (int x = 0; x < 4; ++x) {
+    int i = y * 6 + x;
+    float value = (quads[i] + 2.0 * quads[i+1] + quads[i+2] +
+                   2.0 * quads[i+6] + 4.0 * quads[i+7] + 2.0 * quads[i+8] +
+                   quads[i+12] + 2.0 * quads[i+13] + quads[i+14]) / 16.0;
+    coarse[y * 4 + x] = value;
+    coarseSum += value;
+  }
+  float fineMean = fineSum / 64.0, coarseMean = coarseSum / 16.0;
+  float fineVar = 0.0, coarseVar = 0.0;
+  for (int y = 0; y < 8; ++y) for (int x = 0; x < 8; ++x) {
+    float d = green(ivec2(tile) * 8 + ivec2(x, y)) - fineMean;
+    fineVar += d * d;
+  }
+  for (int i = 0; i < 16; ++i) {
+    float d = coarse[i] - coarseMean;
+    coarseVar += d * d;
+  }
+  float fine = max(0.0, sqrt(fineVar / 64.0) - sqrt(max(0.0, p.beta + fineMean * p.alpha)));
+  float low = sqrt(coarseVar / 16.0);
+  score[id] = low > 0.0 ? clamp(0.2 * fine / low / 5.33 - 0.05, 0.0, 1.0)
+                        : (fine > 0.0 ? 0.2 : 0.0);
+}

@@ -10,6 +10,8 @@
 // Push as merge_splat: pad[1] tiles per row, pad[2] [3] output size, tileSize,
 // mode 1 = first frame (reference, r = 1 everywhere): write the accumulators,
 // scale, alpha = R/B kernel width factor, beta = green frame weight.
+// Merge modes: 0 adds a comparison, 1 starts with a comparison,
+// 2 starts with the sole reference, 3 adds a reference after comparisons.
 layout(local_size_x = 16, local_size_y = 16) in;
 struct HmsrPush {
   uint width; uint height; uint pixelCount; uint tileCount;
@@ -45,10 +47,13 @@ layout(set = 0, binding = 4)  buffer Num { float num_[]; };
 layout(set = 0, binding = 5)  buffer Den { float den_[]; };
 #endif
 
-// Rexturation sums (rexture_fit.comp; pad[5] = 1, 1x only): bs c0 cE cS cSE cSW per pixel.
-layout(set = 0, binding = 7) buffer FitAcc { float fitAcc_[]; };
+// Rexturation sums (rexture_fit.comp; pad[5] = 1, 1x only).
+// Use scalar pairs per buffer for compatibility with the Adreno A840 compiler.
+layout(set = 0, binding = 7) buffer FitCenter { float fitCenter_[]; }; // bs, c0
 layout(set = 0, binding = 8) readonly buffer FitW { float fitW_[]; };
 layout(set = 0, binding = 9) readonly buffer FitBg { float fitBg_[]; };
+layout(set = 0, binding = 10) buffer FitAxial { float fitAxial_[]; }; // cE, cS
+layout(set = 0, binding = 11) buffer FitDiagonal { float fitDiagonal_[]; }; // cSE, cSW
 vec4 flowWeights(float t) {
   float u = 1.0-t;
   return vec4(u*u*u, 4.0-6.0*t*t+3.0*t*t*t, 1.0+3.0*t+3.0*t*t-3.0*t*t*t, t*t*t) / 6.0;
@@ -122,10 +127,29 @@ float interpolateGreen(vec2 position) {
   value = clamp(value, lo, hi);
   return guard < 1.0 ? mix(measured, value, guard) : value;
 }
+bool needsFallback(vec2 sensor, uvec2 grid) {
+  vec2 at = clamp(sensor * 0.5 - 0.5, vec2(0), vec2(grid - 1u));
+  uvec2 lo = uvec2(at), hi = min(lo + 1u, grid - 1u);
+  vec2 f = fract(at);
+  float count = mix(mix(fitW_[lo.y * grid.x + lo.x], fitW_[lo.y * grid.x + hi.x], f.x),
+                    mix(fitW_[hi.y * grid.x + lo.x], fitW_[hi.y * grid.x + hi.x], f.x), f.y);
+  return count < 4.0;
+}
+
 float fade(float x) { return 1.0 - smoothstep(2.5, 3.5, abs(x)); }
 
 void splat(uvec2 hr) {
   uint id = hr.y * p.pad[2] + hr.x;
+  if (p.mode == 1u || p.mode == 2u) {
+#ifdef SRP_HALF_ACC
+    accStore(id, vec3(0.0), vec3(0.0), true);
+#else
+    for (uint ch = 0u; ch < 3u; ++ch) {
+      num_[id * 3u + ch] = 0.0;
+      den_[id * 3u + ch] = 0.0;
+    }
+#endif
+  }
   uint lrW = p.width, lrH = p.height, nTilesX = p.pad[1];
   float lr_x = (float(hr.x) + 0.5) / p.scale;
   float lr_y = (float(hr.y) + 0.5) / p.scale;
@@ -166,7 +190,9 @@ void splat(uvec2 hr) {
     vec3 c = mix(mix(texelFetch(cov_, ivec2(x0, y0), 0).xyz, texelFetch(cov_, ivec2(x1, y0), 0).xyz, fx),
                  mix(texelFetch(cov_, ivec2(x0, y1), 0).xyz, texelFetch(cov_, ivec2(x1, y1), 0).xyz, fx), fy);
     det = c.x * c.z - c.y * c.y;
-    float inv = 1.0 / det;
+    bool fallback = p.mode == 2u ||
+                    (p.mode == 3u && needsFallback(vec2(lr_x, lr_y), uvec2(gw, gh)));
+    float inv = (fallback ? 0.5 : 1.0) / det;
     ixx = inv * c.z; ixy = -inv * c.y; iyy = inv * c.x;
   }
   int center_j = int(mov_x), center_i = int(mov_y);
@@ -243,15 +269,18 @@ void splat(uvec2 hr) {
     }
     if (s4.y > 0.0) {
       float wf = local_r * fitW_[(hr.y / 2u) * gw + min(hr.x / 2u, gw - 1u)];
-      fitAcc_[id * 6u] += wf * s4.x; fitAcc_[id * 6u + 1u] += wf * s4.y;
-      fitAcc_[id * 6u + 2u] += wf * s4.z; fitAcc_[id * 6u + 3u] += wf * s4.w;
-      fitAcc_[id * 6u + 4u] += wf * s2.x; fitAcc_[id * 6u + 5u] += wf * s2.y;
+      fitCenter_[id * 2u] += wf * s4.x;
+      fitCenter_[id * 2u + 1u] += wf * s4.y;
+      fitAxial_[id * 2u] += wf * s4.z;
+      fitAxial_[id * 2u + 1u] += wf * s4.w;
+      fitDiagonal_[id * 2u] += wf * s2.x;
+      fitDiagonal_[id * 2u + 1u] += wf * s2.y;
     }
   }
 #ifdef SRP_HALF_ACC
-  accStore(id, vec3(valR, valG, valB), vec3(accR, accG, accB), p.mode == 1u);
+  accStore(id, vec3(valR, valG, valB), vec3(accR, accG, accB), p.mode == 1u || p.mode == 2u);
 #else
-  if (p.mode == 1u) {   // first frame: initialise
+  if (p.mode == 1u || p.mode == 2u) {   // first frame: initialise
     num_[id*3u] = valR; num_[id*3u+1u] = valG; num_[id*3u+2u] = valB;
     den_[id*3u] = accR; den_[id*3u+1u] = accG; den_[id*3u+2u] = accB;
     return;

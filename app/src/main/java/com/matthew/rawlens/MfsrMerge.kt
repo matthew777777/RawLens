@@ -690,8 +690,10 @@ internal object MfsrMerge {
                 alpha.joinToString(",") { "%.3g".format(it) }, beta.joinToString(",") { "%.3g".format(it) }))
             val snr = BurstConfig.estimateSnr(first, alpha, beta)
             val fin = BurstConfig.finalize(snr)
-            val factors = listOf(1, 2, 4, 4)
-            BurstConfig.sanitize(scale.toFloat(), fin.tileSize, factors, fin.tileSizes, h, w)
+            val alignV2 = BuildConfig.MFSR_ALIGNMENT_CHECK
+            val levels = if (alignV2) BurstConfig.alignV2Levels(fin.tileSize, h, w)
+                else BurstConfig.AlignLevels(listOf(1, 2, 4, 4), fin.tileSizes, List(4) { if (it == 0) 1 else 4 })
+            BurstConfig.sanitize(scale.toFloat(), fin.tileSize, levels.factors, levels.tileSizes, h, w)
             // Robustness noise correction (Wronski 2019 Sec. 5.2.1): the
             // Monte Carlo noise LUT for our noise model, simulated and cached
             // per (alpha, beta) (NoiseLutGen); failure falls back to
@@ -706,7 +708,8 @@ internal object MfsrMerge {
                 null
             }
             val config = PipelineConfig(
-                scale = scale.toFloat(), bayer = true, factors = factors, tileSizes = fin.tileSizes,
+                scale = scale.toFloat(), bayer = true, factors = levels.factors, tileSizes = levels.tileSizes,
+                searchRadii = levels.searchRadii, alignV2 = alignV2,
                 // Mobile grey for alignment (perf 2026-11-14): half-band FIR,
                 // known-truth flow error <= the IPOL FFT grey, ~8x cheaper on Mali.
                 greyMethod = "FIR7",
@@ -788,7 +791,8 @@ internal object MfsrMerge {
                     // Workgroup-per-tile L1 search and L2 argmin (perf 2026-11-14).
                     alignWg = asset("align_wg"), argminWg = asset("corr_argmin_wg"),
                     // Fused L2 per level (reordered sums, known-truth gated) (perf 2026-11-14).
-                    l2Fused = asset("corr_l2_fused")
+                    l2Fused = asset("corr_l2_fused"),
+                    flowPick = if (alignV2) asset("flow_pick") else null
                 ),
                 VulkanPipeline.Spirvs(
                     gat = asset("gat"), grad = asset("grad"),

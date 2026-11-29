@@ -2,7 +2,7 @@
 #version 450
 #extension GL_EXT_control_flow_attributes : require
 // merge_app.comp for the reference frame (zero flow, r = 1, its own green gather):
-// writes the accumulators. See merge_app.comp (Bayer, colour differences,
+// adds the reference to the accumulators. See merge_app.comp (Bayer, colour differences,
 // Wronski per-frame kernels, continuous motion, wide faded R/B gather, detail
 // green): same formulas and summation order, without the mode branches. No
 // dynamic vector indexing; each green path is inlined once; the fade window is
@@ -10,6 +10,8 @@
 // (Mali LS 43 -> 4 cycles). Anything else keeps merge_splat.comp.
 // Push as merge_splat: pad[1] tiles per row, pad[2] [3] output size, tileSize,
 // scale, alpha = R/B kernel width factor, beta = green frame weight.
+// Merge modes: 0 adds a comparison, 1 starts with a comparison,
+// 2 starts with the sole reference, 3 adds a reference after comparisons.
 layout(local_size_x = 16, local_size_y = 16) in;
 struct HmsrPush {
   uint width; uint height; uint pixelCount; uint tileCount;
@@ -42,6 +44,17 @@ layout(set = 0, binding = 4)  buffer Num { float num_[]; };
 layout(set = 0, binding = 5)  buffer Den { float den_[]; };
 #endif
 
+layout(set = 0, binding = 7) readonly buffer Coverage { float coverage[]; };
+
+bool needsFallback(vec2 sensor, uvec2 grid) {
+  vec2 at = clamp(sensor * 0.5 - 0.5, vec2(0), vec2(grid - 1u));
+  uvec2 lo = uvec2(at), hi = min(lo + 1u, grid - 1u);
+  vec2 f = fract(at);
+  float count = mix(mix(coverage[lo.y * grid.x + lo.x], coverage[lo.y * grid.x + hi.x], f.x),
+                    mix(coverage[hi.y * grid.x + lo.x], coverage[hi.y * grid.x + hi.x], f.x), f.y);
+  return count < 4.0;
+}
+
 float fade(float x) { return 1.0 - smoothstep(2.5, 3.5, abs(x)); }
 
 void splat(uvec2 hr) {
@@ -61,7 +74,9 @@ void splat(uvec2 hr) {
     vec3 c = mix(mix(texelFetch(cov_, ivec2(x0, y0), 0).xyz, texelFetch(cov_, ivec2(x1, y0), 0).xyz, fx),
                  mix(texelFetch(cov_, ivec2(x0, y1), 0).xyz, texelFetch(cov_, ivec2(x1, y1), 0).xyz, fx), fy);
     det = c.x * c.z - c.y * c.y;
-    float inv = 1.0 / det;
+    bool fallback = p.mode == 2u ||
+                    (p.mode == 3u && needsFallback(vec2(lr_x, lr_y), uvec2(gw, gh)));
+    float inv = (fallback ? 0.5 : 1.0) / det;
     ixx = inv * c.z; ixy = -inv * c.y; iyy = inv * c.x;
   }
   int center_j = int(mov_x), center_i = int(mov_y);
@@ -89,10 +104,14 @@ void splat(uvec2 hr) {
     }
   }
 #ifdef SRP_HALF_ACC
-  accStore(id, val, acc, true);
+  accStore(id, val, acc, p.mode == 2u);
 #else
-  num_[id*3u] = val.x; num_[id*3u+1u] = val.y; num_[id*3u+2u] = val.z;
-  den_[id*3u] = acc.x; den_[id*3u+1u] = acc.y; den_[id*3u+2u] = acc.z;
+  if (p.mode == 2u) {
+    num_[id*3u] = 0.0; num_[id*3u+1u] = 0.0; num_[id*3u+2u] = 0.0;
+    den_[id*3u] = 0.0; den_[id*3u+1u] = 0.0; den_[id*3u+2u] = 0.0;
+  }
+  num_[id*3u] += val.x; num_[id*3u+1u] += val.y; num_[id*3u+2u] += val.z;
+  den_[id*3u] += acc.x; den_[id*3u+1u] += acc.y; den_[id*3u+2u] += acc.z;
 #endif
 }
 void main() {

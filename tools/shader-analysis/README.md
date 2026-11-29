@@ -48,7 +48,8 @@ Run both vendors together:
 
 ```sh
 python3 tools/shader-analysis/analyze.py --backend both \
-  --core Mali-G615 --core Mali-G720 --adreno-core a750
+  --core Mali-G615 --core Mali-G720 \
+  --adreno-core a750 --adreno-core a840 --adreno-core a650
 ```
 
 Repeat `--adreno-core` to analyze additional GPUs. The bundled documentation
