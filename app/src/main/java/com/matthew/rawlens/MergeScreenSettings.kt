@@ -66,6 +66,18 @@ internal object MergeScreenSettings {
         hdrTransferName = prefs.getString(MainActivity.KEY_JXL_HDR_TRANSFER, null)
     )
 
+    fun saveJxl(prefs: SharedPreferences, settings: JxlOutputSettings) {
+        prefs.edit()
+            .putString(MainActivity.KEY_JXL_BIT_DEPTH, settings.bitDepth.name)
+            .putString(MainActivity.KEY_JXL_PIXEL_TYPE, settings.pixelType.name)
+            .putInt(MainActivity.KEY_JXL_QUALITY, settings.quality)
+            .putInt(MainActivity.KEY_JXL_EFFORT, settings.effort)
+            .putInt(MainActivity.KEY_JXL_DECODING_SPEED, settings.decodingSpeed)
+            .putBoolean(MainActivity.KEY_JXL_DISPLAY_P3, settings.displayP3)
+            .putString(MainActivity.KEY_JXL_HDR_TRANSFER, settings.hdrTransfer.name)
+            .apply()
+    }
+
     /** Developed-still container shared with shutter captures. */
     fun developedFormat(prefs: SharedPreferences): DevelopedFormat =
         DevelopedFormat.fromPreference(prefs.getString(MainActivity.KEY_DEVELOPED_FORMAT, null))

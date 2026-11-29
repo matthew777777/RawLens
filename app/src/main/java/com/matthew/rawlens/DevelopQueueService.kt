@@ -51,6 +51,11 @@ class DevelopQueueService : Service() {
             // (API 35) and keep the phone cool for the next capture.
             val powerHint=AdpfHint.create(this,DEVELOP_HINT_NS).apply { preferPowerEfficiency(true) }
             try {
+                DevelopQueueLook.ensureSeeded(this)
+                val format = DevelopQueueLook.format(this)
+                check(format != DevelopedFormat.JXL || NativeJxlEncoder.isAvailable()) {
+                    "JXL encoding is unavailable in this build. Select JPEG to retry."
+                }
                 DevelopQueue.update(this,item.copy(state="Developing",detail="Reading DNG…"))
                 promote(item.name)
                 contentResolver.openInputStream(Uri.parse(item.uri))?.use { input ->
@@ -65,38 +70,61 @@ class DevelopQueueService : Service() {
                 } ?: error("Cannot open source. Import it again to renew access.")
                 val exif=ExifInterface(cache)
                 val image=DngImportReader.read(cache)
-                val metadata=image.frameMetadata(exif)
-                DevelopQueueLook.ensureSeeded(this)
+                val sourceMetadata = image.frameMetadata(exif)
+                val metadata = sourceMetadata.copy(exifOrientation = item.rotation.applyTo(sourceMetadata.exifOrientation))
                 val look = DevelopQueueLook.settings(this).copy(photoLut = PhotoLutSelection(applicationContext).current())
                 val queueExposure = DevelopQueueLook.exposureEv(this)
                 val settings=RawDevelopmentSettings(exposureEv=queueExposure+(image.tags[50730]?.first() ?: 0.0),
                     adaptiveExposureStrength=if(look.adaptiveExposureAuto) 1f else 0f,
                     adaptiveExposureTuning=AdaptiveExposureTuning.fromOutputSettings(look))
                 DevelopQueue.update(this,item.copy(state="Developing",detail="Developing ${image.width} × ${image.height}…"))
-                val developer=RawDevelopmentCoordinator(this)
-                val uri=try {
-                    val developed=if(image.pattern==null) {
-                        developer.developMfsrJpeg(image.rgb,image.width,image.height,metadata,settings,look)
-                    } else {
-                        val values=FloatArray(image.width*image.height)
+                val time = parseCaptureTime(exif, item.name)
+                val sourceCamera = exif.getAttribute(ExifInterface.TAG_MAKE) to exif.getAttribute(ExifInterface.TAG_MODEL)
+                var outputUri: Uri? = null
+                val developer = RawDevelopmentCoordinator(this)
+                try {
+                    val cfa = image.pattern?.let { pattern ->
+                        val values = FloatArray(image.width * image.height)
                         image.rgb.asFloatBuffer().get(values)
-                        developer.developCfaJpeg(UnpackedRawCfa(image.width,image.height,image.pattern,
-                            values,RawCrop(0,0,image.width,image.height)),metadata,settings,look)
+                        UnpackedRawCfa(image.width, image.height, pattern, values,
+                            RawCrop(0, 0, image.width, image.height))
                     }
-                    try {
-                        val time=parseCaptureTime(exif,item.name)
-                        var outputUri: String? = null
-                        JpegSaver(this).save(developed,metadata,null,captureTimeMillis=time,
-                            typeSuffix="DEVELOPED",subfolder="Developed",
-                            description="RawLens development queue\nSource: ${item.name}\nTone mapper: ${look.toneMapper.label}\n"+
-                                "Automatic exposure: ${look.adaptiveExposureAuto}\nExposure compensation: $queueExposure EV\n"+
-                                "Calibrated Basic highlight guards: ${look.toneMapper==PhotoToneMapper.BASIC && look.adaptiveExposureAuto}\n",
-                            sourceCamera=exif.getAttribute(ExifInterface.TAG_MAKE) to exif.getAttribute(ExifInterface.TAG_MODEL),
-                            onPublished={ outputUri=it.toString() })
-                        requireNotNull(outputUri)
-                    } finally { developed.bitmap.recycle();developed.gainmap?.recycle() }
-                } finally { developer.close() }
-                DevelopQueue.update(this,item.copy(state="Exported",detail="Saved to DCIM/RawLens/Developed",output=uri))
+                    when (format) {
+                        DevelopedFormat.JXL -> {
+                            val jxl = MergeScreenSettings.jxl(DevelopQueueLook.prefs(this))
+                            val developed = if (cfa == null) {
+                                developer.developMfsrJxl(image.rgb, image.width, image.height, metadata, settings, look, jxl)
+                            } else {
+                                developer.developCfaJxl(cfa, metadata, settings, look, jxl)
+                            }
+                            JxlSaver(this).save(developed, metadata, null, captureTimeMillis = time,
+                                typeSuffix = "DEVELOPED", subfolder = "Developed", sourceCamera = sourceCamera,
+                                onPublished = { outputUri = it })
+                        }
+                        DevelopedFormat.JPEG -> {
+                            val developed = if (cfa == null) {
+                                developer.developMfsrJpeg(image.rgb, image.width, image.height, metadata, settings, look)
+                            } else {
+                                developer.developCfaJpeg(cfa, metadata, settings, look)
+                            }
+                            try {
+                                JpegSaver(this).save(developed, metadata, null, captureTimeMillis = time,
+                                    typeSuffix = "DEVELOPED", subfolder = "Developed",
+                                    description = "RawLens development queue\nSource: ${item.name}\nTone mapper: ${look.toneMapper.label}\n" +
+                                        "Automatic exposure: ${look.adaptiveExposureAuto}\nExposure compensation: $queueExposure EV\n" +
+                                        "Calibrated Basic highlight guards: ${look.toneMapper == PhotoToneMapper.BASIC && look.adaptiveExposureAuto}\n",
+                                    sourceCamera = sourceCamera, onPublished = { outputUri = it })
+                            } finally {
+                                developed.bitmap.recycle()
+                                developed.gainmap?.recycle()
+                            }
+                        }
+                    }
+                } finally {
+                    developer.close()
+                }
+                DevelopQueue.update(this, item.copy(state = "Exported", detail = "${format.label} saved",
+                    output = requireNotNull(outputUri).toString()))
             } catch(failure: Exception) {
                 Log.w("DevelopQueue","Export failed for ${item.name}",failure)
                 DevelopQueue.update(this,item.copy(state="Failed",detail=failure.message ?: "Export failed"))

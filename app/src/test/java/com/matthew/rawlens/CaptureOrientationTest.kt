@@ -28,4 +28,16 @@ class CaptureOrientationTest {
         assertEquals(1, CaptureOrientation.exif(90, -90, frontFacing = false))
         assertEquals(6, CaptureOrientation.exif(450, 360, frontFacing = false))
     }
+
+    @Test
+    fun offlineRotationComposesWithExistingOrientation() {
+        assertEquals(6, ExportRotation.FROM_DNG.applyTo(6))
+        assertEquals(1, ExportRotation.LEFT.applyTo(6))
+        assertEquals(3, ExportRotation.RIGHT.applyTo(6))
+        assertEquals(7, ExportRotation.RIGHT.applyTo(2))
+        for (orientation in 1..8) {
+            assertEquals(orientation, ExportRotation.LEFT.applyTo(ExportRotation.RIGHT.applyTo(orientation)))
+        }
+    }
+
 }

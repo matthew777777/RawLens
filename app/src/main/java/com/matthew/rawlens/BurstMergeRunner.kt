@@ -54,7 +54,8 @@ internal class BurstMergeRunner(private val appContext: Context) {
         /** Shared AgX look lives in [jpeg]; this owns only the JXL container options. */
         val jxl: JxlOutputSettings = JxlOutputSettings(),
         val developedFormat: DevelopedFormat = DevelopedFormat.JPEG,
-        val frameSelection: OfflineFrameSelection = OfflineFrameSelection()
+        val frameSelection: OfflineFrameSelection = OfflineFrameSelection(),
+        val rotation: ExportRotation = ExportRotation.FROM_DNG,
     )
 
     fun interface Listener {
@@ -156,13 +157,16 @@ internal class BurstMergeRunner(private val appContext: Context) {
             reportSaving(listener, t0, take, merged.width, merged.height, format, Method.MFSR)
             val provenance = sharpMergeProvenance(merged, inputs.mfsr.copy(engine = MfsrEngine.MFSR), frames.size,
                 ordered.take(merged.keptCount).map { it.source.metadata }, "auto (sharpness and blur rejection)")
+            val outputMetadata = merged.refMetadata.let {
+                it.copy(exifOrientation = inputs.rotation.applyTo(it.exifOrientation))
+            }
             val outputs = ArrayList<String>()
             if (format.includesDng) {
                 merged.rgb.rewind()
                 // C11: striped from the native merge buffer (no 150 MB heap copy)
                 outputs += LinearRgbDngSaver(appContext).saveLinearRgbStriped(
                     merged.width, merged.height, merged.rgb.asFloatBuffer(),
-                    merged.refMetadata,
+                    outputMetadata,
                     provenance,
                     captureId = captureId, gps = null, white = merged.hdrWhite
                 )
@@ -171,16 +175,16 @@ internal class BurstMergeRunner(private val appContext: Context) {
                 val developer = RawDevelopmentCoordinator(appContext)
                 if (inputs.developedFormat == DevelopedFormat.JXL) {
                     val developed = developer.developMfsrJxl(merged.rgb, merged.width, merged.height,
-                        merged.refMetadata, RawDevelopmentSettings(denoise = inputs.denoise),
+                        outputMetadata, RawDevelopmentSettings(denoise = inputs.denoise),
                         look = inputs.jpeg, jxl = inputs.jxl, hdrWhite = merged.hdrWhite)
-                    outputs += JxlSaver(appContext).save(developed, merged.refMetadata, null,
+                    outputs += JxlSaver(appContext).save(developed, outputMetadata, null,
                         captureTimeMillis = captureId,
                         typeSuffix = CaptureFileNames.TYPE_MFSR)
                 } else {
                     val developed = developer.developMfsrJpeg(merged.rgb, merged.width, merged.height,
-                        merged.refMetadata, RawDevelopmentSettings(denoise = inputs.denoise), inputs.jpeg, hdrWhite = merged.hdrWhite)
+                        outputMetadata, RawDevelopmentSettings(denoise = inputs.denoise), inputs.jpeg, hdrWhite = merged.hdrWhite)
                     try {
-                        outputs += JpegSaver(appContext).save(developed, merged.refMetadata, null,
+                        outputs += JpegSaver(appContext).save(developed, outputMetadata, null,
                             captureTimeMillis = captureId,
                             typeSuffix = CaptureFileNames.TYPE_MFSR, gps = null,
                             description = LinearRgbDngWriter.provenanceBlock(provenance))
@@ -219,12 +223,15 @@ internal class BurstMergeRunner(private val appContext: Context) {
             reportSaving(listener, t0, take, merged.width, merged.height, format, Method.LKR)
             val provenance = sharpMergeProvenance(merged, inputs.mfsr.copy(engine = MfsrEngine.LKR), frames.size,
                 frames.map { it.metadata }, "first frame of sampled burst")
+            val outputMetadata = merged.refMetadata.let {
+                it.copy(exifOrientation = inputs.rotation.applyTo(it.exifOrientation))
+            }
             val outputs = ArrayList<String>()
             if (format.includesDng) {
                 merged.rgb.rewind()
                 outputs += LinearRgbDngSaver(appContext).saveLinearRgbStriped(
                     merged.width, merged.height, merged.rgb.asFloatBuffer(),
-                    merged.refMetadata,
+                    outputMetadata,
                     provenance,
                     captureId = captureId, gps = null, white = merged.hdrWhite
                 )
@@ -233,15 +240,15 @@ internal class BurstMergeRunner(private val appContext: Context) {
                 val developer = RawDevelopmentCoordinator(appContext)
                 if (inputs.developedFormat == DevelopedFormat.JXL) {
                     val developed = developer.developMfsrJxl(merged.rgb, merged.width, merged.height,
-                        merged.refMetadata, RawDevelopmentSettings(denoise = inputs.denoise),
+                        outputMetadata, RawDevelopmentSettings(denoise = inputs.denoise),
                         look = inputs.jpeg, jxl = inputs.jxl, hdrWhite = merged.hdrWhite)
-                    outputs += JxlSaver(appContext).save(developed, merged.refMetadata, null,
+                    outputs += JxlSaver(appContext).save(developed, outputMetadata, null,
                         captureTimeMillis = captureId, typeSuffix = CaptureFileNames.TYPE_LKR)
                 } else {
                     val developed = developer.developMfsrJpeg(merged.rgb, merged.width, merged.height,
-                        merged.refMetadata, RawDevelopmentSettings(denoise = inputs.denoise), inputs.jpeg, hdrWhite = merged.hdrWhite)
+                        outputMetadata, RawDevelopmentSettings(denoise = inputs.denoise), inputs.jpeg, hdrWhite = merged.hdrWhite)
                     try {
-                        outputs += JpegSaver(appContext).save(developed, merged.refMetadata, null,
+                        outputs += JpegSaver(appContext).save(developed, outputMetadata, null,
                             captureTimeMillis = captureId, typeSuffix = CaptureFileNames.TYPE_LKR, gps = null,
                             description = LinearRgbDngWriter.provenanceBlock(provenance))
                     } finally {
@@ -304,7 +311,9 @@ internal class BurstMergeRunner(private val appContext: Context) {
                 droppedIndices = emptyList(), strengthAuto = false, pathAuto = false
             )
         val keptFrames = decision.keepIndices.map { frames[it] }
-        val refMeta = keptFrames[decision.refIndex].metadata
+        val refMeta = keptFrames[decision.refIndex].metadata.let {
+            it.copy(exifOrientation = inputs.rotation.applyTo(it.exifOrientation))
+        }
         listener.onProgress(Progress(Stage.SAVE, 0, 1,
             SystemClock.elapsedRealtime() - t0, null, take.length(),
             estimateOutBytes(mergedRaw.width, mergedRaw.height, format, Method.HDRPLUS)))
