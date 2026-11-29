@@ -201,20 +201,21 @@ class MfsrMergeTest {
     }
 
     @Test fun offlineSnapshotBuildInterleavesAndValidates() {
-        // Four nested R/G-even/G-odd/B planes interleave into Camera2
+        // Four nested R/Gr/Gb/B planes interleave into Camera2
         // map order; shape/value defects throw (the JSON shell nulls).
-        val snap = OfflineBurstMetadata.buildSnapshot(
-            1, 1, listOf(listOf(2.0), listOf(3.0), listOf(4.0), listOf(5.0))
-        )
+        val planes = listOf(listOf(2.0), listOf(3.0), listOf(4.0), listOf(5.0))
+        val snap = OfflineBurstMetadata.buildSnapshot(1, 1, BayerPattern.RGGB, planes)
         assertEquals(1, snap.rows)
         assertEquals(1, snap.columns)
         assertArrayEquals(floatArrayOf(2f, 3f, 4f, 5f), snap.gains.toFloatArray(), 0f)
+        val gbrg = OfflineBurstMetadata.buildSnapshot(1, 1, BayerPattern.GBRG, planes)
+        assertArrayEquals(floatArrayOf(2f, 4f, 3f, 5f), gbrg.gains.toFloatArray(), 0f)
         assertThrows(IllegalArgumentException::class.java) {
-            OfflineBurstMetadata.buildSnapshot(1, 1, listOf(listOf(2.0), listOf(2.0), listOf(2.0)))
+            OfflineBurstMetadata.buildSnapshot(1, 1, BayerPattern.RGGB, planes.take(3))
         }
         assertThrows(IllegalArgumentException::class.java) {
             OfflineBurstMetadata.buildSnapshot(
-                1, 1, listOf(listOf(0.5), listOf(2.0), listOf(2.0), listOf(2.0))
+                1, 1, BayerPattern.RGGB, listOf(listOf(0.5), listOf(2.0), listOf(2.0), listOf(2.0))
             )
         }
     }

@@ -2911,7 +2911,7 @@ class RawCameraController(
         onState("BURST ×${frames.size} • SAVING")
         return try {
             BurstCrawStore.writeZslRingToCraw(
-                frames, chars, rawZslRealtimeTimestamps, output, orientationSnapshot
+                frames, chars, rawZslRealtimeTimestamps, output, orientationSnapshot, activePhysicalCameraId
             ).also {
                 onState("BURST ×${it.framesWritten} • SAVED")
                 publishRawZslStatus()

@@ -52,7 +52,7 @@ internal object OfflineBurstMetadata {
             DoubleArray(array.length()) { array.getDouble(it) }
         }
         val timestamp = frame.getString("timestamp").toLong()
-        val shadingMap = lensShadingSnapshot(frame)
+        val shadingMap = lensShadingSnapshot(frame, pattern)
         return RawFrameMetadata(
             cameraId = cameraId,
             timestampNanos = timestamp,
@@ -133,14 +133,14 @@ internal object OfflineBurstMetadata {
     /**
      * Parses the optional per-frame `lensShadingMapWidth` /
      * `lensShadingMapHeight` / `lensShadingMap` triplet (four nested
-     * R, G-even, G-odd, B planes, cf. `CrawLensShading.toFrameJson`)
+     * R, Gr, Gb, B planes, cf. `CrawLensShading.toFrameJson`)
      * into Camera2 map order. Strictly validated (extents, plane
      * counts, finite gains >= 1.0 as `LensShadingModel` requires);
      * any defect nulls the map (no android Log here: this path runs in
      * plain JVM unit tests), leaving the frame to merge uncorrected
      * exactly as before.
      */
-    fun lensShadingSnapshot(frame: JSONObject): LensShadingSnapshot? {
+    private fun lensShadingSnapshot(frame: JSONObject, pattern: BayerPattern): LensShadingSnapshot? {
         if (!frame.has("lensShadingMapWidth") || !frame.has("lensShadingMapHeight")
             || !frame.has("lensShadingMap")
         ) return null
@@ -150,7 +150,7 @@ internal object OfflineBurstMetadata {
             val columns = frame.getInt("lensShadingMapWidth")
             val rows = frame.getInt("lensShadingMapHeight")
             val planes = frame.getJSONArray("lensShadingMap")
-            buildSnapshot(columns, rows, List(planes.length()) { ch ->
+            buildSnapshot(columns, rows, pattern, List(planes.length()) { ch ->
                 val plane = planes.getJSONArray(ch)
                 List(plane.length()) { i -> plane.getDouble(i) }
             })
@@ -163,10 +163,10 @@ internal object OfflineBurstMetadata {
      * Pure core of [lensShadingSnapshot] (plain-JVM testable; the JSON
      * shell above stays a trivial projection because android stubs
      * return defaults under unit tests). Interleaves the four nested
-     * R, G-even, G-odd, B planes into Camera2 map order; throws on any
+     * R, Gr, Gb, B planes into Camera2 map order based on frame CFA; throws on any
      * shape/value defect.
      */
-    fun buildSnapshot(columns: Int, rows: Int, planes: List<List<Double>>): LensShadingSnapshot {
+    fun buildSnapshot(columns: Int, rows: Int, pattern: BayerPattern, planes: List<List<Double>>): LensShadingSnapshot {
         require(rows in 1..CrawLensShading.MAX_EXTENT
             && columns in 1..CrawLensShading.MAX_EXTENT) {
             "lens-shading grid extents out of range ($columns x $rows)"
@@ -174,10 +174,12 @@ internal object OfflineBurstMetadata {
         require(planes.size == 4) { "lens-shading map needs 4 planes" }
         val points = Math.multiplyExact(rows, columns)
         val gains = FloatArray(Math.multiplyExact(points, 4))
+        val redOnEvenRow = pattern.colorAt(0, 0) == CfaColor.RED || pattern.colorAt(1, 0) == CfaColor.RED
         for (ch in 0 until 4) {
             val plane = planes[ch]
             require(plane.size == points) { "lens-shading plane $ch size mismatch" }
-            for (i in 0 until points) gains[i * 4 + ch] = plane[i].toFloat()
+            val channel = if (!redOnEvenRow && ch in 1..2) 3 - ch else ch
+            for (i in 0 until points) gains[i * 4 + channel] = plane[i].toFloat()
         }
         require(gains.all { it.isFinite() && it >= 1f }) {
             "lens-shading gains must be finite and at least 1.0"
