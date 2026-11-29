@@ -1,4 +1,4 @@
-#include "monitoring_overlays/cpu_reference.h"
+#include "cpu_reference.h"
 
 #include <algorithm>
 #include <cmath>

@@ -20,13 +20,13 @@ class RawExposureOverlayView @JvmOverloads constructor(context: Context, attrs: 
     private var bitmap: Bitmap? = null
     private var bitmapShader: BitmapShader? = null
     private var zebraShader: ComposeShader? = null
+    private var zebraPixels = IntArray(0)
     private val density = resources.displayMetrics.density
     // Screen-space 45-degree stripes: independent of the RAW grid, zoom, orientation and resolution.
-    // Thin translucent white lines with a soft dark rim keep the image readable between stripes.
-    private val stripes = LinearGradient(0f, 0f, 6f * density, 6f * density,
-        intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, 0x59000000, 0xE6FFFFFF.toInt(), 0xE6FFFFFF.toInt(),
-            0x59000000, Color.TRANSPARENT, Color.TRANSPARENT),
-        floatArrayOf(0f, 0.52f, 0.58f, 0.64f, 0.82f, 0.88f, 0.94f, 1f), Shader.TileMode.REPEAT)
+    private val stripes = LinearGradient(0f, 0f, 7f * density, 7f * density,
+        intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, 0xE6FFFFFF.toInt(), 0xE6FFFFFF.toInt(),
+            Color.TRANSPARENT, Color.TRANSPARENT),
+        floatArrayOf(0f, 0.52f, 0.60f, 0.84f, 0.92f, 1f), Shader.TileMode.REPEAT)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
     private val line = OverlayStyle.stroke(OverlayStyle.STROKE, OverlayStyle.STROKE_DP, density)
     private val stale = Runnable {
@@ -47,10 +47,14 @@ class RawExposureOverlayView @JvmOverloads constructor(context: Context, attrs: 
                 bitmap?.recycle()
                 bitmap = Bitmap.createBitmap(value.cols, value.rows, Bitmap.Config.ARGB_8888)
                 bitmapShader = BitmapShader(bitmap!!, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-                // The RAW classifier supplies coverage; the translucent stripes supply colour and alpha.
-                zebraShader = ComposeShader(stripes, bitmapShader!!, PorterDuff.Mode.DST_IN)
+                zebraShader = ComposeShader(bitmapShader!!, stripes, PorterDuff.Mode.DST_IN)
             }
-            bitmap!!.setPixels(value.colors, 0, value.cols, 0, 0, value.cols, value.rows)
+            val pixels = if (settings.overlay == RawExposureOverlayMode.ZEBRAS) {
+                if (zebraPixels.size != value.colors.size) zebraPixels = IntArray(value.colors.size)
+                for (i in value.colors.indices) zebraPixels[i] = zebraDisplayColor(value.colors[i])
+                zebraPixels
+            } else value.colors
+            bitmap!!.setPixels(pixels, 0, value.cols, 0, 0, value.cols, value.rows)
         }
         onMeterReading?.invoke(if (settings.spotMeter) value.spot else null, if (settings.spotMeter) value.average else null)
         contentDescription = if (!settings.spotMeter) settings.overlay.label
@@ -92,7 +96,7 @@ class RawExposureOverlayView @JvmOverloads constructor(context: Context, attrs: 
                 floatArrayOf(a.first, a.second, x.first, x.second, y.first, y.second), 0, 3)
             bitmapShader?.setLocalMatrix(matrix)
             paint.shader = if (settings.overlay == RawExposureOverlayMode.ZEBRAS) zebraShader else bitmapShader
-            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+            canvas.drawRect(cover, paint)
             paint.shader = null
         }
         if (settings.spotMeter) f.spot?.let { spot ->
@@ -103,5 +107,15 @@ class RawExposureOverlayView @JvmOverloads constructor(context: Context, attrs: 
         }
         canvas.restoreToCount(save)
     }
-    private companion object { const val STALE_MS = 1500L }
+    private companion object {
+        const val STALE_MS = 1500L
+
+        fun zebraDisplayColor(rawColor: Int): Int = when (rawColor) {
+            0 -> Color.TRANSPARENT
+            0xfff0f0f0.toInt() -> 0xffa8edff.toInt() // Shadows
+            0xff000000.toInt() -> 0xffffa347.toInt() // All channels clipped
+            0xff0000ff.toInt() -> 0xff648cff.toInt()
+            else -> rawColor or 0xff505050.toInt()
+        }
+    }
 }

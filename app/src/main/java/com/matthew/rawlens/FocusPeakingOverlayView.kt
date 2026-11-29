@@ -7,20 +7,25 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.util.AttributeSet
 import android.view.PixelCopy
 import android.view.SurfaceView
-import kotlin.math.roundToInt
 import android.view.View
+import kotlin.math.roundToInt
 
 /**
- * RAW focus contours and an optional magnified view of the active preview.
+ * Focus highlights on the active preview with an optional grayscale loupe.
  * Touches go to the metering overlay. The tap/manual-focus policy owns visibility.
  */
 class FocusPeakingOverlayView @JvmOverloads constructor(
@@ -30,8 +35,7 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
     var peakingColor: FocusPeakingColor = FocusPeakingColor.GREEN
         set(value) {
             field = value
-            paint.color = value.argb
-            paint.alpha = PEAKING_ALPHA
+            maskPaint.colorFilter = PorterDuffColorFilter(value.argb, PorterDuff.Mode.SRC_IN)
             contentDescription = "Focus peaking ${value.label.lowercase()}"
             invalidate()
         }
@@ -45,8 +49,7 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
         set(value) {
             if (field == value) return
             field = value
-            previewPeaksDirty = true
-            discardInset()
+            clear()
         }
 
     internal var previewSource: (() -> SurfaceView?)? = null
@@ -54,8 +57,7 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
         set(value) {
             if (field == value) return
             field = value
-            discardInset()
-            if (value) requestInset()
+            clearLoupe()
         }
 
     private val density = resources.displayMetrics.density
@@ -65,42 +67,86 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
     private val inset = RectF()
     private val sampledArea = RectF()
     private val insetClip = Path()
-    private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+        colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
+    }
+    private val maskPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+        colorFilter = PorterDuffColorFilter(peakingColor.argb, PorterDuff.Mode.SRC_IN)
+    }
     private val uiPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private var targetX = Float.NaN
     private var targetY = Float.NaN
     private var insetBitmap: Bitmap? = null
     private var spareBitmap: Bitmap? = null
-    private var insetReady = false
-    private val insetPeaks = PeakLines()
-    private val previewPeaks = PeakLines()
-    private var insetSource: SurfaceView? = null
+    private var loupeMask: Bitmap? = null
+    private var previewMask: Bitmap? = null
+    private val previewBounds = RectF()
+    private var currentSource: SurfaceView? = null
     private var copyPending = false
     private var copyGeneration = 0
+    private var loupeGeneration = 0
+    private val expirePreview = Runnable {
+        previewMask = null
+        invalidate()
+    }
+    private val expireLoupe = Runnable {
+        loupeMask = null
+        invalidate()
+    }
 
     internal fun setTarget(x: Float, y: Float, source: View) {
         if (source.width <= 0 || source.height <= 0) return
-        targetX = (x / source.width).coerceIn(0f, 1f)
-        targetY = (y / source.height).coerceIn(0f, 1f)
+        if (width <= 0 || height <= 0) return
+        getLocationInWindow(overlayLocation)
+        source.getLocationInWindow(sourceLocation)
+        targetX = ((x + sourceLocation[0] - overlayLocation[0]) / width).coerceIn(0f, 1f)
+        targetY = ((y + sourceLocation[1] - overlayLocation[1]) / height).coerceIn(0f, 1f)
+        clearLoupe()
     }
 
     internal fun resetTarget() {
         targetX = Float.NaN
         targetY = Float.NaN
-        discardInset()
+        clear()
     }
 
-    private fun discardInset() {
+    fun clear() {
         copyGeneration++
-        insetReady = false
-        insetSource = null
+        removeCallbacks(expirePreview)
+        previewMask = null
+        currentSource = null
+        clearLoupe()
+    }
+
+    private fun clearLoupe() {
+        loupeGeneration++
+        removeCallbacks(expireLoupe)
+        loupeMask = null
         invalidate()
     }
 
-    private fun requestInset() {
-        val current = frame ?: return
-        if (!magnifierEnabled || !isShown || copyPending || width <= 0 || height <= 0) return
-        val source = previewSource?.invoke() ?: return
+    private val pollPreview = object : Runnable {
+        override fun run() {
+            if (!isShown || windowVisibility != VISIBLE) return
+            if (!MergeGpuQuiet.active) update()
+            postDelayed(this, LiveScopes.FOCUS_PEAKING_INTERVAL_MS)
+        }
+    }
+
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        removeCallbacks(pollPreview)
+        if (isVisible) post(pollPreview) else clear()
+    }
+
+    private fun update() {
+        if (!isShown || width <= 0 || height <= 0) return
+        val source = previewSource?.invoke()
+        if (source !== currentSource) {
+            clear()
+            currentSource = source
+        }
+        if (source == null || copyPending) return
         val surfaceFrame = source.holder.surfaceFrame
         if (source.width <= 0 || source.height <= 0 || surfaceFrame.isEmpty) return
         getLocationInWindow(overlayLocation)
@@ -112,6 +158,40 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
         clipBounds?.let { if (!visible.intersect(RectF(it))) return }
         if (!visible.intersect(0f, 0f, width.toFloat(), height.toFloat())) return
 
+        val scaleX = surfaceFrame.width().toFloat() / source.width
+        val scaleY = surfaceFrame.height().toFloat() / source.height
+        fun surfaceRect(area: RectF) = Rect(
+            ((area.left - offsetX) * scaleX).roundToInt(),
+            ((area.top - offsetY) * scaleY).roundToInt(),
+            ((area.right - offsetX) * scaleX).roundToInt(),
+            ((area.bottom - offsetY) * scaleY).roundToInt()
+        )
+
+        val sourceRect = surfaceRect(visible)
+        if (sourceRect.isEmpty) return
+        val generation = copyGeneration
+        copyPending = true
+        val accepted = copyPreview(source, sourceRect, MAX_PREVIEW_EDGE) { image, mask ->
+            spareBitmap = image
+            copyPending = false
+            if (mask != null && generation == copyGeneration && isShown && previewSource?.invoke() === source) {
+                previewMask = mask
+                previewBounds.set(visible)
+                removeCallbacks(expirePreview)
+                postDelayed(expirePreview, MASK_TIMEOUT_MS)
+                invalidate()
+            }
+        }
+        if (!accepted) copyPending = false
+
+        if (magnifierEnabled) requestLoupe(source, visible, ::surfaceRect)
+    }
+
+    private var loupePending = false
+    private var spareLoupeBitmap: Bitmap? = null
+
+    private fun requestLoupe(source: SurfaceView, visible: RectF, surfaceRect: (RectF) -> Rect) {
+        if (loupePending) return
         val margin = 12f * density
         val size = minOf(144f * density, visible.width() * 0.36f, visible.height() * 0.36f)
         val cropSize = size / MAGNIFICATION
@@ -121,95 +201,72 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
         val left = (x - cropSize / 2).coerceIn(visible.left, visible.right - cropSize)
         val top = (y - cropSize / 2).coerceIn(visible.top, visible.bottom - cropSize)
         val crop = RectF(left, top, left + cropSize, top + cropSize)
-        val scaleX = surfaceFrame.width().toFloat() / source.width
-        val scaleY = surfaceFrame.height().toFloat() / source.height
-        val sourceRect = Rect(
-            ((crop.left - offsetX) * scaleX).roundToInt(),
-            ((crop.top - offsetY) * scaleY).roundToInt(),
-            ((crop.right - offsetX) * scaleX).roundToInt(),
-            ((crop.bottom - offsetY) * scaleY).roundToInt()
-        )
+        val sourceRect = surfaceRect(crop)
         if (sourceRect.isEmpty) return
         val insetTop = visible.top + (visible.height() - size) * 0.38f
         val nearInset = crop.bottom >= insetTop && crop.top <= insetTop + size
         val right = if (nearInset && crop.centerX() > visible.centerX())
             visible.left + margin + size else visible.right - margin
         val destination = RectF(right - size, insetTop, right, insetTop + size)
-        // Copy at crop resolution and let Canvas magnify the thumbnail.
-        val copyWidth = sourceRect.width().coerceAtMost(MAX_COPY_DIMENSION)
-        val copyHeight = sourceRect.height().coerceAtMost(MAX_COPY_DIMENSION)
-        val buffer = spareBitmap?.takeIf { it.width == copyWidth && it.height == copyHeight }
-            ?: Bitmap.createBitmap(copyWidth, copyHeight, Bitmap.Config.ARGB_8888)
-        spareBitmap = null
-        val generation = copyGeneration
-        val transform = contentTransform?.let(::RectF)
-        copyPending = true
-        try {
-            PixelCopy.request(source, sourceRect, buffer, { result ->
-                copyPending = false
-                if (result == PixelCopy.SUCCESS && generation == copyGeneration &&
-                    width > 0 && height > 0 && transform == contentTransform &&
-                    isShown && previewSource?.invoke() === source) {
-                    spareBitmap = insetBitmap
-                    insetBitmap = buffer
-                    updatePeaks(insetPeaks, current, crop)
-                    insetReady = true
-                    insetSource = source
-                    sampledArea.set(crop)
-                    inset.set(destination)
-                    invalidate()
-                } else {
-                    spareBitmap = buffer
-                }
-            }, handler)
-        } catch (_: IllegalArgumentException) {
-            copyPending = false
-            spareBitmap = buffer
+        val generation = loupeGeneration
+        loupePending = true
+        val accepted = copyPreview(source, sourceRect, MAX_LOUPE_EDGE, loupe = true) { image, mask ->
+            loupePending = false
+            if (mask != null && magnifierEnabled && generation == loupeGeneration &&
+                isShown && previewSource?.invoke() === source) {
+                spareLoupeBitmap = insetBitmap
+                insetBitmap = image
+                loupeMask = mask
+                sampledArea.set(crop)
+                inset.set(destination)
+                removeCallbacks(expireLoupe)
+                postDelayed(expireLoupe, MASK_TIMEOUT_MS)
+                invalidate()
+            } else {
+                spareLoupeBitmap = image
+            }
         }
+        if (!accepted) loupePending = false
     }
 
-    private var frame: FocusPeakingFrame? = null
-    private var previewPeaksDirty = true
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        strokeCap = Paint.Cap.ROUND
-        color = peakingColor.argb
-        alpha = PEAKING_ALPHA
+    private fun copyPreview(
+        source: SurfaceView,
+        rect: Rect,
+        maxEdge: Int,
+        loupe: Boolean = false,
+        onResult: (Bitmap, Bitmap?) -> Unit
+    ): Boolean {
+        val scale = minOf(1f, maxEdge.toFloat() / maxOf(rect.width(), rect.height()))
+        val width = (rect.width() * scale).roundToInt().coerceAtLeast(1)
+        val height = (rect.height() * scale).roundToInt().coerceAtLeast(1)
+        val spare = if (loupe) spareLoupeBitmap else spareBitmap
+        val buffer = spare?.takeIf { it.width == width && it.height == height }
+            ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        return try {
+            PixelCopy.request(source, rect, buffer, { result ->
+                val mask = if (result == PixelCopy.SUCCESS) NativeFocusPeaking.displayMask(buffer) else null
+                handler.post { onResult(buffer, mask) }
+            }, peakingWorker)
+            true
+        } catch (_: IllegalArgumentException) {
+            false
+        }
     }
 
     init {
         contentDescription = "Focus peaking ${peakingColor.label.lowercase()}"
     }
 
-    fun update(frame: FocusPeakingFrame) {
-        this.frame = frame
-        previewPeaksDirty = true
-        requestInset()
-        invalidate()
-    }
-
-    fun clear() {
-        frame = null
-        discardInset()
-    }
-
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val current = frame ?: return
-        if (width <= 0 || height <= 0) return
-        if (current.cols <= 0 || current.rows <= 0) return
-        if (current.mask.size != current.cols * current.rows) return
-        if (previewPeaksDirty) {
-            updatePeaks(previewPeaks, current)
-            previewPeaksDirty = false
-        }
-        drawPeaks(canvas, previewPeaks)
+        if (currentSource == null || previewSource?.invoke() !== currentSource) return
+        previewMask?.let { canvas.drawBitmap(it, null, previewBounds, maskPaint) }
         drawInset(canvas)
     }
 
     private fun drawInset(canvas: Canvas) {
         val image = insetBitmap ?: return
-        if (!insetReady) return
-        if (previewSource?.invoke() !== insetSource) return
+        val mask = loupeMask ?: return
         uiPaint.color = Color.WHITE
         uiPaint.style = Paint.Style.STROKE
         uiPaint.strokeWidth = 1.5f * density
@@ -220,60 +277,25 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
         val saved = canvas.save()
         canvas.clipPath(insetClip)
         canvas.drawBitmap(image, null, inset, bitmapPaint)
-        canvas.translate(inset.left, inset.top)
-        canvas.scale(inset.width() / sampledArea.width(), inset.height() / sampledArea.height())
-        canvas.translate(-sampledArea.left, -sampledArea.top)
-        drawPeaks(canvas, insetPeaks, MAGNIFICATION)
+        canvas.drawBitmap(mask, null, inset, maskPaint)
         canvas.restoreToCount(saved)
         canvas.drawRoundRect(inset, radius, radius, uiPaint)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        previewPeaksDirty = true
-        discardInset()
-    }
-
-    private class PeakLines {
-        var xy = FloatArray(0)
-        var count = 0
-    }
-
-    private fun updatePeaks(out: PeakLines, current: FocusPeakingFrame, crop: RectF? = null) {
-        out.count = 0
-        val t = contentTransform
-        val frameWidth = t?.width() ?: width.toFloat()
-        val frameHeight = t?.height() ?: height.toFloat()
-        val left = t?.left ?: 0f
-        val top = t?.top ?: 0f
-        FocusPeakingContours.forEachSegment(current) { u0, v0, u1, v1 ->
-            val (x0, y0) = FocusPeakingGeometry.viewPoint(u0, v0, current.rotation, current.mirrored)
-            val (x1, y1) = FocusPeakingGeometry.viewPoint(u1, v1, current.rotation, current.mirrored)
-            val ax = left + x0 * frameWidth
-            val ay = top + y0 * frameHeight
-            val bx = left + x1 * frameWidth
-            val by = top + y1 * frameHeight
-            if (crop == null || (maxOf(ax, bx) >= crop.left && minOf(ax, bx) <= crop.right &&
-                    maxOf(ay, by) >= crop.top && minOf(ay, by) <= crop.bottom)) {
-                if (out.count + 4 > out.xy.size) out.xy = out.xy.copyOf(maxOf(64, out.xy.size * 2))
-                out.xy[out.count++] = ax
-                out.xy[out.count++] = ay
-                out.xy[out.count++] = bx
-                out.xy[out.count++] = by
-            }
-        }
-    }
-
-    private fun drawPeaks(canvas: Canvas, lines: PeakLines, zoom: Float = 1f) {
-        if (lines.count == 0) return
-        paint.strokeWidth = maxOf(1f, 0.9f * density) / zoom
-        canvas.drawLines(lines.xy, 0, lines.count, paint)
+        clear()
     }
 
     private companion object {
-        const val PEAKING_ALPHA = 240
         const val MAGNIFICATION = 4f
-        const val MAX_COPY_DIMENSION = 96
+        const val MAX_PREVIEW_EDGE = 640
+        const val MAX_LOUPE_EDGE = 144
+        const val MASK_TIMEOUT_MS = 300L
 
+        val peakingWorker by lazy {
+            val thread = HandlerThread("DisplayFocusPeaking").apply { start() }
+            Handler(thread.looper)
+        }
     }
 }

@@ -36,7 +36,6 @@ internal class LiveScopes(
         fun touchFocusActive(): Boolean
         fun onRawHistogram(histogram: RgbHistogram)
         fun onRawWaveform(waveform: RgbWaveform)
-        fun onFocusPeaking(frame: FocusPeakingFrame)
         fun onFocusPeakingActive(active: Boolean)
     }
 
@@ -55,7 +54,6 @@ internal class LiveScopes(
     private var lastScopeLogMs = 0L
     /** Focus-peaking master switch (default on); the auto-show policy gates delivery. */
     @Volatile private var peakingEnabled = initialPeakingEnabled
-    private val peakingWorker = RecordingFocusPeaking("photo-peaking")
     private var lastPeakingActivePublished = false
 
     /** The next RAW frame is sampled at once (MIN_VALUE sentinel, see RawHistogramThrottle). */
@@ -80,7 +78,6 @@ internal class LiveScopes(
 
     fun setPeakingEnabled(enabled: Boolean) {
         peakingEnabled = enabled
-        peakingWorker.invalidate()
         publishPeakingActiveIfChanged()
     }
 
@@ -101,7 +98,6 @@ internal class LiveScopes(
         val active = peakingActive()
         if (active == lastPeakingActivePublished) return
         lastPeakingActivePublished = active
-        peakingWorker.invalidate()
         Log.i(
             LOG_TAG,
             "Focus peaking ${if (active) "SHOWN" else "HIDDEN"} " +
@@ -111,28 +107,18 @@ internal class LiveScopes(
         host.onFocusPeakingActive(active)
     }
 
-    fun publishFocusPeakingIfDue(image: Image, cameraCharacteristics: CameraCharacteristics,
-                                result: CaptureResult? = null,
-                                levels: DngMetadataOverrides = DngMetadataOverrides()) {
-        peakingWorker.offer(image, cameraCharacteristics, peakingActive(),
-            { frame -> if (frame != null) host.onFocusPeaking(frame) }, result = result, levels = levels)
-    }
-
     fun refreshPeaking() {
-        peakingWorker.invalidate()
         host.onFocusPeakingActive(false)
         host.onFocusPeakingActive(peakingActive())
         lastPeakingActivePublished = peakingActive()
     }
 
     fun stopPeaking() {
-        peakingWorker.invalidate()
         lastPeakingActivePublished = false
         host.onFocusPeakingActive(false)
     }
 
     fun close() {
-        peakingWorker.close()
         scanExecutor.shutdown()
     }
 

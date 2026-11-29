@@ -28,7 +28,8 @@ target_compile_options(rawLensFullSizeRaw PRIVATE -O3)
 target_link_libraries(rawLensFullSizeRaw PRIVATE nativewindow android)
 target_link_options(rawLensFullSizeRaw PRIVATE "-Wl,-z,max-page-size=16384")
 
-add_library(rawLensFocusPeaking SHARED focus_peaking_jni.cpp)
+add_library(rawLensFocusPeaking SHARED focus_peaking_jni.cpp monitor/overlays/cpu_reference.cpp)
+target_compile_features(rawLensFocusPeaking PRIVATE cxx_std_17)
 target_compile_options(rawLensFocusPeaking PRIVATE -O3 -fno-fast-math -ffp-contract=off)
 target_link_options(rawLensFocusPeaking PRIVATE "-Wl,-z,max-page-size=16384")
 

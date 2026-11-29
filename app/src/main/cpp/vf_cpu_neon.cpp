@@ -397,6 +397,15 @@ static void unpackRow12(const uint8_t* s, uint16_t* d, int width) {
     }
 }
 
+// RAW14: four high bytes followed by four six-bit tails.
+static void unpackRow14(const uint8_t* s, uint16_t* d, int width) {
+    for (int x = 0; x < width; x += 4, s += 7) {
+        const uint32_t low = s[4] | (uint32_t{s[5]} << 8) | (uint32_t{s[6]} << 16);
+        for (int i = 0; i < 4; ++i)
+            d[x + i] = static_cast<uint16_t>((s[i] << 6) | ((low >> (6 * i)) & 63));
+    }
+}
+
 }  // namespace vfcpu
 
 extern "C" JNIEXPORT jint JNICALL
@@ -404,7 +413,7 @@ Java_com_matthew_rawlens_VfCpuNeon_unpackNative(
     JNIEnv* env, jobject, jobject srcBuf, jint srcOffset, jint rowStride,
     jobject dstBuf, jint width, jint height, jint bits) {
     if (!srcBuf || !dstBuf || width <= 0 || width % 4 != 0 || height <= 0 || srcOffset < 0 ||
-        (bits != 10 && bits != 12)) return VF_CPU_BAD_ARGUMENT;
+        (bits != 10 && bits != 12 && bits != 14)) return VF_CPU_BAD_ARGUMENT;
     const auto* src = static_cast<const uint8_t*>(env->GetDirectBufferAddress(srcBuf));
     auto* dst = static_cast<uint16_t*>(env->GetDirectBufferAddress(dstBuf));
     if (!src || !dst) return VF_CPU_NOT_DIRECT;
@@ -418,7 +427,8 @@ Java_com_matthew_rawlens_VfCpuNeon_unpackNative(
         const uint8_t* s = src + srcOffset + static_cast<int64_t>(y) * rowStride;
         uint16_t* d = dst + static_cast<int64_t>(y) * width;
         if (bits == 10) vfcpu::unpackRow10(s, d, width);
-        else vfcpu::unpackRow12(s, d, width);
+        else if (bits == 12) vfcpu::unpackRow12(s, d, width);
+        else vfcpu::unpackRow14(s, d, width);
     }
     return VF_CPU_OK;
 }

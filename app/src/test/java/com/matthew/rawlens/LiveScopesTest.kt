@@ -20,7 +20,6 @@ class LiveScopesTest {
         override fun touchFocusActive() = touch
         override fun onRawHistogram(histogram: RgbHistogram) = Unit
         override fun onRawWaveform(waveform: RgbWaveform) = Unit
-        override fun onFocusPeaking(frame: FocusPeakingFrame) = Unit
         override fun onFocusPeakingActive(active: Boolean) { this.active += active }
     }
 

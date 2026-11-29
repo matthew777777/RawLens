@@ -2,7 +2,7 @@
 #include <array>
 #include <cstdint>
 
-#include "monitoring_overlays/config_types.h"
+#include "config_types.h"
 
 namespace monitoring_overlays::cpu_reference {
 

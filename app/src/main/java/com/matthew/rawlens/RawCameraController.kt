@@ -180,7 +180,6 @@ class RawCameraController(
     initialScopeMode: ScopeMode = ScopeMode.HISTOGRAM,
     private val onRawWaveform: (RgbWaveform) -> Unit = { },
     initialFocusPeakingEnabled: Boolean = true,
-    private val onFocusPeaking: (FocusPeakingFrame) -> Unit = { },
     private val onFocusPeakingActive: (Boolean) -> Unit = { },
     private val bguViewfinder: VfEngine? = null,
     private val onRawExposureAssist: (RawExposureAssistFrame?) -> Unit = {},
@@ -1575,9 +1574,6 @@ class RawCameraController(
                 refreshIspDisplay()
                 if (!mergeQuiet) {
                 characteristics?.let { publishRawScopeIfDue(image, it) }
-                // Focus peaking rides the same RAW VF stream at its own throttle,
-                // gated by the manual/tap-focus auto-show policy.
-                characteristics?.let { publishFocusPeakingIfDue(image, it) }
                 val sensorResult = latestPreviewResult?.let { pinnedSensorResult(it) ?: it }
                 characteristics?.let { rawExposureAssist.offer(image, it, developFocusView,
                     result = meteringResults[image.timestamp] ?: latestPreviewResult, cameraId = selectedCameraId ?: "0") }
@@ -5090,10 +5086,6 @@ class RawCameraController(
      */
     private fun publishPeakingActiveIfChanged() = scopes.publishPeakingActiveIfChanged()
 
-    private fun publishFocusPeakingIfDue(image: Image, cameraCharacteristics: CameraCharacteristics) =
-        scopes.publishFocusPeakingIfDue(image, cameraCharacteristics, latestPreviewResult,
-            dngMetadataOverrides(selectedCameraId))
-
     /** See [SamplerGuard]: one bad frame must never take down the session. */
     private inline fun <T> sampleSafely(tag: String, block: () -> T?): T? = samplerGuard.run(tag, block)
 
@@ -5105,7 +5097,6 @@ class RawCameraController(
         override fun touchFocusActive(): Boolean = running && touchFocus.showsFocusAssistance
         override fun onRawHistogram(histogram: RgbHistogram) = this@RawCameraController.onRawHistogram(histogram)
         override fun onRawWaveform(waveform: RgbWaveform) = this@RawCameraController.onRawWaveform(waveform)
-        override fun onFocusPeaking(frame: FocusPeakingFrame) = this@RawCameraController.onFocusPeaking(frame)
         override fun onFocusPeakingActive(active: Boolean) = this@RawCameraController.onFocusPeakingActive(active)
     }
 
