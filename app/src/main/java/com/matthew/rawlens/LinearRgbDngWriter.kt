@@ -86,13 +86,13 @@ data class MergeProvenance(
 }
 
 /**
- * Separate uncompressed 16-bit Linear RGB (LinearRaw, PhotometricInterpretation
+ * Separate 16-bit Linear RGB (LinearRaw, PhotometricInterpretation
  * 34892) prime-DNG writer. Deliberately independent from [DngSaver] and the
  * source-Bayer writers: no CFA tags are emitted, and float camera RGB is
  * quantized only here, at the writer boundary.
  *
  * TIFF serialization is owned by the pinned TinyDNG writer
- * ([TinyDngImageWriter], header-first streaming): this object only assembles
+ * ([TinyDngImageWriter], striped writing): this object only assembles
  * the tag field lists (IFD layout, sorting, offsets, strip tables, and the
  * EXIF/GPS sub-IFDs are the native writer's job) and quantizes the pixels.
  * Geometry, compression, photometric, strip, and sample-format tags come from
@@ -177,7 +177,8 @@ object LinearRgbDngWriter {
      * [MergedLinearRgb] (~143MB at 12MP on top of the ~380MB a
      * whole-frame RGBA readback already holds — the combination OOMs a
      * 512MB-heap save). The strip tables are the only bytes that differ
-     * from [write]; readers consume multi-strip DNGs identically.
+     * from [write] in uncompressed mode. Lossless JPEG uses a seekable output
+     * stream to finalize the TIFF directory after encoding the strips.
      *
      * [fillRgbStrip] must synchronously fill `rgb[0, width*rows*3)` with the
      * finite RGB triplets for rows `[startY, startY+rows)` in [MergedLinearRgb]
@@ -200,18 +201,28 @@ object LinearRgbDngWriter {
          * BaselineExposure = log2([white]) keeps the rendering's brightness. 1 = unchanged file.
          */
         white: Float = 1f,
+        losslessJpeg: Boolean = false,
         fillRgbStrip: (startY: Int, rows: Int, rgb: FloatArray) -> Unit
     ) {
         require(stripRows > 0) { "Strip height must be positive" }
         val fields = headerFields(width, height, metadata, provenance,
             noiseProfileOverride, captureTimeMillis, white)
+        // LibRaw and dcraw wrap at the stored image width while decoding JPEG
+        // rows. Include right-edge padding in the raster and crop via ActiveArea.
+        val storedWidth = if (losslessJpeg) (width + 15) and -16 else width
+        if (storedWidth != width) {
+            fields.fields.longs(50829, 0, 0, height, width)
+            fields.fields.longs(50719, 0, 0)
+            fields.fields.longs(50720, width, height)
+        }
         val stripCount = (height + stripRows - 1) / stripRows
         val band = FloatArray(Math.multiplyExact(Math.multiplyExact(width, stripRows), 3))
-        TinyDngImageWriter.write(output, width, height,
+        TinyDngImageWriter.write(output, storedWidth, height,
             samplesPerPixel = 3, bitsPerSample = 16, sampleFormat = 1,
             photometric = 34892, rowsPerStrip = stripRows,
             fields = fields.fields, exif = fields.exif,
-            gps = gps?.let { GpsTiffDirectory.fields(it) }, stripCount = stripCount) { strip ->
+            gps = gps?.let { GpsTiffDirectory.fields(it) }, stripCount = stripCount,
+            losslessJpeg = losslessJpeg) { strip ->
             val startY = strip * stripRows
             val rows = minOf(stripRows, height - startY)
             fillRgbStrip(startY, rows, band)
@@ -219,8 +230,9 @@ object LinearRgbDngWriter {
                 val k = 1f / white
                 for (j in 0 until width * rows * 3) band[j] *= k
             }
-            quantizeStrip(band, 0, width * rows,
-                Math.multiplyExact(Math.multiplyExact(width * rows, 3), 2))
+            val rowBytes = Math.multiplyExact(storedWidth, 6)
+            quantizeStrip(band, 0, width * rows, Math.multiplyExact(rowBytes, rows),
+                rowSamples = width * 3, paddingBytes = (storedWidth - width) * 6)
         }
     }
 
@@ -334,15 +346,21 @@ object LinearRgbDngWriter {
      * [writeStriped], so both paths emit identical sample bytes.
      */
     private fun quantizeStrip(
-        triplets: FloatArray, offset: Int, pixels: Int, stripBytes: Int
+        triplets: FloatArray, offset: Int, pixels: Int, stripBytes: Int,
+        rowSamples: Int = pixels * 3, paddingBytes: Int = 0
     ): ByteArray {
         val bytes = ByteArray(stripBytes)
         // Sharded over samples: each sample quantizes independently into
         // disjoint byte pairs, so any worker count emits identical bytes.
         val samples = pixels * 3
         ShardWorkers.forEachShard(samples) { p0, p1 ->
-            var o = p0 * 2
+            var o = p0 * 2 + (p0 / rowSamples) * paddingBytes
+            var nextRow = (p0 / rowSamples + 1) * rowSamples
             for (p in p0 until p1) {
+                if (p == nextRow) {
+                    o += paddingBytes
+                    nextRow += rowSamples
+                }
                 val q = quantize(triplets[offset + p])
                 bytes[o] = q.toByte()
                 bytes[o + 1] = (q shr 8).toByte()

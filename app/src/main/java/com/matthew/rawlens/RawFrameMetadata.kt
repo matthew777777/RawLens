@@ -373,7 +373,9 @@ object RawFrameMetadataFactory {
             plane == null -> "RAW_SENSOR must expose exactly one image plane"
             image.pixelStride < 2 && packedFormat == null ->
                 "RAW_SENSOR pixel stride cannot hold a 16-bit sample"
-            image.rowStride < (image.width - 1) * image.pixelStride + 2 ->
+            packedFormat != null && (image.width % 4 != 0 || image.rowStride < packedFormat.packedRowBytes(image.width)) ->
+                "Packed RAW row does not match the image width"
+            packedFormat == null && image.rowStride < (image.width - 1) * image.pixelStride + 2 ->
                 "RAW_SENSOR row stride is shorter than the image width"
             cfaValue == null -> "Camera2 did not report a CFA arrangement"
             cfaResult.isFailure -> cfaResult.exceptionOrNull()?.message

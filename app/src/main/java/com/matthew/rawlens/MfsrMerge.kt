@@ -30,7 +30,7 @@ import java.nio.ByteBuffer
  * only (shutter discipline, settings shape, DNG/JPEG tail); nothing
  * HDR+ merges here.
  *
- * Input frames are live ZSL buffers (unpacked uint16, sensor order);
+ * Input frames are live ZSL buffers (sensor order);
  * the engine ingests RGGB float rows, so decode flips + normalises
  * exactly like the DNG path ([DngRead.flipToRggb] index maps,
  * per-plane `(v - black) / (white - black)`). Live frames have no DNG
@@ -144,22 +144,20 @@ internal object MfsrMerge {
             val sharpness = frames.map { sharp ->
                 val plane = sharp.frame.view()
                 val pixels = requireNotNull(plane.buffer) { "MFSR frame has no readable RAW plane" }
-                val shorts = pixels.duplicate().order(java.nio.ByteOrder.nativeOrder()).asShortBuffer()
-                val rowShorts = plane.rowStride / 2
-                val colShorts = plane.pixelStride / 2
                 val pattern = sharp.norm.sensorPattern
                 val norm = sharp.norm
-                if (nativeSharpness && plane.pixelStride == 2) {
+                if (nativeSharpness && plane.format == android.graphics.ImageFormat.RAW_SENSOR && plane.pixelStride == 2) {
                     val score = LkrBridge.nativeSharpness(pixels.duplicate().also { it.rewind() },
-                        sharp.metadata.imageWidth, sharp.metadata.imageHeight, rowShorts,
+                        sharp.metadata.imageWidth, sharp.metadata.imageHeight, plane.rowStride / 2,
                         dngCodesFor(pattern), norm.blackLevels.toFloatArray())
                     if (score.isFinite()) return@map score
                 }
+                val codeAt = plane.sampleReader()
                 BurstSharpness.measure(
                     sharp.metadata.imageWidth, sharp.metadata.imageHeight,
                     { x, y -> pattern.colorAt(x, y) == CfaColor.GREEN }
                 ) { x, y ->
-                    (shorts.get(y * rowShorts + x * colShorts).toInt() and 0xffff) - norm.blackAt(x, y)
+                    codeAt(x, y) - norm.blackAt(x, y)
                 }
             }
             val plan = BurstSharpness.plan(sharpness, MfsrSettings.MIN_MERGE_FRAMES, middleReference)
@@ -310,18 +308,14 @@ internal object MfsrMerge {
      * for HotPixels.confirm before the frame is decoded (no extra full decode).
      */
     private fun liveVerifier(sharp: MfsrFrame, w: Int, h: Int): (Int, Int) -> Float {
-        val plane = sharp.frame.view()
-        val shorts = requireNotNull(plane.buffer) { "MFSR frame has no readable RAW plane" }
-            .duplicate().order(java.nio.ByteOrder.nativeOrder()).asShortBuffer()
-        val rowShorts = plane.rowStride / 2
-        val colShorts = plane.pixelStride / 2
+        val codeAt = sharp.frame.view().sampleReader()
         val norm = sharp.norm
         val codes = dngCodesFor(norm.sensorPattern)
         return { y, x ->
             val src = flipSrcIndex(y * w + x, w, h, codes)
             val sx = src % w; val sy = src / w
             val black = norm.blackAt(sx, sy)
-            ((shorts.get(sy * rowShorts + sx * colShorts).toInt() and 0xffff) - black) / (norm.whiteLevel - black)
+            (codeAt(sx, sy) - black) / (norm.whiteLevel - black)
         }
     }
 
@@ -577,11 +571,20 @@ internal object MfsrMerge {
      */
     fun decodeSharp(sharp: MfsrFrame): Array<FloatArray> {
         val plane = sharp.frame.view()
-        val layout = RawPlaneLayout(
-            sharp.metadata.imageWidth, sharp.metadata.imageHeight,
-            plane.rowStride, plane.pixelStride, 0, 0
-        )
-        val cfa = RawSensorUnpacker.unpackNormalized(requireNotNull(plane.buffer) { "MFSR frame has no readable RAW plane" }.duplicate(), layout, sharp.norm)
+        val pixels = requireNotNull(plane.buffer) { "MFSR frame has no readable RAW plane" }
+        val packed = PackedRawFormat.ofInt(plane.format)
+        val cfa = if (packed == null) {
+            RawSensorUnpacker.unpackNormalized(pixels.duplicate(),
+                RawPlaneLayout(plane.width, plane.height, plane.rowStride, plane.pixelStride), sharp.norm)
+        } else {
+            val decoded = plane.unpackPackedForMerge(packed)
+            try {
+                RawSensorUnpacker.unpackNormalized(decoded,
+                    RawPlaneLayout(plane.width, plane.height, plane.width * 2, 2), sharp.norm)
+            } finally {
+                SrpBridge.nativeFreeDirect(decoded)
+            }
+        }
         // C19: lens shading is NOT applied per frame any more. Gains up to
         // 4x+ in the corners scaled noise variance by gain^2 while GAT, SNR
         // and the robustness LUT assumed raw sensor noise (corner frames got

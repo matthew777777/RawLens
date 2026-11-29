@@ -25,6 +25,7 @@ internal object NativeDngWriter {
     /**
      * @param jxl store the mosaic as a lossless JPEG XL codestream (DNG 1.7,
      * Compression 52546) instead of raw bytes; implies DNG 1.7 version tags.
+     * @param losslessJpeg store original CFA codes in standard lossless JPEG tiles.
      */
     fun write(
         outputStream: OutputStream,
@@ -32,12 +33,18 @@ internal object NativeDngWriter {
         metadata: RawFrameMetadata,
         result: CaptureResult,
         overrides: DngMetadataOverrides,
-        jxl: Boolean = false
+        jxl: Boolean = false,
+        losslessJpeg: Boolean = false
     ) {
         overrides.validate()
         val plane = image.buffer?.takeIf { image.planeCount == 1 }
             ?: error("RAW_SENSOR must expose exactly one image plane")
-        require(image.pixelStride >= 2) { "RAW_SENSOR pixel stride cannot hold 16 bits" }
+        val packed = PackedRawFormat.ofInt(image.format)
+        if (packed == null) {
+            require(image.pixelStride >= 2) { "RAW_SENSOR pixel stride cannot hold 16 bits" }
+        } else {
+            require(losslessJpeg) { "Packed RAW needs the lossless JPEG writer" }
+        }
 
         val geometry = metadata.bufferGeometry as? RawBufferGeometry.Supported
         val originX = geometry?.sensorOriginX ?: 0
@@ -73,7 +80,29 @@ internal object NativeDngWriter {
         metadata.aperture?.takeIf { it.isFinite() && it > 0f }?.let {
             tags.reals(33437, doubleArrayOf(it.toDouble()), 5)
         }
-        writeNative(contiguousRawBuffer(image, plane), image.width, image.height,
+        val bytes = Math.multiplyExact(Math.multiplyExact(image.width, image.height), 2)
+        val mosaic = if (packed == null) contiguousRawBuffer(image, plane) else {
+            rawScratch(bytes).also {
+                RawPackedUnpacker.unpackNativeCodes(plane, image.width, image.height, image.rowStride, packed, it)
+            }
+        }
+        if (losslessJpeg) {
+            require(!jxl)
+            val fields = TiffFields().apply {
+                tags.payloads.forEachIndexed { i, payload ->
+                    val descriptor = tags.descriptors.subList(i * 3, i * 3 + 3)
+                    // The tiled writer supplies NewSubfileType itself.
+                    if (descriptor[0] != 254) {
+                        descriptors.addAll(descriptor)
+                        payloads.add(payload)
+                    }
+                }
+            }
+            TinyDngImageWriter.writeLosslessCfa(outputStream, image.width, image.height,
+                mosaic.duplicate().apply { limit(bytes) }, fields)
+            return
+        }
+        writeNative(mosaic, image.width, image.height,
             tags.descriptors.toIntArray(), tags.payloads.toTypedArray(), outputStream, jxl)
     }
 
@@ -93,11 +122,7 @@ internal object NativeDngWriter {
             return source
         }
         val requiredBytes = Math.multiplyExact(Math.multiplyExact(image.width, image.height), 2)
-        var output = rawScratch
-        if (output == null || output.capacity() < requiredBytes) {
-            output = ByteBuffer.allocateDirect(requiredBytes)
-            rawScratch = output
-        }
+        val output = rawScratch(requiredBytes)
         output.clear()
         output.limit(requiredBytes)
         for (y in 0 until image.height) {
@@ -115,5 +140,9 @@ internal object NativeDngWriter {
     // of allocating ~width*height*2 native bytes for every DNG. JNI DNG writing is synchronous,
     // and write() is synchronized so the shared staging storage cannot be overwritten concurrently.
     private var rawScratch: ByteBuffer? = null
+
+    private fun rawScratch(bytes: Int): ByteBuffer =
+        rawScratch?.takeIf { it.capacity() >= bytes }
+            ?: ByteBuffer.allocateDirect(bytes).also { rawScratch = it }
 
 }

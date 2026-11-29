@@ -85,7 +85,7 @@ internal object LkrMerge {
     }
 
     /**
-     * Live ZSL / burst merge over Camera2 RAW16 frames (reference first, as
+     * Live ZSL / burst merge over Camera2 RAW frames (reference first, as
      * [MfsrMerge.prepare] orders them). Reads each Image plane in place;
      * the caller releases the Images after this returns.
      *
@@ -109,14 +109,27 @@ internal object LkrMerge {
         val h = ref.metadata.imageHeight
         val planes = ordered.map { it.frame.view() }
         val stride = planes[0].rowStride
-        if (ordered.any { it.metadata.imageWidth != w || it.metadata.imageHeight != h } ||
-            planes.any { it.rowStride != stride || it.pixelStride != 2 }) {
-            Log.w(LOG_TAG, "live merge: mixed or unsupported RAW16 layouts, aborting")
+        val format = planes[0].format
+        val packed = PackedRawFormat.ofInt(format)
+        if (planes.any { it.width != w || it.height != h || it.format != format || it.buffer == null } ||
+            packed == null && planes.any { it.rowStride != stride || it.pixelStride != 2 }) {
+            Log.w(LOG_TAG, "live merge: mixed or unsupported RAW layouts, aborting")
             return null
         }
-        val sources = planes.map { it.buffer!!.duplicate().also { b -> b.rewind() } }
         // Only an HDR capture merges with exposures: a normal burst stays bit-identical even if AE drifted.
         val exposures = if (settings.hdrBracket) hdrExposures(ordered.map { it.frame.result }) else null
+        if (packed != null) {
+            val decoded = ArrayList<java.nio.ByteBuffer>(planes.size)
+            try {
+                planes.forEach { decoded += it.unpackPackedForMerge(packed) }
+                releaseInputs?.invoke()
+                return mergeBuffers(context, decoded, w, h, w * 2, ref.norm, ref.metadata,
+                    ref.frame.result, settings, stats, packedBits = 0, exposures = exposures)
+            } finally {
+                decoded.forEach(SrpBridge::nativeFreeDirect)
+            }
+        }
+        val sources = planes.map { requireNotNull(it.buffer).duplicate().also { b -> b.rewind() } }
         // Already staged at the shutter (tight RAW16 native copies): merge them
         // directly; the caller frees them after this returns.
         if (ordered.all { it.frame.staged != null }) {

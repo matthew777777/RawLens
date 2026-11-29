@@ -5,6 +5,7 @@ package com.matthew.rawlens
 
 import android.content.ContentValues
 import android.content.Context
+import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import java.io.IOException
 
@@ -22,7 +23,7 @@ class LinearRgbDngSaver(private val context: Context) {
         captureId: Long = System.currentTimeMillis(),
         gps: GpsLocation? = null,
         noiseProfileOverride: DoubleArray? = null
-    ): String = publish(captureId) {
+    ): String = publish(captureId, metadata.exifOrientation) {
         LinearRgbDngWriter.write(it, image, metadata, provenance, gps, noiseProfileOverride, captureId)
     }
 
@@ -44,9 +45,12 @@ class LinearRgbDngSaver(private val context: Context) {
         white: Float = 1f
     ): String {
         require(rgb.capacity() >= Math.multiplyExact(Math.multiplyExact(width, height), 3)) { "RGB buffer too small" }
-        return publish(captureId) { out ->
+        val losslessJpeg = context.getSharedPreferences(SettingsBackup.STORE_MAIN, Context.MODE_PRIVATE)
+            .getBoolean(KEY_LOSSLESS_JPEG, false)
+        return publish(captureId, metadata.exifOrientation, seekable = losslessJpeg) { out ->
             LinearRgbDngWriter.writeStriped(out, width, height, metadata, provenance, gps,
-                noiseProfileOverride = noiseProfileOverride, captureTimeMillis = captureId, white = white) { startY, rows, band ->
+                noiseProfileOverride = noiseProfileOverride, captureTimeMillis = captureId, white = white,
+                losslessJpeg = losslessJpeg) { startY, rows, band ->
                 val src = rgb.duplicate()
                 src.position(startY * width * 3)
                 src.get(band, 0, rows * width * 3)
@@ -54,20 +58,31 @@ class LinearRgbDngSaver(private val context: Context) {
         }
     }
 
-    private fun publish(captureId: Long, writeTo: (java.io.OutputStream) -> Unit): String {
+    private fun publish(
+        captureId: Long,
+        exifOrientation: Int,
+        seekable: Boolean = false,
+        writeTo: (java.io.OutputStream) -> Unit
+    ): String {
         val displayName = CaptureFileNames.linearRgbDng(captureId)
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
             put(MediaStore.Images.Media.MIME_TYPE, "image/x-adobe-dng")
             put(MediaStore.Images.Media.RELATIVE_PATH, "DCIM/RawLens")
+            put(MediaStore.Images.Media.DATE_TAKEN, captureId)
+            put(MediaStore.Images.Media.ORIENTATION, CaptureOrientation.degreesFromExif(exifOrientation))
             put(MediaStore.Images.Media.IS_PENDING, 1)
         }
         val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
             ?: throw IOException("Could not create Linear RGB DNG media entry")
         try {
-            resolver.openOutputStream(uri, "w")?.use { writeTo(it) }
-                ?: throw IOException("Could not open Linear RGB DNG output stream")
+            val output = if (seekable) {
+                resolver.openFileDescriptor(uri, "rw")?.let { ParcelFileDescriptor.AutoCloseOutputStream(it) }
+            } else {
+                resolver.openOutputStream(uri, "w")
+            } ?: throw IOException("Could not open Linear RGB DNG output stream")
+            output.use(writeTo)
             values.clear(); values.put(MediaStore.Images.Media.IS_PENDING, 0)
             if (resolver.update(uri, values, null, null) != 1) throw IOException("Could not publish Linear RGB DNG")
             Log.i(LOG_TAG, "Linear RGB prime DNG saved=$displayName")
@@ -78,7 +93,8 @@ class LinearRgbDngSaver(private val context: Context) {
         }
     }
 
-    private companion object {
-        const val LOG_TAG = "RawLensDng"
+    companion object {
+        internal const val KEY_LOSSLESS_JPEG = "linear_rgb_dng_lossless_jpeg"
+        private const val LOG_TAG = "RawLensDng"
     }
 }

@@ -83,6 +83,35 @@ class RawPackedUnpackerTest {
         assertArrayEquals(codes.map(Int::toShort).toShortArray(), decoded)
     }
 
+    @Test fun `merge unpack preserves sensor codes and honors crop and row padding`() {
+        val codes = intArrayOf(64, 65, 127, 1023, 0, 1, 511, 777)
+        for (format in PackedRawFormat.entries) {
+            val shifted = codes.map { it shl (16 - format.bitsPerPixel) }.toIntArray()
+            val packed = when (format) {
+                PackedRawFormat.RAW10 -> packRaw10(shifted)
+                PackedRawFormat.RAW12 -> packRaw12(shifted)
+                PackedRawFormat.RAW14 -> packRaw14(shifted, Raw14Candidate.LSB_FIRST)
+            }
+            val rowBytes = packed.size / 2
+            val stride = rowBytes + 3
+            val input = ByteBuffer.allocate(1 + stride + rowBytes)
+            input.position(1)
+            input.put(packed, 0, rowBytes)
+            input.position(1 + stride)
+            input.put(packed, rowBytes, rowBytes)
+            input.position(1)
+            val output = ByteBuffer.allocate(16)
+            RawPackedUnpacker.unpackNativeCodes(input, 4, 2, stride, format, output)
+            assertArrayEquals(codes.map(Int::toShort).toShortArray(),
+                ShortArray(codes.size).also { output.asShortBuffer().get(it) })
+            RawPackedUnpacker.unpackNativeCodes(input, 4, 2, stride, format, output, RawCrop(1, 1, 2, 1))
+            assertArrayEquals(shortArrayOf(1, 511), ShortArray(2).also { output.asShortBuffer().get(it) })
+            assertEquals(1, input.position())
+            assertEquals(0, output.position())
+            assertEquals(4, output.limit())
+        }
+    }
+
     @Test fun `preview plane preserves native codes with padding and source offset`() {
         val reader = RawPackedUnpacker.PreviewPlaneReader()
         val width = 4
@@ -93,6 +122,7 @@ class RawPackedUnpackerTest {
             val packed = when (format) {
                 PackedRawFormat.RAW10 -> packRaw10(leftJustified)
                 PackedRawFormat.RAW12 -> packRaw12(leftJustified)
+                PackedRawFormat.RAW14 -> packRaw14(leftJustified, Raw14Candidate.LSB_FIRST)
             }
             val rowBytes = packed.size / 2
             val stride = rowBytes + 3
@@ -180,6 +210,19 @@ class RawPackedUnpackerTest {
             i += 4
         }
         return out
+    }
+
+    @Test fun `android raw14 layout normalizes at native black and white levels`() {
+        // Four pixels with tails 1, 2, 4 and 63 in the API's byte order.
+        val row = byteArrayOf(1, 2, 3, -1, -127, 64, -4)
+        val source = ByteBuffer.wrap(row + row)
+        val norm = RawNormalization(BayerPattern.RGGB, List(4) { 65f }, 16383f)
+        val cfa = RawPackedUnpacker.unpackFrameNormalized(source, 4, 2, 7, 0, IMAGE_FORMAT_RAW14, norm)
+        val expected = floatArrayOf(0f, 65f / 16318f, 131f / 16318f, 1f)
+        assertArrayEquals(expected + expected, cfa.values, 1e-7f)
+        val reader = RawPackedUnpacker.PackedSampleReader(source, 4, 2, 7, format = PackedRawFormat.RAW14)
+        assertEquals(130, reader.codeAt(1, 0))
+        assertEquals(196, reader.codeAt(2, 1))
     }
 
     @Test fun `raw14 candidates round trip self consistently`() {
@@ -274,19 +317,20 @@ class RawPackedUnpackerTest {
     @Test fun `bridge decodes packed like the manual path`() {
         val width = 8
         val height = 4
-        val codes = IntArray(width * height) { (it * 977 + 13) % 1024 shl 6 }
-        val packed = packRaw10(codes)
+        val codes = IntArray(width * height) { (it * 977 + 13) % 1024 }
+        val packed = packRaw10(codes.map { it shl 6 }.toIntArray())
+        val norm = RawNormalization(BayerPattern.RGGB, List(4) { 64f }, 1023f)
         // Tight 16-bit layout rejects stride 0, so the bridge is the only
         // entry: compare against a hand-built tight buffer instead.
         val tight = ByteBuffer.allocateDirect(codes.size * 2).order(ByteOrder.nativeOrder())
         tight.asShortBuffer().put(codes.map(Int::toShort).toShortArray())
         tight.rewind()
         val expected = RawSensorUnpacker.unpackNormalized(
-            tight, RawPlaneLayout(width, height, width * 2, 2), normalization()
+            tight, RawPlaneLayout(width, height, width * 2, 2), norm
         )
         val bridged = RawPackedUnpacker.unpackFrameNormalized(
             ByteBuffer.wrap(packed), width, height, packed.size / height, 0,
-            android.graphics.ImageFormat.RAW10, normalization()
+            android.graphics.ImageFormat.RAW10, norm
         )
         assertArrayEquals(expected.values, bridged.values, 0f)
     }

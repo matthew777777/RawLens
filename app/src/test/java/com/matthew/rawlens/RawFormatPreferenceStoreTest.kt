@@ -30,12 +30,12 @@ class RawFormatPreferenceStoreTest {
     }
 
     @Test fun `get returns stored format`() {
-        val (store, _, _) = harness("RAW12")
-        assertEquals("RAW12", store.get("0"))
+        val (store, _, _) = harness("RAW14")
+        assertEquals("RAW14", store.get("0"))
     }
 
     @Test fun `get rejects unknown names as auto`() {
-        val (store, _, _) = harness("RAW14")
+        val (store, _, _) = harness("RAW16")
         assertNull(store.get("0"))
     }
 
