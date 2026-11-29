@@ -82,8 +82,9 @@ internal fun MainActivity.showProgramAxisSlider(isIso: Boolean) {
         hideManualControl()
         return
     }
+    val shutterPriority = captureExposureMode == CaptureExposureMode.SHUTTER_PRIORITY
     val profile = programProfile()
-    val current = if (isIso) {
+    val current = if (shutterPriority) range.current else if (isIso) {
         (profile.lockedIso.takeIf { it > 0 }?.toLong() ?: range.current)
             .coerceIn(range.minimum, range.maximum)
     } else {
@@ -94,7 +95,7 @@ internal fun MainActivity.showProgramAxisSlider(isIso: Boolean) {
     activeManualControl = null
     activeProgramAxis = axis
     // LIMITS opens the full PROGRAM editor.
-    manualLimits.visibility = View.VISIBLE
+    manualLimits.visibility = if (shutterPriority) View.GONE else View.VISIBLE
     manualLimits.contentDescription = if (isIso) {
         "ISO lock limits and metering editor."
     } else {
@@ -102,6 +103,7 @@ internal fun MainActivity.showProgramAxisSlider(isIso: Boolean) {
     }
     manualSlider.max = sliderSteps(axis, range)
     manualSlider.progress = sliderProgress(axis, range.copy(current = current))
+    manualAuto.visibility = if (shutterPriority) View.GONE else View.VISIBLE
     manualAuto.text = "AUTO"
     manualAuto.isEnabled = true
     refreshRuleSliderAccessibility()
@@ -115,6 +117,10 @@ internal fun MainActivity.showProgramAxisSlider(isIso: Boolean) {
 internal fun MainActivity.onProgramAxisScrubbed(axis: ManualControl, progress: Int) {
     val range = manualRangeFor(axis) ?: return
     val value = sliderValue(axis, range, progress)
+    if (captureExposureMode == CaptureExposureMode.SHUTTER_PRIORITY) {
+        if (axis == ManualControl.SHUTTER) controller.setShutterPrioritySpeed(value)
+        return
+    }
     val current = programProfile()
     val next = when (axis) {
         ManualControl.ISO -> current.copy(
@@ -130,6 +136,13 @@ internal fun MainActivity.onProgramAxisScrubbed(axis: ManualControl, progress: I
 
 internal fun MainActivity.commitProgramAxis(axis: ManualControl, progress: Int) {
     onProgramAxisScrubbed(axis, progress)
+    if (captureExposureMode == CaptureExposureMode.SHUTTER_PRIORITY) {
+        val range = manualRangeFor(ManualControl.SHUTTER) ?: return
+        val speed = sliderValue(ManualControl.SHUTTER, range, progress)
+        storeShutterPriorityNanos(speed)
+        setStatus("${formatShutter(speed)} • ISO AUTO")
+        return
+    }
     updateProgramChipStates()
     setStatus(
         if (axis == ManualControl.ISO) "ISO LOCK • SHUTTER AUTO"

@@ -204,6 +204,18 @@ internal fun MainActivity.showGeneralSettings(p: SettingsPage) {
             "Automatic uses camera detection. RAW only also disables the ISP viewfinder. " +
                 "Preview + RAW requires both streams. Switch back to Automatic if the camera cannot start."
         ))
+        content.addView(p.kit.settingsCheck(
+            "Physical camera compatibility", controller.physicalCameraCompatibilityEnabled()
+        ).apply {
+            setOnCheckedChangeListener { _, checked ->
+                controller.setPhysicalCameraCompatibilityEnabled(checked)
+            }
+        })
+        content.addView(sectionDesc(
+            "Uses the Xiaomi 13 Ultra workaround for eligible lenses by opening them through " +
+                "their logical camera. Try it if focus or exposure misbehaves on an auxiliary lens. " +
+                "Turn it off if lens switching or stabilization gets worse."
+        ))
         content.addView(p.kit.settingsCheck("Always use ISP preview", ispPreviewAlways()).apply {
             setOnCheckedChangeListener { _, checked ->
                 setIspPreviewAlways(checked)

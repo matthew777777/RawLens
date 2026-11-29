@@ -333,6 +333,7 @@ class SessionStreamComboTest {
         assertEquals(sensor, SessionStreamSelection.resolveRawFormatPreference(null, both))
         assertEquals(sensor, SessionStreamSelection.resolveRawFormatPreference("YUV", both))
         assertEquals(sensor, SessionStreamSelection.resolveRawFormatPreference("RAW14", both))
+        assertEquals(IMAGE_FORMAT_RAW14, SessionStreamSelection.resolveRawFormatPreference("RAW14", both + IMAGE_FORMAT_RAW14))
         assertEquals(raw12, SessionStreamSelection.resolveRawFormatPreference("RAW12", both))
         assertEquals(sensor, SessionStreamSelection.resolveRawFormatPreference("RAW12", setOf(sensor)))
         assertEquals(sensor, SessionStreamSelection.resolveRawFormatPreference("RAW10", both))

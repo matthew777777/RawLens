@@ -79,9 +79,7 @@ data class DiscoveredLens(
     val rawSizes: List<String> = emptyList(),
     /**
      * Packed formats the map lists (subset of RAW10/RAW12/RAW14).
-     * Informational only: no unpack path exists, so sessions stay
-     * RAW_SENSOR. RAW_PRIVATE is intentionally never listed (opaque,
-     * never DNG-usable).
+     * These options can be enabled per lens. RAW_PRIVATE is opaque and excluded.
      */
     val packedFormats: List<String> = emptyList(),
     /** Open-time verdict from real `openCamera` calls; UNKNOWN until opened. */

@@ -26,6 +26,11 @@ class QuickControlTileView @JvmOverloads constructor(
         set(value) { if (field != value) { field = value; invalidate() } }
 
     var showsChoice = false
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
     var valueFirst = false
         set(value) {
             if (field == value) return
@@ -39,7 +44,7 @@ class QuickControlTileView @JvmOverloads constructor(
     private val activeColor = context.getColor(R.color.accent)
     private val choiceColor = context.getColor(R.color.text_secondary)
 
-    private data class Key(val text: String, val width: Int, val height: Int, val color: Int, val size: Float, val typeface: Typeface?)
+    private data class Key(val text: String, val width: Int, val height: Int, val quarterTurn: Boolean, val color: Int, val size: Float, val typeface: Typeface?)
     private var lastKey: Key? = null
     private var textLayout: StaticLayout? = null
 
@@ -50,7 +55,7 @@ class QuickControlTileView @JvmOverloads constructor(
         val sideInset = if (showsChoice && isEnabled) 6f * density else inset
         val availableWidth = ((if (quarterTurn) height else width) - sideInset * 2).toInt().coerceAtLeast(1)
         val availableHeight = ((if (quarterTurn) width else height) - inset * 2).coerceAtLeast(1f)
-        val key = Key(text.toString(), availableWidth, availableHeight.toInt(), currentTextColor, textSize, typeface)
+        val key = Key(text.toString(), availableWidth, availableHeight.toInt(), quarterTurn, currentTextColor, textSize, typeface)
         if (lastKey != key) {
             val lines = key.text.lines().toMutableList()
             if (lines.isNotEmpty()) lines[0] = when (lines[0].uppercase()) {
@@ -59,15 +64,28 @@ class QuickControlTileView @JvmOverloads constructor(
                 "FRAME RATE" -> "FPS"
                 else -> lines[0]
             }
-            if (lines.size > 1) lines[1] = when (lines[1]) {
-                "UNAVAILABLE" -> "N/A"
-                "WARMING" -> "WAIT"
-                "RAW HDR TEST" -> "HDR TEST"
-                else -> lines[1]
+            if (lines.size == 2) {
+                val state = lines[1].substringBefore(" · ")
+                val detail = lines[1].substringAfter(" · ", "")
+                lines[1] = when (state) {
+                    "UNAVAILABLE" -> "N/A"
+                    "WARMING" -> "WAIT"
+                    "RAW HDR TEST" -> "HDR TEST"
+                    else -> state
+                }
+                if (quarterTurn && lines[0] == "LK-R") {
+                    if (lines[1].startsWith("AUTO HDR ")) {
+                        lines[1] = lines[1].removePrefix("AUTO ")
+                        lines.add(1, "AUTO")
+                    }
+                    if (detail.isNotEmpty()) lines.add(detail)
+                } else if (detail.isNotEmpty()) {
+                    lines[1] += " · $detail"
+                }
             }
             // Keep the original TextView text for accessibility and automation.
-            val hasValue = lines.size == 2
-            if (hasValue && valueFirst) {
+            val swapTitleAndValue = lines.size == 2 && valueFirst
+            if (swapTitleAndValue) {
                 val name = lines[0]
                 lines[0] = lines[1]
                 lines[1] = name
@@ -75,14 +93,14 @@ class QuickControlTileView @JvmOverloads constructor(
             val label = SpannableString(lines.joinToString("\n"))
             val split = label.indexOf('\n')
             if (split >= 0) {
-                val titleStart = if (hasValue && valueFirst) split + 1 else 0
-                val titleEnd = if (hasValue && valueFirst) label.length else split
+                val titleStart = if (swapTitleAndValue) split + 1 else 0
+                val titleEnd = if (swapTitleAndValue) label.length else split
                 label.setSpan(RelativeSizeSpan(if (valueFirst) .72f else .9f),
                     titleStart, titleEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 val muted = (currentTextColor and 0x00ffffff) or (((currentTextColor ushr 24) * .78f).toInt() shl 24)
                 label.setSpan(ForegroundColorSpan(muted), titleStart, titleEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                val valueStart = if (hasValue && valueFirst) 0 else split + 1
-                val valueEnd = if (hasValue && valueFirst) split else label.length
+                val valueStart = if (swapTitleAndValue) 0 else split + 1
+                val valueEnd = if (swapTitleAndValue) split else label.length
                 label.setSpan(StyleSpan(Typeface.BOLD), valueStart, valueEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
             val textPaint = TextPaint(paint).apply { color = currentTextColor }
@@ -106,12 +124,14 @@ class QuickControlTileView @JvmOverloads constructor(
         canvas.rotate(contentRotation)
         if (isSelected && text.indexOf('\n') >= 0 && currentTextColor != context.getColor(R.color.accent_dark)) {
             indicator.color = activeColor
-            canvas.drawCircle(0f, -availableHeight / 2f + 3f * density, 1.5f * density, indicator)
+            val y = maxOf(-availableHeight / 2f + 2f * density, -layout.height / 2f - 3f * density)
+            canvas.drawCircle(0f, y, 1.5f * density, indicator)
         }
         if (showsChoice && isEnabled) {
             indicator.color = choiceColor
             indicator.strokeWidth = density
-            val x = availableWidth / 2f + 2f * density
+            val textWidth = (0 until layout.lineCount).maxOf { layout.getLineWidth(it) }
+            val x = minOf(availableWidth / 2f + 2f * density, textWidth / 2f + 5f * density)
             val half = 2f * density
             canvas.drawLine(x - half, -half, x + half, 0f, indicator)
             canvas.drawLine(x + half, 0f, x - half, half, indicator)

@@ -294,6 +294,33 @@ class PhotoAutoFocusTest {
         assertEquals(null, host.selectedFocusDistanceDiopters)
     }
 
+    @Test fun continuousVideoTapRequiresFreshPassiveScanBeforeManualHold() {
+        val mode = CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+        host.modes = intArrayOf(mode)
+        af.onStartFrame(tap(), 100)
+        af.onResult(100, mode, CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED, 1f)
+        assertTrue(af.scanning)
+        assertEquals(null, host.selectedFocusDistanceDiopters)
+
+        af.onResult(101, mode, CaptureResult.CONTROL_AF_STATE_PASSIVE_SCAN)
+        af.onResult(102, mode, CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED, 2.5f)
+        assertEquals("FOCUS LOCKED", host.states.last())
+        assertEquals(2.5f, host.selectedFocusDistanceDiopters)
+    }
+
+    @Test fun continuousPreviewProbeCountsMissingAfModeOnlyForContinuousRequests() {
+        val picture = CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+        val video = CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+        val off = CameraMetadata.CONTROL_AF_MODE_OFF
+        assertTrue(PhotoAutoFocus.isContinuousProbeFrame(picture, null))
+        assertTrue(PhotoAutoFocus.isContinuousProbeFrame(video, null))
+        assertTrue(PhotoAutoFocus.isContinuousProbeFrame(picture, picture))
+        assertFalse(PhotoAutoFocus.isContinuousProbeFrame(auto, null))
+        assertFalse(PhotoAutoFocus.isContinuousProbeFrame(off, null))
+        assertFalse(PhotoAutoFocus.isContinuousProbeFrame(null, null))
+        assertFalse(PhotoAutoFocus.isContinuousProbeFrame(picture, off))
+    }
+
     @Test fun continuousRetryIsBoundedAndPassiveFocusCannotFakeLock() {
         val run = tap(); af.onStartFrame(run, 100)
         result(100, CaptureResult.CONTROL_AF_STATE_INACTIVE)

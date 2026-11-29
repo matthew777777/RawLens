@@ -77,14 +77,14 @@ import android.os.SystemClock
  * hardware AE metering exactly as before.
  */
 internal fun MainActivity.cycleAeMeteringMode() {
-    if (captureExposureMode == CaptureExposureMode.PROGRAM) {
+    if (captureExposureMode.usesProgramAe) {
         if (!controller.hasManualSensorControl()) {
             setStatus("ANDROID AE • NO MANUAL SENSOR")
             return
         }
         val next = nextProgramMetering(programProfile().metering)
         saveProgramProfile(programProfile().copy(metering = next))
-        setStatus("PROGRAM METER ${next.name}")
+        setStatus("RAW METER ${next.name}")
         updateQuickControls()
         return
     }
@@ -416,6 +416,7 @@ internal fun MainActivity.showManualControl(control: ManualControl, allowToggle:
     manualLimits.visibility = View.GONE
     manualSlider.max = sliderSteps(control, range)
     manualSlider.progress = sliderProgress(control, range)
+    manualAuto.visibility = View.VISIBLE
     manualAuto.text = if (control == ManualControl.EXPOSURE_COMPENSATION) "RESET" else "AUTO"
     manualAuto.isEnabled = !range.automatic
     refreshRuleSliderAccessibility()
@@ -558,7 +559,7 @@ internal fun MainActivity.formatFocusDistance(scaledDiopters: Long): String {
 
 /** Share the photo settings level with PROGRAM metering and ETTR protection. */
 internal fun MainActivity.cycleQuickDLighting() {
-    if (isVideoMode || (captureExposureMode != CaptureExposureMode.PROGRAM &&
+    if (isVideoMode || (!captureExposureMode.usesProgramAe &&
             !(captureExposureMode == CaptureExposureMode.AUTO && controller.getEttrSettings().enabled))) return
     val current = jpegOutputSettings()
     val levels = ActiveDLighting.entries

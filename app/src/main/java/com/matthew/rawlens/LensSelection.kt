@@ -761,14 +761,6 @@ internal fun MainActivity.showLensSelection(lenses: List<DiscoveredLens>, firstR
                     setPadding(0, 0, 0, dp(8))
                 })
             }
-            if (head.packedFormats.isNotEmpty()) {
-                listBody.addView(TextView(this).apply {
-                    text = "Lists packed ${head.packedFormats.joinToString(" + ")} (info only — capture stays RAW_SENSOR)."
-                    setTextColor(getColor(R.color.text_muted))
-                    textSize = 11f
-                    setPadding(0, 0, 0, dp(8))
-                })
-            }
             if (head.rawSizes.size > 1) {
                 val stored = rawSizePreferenceStore.get(head.id)
                 val sizeRow = TextView(this).apply {

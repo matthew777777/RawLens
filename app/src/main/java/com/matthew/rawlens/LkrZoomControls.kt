@@ -19,7 +19,7 @@ internal fun MainActivity.redmiRootMode(): LapisRootProfile.Mode =
  * (no capture change: every frame is still full sensor), so what you frame
  * is the crop the merge solves at x2.
  *
- * In the control row beside AE-L, the round resolution button toggles, independently of zoom,
+ * Beside the exposure mode dial, the round resolution button toggles, independently of zoom,
  * the sensor-size output and the kept x2 solve, labelled in MP like the lens switcher.
  */
 internal fun MainActivity.wireLkrZoomChip() {
@@ -29,6 +29,15 @@ internal fun MainActivity.wireLkrZoomChip() {
             chip.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             setStatus("LK-R ZOOM ${next.label}")
             updateLkrZoomChip()
+        }
+    }
+    findViewById<TextView>(R.id.lkrResChip).addOnLayoutChangeListener { chip, _, _, _, _, _, _, _, _ ->
+        val parent = chip.parent as View
+        val inset = (chip.layoutParams as android.view.ViewGroup.MarginLayoutParams).marginStart
+        chip.translationX = if (chip.layoutDirection == View.LAYOUT_DIRECTION_RTL) {
+            (parent.width - inset - chip.right).toFloat()
+        } else {
+            (inset - chip.left).toFloat()
         }
     }
     findViewById<TextView>(R.id.lkrResChip).setOnClickListener { button ->
@@ -71,7 +80,9 @@ internal fun MainActivity.updateLkrZoomChip() {
     val shown = !isVideoMode && mfsrSettings.isOn(MfsrEngine.LKR)
     val kbShown = !isVideoMode && mfsrSettings.isOn(MfsrEngine.MFSR)
     chip.visibility = if (shown) View.VISIBLE else View.GONE
-    res?.visibility = if (shown || kbShown) View.VISIBLE else View.GONE
+    val showResolution = shown || kbShown
+    res?.visibility = if (showResolution) View.VISIBLE else View.GONE
+    modeButton.compact = showResolution
     (chip as? RotatingContent)?.contentRotation = controlRotationDegrees
     (res as? RotatingContent)?.contentRotation = controlRotationDegrees
     val zoom = if (shown) mfsrSettings.lkrZoom else LkrZoom.X1
