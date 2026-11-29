@@ -8,7 +8,8 @@ import org.json.JSONObject
 import java.util.UUID
 
 internal data class DevelopQueueItem(val id: String, val uri: String, val name: String,
-    val state: String = "Waiting", val detail: String = "", val output: String? = null)
+    val state: String = "Waiting", val detail: String = "", val output: String? = null,
+    val rotation: ExportRotation = ExportRotation.FROM_DNG)
 
 /**
  * The develop queue's own JPEG look. Settings → Photo edits the camera look;
@@ -18,19 +19,19 @@ internal data class DevelopQueueItem(val id: String, val uri: String, val name: 
  */
 internal object DevelopQueueLook {
     private const val PREFS = "develop_queue_look"
+    private const val KEY_FORMAT = "queue_developed_format"
     private const val KEY_EXPOSURE = "queue_exposure_ev"
     private const val KEY_SEEDED = "queue_seeded"
 
     fun prefs(context: Context): SharedPreferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     /** Every key the JPEG look reads: tone, AgX, Sigmoid/ACES/Basic, OpenDRT, colour, highlights, Active D-Lighting. */
-    private fun isLookKey(key: String) = key.startsWith("jpeg_") || key.startsWith("tone_") ||
+    private fun isLookKey(key: String) = key.startsWith("jxl_") || key.startsWith("jpeg_") || key.startsWith("tone_") ||
         key.startsWith("odrt_") || key == ActiveDLighting.PREFERENCE_KEY
 
     /** Replace the queue's look with the camera's current look. Queue-only values such as exposure are kept. */
-    fun copyFromCamera(context: Context) {
+    fun copyFromCamera(context: Context, target: SharedPreferences = prefs(context)) {
         val camera = context.getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE)
-        val target = prefs(context)
         val edit = target.edit()
         target.all.keys.filter(::isLookKey).forEach(edit::remove)
         camera.all.forEach { (key, value) ->
@@ -49,12 +50,19 @@ internal object DevelopQueueLook {
     }
 
     /** First use starts from the camera look, so the queue matches the photos you already see. */
-    fun ensureSeeded(context: Context) {
-        if (!prefs(context).getBoolean(KEY_SEEDED, false)) copyFromCamera(context)
+    fun ensureSeeded(context: Context, target: SharedPreferences = prefs(context)) {
+        if (!target.getBoolean(KEY_SEEDED, false)) copyFromCamera(context, target)
     }
 
     /** The queue's JPEG output settings (no mono or portrait: those are camera capture modes). */
     fun settings(context: Context): JpegOutputSettings = MergeScreenSettings.jpeg(prefs(context))
+
+    fun format(context: Context): DevelopedFormat =
+        DevelopedFormat.fromPreference(prefs(context).getString(KEY_FORMAT, null))
+
+    fun setFormat(context: Context, format: DevelopedFormat) {
+        prefs(context).edit().putString(KEY_FORMAT, format.name).apply()
+    }
 
     fun exposureEv(context: Context): Double =
         prefs(context).getFloat(KEY_EXPOSURE, 0f).toDouble().takeIf(Double::isFinite)?.coerceIn(-4.0, 4.0) ?: 0.0
@@ -77,7 +85,8 @@ internal object DevelopQueue {
                 DevelopQueueItem(j.getString("id"),j.getString("uri"),j.getString("name"),
                     if(interrupted) "Failed" else j.optString("state","Waiting"),
                     if(interrupted) "Interrupted. Check exports before retrying." else j.optString("detail"),
-                    j.optString("output").takeIf { it.isNotEmpty() })
+                    j.optString("output").takeIf { it.isNotEmpty() },
+                    ExportRotation.entries.firstOrNull { it.name == j.optString("rotation") } ?: ExportRotation.FROM_DNG)
             }.getOrNull() }.toMutableList()
         }
         return items!!.toList()
@@ -85,7 +94,7 @@ internal object DevelopQueue {
     private fun save(context: Context) {
         val array=JSONArray()
         items!!.forEach { item -> array.put(JSONObject().put("id",item.id).put("uri",item.uri).put("name",item.name)
-            .put("state",item.state).put("detail",item.detail).put("output",item.output ?: "")) }
+            .put("state",item.state).put("detail",item.detail).put("output",item.output ?: "").put("rotation", item.rotation.name)) }
         check(prefs(context).edit().putString("items",array.toString()).commit()) { "Could not save development queue" }
     }
     @Synchronized fun add(context: Context, sources: List<Pair<String,String>>): Int {
@@ -109,6 +118,16 @@ internal object DevelopQueue {
         val item=items!![index].copy(state="Developing",detail="Waiting for photo processor…")
         items!![index]=item;save(context);return item
     }
+    @Synchronized fun setRotation(context: Context, id: String, rotation: ExportRotation) {
+        snapshot(context)
+        val index = items!!.indexOfFirst { it.id == id && it.state != "Developing" }
+        if (index < 0) return
+        val item = items!![index]
+        if (rotation == item.rotation) return
+        items!![index] = item.copy(rotation = rotation, state = "Waiting", detail = "", output = null)
+        save(context)
+    }
+
     @Synchronized fun remove(context: Context,id: String) {
         snapshot(context);items!!.removeAll { it.id==id && it.state!="Developing" };save(context)
     }

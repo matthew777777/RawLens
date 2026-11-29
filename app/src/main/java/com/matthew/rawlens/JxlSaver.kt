@@ -6,6 +6,7 @@ package com.matthew.rawlens
 import android.content.ContentValues
 import android.content.Context
 import android.hardware.camera2.CaptureResult
+import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.provider.MediaStore
@@ -35,9 +36,11 @@ class JxlSaver(private val context: Context) {
         typeSuffix: String? = null,
         gps: GpsLocation? = null,
         // Burst folder grouping, mirrors JpegSaver.save: null keeps flat.
-        subfolder: String? = null
+        subfolder: String? = null,
+        sourceCamera: Pair<String?, String?>? = null,
+        onPublished: ((Uri) -> Unit)? = null
     ): String = developed.use {
-        saveOwned(developed, metadata, result, captureTimeMillis, typeSuffix, gps, subfolder)
+        saveOwned(developed, metadata, result, captureTimeMillis, typeSuffix, gps, subfolder, sourceCamera, onPublished)
     }
 
     private fun saveOwned(
@@ -47,7 +50,9 @@ class JxlSaver(private val context: Context) {
         captureTimeMillis: Long,
         typeSuffix: String?,
         gps: GpsLocation?,
-        subfolder: String?
+        subfolder: String?,
+        sourceCamera: Pair<String?, String?>?,
+        onPublished: ((Uri) -> Unit)?
     ): String {
         val startedAt = SystemClock.elapsedRealtime()
         val settings = developed.settings.resolved()
@@ -55,18 +60,17 @@ class JxlSaver(private val context: Context) {
         if (subfolder != null) BurstSidecar.requireSubfolder(subfolder)
         val relativePath = if (subfolder != null) "DCIM/RawLens/$subfolder" else "DCIM/RawLens"
         val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
-            put(MediaStore.Images.Media.MIME_TYPE, MIME_TYPE)
-            put(MediaStore.Images.Media.RELATIVE_PATH, relativePath)
-            put(MediaStore.Images.Media.DATE_TAKEN, captureTimeMillis)
+            put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+            put(MediaStore.MediaColumns.MIME_TYPE, MIME_TYPE)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+            put(MediaStore.MediaColumns.DATE_TAKEN, captureTimeMillis)
             // Galleries cannot EXIF-parse JXL (like ExifInterface), so they
             // depend on this column; omitting it shows portrait shots sideways.
             put(MediaStore.Images.Media.ORIENTATION, exifOrientationDegrees(metadata.exifOrientation))
-            put(MediaStore.Images.Media.IS_PENDING, 1)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         val resolver = context.contentResolver
-        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-            ?: throw IOException("Could not create pending JXL media entry")
+        val uri = insertPendingOutput(values, subfolder)
         val insertedAt = SystemClock.elapsedRealtime()
         var rgb: java.nio.ByteBuffer? = null
         try {
@@ -84,8 +88,8 @@ class JxlSaver(private val context: Context) {
                 captureTimeMillis = captureTimeMillis,
                 displayP3 = settings.displayP3,
                 gps = gps,
-                make = Build.MANUFACTURER,
-                model = Build.MODEL,
+                make = if (sourceCamera == null) Build.MANUFACTURER else sourceCamera.first.orEmpty(),
+                model = if (sourceCamera == null) Build.MODEL else sourceCamera.second.orEmpty(),
                 hdrPq = settings.hdrTransfer == JxlHdrTransfer.PQ,
                 outputWidth = developed.width,
                 outputHeight = developed.height
@@ -103,7 +107,7 @@ class JxlSaver(private val context: Context) {
             val encodedAt = SystemClock.elapsedRealtime()
 
             values.clear()
-            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
             if (resolver.update(uri, values, null, null) != 1) {
                 throw IOException("Could not publish pending JXL media entry")
             }
@@ -118,6 +122,7 @@ class JxlSaver(private val context: Context) {
                     "encode=${encodedAt - packedAt}ms publish=${publishedAt - encodedAt}ms " +
                     "total=${publishedAt - startedAt}ms"
             )
+            onPublished?.invoke(uri)
             return displayName
         } catch (failure: Throwable) {
             resolver.delete(uri, null, null)
@@ -125,6 +130,25 @@ class JxlSaver(private val context: Context) {
         } finally {
             rgb?.let(HdrPlusVulkan::freeBuffer)
         }
+    }
+
+    private fun insertPendingOutput(values: ContentValues, subfolder: String?): Uri {
+        val resolver = context.contentResolver
+        val uri = try {
+            resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        } catch (failure: IllegalArgumentException) {
+            if (failure.message != "Unsupported MIME type $MIME_TYPE") throw failure
+
+            // The Downloads collection accepts MIME types absent from Android's extension map.
+            val relativePath = if (subfolder != null) "Download/RawLens/$subfolder" else "Download/RawLens"
+            val downloadValues = ContentValues(values).apply {
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+                remove(MediaStore.Images.Media.ORIENTATION)
+            }
+            Log.i(LOG_TAG, "MediaStore Images rejected $MIME_TYPE; saving to $relativePath")
+            resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, downloadValues)
+        }
+        return uri ?: throw IOException("Could not create pending JXL media entry")
     }
 
     companion object {

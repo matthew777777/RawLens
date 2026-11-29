@@ -33,13 +33,30 @@ object CaptureOrientation {
 
     /** Clockwise display rotation (0/90/180/270) for the same EXIF code, e.g. an MP4 orientation hint. */
     fun degrees(sensorOrientationDegrees: Int, deviceOrientationDegrees: Int, frontFacing: Boolean): Int =
-        when (exif(sensorOrientationDegrees, deviceOrientationDegrees, frontFacing)) {
-            6 -> 90
-            3 -> 180
-            8 -> 270
-            else -> 0
-        }
+        degreesFromExif(exif(sensorOrientationDegrees, deviceOrientationDegrees, frontFacing))
+
+    internal fun degreesFromExif(orientation: Int): Int = when (orientation) {
+        6 -> 90
+        3 -> 180
+        8 -> 270
+        else -> 0
+    }
 
     private fun normalizeQuarterTurn(value: Int): Int =
         ((((value % 360) + 360) % 360 + 45) / 90 * 90) % 360
+}
+
+/** Clockwise adjustment relative to the file's declared display orientation. */
+internal enum class ExportRotation(val label: String, private val turns: Int) {
+    FROM_DNG("From source", 0),
+    RIGHT("Rotate 90° clockwise", 1),
+    HALF_TURN("Rotate 180°", 2),
+    LEFT("Rotate 90° counterclockwise", 3);
+
+    fun applyTo(exif: Int): Int {
+        val upright = listOf(1, 6, 3, 8)
+        val mirrored = listOf(2, 7, 4, 5)
+        val cycle = if (exif in mirrored) mirrored else upright
+        return cycle[(cycle.indexOf(exif).coerceAtLeast(0) + turns) % cycle.size]
+    }
 }

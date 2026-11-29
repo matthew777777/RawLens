@@ -40,9 +40,11 @@ internal class JpegLookSettingsSection(
 ) {
     private val activity get() = kit.activity
 
-    fun show() {
-        kit.content.addView(kit.sectionTitle("Photo output"))
-        kit.content.addView(kit.sectionDesc("Ultra HDR and Display P3 targets, JPEG quality and chroma, Basic / AgX / Sigmoid / ACES 2.0 tone mapping, adaptive exposure and highlight handling."))
+    fun show(jpegQualityIndex: Int) {
+        if (cameraOnly) {
+            kit.content.addView(kit.sectionTitle("Photo output"))
+            kit.content.addView(kit.sectionDesc("Photo LUT and capture processing options."))
+        }
         var currentJpegSettings = host.jpegOutputSettings()
         if (cameraOnly) kit.content.addView(kit.navRow("Photo LUT", currentJpegSettings.photoLut?.title ?: "Off") {
             host.showPhotoLutSettings()
@@ -269,41 +271,41 @@ internal class JpegLookSettingsSection(
         kit.content.addView(defringeButton)
         kit.content.addView(kit.sectionDesc("Fused into the demosaic's final pass (no extra memory). False-color suppression: two-radius color-difference median against moire and color speckles on fine detail. Defringe: removes purple/magenta edges only at high-contrast edges."))
         if (host.developedIsJpeg) {
-        kit.content.addView(kit.sectionTitle("JPEG quality"))
-        var jpegQuality = currentJpegSettings.jpegQuality.coerceIn(1, 100)
-        val jpegQualityLabel = TextView(activity).apply {
-            text = "JPEG quality: $jpegQuality%"
-            setTextColor(activity.getColor(R.color.text_primary))
-            textSize = 14f
-            setPadding(kit.dp(12), kit.dp(8), kit.dp(12), 0)
-        }
-        kit.content.addView(jpegQualityLabel)
-        kit.content.addView(SettingsSlider(activity).apply {
-            max = 99
-            progress = jpegQuality - 1
-            setOnSettingsSliderChangeListener(object : SettingsSlider.OnSettingsSliderChangeListener {
-                override fun onProgressChanged(seekBar: SettingsSlider, progress: Int, fromUser: Boolean) {
-                    jpegQuality = progress + 1
-                    jpegQualityLabel.text = "JPEG quality: $jpegQuality%"
-                }
-                override fun onStartTrackingTouch(seekBar: SettingsSlider) = Unit
-                override fun onStopTrackingTouch(seekBar: SettingsSlider) {
-                    if (applyJpegOutputSettings(currentJpegSettings.copy(jpegQuality = jpegQuality))) {
-                        host.setStatus("JPEG QUALITY • $jpegQuality%")
-                    } else {
-                        jpegQuality = currentJpegSettings.jpegQuality
-                        seekBar.progress = jpegQuality - 1
+            kit.content.addView(kit.sectionTitle("JPEG quality"), jpegQualityIndex)
+            var jpegQuality = currentJpegSettings.jpegQuality.coerceIn(1, 100)
+            val jpegQualityLabel = TextView(activity).apply {
+                text = "JPEG quality: $jpegQuality%"
+                setTextColor(activity.getColor(R.color.text_primary))
+                textSize = 14f
+                setPadding(kit.dp(12), kit.dp(8), kit.dp(12), 0)
+            }
+            kit.content.addView(jpegQualityLabel, jpegQualityIndex + 1)
+            kit.content.addView(SettingsSlider(activity).apply {
+                max = 99
+                progress = jpegQuality - 1
+                setOnSettingsSliderChangeListener(object : SettingsSlider.OnSettingsSliderChangeListener {
+                    override fun onProgressChanged(seekBar: SettingsSlider, progress: Int, fromUser: Boolean) {
+                        jpegQuality = progress + 1
+                        jpegQualityLabel.text = "JPEG quality: $jpegQuality%"
                     }
-                }
-            })
-        })
-        kit.content.addView(TextView(activity).apply {
-            tag = "settings-description"
-            text = "Native libjpeg-turbo is used for SDR JPEG. Ultra HDR uses Android JPEG/R; quality still applies there, while chroma subsampling is controlled by the platform encoder."
-            setTextColor(activity.getColor(R.color.text_secondary))
-            textSize = 12f
-            setPadding(kit.dp(12), kit.dp(4), kit.dp(12), kit.dp(8))
-        })
+                    override fun onStartTrackingTouch(seekBar: SettingsSlider) = Unit
+                    override fun onStopTrackingTouch(seekBar: SettingsSlider) {
+                        if (applyJpegOutputSettings(currentJpegSettings.copy(jpegQuality = jpegQuality))) {
+                            host.setStatus("JPEG QUALITY • $jpegQuality%")
+                        } else {
+                            jpegQuality = currentJpegSettings.jpegQuality
+                            seekBar.progress = jpegQuality - 1
+                        }
+                    }
+                })
+            }, jpegQualityIndex + 2)
+            kit.content.addView(TextView(activity).apply {
+                tag = "settings-description"
+                text = "Native libjpeg-turbo is used for SDR JPEG. Ultra HDR uses Android JPEG/R; quality still applies there, while chroma subsampling is controlled by the platform encoder."
+                setTextColor(activity.getColor(R.color.text_secondary))
+                textSize = 12f
+                setPadding(kit.dp(12), kit.dp(4), kit.dp(12), kit.dp(8))
+            }, jpegQualityIndex + 3)
         }
         fun addAgxSlider(
             title: String,

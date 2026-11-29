@@ -12,9 +12,7 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.TextView
 import java.util.Locale
-import kotlin.math.roundToInt
 
 /**
  * Settings → Photo: developed format (JPEG / JPEG XL), JPEG XL container
@@ -148,179 +146,19 @@ internal class PhotoSettingsTab(
                 host.reshow()
             } }
         })
+        val jpegQualityIndex = kit.content.childCount
         if (host.developedFormat == DevelopedFormat.JXL) {
-        var currentJxlSettings = host.jxlOutputSettings()
-        fun applyJxlOutputSettings(settings: JxlOutputSettings): Boolean {
-            val resolved = settings.resolved()
-            if (!host.controller.setJxlOutputSettings(resolved)) {
-                host.setStatus("SETTINGS AFTER SAVES")
-                return false
-            }
-            currentJxlSettings = resolved
-            host.lensPreferences().edit()
-                .putString(MainActivity.KEY_JXL_BIT_DEPTH, resolved.bitDepth.name)
-                .putString(MainActivity.KEY_JXL_PIXEL_TYPE, resolved.pixelType.name)
-                .putInt(MainActivity.KEY_JXL_QUALITY, resolved.quality)
-                .putInt(MainActivity.KEY_JXL_EFFORT, resolved.effort)
-                .putInt(MainActivity.KEY_JXL_DECODING_SPEED, resolved.decodingSpeed)
-                .putBoolean(MainActivity.KEY_JXL_DISPLAY_P3, resolved.displayP3)
-                .putString(MainActivity.KEY_JXL_HDR_TRANSFER, resolved.hdrTransfer.name)
-                .apply()
-            return true
-        }
-        if (!NativeJxlEncoder.isAvailable()) {
-            kit.content.addView(kit.sectionDesc("The JXL encoder library is not bundled in this build (offline or source-only build): developed-format JXL saves fail with an explanatory error. A networked build bundles libjxl automatically; see app/src/main/cpp/CMakeLists.txt."))
-        }
-        kit.content.addView(Button(activity).apply {
-            fun refresh() {
-                text = "HDR transfer: ${currentJxlSettings.hdrTransfer.label}"
-            }
-            refresh()
-            setOnClickListener { kit.chooseEnum("HDR transfer", currentJxlSettings.hdrTransfer, { it.label }) { picked ->
-                if (applyJxlOutputSettings(currentJxlSettings.copy(hdrTransfer = picked))) {
-                    refresh()
-                    host.setStatus("JXL TRANSFER • ${currentJxlSettings.hdrTransfer.label}")
-                }
-            } }
-        })
-        kit.content.addView(kit.sectionDesc("SDR is the classic still. HDR PQ keeps scene highlights above SDR white as true HDR (ST2084, 10+ bit, needs an HDR display); the AgX look stays shared."))
-        kit.content.addView(kit.sectionDesc("Stills carry EXIF/XMP: Ultra HDR gainmaps apply to JPEG output only, and the AgX photo look below is shared."))
-        // Declared pixel-type-first: the depth cycler below toggles its
-        // visibility (darktable shows it for 16-bit only).
-        val pixelTypeButton = Button(activity).apply {
-            fun refresh() {
-                text = "JXL pixel type: ${currentJxlSettings.pixelType.label}"
-            }
-            refresh()
-            visibility =
-                if (currentJxlSettings.bitDepth == JxlBitDepth.BIT_16) Button.VISIBLE
-                else Button.GONE
-            setOnClickListener { kit.chooseEnum("JXL pixel type", currentJxlSettings.pixelType, { it.label }) { picked ->
-                if (applyJxlOutputSettings(currentJxlSettings.copy(pixelType = picked))) {
-                    refresh()
-                    host.setStatus("JXL PIXEL TYPE • ${currentJxlSettings.pixelType.label}")
-                }
-            } }
-        }
-        val depthButton = Button(activity).apply {
-            fun refresh() {
-                text = "JXL bit depth: ${currentJxlSettings.bitDepth.label}"
-            }
-            refresh()
-            setOnClickListener { kit.chooseEnum("JXL bit depth", currentJxlSettings.bitDepth, { it.label }) { picked ->
-                if (applyJxlOutputSettings(currentJxlSettings.copy(bitDepth = picked))) {
-                    refresh()
-                    pixelTypeButton.visibility =
-                        if (currentJxlSettings.bitDepth == JxlBitDepth.BIT_16) Button.VISIBLE
-                        else Button.GONE
-                    host.setStatus("JXL DEPTH • ${currentJxlSettings.bitDepth.label}")
-                }
-            } }
-        }
-        kit.content.addView(depthButton)
-        kit.content.addView(pixelTypeButton)
-        kit.content.addView(kit.sectionDesc("Pixel type applies to 16-bit only (darktable parity): unsigned integer, or half-precision float. 32-bit is always float."))
-        fun jxlQualityLabel(quality: Int): String =
-            if (quality >= 100) "JXL quality: lossless" else "JXL quality: $quality%"
-        var jxlQuality = currentJxlSettings.quality.coerceIn(
-            JxlOutputSettings.MIN_QUALITY, JxlOutputSettings.MAX_QUALITY
-        )
-        val jxlQualityLabel = TextView(activity).apply {
-            text = jxlQualityLabel(jxlQuality)
-            setTextColor(activity.getColor(R.color.text_primary))
-            textSize = 14f
-            setPadding(kit.dp(12), kit.dp(8), kit.dp(12), 0)
-        }
-        kit.content.addView(jxlQualityLabel)
-        kit.content.addView(SettingsSlider(activity).apply {
-            max = JxlOutputSettings.MAX_QUALITY - JxlOutputSettings.MIN_QUALITY
-            progress = jxlQuality - JxlOutputSettings.MIN_QUALITY
-            setOnSettingsSliderChangeListener(object : SettingsSlider.OnSettingsSliderChangeListener {
-                override fun onProgressChanged(seekBar: SettingsSlider, progress: Int, fromUser: Boolean) {
-                    jxlQuality = progress + JxlOutputSettings.MIN_QUALITY
-                    jxlQualityLabel.text = jxlQualityLabel(jxlQuality)
-                }
-                override fun onStartTrackingTouch(seekBar: SettingsSlider) = Unit
-                override fun onStopTrackingTouch(seekBar: SettingsSlider) {
-                    if (applyJxlOutputSettings(currentJxlSettings.copy(quality = jxlQuality))) {
-                        host.setStatus(
-                            if (jxlQuality >= 100) "JXL QUALITY • LOSSLESS"
-                            else "JXL QUALITY • $jxlQuality%"
-                        )
-                    } else {
-                        jxlQuality = currentJxlSettings.quality
-                        seekBar.progress = jxlQuality - JxlOutputSettings.MIN_QUALITY
-                    }
-                }
-            })
-        })
-        fun addJxlSlider(
-            title: String,
-            maximum: Int,
-            initial: Int,
-            format: (Int) -> String,
-            update: (JxlOutputSettings, Int) -> JxlOutputSettings,
-            status: (Int) -> String
-        ) {
-            var selected = initial.coerceIn(0, maximum)
-            val label = TextView(activity).apply {
-                text = "$title: ${format(selected)}"
-                setTextColor(activity.getColor(R.color.text_primary))
-                textSize = 14f
-                setPadding(kit.dp(12), kit.dp(8), kit.dp(12), 0)
-            }
-            kit.content.addView(label)
-            kit.content.addView(SettingsSlider(activity).apply {
-                max = maximum
-                progress = selected
-                setOnSettingsSliderChangeListener(object : SettingsSlider.OnSettingsSliderChangeListener {
-                    override fun onProgressChanged(
-                        seekBar: SettingsSlider,
-                        progress: Int,
-                        fromUser: Boolean
-                    ) {
-                        selected = progress
-                        label.text = "$title: ${format(selected)}"
-                    }
-
-                    override fun onStartTrackingTouch(seekBar: SettingsSlider) = Unit
-
-                    override fun onStopTrackingTouch(seekBar: SettingsSlider) {
-                        if (applyJxlOutputSettings(update(currentJxlSettings, selected))) {
-                            host.setStatus(status(selected))
-                        } else {
-                            selected = initial.coerceIn(0, maximum)
-                            seekBar.progress = selected
-                        }
-                    }
-                })
-            })
-        }
-        addJxlSlider(
-            "JXL encoding effort", 8, currentJxlSettings.effort - 1,
-            { "${it + 1}" },
-            { settings, value -> settings.copy(effort = value + 1) },
-            { "JXL EFFORT • ${it + 1}" }
-        )
-        addJxlSlider(
-            "JXL decoding speed", 4, currentJxlSettings.decodingSpeed,
-            { "$it" },
-            { settings, value -> settings.copy(decodingSpeed = value) },
-            { "JXL DECODING SPEED • $it" }
-        )
-        kit.content.addView(SettingsSwitch(activity).apply {
-            text = "Display P3 JXL"
-            setTextColor(activity.getColor(R.color.text_primary))
-            isChecked = currentJxlSettings.displayP3
-            setOnCheckedChangeListener { button, enabled ->
-                if (enabled == currentJxlSettings.displayP3) return@setOnCheckedChangeListener
-                if (!applyJxlOutputSettings(currentJxlSettings.copy(displayP3 = enabled))) {
-                    button.isChecked = currentJxlSettings.displayP3
+            kit.showJxlSettings(host.jxlOutputSettings(), host::setStatus) { settings ->
+                if (!host.controller.setJxlOutputSettings(settings)) {
+                    host.setStatus("SETTINGS AFTER SAVES")
+                    false
+                } else {
+                    MergeScreenSettings.saveJxl(host.lensPreferences(), settings)
+                    true
                 }
             }
-        })
         }
-        JpegLookSettingsSection(kit, host, cameraOnly = true).show()
+        JpegLookSettingsSection(kit, host, cameraOnly = true).show(jpegQualityIndex)
         kit.collapseSection("RAW & DNG tools", "RAW & DNG tools", "Develop DNGs and custom RAW reader")
 
     }

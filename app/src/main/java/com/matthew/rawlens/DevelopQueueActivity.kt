@@ -29,6 +29,7 @@ class DevelopQueueActivity : Activity() {
     private lateinit var mainPage: LinearLayout
     private lateinit var settingsPage: SettingsCardColumn
     private lateinit var settingsLink: LinearLayout
+    private lateinit var destination: TextView
     private lateinit var exposure: SettingsSlider
     private lateinit var kit: SettingsKit
     private var onSettings=false
@@ -83,7 +84,7 @@ class DevelopQueueActivity : Activity() {
         kit.openSubPage={ title,body -> openSubPage(title,body) }
         settingsLink=column().apply { background=panel() }
         mainPage.addView(settingsLink,LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(12) })
-        val destination=text("JPEG  ·  DCIM/RawLens/Developed",12f).apply { setPadding(dp(4),dp(12),dp(4),dp(20)) }
+        destination=text("",12f).apply { setPadding(dp(4),dp(12),dp(4),dp(20)) }
         mainPage.addView(destination)
         val queueHeader=LinearLayout(this).apply { gravity=Gravity.CENTER_VERTICAL;setPadding(dp(4),0,dp(4),dp(10)) }
         queueHeader.addView(text("PHOTOS",11f).apply { letterSpacing=.12f },LinearLayout.LayoutParams(0,-2,1f))
@@ -97,6 +98,8 @@ class DevelopQueueActivity : Activity() {
     }
     /** Settings → Photo look, edited here and remembered for the queue only. */
     private val lookHost=object: JpegLookHost {
+        override val developedIsJpeg: Boolean
+            get() = DevelopQueueLook.format(this@DevelopQueueActivity) == DevelopedFormat.JPEG
         override fun jpegOutputSettings() = DevelopQueueLook.settings(this@DevelopQueueActivity)
         override fun applyPhotoOutputSettings(settings: JpegOutputSettings) = true
         override fun lensPreferences() = DevelopQueueLook.prefs(this@DevelopQueueActivity)
@@ -127,6 +130,32 @@ class DevelopQueueActivity : Activity() {
     private fun buildSettings() {
         settingsPage.removeAllViews()
         kit.subPages.clear()
+        val format = DevelopQueueLook.format(this)
+        settingsPage.addView(kit.sectionTitle("File format"))
+        settingsPage.addView(kit.settingsButton("Format: ${format.label}").apply {
+            setOnClickListener {
+                kit.chooseEnum("Format", format, { it.label }) { next ->
+                    if (next == DevelopedFormat.JXL && !NativeJxlEncoder.isAvailable()) {
+                        toast("JXL encoding is unavailable in this build.")
+                        return@chooseEnum
+                    }
+                    saveExposure()
+                    DevelopQueueLook.setFormat(this@DevelopQueueActivity, next)
+                    buildSettings()
+                    updateSettingsLink()
+                }
+            }
+        })
+        val jpegQualityIndex = settingsPage.childCount
+        if (format == DevelopedFormat.JXL) {
+            val prefs = DevelopQueueLook.prefs(this)
+            kit.showJxlSettings(MergeScreenSettings.jxl(prefs)) { settings ->
+                MergeScreenSettings.saveJxl(prefs, settings)
+                updateSettingsLink()
+                true
+            }
+            settingsPage.addView(kit.sectionDesc("If Android rejects JXL in DCIM, exports go to Download/RawLens/Developed."))
+        }
         settingsPage.addView(kit.sectionTitle("Camera look"))
         settingsPage.addView(kit.settingsButton("Copy from camera settings").apply {
             setOnClickListener {
@@ -134,11 +163,11 @@ class DevelopQueueActivity : Activity() {
                 buildSettings();updateSettingsLink();toast("Copied camera look")
             }
         })
-        settingsPage.addView(kit.sectionDesc("Copies every tone, JPEG and colour setting from Photo settings. Changes made here are remembered for the queue and leave the camera unchanged."))
+        settingsPage.addView(kit.sectionDesc("Copies tone, colour, JPEG and JXL settings from Photo settings. Changes made here are remembered for the queue and leave the camera unchanged."))
         settingsPage.addView(kit.sectionTitle("Exposure"))
         exposure=slider("Exposure compensation",80,((DevelopQueueLook.exposureEv(this)+4)*10).toInt()) { "${String.format(java.util.Locale.US,"%+.1f",it/10.0-4)} EV" }
         settingsPage.addView(kit.sectionDesc("Added to every queued photo on top of the look below."))
-        JpegLookSettingsSection(kit,lookHost,cameraOnly=false).show()
+        JpegLookSettingsSection(kit, lookHost, cameraOnly = false).show(jpegQualityIndex)
         kit.polish()
     }
     private fun slider(name: String,max: Int,progress: Int,format: (Int)->String): SettingsSlider {
@@ -157,7 +186,14 @@ class DevelopQueueActivity : Activity() {
     private fun saveExposure() { if(::exposure.isInitialized) DevelopQueueLook.setExposureEv(this,exposure.progress/10.0-4) }
     private fun updateSettingsLink() {
         val look=DevelopQueueLook.settings(this)
-        val summary="${look.toneMapper.label} · ${if(look.adaptiveExposureAuto) "Auto exposure" else "Manual exposure"} · Quality ${look.jpegQuality}"
+        val format = DevelopQueueLook.format(this)
+        destination.text = "${format.label}  ·  DCIM/RawLens/Developed"
+        val exposureMode = if (look.adaptiveExposureAuto) "Auto exposure" else "Manual exposure"
+        val quality = if (format == DevelopedFormat.JPEG) "Quality ${look.jpegQuality}" else {
+            val jxl = MergeScreenSettings.jxl(DevelopQueueLook.prefs(this))
+            if (jxl.isLossless) "Lossless" else "Quality ${jxl.quality}"
+        }
+        val summary = "${look.toneMapper.label} · $exposureMode · $quality"
         settingsLink.removeAllViews()
         settingsLink.addView(kit.navRow("Export settings",summary,R.drawable.ic_tune) {
             onSettings=true;mainPage.visibility=View.GONE;settingsPage.visibility=View.VISIBLE
@@ -171,6 +207,10 @@ class DevelopQueueActivity : Activity() {
     private fun handlePrimaryAction() {
         if(onSettings) { showQueue();return }
         if(DevelopQueueService.running) { DevelopQueueService.pause();refreshQueue();return }
+        if (DevelopQueueLook.format(this) == DevelopedFormat.JXL && !NativeJxlEncoder.isAvailable()) {
+            toast("JXL encoding is unavailable in this build. Choose JPEG in Export settings.")
+            return
+        }
         val items=DevelopQueue.snapshot(this)
         if(items.none { it.state=="Waiting" }) {
             val again=if(items.any { it.state=="Exported" }) "Exported" else "Failed"
@@ -265,6 +305,7 @@ class DevelopQueueActivity : Activity() {
         val status=when(item.state) { "Exported" -> "Saved";"Developing" -> "Exporting";else -> item.state }
         copy.addView(text(status,12f,when(item.state) { "Failed" -> R.color.danger;"Developing","Exported" -> R.color.accent;else -> R.color.text_secondary }).apply { setPadding(0,dp(6),0,0) })
         if(item.state=="Failed" || item.state=="Developing") copy.addView(text(item.detail,11f).apply { maxLines=2;ellipsize=TextUtils.TruncateAt.END;setPadding(0,dp(4),0,0) })
+        if (item.rotation != ExportRotation.FROM_DNG) copy.addView(text(item.rotation.label, 11f))
         row.addView(copy,LinearLayout.LayoutParams(0,-2,1f))
         val more=icon("⋮","Actions for ${item.name}") { }
         more.setOnClickListener { showItemActions(more,item) }
@@ -277,6 +318,12 @@ class DevelopQueueActivity : Activity() {
     private fun showItemActions(anchor: View,item: DevelopQueueItem) {
         val menu=PopupMenu(this,anchor)
         fun action(name: String,block: ()->Unit) { menu.menu.add(name).setOnMenuItemClickListener { block();refreshQueue();true } }
+        if (item.state != "Developing") action("Export orientation") {
+            kit.chooseEnum("Export orientation", item.rotation, { it.label }) { rotation ->
+                DevelopQueue.setRotation(this, item.id, rotation)
+                refreshQueue()
+            }
+        }
         item.output?.let { action("View export") { openOutput(it) } }
         if(item.state in listOf("Exported","Failed")) action(if(item.state=="Failed") "Retry" else "Queue again") {
             DevelopQueue.update(this,item.copy(state="Waiting",detail=""))
@@ -289,7 +336,12 @@ class DevelopQueueActivity : Activity() {
         menu.show()
     }
     private fun openOutput(uri: String) {
-        runCatching { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(uri),"image/jpeg").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
+        runCatching {
+            val output = Uri.parse(uri)
+            startActivity(Intent(Intent.ACTION_VIEW)
+                .setDataAndType(output, contentResolver.getType(output) ?: "image/*")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        }
             .onFailure { toast("Could not open export") }
     }
     private fun loadPreview(uri: String,image: ImageView,label: TextView) {

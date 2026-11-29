@@ -89,8 +89,9 @@ class MergesActivity : Activity() {
     private var selected: File? = null
     private var selectedPublished: PublishedTake? = null
     private var method = BurstMergeRunner.Method.MFSR
-    private lateinit var jpegQualityControls: LinearLayout
-    private lateinit var jxlQualityControls: LinearLayout
+    private lateinit var exportSettingsButton: Button
+    private lateinit var exportRotationButton: Button
+    private var exportRotation = ExportRotation.FROM_DNG
     private var format = CaptureFormat.JPEG
     private var developedFormat = DevelopedFormat.JPEG
     /** LK-R zoom for staged takes (own choice, not the live chip's). */
@@ -217,10 +218,24 @@ class MergesActivity : Activity() {
         }
         controls.addView(desc("Developed format").apply { setPadding(0, dp(12), 0, dp(4)) })
         controls.addView(developedRow)
-        jpegQualityControls = outputQualityControl(DevelopedFormat.JPEG)
-        jxlQualityControls = outputQualityControl(DevelopedFormat.JXL)
-        controls.addView(jpegQualityControls)
-        controls.addView(jxlQualityControls)
+        exportSettingsButton = optionButton("Export settings  ›").apply {
+            setOnClickListener { showExportSettings() }
+        }
+        controls.addView(exportSettingsButton)
+        exportRotationButton = optionButton("").apply {
+            setOnClickListener {
+                val choices = ExportRotation.entries
+                RawLensDialogBuilder(this@MergesActivity).setTitle("Export orientation")
+                    .setSingleChoiceItems(choices.map { it.label }.toTypedArray(), choices.indexOf(exportRotation)) { dialog, selected ->
+                        exportRotation = choices[selected]
+                        saveTakeOptions()
+                        refreshOptions()
+                        dialog.dismiss()
+                    }
+                    .setNegativeButton("Cancel", null).show()
+            }
+        }
+        controls.addView(exportRotationButton)
         controls.addView(desc("JPEG and JPEG XL save developed photos. DNG saves larger RAW files."))
         tuningButton = optionButton("Fine-tune method  ›").apply {
             setOnClickListener { showTuning() }
@@ -364,6 +379,8 @@ class MergesActivity : Activity() {
         method = runCatching { BurstMergeRunner.Method.valueOf(values[KEY_MERGE_METHOD] as String) }.getOrDefault(runCatching { BurstMergeRunner.Method.valueOf(prefs().getString(KEY_MERGE_METHOD, null) ?: "MFSR") }.getOrDefault(BurstMergeRunner.Method.MFSR))
         format = MergeScreenSettings.outputFormat(values[KEY_MERGE_OUTPUT_FORMAT] as? String ?: prefs().getString(KEY_MERGE_OUTPUT_FORMAT, null))
         developedFormat = DevelopedFormat.fromPreference(values[MainActivity.KEY_DEVELOPED_FORMAT] as? String ?: prefs().getString(MainActivity.KEY_DEVELOPED_FORMAT, null))
+        exportRotation = ExportRotation.entries.firstOrNull { it.name == values[KEY_EXPORT_ROTATION] }
+            ?: ExportRotation.FROM_DNG
         lkrZoom = LkrZoom.entries.firstOrNull { it.name == values[KEY_MERGE_LKR_ZOOM] } ?: LkrZoom.X1
         tuningMfsr = MfsrSettings.fromPreferences(prefs().all + values)
         tuningHdr = HdrPlusSettings.fromPreferences(prefs().all + values)
@@ -388,6 +405,7 @@ class MergesActivity : Activity() {
             .putString(KEY_MERGE_OUTPUT_FORMAT, format.name)
             .putString(MainActivity.KEY_DEVELOPED_FORMAT, developedFormat.name)
             .putString(KEY_MERGE_LKR_ZOOM, lkrZoom.name)
+            .putString(KEY_EXPORT_ROTATION, exportRotation.name)
             .putBoolean("mfsr_s3", tuningMfsr.s3)
             .putBoolean("mfsr_zipper_fix", tuningMfsr.zipperFix)
             .putBoolean(MfsrSettings.KEY_RT_SHARPEN, tuningMfsr.rtSharpen)
@@ -768,32 +786,60 @@ class MergesActivity : Activity() {
     }
 
     /** Uses the Photo tab's quality keys, slider and encoder ranges. */
-    private fun outputQualityControl(container: DevelopedFormat): LinearLayout {
-        val isJxl = container == DevelopedFormat.JXL
-        val key = if (isJxl) MainActivity.KEY_JXL_QUALITY else MainActivity.KEY_JPEG_QUALITY
-        val minimum = if (isJxl) JxlOutputSettings.MIN_QUALITY else 1
-        val maximum = if (isJxl) JxlOutputSettings.MAX_QUALITY else 100
-        var quality = prefs().getInt(key, 100).coerceIn(minimum, maximum)
-        fun text() = if (isJxl && quality == 100) "JXL quality: lossless" else "${container.label} quality: $quality%"
-        val content = column()
-        val label = desc(text()).apply { setPadding(0, dp(12), 0, 0) }
-        content.addView(label)
-        content.addView(SettingsSlider(this).apply {
-            max = maximum - minimum
-            progress = quality - minimum
-            contentDescription = "${container.label} quality"
-            setOnSettingsSliderChangeListener(object : SettingsSlider.OnSettingsSliderChangeListener {
-                override fun onProgressChanged(seekBar: SettingsSlider, progress: Int, fromUser: Boolean) {
-                    quality = progress + minimum
-                    label.text = text()
+    private fun exportPrefs(): SharedPreferences =
+        getSharedPreferences("offline_merge_export", Context.MODE_PRIVATE).also {
+            DevelopQueueLook.ensureSeeded(this, it)
+        }
+
+    private fun showExportSettings() {
+        val prefs = exportPrefs()
+        val content = SettingsCardColumn(this).apply { setPadding(dp(12), 0, dp(12), dp(12)) }
+        val kit = SettingsKit(this, content, RawLensUi::styleButton)
+        val host = object : JpegLookHost {
+            override val developedIsJpeg get() = developedFormat == DevelopedFormat.JPEG
+            override fun jpegOutputSettings() = MergeScreenSettings.jpeg(prefs)
+            override fun applyPhotoOutputSettings(settings: JpegOutputSettings) = true
+            override fun lensPreferences() = prefs
+            override fun setStatus(message: String) = Unit
+            override fun showPhotoLutSettings() = Unit
+            override fun reshow() {
+                content.removeAllViews()
+                kit.subPages.clear()
+                content.addView(kit.sectionTitle("File format"))
+                if (!developedIsJpeg) {
+                    kit.showJxlSettings(MergeScreenSettings.jxl(prefs)) { settings ->
+                        MergeScreenSettings.saveJxl(prefs, settings)
+                        true
+                    }
                 }
-                override fun onStartTrackingTouch(seekBar: SettingsSlider) = Unit
-                override fun onStopTrackingTouch(seekBar: SettingsSlider) {
-                    prefs().edit().putInt(key, quality).apply()
-                }
-            })
-        })
-        return content
+                JpegLookSettingsSection(kit, this, cameraOnly = false).show(1)
+                kit.polish()
+            }
+        }
+        var activeSubPage: String? = null
+        val subPageContent = column()
+        kit.openSubPageTitle = { activeSubPage }
+        kit.openSubPage = { title, body ->
+            (body.parent as? ViewGroup)?.removeView(body)
+            subPageContent.removeAllViews()
+            subPageContent.addView(body)
+            if (activeSubPage != title) {
+                activeSubPage = title
+                RawLensDialogBuilder(this).setTitle(title)
+                    .setView(ScrollView(this).apply { addView(subPageContent) })
+                    .setPositiveButton("Done", null)
+                    .setOnDismissListener {
+                        activeSubPage = null
+                        (subPageContent.parent as? ViewGroup)?.removeView(subPageContent)
+                        subPageContent.removeAllViews()
+                    }
+                    .show()
+            }
+        }
+        host.reshow()
+        RawLensDialogBuilder(this).setTitle("${developedFormat.label} export settings")
+            .setView(ScrollView(this).apply { addView(content) })
+            .setPositiveButton("Done", null).show()
     }
 
     private fun setFormat(next: CaptureFormat) {
@@ -858,8 +904,8 @@ class MergesActivity : Activity() {
         stylePick(outBoth, format == CaptureFormat.JPEG_DNG)
         stylePick(developedJpeg, developedFormat == DevelopedFormat.JPEG)
         stylePick(developedJxl, developedFormat == DevelopedFormat.JXL)
-        jpegQualityControls.visibility = if (format.includesJpeg && developedFormat == DevelopedFormat.JPEG) View.VISIBLE else View.GONE
-        jxlQualityControls.visibility = if (format.includesJpeg && developedFormat == DevelopedFormat.JXL) View.VISIBLE else View.GONE
+        exportSettingsButton.visibility = if (format.includesJpeg) View.VISIBLE else View.GONE
+        exportRotationButton.text = "Orientation: ${exportRotation.label}"
     }
 
     /**
@@ -926,14 +972,16 @@ class MergesActivity : Activity() {
         statusLine.text = ""
         progressLine.text = "Starting…"
         val prefs = prefs()
+        val exportPrefs = exportPrefs()
         val inputs = BurstMergeRunner.Inputs(
             mfsr = tuningMfsr.copy(lkrZoom = lkrZoom, lkrFullRes = false),
             hdrPlus = tuningHdr,
-            jpeg = MergeScreenSettings.jpeg(prefs, PhotoLutSelection(applicationContext).current()),
+            jpeg = MergeScreenSettings.jpeg(exportPrefs, PhotoLutSelection(applicationContext).current()),
             denoise = MergeScreenSettings.denoise(prefs),
-            jxl = MergeScreenSettings.jxl(prefs),
+            jxl = MergeScreenSettings.jxl(exportPrefs),
             developedFormat = developedFormat,
-            frameSelection = frameSelection.copy(manualIndices = frameSelection.manualIndices?.toList())
+            frameSelection = frameSelection.copy(manualIndices = frameSelection.manualIndices?.toList()),
+            rotation = exportRotation
         )
         val workContext = applicationContext
         val selectedMethod = method
@@ -1074,6 +1122,7 @@ class MergesActivity : Activity() {
 
     companion object {
         const val KEY_MERGE_METHOD = "burst_merge_method"
+        private const val KEY_EXPORT_ROTATION = "offline_export_rotation"
         private const val KEY_MERGE_LKR_ZOOM = "merges_lkr_zoom"
         const val KEY_MERGE_OUTPUT_FORMAT = "burst_merge_output_format"
     }
