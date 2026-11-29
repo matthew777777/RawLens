@@ -78,6 +78,7 @@ struct FullParams {
   // motion + block search. Noise estimation, schedule and prior stay.
   bool paper_parity = false;
   bool tile_lk = true;
+  bool phase_seed = true;  // 2x global affine candidate from Vulkan phase correlation
   // Reference = sharpest frame (Laplacian of the Bayer-cell grey, per unit
   // brightness), not simply the first: a wind- or shake-blurred first frame
   // otherwise becomes the image LK-SR builds on (pine in IMG_20261104_111404).

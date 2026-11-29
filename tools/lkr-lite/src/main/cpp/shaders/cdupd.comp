@@ -27,12 +27,6 @@ void main() {
   float R = z[i], G = z[HW + i], B = z[2 * HW + i];
   float gR = float(acc[i]) / pc.scale, gG = float(acc[HW + i]) / pc.scale, gB = float(acc[2 * HW + i]) / pc.scale;
   float cR = float(cov[i]) / pc.dscale, cG = float(cov[HW + i]) / pc.dscale, cB = float(cov[2 * HW + i]) / pc.dscale;
-  // Near clipping the planes are independent (clipped green samples are not in the data, so R/B
-  // must not move G there: dark / coloured pixels in highlights).
-  if (max(R, max(G, B)) > float(pc.K) * 0.01 * pc.clip) {   // pc.K = fallback level in % of clip
-    zt[i] = R - gR / max(cR + pc.tau, 1e-6); zt[HW + i] = G - gG / max(cG + pc.tau, 1e-6); zt[2 * HW + i] = B - gB / max(cB + pc.tau, 1e-6);
-    return;
-  }
   float be = pc.rpow;
   float Gn = G - (gG + be * (gR + gB)) / max(cG + be * (cR + cB) + pc.tau, 1e-6);
   float sig2 = max(pc.a * max(G, 0.0) + pc.b, 1e-12);
@@ -65,6 +59,14 @@ void main() {
     sw = swx * swy;
     if (newCov) { cdb[4 * HW + i] = dR; cdb[5 * HW + i] = dB; }
     else { dR = cdb[4 * HW + i]; dB = cdb[5 * HW + i]; }
+  }
+  // Populate the coverage cache even for clipped pixels on the first step.
+  // The RGB fallback can bring them below the clipping threshold on a later step.
+  // Near clipping the planes are independent (clipped green samples are not in the data, so R/B
+  // must not move G there: dark / coloured pixels in highlights).
+  if (max(R, max(G, B)) > float(pc.K) * 0.01 * pc.clip) {   // pc.K = fallback level in % of clip
+    zt[i] = R - gR / max(cR + pc.tau, 1e-6); zt[HW + i] = G - gG / max(cG + pc.tau, 1e-6); zt[2 * HW + i] = B - gB / max(cB + pc.tau, 1e-6);
+    return;
   }
   float redCoverage = dR / pc.dscale, blueCoverage = dB / pc.dscale;
   float redDivisor = max(redCoverage + pc.tau * sw, 1e-6);

@@ -2,7 +2,7 @@
 // LK-R Lite desktop runner.
 //   lkrl_run --trace PREFIX OUT.f32 [--schedule GGGJGGJ] [--guide 2] [--gmode 1] [--damp D] [--mhc M]
 //            [--notch R] [--gnw 1] [--profile 1] [--repeat N]   (negative --damp / --mhc: by scale)
-//            [--audit-prefix PATH] [--data-steps N] [--estimate-affine]
+//            [--audit-prefix PATH] [--data-steps N] [--estimate-affine] [--fine-local]
 // --trace: inputs from an LK-R solver trace (LKR_TRACE_PREFIX=... lkr_full_run): normalised
 // frames, initial affine and local motion, noise fit and robust settings from _meta.txt, so
 // Lite and LK-R are compared on identical inputs. OUT.f32: z, 3 x H x W planar float32.
@@ -24,24 +24,29 @@ static bool readF32(const std::string& path, std::vector<float>* v, size_t count
   if (!f) return false;
   v->resize(count);
   const size_t n = std::fread(v->data(), 4, count, f);
+  const bool exact = n == count && std::fgetc(f) == EOF && !std::ferror(f);
   std::fclose(f);
-  return n == count;
+  return exact;
 }
 
 int main(int argc, char** argv) {
   std::string trace, out, schedule, audit_prefix;
   bool profile = false;
   bool estimate_affine = false;
+  bool fine_local = false;
   int repeat = 1, gnw = 1, gmode = 1;
   float guide = 2.0f, damp = -1.0f;
   float mhc = -1.0f;
   float data_steps = 24.0f;
   int notch = 0, covr = -1;
   bool dct_prior = false, no_prior = false;
+  int audit_chroma = -1; bool audit_network = false;
   for (int i = 1; i < argc; ++i) {
     std::string k = argv[i];
     if (k == "--trace" && i + 2 < argc) { trace = argv[++i]; out = argv[++i]; }
     else if (k == "--audit-prefix" && i + 1 < argc) audit_prefix = argv[++i];
+    else if (k == "--chroma-from-avg" && i + 1 < argc) audit_chroma = std::atoi(argv[++i]);
+    else if (k == "--network") audit_network = true;
     else if (k == "--no-prior") no_prior = true;
     else if (k == "--prior") {
       if (i + 1 >= argc || (std::string(argv[i + 1]) != "0" && std::string(argv[i + 1]) != "1")) {
@@ -52,6 +57,7 @@ int main(int argc, char** argv) {
     else if (k == "--schedule" && i + 1 < argc) schedule = argv[++i];
     else if (k == "--profile" && i + 1 < argc) profile = std::atoi(argv[++i]) != 0;
     else if (k == "--estimate-affine") estimate_affine = true;
+    else if (k == "--fine-local") fine_local = true;
     else if (k == "--gnw" && i + 1 < argc) gnw = std::atoi(argv[++i]);
     else if (k == "--guide" && i + 1 < argc) guide = float(std::atof(argv[++i]));
     else if (k == "--gmode" && i + 1 < argc) gmode = std::atoi(argv[++i]);
@@ -67,7 +73,7 @@ int main(int argc, char** argv) {
     else { std::fprintf(stderr, "unknown argument %s\n", k.c_str()); return 2; }
   }
   if (trace.empty()) {
-    std::fprintf(stderr, "usage: lkrl_run --trace PREFIX OUT.f32 [--schedule S] [--prior 0|1] [--profile 1] [--repeat N] [--audit-prefix PATH] [--data-steps N] [--estimate-affine]\n");
+    std::fprintf(stderr, "usage: lkrl_run --trace PREFIX OUT.f32 [--schedule S] [--prior 0|1] [--profile 1] [--repeat N] [--audit-prefix PATH] [--data-steps N] [--estimate-affine] [--fine-local]\n");
     return 2;
   }
   std::map<std::string, std::string> meta;
@@ -87,6 +93,17 @@ int main(int argc, char** argv) {
   prm.s = H / h;
   prm.schedule = schedule;
   prm.debug_prefix = audit_prefix;
+  if (audit_chroma >= 0) prm.chroma_from_avg = audit_chroma;
+  prm.prior_gpu = audit_network;
+  if (meta.count("exposure")) {
+    std::istringstream ss(meta["exposure"]); std::string tok;
+    while (std::getline(ss, tok, ',')) {
+      float e = float(std::atof(tok.c_str()));
+      if (!(e > 0) || !std::isfinite(e)) return 2;
+      prm.exposure.push_back(e);
+    }
+    if (int(prm.exposure.size()) != K || prm.exposure[0] != 1.0f) return 2;
+  }
   prm.noise_a = float(num("a")); prm.noise_b = float(num("b"));
   // Older PC traces omit these fields. Keep Lite's defaults for missing
   // values, especially clip, since a zero threshold rejects the burst.
@@ -116,12 +133,20 @@ int main(int argc, char** argv) {
   // Match the full-frame default: final sigma is the fitted noise at middle grey,
   // with the default prior gain of 0.35.
   prm.dct_sigma = 0.35f * std::sqrt(std::max(0.0f, 0.18f * prm.noise_a + prm.noise_b));
-  std::vector<float> frames, p0, d0;
+  std::vector<float> frames, p0, d0, fine;
   if (!readF32(trace + "_frames.f32", &frames, size_t(K) * h * w) ||
       !readF32(trace + "_motion_initial.f32", &p0, size_t(K) * 6) ||
       !readF32(trace + "_local_initial.f32", &d0, size_t(K) * nb * 2)) {
     std::fprintf(stderr, "trace files missing\n");
     return 1;
+  }
+  if (fine_local) {
+    const size_t count = size_t(K) * ((h + 7) / 8) * ((w + 7) / 8) * 2;
+    if (!readF32(trace + "_local_fine.f32", &fine, count)) {
+      std::fprintf(stderr, "invalid fine motion trace\n");
+      return 1;
+    }
+    prm.local_fine = fine.data();
   }
   if (estimate_affine) {
     if (h < 8 || w < 8 || h % 2 || w % 2) {

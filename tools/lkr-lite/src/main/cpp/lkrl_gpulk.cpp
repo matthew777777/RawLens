@@ -37,7 +37,7 @@ Buffer& LkBatchGpu::buf(int slot, size_t bytes, bool host_read) {   // grow-only
   return bufs_[slot];
 }
 
-bool LkBatchGpu::run(std::vector<LkJob>& jobs, int iters) {
+bool LkBatchGpu::run(std::vector<LkJob>& jobs, int iters, double seed_prior) {
   if (!ok_) return false;
   if (jobs.empty()) return true;
   const LkRef& r0 = *jobs[0].ref;
@@ -112,7 +112,13 @@ bool LkBatchGpu::run(std::vector<LkJob>& jobs, int iters) {
         int c = 0;
         for (int a = 0; a < 6; ++a)
           for (int bb = a; bb < 6; ++bb) A[a][bb] = A[bb][a] = S[c++];
-        for (int a = 0; a < 6; ++a) { b[a] = S[21 + a]; A[a][a] += 1e-6; }
+        for (int a = 0; a < 6; ++a) b[a] = S[21 + a];
+        if (seed_prior > 0.0)
+          LkApplySeedPrior(A, b, H, W, lv, p[size_t(f)], jobs[size_t(f)].p, seed_prior);
+        for (int a = 0; a < 6; ++a) {
+          for (int bb = 0; bb < a; ++bb) A[a][bb] = A[bb][a];
+          A[a][a] += 1e-6;
+        }
         if (!LkSolve6(A, b, dp)) { active[size_t(f)] = 0; continue; }
         for (int a = 0; a < 6; ++a) p[size_t(f)][size_t(a)] += dp[a];
         if (std::max(std::fabs(dp[2]), std::fabs(dp[5])) < 1e-3) active[size_t(f)] = 0;

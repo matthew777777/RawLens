@@ -56,7 +56,7 @@ def run(binary, scene, out, s, env, args, lab, trace=None, crop=None):
         adb('pull', f'{DEV}/w/o.dng.f32', f'{out}.f32')
         if trace:
             for f in adb('shell', f'ls {DEV}/w').split():
-                if f.startswith('t_') and f.endswith(('affine.f32', 'local.f32', 'initial.f32', 'weights.f32', '-raw.f32')):
+                if f.startswith('t_') and f.endswith(('affine.f32', 'local.f32', 'affine-initial.f32', 'local-initial.f32', 'weights.f32', '-raw.f32')):
                     adb('pull', f'{DEV}/w/{f}', f'{trace}{f[1:]}')
     else:
         e = dict(os.environ, DYLD_FALLBACK_LIBRARY_PATH='/opt/homebrew/lib', LKRL_PCACHE=f'{binary}.pcache', **env)
@@ -69,6 +69,13 @@ def run(binary, scene, out, s, env, args, lab, trace=None, crop=None):
     img = np.fromfile(f'{out}.f32', '<f4').reshape(s * n, s * n, 3)
     m = re.search(r'HDR white ([0-9.]+)', log)
     return img * (float(m[1]) if m else 1.0), log
+
+
+def final_trace(directory):
+    weights = list(Path(directory).glob('t_tile*-weights.f32'))
+    plain = [p for p in weights if not re.search(r'-S\d+[A-Z]-weights', p.name)]
+    path = plain[0] if plain else max(weights, key=lambda p: int(re.search(r'-S(\d+)', p.name)[1]))
+    return str(path)[:-12]
 
 
 def motion(trace, n, s, stage=''):
@@ -302,12 +309,12 @@ def main():
                         tr = next(Path(td).glob('u_tile*-weights.f32')).as_posix()[:-12]
                     else:
                         img, log = run(binary, f'{a.data}/{sc}', f'{td}/o.dng', s, env, args.split(), lab, tr)
-                        tr = next(Path(td).glob('t_tile*-affine.f32')).as_posix()[:-11]
+                        tr = final_trace(td)
                         flow = motion(tr, n, s)
                     wt = np.fromfile(f'{tr}-weights.f32', '<f4')
                     res[key] = score(img, flow, wt, lab, s, o)
                     if not envs.startswith('replay:'):   # motion before the Gauss-Newton steps
-                        res[key]['seed'] = {k: v for k, v in score(img, motion(tr, n, s, '-initial'), None, lab, s, o).items() if k.startswith('epe')}
+                        res[key]['seed'] = {k: v for k, v in score(img, motion(re.sub(r'-S\d+[A-Z]$', '', tr), n, s, '-initial'), None, lab, s, o).items() if k.startswith('epe')}
                     if a.keep:
                         os.makedirs(a.keep, exist_ok=True); np.save(f'{a.keep}/{sc}_{s}_{name}.npy', img.astype('f2'))
                 json.dump(res, open(a.out, 'w'))

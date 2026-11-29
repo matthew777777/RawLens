@@ -362,39 +362,44 @@ bool Solver::solveEnd(PendingPtr* pend, std::vector<float>* x_out, SolveStats* s
                               prm.highlight_desat && prm.highlight_recovery &&
                                   !(std::getenv("LKRL_HL_REC") && std::getenv("LKRL_HL_REC")[0] == '0')};
     std::string ferr;
-    // Per-Bayer-site means before / after the GPU finish (sampled), logged on every merge so a
-    // device-specific colour fault (Adreno 650 pink, 2026-11-27) shows in any saved log. A finish
-    // that moves a site by more than 2x or leaves non-finite values is replaced by the CPU finish.
-    auto siteMeans = [&](const float* v, double m[4], long* bad) {
-      double s4[4] = {0, 0, 0, 0}; long n4[4] = {0, 0, 0, 0}; *bad = 0;
-      for (int y = 0; y < H; y += 7)
-        for (int x = 0; x < W; x += 5) {
-          const float f = v[size_t(y) * W + x];
-          if (!std::isfinite(f)) { ++*bad; continue; }
-          const int c = ((y & 1) << 1) | (x & 1);
-          s4[c] += f; ++n4[c];
-        }
-      for (int c = 0; c < 4; ++c) m[c] = n4[c] ? s4[c] / n4[c] : 0.0;
-    };
-    double before[4], after[4]; long bad_before = 0, bad_after = 0;
-    siteMeans(x_out->data(), before, &bad_before);
-    const std::vector<float> x_solved = *x_out;   // kept for the CPU redo
+    const size_t pixels = size_t(H) * W;
+    const std::vector<float> x_solved = *x_out;
     fin_done = lite_.finish(z.data(), x_out, H, W, fa, T.nscale.empty() ? nullptr : &T.nscale, &ferr);
     if (!fin_done) {
       LKRA_LOG("finish: GPU failed (%s), CPU path", ferr.c_str());
-      *x_out = x_solved;
     } else {
-      siteMeans(x_out->data(), after, &bad_after);
-      bool sane = bad_after <= bad_before;
-      for (int c = 0; c < 4 && sane; ++c) {
-        const double lo = std::min(before[c], after[c]), hi = std::max(before[c], after[c]);
-        if (hi > 1e-4 && (lo <= 0.0 || hi / lo > 2.0)) sane = false;
+      // The tile is planar RGB. Check each channel using pixels below the
+      // highlight ramp, where the finish should preserve the overall colour.
+      std::array<double, 3> before{}, after{};
+      size_t count = 0;
+      bool finite = true;
+      for (int y = 0; y < H; y += 7)
+        for (int x = 0; x < W; x += 5) {
+          const size_t i = size_t(y) * W + x;
+          bool highlight = false;
+          for (int c = 0; c < 3; ++c) {
+            finite &= std::isfinite((*x_out)[c * pixels + i]);
+            highlight |= x_solved[c * pixels + i] >= 0.85f * prm.clip;
+          }
+          if (highlight) continue;
+          ++count;
+          for (int c = 0; c < 3; ++c) {
+            before[c] += x_solved[c * pixels + i];
+            after[c] += (*x_out)[c * pixels + i];
+          }
+        }
+      fin_done = finite;
+      const double n = std::max(size_t{1}, count);
+      for (int c = 0; c < 3; ++c) {
+        before[c] /= n;
+        after[c] /= n;
+        fin_done &= std::abs(after[c] - before[c]) <= 0.005 + 0.25 * std::abs(before[c]);
       }
-      LKRA_LOG("finish: GPU sites before %.4f %.4f %.4f %.4f (nonfinite %ld) after %.4f %.4f %.4f %.4f (nonfinite %ld) -> %s",
-               before[0], before[1], before[2], before[3], bad_before, after[0], after[1], after[2], after[3], bad_after,
-               sane ? "ok" : "REJECTED, CPU finish");
-      if (!sane) { *x_out = x_solved; fin_done = false; }
+      if (!fin_done)
+        LKRA_LOG("finish: RGB means %.4f %.4f %.4f -> %.4f %.4f %.4f, CPU path",
+                 before[0], before[1], before[2], after[0], after[1], after[2]);
     }
+    if (!fin_done) *x_out = x_solved;
   } else {
     LKRA_LOG("finish: CPU path (%s)", fin_cpu ? "LKRL_FIN_CPU" : "fallback chroma");
   }

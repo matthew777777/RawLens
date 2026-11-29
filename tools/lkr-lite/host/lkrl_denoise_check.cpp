@@ -130,10 +130,41 @@ static bool brightnessEdge(lkrl::Gpu& gpu) {
   return ok;
 }
 
+// The Mi 10 Ultra fixture uses unequal camera WB gains. A flat neutral
+// region must survive the colour-only DCT path in camera RGB.
+static bool dctNeutral(lkrl::Gpu& gpu) {
+  constexpr int H = 40, W = 48, pixels = H * W;
+  lkrl::LiteSolver solver(&gpu);
+  lkrl::LiteParams params;
+  params.wb[0] = 1.0f / 0.47168f;
+  params.wb[2] = 1.0f / 0.563477f;
+  params.noise_b = 0.000036f;
+  params.dct_sigma = 0.006f;
+  params.dct_luma = 0.0f;
+  params.dct_fallback = params.dct_chroma_all = true;
+  std::vector<float> input(3 * pixels), output;
+  for (int c = 0; c < 3; ++c)
+    std::fill_n(input.data() + c * pixels, pixels, 0.2f / params.wb[c]);
+  lkrl::LiteStats stats;
+  std::string error;
+  if (!solver.denoiseDct(input, H, W, params, nullptr, &output, &stats, &error) ||
+      stats.prior_calls != 1 || output.size() != input.size()) {
+    std::fprintf(stderr, "DCT neutral check did not get a GPU result: %s\n", error.c_str());
+    return false;
+  }
+  float max_error = 0.0f;
+  for (size_t i = 0; i < input.size(); ++i)
+    max_error = std::max(max_error, std::abs(output[i] - input[i]));
+  std::printf("DCT neutral RGB max error %.9g\n", max_error);
+  return max_error < 2e-6f;
+}
+
 // Exercise the shared CLI/JNI adapter, including its implicit lost-frame pass.
-int main() {
+int main(int argc, char** argv) {
   lkrl::Gpu gpu;
   if (!gpu.ok()) return 2;
+  if (!dctNeutral(gpu)) return 1;
+  if (argc == 2 && std::strcmp(argv[1], "--dct-neutral") == 0) return 0;
   if (!colorEdge(gpu) || !brightnessEdge(gpu) || !repeatedFrameStability(gpu)) return 1;
   lkrl::Solver solver(&gpu);
   constexpr int h = 64, w = 64, K = 4;

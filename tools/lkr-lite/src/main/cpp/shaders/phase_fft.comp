@@ -1,0 +1,40 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// A 128-point FFT per workgroup. Writing transposed output lets the next
+// transform read contiguous rows with the same kernel.
+layout(local_size_x = 64) in;
+layout(push_constant) uniform Params { int inverse; } pc;
+layout(std430, binding = 0) readonly buffer Input { vec2 inputPairs[]; };
+layout(std430, binding = 1) writeonly buffer Output { vec2 outputPairs[]; };
+layout(std430, binding = 2) readonly buffer Twiddles { vec2 twiddle[]; };
+
+shared vec2 lane[128];
+
+vec2 multiply(vec2 a, vec2 b) {
+    return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
+}
+
+void main() {
+    uint i = gl_LocalInvocationIndex;
+    uint y = gl_WorkGroupID.x;
+    uint offset = gl_WorkGroupID.y * 16384u;
+    uint src = offset + y * 128u;
+    uint j = bitfieldReverse(i) >> 25u;
+    lane[j] = inputPairs[src + i];
+    lane[j + 1u] = inputPairs[src + i + 64u];
+    barrier();
+
+    for (uint step = 1u; step < 128u; step *= 2u) {
+        uint k = i % step;
+        uint p = (i / step) * (step * 2u) + k;
+        vec2 w = twiddle[k * (64u / step)];
+        if (pc.inverse != 0) w.y = -w.y;
+        vec2 a = lane[p], b = multiply(lane[p + step], w);
+        lane[p] = a + b;
+        lane[p + step] = a - b;
+        barrier();
+    }
+    float scale = pc.inverse != 0 ? 1.0 / 128.0 : 1.0;
+    outputPairs[offset + i * 128u + y] = lane[i] * scale;
+    outputPairs[offset + (i + 64u) * 128u + y] = lane[i + 64u] * scale;
+}

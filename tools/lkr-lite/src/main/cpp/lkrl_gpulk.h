@@ -26,7 +26,7 @@ class LkBatchGpu {
   ~LkBatchGpu();
   bool ok() const { return ok_; }
   // Same result contract as LkAffine(*job.ref, job.mov, iters, &job.p) for every job.
-  bool run(std::vector<LkJob>& jobs, int iters);
+  bool run(std::vector<LkJob>& jobs, int iters, double seed_prior = 0.0);
 
  private:
   Buffer& buf(int slot, size_t bytes, bool host_read);
