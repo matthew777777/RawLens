@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- Selected lens disc: tinted glass with an accent ring and accent label,
-     the camera-dial look; idle discs (focal_idle) stay neutral. -->
-<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
-    <solid android:color="#2EDDC08D" />
-    <stroke android:width="1.5dp" android:color="@color/accent" />
-</shape>
