@@ -14,6 +14,57 @@
 <script src="tiles.js" defer></script>
 <script src="https://cdn.jsdelivr.net/npm/openseadragon@5.0.1/build/openseadragon/openseadragon.min.js" defer></script>
 <style>.deepzoom-host{position:absolute;inset:0}.viewport .deepzoom-host img{display:block;position:static;max-width:none;transform:none}.viewport .deepzoom-host canvas{display:block}</style>
+
+<style id="wide-layout">
+@media (min-width: 1000px) {
+    main, nav {
+        max-width: 1680px;
+        width: 96%;
+    }
+    body {
+        font-size: 19px;
+    }
+    h1 {
+        font-size: 110px;
+    }
+    h2 {
+        font-size: 46px;
+    }
+    .subtitle {
+        font-size: 36px;
+        max-width: 1200px;
+    }
+    .intro {
+        max-width: 1000px;
+        font-size: 21px;
+    }
+    .lede {
+        max-width: 1200px;
+    }
+    nav .links {
+        font-size: 17px;
+    }
+    .hero {
+        padding: 55px 0 35px;
+    }
+    .compare {
+        gap: 8px;
+    }
+    .viewport {
+        aspect-ratio: 4/3;
+    }
+    .panel-head {
+        font-size: 18px;
+    }
+    .panel-foot {
+        font-size: 15px;
+    }
+    .hint {
+        font-size: 15px;
+    }
+}
+</style>
+
 </head>
 <body>
 <header><nav><a class="brand" href="https://github.com/matthew777777/RawLens">RawLens / Research</a><div class="links"><a href="#results">Results</a><a href="#method">Method</a><a href="#benchmarks">Benchmarks</a><a href="#references">References</a></div></nav></header>
