@@ -1,4 +1,4 @@
-# sr-pipeline
+# MFSR / sr-pipeline
 
 > See [current repository state](../../docs/CURRENT_STATE.md) for app integration, current merge names, build requirements and the scope of historical evidence.
 
@@ -18,13 +18,17 @@ offline merges: DNG burst directory in, one `merged.dng` out.
 - Wired into the build via `include(":tools:sr-pipeline")` in
   `settings.gradle.kts`.
 
+## Current reconstruction
+
+The Android MFSR path uses noise-adaptive Wronski kernels with continuous motion and soft rejection, colour-difference reconstruction, and optional two-band reconstruction. The desktop CLI supports CPU and Vulkan backends; KernelNet is no longer accepted by the CLI. The default reconstruction is `legacy`; experimental alternatives are `organic`, `organic-tiled`, `mobile`, `two-band` and `two-band-gpu`. These are not all equivalent to the Android path.
+
 ## Run
 
 ### Terminal launcher (macOS / Linux)
 
 The launcher builds the JVM CLI, native JNI library and all Vulkan shaders,
 then passes the correct absolute paths to the CLI. Run it from any directory.
-It defaults to **2× Vulkan KernelNet**, all frames, reference 0, full frame,
+It defaults to **1× Vulkan Wronski**, all frames, reference 0, full frame,
 automatic noise correction, and a 6 GB maximum Java heap.
 
 Prerequisites: JDK 21 or newer, CMake, Vulkan headers and loader,
@@ -40,7 +44,7 @@ From the repo root:
 
 ```bash
 tools/sr-pipeline/run.sh \
-  --in "/Users/monikamalinowska/Documents/IMG_20261112_125318_179" \
+  --in "/path/to/burst" \
   --out "$PWD/output/IMG_20261112_125318_179-mfsr"
 ```
 
@@ -77,14 +81,14 @@ Build it and the shaders with the launcher above, or configure
 tools/sr-pipeline/run.sh --in /tmp/burst --out /tmp/sr-out --ref 2 --crop 0,0,512,512 --limit 8 --backend cpu
 
 # Vulkan backend (needs the compiled stage shaders)
-tools/sr-pipeline/run.sh --in /tmp/burst --out /tmp/sr-out --backend vulkan --kernel kernelnet --scale 2
+tools/sr-pipeline/run.sh --in /tmp/burst --out /tmp/sr-out --backend vulkan --kernel wronski --scale 2
 ```
 
 On Linux the native library suffix is `.so`. The launcher handles this.
 If Vulkan cannot find a macOS driver, set `VK_DRIVER_FILES` to the installed
 `MoltenVK_icd.json` (typically `$(brew --prefix)/etc/vulkan/icd.d/MoltenVK_icd.json`).
 
-CLI flags (see `Main.kt` usage text):
+CLI flags (see `Main.kt` for the parser and backend constraints):
 
 | Flag | Required | Meaning |
 | ---- | -------- | ------- |
@@ -99,13 +103,13 @@ CLI flags (see `Main.kt` usage text):
 | `--lib PATH` | no | JNI library to load (default: `System.loadLibrary`) |
 | `--lut PATH\|auto\|off` | no | noise LUT `.npz`, automatically simulated on Vulkan by default, or disabled with `off` |
 | `--rt-sharpen on\|off` | no | RT capture sharpening on the merged linear DNG, with up to four Richardson–Lucy iterations (default off) |
-| `--kernel wronski\|kernelnet` | no | reconstruction kernel (`--kn-scale F`, `--kn-cap F` tune KernelNet) |
-| `--kn-floor F` | no | override the base KernelNet width floor (including reference support); positive and no greater than `--kn-cap` |
-| `--continuous-motion on\|off` | no | Wronski: KernelNet's regularized flow, smooth flow/robustness sampling and soft motion rejection (default off = IPOL parity; the app uses on; always on with KernelNet) |
+| `--kernel wronski` | no | reconstruction kernel; KernelNet has been removed |
+| `--continuous-motion on\|off` | no | Regularized flow, smooth flow/robustness sampling and soft motion rejection (default on; off for legacy comparison) |
+| `--reconstruction legacy\|organic\|organic-tiled\|mobile\|two-band\|two-band-gpu` | no | reconstruction variant (default `legacy`); experimental modes have backend and colour-difference requirements |
 | `--s3 on\|off` | no | supplement S.3 high-frequency artefact rejection |
 | `--s1 F --s2 F`, `--kernel-gat on\|off` | no | IPOL-vs-paper A/B parameters |
 | `--noise-ab a,b` | no | explicit normalized noise variance model `a*signal+b`, overriding tags/estimation |
-| `--colour-diff auto\|off\|R,B` | no | Z1 zipper correction; Vulkan KernelNet defaults to reference `AsShotNeutral` gains and the app's scale-dependent chroma width. `off` retains independent-channel reconstruction. Wronski/CPU defaults remain off for parity. |
+| `--colour-diff auto\|off\|R,B` | no | Zipper correction using reference `AsShotNeutral` gains or explicit gains; `off` retains independent-channel reconstruction. Availability depends on backend and reconstruction mode. |
 | `--heap-budget-mb N` | no | fail the run if the JVM heap pool exceeds N MB |
 | `--help` / `-h` | no | print usage |
 
