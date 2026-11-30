@@ -28,7 +28,7 @@ RawLens offers two distinct approaches to reconstructing full RGB images directl
 
 ### MFSR
 
-Based on Wronski et al. (2019), with a Jamy-L-derived steerable-kernel implementation. The Android merge uses noise-adaptive Wronski kernels, continuous motion estimation, smooth robustness sampling and soft motion rejection. Colour-difference reconstruction helps suppress Bayer zipper artifacts; optional two-band reconstruction and native-resolution retexturing provide additional detail controls. The desktop CLI also exposes KernelNet reconstruction for experimentation.
+Based on Wronski et al. (2019), with a Jamy-L-derived steerable-kernel implementation. The Android merge uses noise-adaptive Wronski kernels, continuous motion estimation, smooth robustness sampling and soft motion rejection. Colour-difference reconstruction helps suppress Bayer zipper artifacts; optional two-band reconstruction and native-resolution retexturing provide additional detail controls. The desktop CLI exposes additional experimental reconstruction variants; KernelNet has been removed.
 
 [Android implementation](app/src/main/java/com/matthew/rawlens/MfsrMerge.kt) · [Desktop MFSR CLI](tools/sr-pipeline/README.md)
 
