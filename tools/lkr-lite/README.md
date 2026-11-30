@@ -1,4 +1,8 @@
-# lkr-lite
+# LK-R Lite
+
+The active RawLens LK-R engine: standalone Vulkan RAW burst reconstruction at 1× and 2×, with affine/local motion refinement, robust iterative fitting and configurable denoising. See the [interactive results](https://matthew777777.github.io/RawLens/).
+
+The dated experiments below are historical records, not current defaults.
 
 ### Foliage / wall correction (2026-11-15)
 
@@ -41,15 +45,15 @@ is shared, as LK-R and MFSR do.
 
 ## Algorithm
 
-Per tile, current default schedules are `GGGJJJ` at 1× and `GGGJJJJJJJJ` at 2×
+Per tile, current default schedules are `GJJJ` at 1× and `GGGJJJJJJJJ` at 2×
 (G = motion step, J = merge step). The following describes the original solver;
 the hybrid/SNR changes recorded below supersede its original defaults:
 
 1. **Start image** z0: reference frame demosaic upsampled to the output grid.
    1x: 50/50 coherent MHC + bilinear (MHC alone leaves a Bayer maze on fine
    foliage that a few merge steps cannot fit away); 2x: MHC.
-2. **Motion steps (G)**, first three against z0 itself (the clean reference,
-   not a merge blurred by still-misaligned frames), then against the merge:
+2. **Motion steps (G)**, against z0 itself (the clean reference,
+   not a merge blurred by still-misaligned frames), in the historical three-step configuration:
    - `jac.comp`: affine Gauss-Newton normal equations, one LR sample per lane,
      24 moments about the tile centre, subgroup sums; 6x6 solve on the host.
    - `jacblk.comp` + `solveblk.comp`: 16-px block translations, robust-free
@@ -114,8 +118,10 @@ start (2x 0.8 dB softer).
 ```sh
 cmake -S tools/lkr-lite/src/main/cpp -B tools/lkr-lite/build/host -DCMAKE_BUILD_TYPE=Release
 cmake --build tools/lkr-lite/build/host -j 4
-LKR_TRACE_PREFIX=/tmp/x/case-x2 lkr_full_run BURST /tmp/x/case-x2.dng --prior 0 --guide 2 --s 2 --crop 512 512 --at X Y
-DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib tools/lkr-lite/build/host/lkrl_run --trace /tmp/x/case-x2_tile_0_0 out.f32
+tools/lkr-lite/build/host/lkrl_full_run /path/to/burst /tmp/merged-1x.dng --s 1
+tools/lkr-lite/build/host/lkrl_full_run /path/to/burst /tmp/merged-2x.dng --s 2
+# Optional: disable denoising for a reconstruction comparison
+tools/lkr-lite/build/host/lkrl_full_run /path/to/burst /tmp/merged-no-denoise.dng --s 2 --no-prior
 ```
 
 `research/`: exact sparse-matrix copy of the operator (`lite_model.py`),
@@ -129,7 +135,7 @@ The standalone front end now exists: `lkrl_full_run BURST_DIR OUT.dng --s 1`
 result. Build it with the CMake commands above. `lkrl_run` remains the trace tool.
 Vulkan headers/loader and `glslc` are required.
 
-This tool is separate from the app's `LkrMerge` / `lkr-pipeline` integration.
+This is the engine used by the app's `LkrMerge` integration, replacing the earlier `lkr-pipeline` engine. The desktop CLI and Android JNI share the solver. The 2× front end supports phase-correlation seeding; rejection weights refresh after geometry changes. Optional NPU denoising can use shorter schedules (`GJJ` at 1× and `GGGJJJJJJ` at 2×) when the model compiles and no explicit schedule or mixed exposure is present.
 Hybrid chroma averaging, noise-gated luma refinement, lost-frame cleanup and fp16
 frame storage are implemented. GPU LK
 (`LKRL_GPU_LK`) and motion look (`LKRL_MLOOK`) remain opt-in experiments.
@@ -157,7 +163,7 @@ Night burst `IMG_20260921_194618_520`, 1x: luma fine noise 0.37 -> 0.20, colour 
 U 0.035 -> 0.024, V 0.026 -> 0.018. Day burst `IMG_20260919_184641_979`: no pixel changes
 by more than 0.01.
 
-## Phone performance (2026-11-13, Mali-G615 MC2, car burst 8 frames, full frame, `--guide 2 --msmooth 1 --msr 1`)
+## Historical phone performance (2026-11-13, Mali-G615 MC2, car burst 8 frames, full frame, `--guide 2 --msmooth 1 --msr 1`)
 
 | | LK-R | Lite |
 | --- | --- | --- |
@@ -204,8 +210,8 @@ grass 2x 52.8 -> 55.7 dB, 1x 55.1 -> 57.8 dB; water 2x 48.6 -> 50.4 dB (worst bl
 Tried and rejected on the way: divisor floor at own coverage, binomial divisor, binomial-filtered
 update, a (pi,pi) notch (luminance (pi,pi) is not the visible pattern; the pattern is chroma).
 
-### Parity pass result (2026-11-14, all 21 bursts x 1x/2x, `--guide 2 --msmooth 1 --msr 1`)
-Gallery: https://claude.ai/artifact/BWzeJZaJ7ixpj6k9gDyHG5 (DNG pairs in ~/Downloads/LKRL_parity).
+### Historical parity pass result (2026-11-14, all 21 bursts x 1x/2x, `--guide 2 --msmooth 1 --msr 1`)
+Historical parity gallery and local DNG pairs were used for this experiment.
 Lite vs LK-R: 1x 50.0-67.8 dB (worst 1 % of 64 px blocks 40.8-58.6), 2x 47.1-66.7 dB (38.7-57.3).
 Inspected the lowest: 0039 2x and the night burst = different noise realisation in dark flat
 areas (same grain level), plus a thin outline on one moving bright object; IMG_20261107 =
