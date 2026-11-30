@@ -1,18 +1,20 @@
-// LK-R Lite published sample manifest.
-// Add scenes only after their actual PNGs have been committed.
-// Example (uncomment and adapt after uploading the images):
-// {
-//   id: "scene-01",
-//   title: "Architecture",
-//   device: "Camera / lens",
-//   frames: 8,
-//   scale: "2× output",
-//   notes: "Identical crop and rendering; processing settings here.",
-//   defaultRight: 2,
-//   methods: [
-//     { label: "Single frame", src: "samples/scene-01/single.png" },
-//     { label: "LK-R", src: "samples/scene-01/lkr.png" },
-//     { label: "LK-R Lite", src: "samples/scene-01/lkr-lite.png" }
-//   ]
-// }
-window.LKRL_SAMPLES = [];
+window.LKRL_SAMPLES = [
+  {
+    id: "building-01",
+    title: "Urban architecture",
+    frames: 20,
+    scale: "2× reconstruction",
+    notes: "4032 × 3024 RAW input → 8064 × 6048 RGB output. Apple M1, Vulkan, 17.173 s merge time.",
+    defaultRight: 1,
+    methods: [
+      {
+        label: "Single frame",
+        src: "samples/building-01/single.png"
+      },
+      {
+        label: "LK-R Lite 2×",
+        src: "samples/building-01/lkr-lite-2x.png"
+      }
+    ]
+  }
+];
