@@ -2,7 +2,7 @@
 
 RawLens is an open-source Android camera built around a scene-referred RAW pipeline, with direct exposure controls, RAW photo development, burst merging and video recording.
 
-[Download releases](https://github.com/matthew777777/RawLens/releases) · [User guide](docs/user-guide/user-guide.md) · [Changelog](CHANGELOG.md)
+[Telegram](https://t.me/RawLensDev) · [Download releases](https://github.com/matthew777777/RawLens/releases) · [User guide](docs/user-guide/user-guide.md) · [Changelog](CHANGELOG.md)
 
 ## Features
 
