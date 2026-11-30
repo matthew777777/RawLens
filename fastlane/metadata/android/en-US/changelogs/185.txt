@@ -1,9 +1,0 @@
-First public release: a photography-first Camera2 RAW camera.
-
-- Full-resolution RAW stills as DNG; JPEG / JPEG+DNG / DNG-only
-- AUTO, PROGRAM, ZSL, MANUAL exposure; tap/drag AF+AE targets
-- Zero-shutter-lag ring with motion-aware frame picking
-- HDR brackets, HDR+ merge, RAW super-resolution
-- AMaZE/RCD demosaic; AgX Base/Golden/Punchy looks
-- GALOSH and wavelet denoise; Direct Log + RAW video
-- Histogram, peaking, level guide, per-lens calibration

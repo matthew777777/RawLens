@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="LK-R Lite: mobile-oriented RAW burst reconstruction in RawLens. Method, reproducible comparisons and full-resolution results.">
+<title>LK-R Lite · RawLens</title>
+<style>
+:root{color-scheme:light;--ink:#17232b;--muted:#58666e;--accent:#126d70;--line:#dce4e4;--paper:#f6f8f7;--white:#fff}
+*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;color:var(--ink);font:16px/1.65 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:var(--white)}a{color:var(--accent);text-underline-offset:3px}a:hover{text-decoration:underline}button,select,input{font:inherit}button,select,.button{border:1px solid var(--line);border-radius:8px;padding:8px 13px;background:white;color:var(--ink);cursor:pointer;text-decoration:none}button:hover,.button:hover{border-color:var(--accent);color:var(--accent)}button:disabled,select:disabled{opacity:.5;cursor:default}button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible,.viewport:focus-visible{outline:3px solid #399c9d;outline-offset:3px}header{border-bottom:1px solid var(--line)}nav{max-width:1120px;margin:auto;padding:17px 24px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}nav a{text-decoration:none}nav .brand{font-weight:750;color:var(--ink);letter-spacing:-.03em}nav .links{display:flex;gap:20px;flex-wrap:wrap;font-size:14px}main{max-width:1120px;margin:auto;padding:0 24px 70px}.hero{text-align:center;padding:70px 0 42px}.eyebrow{font-size:12px;letter-spacing:.15em;font-weight:700;color:var(--accent);text-transform:uppercase}h1,h2{font-family:Georgia,"Times New Roman",serif;letter-spacing:-.035em;font-weight:500;line-height:1.13}h1{font-size:clamp(48px,8vw,82px);margin:14px 0 10px}h2{font-size:clamp(30px,4vw,40px);margin:0 0 15px}h3{font-size:17px;margin:0 0 8px}p{margin:0 0 16px}.subtitle{font-size:clamp(20px,3vw,30px);line-height:1.3;letter-spacing:-.025em;margin:0 auto 15px;max-width:780px}.intro{max-width:720px;margin:0 auto 23px;color:var(--muted)}.actions{display:flex;justify-content:center;gap:10px;flex-wrap:wrap}.primary{background:var(--ink);color:white;border-color:var(--ink)}.primary:hover{color:white;background:#2c414b}.section{padding:42px 0;border-top:1px solid var(--line)}.lede{color:var(--muted);max-width:850px}.facts{display:grid;grid-template-columns:repeat(3,1fr);border-block:1px solid var(--line);padding:18px 0;margin-top:30px;text-align:center}.facts div+div{border-left:1px solid var(--line)}.facts strong{display:block;font:500 27px Georgia,serif}.facts span{color:var(--muted);font-size:13px}.toolbar{display:flex;align-items:end;gap:10px;flex-wrap:wrap;margin:15px 0}.toolbar label{font-size:12px;font-weight:650;color:var(--muted);display:grid;gap:3px}.toolbar select{max-width:260px;min-width:120px}.spacer{flex:1}.zoomtext{font-size:13px;font-variant-numeric:tabular-nums;color:var(--muted);align-self:center}.scene-tabs{display:flex;flex-wrap:wrap;gap:8px;margin:20px 0 10px}.scene-tabs button[aria-pressed=true]{background:var(--ink);color:white;border-color:var(--ink)}.compare{display:grid;grid-template-columns:1fr 1fr;gap:12px}.panel{min-width:0;border:1px solid var(--line);border-radius:10px;overflow:hidden}.panel-head{padding:11px 14px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;font-weight:650;font-size:14px}.viewport{position:relative;overflow:hidden;background:#192329;aspect-ratio:4/3;touch-action:none;cursor:grab;user-select:none;outline-offset:-4px}.viewport:active{cursor:grabbing}.viewport img{position:absolute;max-width:none;transform-origin:0 0;pointer-events:none;user-select:none;image-rendering:auto;display:none}.viewport img.ready{display:block}.viewport.pixel img{image-rendering:pixelated}.empty{position:absolute;inset:0;display:grid;place-content:center;text-align:center;color:#c0cccd;padding:20px;pointer-events:none;font-size:14px;background:repeating-linear-gradient(135deg,#192329,#192329 18px,#1c282e 18px,#1c282e 19px)}.empty strong{font-size:17px;color:#eff4f3}.panel-foot{padding:8px 14px;font-size:12px;color:var(--muted);display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}.panel-foot a[hidden]{display:none}.hint,.status{font-size:13px;color:var(--muted);margin:10px 0}.status{min-height:1.6em}.local{margin-top:22px;border:1px solid var(--line);border-radius:10px;padding:15px 18px;background:var(--paper)}summary{cursor:pointer;font-weight:650}.local-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:12px 0}.local label{display:grid;gap:5px;font-size:13px}.local input{width:100%;font-size:13px}.steps{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:22px}.step{border:1px solid var(--line);border-radius:10px;padding:17px}.step small{color:var(--accent);font-weight:700;font-size:12px}.step h3{margin:7px 0}.step p{color:var(--muted);font-size:14px;margin:0}.tablewrap{overflow-x:auto}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;margin:12px 0}th,td{text-align:left;padding:11px 15px;border-bottom:1px solid var(--line)}th{background:var(--paper);font-size:13px}td{font-size:15px}.note{font-size:13px;color:var(--muted)}footer{border-top:1px solid var(--line);padding:25px 24px;text-align:center;color:var(--muted);font-size:13px}code{font-size:.9em} @media(max-width:680px){main{padding-inline:14px}nav{padding-inline:14px}.hero{padding-top:45px}.steps{grid-template-columns:1fr 1fr}.compare{gap:6px}.panel-head,.panel-foot{padding:8px;font-size:12px}.toolbar select{max-width:160px}.facts strong{font-size:22px}.facts span{font-size:11px}.empty{padding:8px;font-size:11px}.empty strong{font-size:13px}.local-grid{grid-template-columns:1fr}.section{padding:32px 0}}@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+<script src="samples.js" defer></script>
+</head>
+<body>
+<header><nav><a class="brand" href="https://github.com/matthew777777/RawLens">RawLens / Research</a><div class="links"><a href="#results">Results</a><a href="#method">Method</a><a href="#benchmarks">Benchmarks</a><a href="#references">References</a></div></nav></header>
+<main>
+<section class="hero"><div class="eyebrow">Open-source computational photography</div><h1>LK-R Lite</h1><p class="subtitle">RAW burst reconstruction for mobile GPUs</p><p class="intro">A mobile-oriented reconstruction pipeline in RawLens, inspired by Lucas–Kanade Reloaded. It combines subpixel alignment and model-based multi-frame fusion to reconstruct RGB images directly from Bayer RAW bursts.</p><div class="actions"><a class="button primary" href="#results">Explore results</a><a class="button" href="https://github.com/matthew777777/RawLens/tree/refactor/2.0/tools/lkr-lite">Source code</a><a class="button" href="https://arxiv.org/abs/2104.06191">Original paper ↗</a><a class="button" href="https://github.com/matthew777777/RawLens/releases">Get RawLens</a></div><div class="facts"><div><strong>1× / 2×</strong><span>Linear output scale</span></div><div><strong>Vulkan</strong><span>Compute backend</span></div><div><strong>Bayer RAW</strong><span>Native burst input</span></div></div></section>
+<section class="section" id="results"><div class="eyebrow">Visual evaluation</div><h2>Results on real RAW bursts</h2><p class="lede">Compare reconstructions in synchronized viewers. Inspect fine texture, edges, low-light noise and moving subjects at the same relative image location.</p><div class="scene-tabs" id="scenes" aria-label="Published scenes"></div><h3 id="sceneTitle">Sample gallery</h3><p class="note" id="sceneMeta">Published samples will appear here when the original PNGs are added. No simulated results are displayed.</p>
+<div class="toolbar"><label>Left method<select id="leftMethod" disabled></select></label><label>Right method<select id="rightMethod" disabled></select></label><span class="spacer"></span><button type="button" id="minus" disabled aria-label="Zoom out">−</button><button type="button" id="plus" disabled aria-label="Zoom in">+</button><button type="button" id="native" disabled>Left 100%</button><button type="button" id="reset" disabled>Fit</button><label><span>Display</span><select id="sampling"><option value="smooth">Smooth</option><option value="pixel">Pixelated</option></select></label><span class="zoomtext" id="zoomReadout">Fit</span></div>
+<div class="compare">
+<div class="panel"><div class="panel-head"><span id="leftLabel">Single frame / baseline</span></div><div class="viewport" id="leftView" tabindex="0" aria-label="Left image viewer"><img alt="" draggable="false"><div class="empty"><strong>Baseline PNG</strong><span>Awaiting samples</span></div></div><div class="panel-foot"><span id="leftSize">—</span><a id="leftDownload" download hidden>Original PNG</a></div></div>
+<div class="panel"><div class="panel-head"><span id="rightLabel">LK-R Lite</span></div><div class="viewport" id="rightView" tabindex="0" aria-label="Right image viewer"><img alt="" draggable="false"><div class="empty"><strong>LK-R Lite PNG</strong><span>Awaiting samples</span></div></div><div class="panel-foot"><span id="rightSize">—</span><a id="rightDownload" download hidden>Original PNG</a></div></div>
+</div><p class="hint">Scroll or pinch to zoom · Drag to pan · Double-click to zoom · Keyboard: + / −, arrow keys, Home to fit. Views share a relative field of view; each panel reports its own display magnification.</p><p class="status" id="status" role="status" aria-live="polite"></p>
+<details class="local"><summary>Try your own PNGs privately</summary><p class="note">Select two matching views of a scene to test the comparison before publishing. Files stay in your browser and are not uploaded.</p><div class="local-grid"><label>Baseline PNG<input type="file" id="localLeft" accept="image/png,.png"></label><label>LK-R Lite PNG<input type="file" id="localRight" accept="image/png,.png"></label></div><button id="useLocal" type="button">Compare local files</button></details>
+<noscript><p>JavaScript is required for the interactive comparison.</p></noscript></section>
+<section class="section" id="method"><div class="eyebrow">Reconstruction</div><h2>From burst to image</h2><p>LK-R Lite retains the raw image formation model used by the original LK-R approach while reducing reconstruction passes. RawLens implements its own mobile-oriented solver in Vulkan, with affine and local motion refinement, rejection weights, and efficient iterative fusion. The full pipeline supports optional denoising stages; the core motion and data-fitting steps are model based.</p><div class="steps"><div class="step"><small>01 / INPUT</small><h3>RAW burst</h3><p>Load Bayer frames and estimate the sensor noise model.</p></div><div class="step"><small>02 / GEOMETRY</small><h3>Subpixel alignment</h3><p>Refine affine motion and local block displacements.</p></div><div class="step"><small>03 / FUSION</small><h3>Robust reconstruction</h3><p>Weight inconsistent samples and fit an RGB image with efficient iterative updates.</p></div><div class="step"><small>04 / OUTPUT</small><h3>RGB result</h3><p>Hybrid detail and colour handling, with optional finishing and denoising.</p></div></div><p class="note" style="margin-top:18px">Implementation details and experimental options: <a href="https://github.com/matthew777777/RawLens/tree/refactor/2.0/tools/lkr-lite">LK-R Lite technical README</a>. Integration: <a href="https://github.com/matthew777777/RawLens/blob/refactor/2.0/docs/CURRENT_STATE.md">RawLens repository state</a>.</p></section>
+<section class="section" id="benchmarks"><div class="eyebrow">Historical measurements</div><h2>Mobile performance</h2><p class="lede">A documented full-frame comparison on Mali-G615 MC2, using the same eight-frame car burst.</p><div class="tablewrap"><table><thead><tr><th>Output scale</th><th>Original LK-R implementation</th><th>LK-R Lite</th></tr></thead><tbody><tr><td>1× (3 workers)</td><td>52.9 s</td><td><strong>19.7 s</strong></td></tr><tr><td>2× (2 workers)</td><td>120.7 s</td><td><strong>48.0 s</strong></td></tr></tbody></table></div><p class="note">Source: <a href="https://github.com/matthew777777/RawLens/blob/91140c3a98a7a975ae2668f5f2803ea30b08c0c4/tools/lkr-lite/README.md">RawLens LK-R Lite README</a>, 13 Nov 2026, cross-built CLI over ADB, flags <code>--guide 2 --msmooth 1 --msr 1</code>. These are historical measurements for one burst and configuration, not current app latency, not a comparison with the authors' original runtime, and not a universal performance claim.</p></section>
+<section class="section" id="references"><div class="eyebrow">Research foundations</div><h2>References &amp; acknowledgements</h2><p>Bruno Lecouat, Jean Ponce and Julien Mairal. <em>Lucas-Kanade Reloaded: End-to-End Super-Resolution from Raw Image Bursts.</em> ICCV 2021. <a href="https://arxiv.org/abs/2104.06191">Paper</a> · <a href="https://bruno-31.github.io/lkburst2/index.html">Original project page</a>.</p><p>LK-R Lite is an independent RawLens engineering adaptation, not an official release or an exact reproduction of the paper's end-to-end learned system. The original paper authors are credited for the underlying research; this page is maintained by the RawLens project.</p><p><a href="https://github.com/matthew777777/RawLens">RawLens repository</a> · <a href="https://t.me/RawLensDev">Community</a></p></section>
+</main><footer>RawLens · LK-R Lite · Open-source RAW imaging</footer>
+<script>
+document.addEventListener('DOMContentLoaded',()=>{
+'use strict';
+const $=id=>document.getElementById(id);
+const sides=['left','right'].map(key=>({key,view:$(key+'View'),img:$(key+'View').querySelector('img'),empty:$(key+'View').querySelector('.empty'),label:$(key+'Label'),size:$(key+'Size'),download:$(key+'Download'),select:$(key+'Method'),ready:false,token:0,method:null,pointers:new Map()}));
+const scenes=Array.isArray(window.LKRL_SAMPLES)?window.LKRL_SAMPLES.filter(s=>Array.isArray(s.methods)&&s.methods.length>=2):[];
+let active=null,zoom=1,cx=.5,cy=.5,localURLs=[];
+const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
+const fit=s=>Math.min(s.view.clientWidth/s.img.naturalWidth,s.view.clientHeight/s.img.naturalHeight);
+const enabled=()=>sides.every(s=>s.ready);
+function normalize(){
+ if(!enabled())return;
+ // Constrain the shared centre using the larger visible fraction of both panels.
+ const hx=Math.min(.5,Math.max(...sides.map(s=>s.view.clientWidth/(2*s.img.naturalWidth*fit(s)*zoom))));
+ const hy=Math.min(.5,Math.max(...sides.map(s=>s.view.clientHeight/(2*s.img.naturalHeight*fit(s)*zoom))));
+ cx=clamp(cx,hx,1-hx);cy=clamp(cy,hy,1-hy);
+}
+function draw(){
+ normalize();
+ for(const s of sides){
+  if(!s.ready)continue;
+  const scale=fit(s)*zoom,w=s.img.naturalWidth*scale,h=s.img.naturalHeight*scale;
+  s.img.style.width=s.img.naturalWidth+'px';s.img.style.height=s.img.naturalHeight+'px';
+  s.img.style.transform='translate('+(s.view.clientWidth/2-cx*w)+'px,'+(s.view.clientHeight/2-cy*h)+'px) scale('+scale+')';
+  s.size.textContent=s.img.naturalWidth+' × '+s.img.naturalHeight+' px · '+(scale*100).toFixed(1)+'%';
+ }
+ $('zoomReadout').textContent=zoom===1?'Fit':zoom.toFixed(2)+'× fit';
+ for(const id of ['plus','minus','native','reset'])$(id).disabled=!enabled();
+}
+function setZoom(next,s,x,y){
+ if(!enabled())return;
+ const prev=zoom;zoom=clamp(next,1,Math.max(32,1/Math.min(...sides.map(fit))));
+ if(s&&x!==undefined){
+  const r=s.view.getBoundingClientRect(),dx=x-r.left-r.width/2,dy=y-r.top-r.height/2;
+  cx+=dx/(s.img.naturalWidth*fit(s))*(1/prev-1/zoom);
+  cy+=dy/(s.img.naturalHeight*fit(s))*(1/prev-1/zoom);
+ }
+ draw();
+}
+function pan(s,dx,dy){if(!enabled())return;cx-=dx/(s.img.naturalWidth*fit(s)*zoom);cy-=dy/(s.img.naturalHeight*fit(s)*zoom);draw()}
+function reset(){zoom=1;cx=cy=.5;draw()}
+function updateStatus(){
+ if(!active)return;
+ if(sides.some(s=>s.failed)){$('status').textContent='An image could not be loaded. Check the PNG path or choose another method.';return}
+ if(!enabled()){$('status').textContent='Loading images…';return}
+ const a=sides[0].img,b=sides[1].img;
+ $('status').textContent=Math.abs(a.naturalWidth/a.naturalHeight-b.naturalWidth/b.naturalHeight)>.005?'Warning: aspect ratios differ. For accurate comparison use images of the same field of view and crop.':'';
+}
+function load(s,method){
+ const token=++s.token;s.ready=false;s.failed=false;s.method=method;s.img.classList.remove('ready');s.empty.hidden=false;s.empty.style.display='grid';s.empty.textContent='Loading '+method.label+'…';s.label.textContent=method.label;s.size.textContent='—';s.download.hidden=true;s.download.removeAttribute('href');
+ const img=new Image();img.draggable=false;img.alt=method.label+' — '+active.title;
+ img.onload=()=>{if(token!==s.token)return;s.img.replaceWith(img);s.img=img;s.ready=true;img.classList.add('ready');s.empty.hidden=true;s.empty.style.display='none';s.download.href=method.src;s.download.hidden=false;draw();updateStatus()};
+ img.onerror=()=>{if(token!==s.token)return;s.failed=true;s.empty.textContent='Image unavailable';draw();updateStatus()};
+ img.src=method.src;draw();updateStatus();
+}
+function choose(scene){
+ active=scene;reset();$('sceneTitle').textContent=scene.title;
+ $('sceneMeta').textContent=[scene.device,scene.frames?scene.frames+' frames':null,scene.scale,scene.notes].filter(Boolean).join(' · ');
+ document.querySelectorAll('#scenes button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.scene===scene.id)));
+ sides.forEach((s,i)=>{s.select.replaceChildren();scene.methods.forEach((m,j)=>{const o=new Option(m.label,String(j));s.select.add(o)});s.select.disabled=false;s.select.value=String(i===0?0:Math.min(scene.methods.length-1,scene.defaultRight??1));load(s,scene.methods[Number(s.select.value)])});
+}
+for(const scene of scenes){const b=document.createElement('button');b.type='button';b.textContent=scene.title;b.dataset.scene=scene.id;b.setAttribute('aria-pressed','false');b.onclick=()=>choose(scene);$('scenes').append(b)}
+for(const s of sides){
+ s.select.addEventListener('change',()=>load(s,active.methods[Number(s.select.value)]));
+ s.view.addEventListener('wheel',e=>{if(!enabled())return;e.preventDefault();setZoom(zoom*Math.exp(-e.deltaY*.002),s,e.clientX,e.clientY)},{passive:false});
+ s.view.addEventListener('dblclick',e=>setZoom(zoom*2,s,e.clientX,e.clientY));
+ s.view.addEventListener('pointerdown',e=>{if(!enabled()||e.button!==0)return;s.view.setPointerCapture(e.pointerId);s.pointers.set(e.pointerId,{x:e.clientX,y:e.clientY})});
+ s.view.addEventListener('pointermove',e=>{if(!s.pointers.has(e.pointerId))return;const old=s.pointers.get(e.pointerId),other=[...s.pointers.entries()].find(([id])=>id!==e.pointerId)?.[1];s.pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});if(other){const d0=Math.hypot(old.x-other.x,old.y-other.y),d1=Math.hypot(e.clientX-other.x,e.clientY-other.y);if(d0>2)setZoom(zoom*d1/d0,s,(old.x+other.x)/2,(old.y+other.y)/2);pan(s,(e.clientX-old.x)/2,(e.clientY-old.y)/2)}else pan(s,e.clientX-old.x,e.clientY-old.y)});
+ for(const name of ['pointerup','pointercancel','lostpointercapture'])s.view.addEventListener(name,e=>s.pointers.delete(e.pointerId));
+ s.view.addEventListener('keydown',e=>{if(!enabled())return;const map={'+':()=>setZoom(zoom*1.5),'=':()=>setZoom(zoom*1.5),'-':()=>setZoom(zoom/1.5),'Home':reset,'ArrowLeft':()=>pan(s,50,0),'ArrowRight':()=>pan(s,-50,0),'ArrowUp':()=>pan(s,0,50),'ArrowDown':()=>pan(s,0,-50)};if(map[e.key]){e.preventDefault();map[e.key]()}});
+}
+$('plus').onclick=()=>setZoom(zoom*1.5);$('minus').onclick=()=>setZoom(zoom/1.5);$('reset').onclick=reset;$('native').onclick=()=>setZoom(1/fit(sides[0]));
+$('sampling').onchange=()=>sides.forEach(s=>s.view.classList.toggle('pixel',$('sampling').value==='pixel'));
+$('useLocal').onclick=()=>{const files=[$('localLeft').files[0],$('localRight').files[0]];if(files.some(f=>!f||!(f.type==='image/png'||(!f.type&&/\.png$/i.test(f.name))))){$('status').textContent='Select two PNG files first.';return}const previous=localURLs;localURLs=files.map(f=>URL.createObjectURL(f));choose({id:'local',title:'Local preview',notes:'Private browser-only comparison · not a published result',methods:[{label:'Baseline',src:localURLs[0]},{label:'LK-R Lite',src:localURLs[1]}]});previous.forEach(URL.revokeObjectURL)};
+if('ResizeObserver'in window){const ro=new ResizeObserver(draw);sides.forEach(s=>ro.observe(s.view))}else window.addEventListener('resize',draw);
+window.addEventListener('pagehide',e=>{if(!e.persisted)localURLs.forEach(URL.revokeObjectURL)});
+if(scenes.length)choose(scenes[0]);else draw();
+});
+</script>
+</body></html>
