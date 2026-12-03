@@ -254,6 +254,9 @@ internal fun MainActivity.showSettings(initialTab: Int = SETTINGS_ROOT) {
         { showDebugSettings(page) },
         { showAboutSettings(page) }
     )
+    // Opened straight onto a page (swipe from the camera, video/PROGRAM page): back from
+    // that page returns to the camera in one step instead of detouring via the list.
+    val directTab = if (initialTab != SETTINGS_ROOT && initialTab != SETTINGS_LENSES_TAB) initialTab else null
     lateinit var goTab: (Int) -> Unit
     /** Category list: grouped cards, a row per page with its icon, name and summary. */
     fun showRoot() {
@@ -292,7 +295,8 @@ internal fun MainActivity.showSettings(initialTab: Int = SETTINGS_ROOT) {
             val inset = if (target == SETTINGS_ROOT) 0 else dp(16)
             content.setPadding(inset, 0, inset, dp(24))
             if (target == SETTINGS_ROOT) showRoot() else tabPages[target]()
-            backButton.contentDescription = if (target == SETTINGS_ROOT) "Close settings" else "Back"
+            backButton.contentDescription =
+                if (target == SETTINGS_ROOT || target == directTab) "Close settings" else "Back"
             settingsScroll.scrollTo(0, 0)
             if (changed) content.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         }
@@ -302,13 +306,13 @@ internal fun MainActivity.showSettings(initialTab: Int = SETTINGS_ROOT) {
     fun goBack() {
         when {
             subTitle != null -> closeSubPage()
-            currentTab == SETTINGS_ROOT -> dialog.dismiss()
+            currentTab == SETTINGS_ROOT || currentTab == directTab -> dialog.dismiss()
             else -> goTab(SETTINGS_ROOT)
         }
     }
     backButton.setOnClickListener { goBack() }
     dialog.setOnKeyListener { _, keyCode, event ->
-        if (keyCode == KeyEvent.KEYCODE_BACK && currentTab != SETTINGS_ROOT) {
+        if (keyCode == KeyEvent.KEYCODE_BACK && (currentTab != SETTINGS_ROOT || subTitle != null)) {
             if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) goBack()
             true
         } else false
@@ -328,7 +332,12 @@ internal fun MainActivity.showSettings(initialTab: Int = SETTINGS_ROOT) {
         }
     }
     container.setPadding(dp(12), 0, dp(12), 0)
-    RawLensUi.showFullscreen(dialog, container)
+    // Swipe right anywhere = back (sliders and horizontal rows keep their touches).
+    val swipeHost = SettingsSwipeBackLayout(this) { goBack() }.apply {
+        setBackgroundColor(getColor(R.color.surface))
+        addView(container, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+    RawLensUi.showFullscreen(dialog, swipeHost)
     if (initialTab == SETTINGS_LENSES_TAB) goTab(SETTINGS_LENSES_TAB)
     // Coming back from lens discovery: the Lenses row shows the saved selection.
     dialog.window?.decorView?.viewTreeObserver?.addOnWindowFocusChangeListener { focused ->

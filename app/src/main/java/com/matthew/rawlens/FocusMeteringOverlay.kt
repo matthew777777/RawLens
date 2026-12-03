@@ -47,6 +47,11 @@ class FocusMeteringOverlay @JvmOverloads constructor(
     var onTargetsCleared: (() -> Unit)? = null
     var onOverlayTouched: (() -> Unit)? = null
     internal var onPanelSwipe: ((PreviewPanelSwipe.Action) -> Unit)? = null
+    /** Asked at touch-down (view coordinates): may this touch become a panel swipe? */
+    internal var panelSwipeAllowed: ((Float, Float) -> Boolean)? = null
+    private var panelSwipeArmed = false
+    /** Uptime of the last tap, hold or reticle drag: a sloppy follow-up touch is not a panel swipe. */
+    private var lastFocusGestureMs = 0L
     var panelGestureOrientationDegrees = 0
     /** Press-and-hold: freeze AE + AF at the point indefinitely (until double-tap/reset). */
     var onAfLockHold: ((Float, Float) -> Unit)? = null
@@ -263,6 +268,8 @@ class FocusMeteringOverlay @JvmOverloads constructor(
                 onOverlayTouched?.invoke()
                 touchDownX = event.x
                 touchDownY = event.y
+                panelSwipeArmed = event.eventTime - lastFocusGestureMs > FOCUS_SWIPE_QUIET_MS &&
+                    (panelSwipeAllowed?.invoke(event.x, event.y) ?: true)
                 longPressFired = false
                 dragging = false
                 multiTouch = false
@@ -280,6 +287,7 @@ class FocusMeteringOverlay @JvmOverloads constructor(
                     dragging = false
                     performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                     showReticleAt(downX, downY)
+                    lastFocusGestureMs = android.os.SystemClock.uptimeMillis()
                     onAfLockHold?.invoke(afPoint.x, afPoint.y)
                 }.also { postDelayed(it, HOLD_LOCK_MS) }
                 return true
@@ -345,6 +353,7 @@ class FocusMeteringOverlay @JvmOverloads constructor(
                 // A drag commits the moved square(s) on lift. This is the only
                 // path that moves AF without AE (or vice versa).
                 if (dragging && dragMode != DragNone) {
+                    lastFocusGestureMs = event.eventTime
                     val mode = dragMode
                     dragMode = DragNone
                     dragging = false
@@ -367,9 +376,10 @@ class FocusMeteringOverlay @JvmOverloads constructor(
                 dragging = false
                 // Reticle drags, holds and multi-touch have already been handled.
                 // Finish this preview gesture before opening a panel, so its release cannot click a tile.
-                if (downMode == DragNone && onPanelSwipe != null) {
+                if (downMode == DragNone && onPanelSwipe != null && panelSwipeArmed) {
                     val action = PreviewPanelSwipe.classify(event.x - touchDownX, event.y - touchDownY,
-                        48f * density, panelGestureOrientationDegrees)
+                        PreviewPanelSwipe.MIN_DISTANCE_DP * density, panelGestureOrientationDegrees,
+                        event.eventTime - event.downTime)
                     if (action != null) {
                         lastTapUpMs = 0L
                         performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -378,6 +388,7 @@ class FocusMeteringOverlay @JvmOverloads constructor(
                     }
                 }
                 if (hypot(event.x - touchDownX, event.y - touchDownY) > touchSlop) return true
+                lastFocusGestureMs = event.eventTime
                 val now = System.currentTimeMillis()
                 // Same-spot double-tap releases the lock. A single tap anywhere
                 // else always refocuses — even while locked, even inside the
@@ -495,6 +506,8 @@ class FocusMeteringOverlay @JvmOverloads constructor(
     }
 
     companion object {
+        /** No panel swipe this soon after a focus tap/hold/drag (ms). */
+        const val FOCUS_SWIPE_QUIET_MS = 1000L
         // Shared camera tag so one grep follows a tap from overlay to HAL verdict.
         private const val LOG_TAG = "RawLensCamera"
         private const val LOCK_TICK_MS = 500L

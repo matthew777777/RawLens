@@ -417,8 +417,8 @@ internal fun MainActivity.showManualControl(control: ManualControl, allowToggle:
     manualSlider.max = sliderSteps(control, range)
     manualSlider.progress = sliderProgress(control, range)
     manualAuto.visibility = View.VISIBLE
-    manualAuto.text = if (control == ManualControl.EXPOSURE_COMPENSATION) "RESET" else "AUTO"
-    manualAuto.isEnabled = !range.automatic
+    refreshRulerStateButton(manual = !range.automatic)
+    showRulerActions(control)
     refreshRuleSliderAccessibility()
     manualPanel.visibility = View.VISIBLE
     recordingTools.show()
@@ -641,4 +641,58 @@ internal fun MainActivity.cycleQuickPortrait() {
     }
     updateQuickControls()
     setStatus(if (next.enabled) "PORTRAIT • ${PortraitSettings.label(next.fNumber).uppercase(Locale.US)}" else "PORTRAIT OFF")
+}
+
+/** AF-ON and AE-L have no seat of their own any more: they are a hold on the ruler state button. */
+internal fun MainActivity.showRulerActions(@Suppress("UNUSED_PARAMETER") control: ManualControl?) {
+    findViewById<View>(R.id.afOnButton).visibility = View.GONE
+    findViewById<View>(R.id.aeLockButton).visibility = View.GONE
+}
+
+/** Lock that a hold on [control]'s state button toggles, if any (photo only). */
+internal fun MainActivity.rulerLockActive(control: ManualControl): Boolean = when (control) {
+    ManualControl.FOCUS_DISTANCE -> focusHeld
+    ManualControl.ISO, ManualControl.SHUTTER, ManualControl.EXPOSURE_COMPENSATION -> exposureHeld
+    ManualControl.WHITE_BALANCE -> false
+}
+
+internal fun MainActivity.toggleRulerLock(control: ManualControl) {
+    if (isVideoMode) { setStatus("LOCK IS PHOTO ONLY"); return }
+    manualAuto.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+    when (control) {
+        ManualControl.FOCUS_DISTANCE -> controller.focusOnSelectedPoint()
+        ManualControl.ISO, ManualControl.SHUTTER, ManualControl.EXPOSURE_COMPENSATION -> controller.toggleExposureHold()
+        ManualControl.WHITE_BALANCE -> setStatus(rulerHint(control))
+    }
+}
+
+internal fun rulerHint(control: ManualControl): String = when (control) {
+    ManualControl.WHITE_BALANCE -> "MOVE RULER = MANUAL WB"
+    ManualControl.FOCUS_DISTANCE -> "MOVE RULER = MANUAL • HOLD = FOCUS + LOCK"
+    else -> "MOVE RULER = MANUAL • HOLD = LOCK"
+}
+
+/**
+ * The ruler's one state button: AUTO (accent) while the camera decides, MANUAL once the
+ * ruler moved (tap = back to Auto), LOCKED while AF-ON/AE-L holds an auto value (tap = release).
+ * [manual] overrides the stored state right after a ruler move.
+ */
+internal fun MainActivity.refreshRulerStateButton(manual: Boolean? = null) {
+    val control = activeManualControl ?: return
+    val isManual = manual ?: !(manualRangeFor(control)?.automatic ?: true)
+    val ev = control == ManualControl.EXPOSURE_COMPENSATION
+    val locked = !isVideoMode && rulerLockActive(control)
+    manualAuto.isEnabled = true
+    manualAuto.isSelected = locked
+    manualAuto.text = when {
+        isManual -> if (ev) "RESET" else "MANUAL"
+        locked -> "LOCKED"
+        else -> if (ev) "0 EV" else "AUTO"
+    }
+    manualAuto.setTextColor(getColor(if (isManual) R.color.text_primary else R.color.accent))
+    manualAuto.contentDescription = when {
+        isManual -> if (ev) "Exposure compensation set. Tap to return to 0." else "Manual value. Tap to return to Auto."
+        locked -> "Automatic value locked. Tap to release."
+        else -> "Automatic. Move the ruler to override; hold to lock."
+    }
 }

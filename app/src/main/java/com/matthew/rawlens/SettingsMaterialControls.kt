@@ -32,6 +32,37 @@ internal class SettingsSlider(context: Context) : Slider(
     private var trackingTouch = false
     private var settingsListener: OnSettingsSliderChangeListener? = null
 
+    /**
+     * Default position. When set, a double-tap snaps back to it and commits through the
+     * same listener path as a drag release, so pages need no extra reset code.
+     */
+    var defaultProgress: Int? = null
+
+    private val resetDetector = android.view.GestureDetector(context,
+        object : android.view.GestureDetector.SimpleOnGestureListener() {
+            override fun onDoubleTap(e: android.view.MotionEvent): Boolean {
+                if (defaultProgress == null) return false
+                post { resetToDefault() }
+                return true
+            }
+        })
+
+    /** Snap to [defaultProgress] and commit it like a drag release. */
+    fun resetToDefault() {
+        val clamped = (defaultProgress ?: return).coerceIn(0, max)
+        // The first tap of the pair may have moved the thumb; always re-commit.
+        if (progress != clamped) progress = clamped
+        settingsListener?.onProgressChanged(this, clamped, true)
+        settingsListener?.onStopTrackingTouch(this)
+        performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+    }
+
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
+        if (defaultProgress != null) resetDetector.onTouchEvent(event)
+        return super.onTouchEvent(event)
+    }
+
     var max: Int
         get() = valueTo.roundToInt()
         set(maximum) {

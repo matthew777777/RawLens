@@ -274,6 +274,16 @@ internal fun MainActivity.showGeneralSettings(p: SettingsPage) {
             }
         })
         content.addView(sectionDesc("RAW values before white balance, tone mapping or LOG gain. Spot follows the photo AE target; recording uses centre. Average shows the whole frame's mean EV and estimated clipped area (any RAW channel); recording measures its crop. Sparse sampling can miss tiny clipped highlights. This readout does not change exposure. Zebras mark clipping and the measured noise floor with diagonal stripes, using a learned model when available; without a reliable estimate they mark the black floor. False colour maps −10 to 0 RAW EV. Waiting means no fresh RAW data."))
+        content.addView(sectionTitle("Gestures"))
+        content.addView(SettingsSwitch(this).apply {
+            text = "Swipe on the viewfinder opens panels"
+            setTextColor(getColor(R.color.text_primary))
+            isChecked = lensPreferences().getBoolean(MainActivity.KEY_PREVIEW_PANEL_SWIPE, true)
+            setOnCheckedChangeListener { _, enabled ->
+                lensPreferences().edit().putBoolean(MainActivity.KEY_PREVIEW_PANEL_SWIPE, enabled).apply()
+            }
+        })
+        content.addView(sectionDesc("A quick, long swipe down opens Settings, up opens quick controls. Swipes that start next to a ruler or the histogram, while the focus loupe is up, or within a second of tapping to focus are ignored. In Settings, swipe right from anywhere to go back. Double-tap a settings slider to reset it; hold ISO, SS, AF or EV to set it back to Auto; ALL AUTO in quick controls resets them all. On a ruler, moving it means manual; the button beside it shows AUTO, MANUAL (tap = back to Auto) or LOCKED; hold it to lock (focus ruler = AF-ON, exposure rulers = AE-L)."))
         content.addView(sectionTitle("Focus assist"))
         content.addView(SettingsSwitch(this).apply {
             text = "Focus peaking"
