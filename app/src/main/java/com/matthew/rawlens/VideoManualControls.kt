@@ -27,7 +27,10 @@ internal object VideoManualControls {
 
     fun hasManualSensor(c: CameraCharacteristics): Boolean =
         (c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf())
-            .contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)
+            .contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) ||
+            // Samsung M35 hides MANUAL_SENSOR but honours AE_MODE_OFF (see RawCameraController.manualSensorUsable).
+            (c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) != null &&
+                c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) != null)
 
     fun applyToRequest(
         builder: CaptureRequest.Builder,

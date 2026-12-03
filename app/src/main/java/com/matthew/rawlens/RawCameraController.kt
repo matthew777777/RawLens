@@ -2319,7 +2319,7 @@ class RawCameraController(
         }
         if (aeVerdictFrames < AE_VERDICT_FRAMES || now - aeVerdictFirstMs < AE_VERDICT_MIN_MS) return
         aeVerdictPending = false
-        if (!supportsCapability(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)) return
+        if (!manualSensorUsable()) return
         halAeMissing = true
         aeVerdictKey?.let { lensVerdicts.markHalAe(it, working = false) }
         Log.w(LOG_TAG, "Route $selectedCameraId: HAL ran no AE for $aeVerdictFrames frames/${now - aeVerdictFirstMs}ms " +
@@ -3022,7 +3022,7 @@ class RawCameraController(
     fun supportsDualRaw(): Boolean {
         if (characteristics == null && lapisSessionSpec == null) return lastDualRawSupport
         return (lapisSessionSpec?.dcg == true ||
-            supportsCapability(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR))
+            manualSensorUsable())
             .also { lastDualRawSupport = it }
     }
 
@@ -3137,7 +3137,7 @@ class RawCameraController(
                 onState("BRACKETS WAIT")
                 return@postShutter
             }
-            if (!supportsCapability(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)) {
+            if (!manualSensorUsable()) {
                 onState("BRACKETS NEED MANUAL")
                 return@postShutter
             }
@@ -3167,7 +3167,7 @@ class RawCameraController(
                 onState("BRACKETS WAIT")
                 return@postShutter
             }
-            if (!supportsCapability(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)) {
+            if (!manualSensorUsable()) {
                 onState("BRACKETS NEED MANUAL")
                 return@postShutter
             }
@@ -4136,7 +4136,7 @@ class RawCameraController(
     private fun startLkrHdrIfWanted(selected: List<BufferedRawFrame>): Boolean {
         val mode = activeMfsrSettings.lkrHdr
         if (mode == LkrHdrMode.OFF || selected.size < 3) return false
-        if (!supportsCapability(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)) return false
+        if (!manualSensorUsable()) return false
         val c = characteristics ?: return false
         val byTime = selected.sortedByDescending { it.timestampNanos }
         val press = byTime.first()
@@ -4435,12 +4435,17 @@ class RawCameraController(
                     if (manualSeed) seed.get(CaptureRequest.SENSOR_SENSITIVITY) else null,
                     if (manualSeed) seed.get(CaptureRequest.SENSOR_EXPOSURE_TIME) else null,
                     lastIso, lastExposureNanos,
-                    supportsCapability(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR))
+                    manualSensorUsable())
                     ?: run {
-                        finishCapture("MERGE UNAVAILABLE: manual sensor control required")
-                        return
+                        // Hidden-RAW devices (Samsung M35) omit MANUAL_SENSOR
+                        // from capabilities. Merge still works with frames
+                        // frozen by AE lock instead of an explicit pair.
+                        Log.w(LOG_TAG, "Merge: no manual sensor control (iso=$lastIso " +
+                            "exp=$lastExposureNanos); using AE lock")
+                        null
                     }
             } else null
+            val mergeAeLock = activePhotoMerge && mergeExposure == null
             val requests = List(frameCount) { frameIndex ->
                 createSensorRequest(device, CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
                     addTarget(reader.surface)
@@ -4462,6 +4467,7 @@ class RawCameraController(
                         rawViewfinder?.expectFrameInterval(exposure + 3_000_000_000L)
                         bguViewfinder?.expectFrameInterval(exposure + 3_000_000_000L)
                     }
+                    if (mergeAeLock) set(CaptureRequest.CONTROL_AE_LOCK, true)
                     mergeExposure?.let { exposure ->
                         set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
                         set(CaptureRequest.SENSOR_SENSITIVITY, exposure.iso)
@@ -5056,7 +5062,7 @@ class RawCameraController(
             cameraHandler.post(::cycleIso)
             return
         }
-        if (!supportsCapability(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)) {
+        if (!manualSensorUsable()) {
             onState("ISO N/A")
             return
         }
@@ -5071,7 +5077,7 @@ class RawCameraController(
             cameraHandler.post(::cycleShutter)
             return
         }
-        if (!supportsCapability(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)) {
+        if (!manualSensorUsable()) {
             onState("SHUTTER N/A")
             return
         }
@@ -5298,7 +5304,7 @@ class RawCameraController(
 
     /** False on cameras without manual sensor control: PROGRAM falls back to Android AE. */
     fun hasManualSensorControl(): Boolean =
-        supportsCapability(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)
+        manualSensorUsable()
 
     fun setProgramAeProfile(profile: ProgramAeProfile) {
         if (!isOnCameraThread()) {
@@ -6287,7 +6293,7 @@ class RawCameraController(
             return shutterPriorityRange()
         return when (control) {
         ManualControl.ISO -> {
-            if (!supportsCapability(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)) return null
+            if (!manualSensorUsable()) return null
             val range = characteristics?.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
                 ?: return null
             val maxIso = range.upper * DigitalGain.MAX_FACTOR
@@ -6298,7 +6304,7 @@ class RawCameraController(
             )
         }
         ManualControl.SHUTTER -> {
-            if (!supportsCapability(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)) return null
+            if (!manualSensorUsable()) return null
             val range = characteristics?.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
                 ?: return null
             ManualControlRange(
@@ -6791,6 +6797,7 @@ class RawCameraController(
                 noteThreeAProbe(request, result)
                 noteHalAwbVerdict(result)
                 noteHalAeVerdict(result)
+                noteHiddenManualProbe(request, result)
                 // P0: feed the flash precapture wait with every result's AE state.
                 val aeState = sensor(CaptureResult.CONTROL_AE_STATE)
                 aeState?.let { lastAeState = it }
@@ -7043,7 +7050,7 @@ class RawCameraController(
             isoRange = isoRange?.let { it.lower..it.upper },
             exposureRange = exposureRange?.let { it.lower..manualShutterMaximum(it.upper) },
             manualSensorSupported =
-                supportsCapability(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR),
+                manualSensorUsable(),
         ))
         DigitalGain.autoGain = when {
             heldProgramExposure != null -> heldProgramGain
@@ -9180,6 +9187,52 @@ class RawCameraController(
         characteristics?.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
             ?.contains(capability) == true
 
+    /**
+     * Manual ISO/shutter. Samsung M35 (SM-M356B) hides MANUAL_SENSOR from
+     * capabilities yet honours AE_MODE_OFF + sensitivity/exposure, as
+     * PhotonCamera shows. Without the capability we still allow manual when the
+     * sensor ranges are published, then verify from results
+     * ([noteHiddenManualProbe]) and drop back to auto if the HAL ignores it.
+     */
+    private fun manualSensorUsable(): Boolean {
+        if (supportsCapability(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)) return true
+        val c = characteristics ?: return false
+        if (selectedCameraId in hiddenManualRejected) return false
+        return c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) != null &&
+            c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) != null
+    }
+
+    private val hiddenManualRejected = mutableSetOf<String>()
+    private val hiddenManualConfirmed = mutableSetOf<String>()
+    private var hiddenManualMisses = 0
+
+    private fun noteHiddenManualProbe(request: CaptureRequest, result: CaptureResult) {
+        if (supportsCapability(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)) return
+        val id = selectedCameraId ?: return
+        if (id in hiddenManualConfirmed || id in hiddenManualRejected) return
+        if (request.get(CaptureRequest.CONTROL_AE_MODE) != CaptureRequest.CONTROL_AE_MODE_OFF) return
+        val wantIso = request.get(CaptureRequest.SENSOR_SENSITIVITY)
+        val wantExp = request.get(CaptureRequest.SENSOR_EXPOSURE_TIME)
+        val gotIso = result.get(CaptureResult.SENSOR_SENSITIVITY)
+        val gotExp = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
+        val honoured = result.get(CaptureResult.CONTROL_AE_MODE) == CaptureResult.CONTROL_AE_MODE_OFF ||
+            (wantExp != null && gotExp != null && kotlin.math.abs(gotExp - wantExp) <= wantExp / 20 &&
+                (wantIso == null || gotIso == null || kotlin.math.abs(gotIso - wantIso) <= wantIso / 10))
+        if (honoured) {
+            hiddenManualConfirmed += id
+            hiddenManualMisses = 0
+            Log.i(LOG_TAG, "Route $id: hidden manual sensor honoured (no MANUAL_SENSOR cap) " +
+                "iso=$gotIso exp=${gotExp?.let(::formatExposure)}")
+            return
+        }
+        if (++hiddenManualMisses < HIDDEN_MANUAL_MAX_MISSES) return
+        hiddenManualRejected += id
+        hiddenManualMisses = 0
+        Log.w(LOG_TAG, "Route $id: HAL ignored AE_MODE_OFF for $HIDDEN_MANUAL_MAX_MISSES frames " +
+            "(want iso=$wantIso exp=$wantExp got iso=$gotIso exp=$gotExp); manual exposure disabled")
+        publishControls()
+    }
+
     private fun publishControls() {
         val c = characteristics
         val step = c?.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)
@@ -9630,7 +9683,7 @@ class RawCameraController(
         if (photo.separateSession) {
             // A fresh session has no AF history: keep the lens where the viewfinder had it.
             (manualFocus ?: latestPreviewResult?.get(CaptureResult.LENS_FOCUS_DISTANCE))
-                ?.takeIf { it.isFinite() && supportsCapability(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) }
+                ?.takeIf { it.isFinite() && manualSensorUsable() }
                 ?.let {
                     set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
                     set(CaptureRequest.LENS_FOCUS_DISTANCE, it)
@@ -10074,6 +10127,7 @@ class RawCameraController(
         private const val AWB_VERDICT_SETTLE_MS = 3000L
         /** AE-ON results with no ISO/shutter change and no convergence => no HAL AE. */
         private const val AE_VERDICT_FRAMES = 8
+        private const val HIDDEN_MANUAL_MAX_MISSES = 12
         /** Floor for fast streams: HAL AE request latency is a few frames, never > 200 ms. */
         private const val AE_VERDICT_MIN_MS = 200L
         private const val OPEN_REJECTION_RETRY_DELAY_MS = 2000L
