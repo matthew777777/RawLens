@@ -1,6 +1,35 @@
 RawLens burst super-resolution
 Copyright 2026 The RawLens Authors
 
-Licensed under the Apache License, Version 2.0.
-The copyright owner authorized Apache-2.0 relicensing on 2026-11-11.
+Licensed under the Apache License, Version 2.0, except where a file's
+SPDX-License-Identifier says otherwise. The copyright owner authorized
+Apache-2.0 relicensing of RawLens-authored code on 2026-11-11.
+
+This module contains third-party material:
+
+Handheld Multi-Frame Super-Resolution (Python reference)
+  https://github.com/Jamy-L/Handheld-Multi-Frame-Super-Resolution
+  Copyright (c) 2023 Jamy Lafenetre. MIT License (LICENSES/MIT.txt).
+  The Kotlin stages under src/main/kotlin/.../stages (Align, Gat, Ica, Merge,
+  Robustness, ...) and the shaders align, gat, ica, kernels, merge_splat,
+  robustness and demosaic are ports of handheld_super_resolution/*.py. Files
+  carry "Apache-2.0 AND MIT".
+
+colour-demosaicing (Menon 2007 DDFAPD)
+  https://github.com/colour-science/colour-demosaicing
+  Copyright 2015 Colour Developers. BSD 3-Clause License
+  (LICENSES/BSD-3-Clause.txt). Ported in stages/Demosaic.kt,
+  shaders/demosaic.comp and srp_pipeline.cpp (decision kernel).
+
+rawr (Rexturation, frame normalisation)
+  https://github.com/adityawarmanfw/rawr
+  Copyright (C) 2026 adityawarmanfw. GNU GPL version 3 only.
+  shaders/rexture_fit.comp (port of rawr rx_fit.comp) and
+  shaders/merge_app.comp (Rexture-style green kernel regression and frame
+  normalisation) are GPL-3.0-only. Any build that includes them, including
+  the RawLens app, is distributed under GPL-3.0.
+
+JTransforms 3.1 / JLargeArrays 1.5 (Piotr Wendykier), BSD 2-Clause;
+Apache Commons Math 3.5, Apache-2.0 (Maven dependencies).
 TinyDNG and other separately identified dependencies retain their licenses.
+Full texts: LICENSES/ at the repository root.

@@ -501,6 +501,84 @@ tasks.matching { it.name == "processFdroidReleaseMainManifest" }.configureEach {
     finalizedBy(checkFdroidPermissions)
 }
 
+// Third-party notices: assets/licenses/index.json drives the in-app viewer
+// (ThirdPartyLicenses.kt). Fails a release build when a runtime Maven
+// artifact has no entry, an entry names a missing text, a bundled licence
+// file is unreferenced, or a native library built by CMake lost its entry.
+val checkThirdPartyLicenses = tasks.register("checkThirdPartyLicenses") {
+    description = "Verifies assets/licenses/index.json covers every shipped dependency."
+    val assetsDir = layout.projectDirectory.dir("src/main/assets")
+    val indexFile = assetsDir.file("licenses/index.json")
+    // Native code linked from CMake (no Maven metadata to check against).
+    val requiredNative = listOf("rawr (RawrCam)", "RapidRAW", "PhotonCamera", "RawTherapee", "darktable",
+        "Halide runtime", "TinyDNG", "miniz", "libjxl", "Highway", "Brotli", "skcms", "libjpeg-turbo",
+        "Cinematic RAW Studio (.CRAW) encoder and decoder", "Handheld Multi-Frame Super-Resolution",
+        "colour-demosaicing", "Magic Lantern", "libcamera (Raspberry Pi AGC)")
+    val flavorClasspaths = listOf("github", "fdroid").associateWith { flavor ->
+        configurations.named("${flavor}ReleaseRuntimeClasspath").flatMap { cfg ->
+            cfg.incoming.resolutionResult.rootComponent.map { root ->
+                val seen = LinkedHashSet<String>()
+                val todo = ArrayDeque(listOf(root))
+                while (todo.isNotEmpty()) {
+                    for (dep in todo.removeFirst().dependencies) {
+                        val r = dep as? org.gradle.api.artifacts.result.ResolvedDependencyResult ?: continue
+                        val id = r.selected.id as? org.gradle.api.artifacts.component.ModuleComponentIdentifier
+                        if (id != null && !seen.add("${id.group}:${id.module}")) continue
+                        todo.add(r.selected)
+                    }
+                }
+                seen.toList()
+            }
+        }
+    }
+    doLast {
+        @Suppress("UNCHECKED_CAST")
+        val index = groovy.json.JsonSlurper().parse(indexFile.asFile) as Map<String, Any?>
+        @Suppress("UNCHECKED_CAST")
+        val components = index["components"] as List<Map<String, Any?>>
+        @Suppress("UNCHECKED_CAST")
+        val app = index["app"] as Map<String, Any?>
+        val problems = mutableListOf<String>()
+        val referenced = mutableSetOf<String>()
+        for (c in components + app) {
+            @Suppress("UNCHECKED_CAST")
+            for (t in c["texts"] as? List<String> ?: emptyList()) {
+                referenced += t
+                if (!assetsDir.file(t).asFile.isFile) problems += "${c["name"]}: missing text $t"
+            }
+            if (c !== app && (c["license"] as? String).isNullOrBlank()) problems += "${c["name"]}: no license"
+        }
+        assetsDir.dir("licenses").asFile.listFiles().orEmpty()
+            .map { "licenses/${it.name}" }.filter { it != "licenses/index.json" && it !in referenced }
+            .forEach { problems += "unreferenced licence file $it" }
+        val names = components.map { it["name"] as String }.toSet()
+        requiredNative.filter { it !in names }.forEach { problems += "native component without entry: $it" }
+        fun matches(pattern: String, module: String): Boolean {
+            val (pg, pa) = pattern.split(":", limit = 2)
+            val (mg, ma) = module.split(":", limit = 2)
+            fun part(p: String, v: String) = p == "*" || p == v ||
+                (p.endsWith(".*") && (v == p.dropLast(2) || v.startsWith(p.dropLast(1))))
+            return part(pg, mg) && part(pa, ma)
+        }
+        for ((flavor, modules) in flavorClasspaths) {
+            @Suppress("UNCHECKED_CAST")
+            val entries = components.filter { (it["flavor"] as String?).let { f -> f == null || f == flavor } }
+            for (m in modules.get()) {
+                @Suppress("UNCHECKED_CAST")
+                val ok = entries.any { e -> (e["maven"] as? List<String>).orEmpty().any { matches(it, m) } }
+                if (!ok) problems += "$flavor: runtime dependency $m has no licence entry"
+            }
+        }
+        check(problems.isEmpty()) {
+            "checkThirdPartyLicenses: update app/src/main/assets/licenses/index.json\n  " + problems.joinToString("\n  ")
+        }
+        println("checkThirdPartyLicenses: ${components.size} components, all runtime dependencies covered")
+    }
+}
+tasks.matching { it.name == "preGithubReleaseBuild" || it.name == "preFdroidReleaseBuild" }.configureEach {
+    dependsOn(checkThirdPartyLicenses)
+}
+
 dependencies {
     implementation("com.google.android.material:material:1.14.0")
     // Unified SR pipeline (Kotlin stages + SrpBridge JNI facade, single

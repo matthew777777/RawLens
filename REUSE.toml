@@ -1,0 +1,142 @@
+version = 1
+SPDX-PackageName = "RawLens"
+SPDX-PackageDownloadLocation = "https://github.com/matthew777777/RawLens"
+
+# REUSE (https://reuse.software) annotations for files that cannot carry an
+# inline SPDX header: vendored upstream files kept byte-identical, binaries,
+# generated artefacts, fixtures and data. Source files carry their own headers;
+# full licence texts are in LICENSES/. See NOTICE.md for provenance.
+# Most specific entries come last ("override" wins over a file's own header
+# only where stated).
+
+# ---- Project defaults: docs, data, resources, fixtures ---------------------
+[[annotations]]
+path = ["**/*.md", "**/*.json", "**/*.xml", "**/*.txt", "**/*.csv", "**/*.properties",
+        "**/*.gradle", "**/*.pro", "**/*.patch", "**/*.inc", "**/.gitignore", "**/*.webp",
+        "**/*.png", "**/*.jpg", "**/*.f32", "**/*.rgba16f", "**/*.npy", "**/*.npz", "**/*.gz",
+        "**/*.bin", "**/*.spv", "**/*.html", "**/Dockerfile*", "**/*.pyc", "gradlew", "gradlew.bat", ".gitmodules", "fastlane/**",
+        "app/src/main/baseline-prof.txt", "release-mappings/**"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 RawLens contributors"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+[[annotations]]
+path = ["tools/sr-pipeline/**", "tools/lkr-lite/**", "tools/raw-denoise/**"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 RawLens contributors"
+SPDX-License-Identifier = "Apache-2.0"
+
+# Own trained weights (training code in tools/raw-denoise/pmrid, private
+# training photographs not distributed).
+[[annotations]]
+path = ["app/src/main/assets/models/pmrid.bin", "tools/lkr-lite/src/main/resources/prior/**",
+        "python/rawnind-train/**"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 RawLens contributors"
+SPDX-License-Identifier = "Apache-2.0"
+
+# Device hook blobs: built from tools/lapis-profile/metadata-hook.S by build_hook.py.
+[[annotations]]
+path = "app/src/main/assets/device-profiles/**"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 RawLens contributors"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# ---- Licence texts and third-party notices (verbatim) ----------------------
+[[annotations]]
+path = ["LICENSE", "LICENSES/**", "app/src/main/assets/LICENSE", "app/src/main/assets/licenses/**",
+        "**/LICENSE", "**/NOTICE", "**/NOTICE.md", "**/NOTICE.txt", "**/*.LICENSE"]
+precedence = "override"
+SPDX-FileCopyrightText = "NOASSERTION"
+SPDX-License-Identifier = "LicenseRef-verbatim-license-text"
+
+# ---- Vendored rawr (GPL-3.0-only), byte-identical ---------------------------
+[[annotations]]
+path = ["app/src/main/assets/spirv/hdrplus/**", "app/src/main/cpp/hdrplus/RawMergeHdrPlusGpu.h"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2026 adityawarmanfw", "Martin Marek and Burst Photo contributors"]
+SPDX-License-Identifier = "GPL-3.0-only"
+
+[[annotations]]
+path = ["app/src/main/cpp/capture_sharpening/**"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2026 adityawarmanfw", "2019 Ingo Weyrich and RawTherapee contributors"]
+SPDX-License-Identifier = "GPL-3.0-only"
+
+[[annotations]]
+path = "app/src/main/cpp/hexa/third_party/rawr/**"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 adityawarmanfw"
+SPDX-License-Identifier = "GPL-3.0-only"
+
+# ---- Other vendored code ---------------------------------------------------
+[[annotations]]
+path = "app/src/main/cpp/deps/tinydng/**"
+precedence = "closest"
+SPDX-FileCopyrightText = "2016-present Syoyo Fujita and contributors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "third_party/craw/**"
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 The Cinematic RAW Studio Authors"
+SPDX-License-Identifier = "Apache-2.0"
+
+# Halide AOT filters: RawLens generators (tools/halide) + embedded Halide runtime.
+[[annotations]]
+path = ["app/src/main/cpp/halide/filters/**"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2026 RawLens contributors", "2012-2020 MIT CSAIL, Google, Facebook, Adobe, NVIDIA CORPORATION, and other contributors"]
+SPDX-License-Identifier = "GPL-3.0-or-later AND MIT"
+
+# Upstream reference excerpts kept verbatim for audit / oracles.
+[[annotations]]
+path = ["references/RawTherapee/**", "tools/photo-rcd/upstream/RawTherapee/**", "tools/rt-fringe/upstream/**",
+        "tools/photo-rcd/upstream/LuisSR/**", "tools/photo-rcd/rcd_demosaic.cc", "tools/photo-rcd/demosaic_algos.cc", "tools/photo-rcd/rcd_demosaicing.c", "tools/photo-rcd/rt_math.h"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2004-2010 Gabor Horvath", "2008-2011 Emil Martinec", "2017-2020 Luis Sanz Rodriguez and Ingo Weyrich", "RawTherapee contributors"]
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+[[annotations]]
+path = "docs/refactor/upstream/darktable-opposed.*"
+precedence = "override"
+SPDX-FileCopyrightText = "2022-2026 darktable developers"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+[[annotations]]
+path = "docs/refactor/upstream/magiclantern-*"
+precedence = "override"
+SPDX-FileCopyrightText = ["2009 Trammell Hudson", "2013 Magic Lantern Team"]
+SPDX-License-Identifier = "GPL-2.0-or-later"
+
+# Shutter sound (Freesound, CC0).
+[[annotations]]
+path = "app/src/main/res/raw/film_slr_shutter.mp3"
+precedence = "override"
+SPDX-FileCopyrightText = "cabled_mess (Freesound)"
+SPDX-License-Identifier = "CC0-1.0"
+
+# Research-only portrait models (not packaged in releases).
+[[annotations]]
+path = "tools/portrait-models/depth_anything_v2_fp16.tflite"
+precedence = "override"
+SPDX-FileCopyrightText = "Depth Anything V2 authors (Small variant)"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = "tools/portrait-models/midas_w8a8.tflite"
+precedence = "override"
+SPDX-FileCopyrightText = "Intel ISL (MiDaS)"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "tools/portrait-models/mediapipe_selfie.tflite"
+precedence = "override"
+SPDX-FileCopyrightText = "Google LLC (MediaPipe)"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = "gradle/wrapper/gradle-wrapper.jar"
+precedence = "override"
+SPDX-FileCopyrightText = "Gradle Inc."
+SPDX-License-Identifier = "Apache-2.0"

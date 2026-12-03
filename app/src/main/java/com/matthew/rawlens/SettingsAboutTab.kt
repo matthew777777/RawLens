@@ -65,22 +65,30 @@ internal fun MainActivity.showAboutSettings(p: SettingsPage) {
             val versionName = packageManager.getPackageInfo(packageName, 0).versionName ?: "unknown"
             text = "RawLens $versionName\n\n" +
                 "Copyright © 2026 RawLens contributors\n\n" +
-                "RawLens is free software licensed under GNU GPL version 3 or later. " +
-                "Its RapidRAW JPEG preprocessing is AGPLv3; the combined work is also subject to AGPLv3 section 13. " +
-                "You may copy, modify, and redistribute it under the applicable licenses. " +
+                "RawLens is free software. Its own code is licensed under the GNU GPL version 3 or later " +
+                "(the super-resolution libraries under Apache 2.0). Because it includes GPL-3.0-only code " +
+                "from rawr and AGPL-3.0 code from RapidRAW, the app as distributed is licensed under the " +
+                "GNU GPL version 3, with the GNU AGPL version 3 terms applying to the RapidRAW-derived part. " +
+                "You may copy, modify, and redistribute it under those licenses. " +
                 "It comes with absolutely no warranty.\n\n" +
-                "Exposure-policy design acknowledges PhotonCamera and contributor matthew777777. " +
-                "Source code and notices accompany official releases."
+                "Complete corresponding source for every release: " +
+                "https://github.com/matthew777777/RawLens (tag matching this version). " +
+                "Third-party credits and license texts are under Open-source notices below."
             setTextColor(getColor(R.color.text_primary))
             textSize = 14f
         })
         content.addView(p.kit.sectionTitle("Licenses"))
         content.addView(p.kit.navRow("Open-source notices", "Third-party credits and license terms") {
-            val notices = listOf("raw-exposure-NOTICE.txt", "GPL-2.0.txt", "Apache-2.0.txt",
-                "BSD-2-Clause-libcamera.txt", "bakinglab-aces.txt", "aces2-NOTICE.txt", "khronos-neutral-NOTICE.txt", "AGPL-3.0-RapidRAW.txt")
-                .joinToString("\n\n") { name -> assets.open("licenses/$name").bufferedReader().use { it.readText() } }
-            RawLensDialogBuilder(this@showAboutSettings).setTitle("Open-source licences").asPage()
-                .setMessage(notices).setPositiveButton("Close", null).show()
+            val index = ThirdPartyLicenses.load(this@showAboutSettings)
+            val rows = index.components.map { "${it.name}\n${it.license}" }.toTypedArray()
+            RawLensDialogBuilder(this@showAboutSettings).setTitle("Open-source notices").asPage()
+                .setItems(rows) { _, which ->
+                    val c = index.components[which]
+                    RawLensDialogBuilder(this@showAboutSettings).setTitle(c.name).asPage()
+                        .setMessage(ThirdPartyLicenses.detail(this@showAboutSettings, c))
+                        .setPositiveButton("Close", null).show()
+                }
+                .setPositiveButton("Close", null).show()
         })
         content.addView(p.kit.navRow("GNU General Public License v3", null) {
             val licenseText = assets.open("LICENSE").bufferedReader().use { it.readText() }

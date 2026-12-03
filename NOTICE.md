@@ -1,62 +1,147 @@
 # Third-party notices
 
-## RapidRAW RAW preprocessing
+## Licensing model (read first)
 
-The JPEG chroma cleanup and gentle detail enhancement in
-`shaders/display/rapidraw_cleanup.glsl`, its Android/native bridge, and the
-`rapidraw_cleanup.{cpp,h}` CPU reference are ports of `src-tauri/src/image_processing.rs` from
-https://github.com/CyberTimon/RapidRAW at commit
-`1a39ae4e76d825c5abf0d4bafee798f99e0a0b63` (Timon Käch and contributors).
-The port and its bridge carry AGPL-3.0-only; the license is bundled in
-`app/src/main/assets/licenses/AGPL-3.0-RapidRAW.txt`.
-The remaining RawLens code retains its existing licenses. Distribution of the
-combined GPLv3/AGPLv3 work is subject to AGPLv3 section 13, including its network
-interaction requirements where applicable. Corresponding source includes this port.
-RawLens supplies ACEScg/sRGB conversion, Android buffer ownership and EGL integration.
-The chroma/detail defaults are 0.5/0.35; this does not claim full RAW renderer parity.
+- RawLens's own code is **GPL-3.0-or-later** (`SPDX-License-Identifier` in each file).
+  `tools/sr-pipeline` and `tools/lkr-lite` are **Apache-2.0** RawLens code, except where a
+  file's SPDX header names another licence (see their `NOTICE` files).
+- The app as distributed links **GPL-3.0-only** code from rawr and an **AGPL-3.0** port from
+  RapidRAW. The combined work is therefore distributed under **GPL-3.0**, with the
+  **AGPL-3.0 section 13** terms applying to the RapidRAW-derived code
+  (`CameraToneBalance.kt`). GPL-3.0 section 13 and AGPL-3.0 section 13 allow that combination.
+- Full licence texts: [`LICENSES/`](LICENSES) (REUSE layout). Files without an inline header
+  are annotated in [`REUSE.toml`](REUSE.toml).
+- The in-app list (Settings → About → Open-source notices) is generated from
+  `app/src/main/assets/licenses/index.json`. The `checkThirdPartyLicenses` Gradle task
+  fails release builds when a runtime dependency has no entry there.
+- Corresponding source: every GitHub release is built from the matching tag of
+  https://github.com/matthew777777/RawLens, with submodules (`third_party/libjxl`) at the
+  pinned commits. See [`docs/release-source.md`](docs/release-source.md).
+
+Upstream authors provide their work without endorsing RawLens. Existing upstream copyright
+and licence notices stay attached to any copied or modified source.
+
+## RapidRAW (AGPL-3.0)
+
+`CameraToneBalance.kt` (Kotlin and its embedded GLSL) ports RapidRAW 1.7's
+`highlight_shift` highlight recovery and near-white neutralisation from
+https://github.com/CyberTimon/RapidRAW (`src-tauri` `shader.wgsl`), Copyright Timon Käch and
+contributors. That file is AGPL-3.0-only. The licence is bundled as
+`app/src/main/assets/licenses/AGPL-3.0-RapidRAW.txt`. RapidRAW's local detail base is not ported.
+The earlier `rapidraw_cleanup` chroma/detail port (commit `1a39ae4e`) has been removed.
+
+## rawr (GPL-3.0-only)
+
+https://github.com/adityawarmanfw/rawr, Copyright (C) 2026 adityawarmanfw. GPL-3.0-only.
+The individual imports are described in the "RAWR merge_hdrplus", "RAWR Capture Sharpening"
+and "rawr Hexadeca" sections below. In addition:
+
+- `tools/sr-pipeline/src/main/cpp/shaders/rexture_fit.comp` ports rawr's `rx_fit.comp`
+  (Rexturation), and `merge_app.comp` carries rawr's Rexture-style green kernel regression
+  and frame normalisation. Both files are GPL-3.0-only inside the otherwise Apache-2.0 module.
+- Ideas only, no code copied: the packed fp16 accumulators (`MobileMerge.kt`), digital gain
+  past the maximum ISO and the residual clamp (`DigitalGain.kt`), and grain evening
+  (`tools/lkr-lite/.../lkrl_solver.cpp`, after `rx_even`).
 
 ## PhotonCamera
 
-RawLens's PROGRAM shutter-first exposure policy and ZSL lifecycle acknowledge work from PhotonCamera:
+- Project: https://github.com/eszdman/PhotonCamera, Copyright (C) 2020-2022 Eszdman and
+  contributors, GPL-3.0-or-later.
+- GLES 3.1 AMaZE demosaic (`assets/shaders/amaze/*.glsl`, `shaders/utils/import_amaze.glsl`)
+  derives from `postpipeline/Amaze.java`, `assets/shaders/amaze/*.glsl` and
+  `assets/shaders/utils/import_amaze.glsl` at `dev` commit
+  `54d9febc596b34376b8be242a388f386d97e8f5d`. PhotonCamera introduced that dependency closure in
+  `eba655ac94a0c7b5bd25398aa3256f24dd14813f` and `a1a86e550758d6058217851a2272e8e676298ca8`.
+  RawLens keeps the 13-pass math and tiled skirt, uploads an unbounded `R32F` CFA, passes the
+  actual Bayer phase, and defers clipping to the output transform. The underlying AMaZE
+  algorithm is by Emil Martinec (RawTherapee, see below).
+- Quad-Bayer green/colour reconstruction (`assets/shaders/quad/`, `assets/spirv/{color,green}.*.glsl`)
+  adapts `demosaicp0quad.glsl`, `demosaicp12quad.glsl` and `demosaicp2quad.glsl` at commit
+  `4ee108e169496f429c0afa0cc33e57bb6b2ec724`.
+- Research references, no code copied: the PROGRAM shutter-first exposure policy (change
+  `5bb9cf47fa9313abb00f1eb594b647e0553fd866`), the RAW ZSL lifecycle (`capture/CaptureController.java`,
+  `control/Gyro.java`), and the learned noise model idea (`cpp/noise/noise_model.h`, after
+  NoiseModeler/DynamicNoise).
+- The FlowNet-v2/NCNN bracket alignment that was once vendored from PhotonCamera has been removed.
 
-- Project: PhotonCamera
-- Repository: https://github.com/eszdman/PhotonCamera
-- Referenced change: https://github.com/eszdman/PhotonCamera/commit/5bb9cf47fa9313abb00f1eb594b647e0553fd866
-- Change author: matthew777777
-- Change date: 2026-07-31
-- License: GNU General Public License version 3 or later
+## RawTherapee
 
-RAW ZSL lifecycle research additionally referenced PhotonCamera's `dev` branch at commit
-`54d9febc596b34376b8be242a388f386d97e8f5d`, primarily:
+https://github.com/RawTherapee/RawTherapee, GPL-3.0-or-later.
 
-- `capture/CaptureController.java` for continuous RAW ImageReader ownership, bounded buffering,
-  capture-time freezing, and draining queued RAW images across request transitions
-- `control/Gyro.java` for the general idea of associating continuous gyroscope history with
-  buffered frames
+- `rawTherapeeAmaze` native library: built from the checksum-verified
+  `references/RawTherapee/amaze_demosaic_RT.cc` (Copyright (c) 2008-2010 Emil Martinec)
+  by `tools/build_amaze_reference.py`.
+- RCD demosaic (`assets/shaders/vf/vf_rcd*.comp`, `cpp/photo_rcd/`, `RcdReference.kt`, `VfRcd.kt`,
+  `tools/lkr-lite/.../rcd_start.comp`, and shaders generated from `tools/photo-rcd`):
+  `rtengine/rcd_demosaic.cc` at `b2ee504c47e5e6d5e054395aa12bf1fe43bd1c3c`, Copyright (c)
+  2017-2020 Luis Sanz Rodriguez and Ingo Weyrich, plus the original RCD 2.3
+  (https://github.com/LuisSR/RCD-Demosaicing, GPL-3.0). See `tools/photo-rcd/NOTICE.txt`.
+- Highlight reconstruction / colour propagation (`shaders/hl/hlrecon.glsl`, `spirv/hlrecon.vk.glsl`,
+  `RtColorPropagation.kt`, `RtHighlightMap.kt`): `rtengine/hilite_recon.cc`, Copyright (c)
+  2008-2011 Emil Martinec and (c) 2019 Ingo Weyrich.
+- Capture Sharpening (`RtCaptureSharpenVulkan.kt`, `spirv/rtcs.vk.glsl`,
+  `tools/sr-pipeline/.../RtCaptureSharpen.kt`, `RtBoxBlur.kt`, `RtGuidedFilter.kt`, `RtFastMath.kt`):
+  `rtengine/capturesharpening.cc`, `rt_algo.cc` and `boxblur.cc`, Copyright (c) 2019 Ingo
+  Weyrich and Jacques Desmis. `RtCaptureSharpen.kt` is GPL-3.0-or-later inside the Apache-2.0
+  sr-pipeline module.
 
-RawLens's GLES 3.1 AMaZE demosaic is derived from the same pinned PhotonCamera commit,
-specifically `postpipeline/Amaze.java`, `assets/shaders/amaze/*.glsl`, and
-`assets/shaders/utils/import_amaze.glsl`. PhotonCamera introduced that dependency closure in
-commits `eba655ac94a0c7b5bd25398aa3256f24dd14813f` and
-`a1a86e550758d6058217851a2272e8e676298ca8`. RawLens retains the 13-pass shader math and tiled
-dependency skirt, but uploads an unbounded `R32F` CFA, passes the actual Bayer phase, and removes
-PhotonCamera's final negative-RGB clamp so clipping remains deferred to the output transform.
+## Handheld Multi-Frame Super-Resolution (MIT) and colour-demosaicing (BSD-3-Clause)
 
-The local reference checkout currently points to that commit on `dev`; cite the commit hash rather
-than the moving branch when describing research. RawLens independently pairs each RAW image with its own `TotalCaptureResult`, follows Android's
-documented start-of-first-row sensor timestamp semantics, includes rolling-shutter readout in its
-pre-shutter cutoff, and uses its own bounded single-frame selection policy.
+The MFSR stages in `tools/sr-pipeline` (Kotlin `stages/*.kt` and the `align`, `gat`, `ica`,
+`kernels`, `merge_splat`, `robustness` and `demosaic` shaders) are ports of
+`handheld_super_resolution/*.py` from https://github.com/Jamy-L/Handheld-Multi-Frame-Super-Resolution
+(the IPOL 2023 transcription of Wronski et al., SIGGRAPH 2019), Copyright (c) 2023 Jamy
+Lafenetre, MIT License. The Menon 2007 DDFAPD grey path (`stages/Demosaic.kt`,
+`shaders/demosaic.comp`, the decision kernel in `srp_pipeline.cpp`) ports
+`colour_demosaicing` `menon2007.py`, Copyright 2015 Colour Developers, BSD-3-Clause. Those files
+carry `Apache-2.0 AND MIT` (and `AND BSD-3-Clause`). The MIT and BSD texts with the upstream
+copyright lines are bundled in `assets/licenses/`.
 
-RawLens adaptations are maintained separately and may differ substantially from the original implementation. Existing upstream copyright and license notices must remain attached to any copied or modified source. RawLens modifications are identified by repository history and release tags.
+## OpenDRT
 
-PhotonCamera and its contributors provide their work without endorsement of RawLens.
+`OpenDrt.kt` ports OpenDRT v1.1.0 by Jed Smith (https://github.com/jedypod/open-display-transform,
+GPL-3.0): the `OpenDRT.dctl` `transform()`, its parameters and its presets, loaded verbatim.
 
-RawLens's HDR bracket alignment vendors PhotonCamera's FlowNet-v2 NCNN implementation from
-commit `9efb24a44119b04223b4a2eef50c7837ad643970`. Relevant sources are
-`processing/ml/FlowNetNcnnProcessor.java`, `cpp/ncnnMl.cpp`, `cpp/flownet/`, the ABI-specific NCNN
-static libraries, and `assets/models/flownet_flat.ncnn.{param,bin}`. The vendored implementation
-is recorded in `app/src/main/cpp/flownet/UPSTREAM.md`. RawLens supplies its own
-normalized-CFA input renderer and CFA-parity-preserving warp.
+## ACES 2.0 output transform LUTs
+
+Generated with OpenColorIO 2.6.0's ACES 2.0 built-in transforms (aces-core, Apache-2.0).
+Details and RawLens changes are in `assets/licenses/aces2-NOTICE.txt`.
+
+## Native libraries built into the APK
+
+- **libjxl** v0.13.0 (`5a7da83`, submodule `third_party/libjxl`), BSD-3-Clause, plus its PATENTS
+  grant. Built encoder-only (`app/src/main/cpp/CMakeLists.txt`), with bundled **Highway**
+  1.2.0 (used under its BSD-3-Clause option), **Brotli** (MIT) and **skcms** (BSD-3-Clause).
+  The encoder option mapping follows darktable's `src/imageio/format/jxl.c`; no darktable
+  code is copied.
+- **libjpeg-turbo** 3.2.0 (`LIBJPEG_TURBO_VERSION`, SHA-256 pinned in CMake). IJG licence,
+  BSD-3-Clause and zlib. *This software is based in part on the work of the Independent JPEG Group.*
+- **TinyDNG** (MIT, see the TinyDNG section) with **miniz** (MIT).
+- **Halide runtime** (MIT), embedded in the prebuilt filter archives (see the Halide section).
+- **CRAW** encoder/decoder (Apache-2.0, see below).
+
+## Java/Kotlin libraries
+
+Apache-2.0: AndroidX, Material Components, Media3 muxer, Kotlin stdlib, kotlinx.coroutines,
+JetBrains annotations, Guava (transitive), Error Prone annotations, JSpecify, Apache Commons Math
+3.5 (its NOTICE is bundled), and LiteRT 1.4.2 (github flavor only; its bundled LICENSE is
+reproduced). BSD-2-Clause: JTransforms 3.1 (Piotr Wendykier) and JLargeArrays 1.5 (ICM, University
+of Warsaw). The exact list is enforced by `checkThirdPartyLicenses`.
+
+## Models
+
+- `assets/models/pmrid.bin`: RawLens's own INT8 PMRID-style raw denoiser (architecture after
+  Wang et al. 2020, MegEngine/PMRID, Apache-2.0; no upstream weights). It was trained with
+  `tools/raw-denoise/pmrid` on the maintainer's own photographs and exported by `export_nnapi.py`.
+- `tools/portrait-models/*.tflite` (Depth Anything V2 Small, Apache-2.0; MiDaS, MIT; MediaPipe
+  selfie segmentation, Apache-2.0) are research files and are **not** packaged in release
+  builds while Portrait is hidden. Before shipping them, add `index.json` entries and keep the
+  Small variant: Depth Anything V2 Base and Large are CC BY-NC 4.0.
+
+## Camera shutter sound
+
+`res/raw/film_slr_shutter.mp3`: "Camera shutter analogue film SLR 1/4 01" by cabled_mess
+(Freesound 338220), CC0 1.0. See `assets/licenses/film-slr-shutter-NOTICE.txt`.
 
 ## Google Filament AgX
 
@@ -102,6 +187,9 @@ historical attribution and retained source licenses remain applicable.
 
 ## darktable
 
+`SigmoidDisplayTransform.kt` implements darktable 5.6's sigmoid tone mapper
+(`src/iop/sigmoid.c`, Jakob Andrén and contributors, GPL-3.0-or-later).
+
 RawLens's CPU reference implementation of pre-demosaic inpaint-opposed highlight
 reconstruction is a Kotlin port and adaptation of darktable:
 
@@ -139,65 +227,6 @@ desktop OpenCV alignment. `FloatCfaDngWriter` adapts `src/imageio/imageio_dng.c`
 `dt_imageio_dng_write_float()` layout: uncompressed little-endian TIFF/DNG, one 32-bit IEEE-float
 CFA sample per pixel, `SampleFormat=3`, normalized black level zero, and white level one.
 
-## JPEG XL encoder (libjxl, optional) and darktable JXL mapping
-
-JPEG XL output is encoded by the JPEG XL reference implementation:
-
-- Project: libjxl
-- Repository: https://github.com/libjxl/libjxl
-- License: BSD 3-Clause (GPL-3.0 compatible)
-- Integration: `app/src/main/cpp/native_jxl_encoder.cpp` via the `jxlEncoder`
-  JNI bridge for developed stills; `deps/tinydng/tinydng_write.c` through
-  `rawLensDng` for unsigned 16-bit single-channel DNG pixels.
-- Build: `app/src/main/cpp/CMakeLists.txt` (`LIBJXL_SOURCE_DIR`), with
-  `TINYDNG_HAVE_JXL` defined on the TinyDNG target; host discovery uses pkg-config.
-
-libjxl v0.12.0 (`a7a9c78`) is vendored as a git submodule at
-`third_party/libjxl` and built with encoder-only flags plus
-`JPEGXL_ENABLE_SJPEG/JPEGLI=OFF` for NDK r27. Gradle passes the submodule as
-`LIBJXL_SOURCE_DIR` whenever it is checked out (including F-Droid source-only
-builds); without it, CMake fetches the same pinned `LIBJXL_VERSION`.
-`./gradlew` accepts `-PjxlSourceDir=` (overrides the submodule) and
-`-PdisableJxl`. Without libjxl the bridge still builds but every encode call
-reports "not bundled" instead of writing. The encoder option mapping
-(bit depth 8/10/12/16/32, 16-bit uint vs half float, quality with lossless
-at 100 except 16-bit float, effort 1..9, decoding-speed tier 0..4, native
-color encoding with ICC fallback, BMFF container with Exif/`xml ` boxes)
-follows darktable's `src/imageio/format/jxl.c` (GPL-3.0-or-later, darktable
-developers), which remains a mapping reference; no darktable code is copied.
-Integer depths below 16-bit are fed as float (like darktable): libjxl reads a
-`UINT16` input as full-range 16-bit and would rescale depth-native integers
-(verified: 1023 arrived as 16 for 10-bit output).
-
-## Sea real-RAW test fixture
-
-`app/src/androidTest/assets/rawsr/sea/` contains lossless Bayer-region extracts and
-metadata from the user-contributed Sea photographs. Data license: CC BY 4.0,
-separate from the application source license. Attribution: Sea burst contributor
-(RawLens user). See that directory's `LICENSE.md` and `manifest.json` for permission,
-original-file digests and the exact extraction changes. These are instrumentation
-assets only, not production APK assets.
-
-## Handheld burst super-resolution references
-
-RawLens's RAW-SR kernel covariance (`RawSrKernelCovariance`, `RawSrCovarianceGuide`,
-`assets/shaders/rawsr/kernel_covariance.glsl`) is a clean-room reimplementation
-of the published Wronski et al. SIGGRAPH 2019 method and its IPOL 2023
-transcription. The implementation was checked against Jamy Lafenetre's
-MIT-licensed `Handheld-Multi-Frame-Super-Resolution` reference
-(`handheld_super_resolution/kernels.py`, `linalg.py`, `utils_image.py`); no
-upstream code is copied into RawLens. Jamy Lafenetre and contributors provide
-that reference under the MIT License without endorsement of RawLens.
-
-## Full-resolution Quad-Bayer development
-
-The green-gradient and green-guided color reconstruction in
-`app/src/main/assets/shaders/quad/` is adapted from PhotonCamera at commit
-`4ee108e169496f429c0afa0cc33e57bb6b2ec724`, specifically
-`demosaicp0quad.glsl`, `demosaicp12quad.glsl`, and `demosaicp2quad.glsl`.
-PhotonCamera contributors' work is licensed under GPL-3.0; the adapted shaders
-remain GPL-3.0-or-later. RawLens adds compute dispatch, all Bayer orders, sensor
-crop phase, defined CFA-preserving border sampling, and its ACEScg output path.
 
 ## Burst-reconstruction rewrite references (research-only, not shipped)
 
@@ -273,7 +302,7 @@ Upstream authors provide their work without endorsement of RawLens.
   per `tools/halide/build_aot.sh`
 - License: MIT License
 - The AOT archives under `app/src/main/cpp/halide/filters/` (one per Android
-  ABI for `bgu_spike_downsample`, `bgu_look`, `bgu_fit`) embed the Halide
+  ABI for `bgu_spike_downsample`, `bgu_look`, `bgu_fit`, `hdrplus_meter`, `scope_meter`) embed the Halide
   runtime and ship in the APK. The generator sources under
   `tools/halide/generators/` are RawLens's own code under the repository
   license (two adapt google/bgu generator structure, see below); the script
