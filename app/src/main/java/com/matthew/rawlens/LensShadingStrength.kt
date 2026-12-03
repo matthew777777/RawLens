@@ -1,0 +1,45 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package com.matthew.rawlens
+
+import kotlin.math.pow
+
+/**
+ * User strength for the HAL lens-shading (vignetting) correction map, applied
+ * where every Camera2 map is read (stills, DNG GainMap, bursts, viewfinder,
+ * video). Some HALs (e.g. realme RMX5011) already flatten RAW yet still return
+ * a full map, which then over-corrects (dark centre, bright corners).
+ *
+ * Strength scales the correction in stops: gain' = gain^s. 0 = off (identity
+ * map), 1 = HAL map as returned, up to [MAX] for more.
+ */
+internal object LensShadingStrength {
+    const val PREFERENCE_KEY = "lens_shading_strength_pct"
+    const val DEFAULT_PCT = 100
+    const val MAX_PCT = 150
+
+    @Volatile var strength: Float = 1f
+
+    fun setPercent(pct: Int) {
+        strength = pct.coerceIn(0, MAX_PCT) / 100f
+    }
+
+    /** True when the HAL map is not used unchanged (DngCreator would write it verbatim). */
+    val modified: Boolean get() = strength != 1f
+
+    /** In-place: Camera2 gain factors raised to [strength] (kept >= 1 for >= 1 inputs). */
+    fun apply(gains: FloatArray): FloatArray {
+        val s = strength
+        if (s == 1f) return gains
+        for (i in gains.indices) {
+            val g = gains[i]
+            gains[i] = when {
+                !g.isFinite() || g <= 0f -> g
+                s == 0f -> 1f
+                else -> g.toDouble().pow(s.toDouble()).toFloat()
+            }
+        }
+        return gains
+    }
+}

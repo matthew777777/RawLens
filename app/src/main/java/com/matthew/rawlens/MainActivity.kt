@@ -780,6 +780,7 @@ class MainActivity : Activity() {
         controller.setCaptureFormat(captureFormat)
         controller.setJpegOutputSettings(jpegOutputSettings())
         controller.photoBinning = lensPreferences().getBoolean(PhotoBinning.PREFERENCE_KEY, PhotoBinning.DEFAULT)
+        LensShadingStrength.setPercent(lensPreferences().getInt(LensShadingStrength.PREFERENCE_KEY, LensShadingStrength.DEFAULT_PCT))
         controller.setRawExposureAssist(rawExposureSettings)
         controller.setJxlOutputSettings(jxlOutputSettings())
         controller.setDevelopedFormat(developedFormat)

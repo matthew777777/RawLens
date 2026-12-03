@@ -1284,6 +1284,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             if (rows <= 0 || cols <= 0) return VfLensSnapshot(null, 1, 1, left, top, right, bottom, false, null, null)
             val gains = FloatArray(map.gainFactorCount)
             map.copyGainFactors(gains, 0)
+                LensShadingStrength.apply(gains)
             if (gains.size != rows * cols * 4 || gains.any { !it.isFinite() || it < 1f }) {
                 return VfLensSnapshot(null, 1, 1, left, top, right, bottom, false, null, null)
             }

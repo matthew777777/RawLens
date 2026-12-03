@@ -142,6 +142,9 @@ class DngSaver(private val context: Context) {
             // The source frame carries verified mode geometry; Camera2's maximum-resolution
             // declaration still describes the unrelated 200MP sensor coordinate space.
             DngWriterBackend.TINY_DNG
+        } else if (LensShadingStrength.modified && backend != DngWriterBackend.TINY_DNG) {
+            // DngCreator copies the HAL lens-shading map verbatim; the user changed its strength.
+            DngWriterBackend.TINY_DNG
         } else if (!platformGeometryMatches && backend != DngWriterBackend.TINY_DNG) {
             Log.w(LOG_TAG, "RAW ${view.width}x${view.height} differs from platform DNG sensor dimensions; forcing TinyDNG for $displayName")
             DngWriterBackend.TINY_DNG

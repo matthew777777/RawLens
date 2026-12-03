@@ -5998,6 +5998,7 @@ class RawCameraController(
         return try {
             val gains = FloatArray(map.gainFactorCount)
             map.copyGainFactors(gains, 0)
+                LensShadingStrength.apply(gains)
             if (gains.size != rows * cols * 4 ||
                 gains.any { !it.isFinite() || it < 1f }
             ) {

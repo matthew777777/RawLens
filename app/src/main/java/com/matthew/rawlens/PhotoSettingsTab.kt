@@ -138,6 +138,39 @@ internal class PhotoSettingsTab(
             }
         })
         kit.content.addView(kit.sectionDesc("2x binning on every photo path (single, ZSL, HDR+, MFSR, LK-R, vivo 200 MP open gate): the RAW video kernel demosaics each 2x2 block edge-aware and remosaics to a half-resolution Bayer RAW, so 200 MP → 50 MP, 50 MP → 12.5 MP, with about half the noise per pixel and none of a plain bin's fringes. DNGs and JPEGs are both binned. Not applied when saving source-burst DNGs or HDR bracket DNGs."))
+        run {
+            fun shadingLabel(pct: Int) = if (pct == 0) "Vignetting correction: Off"
+                else "Vignetting correction: $pct%"
+            var shadingPct = host.lensPreferences()
+                .getInt(LensShadingStrength.PREFERENCE_KEY, LensShadingStrength.DEFAULT_PCT)
+                .coerceIn(0, LensShadingStrength.MAX_PCT)
+            val label = android.widget.TextView(activity).apply {
+                text = shadingLabel(shadingPct)
+                setTextColor(activity.getColor(R.color.text_primary))
+                textSize = 14f
+                setPadding(kit.dp(12), kit.dp(8), kit.dp(12), 0)
+            }
+            kit.content.addView(label)
+            kit.content.addView(SettingsSlider(activity).apply {
+                max = LensShadingStrength.MAX_PCT / 5
+                progress = shadingPct / 5
+                setOnSettingsSliderChangeListener(object : SettingsSlider.OnSettingsSliderChangeListener {
+                    override fun onProgressChanged(seekBar: SettingsSlider, progress: Int, fromUser: Boolean) {
+                        shadingPct = progress * 5
+                        label.text = shadingLabel(shadingPct)
+                    }
+                    override fun onStartTrackingTouch(seekBar: SettingsSlider) = Unit
+                    override fun onStopTrackingTouch(seekBar: SettingsSlider) {
+                        host.lensPreferences().edit()
+                            .putInt(LensShadingStrength.PREFERENCE_KEY, shadingPct).apply()
+                        LensShadingStrength.setPercent(shadingPct)
+                        host.setStatus(if (shadingPct == 0) "VIGNETTING CORRECTION OFF"
+                            else "VIGNETTING CORRECTION $shadingPct%")
+                    }
+                })
+            })
+            kit.content.addView(kit.sectionDesc("Strength of the camera's lens-shading (vignetting) map for photos, DNGs, the viewfinder and video. 100% = as the phone reports it, 0% = off. Lower it if the centre of a plain wall looks darker than the corners: some phones already correct the RAW and still report a full map. Below or above 100%, DNGs are written by RawLens' own DNG writer with the adjusted GainMap."))
+        }
         kit.content.addView(kit.sectionTitle("File format"))
         kit.content.addView(Button(activity).apply {
             fun refresh() {
