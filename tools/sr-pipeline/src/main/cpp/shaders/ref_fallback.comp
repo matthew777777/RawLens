@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+// srp:variants demosaic blend - ref_fallback_<v>.spv holds only op 0 / op 1 (registers).
+#if !defined(SRP_V_DEMOSAIC) && !defined(SRP_V_BLEND)
+#define SRP_V_DEMOSAIC
+#define SRP_V_BLEND
+#endif
+// Few-frame fallback (idea: rawr rx_finalize, GPL-3, re-implemented on MobileMerge's buffers).
+// Where only one or two frames really merged (a moving subject, an occlusion) the kernel merge rebuilt the colours from a
+// few samples through wide kernels: soft, with 4 - 8 px blotches of grain (enlarged at 2x). There the output is blended
+// toward a demosaic of the reference frame itself, as rawr blends toward its RCD:
+//   out = fb + (merged - fb) * conf,   conf = smoothstep(lo, hi, Neff),  Neff = (sum w)^2 / sum w^2 of the green weights
+//   (noise_acc's sums, the reference counts 1).
+//   op 0 (raw grid): fb = bounded Malvar-He-Cutler demosaic of the reference CFA (RGGB, normalised raw): each interpolated
+//        channel clamped to the range of its own samples in the 5 x 5 window (no overshoot rings), written as the merge's
+//        channels (wbR R - G, G, wbB B - G) into scratch.
+//   op 1 (output grid): the blend; at scale > 1 fb is sampled Catmull-Rom at the output position.
+// Push: width/height = raw, alpha/beta = wbR/wbB, scale, mode = op, pad[0..1] = guide w/h, pad[2..3] = output w/h,
+// pad[4..5] = lo/hi bits. Buffers: 0 = reference CFA (1 float/px), 1 = image (3 floats/output px), 2 = noise_acc
+// (vec4/guide px), 3 = scratch (3 floats/raw px).
+layout(local_size_x = 16, local_size_y = 16) in;
+struct HmsrPush {
+  uint width; uint height; uint pixelCount; uint tileCount;
+  uint level; uint tileSize; float scale;
+  float alpha; float beta; float robustness; uint mode;
+  uint pad[21];
+};
+layout(push_constant) uniform Push { HmsrPush p; };
+layout(set = 0, binding = 0) readonly buffer Cfa { float cfa_[]; };
+layout(set = 0, binding = 1) buffer Img { float img_[]; };
+layout(set = 0, binding = 2) readonly buffer Acc { vec4 acc_[]; };
+layout(set = 0, binding = 3) buffer Fb { float fb_[]; };
+
+int refl(int t, int n) { return t < 0 ? -t : (t >= n ? 2 * n - 2 - t : t); }   // keeps the Bayer parity
+
+vec3 fbAt(ivec2 t) {
+  t = clamp(t, ivec2(0), ivec2(p.width, p.height) - 1);
+  int i = 3 * (t.y * int(p.width) + t.x);
+  return vec3(fb_[i], fb_[i + 1], fb_[i + 2]);
+}
+vec4 cr(float t) {   // Catmull-Rom weights
+  float t2 = t * t, t3 = t2 * t;
+  return vec4(-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1.0, -1.5 * t3 + 2.0 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2);
+}
+
+void main() {
+  ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+#ifdef SRP_V_DEMOSAIC
+  if (p.mode == 0u) {
+    int W = int(p.width), H = int(p.height);
+    if (q.x >= W || q.y >= H) return;
+    float v[25];
+    [[unroll]] for (int j = 0; j < 5; ++j) [[unroll]] for (int i = 0; i < 5; ++i)
+      v[j * 5 + i] = cfa_[refl(q.y + j - 2, H) * W + refl(q.x + i - 2, W)];
+    // v index: (dy + 2) * 5 + (dx + 2)
+    float C = v[12];
+    float N = v[7], S = v[17], Wn = v[11], E = v[13];
+    float N2 = v[2], S2 = v[22], W2 = v[10], E2 = v[14];
+    float NW = v[6], NE = v[8], SW = v[16], SE = v[18];
+    bool evenY = (q.y & 1) == 0, evenX = (q.x & 1) == 0;
+    float r, g, b;
+    // native-sample ranges in the 5 x 5 window
+    float axMin = min(min(N, S), min(Wn, E)), axMax = max(max(N, S), max(Wn, E));   // the 4 axial neighbours
+    float dgMin = min(min(NW, NE), min(SW, SE)), dgMax = max(max(NW, NE), max(SW, SE));
+    if (evenX == evenY) {   // R (even y) or B (odd y) site
+      float gI = (4.0 * C + 2.0 * (N + S + Wn + E) - (N2 + S2 + W2 + E2)) / 8.0;
+      g = clamp(gI, axMin, axMax);
+      float o = (6.0 * C + 2.0 * (NW + NE + SW + SE) - 1.5 * (N2 + S2 + W2 + E2)) / 8.0;   // the other colour (diagonals)
+      o = clamp(o, dgMin, dgMax);
+      if (evenY) { r = C; b = o; } else { b = C; r = o; }
+    } else {   // G site
+      g = C;
+      // colour on the same row (horizontal neighbours) and on the same column (vertical neighbours)
+      float hI = (5.0 * C + 4.0 * (Wn + E) - (W2 + E2) + 0.5 * (N2 + S2) - (NW + NE + SW + SE)) / 8.0;
+      float vI = (5.0 * C + 4.0 * (N + S) - (N2 + S2) + 0.5 * (W2 + E2) - (NW + NE + SW + SE)) / 8.0;
+      // 5 x 5 range of each colour: row colour sits at (+-1, 0), (+-1, +-2); column colour at (0, +-1), (+-2, +-1)
+      float hMin = min(min(Wn, E), min(min(v[1], v[3]), min(v[21], v[23])));
+      float hMax = max(max(Wn, E), max(max(v[1], v[3]), max(v[21], v[23])));
+      float vMin = min(min(N, S), min(min(v[5], v[9]), min(v[15], v[19])));
+      float vMax = max(max(N, S), max(max(v[5], v[9]), max(v[15], v[19])));
+      hI = clamp(hI, hMin, hMax);
+      vI = clamp(vI, vMin, vMax);
+      if (evenY) { r = hI; b = vI; } else { b = hI; r = vI; }   // even row: R G R G -> red is the row colour
+    }
+    int o = 3 * (q.y * W + q.x);
+    fb_[o] = p.alpha * r - g;
+    fb_[o + 1] = g;
+    fb_[o + 2] = p.beta * b - g;
+    return;
+  }
+#endif
+#ifdef SRP_V_BLEND
+  int oW = int(p.pad[2]), oH = int(p.pad[3]);
+  if (q.x >= oW || q.y >= oH) return;
+  float s = p.scale;
+  vec2 rp = (vec2(q) + 0.5) / s - 0.5;   // raw position of the output pixel centre
+  // Neff from the guide grid (guide px i covers raw 2i, 2i + 1: centre 2i + 0.5)
+  uint gw = p.pad[0], gh = p.pad[1];
+  vec2 g = clamp((rp - 0.5) * 0.5, vec2(0.0), vec2(float(gw - 1u), float(gh - 1u)));
+  uvec2 lo = uvec2(g), hi = min(lo + 1u, uvec2(gw - 1u, gh - 1u));
+  vec2 f = g - vec2(lo);
+  vec4 a = mix(mix(acc_[lo.y * gw + lo.x], acc_[lo.y * gw + hi.x], f.x),
+               mix(acc_[hi.y * gw + lo.x], acc_[hi.y * gw + hi.x], f.x), f.y);
+  float neff = a.y > 0.0 ? a.x * a.x / a.y : 1.0;
+  float conf = smoothstep(uintBitsToFloat(p.pad[4]), uintBitsToFloat(p.pad[5]), neff);
+  if (conf >= 1.0) return;
+  vec3 fb;
+  if (s == 1.0) fb = fbAt(q);
+  else {
+    vec2 b = floor(rp), t = rp - b;
+    vec4 wx = cr(t.x), wy = cr(t.y);
+    ivec2 o = ivec2(b) - 1;
+    fb = vec3(0.0);
+    [[unroll]] for (int j = 0; j < 4; ++j) {
+      vec3 row = vec3(0.0);
+      [[unroll]] for (int i = 0; i < 4; ++i) row += wx[i] * fbAt(o + ivec2(i, j));
+      fb += wy[j] * row;
+    }
+  }
+  int id = 3 * (q.y * oW + q.x);
+  vec3 m = vec3(img_[id], img_[id + 1], img_[id + 2]);
+  vec3 r = fb + (m - fb) * conf;
+  if (any(isnan(r)) || any(isinf(r))) return;
+  img_[id] = r.x; img_[id + 1] = r.y; img_[id + 2] = r.z;
+#endif
+}

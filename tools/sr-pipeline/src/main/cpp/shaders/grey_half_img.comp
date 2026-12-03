@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+// Half-resolution alignment grey (HDR+ / Wronski 2019: align on the 2x2 Bayer-quad average): raw image (w x h) ->
+// finest pyramid level (tileCount x level = padded w/2 x h/2), written with the aligner's circular padding like
+// grey_fir_img mode 1. One pass replaces the two full-res FIR passes; every alignment level is 4x smaller.
+layout(local_size_x = 16, local_size_y = 16) in;
+struct HmsrPush {
+  uint width; uint height; uint pixelCount; uint tileCount;
+  uint level; uint tileSize; float scale;
+  float alpha; float beta; float robustness; uint mode;
+  uint pad[21];
+};
+layout(push_constant) uniform Push { HmsrPush p; };
+layout(set = 0, binding = 0) uniform highp sampler2D raw_;
+layout(set = 0, binding = 1, r32f) uniform writeonly highp image2D out_;
+void main() {
+  const ivec2 half_ = ivec2(p.width, p.height) / 2;
+  ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+  if (any(greaterThanEqual(g, ivec2(p.tileCount, p.level)))) return;
+  ivec2 q = ivec2(g.x < half_.x ? g.x : g.x - half_.x, g.y < half_.y ? g.y : g.y - half_.y);
+  ivec2 o = 2 * q;
+  float s = texelFetch(raw_, o, 0).x + texelFetch(raw_, o + ivec2(1, 0), 0).x
+          + texelFetch(raw_, o + ivec2(0, 1), 0).x + texelFetch(raw_, o + ivec2(1, 1), 0).x;
+  imageStore(out_, g, vec4(0.25 * s));
+}

@@ -1,0 +1,313 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+// srp:variants cells down gain up - pyr_even_<v>.spv holds only ops 0-5 / 6 / 8-9 / 10 (registers, shared memory).
+#if !defined(SRP_V_CELLS) && !defined(SRP_V_DOWN) && !defined(SRP_V_GAIN) && !defined(SRP_V_UP)
+#define SRP_V_CELLS
+#define SRP_V_DOWN
+#define SRP_V_GAIN
+#define SRP_V_UP
+#endif
+// Multi-scale grain evening of the merged image (idea: rawr rx_even.comp, GPL-3, re-implemented on MobileMerge's buffers).
+// Where motion rejection left fewer frames than the surroundings (moving people, waves) the merge keeps a single frame's
+// grain, at every scale: noise_even.comp's 1-scale bilateral cannot reach its coarse blotches. Here a decimated Laplacian
+// pyramid (B3 5-tap down, (1 6 1)/8 | (0 4 4)/8 up) of luma L = G and colour C = wbR R - G, wbB B - G (the merged image is
+// already in that white-balanced split) is evened band by band (l = 0 .. 5, about 1 .. 32 px):
+//   A = mean of w^2 over the 2 x 2 band coefficients under a level l + 1 pixel, E = 5 x 5 B3 mean of A (local energy)
+//   n(m) = v (c1_l m + c0_l)   band noise energy at relative variance m (1 = one frame, 1 / N = N frames fully merged);
+//                              v = one pixel's single-frame variance at level l + 1 (luma a L + b; colour
+//                              (v(X') + v(L)) / 1.6, v(X') = k a X' + k^2 b, k = the channel's white balance gain).
+//                              c1, c0: measured on this merge (synthetic static bursts, all frames rejected vs merged,
+//                              1x and 2x tables): unlike rawr's kernel merge, our colour noise peaks in bands 1-2.
+//   m = 1 / Neff from noise_acc (luma / colour), on cells of 4 s px; m_ref = the clean neighbours' level (min over
+//       +-16 ref cells of 8 s px, gaussian sigma 8 cells)
+//   T = min(m, TARGET, TOL m_ref)        within TOL of the clean neighbours and under the target nothing changes;
+//                                        the targets also cap a few-frame burst everywhere (luma ~4 frames, colour ~12)
+//   S = max(E - n(m), 0), a = sqrt((S + n(T)) / (S + n(m)))   noise scaled to the target, detail above it kept
+// a is smoothed (5 x 5 B3) and floored at GMIN; luma band 5 is kept. Rebuilt as corrections D_l = up(D_{l+1}) + (a_l - 1) w_l,
+// so only the pyramid G_1..6, two gain planes and two correction planes are needed: all in the scratch buffer (den after the
+// divide, 12 B / px; this needs ~10.5). Energies are stored as RMS in fp16 (a dark band energy ~1e-8 underflows fp16).
+//   op 0: m cells (L, C)          op 1: ref cells = mean of 2 x 2 m cells (-> refA)
+//   op 2 / 3: min +-16, x / y     op 4 / 5: gaussian, x / y      (refA -> refB -> refA)
+//   op 6 (level l >= 1): G_l = down(G_{l-1}) and A_{l-1} on the grid of level l (shared tiles)
+//   op 8 (level l): raw gains of band l (grid l + 1)                op 9 (level l): smoothed gains (floored)
+//   op 10 (level l = 5 .. 0): D_l; l = 0 adds D_0 to the image in place
+// Push: width/height = output size, tileSize = cell size (4 s), alpha/beta = green noise model (normalised raw),
+// level, mode = op, pad[0..1] = guide w/h, pad[2..3] = wbR/wbB bits, pad[4] = table (0: 1x, 1: 2x),
+// pad[5..8] = TARGET, TARGET_C, TOL, GMIN bits, scale = merge scale.
+// Buffers: 0 = image (3 floats / px: C_R, L, C_B), 1 = noise_acc (vec4 per guide px), 2 = scratch (uints), 3 = cells (vec2).
+layout(local_size_x = 16, local_size_y = 16) in;
+struct HmsrPush {
+  uint width; uint height; uint pixelCount; uint tileCount;
+  uint level; uint tileSize; float scale;
+  float alpha; float beta; float robustness; uint mode;
+  uint pad[21];
+};
+layout(push_constant) uniform Push { HmsrPush p; };
+layout(set = 0, binding = 0) buffer Img { float img_[]; };
+layout(set = 0, binding = 1) readonly buffer Acc { vec4 acc_[]; };
+layout(set = 0, binding = 2) buffer Scratch { uint s_[]; };
+layout(set = 0, binding = 3) buffer Cells { vec2 cell_[]; };
+
+const int NB = 6;
+// c1, c0 per band: luma, colour; 1x then 2x (tools: synth.py + bands.py on 33TJ-sized bursts, 2026-12-02)
+const float C1L[12] = float[12](0.604, 0.1226, 0.0216, 0.00493, 0.00158, 0.0004,
+                                0.2516, 0.301, 0.0917, 0.0196, 0.00468, 0.0015);
+const float C0L[12] = float[12](0.0956, 0.0034, 0.00062, 0.00017, 0.00006, 0.00002,
+                                0.00444, 0.0040, 0.00353, 0.00118, 0.0003, 0.0001);
+const float C1C[12] = float[12](0.0389, 0.0693, 0.0394, 0.0128, 0.0033, 0.00086,
+                                0.00278, 0.01406, 0.0401, 0.0326, 0.0122, 0.0033);
+const float C0C[12] = float[12](0.0091, 0.0042, 0.0013, 0.0004, 0.00017, 0.00004,
+                                0.00032, 0.00154, 0.00168, 0.0008, 0.00031, 0.00017);
+const float B3[5] = float[5](1.0 / 16.0, 4.0 / 16.0, 6.0 / 16.0, 4.0 / 16.0, 1.0 / 16.0);
+const int REF_R = 16, GAUSS_R = 24;
+// shared tiles as packed half rgb (fused down + energy: fine 40 x 40, horizontal 40 x 18, coarse 18 x 18; rebuild: 3 x 10 x 10)
+#ifdef SRP_V_DOWN
+shared uvec2 sT[1600];
+shared uvec2 sH[720];
+shared uvec2 sU[324];
+#elif defined(SRP_V_UP)
+shared uvec2 sT[300];
+#endif
+const float GAUSS_S = 8.0;
+
+ivec2 lvl(int l) { return ivec2((int(p.width) + (1 << l) - 1) >> l, (int(p.height) + (1 << l) - 1) >> l); }
+int area(int l) { ivec2 s = lvl(l); return s.x * s.y; }
+int atlasOff(int l) { int o = 0; for (int j = 1; j < l; ++j) o += area(j); return o; }   // level l >= 1
+int atlasTotal() { return atlasOff(NB + 1); }
+// regions (uvec2 units): pyramid, gain plane X, gain plane Y, corrections of odd levels, of even levels
+int baseX() { return atlasTotal(); }
+int baseY() { return 2 * atlasTotal(); }
+int baseD(int l) { return 3 * atlasTotal() + ((l & 1) == 1 ? 0 : area(1)); }
+
+uvec2 pk(vec3 v) { return uvec2(packHalf2x16(v.xy), packHalf2x16(vec2(v.z, 0.0))); }
+vec3 uk(uvec2 u) { return vec3(unpackHalf2x16(u.x), unpackHalf2x16(u.y).x); }
+vec3 ld(int i) { return uk(uvec2(s_[2 * i], s_[2 * i + 1])); }
+void st(int i, vec3 v) { uvec2 u = pk(v); s_[2 * i] = u.x; s_[2 * i + 1] = u.y; }
+
+// pyramid level l at q (clamped); level 0 = the image as (L, C_R, C_B)
+vec3 G(int l, ivec2 q) {
+  ivec2 n = lvl(l);
+  q = clamp(q, ivec2(0), n - 1);
+  if (l == 0) { int i = 3 * (q.y * n.x + q.x); return vec3(img_[i + 1], img_[i], img_[i + 2]); }
+  return ld(atlasOff(l) + q.y * n.x + q.x);
+}
+vec3 planeAt(int base, int l, ivec2 q) {   // a plane laid out like the pyramid (gain planes: band l at grid l + 1)
+  ivec2 n = lvl(l);
+  q = clamp(q, ivec2(0), n - 1);
+  return ld(base + atlasOff(l) + q.y * n.x + q.x);
+}
+vec3 Dat(int l, ivec2 q) { ivec2 n = lvl(l); q = clamp(q, ivec2(0), n - 1); return ld(baseD(l) + q.y * n.x + q.x); }
+vec3 upW(int f) { return (f & 1) == 0 ? vec3(0.125, 0.75, 0.125) : vec3(0.0, 0.5, 0.5); }
+vec3 upG(int lc, ivec2 f) {   // expansion of level lc at fine position f (level lc - 1)
+  vec3 wx = upW(f.x), wy = upW(f.y), s = vec3(0.0);
+  ivec2 t = (f >> 1) - 1;
+  [[unroll]] for (int j = 0; j < 3; ++j) [[unroll]] for (int i = 0; i < 3; ++i)
+    if (wx[i] * wy[j] != 0.0) s += wx[i] * wy[j] * G(lc, t + ivec2(i, j));
+  return s;
+}
+vec3 upD(int lc, ivec2 f) {
+  vec3 wx = upW(f.x), wy = upW(f.y), s = vec3(0.0);
+  ivec2 t = (f >> 1) - 1;
+  [[unroll]] for (int j = 0; j < 3; ++j) [[unroll]] for (int i = 0; i < 3; ++i)
+    if (wx[i] * wy[j] != 0.0) s += wx[i] * wy[j] * Dat(lc, t + ivec2(i, j));
+  return s;
+}
+
+ivec2 mCells() { int cs = int(p.tileSize); return ivec2((int(p.width) + cs - 1) / cs, (int(p.height) + cs - 1) / cs); }
+ivec2 rCells() { ivec2 m = mCells(); return (m + 1) / 2; }
+int refBase(bool b) { ivec2 m = mCells(), r = rCells(); return m.x * m.y + (b ? r.x * r.y : 0); }
+vec2 cellAt(vec2 fpos, bool ref) {   // bilinear on the m grid (cells of tileSize px) or the ref grid (2 x that)
+  float cs = float(p.tileSize) * (ref ? 2.0 : 1.0);
+  ivec2 n = ref ? rCells() : mCells();
+  int base = ref ? refBase(false) : 0;
+  vec2 u = fpos / cs - 0.5, b = floor(u), f = u - b;
+  ivec2 lo = clamp(ivec2(b), ivec2(0), n - 1), hi = clamp(ivec2(b) + 1, ivec2(0), n - 1);
+  vec2 a = mix(cell_[base + lo.y * n.x + lo.x], cell_[base + lo.y * n.x + hi.x], f.x);
+  vec2 c = mix(cell_[base + hi.y * n.x + lo.x], cell_[base + hi.y * n.x + hi.x], f.x);
+  return mix(a, c, f.y);
+}
+vec4 accAt(vec2 q) {
+  uint gw = p.pad[0], gh = p.pad[1];
+  q = clamp(q, vec2(0.0), vec2(float(gw - 1u), float(gh - 1u)));
+  uvec2 lo = uvec2(q), hi = min(lo + 1u, uvec2(gw - 1u, gh - 1u));
+  vec2 f = q - vec2(lo);
+  return mix(mix(acc_[lo.y * gw + lo.x], acc_[lo.y * gw + hi.x], f.x),
+             mix(acc_[hi.y * gw + lo.x], acc_[hi.y * gw + hi.x], f.x), f.y);
+}
+float noiseE(float c1, float c0, float m, float v) { return v * (c1 * m + c0); }
+
+void main() {
+  ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+  uint op = p.mode;
+  int l = int(p.level);
+#ifdef SRP_V_CELLS
+  if (op == 0u) {   // m cells
+    ivec2 n = mCells();
+    if (any(greaterThanEqual(q, n))) return;
+    float cs = float(p.tileSize);
+    vec4 a = accAt((vec2(q) + 0.5) * cs / p.scale * 0.5 - 0.5);   // the cell centre (a cell spans ~2 guide px)
+    float nL = a.y > 0.0 ? a.x * a.x / a.y : 0.0, nC = a.w > 0.0 ? a.z * a.z / a.w : 0.0;
+    cell_[q.y * n.x + q.x] = vec2(nL > 0.0 ? clamp(1.0 / nL, 1.0 / 64.0, 1.0) : 1.0, nC > 0.0 ? clamp(1.0 / nC, 1.0 / 64.0, 1.0) : 1.0);
+    return;
+  }
+  if (op <= 5u) {   // ref grid
+    ivec2 n = rCells(), mn = mCells();
+    if (any(greaterThanEqual(q, n))) return;
+    int ra = refBase(false), rb = refBase(true);
+    if (op == 1u) {
+      vec2 s = vec2(0.0);
+      [[unroll]] for (int j = 0; j < 2; ++j) [[unroll]] for (int i = 0; i < 2; ++i) {
+        ivec2 c = min(2 * q + ivec2(i, j), mn - 1);
+        s += cell_[c.y * mn.x + c.x];
+      }
+      cell_[ra + q.y * n.x + q.x] = 0.25 * s;
+      return;
+    }
+    ivec2 d = (op == 2u || op == 4u) ? ivec2(1, 0) : ivec2(0, 1);
+    bool fromA = op == 2u || op == 4u;
+    int src = fromA ? ra : rb, dst = fromA ? rb : ra;
+    vec2 v;
+    if (op <= 3u) {
+      v = vec2(1e30);
+      for (int k = -REF_R; k <= REF_R; ++k) { ivec2 t = clamp(q + k * d, ivec2(0), n - 1); v = min(v, cell_[src + t.y * n.x + t.x]); }
+    } else {
+      vec2 s = vec2(0.0); float ws = 0.0;
+      for (int k = -GAUSS_R; k <= GAUSS_R; ++k) {
+        ivec2 t = clamp(q + k * d, ivec2(0), n - 1);
+        float wk = exp(-0.5 * float(k * k) / (GAUSS_S * GAUSS_S));
+        s += wk * cell_[src + t.y * n.x + t.x]; ws += wk;
+      }
+      v = s / ws;
+    }
+    cell_[dst + q.y * n.x + q.x] = v;
+    return;
+  }
+#endif
+#ifdef SRP_V_DOWN
+  if (op == 6u) {   // fused: G_l = down(G_{l-1}) and A_{l-1} (RMS, plane X) on the grid of level l; 16 x 16 outputs per group
+    ivec2 n = lvl(l), nf = lvl(l - 1);
+    ivec2 wo = ivec2(gl_WorkGroupID.xy) * 16, lid = ivec2(gl_LocalInvocationID.xy);
+    int tid = int(gl_LocalInvocationIndex);
+    ivec2 f0 = 2 * wo - 4;                                   // fine tile 40 x 40
+    for (int i = tid; i < 1600; i += 256) sT[i] = pk(G(l - 1, f0 + ivec2(i % 40, i / 40)));
+    barrier();
+    for (int i = tid; i < 720; i += 256) {                   // horizontal: 40 rows x 18 coarse columns
+      int row = i / 18, cc = i % 18;
+      int cx = clamp(wo.x - 1 + cc, 0, n.x - 1) * 2 - 2 - f0.x;
+      vec3 r = vec3(0.0);
+      [[unroll]] for (int k = 0; k < 5; ++k) r += B3[k] * uk(sT[row * 40 + cx + k]);
+      sH[i] = pk(r);
+    }
+    barrier();
+    for (int i = tid; i < 324; i += 256) {                   // vertical: G_l on [wo - 1, wo + 17) (clamped)
+      int rr = i / 18, cc = i % 18;
+      int cy = clamp(wo.y - 1 + rr, 0, n.y - 1) * 2 - 2 - f0.y;
+      vec3 r = vec3(0.0);
+      [[unroll]] for (int k = 0; k < 5; ++k) r += B3[k] * uk(sH[(cy + k) * 18 + cc]);
+      sU[i] = pk(r);
+    }
+    barrier();
+    ivec2 c = wo + lid;
+    if (any(greaterThanEqual(c, n))) return;
+    st(atlasOff(l) + c.y * n.x + c.x, uk(sU[(lid.y + 1) * 18 + lid.x + 1]));
+    vec3 a = vec3(0.0);
+    [[unroll]] for (int j = 0; j < 2; ++j) [[unroll]] for (int i = 0; i < 2; ++i) {
+      ivec2 f = min(2 * c + ivec2(i, j), nf - 1);
+      vec3 wx = upW(f.x), wy = upW(f.y), u = vec3(0.0);
+      ivec2 t = (f >> 1) - 1 - (wo - 1);
+      [[unroll]] for (int jj = 0; jj < 3; ++jj) [[unroll]] for (int ii = 0; ii < 3; ++ii)
+        if (wx[ii] * wy[jj] != 0.0) u += wx[ii] * wy[jj] * uk(sU[(t.y + jj) * 18 + t.x + ii]);
+      vec3 w = uk(sT[(f.y - f0.y) * 40 + f.x - f0.x]) - u;
+      a += w * w;
+    }
+    st(baseX() + atlasOff(l) + c.y * n.x + c.x, sqrt(0.25 * a));
+    return;
+  }
+#endif
+#ifdef SRP_V_GAIN
+  if (op == 8u) {   // raw gains of band l on grid l + 1 -> plane Y
+    int lc = l + 1;
+    ivec2 n = lvl(lc);
+    if (any(greaterThanEqual(q, n))) return;
+    vec3 e = vec3(0.0);
+    [[unroll]] for (int j = 0; j < 5; ++j) {
+      vec3 r = vec3(0.0);
+      [[unroll]] for (int i = 0; i < 5; ++i) { vec3 s = planeAt(baseX(), lc, q - 2 + ivec2(i, j)); r += B3[i] * s * s; }
+      e += B3[j] * r;
+    }
+    vec2 fpos = (vec2(q) + 0.5) * float(1 << lc);
+    vec2 m = max(cellAt(fpos, false), vec2(1e-4));
+    vec2 mref = uintBitsToFloat(p.pad[7]) * max(cellAt(fpos, true), vec2(1e-4));
+    vec2 T = vec2(min(min(m.x, uintBitsToFloat(p.pad[5])), mref.x), min(min(m.y, uintBitsToFloat(p.pad[6])), mref.y));
+    vec3 g = G(lc, q);   // (L, C_R, C_B)
+    float kr = uintBitsToFloat(p.pad[2]), kb = uintBitsToFloat(p.pad[3]);
+    float vL = p.alpha * max(g.x, 0.0) + p.beta;
+    float vR = kr * p.alpha * max(g.y + g.x, 0.0) + kr * kr * p.beta;
+    float vB = kb * p.alpha * max(g.z + g.x, 0.0) + kb * kb * p.beta;
+    int t = (p.pad[4] != 0u ? NB : 0) + l;
+    vec3 nM = vec3(noiseE(C1L[t], C0L[t], m.x, vL), noiseE(C1C[t], C0C[t], m.y, (vR + vL) / 1.6), noiseE(C1C[t], C0C[t], m.y, (vB + vL) / 1.6));
+    vec3 nT = vec3(noiseE(C1L[t], C0L[t], T.x, vL), noiseE(C1C[t], C0C[t], T.y, (vR + vL) / 1.6), noiseE(C1C[t], C0C[t], T.y, (vB + vL) / 1.6));
+    vec3 gN = vec3(uintBitsToFloat(p.pad[10]), uintBitsToFloat(p.pad[11]), uintBitsToFloat(p.pad[11]));   // noise gains (L, C)
+    nM *= gN;
+    nT = nM * vec3(T.x / m.x, T.y / m.y, T.y / m.y);   // rawr: the noise part scaled by T / m
+    vec3 S = max(e - nM, vec3(0.0));
+    vec3 a = sqrt(clamp((S + nT) / max(S + nM, vec3(1e-30)), 0.0, 1.0));
+    if (l == NB - 1) a.x = 1.0;
+    // Near clipping the colour differences are clipping, not noise (and white water / lamps must stay as merged).
+    float hiCh = max(g.x, max(g.y + g.x, g.z + g.x) / max(min(kr, kb), 1.0));
+    a = mix(a, vec3(1.0), smoothstep(0.75, 0.92, hiCh));
+    st(baseY() + atlasOff(lc) + q.y * n.x + q.x, a);
+    return;
+  }
+  if (op == 9u) {   // smoothed, floored gains -> plane X
+    int lc = l + 1;
+    ivec2 n = lvl(lc);
+    if (any(greaterThanEqual(q, n))) return;
+    vec3 a = vec3(0.0);
+    [[unroll]] for (int j = 0; j < 5; ++j) {
+      vec3 r = vec3(0.0);
+      [[unroll]] for (int i = 0; i < 5; ++i) r += B3[i] * planeAt(baseY(), lc, q - 2 + ivec2(i, j));
+      a += B3[j] * r;
+    }
+    st(baseX() + atlasOff(lc) + q.y * n.x + q.x, max(a, vec3(uintBitsToFloat(p.pad[8]))));
+    return;
+  }
+#endif
+#ifdef SRP_V_UP
+  // op 10: D_l = up(D_{l+1}) + (a_l - 1) w_l, from a shared 10 x 10 coarse tile of G_{l+1}, D_{l+1}, a_l
+  ivec2 n = lvl(l), nc = lvl(l + 1);
+  ivec2 wo = ivec2(gl_WorkGroupID.xy) * 16;
+  ivec2 c0 = (wo >> 1) - 1;
+  int tid = int(gl_LocalInvocationIndex);
+  if (tid < 100) {
+    ivec2 cq = c0 + ivec2(tid % 10, tid / 10);
+    sT[tid] = pk(G(l + 1, cq));
+    sT[100 + tid] = l < NB - 1 ? pk(Dat(l + 1, cq)) : uvec2(0u);
+    sT[200 + tid] = pk(planeAt(baseX(), l + 1, cq));
+  }
+  barrier();
+  if (any(greaterThanEqual(q, n))) return;
+  vec3 wx = upW(q.x), wy = upW(q.y), ug = vec3(0.0), ud = vec3(0.0);
+  ivec2 t = (q >> 1) - 1 - c0;
+  [[unroll]] for (int jj = 0; jj < 3; ++jj) [[unroll]] for (int ii = 0; ii < 3; ++ii) {
+    float wgt = wx[ii] * wy[jj];
+    if (wgt != 0.0) { int k = (t.y + jj) * 10 + t.x + ii; ug += wgt * uk(sT[k]); ud += wgt * uk(sT[100 + k]); }
+  }
+  vec3 w = G(l, q) - ug;
+  vec2 u = (vec2(q) + 0.5) * 0.5 - 0.5, bb = floor(u), f = u - bb;
+  int g0 = 200 + (int(bb.y) - c0.y) * 10 + int(bb.x) - c0.x;
+  vec3 a = mix(mix(uk(sT[g0]), uk(sT[g0 + 1]), f.x), mix(uk(sT[g0 + 10]), uk(sT[g0 + 11]), f.x), f.y);
+  vec3 d = (a - 1.0) * w + ud;
+  if (l > 0) { st(baseD(l) + q.y * n.x + q.x, d); return; }
+  int i = 3 * (q.y * n.x + q.x);
+  if (p.pad[9] != 0u) {   // debug: (C_R, L, C_B) = (m colour, m luma, m_ref luma)
+    vec2 fp = vec2(q) + 0.5;
+    img_[i] = cellAt(fp, false).y; img_[i + 1] = cellAt(fp, false).x; img_[i + 2] = cellAt(fp, true).x;
+    return;
+  }
+  vec3 cc = vec3(img_[i], img_[i + 1], img_[i + 2]);
+  if (any(isnan(cc)) || any(isinf(cc)) || any(isnan(d)) || any(isinf(d))) return;
+  img_[i] = cc.x + d.y; img_[i + 1] = cc.y + d.x; img_[i + 2] = cc.z + d.z;
+#endif
+}

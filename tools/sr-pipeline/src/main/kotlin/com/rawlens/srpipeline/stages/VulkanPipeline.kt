@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
 package com.rawlens.srpipeline.stages
 
 import com.rawlens.srpipeline.SrpBridge
@@ -67,19 +69,72 @@ object VulkanPipeline {
     internal val halfStorage: Boolean get() = (System.getenv("SRP_HALF") ?: System.getProperty("srpipeline.half")) != "0" &&
         System.getProperty("srpipeline.half") != "false"
     /** fp16 RAW images as well (default off: they feed alignment; SRP_HALF_RAW=1 to enable). */
+    /**
+     * Device-address shaders even when every buffer fits a descriptor (SRP_BDA=1 / -Dsrpipeline.bda=true; the
+     * native context reads SRP_BDA too): tests the Adreno path on desktop. Normally chosen by size.
+     */
+    internal val forceBda: Boolean get() = (System.getenv("SRP_BDA") ?: System.getProperty("srpipeline.bda")).let { it == "1" || it == "true" }
     /** Packed fp16 merge accumulators (default on; SRP_HALF_ACC=0 / -Dsrpipeline.halfAcc=false off). */
     internal val halfAcc: Boolean get() = (System.getenv("SRP_HALF_ACC") ?: System.getProperty("srpipeline.halfAcc")).let { it != "0" && it != "false" }
     /** Kernel-regression green in merge_app instead of per-frame cubic green (A/B; SRP_GREEN_KERNEL=1). */
-    internal val greenKernel: Boolean get() = (System.getenv("SRP_GREEN_KERNEL") ?: System.getProperty("srpipeline.greenKernel")) == "1"
+    internal val greenKernelOverride: Boolean? get() = when (System.getenv("SRP_GREEN_KERNEL") ?: System.getProperty("srpipeline.greenKernel")) {
+        "1" -> true; "0" -> false; else -> null
+    }
     /** Rexturation detail fit in MobileMerge at 1x (SRP_REXTURE=1 / -Dsrpipeline.rexture=1). */
     internal val rexture: Boolean get() = (System.getenv("SRP_REXTURE") ?: System.getProperty("srpipeline.rexture")) == "1"
+    /**
+     * Multi-scale grain evening (pyr_even.comp, rawr rx_even idea) in place of noise_even's 1-scale bilateral
+     * (SRP_PYR_EVEN=0 / -Dsrpipeline.pyrEven=0 old pass). Targets: SRP_EVEN_T=luma,colour,tol,gmin.
+     */
+    internal val pyrEven: Boolean get() = (System.getenv("SRP_PYR_EVEN") ?: System.getProperty("srpipeline.pyrEven")).let { it != "0" && it != "false" }
+    internal val evenTargets: FloatArray get() = (System.getenv("SRP_EVEN_T") ?: System.getProperty("srpipeline.evenT"))
+        ?.split(',')?.map { it.toFloat() }?.toFloatArray()?.takeIf { it.size == 4 } ?: floatArrayOf(0.25f, 0.04f, 1.25f, 0.3f)
+    /**
+     * rob_test sigma^2 = min(reference variance, max(frame variance, K x noise floor)) (rawr rx_robust's min rule,
+     * gated so noise alone does not lower it); SRP_ROB_MINVAR=K, 0 = reference only (default 0: over-rejected partly moving areas on 33TJ).
+     */
+    /** Block-match prior ratio (SRP_BM_PRIOR, 0 = off): a far minimum replaces the one within 1 px of the coarser level's
+     *  estimate only below this fraction of its cost (rawr's repeating-texture rule). */
+    /** Diffusion regularisation of the finest flow (SRP_FLOW_REG=1; default off). Built for KernelNet (removed): it blends two
+     *  independent motions into wrong in-between shifts along their boundary (33TJ plate beside the hair: 3-15 px off,
+     *  ghost letters), and rawr keeps the measured finest flow too. Off: plate sharp, moving-area coarse chroma lower. */
+    internal val flowRegularize: Boolean get() = System.getenv("SRP_FLOW_REG") == "1"
+    /** flow_cand margin (SRP_FLOW_CAND; < 0 = off): a coarse neighbour's motion replaces the bilinear start of a fine tile
+     *  when it costs below (1 - margin) x the bilinear guess's cost. */
+    internal val flowCandMargin: Float get() = System.getenv("SRP_FLOW_CAND")?.toFloatOrNull() ?: 0.05f
+    /** Rexturation step gated by support x texture (SRP_REX_TEXGATE, default on; 0 = max(support, texture)). */
+    internal val rextureTexGate: Boolean get() = System.getenv("SRP_REX_TEXGATE") != "0"
+    /** Texture-gated Rexturation: share of the step kept on flat areas (SRP_REX_FLOOR). */
+    internal val rextureFloor: Float get() = System.getenv("SRP_REX_FLOOR")?.toFloatOrNull() ?: 0.35f
+    /** Align on the half-res Bayer-quad grey (SRP_HALF_ALIGN / srpipeline.halfAlign, 0 = full-res FIR grey): HDR+ and
+     *  Wronski align at half resolution; all alignment levels are 4x smaller, finest tile 8 = the same 16 px grid. */
+    internal val halfAlign: Boolean get() = (System.getenv("SRP_HALF_ALIGN") ?: System.getProperty("srpipeline.halfAlign")) == "1"
+    internal val bmPriorRatio: Float get() = System.getenv("SRP_BM_PRIOR")?.toFloatOrNull() ?: 0.25f
+    internal val robMinVarK: Float get() = (System.getenv("SRP_ROB_MINVAR") ?: System.getProperty("srpipeline.robMinVar"))?.toFloatOrNull() ?: 2f
+    /** rob_test: moving + textured tiles judged this much stricter (rawr s 1.5 -> 1.0); SRP_ROB_TEX=1 = off (default: off; over-rejected partly moving areas on 33TJ, coarse chroma +25 %). */
+    internal val robTexStrict: Float get() = (System.getenv("SRP_ROB_TEX") ?: System.getProperty("srpipeline.robTex"))?.toFloatOrNull() ?: 1f
+    /** Robustness opening (3x3 max then 7x7 min) instead of the 5x5 min; SRP_ROB_OPEN=0 = old. */
+    internal val robOpen: Boolean get() = (System.getenv("SRP_ROB_OPEN") ?: System.getProperty("srpipeline.robOpen")).let { it != "0" && it != "false" }
+    /**
+     * Few-frame fallback Neff range (ref_fallback.comp, rawr rx_finalize: smoothstep(1, 3, neff)); SRP_FB=lo,hi, SRP_FB=0 off.
+     */
+    internal val fallbackRange: Pair<Float, Float>? get() = (System.getenv("SRP_FB") ?: System.getProperty("srpipeline.fb") ?: "1,3")
+        .let { v -> if (v == "0" || v == "off") null else v.split(",").map { it.toFloat() }.let { it[0] to it[1] } }
     internal val halfRaw: Boolean get() = (System.getenv("SRP_HALF_RAW") ?: System.getProperty("srpipeline.halfRaw")) == "1"
     internal val dumpDir: String? get() = (System.getenv("SRP_R_DUMP") ?: System.getProperty("srpipeline.rDump"))?.takeIf { it.isNotEmpty() }
 
 
     /** Modules of the [MobileMerge] path. */
     class MobileSpirvs(private val modules: Map<String, ByteArray>, private val halfModules: Map<String, ByteArray> = emptyMap(),
-                       private val accModules: Map<String, ByteArray> = emptyMap()) {
+                       private val accModules: Map<String, ByteArray> = emptyMap(),
+                       private val bdaModules: Map<String, ByteArray> = emptyMap()) {
+        /**
+         * Device-address twin (`_b`, or `_ab` with packed accumulators) of [name]: reaches the output-sized
+         * buffers through push-constant addresses when they exceed maxStorageBufferRange (Adreno 128 MiB).
+         */
+        fun bda(name: String, packedAcc: Boolean = false): ByteArray? =
+            bdaModules[if (packedAcc && name in ACC_NAMES) name + "_a" else name]
+        fun hasBda(packedAcc: Boolean): Boolean = BDA_NAMES.all { it in bdaModules } && (!packedAcc || ACC_NAMES.all { it + "_a" in bdaModules })
         /** Packed-fp16-accumulator twin of [name] (merge_app, merge_app_ref, mfsr_divide), or null. */
         fun acc(name: String): ByteArray? = accModules[name]
         val hasAcc: Boolean get() = ACC_NAMES.all { it in accModules }
@@ -92,6 +147,8 @@ object VulkanPipeline {
         companion object {
             /** Shaders writing MobileMerge's quarter-res maps and RAW images: compiled again with -DSRP_HALF. */
             val ACC_NAMES = listOf("merge_app", "merge_app_ref", "mfsr_divide")
+            /** Shaders touching output-sized buffers: compiled again with -DSRP_BDA (srp:bda). */
+            val BDA_NAMES = listOf("merge_app", "merge_app_ref", "mfsr_divide", "mfsr_finish", "noise_even", "ca_warp", "rexture_fit")
             val HALF_NAMES = listOf("raw_image", "rob_means", "kern_cov", "ref_stats", "ref_hf", "rob_test", "rob_window", "kern_pre")
             private val NAMES = listOf("raw_image", "colour_diff", "kern_pre", "kern_cov", "ref_stats", "ref_hf", "motion_field",
                 "rob_means", "rob_test", "rob_window", "unblocker", "noise_acc_img", "grey_fir_img", "green_gather",
@@ -99,11 +156,13 @@ object VulkanPipeline {
                 "pyr_img", "hess_img", "flow_up", "align_l2_img", "align_l2_tie", "align_l2_tie64", "align_l1_img", "align_l1_tie", "ica_img")
             /** From SPIR-V by shader name. */
             /** Optional modules: loaded when present (rexture_fit: Rexturation). */
-            private val OPTIONAL = listOf("rexture_fit")
+            private val OPTIONAL = listOf("flow_cand", "grey_half_img", "rexture_fit", "pyr_even", "pyr_even_cells", "pyr_even_down", "pyr_even_gain", "pyr_even_up", "ref_fallback", "ref_fallback_demosaic", "ref_fallback_blend")
             fun load(asset: (String) -> ByteArray) = MobileSpirvs(NAMES.associateWith(asset) +
                 OPTIONAL.mapNotNull { n -> runCatching { asset(n) }.getOrNull()?.let { n to it } },
                 HALF_NAMES.mapNotNull { n -> runCatching { asset(n + "_h") }.getOrNull()?.let { n to it } }.toMap(),
-                ACC_NAMES.mapNotNull { n -> runCatching { asset(n + "_a") }.getOrNull()?.let { n to it } }.toMap())
+                ACC_NAMES.mapNotNull { n -> runCatching { asset(n + "_a") }.getOrNull()?.let { n to it } }.toMap(),
+                (BDA_NAMES.mapNotNull { n -> runCatching { asset(n + "_b") }.getOrNull()?.let { n to it } } +
+                    ACC_NAMES.mapNotNull { n -> runCatching { asset(n + "_ab") }.getOrNull()?.let { n + "_a" to it } }).toMap())
         }
     }
 
@@ -306,7 +365,7 @@ object VulkanPipeline {
 
     private fun runScoped(
         reference: () -> Array<FloatArray>,
-        comparisons: List<(ByteBuffer) -> Array<FloatArray>>,
+        decoders: List<(ByteBuffer) -> Array<FloatArray>>,
         config: PipelineConfig,
         handle: Long,
         alignSpirvs: AlignGpu.Spirvs,
@@ -320,6 +379,17 @@ object VulkanPipeline {
         comparisonsUseStaging: Boolean,
     ): ByteBuffer {
         require(handle != 0L) { "VulkanPipeline: null context handle" }
+        // Mixed exposures (a longer frame in the burst): each comparison is brought to the reference's exposure before
+        // alignment, robustness and the merge see it. Samples a longer frame clipped land at gain x white, below the
+        // reference's value there, so the robustness test rejects them instead of darkening highlights.
+        val comparisons = config.exposureGains?.let { gains ->
+            require(gains.size == decoders.size) { "VulkanPipeline: ${gains.size} exposure gains for ${decoders.size} comparisons" }
+            decoders.mapIndexed { i, decode ->
+                val g = gains[i]
+                if (!g.isFinite() || g <= 0f || kotlin.math.abs(g - 1f) < 1e-3f) decode
+                else { staging: ByteBuffer -> decode(staging).also { rows -> for (row in rows) for (x in row.indices) row[x] *= g } }
+            }
+        } ?: decoders
         require(!config.organicReconstruction) { "pooled polynomial reconstruction is currently a CPU prototype" }
         require(!config.mobilePolynomial || (config.bayer && config.colourDiff != null && spirvs.mergePolynomial != null)) {
             "mobile polynomial requires Bayer colour differences, Wronski and its dedicated shader"
@@ -897,7 +967,7 @@ object VulkanPipeline {
                     .order(java.nio.ByteOrder.LITTLE_ENDIAN).also { b -> for (r in estimatedFlow) for (v in r) { b.putFloat(v[0]); b.putFloat(v[1]) } }.array())
             }
             motionField?.let { field ->
-                timed("motionRegularize") { field.regularize(estimatedFlow, config.robustnessParams.mt) }
+                if (flowRegularize) timed("motionRegularize") { field.regularize(estimatedFlow, config.robustnessParams.mt) }
             }
             val flow = flowTransform?.invoke(frameNo, estimatedFlow) ?: estimatedFlow
             val ftx = flow[0].size
@@ -960,7 +1030,9 @@ object VulkanPipeline {
                 System.err.println("SRP_R frame $idx mean ${"%.3f".format(r.average())} rejected(<0.1) ${"%.1f".format(100.0 * r.count { it < 0.1f } / n)}%")
             }
             if (refEnergy > 0.0) {
-                val e = timed("sharpness") { FrameSharpness.energy(frame, sharpA, sharpB) }
+                // An exposure-scaled frame (gain g) has noise variance g a v + g^2 b: correct with its own model, not the reference's.
+                val g = config.exposureGains?.getOrNull(frameNo - 1) ?: 1f
+                val e = timed("sharpness") { FrameSharpness.energy(frame, sharpA * g, sharpB * g * g) }
                 val wBlur = FrameSharpness.weight(e, refEnergy, config.blurGamma)
                 println("sr-pipeline frame sharpness %.3f of reference -> weight %.3f".format(e / refEnergy, wBlur))
                 if (wBlur < 1f) {

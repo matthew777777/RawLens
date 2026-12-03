@@ -17,6 +17,9 @@ layout(set = 0, binding = 1) uniform highp sampler2D mov_;
 layout(set = 0, binding = 2) buffer Flow { vec2 flow[]; };
 layout(set = 0, binding = 3) readonly buffer Tie { uint tie_[]; };
 shared float part[9 * 256];
+// pad[10] = prior ratio bits (rawr rx_block_match_r4 kBmPriorRatio 0.25; 0 = off): repeating texture (plate text, grilles,
+// railings) has near-equal minima one period apart; the best shift within 1 px of the coarser level's estimate (the window
+// centre) is kept unless the global best costs below ratio x its cost. Our 33TJ plate tiles jumped 7 px (one letter) without it.
 void main() {
   const uint lid = gl_LocalInvocationID.x, R = p.pad[1], side = 2u * R + 1u, n = side * side, ts = p.tileSize;
   const int W = int(p.width), H = int(p.height);
@@ -45,6 +48,18 @@ void main() {
       float best = 1.0 / 0.0;
       uint bs = 0u;
       for (uint s = 0u; s < n; ++s) if (part[s * 256u] < best) { best = part[s * 256u]; bs = s; }
+      {
+        float ratio = uintBitsToFloat(p.pad[10]);
+        if (ratio > 0.0) {
+          float bestP = 3.402823466e+38; uint winP = R * side + R;
+          for (uint sy = R - 1u; sy <= R + 1u; ++sy) for (uint sx = R - 1u; sx <= R + 1u; ++sx) {
+            uint c = sy * side + sx; float e = part[c * 256u];
+            if (e < bestP) { bestP = e; winP = c; }
+          }
+          float bc;{ uint c = bs; bc = part[c * 256u]; }
+          if (winP != bs && !(bc < ratio * bestP)) { bs = winP; }
+        }
+      }
       flow[t] = vec2(f + ivec2(bs % side, bs / side) - int(R));
     }
     barrier();

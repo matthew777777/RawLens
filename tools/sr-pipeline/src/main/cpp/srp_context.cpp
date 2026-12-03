@@ -60,6 +60,14 @@ struct Context {
   VkDevice device = VK_NULL_HANDLE;
   uint32_t compute_family = 0;
   uint32_t subgroup_size = 0;
+  // maxStorageBufferRange: Adreno reports 128 MiB, so a whole-buffer descriptor on a bigger buffer
+  // (MFSR's output: 144 MB at 12 MP 1x, 576 MB at 2x) only reaches its first 128 MiB and the
+  // rest reads 0 / drops writes. Shaders reach such buffers through device addresses instead.
+  uint64_t max_storage_range = 0;
+  // Buffer device address enabled (only when the limit is small, or SRP_BDA=1 / debug.srp.bda=1):
+  // every buffer then carries SHADER_DEVICE_ADDRESS usage.
+  bool bda = false;
+  PFN_vkGetBufferDeviceAddress get_address = nullptr;
   char device_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE] = {};
   // Dispatch caches (lifetime/placement only: same SPIR-V, same order;
   // values bit-identical): interned stage modules, compiled pipelines per
@@ -223,6 +231,35 @@ Status Create(Context** out_ctx) {
   device_info.queueCreateInfoCount = 1;
   device_info.pQueueCreateInfos = &queue_info;
 
+  // Buffer device address (Vulkan 1.2 core): enabled only where descriptors cannot span the
+  // large MFSR buffers (maxStorageBufferRange < 1 GiB, e.g. Adreno's 128 MiB) or when forced
+  // for testing. Elsewhere the device is created exactly as before.
+  VkPhysicalDeviceProperties chosen_props{};
+  vkGetPhysicalDeviceProperties(chosen, &chosen_props);
+  bool force_bda = false;
+  if (const char* env = std::getenv("SRP_BDA")) force_bda = env[0] == '1';
+#ifdef __ANDROID__
+  {
+    char v[8] = {};
+    if (__system_property_get("debug.srp.bda", v) > 0) force_bda = v[0] == '1';
+  }
+#endif
+  VkPhysicalDeviceBufferDeviceAddressFeatures bda_features{};
+  bda_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES;
+  bool want_bda = false;
+  if (chosen_props.apiVersion >= VK_API_VERSION_1_2 &&
+      (force_bda || chosen_props.limits.maxStorageBufferRange < (1u << 30))) {
+    VkPhysicalDeviceFeatures2 f2{};
+    f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    f2.pNext = &bda_features;
+    vkGetPhysicalDeviceFeatures2(chosen, &f2);
+    want_bda = bda_features.bufferDeviceAddress == VK_TRUE;
+    bda_features.pNext = nullptr;
+    bda_features.bufferDeviceAddressCaptureReplay = VK_FALSE;
+    bda_features.bufferDeviceAddressMultiDevice = VK_FALSE;
+    if (want_bda) device_info.pNext = &bda_features;
+  }
+
   VkDevice device = VK_NULL_HANDLE;
   if (vkCreateDevice(chosen, &device_info, nullptr, &device) != VK_SUCCESS) {
     vkDestroyInstance(instance, nullptr);
@@ -249,6 +286,19 @@ Status Create(Context** out_ctx) {
   ctx->instance = instance;
   ctx->physical = chosen;
   ctx->device = device;
+  ctx->max_storage_range = chosen_props.limits.maxStorageBufferRange;
+  if (want_bda) {
+    ctx->get_address = reinterpret_cast<PFN_vkGetBufferDeviceAddress>(
+        vkGetDeviceProcAddr(device, "vkGetBufferDeviceAddress"));
+    if (ctx->get_address == nullptr)
+      ctx->get_address = reinterpret_cast<PFN_vkGetBufferDeviceAddress>(
+          vkGetDeviceProcAddr(device, "vkGetBufferDeviceAddressKHR"));
+    ctx->bda = ctx->get_address != nullptr;
+  }
+#ifdef __ANDROID__
+  __android_log_print(ANDROID_LOG_INFO, "srp-native", "maxStorageBufferRange %llu MiB, buffer device address %s",
+                      static_cast<unsigned long long>(ctx->max_storage_range >> 20), ctx->bda ? "on" : "off");
+#endif
   ctx->compute_family = compute_family;
   ctx->subgroup_size = static_cast<uint32_t>(subgroup.subgroupSize);
   for (size_t i = 0; i < sizeof(ctx->device_name); ++i) {
@@ -500,6 +550,7 @@ bool CreatePooled(Context* ctx, size_t nfloats, VkBuffer* out_buf,
   info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
   info.size = static_cast<VkDeviceSize>(nfloats) * 4;
   info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+  if (ctx->bda) info.usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
   info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
   VkBuffer buf = VK_NULL_HANDLE;
   if (vkCreateBuffer(ctx->device, &info, nullptr, &buf) != VK_SUCCESS) {
@@ -517,6 +568,10 @@ bool CreatePooled(Context* ctx, size_t nfloats, VkBuffer* out_buf,
   ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
   ai.allocationSize = req.size;
   ai.memoryTypeIndex = index;
+  VkMemoryAllocateFlagsInfo flags{};
+  flags.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO;
+  flags.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
+  if (ctx->bda) ai.pNext = &flags;
   VkDeviceMemory mem = VK_NULL_HANDLE;
   if (vkAllocateMemory(ctx->device, &ai, nullptr, &mem) != VK_SUCCESS ||
       vkBindBufferMemory(ctx->device, buf, mem, 0) != VK_SUCCESS) {
@@ -811,6 +866,7 @@ int64_t SrpCreateHostResident(Context* ctx, size_t nfloats) {
   info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
   info.size = static_cast<VkDeviceSize>(nfloats) * 4;
   info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+  if (ctx->bda) info.usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
   VkBuffer buf = VK_NULL_HANDLE;
   if (vkCreateBuffer(ctx->device, &info, nullptr, &buf) != VK_SUCCESS) return 0;
   VkMemoryRequirements req{};
@@ -831,6 +887,10 @@ int64_t SrpCreateHostResident(Context* ctx, size_t nfloats) {
   ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
   ai.allocationSize = req.size;
   ai.memoryTypeIndex = index;
+  VkMemoryAllocateFlagsInfo flags{};
+  flags.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO;
+  flags.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
+  if (ctx->bda) ai.pNext = &flags;
   VkDeviceMemory mem = VK_NULL_HANDLE;
   if (vkAllocateMemory(ctx->device, &ai, nullptr, &mem) != VK_SUCCESS ||
       vkBindBufferMemory(ctx->device, buf, mem, 0) != VK_SUCCESS) {
@@ -976,6 +1036,34 @@ Status SrpResidentBuffer(Context* ctx, int64_t handle, size_t min_floats,
   }
   *out = it->second.buf;
   return Status::kOk;
+}
+
+uint64_t SrpResidentAddress(Context* ctx, int64_t handle) {
+  if (ctx == nullptr || !ctx->bda || handle <= 0) return 0;
+  VkBuffer buf = VK_NULL_HANDLE;
+  {
+    std::lock_guard<std::mutex> lock(ctx->mutex);
+    auto it = ctx->resident.find(handle);
+    if (it == ctx->resident.end()) return 0;
+    buf = it->second.buf;
+  }
+  VkBufferDeviceAddressInfo info{};
+  info.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
+  info.buffer = buf;
+  return static_cast<uint64_t>(ctx->get_address(ctx->device, &info));
+}
+
+uint64_t SrpMaxStorageRange(Context* ctx) { return ctx == nullptr ? 0 : ctx->max_storage_range; }
+
+VkDeviceSize SrpDescriptorRange(Context* ctx, VkBuffer buf) {
+  // Whole buffer unless that exceeds the device limit (then the shader must use the address).
+  if (ctx == nullptr || ctx->max_storage_range >= 0xffffffffull) return VK_WHOLE_SIZE;
+  std::lock_guard<std::mutex> lock(ctx->mutex);
+  for (const auto& kv : ctx->resident)
+    if (kv.second.buf == buf)
+      return static_cast<uint64_t>(kv.second.nfloats) * 4 > ctx->max_storage_range
+          ? static_cast<VkDeviceSize>(ctx->max_storage_range) : VK_WHOLE_SIZE;
+  return VK_WHOLE_SIZE;
 }
 
 void Destroy(Context* ctx) {

@@ -90,6 +90,12 @@ VkCommandBuffer SrpBatchCommand(Context* ctx);
 Status SrpBatchSet(Context* ctx, VkDescriptorSetLayout layout, VkDescriptorSet* set);
 
 int64_t SrpCreateHostResident(Context* ctx, size_t nfloats);
+// Device address of a resident (0 unless buffer device address is on, see Context::bda).
+uint64_t SrpResidentAddress(Context* ctx, int64_t handle);
+// VkPhysicalDeviceLimits::maxStorageBufferRange.
+uint64_t SrpMaxStorageRange(Context* ctx);
+// Descriptor range for `buf`: VK_WHOLE_SIZE, or the device limit for a bigger resident.
+VkDeviceSize SrpDescriptorRange(Context* ctx, VkBuffer buf);
 const float* SrpMapResident(Context* ctx, int64_t handle, size_t nfloats);
 void SrpUnmapResident(Context* ctx, int64_t handle);
 

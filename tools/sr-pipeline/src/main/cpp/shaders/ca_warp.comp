@@ -1,5 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 #version 450
+// srp:bda - <name>_b.spv (_ab for the halfacc twin too): buffers larger than maxStorageBufferRange
+// (Adreno: 128 MiB; MFSR's output is 144 MB at 12 MP 1x, 576 MB at 2x) are reached through
+// device addresses in push words 24..29 (slot k = pad[13 + 2k], pad[14 + 2k]): a descriptor
+// would only cover the first 128 MiB and the rest of the image would read back black.
+#ifdef SRP_BDA
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer SrpFloats { float v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer SrpUints { uint v[]; };
+#define SRP_ADDR(k) uvec2(p.pad[13 + 2 * (k)], p.pad[14 + 2 * (k)])
+#endif
 // Lateral chromatic aberration correction on the merged output, in the
 // colour-difference domain (ch1 = G, ch0 = wbR - G, ch2 = wbB - G).
 // True R(p) = observed R(c + (p - c)(1 + kR)) (LateralCa.kt); with
@@ -19,8 +30,13 @@ struct HmsrPush {
 };
 layout(push_constant) uniform Push { HmsrPush p; };
 
+#ifndef SRP_BDA
 layout(set = 0, binding = 0) readonly buffer In { float in_[]; };
 layout(set = 0, binding = 1) writeonly buffer Out { float out_[]; };
+#else
+#define in_ (SrpFloats(SRP_ADDR(0)).v)
+#define out_ (SrpFloats(SRP_ADDR(1)).v)
+#endif
 
 // Bilinear sample of (ch c) + ch1 at output-space position q (clamped).
 float sampleSum(vec2 q, uint c) {

@@ -26,6 +26,9 @@ shared float refSq;
 // exact sums: several times the float error of 2 x 32 + 32 additions.
 const float TIE = 3e-6;
 const float TIE64 = 1e-4;   // 64 px tiles: plain sequential sums of 4096 terms
+// pad[10] = prior ratio bits (rawr rx_block_match_r4 kBmPriorRatio 0.25; 0 = off): repeating texture (plate text, grilles,
+// railings) has near-equal minima one period apart; the best shift within 1 px of the coarser level's estimate (the window
+// centre) is kept unless the global best costs below ratio x its cost. Our 33TJ plate tiles jumped 7 px (one letter) without it.
 void main() {
   const uint lid = gl_LocalInvocationID.x, r = p.pad[2], C = 2u * r + 1u, CC = C * C, T = p.tileSize;
   const vec2 inv = 1.0 / vec2(p.width, p.height);
@@ -52,6 +55,18 @@ void main() {
       for (uint c = 0u; c < CC; c++) {
         if (energy[c] < best) { second = best; best = energy[c]; bs = c; }
         else second = min(second, energy[c]);
+      }
+      {
+        float ratio = uintBitsToFloat(p.pad[10]);
+        if (ratio > 0.0) {
+          float bestP = 3.402823466e+38; uint winP = r * C + r;
+          for (uint sy = r - 1u; sy <= r + 1u; ++sy) for (uint sx = r - 1u; sx <= r + 1u; ++sx) {
+            uint c = sy * C + sx; float e = refSq + energy[c];
+            if (e < bestP) { bestP = e; winP = c; }
+          }
+          float bc;{ uint c = bs; bc = refSq + energy[c]; }
+          if (winP != bs && !(bc < ratio * bestP)) { bs = winP; second = 3.402823466e+38; best = energy[bs]; }
+        }
       }
       bool tie = !(second - best > (T > 32u ? TIE64 : TIE) * (refSq + best));
       tie_[t] = tie ? 1u : 0u;

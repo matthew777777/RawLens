@@ -103,6 +103,20 @@ class MergeMemoryDeviceTest {
 
         // `-e mergeMobile false` runs the staged MFSR path.
         System.setProperty("srpipeline.mobile", args.getString("mergeMobile") ?: "true")
+        // `-e mergeProfile true` prints MobileMerge's per-stage clock; `-e mergeScale 2` = 2x MFSR;
+        // `-e mergeRuns N` repeats the merge (first run includes pipeline creation).
+        if (args.getString("mergeProfile") == "true") System.setProperty("srpipeline.profile", "true")
+        // `-e srpProps a=1,b=2` sets srpipeline.a / srpipeline.b system properties (A/B switches without a rebuild).
+        args.getString("srpProps")?.split(',')?.filter { '=' in it }?.forEach { kv ->
+            System.setProperty("srpipeline." + kv.substringBefore('='), kv.substringAfter('='))
+        }
+        if (args.getString("mergeSync") == "true") System.setProperty("srpipeline.sync", "true")
+        val mfsrSettings = MfsrSettings(mfsrFullRes = args.getString("mergeScale") == "2")
+        // `-e mergeHalide true`: PhotonCamera Halide CPU aligner (needs -PhalideProbeLibraries at build time).
+        MfsrMerge.cpuMatcherForTest = if (args.getString("mergeHalide") == "true") {
+            { raw, width, height -> HalideAlignmentProbe.open(raw, width, height) }
+        } else null
+        val runs = args.getString("mergeRuns")?.toIntOrNull() ?: 1
 
         val handle = CrawReader.open(take.absolutePath)
         val nativeBufs = ArrayList<ByteBuffer>()
@@ -126,8 +140,11 @@ class MergeMemoryDeviceTest {
             when (mode) {
                 "mfsr" -> {
                     val ordered = checkNotNull(MfsrMerge.prepareDecoded(frames))
-                    val merged = measured("mfsr ${frames[0].width}x${frames[0].height} N=${ordered.size}") {
-                        MfsrMerge.mergeDecoded(context, ordered, MfsrSettings())
+                    for (run in 1 until runs) measured("mfsr warm$run ${frames[0].width}x${frames[0].height} N=${ordered.size} 2x=${mfsrSettings.mfsrFullRes}") {
+                        MfsrMerge.mergeDecoded(context, ordered, mfsrSettings)
+                    }?.release()
+                    val merged = measured("mfsr ${frames[0].width}x${frames[0].height} N=${ordered.size} 2x=${mfsrSettings.mfsrFullRes}") {
+                        MfsrMerge.mergeDecoded(context, ordered, mfsrSettings)
                     }
                     checkNotNull(merged) { "MFSR merge returned null" }
                     try {

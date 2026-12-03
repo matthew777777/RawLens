@@ -14,6 +14,8 @@
 // width/height = guide grid, tileSize = tile half.
 // pad: [0] lutN [1] t bits [2] S.3 on [3] s1 bits [4] noise correction
 //      [5] [6] tiles x, y [7] ghost mask on [8] [9] visibility a, b bits
+//      [10] min-variance rule K bits, 0 = off (means_.w = the frame's 3x3 variance sum)
+//      [11] textured-motion strictness bits (<= 1 = off)
 layout(local_size_x = 16, local_size_y = 16) in;
 struct HmsrPush {
   uint width; uint height; uint pixelCount; uint tileCount;
@@ -79,25 +81,38 @@ void main() {
   if (inside) {
     int cy = int(roundEven(ymov)), cx = int(roundEven(xmov));
     vec3 acc = vec3(0.0);
-    float wacc = 0.0;
+    float wacc = 0.0, vacc = 0.0;
     for (int dy = -1; dy <= 1; dy++) {
       int yy = clamp(cy + dy, 0, sz.y - 1);
       float vy = dogson_q(float(yy) - ymov);
       for (int dx = -1; dx <= 1; dx++) {
         int xx = clamp(cx + dx, 0, sz.x - 1);
         float weight = vy * dogson_q(float(xx) - xmov);
-        acc += texelFetch(means_, ivec2(xx, yy), 0).xyz * weight;
+        vec4 mv = texelFetch(means_, ivec2(xx, yy), 0);
+        acc += mv.xyz * weight;
+        vacc += mv.w * weight;
         wacc += weight;
       }
     }
     vec3 e = ref.xyz - acc / wacc;
     d = e.x * e.x + e.y * e.y + e.z * e.z;
+    // pad[10] = 1: sigma^2 from the lower of the reference's and the warped frame's local variance (rawr rx_robust):
+    // the reference's alone hid a textured object that moved off a flat background (merged as a ghost).
     float s = ref.w;
     if (p.pad[4] != 0u) {
       uint lutN = p.pad[0];
       uint idn = uint(int(roundEven(float(lutN - 1u) * clamp((ref.x + ref.y + ref.z) / 3.0, 0.0, 1.0))));
       float dnoise = lut[lutN + idn];
+      // pad[10] = K bits (0 = off): only a frame clearly flatter than K x the noise floor lowers sigma^2 (a plain min of
+      // two noisy variances biases low and the 5 x 5 minimum turned it into blocks of false rejection on flat areas).
+      float K = uintBitsToFloat(p.pad[10]);
+      if (K > 0.0) s = min(s, max(vacc / wacc, K * lut[idn]));
       s = max(s, lut[idn]);
+      // pad[11] = strictness bits (rawr rx_robust ROBUST_S1_TEXTURED): on moving tiles where the reference holds texture above
+      // its noise (3x3 variance over the floor, 1.0 .. 1.6), the test is stricter: a 3x3 mean test cannot see ripples or
+      // leaves a few px across, so misplaced copies were averaged into mush. Flat moving areas (sky, walls) are unchanged.
+      float strict = uintBitsToFloat(p.pad[11]);
+      if (strict > 1.0) d *= mix(1.0, strict, clamp(motionFraction, 0.0, 1.0) * smoothstep(1.0, 1.6, ref.w / max(lut[idn], 1e-20)));
       if (d > 0.0) { float shrink = d / (d + dnoise); d *= shrink * shrink; }
     }
     Rv = Sv * exp(-d / s) - uintBitsToFloat(p.pad[1]);

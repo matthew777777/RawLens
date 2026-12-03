@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
 package com.rawlens.srpipeline.stages
 
 /**
@@ -59,20 +61,37 @@ data class SrTuning(
     val weakEdgeNoise: Float = 0f,
     /** Anchor flat width to the untuned per-burst detail width. */
     val independentWidths: Boolean = false,
+    /**
+     * 1x "film" kernel (rawr Rexture's widths, measured on 33TJ 2026-12-02): k_detail 0.20, k_denoise 1.6, D 0.71 / 1.0,
+     * stretch 1.75, shrink 2, floor 0.25, no flat width; R/B 1.2x green; kernel-regression green. Each output pixel then takes
+     * about one sample per frame: the residual noise stays fine and uncorrelated (film-like grain) instead of 2 - 8 px colour
+     * blotches, and static texture keeps its crispness (road luma bands = rawr's). Overrides the scales above at 1x; 2x keeps them.
+     */
+    val filmKernel1x: Boolean = false,
 ) {
     companion object {
+        /** R/B kernel width relative to green with the 1x film kernel (rawr RB_WIDEN). */
+        const val FILM_RB_WIDEN = 1.4f   // 1.2 (rawr's number) left 1 px colour speckle 1.2-1.4x rawr in our units; 1.4 matches at +3 EV
         val APP_DEFAULT = SrTuning(
             kDetailScale = 0.85f,
             kDenoiseScale = 1.30f,
             independentWidths = true,
+            filmKernel1x = true,
         )
     }
 
     /** R/B width factor for an output [scale]. */
-    fun chromaScale(scale: Float): Float = if (scale > 1f) chromaScale2x else chromaScale1x
+    fun chromaScale(scale: Float): Float = if (scale > 1f) chromaScale2x else if (filmKernel1x) (System.getenv("SRP_RB_WIDEN")?.toFloatOrNull() ?: FILM_RB_WIDEN) else chromaScale1x
+
+    /** Kernel-regression green (merge_app pad[4]): the film kernel's green at 1x. */
+    fun greenKernel(scale: Float): Boolean = filmKernel1x && scale <= 1f
 
 
-    fun kernelParams(fin: BurstConfig.Final): KernelParams = KernelParams(
+    fun kernelParams(fin: BurstConfig.Final, scale: Float = 2f): KernelParams = if (filmKernel1x && scale <= 1f) KernelParams(
+        kDetail = 0.20f, kDenoise = System.getenv("SRP_FILM_KDEN")?.toFloatOrNull() ?: 3.2f,   // rawr 1.6; 3.2 = flat-area kernel 2x wider: 1 px luma noise -20 %, colour -50 %, edges keep the narrow cross-edge width (detail -1.5 %)
+        dTh = 0.71f, dTr = 1.0f, kStretch = 1.75f, kShrink = 2f,
+        kMin = 0.25f, weakEdgeNoise = weakEdgeNoise, flatSigma = 0f,
+    ) else KernelParams(
         kDetail = (fin.kDetail * kDetailScale).toFloat(),
         kDenoise = (fin.kDenoise * kDenoiseScale).toFloat(),
         dTh = (fin.dTh * dThScale).toFloat(),

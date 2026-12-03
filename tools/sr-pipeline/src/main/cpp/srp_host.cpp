@@ -262,3 +262,11 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_rawlens_srpipeline_SrpBridge_nativeC
 extern "C" JNIEXPORT void JNICALL Java_com_rawlens_srpipeline_SrpBridge_nativeFreeImage(JNIEnv*, jclass, jlong h, jlong image) {
   srp::SrpFreeImage(reinterpret_cast<srp::Context*>(h), image);
 }
+
+// Device address of a resident for shaders that reach buffers beyond maxStorageBufferRange (0 = off).
+extern "C" JNIEXPORT jlong JNICALL Java_com_rawlens_srpipeline_SrpBridge_nativeResidentAddress(JNIEnv*, jclass, jlong h, jlong res) {
+  return static_cast<jlong>(srp::SrpResidentAddress(reinterpret_cast<srp::Context*>(h), res));
+}
+extern "C" JNIEXPORT jlong JNICALL Java_com_rawlens_srpipeline_SrpBridge_nativeMaxStorageRange(JNIEnv*, jclass, jlong h) {
+  return static_cast<jlong>(std::min<uint64_t>(srp::SrpMaxStorageRange(reinterpret_cast<srp::Context*>(h)), INT64_MAX));
+}

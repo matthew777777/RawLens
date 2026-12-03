@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
 package com.rawlens.srpipeline.cli
 
 import com.rawlens.srpipeline.stages.BlackPedestal
@@ -122,7 +124,7 @@ private fun usage(): String = """
       --tune app|ipol|k=v,...
                      default app: app tuning (SrTuning), app kernels, robustness and colour difference;
                      ipol: IPOL CLI defaults (no colour difference); overrides on app tuning, keys kDetailScale kDenoiseScale
-                     dThScale dTrScale kStretch kShrink kMin t s1 s2 mt chromaScale1x chromaScale2x frameEqualize weakEdgeNoise independentWidths
+                     dThScale dTrScale kStretch kShrink kMin t s1 s2 mt chromaScale1x chromaScale2x frameEqualize weakEdgeNoise independentWidths filmKernel1x
       --noise-ab a,b own noise model var = a*x + b (normalised raw) instead of the DNG/Camera2 NoiseProfile
       --heap-budget-mb N
                      peak JVM heap-pool gate in MB; fails the run when exceeded
@@ -426,6 +428,11 @@ internal fun parseTune(spec: String): com.rawlens.srpipeline.stages.SrTuning {
                 1f -> true
                 else -> fail("--tune: independentWidths must be 0 or 1")
             })
+            "filmKernel1x" -> t.copy(filmKernel1x = when (v) {
+                0f -> false
+                1f -> true
+                else -> fail("--tune: filmKernel1x must be 0 or 1")
+            })
             "weakEdgeNoise" -> t.copy(weakEdgeNoise = v.takeIf { it in 0f..2f }
                 ?: fail("--tune: weakEdgeNoise must be in 0..2"))
             else -> fail("--tune: unknown key \"$k\"")
@@ -587,6 +594,13 @@ private fun merge(plan: Plan) {
     if (useMobile && tuning != null && System.getProperty("srpipeline.rexture") == null) {
         System.setProperty("srpipeline.rexture", if (plan.scale == 1f) "1" else "0")
     }
+    // Mixed exposures: each comparison is scaled to the reference's exposure time x ISO (SRP_EXPOSURE=0 = off).
+    val exposureGains = if (System.getenv("SRP_EXPOSURE") == "0") null else DngExposure.read(refPath)?.let { refExposure ->
+        comps.map { DngExposure.read(it)?.let { e -> (refExposure / e).toFloat() } ?: 1f }.toFloatArray()
+    }?.takeIf { g -> g.any { kotlin.math.abs(it - 1f) > 1e-3f } }
+    exposureGains?.forEachIndexed { i, g ->
+        if (kotlin.math.abs(g - 1f) > 1e-3f) println("sr-pipeline: ${comps[i].fileName} exposure gain %.4f (scaled to the reference)".format(g))
+    }
     val config = PipelineConfig(
         scale = plan.scale,
         bayer = true,
@@ -596,7 +610,7 @@ private fun merge(plan: Plan) {
         greyMethod = plan.grey,
         icaIterations = tuning?.icaIterations ?: PipelineConfig().icaIterations,
         alignV2 = plan.alignV2,
-        kernelParams = tuning?.kernelParams(fin) ?: KernelParams(
+        kernelParams = tuning?.kernelParams(fin, plan.scale) ?: KernelParams(
             kDetail = fin.kDetail.toFloat(),
             kDenoise = fin.kDenoise.toFloat(),
             dTh = fin.dTh.toFloat(),
@@ -619,6 +633,8 @@ private fun merge(plan: Plan) {
         lateralCa = plan.lateralCa,
         ghostGrow = plan.ghostGrow,
         blurGamma = plan.blurGamma,
+        exposureGains = exposureGains,
+        greenKernel = tuning?.greenKernel(plan.scale) ?: false,
         blackPedestal = plan.blackPedestal,
         organicReconstruction = plan.organicReconstruction,
         mobilePolynomial = plan.mobilePolynomial,

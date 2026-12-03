@@ -21,6 +21,9 @@ shared float reft[32 * 32];
 shared float rowsq[40 * 9];     // [S][C]
 shared float cpart[81 * 16];    // [C*C][NB]
 
+// pad[10] = prior ratio bits (rawr rx_block_match_r4 kBmPriorRatio 0.25; 0 = off): repeating texture (plate text, grilles,
+// railings) has near-equal minima one period apart; the best shift within 1 px of the coarser level's estimate (the window
+// centre) is kept unless the global best costs below ratio x its cost. Our 33TJ plate tiles jumped 7 px (one letter) without it.
 void main() {
   const uint lid = gl_LocalInvocationID.x, r = p.pad[2], C = 2u * r + 1u, CC = C * C, T = p.tileSize;
   const uint S = T + 2u * r, NB = min(T, 16u), RB = T / NB;   // row blocks, rows per block
@@ -60,6 +63,20 @@ void main() {
       float best = 3.402823466e+38;
       uint bs = 0u;
       for (uint c = 0u; c < CC; c++) if (energy[c] < best) { best = energy[c]; bs = c; }
+      float refSq = 0.0;
+      if (uintBitsToFloat(p.pad[10]) > 0.0) for (uint k = 0u; k < T * T; k++) refSq += reft[k] * reft[k];
+      {
+        float ratio = uintBitsToFloat(p.pad[10]);
+        if (ratio > 0.0) {
+          float bestP = 3.402823466e+38; uint winP = r * C + r;
+          for (uint sy = r - 1u; sy <= r + 1u; ++sy) for (uint sx = r - 1u; sx <= r + 1u; ++sx) {
+            uint c = sy * C + sx; float e = refSq + energy[c];
+            if (e < bestP) { bestP = e; winP = c; }
+          }
+          float bc;{ uint c = bs; bc = refSq + energy[c]; }
+          if (winP != bs && !(bc < ratio * bestP)) { bs = winP; }
+        }
+      }
       flow[t] += vec2(int(bs % C) - int(r), int(bs / C) - int(r));
     }
     barrier();

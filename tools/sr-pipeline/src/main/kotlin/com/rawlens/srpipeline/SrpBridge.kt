@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
 package com.rawlens.srpipeline
 
 import java.nio.ByteBuffer
@@ -205,6 +207,10 @@ object SrpBridge {
     @JvmStatic external fun nativeBatchWait(handle: Long, slot: Int): Int
     /** Resident in host-cached memory (fast readback), uninitialised. */
     @JvmStatic external fun nativeCreateHostResident(handle: Long, count: Long): Long
+    /** GPU address of a resident for `srp:bda` shaders; 0 when the context has buffer device address off. */
+    @JvmStatic external fun nativeResidentAddress(handle: Long, res: Long): Long
+    /** The device's maxStorageBufferRange in bytes (Adreno: 128 MiB). */
+    @JvmStatic external fun nativeMaxStorageRange(handle: Long): Long
     /** Host view of a resident until [nativeUnmapResident]; the caller keeps GPU and host access apart. */
     @JvmStatic external fun nativeMapResident(handle: Long, res: Long, count: Long): ByteBuffer?
     @JvmStatic external fun nativeUnmapResident(handle: Long, res: Long)

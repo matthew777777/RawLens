@@ -1,4 +1,7 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-FileCopyrightText: 2023 Jamy Lafenetre <jamy.lafenetre@ens-paris-saclay.fr>
+// SPDX-FileCopyrightText: 2015 Colour Developers
+// SPDX-License-Identifier: Apache-2.0 AND MIT AND BSD-3-Clause
 #include <cstdio>
 #include <chrono>
 #include <cstdlib>
@@ -117,7 +120,7 @@ Status SrpDispatchGroups(Context* ctx, VkBuffer* buffers, uint32_t nbuffers,
       w[i].descriptorType = SrpBindType(kinds, i);
       if (w[i].descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) {
         infos[i].buffer = buffers[i];
-        infos[i].range = VK_WHOLE_SIZE;
+        infos[i].range = SrpDescriptorRange(ctx, buffers[i]);
         w[i].pBufferInfo = &infos[i];
       } else {
         images[i].sampler = SrpSampler(ctx);

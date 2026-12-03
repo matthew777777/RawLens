@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+// Candidate choice of the upsampled flow (after flow_up, before block matching, levels finer than the coarsest).
+// Bilinear upsampling hands a coarse tile's motion to every fine tile under it: a coarse tile mostly covered by a walking
+// person drags the static road beside her by the person's motion, the fine search (+-few px) cannot get back, and fine
+// grain shifted by tens of px keeps its local mean, so robustness accepts it -> texture averaged into streaks (33TJ road
+// beside the woman: 10-90 px off, r = 1). Each fine tile scores the 3 x 3 coarse neighbours' motions and the bilinear
+// guess on its own pixels (L1 at the exact shift, bilinear sampling) and takes the cheapest; the bilinear guess stays
+// unless a candidate beats it by `margin` of its cost (noise alone must not move a tile). Idea after rawr rx_cand_select.
+// width/height = level size, tileCount, tileSize, alpha = flow factor; pad[0] [1] fine tiles x/y, [2] [3] coarse tiles
+// x/y, [4] repeat (fine tiles per coarse tile, x2 when tile sizes differ: flow_up's), [5] margin bits.
+// Mobile layout: 4 tiles per 64-thread workgroup, one lane per candidate (16 lanes per tile, 10 used); each lane sums
+// its tile serially, so a tile costs one barrier instead of ~90 (the 256-wide tree per candidate was barrier-bound:
+// cost scaled with the tile count, not the pixels). Exact duplicates of an earlier candidate are not scored.
+layout(local_size_x = 64) in;
+struct HmsrPush {
+  uint width; uint height; uint pixelCount; uint tileCount;
+  uint level; uint tileSize; float scale;
+  float alpha; float beta; float robustness; uint mode;
+  uint pad[21];
+};
+layout(push_constant) uniform Push { HmsrPush p; };
+layout(set = 0, binding = 0) uniform highp sampler2D ref_;
+layout(set = 0, binding = 1) uniform highp sampler2D mov_;
+layout(set = 0, binding = 2) readonly buffer Coarse { vec2 coarse[]; };
+layout(set = 0, binding = 3) buffer Flow { vec2 flow[]; };
+const int NC = 10;
+shared float cost[4][16];
+shared vec2 cand[4][16];
+
+float movBil(vec2 pos, ivec2 last) {
+  vec2 b = floor(pos), f = pos - b;
+  ivec2 i0 = clamp(ivec2(b), ivec2(0), last), i1 = clamp(ivec2(b) + 1, ivec2(0), last);
+  float a = texelFetch(mov_, i0, 0).x, c = texelFetch(mov_, ivec2(i1.x, i0.y), 0).x;
+  float d = texelFetch(mov_, ivec2(i0.x, i1.y), 0).x, e = texelFetch(mov_, i1, 0).x;
+  return mix(mix(a, c, f.x), mix(d, e, f.x), f.y);
+}
+
+void main() {
+  const uint lid = gl_LocalInvocationID.x, slot = lid >> 4u, k = lid & 15u, T = p.tileSize;
+  const ivec2 n = ivec2(p.pad[2], p.pad[3]);
+  const int rep = int(p.pad[4]);
+  const float margin = uintBitsToFloat(p.pad[5]);
+  const ivec2 last = ivec2(p.width, p.height) - 1;
+  // Uniform trip count for every lane (barrier inside): tiles in steps of 4 per workgroup.
+  for (uint base = gl_WorkGroupID.x * 4u; base < p.tileCount; base += gl_NumWorkGroups.x * 4u) {
+    const uint t = base + slot;
+    const bool live = t < p.tileCount;
+    const ivec2 q = ivec2(t % p.pad[0], t / p.pad[0]);
+    vec2 c = vec2(0.0);
+    if (live && k < uint(NC)) {
+      if (k == 0u) c = flow[t];   // bilinear guess (flow_up)
+      else {
+        ivec2 c0 = clamp(rep == 1 ? q : ivec2(floor((vec2(q) + 0.5) / float(rep))), ivec2(0), n - 1);
+        ivec2 cc = clamp(c0 + ivec2(int(k - 1u) % 3 - 1, int(k - 1u) / 3 - 1), ivec2(0), n - 1);
+        c = coarse[cc.y * n.x + cc.x] * p.alpha;
+      }
+    }
+    cand[slot][k] = c;
+    barrier();
+    float acc = -1.0;   // < 0: not scored (dead lane or duplicate)
+    if (live && k < uint(NC)) {
+      bool dup = false;
+      for (uint j = 0u; j < k; ++j) dup = dup || all(equal(cand[slot][j], c));
+      if (!dup) {
+        acc = 0.0;
+        const ivec2 o = q * int(T);
+        for (uint i = 0u; i < T * T; ++i) {
+          ivec2 x = min(o + ivec2(i % T, i / T), last);
+          acc += abs(texelFetch(ref_, x, 0).x - movBil(vec2(x) + c, last));
+        }
+      }
+    }
+    cost[slot][k] = acc;
+    barrier();
+    if (live && k == 0u) {
+      int best = 0;
+      for (int j = 1; j < NC; ++j) if (cost[slot][j] >= 0.0 && cost[slot][j] < cost[slot][best]) best = j;
+      if (best != 0 && cost[slot][best] < (1.0 - margin) * cost[slot][0]) flow[t] = cand[slot][best];
+    }
+    barrier();
+  }
+}

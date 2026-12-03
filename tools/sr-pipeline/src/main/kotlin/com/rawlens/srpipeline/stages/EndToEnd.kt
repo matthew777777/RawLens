@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-FileCopyrightText: 2023 Jamy Lafenetre <jamy.lafenetre@ens-paris-saclay.fr>
+// SPDX-License-Identifier: Apache-2.0 AND MIT
+
 package com.rawlens.srpipeline.stages
 
 /**
@@ -115,6 +119,13 @@ data class PipelineConfig(
      * (FrameSharpness). 0 = off. Vulkan bayer path.
      */
     val blurGamma: Float = 0f,
+    /**
+     * Per-comparison exposure gain (reference exposure / frame exposure, exposure = time x sensitivity), applied to the
+     * normalised raw before alignment; null or 1 = same exposure. Vulkan path.
+     */
+    val exposureGains: FloatArray? = null,
+    /** Kernel-regression green in the mobile merge (SrTuning.greenKernel; SRP_GREEN_KERNEL=1 forces it on, 0 off). */
+    val greenKernel: Boolean = false,
     /**
      * Per-burst black pedestal (BlackPedestal): subtract the neutral floor the
      * reference frame's darkest blocks show above the metadata black, from
