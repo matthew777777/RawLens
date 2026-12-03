@@ -6104,6 +6104,66 @@ class RawCameraController(
         updateRepeatingRequest()
     }
 
+    // ---- Night mode (PROGRAM only): preview stays on the normal PROGRAM pair; stills
+    // (single and merge burst) re-split the same energy to a long shutter (NightExposure).
+    @Volatile var nightModeEnabled = false
+        private set
+    private val nightTripod = NightExposure.TripodDetector()
+
+    fun setNightMode(enabled: Boolean) {
+        if (!isOnCameraThread()) { cameraHandler.post { setNightMode(enabled) }; return }
+        if (nightModeEnabled == enabled) return
+        nightModeEnabled = enabled
+        nightTripod.reset()
+        controlsChanged()
+    }
+
+    /** Night re-split is live: PROGRAM custom AE drives the sensor. */
+    internal fun nightModeActive(): Boolean =
+        nightModeEnabled && captureExposureMode == CaptureExposureMode.PROGRAM && programAeEngaged() &&
+            selectedIso == null && selectedExposureNanos == null
+
+    fun nightTripodDetected(): Boolean = nightTripod.isTripod(SystemClock.elapsedRealtimeNanos())
+
+    /** Gyro rate for the night "hold still" level indicator (rad/s). */
+    fun currentShakeRadPerSec(): Float = motionTracker.currentMotion()
+
+    private fun nightFocalScale(): Double {
+        val c = characteristics ?: return 1.0
+        val focal = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: 4.75f
+        val width = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)?.width ?: 7.1f
+        return NightExposure.focalScale((36f / width.coerceAtLeast(0.1f)) * focal)
+    }
+
+    private fun nightStillExposure(base: SensorExposure): SensorExposure {
+        val c = characteristics ?: return base
+        val isoRange = c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) ?: return base
+        val timeRange = c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return base
+        val frameMax = c.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION)?.takeIf { it > 0L } ?: timeRange.upper
+        val pair = NightExposure.split(
+            base.iso, base.exposureNanos, isoRange.lower, isoRange.upper,
+            timeRange.lower, minOf(timeRange.upper, frameMax),
+            tripod = nightTripodDetected(), focalScale = nightFocalScale()
+        )
+        return SensorExposure(pair.iso, pair.exposureNanos).also {
+            it.programDriven = base.programDriven
+            it.ettrDriven = base.ettrDriven
+        }
+    }
+
+    /**
+     * Night countdown estimate for the shutter UI: frames the next press takes
+     * (merge burst count or 1) and the night shutter each one gets.
+     */
+    fun nightCapturePlan(): kotlin.Pair<Int, Long>? {
+        if (!nightModeActive()) return null
+        val iso = program.iso ?: return null
+        val shutter = program.shutterNanos ?: return null
+        val frames = if (!fullSizeStills && (hdrPlusSettings.enabled || mfsrSettings.enabled))
+            zslSelectedFrameCount(captureFormat) else 1
+        return frames to nightStillExposure(SensorExposure(iso, shutter)).exposureNanos
+    }
+
     private fun effectiveProgramProfile(): ProgramAeProfile {
         val profile = programAeProfile
         val shutter = if (captureExposureMode == CaptureExposureMode.SHUTTER_PRIORITY)
@@ -6656,6 +6716,7 @@ class RawCameraController(
                     else -> shutter
                 }
                 publishPreviewMetadata(displayIso, displayShutter, wb)
+                if (nightModeEnabled) nightTripod.onMotion(SystemClock.elapsedRealtimeNanos(), motionTracker.currentMotion())
                 if (touchFocus.active) idleAfTrace.reset() else idleAfTrace.onResult(physical ?: result)
                 publishDebugState(request, physical ?: result)
                 touchFocus.onResult(result.frameNumber, sensor(CaptureResult.CONTROL_AF_MODE),
@@ -6850,13 +6911,20 @@ class RawCameraController(
                 sensorExposure.iso.toDouble() * sensorExposure.exposureNanos * program.digitalGain
             else -> 0.0
         }
-        if (sensorExposure != null) {
+        val nightStill = applyDynamicCurve && sensorExposure?.programDriven == true &&
+            heldProgramExposure == null && nightModeActive()
+        val stillExposure = if (nightStill && sensorExposure != null) nightStillExposure(sensorExposure).also {
+            Log.i(LOG_TAG, "NIGHT still ISO ${sensorExposure.iso}->${it.iso} EXP " +
+                "${formatExposure(sensorExposure.exposureNanos)}->${formatExposure(it.exposureNanos)} tripod=${nightTripodDetected()}")
+        } else sensorExposure
+        if (stillExposure != null) {
             builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
-            builder.set(CaptureRequest.SENSOR_SENSITIVITY, sensorExposure.iso)
-            builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, sensorExposure.exposureNanos)
+            builder.set(CaptureRequest.SENSOR_SENSITIVITY, stillExposure.iso)
+            builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, stillExposure.exposureNanos)
+            if (nightStill) builder.set(CaptureRequest.SENSOR_FRAME_DURATION, stillExposure.exposureNanos)
             if (shutterPriority != null || (selectedExposureNanos != null && extendedManualShutterEnabled() &&
                     photoControlsBeforeVideo == null && lapisSessionSpec == null)) {
-                builder.set(CaptureRequest.SENSOR_FRAME_DURATION, sensorExposure.exposureNanos)
+                builder.set(CaptureRequest.SENSOR_FRAME_DURATION, stillExposure.exposureNanos)
             }
         } else {
             // P0: while a flash precapture converges the repeating request
