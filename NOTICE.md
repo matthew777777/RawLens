@@ -43,6 +43,19 @@ and "rawr Hexadeca" sections below. In addition:
   past the maximum ISO and the residual clamp (`DigitalGain.kt`), and grain evening
   (`tools/lkr-lite/.../lkrl_solver.cpp`, after `rx_even`).
 
+## SCAMERA (GPL-3.0)
+
+- Project: SCAMERA (a PhotonCamera derivative), GPL-3.0-or-later.
+- Camera client-package spoofing (`PackageSpoof.kt`, `cpp/hidden_api_jni.cpp`) ports SCAMERA's
+  `capture/spoof` package: the `OplusCameraManager.saveOpPackageName`/`setPackageName` vendor
+  call, the `CameraManager.mContext` wrapper reporting the spoofed package, the raw
+  `ICameraService` Binder transaction-Parcel string rewrite (after `BinderCameraPackageSpoof`,
+  itself equivalent to ChickenHook's `FakeBinder`), and the JNI
+  `VMRuntime.setHiddenApiExemptions` call (after `native-engine.cpp`). Not ported: SCAMERA's
+  typed `AttributionSource` proxy (its own notes record it broke every camera under a package
+  spoof). Lets RawLens unlock OEM camera modes gated on the stock-camera package (e.g. Xiaomi
+  full-resolution RAW) without root or renaming the app.
+
 ## PhotonCamera
 
 - Project: https://github.com/eszdman/PhotonCamera, Copyright (C) 2020-2022 Eszdman and
