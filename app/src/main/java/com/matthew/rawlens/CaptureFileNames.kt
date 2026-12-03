@@ -61,6 +61,18 @@ object CaptureFileNames {
         return "${stem(captureTimeMillis)}$suffix.$extension"
     }
 
+    /**
+     * Appends `_<lut>` before the extension, e.g. `IMG_<ts>_HDR_Kodak-2383.jpg`. The LUT name is
+     * reduced to `[A-Za-z0-9-]`, `.cube` dropped, max 32 chars; a blank result leaves the name unchanged.
+     */
+    fun withLutName(displayName: String, lutName: String?): String {
+        val tag = lutName?.substringBeforeLast(".cube")?.substringBeforeLast(".CUBE")
+            ?.replace(Regex("[^A-Za-z0-9]+"), "-")?.trim('-')?.take(32)?.trim('-')
+        if (tag.isNullOrEmpty()) return displayName
+        val dot = displayName.lastIndexOf('.')
+        return displayName.substring(0, dot) + "_" + tag + displayName.substring(dot)
+    }
+
     /** Plain single-shot DNG: `IMG_<ts>.dng`. */
     fun singleDng(captureTimeMillis: Long): String = fileName(captureTimeMillis, null, "dng")
 

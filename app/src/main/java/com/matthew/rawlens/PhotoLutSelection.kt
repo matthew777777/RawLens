@@ -47,7 +47,7 @@ internal class PhotoLutSelection(context: Context) {
             warmth = read("warmth"),
             tint = read("tint"),
             vibrance = read("vibrance"),
-        ))
+        ), name = library.title(id))
     }
 
     fun commit(id: String, look: PhotoLutLook?) {
@@ -71,11 +71,13 @@ internal fun MainActivity.showPhotoLutSettings() {
     val library = photoLuts.library
     val files = library.entries()
     val ids = listOf(EncodedVideoLutLibrary.OFF) + files.map { it.name }
-    val labels = listOf("Off") + files.map { library.title(it.name) }
+    val labels = listOf("Off") + files.map { library.title(it.name) } +
+        if (files.isNotEmpty()) listOf("Remove imported LUT…") else emptyList()
     val builder = RawLensDialogBuilder(this).setTitle("Photo LUT")
         .setSingleChoiceItems(labels.toTypedArray(), ids.indexOf(photoLuts.selected)) { dialog, which ->
             dialog.dismiss()
-            updatePhotoLut { ids[which] to library.load(ids[which]) }
+            if (which >= ids.size) removePhotoLut()
+            else updatePhotoLut { ids[which] to library.load(ids[which]) }
         }
         .setNeutralButton("Import .cube") { _, _ ->
             @Suppress("DEPRECATION")
@@ -90,6 +92,34 @@ internal fun MainActivity.showPhotoLutSettings() {
         builder.setPositiveButton("Adjust") { _, _ -> showPhotoLutAdjustments(id, look) }
     }
     builder.show()
+}
+
+/** Lists imported LUTs (shared with video) for deletion. */
+private fun MainActivity.removePhotoLut() {
+    val library = photoLuts.library
+    val files = library.entries()
+    if (files.isEmpty()) return
+    RawLensDialogBuilder(this).setTitle("Remove imported LUT")
+        .setItems(files.map { library.title(it.name) }.toTypedArray()) { _, which ->
+            confirmRemovePhotoLut(files[which].name)
+        }.setNegativeButton("Cancel", null).show()
+}
+
+private fun MainActivity.confirmRemovePhotoLut(id: String) {
+    val library = photoLuts.library
+    RawLensDialogBuilder(this).setTitle("Remove ${library.title(id)}?")
+        .setMessage("Deletes this LUT from RawLens for photos and video. Saved photos are not changed.")
+        .setPositiveButton("Remove") { _, _ ->
+            val result = runCatching { library.remove(id) }
+            result.exceptionOrNull()?.let {
+                RawLensDialogBuilder(this).setTitle("Could not remove LUT")
+                    .setMessage(it.message).setPositiveButton("OK", null).show()
+                return@setPositiveButton
+            }
+            if (photoLuts.selected == id) updatePhotoLut { EncodedVideoLutLibrary.OFF to null }
+            showPhotoLutSettings()
+        }
+        .setNegativeButton("Cancel", null).show()
 }
 
 private fun MainActivity.showPhotoLutAdjustments(id: String, look: PhotoLutLook) {

@@ -5,6 +5,8 @@ package com.matthew.rawlens
 data class PhotoLutLook(
     val cube: CubeLut,
     val adjustments: PhotoLutAdjustments = PhotoLutAdjustments(),
+    /** Library display name (file name when the cube has no TITLE); used in JPEG file names. */
+    val name: String = cube.title,
 ) {
     val title: String get() = cube.title
 }
