@@ -31,7 +31,8 @@ class JpegSaver(private val context: Context) {
              monochromeMode: MonoMode? = null): String {
         val startedAt = SystemClock.elapsedRealtime()
         val bitmap = developed.bitmap
-        val displayName = CaptureFileNames.fileName(captureTimeMillis, typeSuffix, "jpg")
+        val displayName = CaptureFileNames.withLutName(
+            CaptureFileNames.fileName(captureTimeMillis, typeSuffix, "jpg"), developed.settings.photoLut?.name)
         if (subfolder != null) BurstSidecar.requireSubfolder(subfolder)
         val relativePath = if (subfolder != null) "DCIM/RawLens/$subfolder" else "DCIM/RawLens"
         val values = ContentValues().apply {
