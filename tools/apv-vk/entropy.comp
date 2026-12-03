@@ -1,0 +1,255 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// APV entropy coding (RFC 9924 sec 5.3.14-5.3.16, 7.1), fully per-block parallel.
+// Every block's context is derivable from neighbours, so there is no serial chain:
+//   PrevDC/PrevDcDiff come from the DCs of blocks i-1, i-2 (same tile+component);
+//   Prev1stAcLevel = first nonzero AC of the nearest earlier block that has one
+//   (an exclusive "last nonzero" scan).
+// Built twice:
+//   -DMODE_COUNT  one workgroup per (tile, comp) job: contexts + bit counts +
+//                 exclusive prefix sum -> per-block bit offset (meta) and job bits.
+//   -DMODE_WRITE  one thread per block: writes its bits at the final position.
+//                 Only the two boundary words use atomicOr; interior words are
+//                 owned and stored directly. Output must be zeroed first.
+
+#ifdef MODE_COUNT
+layout(local_size_x = 256) in;
+#elif defined(MODE_ZERO)
+layout(local_size_x = 64) in;
+#else
+layout(local_size_x = 64) in;
+#endif
+
+layout(std430, binding = 1) readonly buffer Lvl { uint lvlu[]; };        // 32 per block, scan order
+layout(std430, binding = 7) readonly buffer Mask { uvec2 mask[]; };      // AC nonzero mask
+layout(std430, binding = 2) buffer Out { uint outw[]; };
+layout(std430, binding = 3) readonly buffer JobBase { uint jobBase[]; };  // numJobs+1
+layout(std430, binding = 4) buffer Meta { uvec4 meta[]; };   // bitOff, prev1stAc, prevDC|prevDcDiff<<16, job
+layout(std430, binding = 5) buffer Jobs { uvec2 jobs[]; };   // bits, byteStart
+layout(std430, binding = 6) readonly buffer Info { uint info[]; };  // [0] total, [1+t] tile offset
+
+layout(push_constant) uniform PC {
+    uint numJobs;
+    uint totalBlocks;
+    uint capWords;
+    uint qp0, qp1, qp2;
+} pc;
+
+// h(v) code length, closed form of RFC 9924 sec 7.1.4 / 7.2.4
+uint vlcLen(uint s, uint k) {
+    if (s < (1u << k)) return k + 1u;
+    if (s < (2u << k)) return k + 2u;
+    uint m = uint(findMSB(s - (1u << k))) - k;
+    return 3u + 2u * m + k;
+}
+
+int dcOf(uint b) { return int(lvlu[b * 32u] << 16) >> 16; }
+// raster index of zigzag scan position q < 36
+uint izzLow(uint q) {
+    // +0.05 bias: GPU sqrt is not exact (Mali), the nearest non-integer
+    // value is >= 0.117 below the next integer for q < 36; then exact fix-up.
+    uint s = uint((sqrt(float(8u * q + 1u)) - 1.0) * 0.5 + 0.05);
+    if ((s * (s + 1u) >> 1) > q) s--;
+    if (((s + 1u) * (s + 2u) >> 1) <= q) s++;
+    uint i = q - (s * (s + 1u) >> 1);
+    uint x = (s & 1u) != 0u ? s - i : i, y = s - x;
+    return y * 8u + x;
+}
+// Levels are stored column-major: word x * 4 + (y >> 1), y & 1 = high half.
+// The zigzag is 180-degree symmetric: raster(63 - p) = 63 - raster(p).
+int levelAt(uint b, uint p) {
+    uint ra = p < 36u ? izzLow(p) : 63u - izzLow(63u - p);
+    uint x = ra & 7u, y = ra >> 3;
+    uint w = lvlu[b * 32u + x * 4u + (y >> 1)];
+    return (y & 1u) == 0u ? (int(w << 16) >> 16) : (int(w) >> 16);
+}
+
+#ifdef MODE_WRITE
+uint acc, nAcc, wpos;
+bool firstWord;
+
+uint bswap(uint v) {
+    return (v >> 24) | ((v >> 8) & 0xFF00u) | ((v << 8) & 0xFF0000u) | (v << 24);
+}
+void flushWord(uint word) {
+    if (wpos < pc.capWords) {
+        if (firstWord) atomicOr(outw[wpos], bswap(word));
+        else outw[wpos] = bswap(word);
+    }
+    wpos++; firstWord = false;
+}
+void putBits(uint v, uint n) {  // 1 <= n <= 32, v < 2^n
+    uint total = nAcc + n;
+    if (total < 32u) { acc = (acc << n) | v; nAcc = total; return; }
+    uint spill = total - 32u;
+    flushWord((nAcc == 0u ? 0u : (acc << (32u - nAcc))) | (v >> spill));
+    acc = spill == 0u ? 0u : (v & ((1u << spill) - 1u));
+    nAcc = spill;
+}
+// h(v) codeword, closed form: s < 2^k: '1'+s[k]; s < 2^(k+1): '00'+(s-2^k)[k];
+// else u = s-2^k, m = msb(u)-k: '01' + m zeros + '1' + (u-2^(k+m))[k+m]
+void putVlc(uint s, uint k) {
+    if (s < (1u << k)) { putBits((1u << k) | s, k + 1u); return; }
+    if (s < (2u << k)) { putBits(s - (1u << k), k + 2u); return; }
+    uint u = s - (1u << k);
+    uint m = uint(findMSB(u)) - k;
+    putBits((1u << (m + 1u)) | 1u, m + 3u);
+    if (k + m > 0u) putBits(u - (1u << (k + m)), k + m);
+}
+#define EMIT_VLC(s, k) putVlc(s, k)
+#define EMIT_BIT(b) putBits(b, 1u)
+#elif defined(MODE_COUNT)
+uint gCost;
+#define EMIT_VLC(s, k) gCost += vlcLen(s, k)
+#define EMIT_BIT(b) gCost += 1u
+#endif
+
+#ifndef MODE_ZERO
+// Walks the nonzero AC coefficients of block b (scan order) via its mask.
+// In COUNT mode the first AC symbol's cost is excluded (its k needs the scanned
+// prev1stAc); returns that coefficient's |level| (0 if the block has no AC).
+uint walkAc(uint b, uint prev1stAc) {
+    uvec2 mk = mask[b];
+    uint last = 0u, prevRun = 0u, prevLevel = prev1stAc, firstAbs = 0u;
+    for (uint h = 0u; h < 2u; ++h) {
+        uint mw = h == 0u ? mk.x : mk.y;
+        while (mw != 0u) {
+            uint p = uint(findLSB(mw)) + h * 32u;
+            mw &= mw - 1u;
+            uint run = p - last - 1u;
+            EMIT_VLC(run, min(2u, prevRun >> 2));
+            prevRun = run;
+            int v = levelAt(b, p);
+            uint a = uint(abs(v));
+#ifdef MODE_COUNT
+            if (firstAbs != 0u) EMIT_VLC(a - 1u, min(4u, prevLevel >> 2));
+#else
+            EMIT_VLC(a - 1u, min(4u, prevLevel >> 2));
+#endif
+            EMIT_BIT(v < 0 ? 1u : 0u);
+            if (firstAbs == 0u) firstAbs = a;
+            prevLevel = a;
+            last = p;
+        }
+    }
+    if (last < 63u) EMIT_VLC(63u - last, min(2u, prevRun >> 2));
+    return firstAbs;
+}
+
+#endif
+
+#ifdef MODE_COUNT
+shared uint sA[256];
+shared uint sB[256];
+shared uint sCarry[2];
+
+void main() {
+    uint j = gl_WorkGroupID.x, t = gl_LocalInvocationID.x;
+    uint base = jobBase[j], n = jobBase[j + 1u] - base;
+    if (t == 0u) { sCarry[0] = 0u; sCarry[1] = 0u; }
+    barrier();
+    for (uint start = 0u; start < n; start += 256u) {
+        uint i = start + t;
+        bool live = i < n;
+        uint b = base + i;
+        int prevDC = 0; uint prevDcDiff = 20u, firstAbs = 0u, cost = 0u;
+        if (live) {
+            if (i >= 1u) prevDC = dcOf(b - 1u);
+            if (i >= 1u) prevDcDiff = uint(abs(prevDC - (i >= 2u ? dcOf(b - 2u) : 0)));
+            int dc = dcOf(b);
+            uint ad = uint(abs(dc - prevDC));
+            gCost = vlcLen(ad, min(5u, prevDcDiff >> 1)) + (ad != 0u ? 1u : 0u);
+            firstAbs = walkAc(b, 0u);
+            cost = gCost;
+        }
+        // exclusive "last nonzero" scan of firstAbs
+        sA[t] = firstAbs;
+        barrier();
+        for (uint o = 1u; o < 256u; o <<= 1) {
+            uint v = sA[t];
+            if (t >= o && v == 0u) v = sA[t - o];
+            barrier();
+            sA[t] = v;
+            barrier();
+        }
+        uint prev1st = t > 0u ? sA[t - 1u] : 0u;
+        if (prev1st == 0u) prev1st = sCarry[0];
+        if (firstAbs != 0u) cost += vlcLen(firstAbs - 1u, min(4u, prev1st >> 2));
+        // exclusive sum scan of cost
+        sB[t] = cost;
+        barrier();
+        for (uint o = 1u; o < 256u; o <<= 1) {
+            uint v = sB[t];
+            if (t >= o) v += sB[t - o];
+            barrier();
+            sB[t] = v;
+            barrier();
+        }
+        uint off = sCarry[1] + sB[t] - cost;
+        if (live) meta[b] = uvec4(off, prev1st, (uint(prevDC) & 0xFFFFu) | (prevDcDiff << 16), j);
+        barrier();
+        if (t == 0u) {
+            if (sA[255] != 0u) sCarry[0] = sA[255];
+            sCarry[1] += sB[255];
+        }
+        barrier();
+    }
+    if (t == 0u) jobs[j].x = sCarry[1];
+}
+#elif defined(MODE_ZERO)
+// Zero only the words that entropy_write ORs into: each block's first word,
+// each job's last word, and the tile_size + tile_header words. Writes are
+// zeros only, so overlaps are harmless. Replaces a full-buffer fill.
+void zeroWord(uint w) { if (w < pc.capWords) outw[w] = 0u; }
+void main() {
+    uint b = gl_GlobalInvocationID.x;
+    if (b >= pc.totalBlocks) return;
+    uvec4 m = meta[b];
+    uint j = m.w;
+    uint startBit = jobs[j].y * 8u + m.x;
+    zeroWord(startBit >> 5);
+    if (b + 1u == jobBase[j + 1u]) {
+        uint bytes = (jobs[j].x + 7u) >> 3;
+        if (bytes > 0u) zeroWord((jobs[j].y + bytes - 1u) >> 2);
+    }
+    if (b == jobBase[j] && j % 3u == 0u) {
+        uint o = info[1u + j / 3u];
+        for (uint w = o >> 2; w <= (o + 23u) >> 2; ++w) zeroWord(w);
+    }
+}
+#else
+void putByte(uint o, uint v) {
+    if ((o >> 2) < pc.capWords) atomicOr(outw[o >> 2], (v & 0xFFu) << ((o & 3u) * 8u));
+}
+void put32(uint o, uint v) {
+    putByte(o, v >> 24); putByte(o + 1u, v >> 16); putByte(o + 2u, v >> 8); putByte(o + 3u, v);
+}
+// tile_size + tile_header (RFC 9924 sec 5.3.4, 5.3.13)
+void writeTileHeader(uint t) {
+    uint o = info[1u + t];
+    uint sz0 = (jobs[t * 3u].x + 7u) >> 3, sz1 = (jobs[t * 3u + 1u].x + 7u) >> 3, sz2 = (jobs[t * 3u + 2u].x + 7u) >> 3;
+    put32(o, 20u + sz0 + sz1 + sz2);
+    uint h = o + 4u;
+    putByte(h + 1u, 20u);                       // tile_header_size (h+0 = 0)
+    putByte(h + 2u, t >> 8); putByte(h + 3u, t);  // tile_index
+    put32(h + 4u, sz0); put32(h + 8u, sz1); put32(h + 12u, sz2);
+    putByte(h + 16u, pc.qp0); putByte(h + 17u, pc.qp1); putByte(h + 18u, pc.qp2);
+}
+void main() {
+    uint b = gl_GlobalInvocationID.x;
+    if (b >= pc.totalBlocks) return;
+    uvec4 m = meta[b];
+    if (b == jobBase[m.w] && m.w % 3u == 0u) writeTileHeader(m.w / 3u);
+    uint startBit = jobs[m.w].y * 8u + m.x;
+    wpos = startBit >> 5; nAcc = startBit & 31u; acc = 0u; firstWord = true;
+    int prevDC = int(m.z << 16) >> 16;
+    uint prevDcDiff = m.z >> 16;
+    int dc = dcOf(b);
+    int diff = dc - prevDC;
+    uint ad = uint(abs(diff));
+    putVlc(ad, min(5u, prevDcDiff >> 1));
+    if (ad != 0u) putBits(diff < 0 ? 1u : 0u, 1u);
+    walkAc(b, m.y);
+    if (nAcc > 0u && wpos < pc.capWords) atomicOr(outw[wpos], bswap(acc << (32u - nAcc)));
+}
+#endif

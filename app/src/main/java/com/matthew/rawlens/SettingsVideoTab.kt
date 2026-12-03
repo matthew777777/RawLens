@@ -13,6 +13,8 @@ import com.matthew.rawlens.MainActivity.Companion.KEY_ENCODED_VIDEO_GAIN
 import com.matthew.rawlens.MainActivity.Companion.KEY_ENCODED_VIDEO_SATURATION
 import com.matthew.rawlens.MainActivity.Companion.KEY_ENCODED_VIDEO_VIBRANCE
 
+import com.matthew.rawlens.MainActivity.Companion.KEY_APV_QUALITY
+import com.matthew.rawlens.MainActivity.Companion.KEY_VIDEO_CODEC
 import com.matthew.rawlens.MainActivity.Companion.KEY_VIDEO_DEMOSAIC
 
 import com.matthew.rawlens.MainActivity.Companion.KEY_ENCODED_VIDEO
@@ -144,6 +146,34 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
                     { sizeLabel(encodedVideoResPref()) }, { cycleEncodedVideoRes() }) { refresh() }
             }
         })
+        content.addView(Button(this).apply {
+            fun refresh() {
+                text = "Codec: ${videoCodecPref().label}"
+            }
+            refresh()
+            setOnClickListener {
+                p.kit.chooseEnum("Codec", videoCodecPref(), { it.label }) { next ->
+                    lensPreferences().edit().putString(KEY_VIDEO_CODEC, next.name).apply()
+                    refresh()
+                    setStatus("ENCODED VIDEO CODEC • ${next.label} — NEXT TAKE")
+                }
+            }
+        })
+        content.addView(Button(this).apply {
+            fun refresh() {
+                val q = apvQualityPref()
+                text = "APV quality: ${q.label} (QP ${q.qp})"
+            }
+            refresh()
+            setOnClickListener {
+                p.kit.chooseEnum("APV quality", apvQualityPref(), { "${it.label} (QP ${it.qp})" }) { next ->
+                    lensPreferences().edit().putString(KEY_APV_QUALITY, next.name).apply()
+                    refresh()
+                    setStatus("APV QUALITY • ${next.label} — NEXT TAKE")
+                }
+            }
+        })
+        content.addView(sectionDesc("HEVC is the default: small files, plays everywhere. APV is intra-only 10-bit 4:2:2 for grading (every frame cuts cleanly), encoded on the GPU by RawLens itself, so it works on any Vulkan phone. Files are several times larger (about 300-600 Mbps at 4K30 on High) and need FFmpeg 8+ or a recent editor to play. Chroma is 4:2:0 from the camera pipeline, stored as 4:2:2."))
         content.addView(Button(this).apply {
             fun refresh() {
                 text = "Demosaic: ${videoDemosaic().label}"
@@ -283,15 +313,15 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
             isEnabled = !videoRecording
             fun refresh() {
                 text = "Compression: " + CrawWriter.codecDisplayName(
-                    CrawWriter.normalizeCodec(lensPreferences().getInt(MainActivity.KEY_VIDEO_CODEC, CrawWriter.CODEC_LIVE)))
+                    CrawWriter.normalizeCodec(lensPreferences().getInt(MainActivity.KEY_VIDEO_CRAW_CODEC, CrawWriter.CODEC_LIVE)))
             }
             refresh()
             setOnClickListener {
-                val current = CrawWriter.normalizeCodec(lensPreferences().getInt(MainActivity.KEY_VIDEO_CODEC, CrawWriter.CODEC_LIVE))
+                val current = CrawWriter.normalizeCodec(lensPreferences().getInt(MainActivity.KEY_VIDEO_CRAW_CODEC, CrawWriter.CODEC_LIVE))
                 // Live (default), Live v1 — Legacy, Balanced
                 p.kit.choose("Compression", listOf(CrawWriter.CODEC_LIVE, CrawWriter.CODEC_LIVE_V1, CrawWriter.CODEC_FAST),
                     current, { CrawWriter.codecDisplayName(it) }) { next ->
-                    lensPreferences().edit().putInt(MainActivity.KEY_VIDEO_CODEC, next).apply()
+                    lensPreferences().edit().putInt(MainActivity.KEY_VIDEO_CRAW_CODEC, next).apply()
                     refresh()
                 }
             }

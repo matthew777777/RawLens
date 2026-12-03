@@ -1,0 +1,66 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// APV pass 3: tile layout. From per-job bit counts, compute byte-aligned
+// tile_data sizes, tile offsets (info[1 + t]) and each job's byte start.
+// Headers are written by entropy_write (after the targeted zero pass).
+// Output = frame() body after frame_header(), in stream byte order.
+// Single 256-thread workgroup; NumTiles <= 400 (20x20, level limit).
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 5) buffer Jobs { uvec2 jobs[]; };   // bits, byteStart
+layout(std430, binding = 6) buffer Info { uint info[]; };    // [0] total bytes
+
+layout(push_constant) uniform PC {
+    uint numTiles;
+} pc;
+
+shared uint sTileOff[400];
+shared uint sOff[256];
+
+uint tileBytes(uint t) {
+    return 20u + ((jobs[t * 3u].x + 7u) >> 3) + ((jobs[t * 3u + 1u].x + 7u) >> 3) +
+           ((jobs[t * 3u + 2u].x + 7u) >> 3);
+}
+
+void main() {
+    uint t = gl_LocalInvocationID.x;
+    // exclusive scan of (4 + tileBytes) over tiles, two tiles per thread max
+    uint a0 = t < pc.numTiles ? 4u + tileBytes(t) : 0u;
+    uint t1 = t + 256u;
+    uint a1 = t1 < pc.numTiles ? 4u + tileBytes(t1) : 0u;
+    // scan tiles 0..255, then 256..511 offset by the first total
+    sOff[t] = a0;
+    barrier();
+    for (uint o = 1u; o < 256u; o <<= 1) {
+        uint v = sOff[t];
+        if (t >= o) v += sOff[t - o];
+        barrier();
+        sOff[t] = v;
+        barrier();
+    }
+    uint total0 = sOff[255];
+    if (t < pc.numTiles) sTileOff[t] = sOff[t] - a0;
+    barrier();
+    sOff[t] = a1;
+    barrier();
+    for (uint o = 1u; o < 256u; o <<= 1) {
+        uint v = sOff[t];
+        if (t >= o) v += sOff[t - o];
+        barrier();
+        sOff[t] = v;
+        barrier();
+    }
+    if (t1 < pc.numTiles) sTileOff[t1] = total0 + sOff[t] - a1;
+    if (t == 0u) info[0] = total0 + sOff[255];
+    barrier();
+
+    for (uint tt = t; tt < pc.numTiles; tt += 256u) {
+        uint h = sTileOff[tt] + 4u;
+        uint sz0 = (jobs[tt * 3u].x + 7u) >> 3;
+        uint sz1 = (jobs[tt * 3u + 1u].x + 7u) >> 3;
+        info[1u + tt] = sTileOff[tt];
+        jobs[tt * 3u].y = h + 20u;
+        jobs[tt * 3u + 1u].y = h + 20u + sz0;
+        jobs[tt * 3u + 2u].y = h + 20u + sz0 + sz1;
+    }
+}

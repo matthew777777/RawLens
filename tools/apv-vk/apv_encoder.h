@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: Apache-2.0
+// APV 422-10 Vulkan compute encoder library (Mac/MoltenVK, Android).
+// Shared by the CLI host (apv_vk.cpp) and the app (cpp/apv/apv_jni.cpp).
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace apv {
+
+enum ApvShader { kDct = 0, kCount, kLayout, kWrite, kZero, kShaderCount };
+
+struct EncoderConfig {
+    int width = 0, height = 0;
+    bool p010 = false;  // input: camera P010 (else planar 16-bit 4:2:2, MB-padded)
+    const uint32_t* spv[kShaderCount] = {};
+    size_t spvBytes[kShaderCount] = {};
+};
+
+struct EncodeTimes { double gpuMs = 0, wallMs = 0; };
+
+class Encoder {
+public:
+    static Encoder* create(const EncoderConfig& cfg, std::string* err);
+    virtual ~Encoder() = default;
+    // Planar 16-bit input (CLI): padded Y, Cb, Cr planes, tight, pw x ph.
+    virtual void uploadPlanar(const uint16_t* y, const uint16_t* cb, const uint16_t* cr) = 0;
+    // Camera P010 input: Y rows then interleaved UV rows (h/2), byte strides.
+    virtual void uploadP010(const uint8_t* y, size_t yStride, const uint8_t* uv, size_t uvStride) = 0;
+    // Encodes the uploaded frame; appends one raw-bitstream unit
+    // (au_size + access unit) to `out`. Returns false with err on failure.
+    virtual bool encode(int qp, std::vector<uint8_t>& out, EncodeTimes* t, std::string* err) = 0;
+    virtual const char* deviceName() const = 0;
+};
+
+// MP4 'apvC' payload after the FullBox header (Media3 adds version/flags):
+// configurationVersion 1, one entry for the primary frame and its frame_info.
+std::vector<uint8_t> apvDecoderConfig(int width, int height);
+
+}  // namespace apv
