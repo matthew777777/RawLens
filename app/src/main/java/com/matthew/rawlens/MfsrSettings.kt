@@ -99,7 +99,7 @@ data class MfsrSettings(
      * 0 EV frames when the press-moment frame shows they would help ([LkrHdrDecision]); ON always
      * does; OFF never (the normal ZSL merge). Total frame count stays the same.
      */
-    val lkrHdr: LkrHdrMode = LkrHdrMode.AUTO
+    val lkrHdr: LkrHdrMode = LkrHdrMode.OFF
 ) {
     /**
      * The one user-facing 2x switch (Settings -> Merge and the round MP button): MFSR merges at 2x,
@@ -187,7 +187,7 @@ data class MfsrSettings(
                 .let { if (it == LkrZoom.FULL_2X) LkrZoom.X1 else it },
             lkrFullRes = values["lkr_full_res"] as? Boolean ?: (values["lkr_zoom"] == LkrZoom.FULL_2X.name),
             mfsrFullRes = values["mfsr_full_res"] as? Boolean ?: false,
-            lkrHdr = LkrHdrMode.entries.firstOrNull { it.name == values["lkr_hdr"] } ?: LkrHdrMode.AUTO
+            lkrHdr = LkrHdrMode.entries.firstOrNull { it.name == values["lkr_hdr"] } ?: LkrHdrMode.OFF
         )
 
         const val MIN_MERGE_FRAMES = 2

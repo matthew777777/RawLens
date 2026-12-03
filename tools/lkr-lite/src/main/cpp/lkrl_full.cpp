@@ -376,7 +376,7 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
   // clipped samples are written just above it so the solver's ">= clip" test excludes them.
   float emin = 1.0f;
   for (float e : erel) emin = std::min(emin, e);
-  const float hdr_clip = prm.solve.clip / emin, hdr_mark = 1.02f * hdr_clip;
+  float hdr_clip = prm.solve.clip / emin, hdr_mark = 1.02f * hdr_clip;
   S.hdr_white = hdr ? hdr_clip : 1.0f;
   int ox = -1, oy = -1;
   for (int k = 0; k < 4; ++k)
@@ -542,6 +542,65 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
     Grey(raw.data(), g.h, g.w, grey.data());
     return grey;
   };
+  // Bracket: MEASURED exposure ratios (2026-12-03). The metadata ratio is not what the sensor did:
+  // bathroom bracket 232926 (1/100, 1/800, 1/6410 s) measured 0:-3 = 5.9x and -3:-6 = 4.8x, not 8x, so
+  // each frame's data landed at a different level and the hand-over drew rims, steps and seams around
+  // the lamps. Each bracket frame is compared with its nearest longer frame (the reference for longer
+  // frames) on the binned grey, median ratio over bins well exposed in both; metadata is kept when too
+  // few bins qualify or the measurement is off by more than 2x. LKRL_HDR_META=1: metadata only.
+  if (hdr && !std::getenv("LKRL_HDR_META")) {
+    int bw = 0, bh = 0;
+    std::vector<std::vector<float>> gr(static_cast<size_t>(K));
+    for (int k = 0; k < K; ++k) gr[size_t(k)] = BinnedGrey(frames[k], cg, bin, black, white, &bw, &bh);
+    std::vector<int> order(static_cast<size_t>(K));
+    for (int k = 0; k < K; ++k) order[size_t(k)] = k;
+    std::vector<float> meas = erel;   // ratios measured so far (reference = 1)
+    std::vector<bool> done(size_t(K), false);
+    done[0] = true;
+    auto measure = [&](int k, int j) {   // erel[k] from partner j (already final)
+      const float lo = 0.15f * prm.solve.clip, hi = 0.8f * prm.solve.clip;
+      const float ek = erel[size_t(k)], ej = erel[size_t(j)];
+      const bool kShorter = ek < ej;
+      std::vector<float> r;
+      const std::vector<float>& A = gr[size_t(kShorter ? j : k)];   // longer
+      const std::vector<float>& B = gr[size_t(kShorter ? k : j)];   // shorter
+      const float exp_ratio = kShorter ? ej / ek : ek / ej;
+      for (size_t i = 0; i < A.size(); ++i) {
+        const float a = A[i], b = B[i];
+        if (!(a >= lo && a < hi) || !(b >= lo / exp_ratio * 0.5f) || !(b < hi)) continue;
+        r.push_back(a / b);
+      }
+      if (r.size() < 200) return;
+      std::nth_element(r.begin(), r.begin() + r.size() / 2, r.end());
+      const float got = r[r.size() / 2];
+      if (!(got > 0.5f * exp_ratio && got < 2.0f * exp_ratio)) return;
+      meas[size_t(k)] = kShorter ? meas[size_t(j)] / got : meas[size_t(j)] * got;
+    };
+    // Shorter frames, longest first, each against the nearest longer finished frame; then longer frames.
+    std::sort(order.begin(), order.end(), [&](int a, int b) { return erel[size_t(a)] > erel[size_t(b)]; });
+    for (int k : order) {
+      if (done[size_t(k)] || std::fabs(erel[size_t(k)] - 1.0f) <= 0.02f) { done[size_t(k)] = true; continue; }
+      int j = 0;
+      float best = 1e30f;
+      for (int c = 0; c < K; ++c)
+        if (done[size_t(c)]) {
+          const float d = std::fabs(std::log(erel[size_t(c)] / erel[size_t(k)]));
+          const bool ok = erel[size_t(k)] < 1.0f ? erel[size_t(c)] > erel[size_t(k)] : erel[size_t(c)] < erel[size_t(k)];
+          if (ok && d < best) { best = d; j = c; }
+        }
+      measure(k, j);
+      done[size_t(k)] = true;
+    }
+    std::fprintf(stderr, "HDR exposure ratios (metadata -> measured):");
+    for (int k = 0; k < K; ++k) std::fprintf(stderr, " %.4f->%.4f", erel[size_t(k)], meas[size_t(k)]);
+    std::fprintf(stderr, "\n");
+    erel = meas;
+    emin = 1.0f;
+    for (float e : erel) emin = std::min(emin, e);
+    hdr_clip = prm.solve.clip / emin;
+    hdr_mark = 1.02f * hdr_clip;
+    S.hdr_white = hdr_clip;
+  }
   {
     int bw = 0, bh = 0;
     std::vector<float> ref = alignmentGrey(frames[0], &bw, &bh);

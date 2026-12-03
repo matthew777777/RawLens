@@ -4671,16 +4671,20 @@ class RawCameraController(
         val base = selectedExposureNanos ?: (if (useEttr) ettr.shutterNanos else null)
             ?: (if (useProgram) program.shutterNanos else null) ?: lastExposureNanos
         val evF = activeHdrFrameEvF?.getOrNull(frameIndex)
-        val time = (if (evF == null) HdrBracketConfig.shutterNanos(base, stops) else {
+        val wanted = if (evF == null) HdrBracketConfig.shutterNanos(base, stops) else {
             // LK-R HDR debug bracket: fractional stops; a long frame never exceeds the cap (or the base,
             // if the base is already longer). The DNG records the real ExposureTime for the merge.
             val t = (base * Math.pow(2.0, evF.toDouble())).toLong().coerceAtLeast(1L)
             if (evF > 0f) minOf(t, maxOf(base, LKR_HDR_LONG_CAP_NS)) else t
-        }).let { value ->
-            value.coerceIn(timeRange?.lower ?: value, timeRange?.upper?.let(::manualShutterMaximum) ?: value)
         }
+        val time = wanted.coerceIn(timeRange?.lower ?: wanted, timeRange?.upper?.let(::manualShutterMaximum) ?: wanted)
+        // LK-R HDR short frame below the sensor's fastest shutter (bright day, -6 EV): take the rest of
+        // the depth from ISO. The merge reads ExposureTime x ISO from each frame's own result.
+        val frameIso = if (evF != null && evF < 0f && time > wanted) {
+            (iso.toDouble() * wanted / time).toInt().coerceIn(isoRange?.lower ?: 1, iso)
+        } else iso
         builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
-        builder.set(CaptureRequest.SENSOR_SENSITIVITY, iso)
+        builder.set(CaptureRequest.SENSOR_SENSITIVITY, frameIso)
         builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, time)
 
         if (captureExposureMode == CaptureExposureMode.SHUTTER_PRIORITY) {
@@ -10174,7 +10178,7 @@ class RawCameraController(
         private const val OPEN_REJECTION_RETRY_DELAY_MS = 2000L
         private const val LOG_TAG = "RawLensCamera"
         /** LK-R HDR debug bracket, capture order: 5 x 0 EV (F00 = reference), 2 x -2 EV, 1 x +1.5 EV. */
-        internal val LKR_HDR_DEBUG_EVS = floatArrayOf(0f, 0f, 0f, 0f, 0f, -2f, -2f, 1.5f)
+        internal val LKR_HDR_DEBUG_EVS = floatArrayOf(0f, 0f, 0f, 0f, 0f, -3f, -6f, 1.5f)
         /** Smallest debug bracket: 2 x 0 EV (reference + one), 2 x -2 EV, 1 x +1.5 EV. */
         internal const val LKR_HDR_DEBUG_MIN_FRAMES = 5
         /** [LKR_HDR_DEBUG_EVS] shrunk to [count] frames by dropping 0 EV frames (reference stays first). */

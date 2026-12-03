@@ -413,7 +413,8 @@ bool Solver::solveBegin(const float* frames, int Kall, int h, int w, float* p, c
   // Colour sanity of the GPU solve (Adreno 650 pink LK-R, 2026-12-02: a saved DNG had green at 0.1x of
   // R/B in every tile while the finish check stayed quiet, so the solve itself broke). The solve keeps
   // each channel's mean: compare the solved tile with the reference frame's own RGGB site means and,
-  // when a channel is off by more than 1.5x, log it and rescale that channel to the raw mean.
+  // when a channel is off by more than 3x (the broken solve was 10x; lamps and edges move tile means
+  // by up to ~2x legitimately), log it and rescale that channel to the raw mean.
   {
     const int Hs = prm.s * h, Ws = prm.s * w;
     const size_t hrp = size_t(Hs) * Ws;
@@ -423,20 +424,25 @@ bool Solver::solveBegin(const float* frames, int Kall, int h, int w, float* p, c
     for (float e : lp.exposure) { emin = std::min(emin, e); emax = std::max(emax, e); }
     const bool bracketed = !(emin > 0.0f) || emax > 1.4f * emin;
     if (z.size() == 3 * hrp && !bracketed) {
+      // Same 2x2 cells on both sides: a cell counts only when all four raw samples and the solved
+      // pixel at its corner are below the clip. Separate masks (raw per site, solved per pixel) let the
+      // unclipped blue sites around warm lamps into the raw mean only: a false "blue lost" and a whole
+      // tile pushed blue (bathroom lamps, 2026-12-03).
       double raw[3]{}, sol[3]{};
       size_t nraw[3]{}, nsol = 0;
-      for (int i = 0; i < h; ++i)
-        for (int j = 0; j < w; ++j) {
-          const float v = frames[size_t(i) * w + j];
-          if (!(v < 0.95f * prm.clip)) continue;
-          const int c = ((i & 1) == 0 && (j & 1) == 0) ? 0 : (((i & 1) && (j & 1)) ? 2 : 1);
-          raw[c] += v; ++nraw[c];
+      const float cl = 0.95f * prm.clip;
+      for (int i = 0; i + 1 < h; i += 2)
+        for (int j = 0; j + 1 < w; j += 2) {
+          const float* r0 = frames + size_t(i) * w + j;
+          const float* r1 = r0 + w;
+          if (!(r0[0] < cl && r0[1] < cl && r1[0] < cl && r1[1] < cl)) continue;
+          const size_t q = size_t(i) * prm.s * Ws + size_t(j) * prm.s;
+          if (!(z[q] < cl && z[hrp + q] < cl && z[2 * hrp + q] < cl)) continue;
+          raw[0] += r0[0]; raw[1] += 0.5 * (r0[1] + r1[0]); raw[2] += r1[1];
+          for (int c = 0; c < 3; ++c) sol[c] += z[c * hrp + q];
+          ++nsol;
         }
-      for (size_t i = 0; i < hrp; i += 3) {
-        if (!(z[i] < 0.95f * prm.clip && z[hrp + i] < 0.95f * prm.clip && z[2 * hrp + i] < 0.95f * prm.clip)) continue;
-        for (int c = 0; c < 3; ++c) sol[c] += z[c * hrp + i];
-        ++nsol;
-      }
+      nraw[0] = nraw[1] = nraw[2] = nsol;
       bool bad = false;
       float gain[3] = {1.0f, 1.0f, 1.0f};
       for (int c = 0; c < 3; ++c) {
@@ -446,7 +452,7 @@ bool Solver::solveBegin(const float* frames, int Kall, int h, int w, float* p, c
         if (!std::isfinite(sol[c])) { bad = true; continue; }
         if (raw[c] < 0.002 * prm.clip) continue;   // too dark for a stable ratio
         const double r = sol[c] / raw[c];
-        if (r > 1.5 || r < 1.0 / 1.5) { bad = true; if (sol[c] > 1e-6) gain[c] = float(raw[c] / sol[c]); }
+        if (r > 3.0 || r < 1.0 / 3.0) { bad = true; if (sol[c] > 1e-6) gain[c] = float(raw[c] / sol[c]); }
       }
       static std::atomic<int> logged{0};
       if (bad || logged.fetch_add(1) < 2) {
