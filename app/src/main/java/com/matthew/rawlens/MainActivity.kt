@@ -233,6 +233,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ForkLocalization.installOn(application)
         restoreLaunchState()
 
         // Full-screen immersive mode (re-applied on resume/focus: permission
