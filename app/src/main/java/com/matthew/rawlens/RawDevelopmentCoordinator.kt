@@ -897,9 +897,32 @@ class RawDevelopmentCoordinator(context: Context) {
         amaze.chromaCleanup = outputSettings.chromaCleanup
         MemoryLeakDiagnostics.stillCapture()
         metadata.rawDevelopmentUnsupportedReason?.let { throw UnsupportedOperationException(it) }
-        val transform = SceneLinearColorProcessor.resolve(
-            SceneLinearColorMetadata.from(metadata), resolveMfsrExposure(rgb, width, height, settings, metadata, outputSettings)
-        )
+        val sceneMetadata = SceneLinearColorMetadata.from(metadata)
+        // A bracket merge keeps radiance above the reference clip. Meter the merged frame
+        // itself (scene-linear) and cap exposure so the highlight mass and specular spike
+        // land inside the user's soft/spike headroom; the user's tone mapper is kept, its
+        // shoulder (Sigmoid asymptote, AgX/ACES/OpenDRT range) rolls them off.
+        val mergedHdr = hdrWhite > 1.02f
+        val guardedExposure = if (mergedHdr) {
+            val ceiling = MergedRgbExposureGuard.limitEv(
+                rgb, width, height,
+                SceneLinearColorProcessor.resolve(sceneMetadata).cameraToAcescg.toDoubleArray(),
+                outputSettings.highlightSoftHeadroom.toDouble(),
+                outputSettings.highlightHeadroom.toDouble(),
+            )
+            val metered = resolveMfsrExposure(rgb, width, height, settings, metadata, outputSettings)
+            minOf(metered, ceiling).also {
+                if (it < metered) Log.i(
+                    LOG_TAG,
+                    "Merged HDR JPEG: hdrWhite=%.2f exposure guarded %.2f -> %.2f EV".format(
+                        hdrWhite, metered, it
+                    )
+                )
+            }
+        } else {
+            resolveMfsrExposure(rgb, width, height, settings, metadata, outputSettings)
+        }
+        val transform = SceneLinearColorProcessor.resolve(sceneMetadata, guardedExposure)
         return amaze.processMfsrRgb(
             rgb, width, height,
             transform.glslColumnMajorMatrix(),
