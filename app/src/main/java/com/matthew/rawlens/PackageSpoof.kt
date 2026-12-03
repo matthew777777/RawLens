@@ -33,7 +33,8 @@ object PackageSpoof {
     /** Presets; "" = off. */
     val presets = listOf("" to "Off", "com.android.camera" to "com.android.camera (Xiaomi camera)",
         "com.xiaomi.scanner" to "com.xiaomi.scanner (Xiaomi scanner)",
-        "com.meitu.meiyancamera" to "com.meitu.meiyancamera (OPPO telephotos)")
+        "com.meitu.meiyancamera" to "com.meitu.meiyancamera (OPPO telephotos)",
+        "com.ss.android.ugc.aweme" to "com.ss.android.ugc.aweme (OnePlus/realme ultra-wide)")
 
     fun packageName(context: Context): String =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, "") ?: ""
@@ -141,6 +142,18 @@ object PackageSpoof {
             current = current.superclass
         }
         return null
+    }
+
+    /**
+     * OPPO/OnePlus filter cameraIdList by the vendor package, which the framework resets to our own
+     * package whenever a CameraManager is created. Call before enumerating lenses, or a camera the
+     * spoof unlocks (OnePlus Nord 2 ultra-wide) stays missing until the next reopen re-lists.
+     */
+    fun primeForDiscovery(context: Context) {
+        val name = packageName(context)
+        if (name.isEmpty() || name == context.packageName) return
+        exempted
+        applyOplus(name)
     }
 
     /** The manager to open cameras with: spoofed when set and buildable, else [fallback]. */

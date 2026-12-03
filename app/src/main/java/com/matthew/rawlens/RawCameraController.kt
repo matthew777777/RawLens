@@ -886,7 +886,13 @@ class RawCameraController(
         opening = true
         val generation = lifecycleGeneration
         try {
+            // Before any cameraIdList read: OPPO/OnePlus list spoof-unlocked lenses only after this.
+            PackageSpoof.primeForDiscovery(context)
+            // Enabled lenses that all refused to open (OnePlus 6 lists aux ID 2 but
+            // denies it) must not wedge the app: fall back to every lens.
             val configuredIds = enabledCameraIds()
+                .takeUnless { ids -> ids.isNotEmpty() && ids.all { it in ladder.unopenableOpenIds } }
+                .orEmpty()
             val candidates = if (configuredIds.isEmpty()) cameraManager.cameraIdList.toList() else configuredIds.toList()
             rawCameraIds = candidates.filter { id ->
                 LapisRootProfile.keepSwitcherLens(LapisRootProfile.enabled(context), id in configuredIds,
@@ -2127,6 +2133,37 @@ class RawCameraController(
      * `RAW_SENSOR`. Cannot loop: the rebuild runs unpacked, which never
      * re-enters this rung. Camera-thread only.
      */
+    /** Lens ids switched by [autoPackedForBlackMismatch] this process: one try each,
+     * so a packed refusal (which clears back to auto) cannot ping-pong. */
+    private val blackMismatchSwitched = mutableSetOf<String>()
+
+    /**
+     * RAW_SENSOR dark floors came back impossible (R/B below black, G above:
+     * OnePlus/OPPO tele green cast). The same sensor's packed RAW10 stream is
+     * clean on these HALs, so store RAW10 for this lens (only while it is on
+     * auto) and rebuild once. Camera-thread only.
+     */
+    private fun autoPackedForBlackMismatch() {
+        check(isOnCameraThread())
+        val id = selectedCameraId ?: return
+        val key = settingsKey(id) ?: id
+        if (!running || camera == null || vendorRawReaderActive || vivoUltraStream() != null) return
+        if (lastSessionRawFormat != android.graphics.ImageFormat.RAW_SENSOR) return
+        if (rawFormatPreferenceStore.get(key) != null || !blackMismatchSwitched.add(key)) return
+        val map = runCatching {
+            cameraManager.getCameraCharacteristics(id)
+                .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        }.getOrNull() ?: return
+        val packed = listOf(PackedRawFormat.RAW10, PackedRawFormat.RAW12, PackedRawFormat.RAW14).firstOrNull {
+            runCatching { map.getOutputSizes(it.toImageFormat())?.isNotEmpty() == true }.getOrDefault(false)
+        } ?: return
+        rawFormatPreferenceStore.set(key, packed.name)
+        ladder.comboIndex = 0
+        Log.w(LOG_TAG, "RAW_SENSOR black mismatch on $id; switching lens to ${packed.name}")
+        onState("RAW FORMAT ${packed.name}")
+        restartCameraForConfigurationChange()
+    }
+
     private fun downgradePackedFormatToAuto(reason: String): Boolean {
         check(isOnCameraThread())
         if (vivoUltraStream() != null) return false
@@ -2741,6 +2778,7 @@ class RawCameraController(
     init {
         // LK-R selected from a previous session: build its pipelines now, not on the first shutter.
         if (initialMfsrSettings.enabled && initialMfsrSettings.engine == MfsrEngine.LKR) LkrMerge.prewarm(context)
+        rawViewfinder?.onBlackMismatch = { cameraHandler.post { autoPackedForBlackMismatch() } }
         rawViewfinder?.onStarvation = {
             cameraHandler.post {
                 // While stopped (a video take owns the camera) both
@@ -9129,6 +9167,7 @@ class RawCameraController(
         scopes.close()
         cameraRouteCache.clear()
         rawViewfinder?.onStarvation = null
+        rawViewfinder?.onBlackMismatch = null
         bguViewfinder?.onStarvation = null
         viewfinder.removeOnLayoutChangeListener(previewLayoutListener)
         viewfinder.listener = null
