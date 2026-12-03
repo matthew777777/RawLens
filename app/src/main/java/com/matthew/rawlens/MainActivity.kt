@@ -3230,11 +3230,13 @@ class MainActivity : Activity() {
 
     internal fun apvQualityPref(): ApvVideoEncoder.Quality =
         ApvVideoEncoder.Quality.fromPreference(lensPreferences().getString(KEY_APV_QUALITY, null))
+
     internal fun videoDemosaic(): VideoDemosaic =
         VideoDemosaic.fromPreference(lensPreferences().getString(KEY_VIDEO_DEMOSAIC, null))
 
     internal fun encodedCodecShortLabel(): String =
         if (videoCodecPref() == VideoCodec.APV) "APV 10-bit" else "HEVC 10-bit"
+
     private fun encodedVideoBadgeLabel(recording: Boolean = false): String =
         if (recording) "● ${encodedCodecShortLabel()}" else encodedCodecShortLabel()
 
