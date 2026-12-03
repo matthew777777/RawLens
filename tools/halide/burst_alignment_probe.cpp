@@ -25,6 +25,13 @@
 #include "alignflow_base.h"
 #include "alignflow_f16.h"
 #include <mutex>
+#include <cstdlib>
+#include <cstring>
+// Experiment switches (host/CLI A/B): RAWLENS_HALIDE_MEDIAN=0 skips the 3x3 median, RAWLENS_HALIDE_REFINE=1 runs TileRefine.
+static bool envFlag(const char* name, bool fallback) {
+    const char* v = std::getenv(name);
+    return v ? std::strcmp(v, "0") != 0 : fallback;
+}
 
 using Halide::Runtime::Buffer;
 struct Reference {
@@ -81,7 +88,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_rawlens_srpipeline_stages_HalideAlig
     r->gradients = Buffer<int32_t>(3, (w/2-16)/8+1, (h/2-16)/8+1);
     if (alignflow_base(l[0], r->gradients)) return 0;
     r->recovery = std::make_unique<rawlens::halide_probe::PhaseRecovery>(pixels, w, h);
-    if (RAWLENS_HALIDE_ONLY) r->refine = std::make_unique<rawlens::halide_probe::TileRefine>(pixels, w, h);
+    if (RAWLENS_HALIDE_ONLY || envFlag("RAWLENS_HALIDE_REFINE", false)) r->refine = std::make_unique<rawlens::halide_probe::TileRefine>(pixels, w, h);
     return reinterpret_cast<jlong>(r.release());
 }
 extern "C" JNIEXPORT jfloatArray JNICALL Java_com_rawlens_srpipeline_stages_HalideAligner_estimate(
@@ -97,7 +104,9 @@ extern "C" JNIEXPORT jfloatArray JNICALL Java_com_rawlens_srpipeline_stages_Hali
     if (alignburst_f16_global(l[0], l[1], l[2], l[3], l[4], view(raw, r.w, r.h), 1, coarse)) return nullptr;
     if (alignflow_f16(l[0], r.gradients, view(raw, r.w, r.h), 1, coarse, motion)) return nullptr;
     Buffer<float> filtered(2, sx, sy);
-    for (int y=0; y<sy; ++y) for (int x=0; x<sx; ++x) for (int c=0; c<2; ++c) {
+    const bool median = envFlag("RAWLENS_HALIDE_MEDIAN", true);
+    if (!median) filtered = motion;
+    else for (int y=0; y<sy; ++y) for (int x=0; x<sx; ++x) for (int c=0; c<2; ++c) {
         std::array<float, 9> v;
         int i=0;
         for (int dy=-1; dy<=1; ++dy) for (int dx=-1; dx<=1; ++dx)

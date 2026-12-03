@@ -12,7 +12,7 @@ import java.nio.file.Path
  * mixed-exposure bursts (HDR+ dataset bursts hold a longer frame) to the reference's exposure.
  */
 internal object DngExposure {
-    /** exposure time (s) x ISO, or null when either tag is missing or unreadable. */
+    /** exposure time (s) x ISO (1 when the ISO tag is missing), or null when the time is missing or unreadable. */
     fun read(path: Path): Double? = runCatching {
         RandomAccessFile(path.toFile(), "r").use { file ->
             val size = file.length()   // IFDs can sit after the image data (HDR+ dataset: IFD0 at the end); the map is lazy
@@ -40,8 +40,9 @@ internal object DngExposure {
                 }
             }
             scan(b.getInt(4), true)
-            val t = time; val s = iso
-            if (t != null && s != null && t > 0.0 && s > 0.0) t * s else null
+            // No ISO tag (synthetic align_bench DNGs): exposure time alone, the same for every frame of such a burst.
+            val t = time; val s = iso ?: 1.0
+            if (t != null && t > 0.0 && s > 0.0) t * s else null
         }
     }.getOrNull()
 
