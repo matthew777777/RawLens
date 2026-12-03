@@ -160,9 +160,8 @@ class MainActivity : Activity() {
     internal var mfsrSettings = MfsrSettings()
     internal lateinit var mfsrQuick: TextView
     internal lateinit var lkrQuick: TextView
-    /** Offline-merge switch (Settings → Burst): when on, the shutter dumps the ZSL ring to _BURST.craw. */
+    /** Offline-merge switch (Settings → Burst): when on, the shutter saves a _BURST.craw (ZSL ring, or a forward burst in other modes). */
     internal var burstCrawEnabled = false
-    private var modeBeforeBurst: CaptureExposureMode? = null
     private val burstDumpInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     internal var programHintShown = false
     internal var sidecarSettingsStatus: TextView? = null
@@ -343,14 +342,9 @@ class MainActivity : Activity() {
             }
             hdrEnabled = false
         }
-        // Offline-merge burst switch survives restarts; it
-        // needs the ZSL ring, so a stale on-switch pulls the mode into ZSL.
+        // Offline-merge burst switch survives restarts; works in every mode.
         burstCrawEnabled = lensPreferences().getBoolean(KEY_BURST_CRAW_ENABLED, false) &&
             CrawWriter.available
-        if (burstCrawEnabled && captureExposureMode != CaptureExposureMode.ZSL) {
-            modeBeforeBurst = captureExposureMode
-            captureExposureMode = CaptureExposureMode.ZSL
-        }
         // Capture mode is now the single source of truth for ZSL.  Keeping the legacy flag in
         // sync also makes a process restart reproduce exactly what the mode button shows.
         lensPreferences().edit()
@@ -2187,22 +2181,9 @@ class MainActivity : Activity() {
         if (enabled == burstCrawEnabled) return
         burstCrawEnabled = enabled
         lensPreferences().edit().putBoolean(KEY_BURST_CRAW_ENABLED, enabled).apply()
-        if (enabled) {
-            if (captureExposureMode != CaptureExposureMode.ZSL) {
-                modeBeforeBurst = captureExposureMode
-                applyCaptureExposureMode(CaptureExposureMode.ZSL)
-            }
-            setStatus("BURST CRAW • WARMING")
-        } else {
-            val restore = modeBeforeBurst
-            modeBeforeBurst = null
-            if (restore != null && restore != captureExposureMode &&
-                captureExposureMode == CaptureExposureMode.ZSL
-            ) {
-                applyCaptureExposureMode(restore)
-            }
-            setStatus("BURST CRAW OFF")
-        }
+        // Works in every mode: ZSL dumps the ring, other modes capture a
+        // fresh forward burst (see captureBurstCraw).
+        setStatus(if (enabled) "BURST CRAW ON" else "BURST CRAW OFF")
         Log.i(LOG_TAG, "BurstCraw enabled=$enabled")
     }
 
@@ -2232,7 +2213,8 @@ class MainActivity : Activity() {
         setStatus("BURST • SAVING")
         Thread({
             val stats = try {
-                controller.dumpZslRingToBurstCraw(file)
+                if (captureExposureMode == CaptureExposureMode.ZSL) controller.dumpZslRingToBurstCraw(file)
+                else controller.captureForwardBurstCraw(file)
             } catch (e: Exception) {
                 Log.w(LOG_TAG, "burst dump failed: ${e.message}")
                 null
@@ -3929,13 +3911,6 @@ class MainActivity : Activity() {
             refreshScopeContentDescription()
         }
         captureExposureMode = mode
-        if (mode != CaptureExposureMode.ZSL && burstCrawEnabled) {
-            // An explicit mode change out of ZSL is the new intent: the
-            // burst switch turns off instead of stranding the shutter.
-            burstCrawEnabled = false
-            lensPreferences().edit().putBoolean(KEY_BURST_CRAW_ENABLED, false).apply()
-            modeBeforeBurst = null
-        }
         val dynamic = dynamicExposureSettings().copy(enabled = mode.usesProgramAe)
         lensPreferences().edit()
             .putInt(KEY_CAPTURE_EXPOSURE_MODE, mode.ordinal)
