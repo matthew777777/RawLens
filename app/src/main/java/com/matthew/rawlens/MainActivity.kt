@@ -779,6 +779,7 @@ class MainActivity : Activity() {
         applyIspPreviewSettings()
         controller.setCaptureFormat(captureFormat)
         controller.setJpegOutputSettings(jpegOutputSettings())
+        controller.photoBinning = lensPreferences().getBoolean(PhotoBinning.PREFERENCE_KEY, PhotoBinning.DEFAULT)
         controller.setRawExposureAssist(rawExposureSettings)
         controller.setJxlOutputSettings(jxlOutputSettings())
         controller.setDevelopedFormat(developedFormat)
@@ -2490,7 +2491,7 @@ class MainActivity : Activity() {
             fps = rawVideoFpsPref()
             crop = videoCrop
             compressionCodec = CrawWriter.normalizeCodec(lensPreferences().getInt(KEY_VIDEO_CRAW_CODEC, CrawWriter.CODEC_LIVE))
-            binning = lensPreferences().getBoolean(KEY_VIDEO_BINNING, false)
+            binning = lensPreferences().getBoolean(KEY_VIDEO_BINNING, VIDEO_BINNING_DEFAULT)
             binningRgb = lensPreferences().getString(KEY_VIDEO_BINNING_MODE, BINNING_RGB) != BINNING_CFA
             dctDenoise = lensPreferences().getBoolean(KEY_VIDEO_RAW_DCT_DENOISE, false)
             lensShading = lensShadingSnapshot
@@ -3409,7 +3410,7 @@ class MainActivity : Activity() {
      * to the plain full-sensor line.
      */
     private fun videoBinPreview(): String? {
-        if (!lensPreferences().getBoolean(KEY_VIDEO_BINNING, false)) return null
+        if (!lensPreferences().getBoolean(KEY_VIDEO_BINNING, VIDEO_BINNING_DEFAULT)) return null
         val manager =
             getSystemService(Context.CAMERA_SERVICE) as? android.hardware.camera2.CameraManager
                 ?: return null
@@ -3460,7 +3461,7 @@ class MainActivity : Activity() {
         val cfa =
             chars.get(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
         val bin = RawVideoRecorder.binningActive(
-            lensPreferences().getBoolean(KEY_VIDEO_BINNING, false), cfa, size.width
+            lensPreferences().getBoolean(KEY_VIDEO_BINNING, VIDEO_BINNING_DEFAULT), cfa, size.width
         )
         return "{\"UniqueCameraModel\":\"${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}\"," +
             "\"width\":${size.width},\"height\":${size.height}," +
@@ -4821,6 +4822,8 @@ class MainActivity : Activity() {
         const val KEY_VIDEO_CROP = "video_crop"
         const val KEY_VIDEO_CRAW_CODEC = "video_craw_codec"
         const val KEY_VIDEO_BINNING = "video_binning"
+        /** RAW video bins 2x (RGB) unless the user turns it off. */
+        const val VIDEO_BINNING_DEFAULT = true
         /** RAW Video (.craw) temporal 4x4 DCT denoise on the GPU before encode. Default off. */
         const val KEY_VIDEO_RAW_DCT_DENOISE = "video_raw_dct_denoise"
         const val KEY_VIDEO_RAW_GCSV = "video_raw_gcsv"

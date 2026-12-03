@@ -32,6 +32,8 @@ internal data class RawImageView(
     val rowStride: Int,
     val pixelStride: Int,
     val planeCount: Int,
+    /** Photo-binned copy ([PhotoBinning]): this frame is the whole (half-size) sensor array. */
+    val binned: Boolean = false,
 ) {
     fun sampleReader(): (Int, Int) -> Int {
         val pixels = requireNotNull(buffer)
@@ -88,9 +90,16 @@ internal object MergeInputStaging {
      * memory the merges themselves need. The returned frames' [Image]s are
      * NOT released here.
      */
-    fun stage(context: Context, frames: List<BufferedRawFrame>, outputScale: Int = 1): List<BufferedRawFrame>? {
+    fun stage(
+        context: Context,
+        frames: List<BufferedRawFrame>,
+        outputScale: Int = 1,
+        /** Photo binning ([PhotoBinning.bin]); null = plain copy. */
+        binning: ((RawImageView) -> RawImageView?)? = null,
+    ): List<BufferedRawFrame>? {
         if (frames.isEmpty()) return null
         val views = frames.map { RawImageView.of(it.image) }
+        if (binning != null) stageBinned(frames, views, binning)?.let { return it }
         if (views.any { it.planeCount != 1 || it.buffer == null || it.pixelStride != 2 || it.rowStride % 2 != 0 }) {
             return null
         }
@@ -128,6 +137,32 @@ internal object MergeInputStaging {
             frame.copy(staged = views[i].copy(buffer = copies[i], rowStride = views[i].width * 2, pixelStride = 2))
         }
     }
+
+    /**
+     * Bins every frame straight out of the camera buffer (a quarter of the
+     * plain copy, so no headroom gate). All or nothing: a burst never mixes
+     * binned and full-size frames; null falls back to the plain copy.
+     */
+    private fun stageBinned(
+        frames: List<BufferedRawFrame>,
+        views: List<RawImageView>,
+        binning: (RawImageView) -> RawImageView?,
+    ): List<BufferedRawFrame>? {
+        val t0 = SystemClock.elapsedRealtime()
+        val binned = ArrayList<RawImageView>(views.size)
+        for (view in views) {
+            val b = try { binning(view) } catch (failure: Throwable) { null }
+            if (b == null) {
+                binned.forEach(PhotoBinning::free)
+                Log.w(LOG_TAG, "photo binning unavailable for this burst; staging full size")
+                return null
+            }
+            binned += b
+        }
+        Log.i(LOG_TAG, "merge inputs binned 2x: ${frames.size} frames ${views[0].width}x${views[0].height} -> " +
+            "${binned[0].width}x${binned[0].height} in ${SystemClock.elapsedRealtime() - t0} ms; camera buffers released")
+        return frames.mapIndexed { i, frame -> frame.copy(staged = binned[i]) }
+    }
 }
 
 /**
@@ -141,6 +176,7 @@ internal class MergeInputs(
     private val selected: List<BufferedRawFrame>,
     stager: ExecutorService?,
     outputScale: Int = 1,
+    binning: ((RawImageView) -> RawImageView?)? = null,
     private val onCameraBuffersReturned: () -> Unit,
 ) {
     private val released = AtomicBoolean(false)
@@ -148,7 +184,7 @@ internal class MergeInputs(
     private val staging: Future<List<BufferedRawFrame>>? = stager?.let {
         try {
             it.submit(Callable {
-                val staged = MergeInputStaging.stage(context, selected, outputScale) ?: return@Callable selected
+                val staged = MergeInputStaging.stage(context, selected, outputScale, binning) ?: return@Callable selected
                 returnCameraBuffers()
                 staged
             })
@@ -169,7 +205,10 @@ internal class MergeInputs(
 
     fun release() {
         if (!released.compareAndSet(false, true)) return
-        frames().forEach { frame -> frame.staged?.buffer?.let(SrpBridge::nativeFreeDirect) }
+        frames().forEach { frame ->
+            val staged = frame.staged ?: return@forEach
+            if (staged.binned) PhotoBinning.free(staged) else staged.buffer?.let(SrpBridge::nativeFreeDirect)
+        }
         returnCameraBuffers()
     }
 }

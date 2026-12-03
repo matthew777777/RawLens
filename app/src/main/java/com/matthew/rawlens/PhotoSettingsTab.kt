@@ -127,6 +127,17 @@ internal class PhotoSettingsTab(
         // JPEG XL container options, mirroring darktable's export panel:
         // bit depth, 16-bit pixel type, quality, encoding effort, and
         // decoding-speed tier. The develop look (AgX) is shared with JPEG.
+        kit.content.addView(SettingsSwitch(activity).apply {
+            text = "Binning (half resolution)"
+            setTextColor(activity.getColor(R.color.text_primary))
+            isChecked = host.lensPreferences().getBoolean(PhotoBinning.PREFERENCE_KEY, PhotoBinning.DEFAULT)
+            setOnCheckedChangeListener { _, enabled ->
+                host.lensPreferences().edit().putBoolean(PhotoBinning.PREFERENCE_KEY, enabled).apply()
+                host.controller.photoBinning = enabled
+                host.setStatus(if (enabled) "PHOTO BINNING ON" else "PHOTO BINNING OFF")
+            }
+        })
+        kit.content.addView(kit.sectionDesc("2x binning on every photo path (single, ZSL, HDR+, MFSR, LK-R, vivo 200 MP open gate): the RAW video kernel demosaics each 2x2 block edge-aware and remosaics to a half-resolution Bayer RAW, so 200 MP → 50 MP, 50 MP → 12.5 MP, with about half the noise per pixel and none of a plain bin's fringes. DNGs and JPEGs are both binned. Not applied when saving source-burst DNGs or HDR bracket DNGs."))
         kit.content.addView(kit.sectionTitle("File format"))
         kit.content.addView(Button(activity).apply {
             fun refresh() {

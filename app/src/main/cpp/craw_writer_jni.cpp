@@ -23,6 +23,7 @@
 #include <cmath>
 #include <fstream>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <string>
@@ -546,6 +547,37 @@ Java_com_matthew_rawlens_CrawWriter_containerClose(JNIEnv*, jobject, jlong handl
     }
     delete writer;
     return code;
+}
+
+// Photo binning: 2x edge-aware bin of a tight-or-strided RAW16 Bayer frame
+// into a malloc'd half-resolution Bayer frame (same CFA phase), freed with
+// std::free (FullSizeRaw.free / PhotoBinning.free). Same kernel as RAW
+// video's cheap mode: RGB bin at block centres, then remosaic.
+JNIEXPORT jobject JNICALL
+Java_com_matthew_rawlens_PhotoBinning_nativeBinBayer(
+    JNIEnv* env, jclass, jobject src, jint w, jint h, jint stride, jint cfa, jint bitDepth) {
+    const auto* s = static_cast<const uint8_t*>(env->GetDirectBufferAddress(src));
+    const jlong cap = env->GetDirectBufferCapacity(src);
+    if (!s || w < 8 || h < 8 || cfa < 0 || cfa > 3 || stride < w * 2 || stride % 2) return nullptr;
+    if (static_cast<int64_t>(h - 1) * stride + int64_t{w} * 2 > cap) return nullptr;
+    try {
+        std::vector<uint16_t> cells, out;
+        binRemosaic(s, stride, w & ~3, h & ~3, cfa, std::clamp<jint>(bitDepth, 8, 16), cells, out);
+        const size_t bytes = out.size() * sizeof(uint16_t);
+        void* mem = std::malloc(bytes);
+        if (!mem) return nullptr;
+        std::memcpy(mem, out.data(), bytes);
+        jobject buf = env->NewDirectByteBuffer(mem, static_cast<jlong>(bytes));
+        if (!buf) std::free(mem);
+        return buf;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_matthew_rawlens_PhotoBinning_nativeFree(JNIEnv* env, jclass, jobject buffer) {
+    if (buffer) std::free(env->GetDirectBufferAddress(buffer));
 }
 
 }  // extern "C"

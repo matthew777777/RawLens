@@ -332,7 +332,7 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
         content.addView(SettingsSwitch(this).apply {
             text = "Binning (half resolution)"
             setTextColor(getColor(R.color.text_primary))
-            isChecked = lensPreferences().getBoolean(KEY_VIDEO_BINNING, false)
+            isChecked = lensPreferences().getBoolean(KEY_VIDEO_BINNING, MainActivity.VIDEO_BINNING_DEFAULT)
             setOnCheckedChangeListener { _, enabled ->
                 lensPreferences().edit().putBoolean(KEY_VIDEO_BINNING, enabled).apply()
                 if (isVideoMode && !videoRecording) refreshVideoSensorInfo()
