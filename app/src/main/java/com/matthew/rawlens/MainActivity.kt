@@ -757,6 +757,7 @@ class MainActivity : Activity() {
             }
         )
         controller.setManualWbTint(lensPreferences().getFloat(ManualWhiteBalance.KEY_TINT, 0f))
+        AutoWbBias.load(lensPreferences())
         controller.onIspDisplayChanged = { show -> runOnUiThread { applyIspDisplay(show) } }
         controller.onVfRouteChanged = { isBgu ->
             runOnUiThread {

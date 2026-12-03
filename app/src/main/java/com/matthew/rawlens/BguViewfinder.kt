@@ -1104,7 +1104,7 @@ class BguViewfinder @JvmOverloads constructor(
         val overrideNeutral = wbNeutralOverride
         val overrideGains = wbGainsOverride
         val fallbackGains = fallbackNeutral?.let(RawWhiteBalanceFallback::gainsFor)
-        val freshWb: FloatArray? = overrideGains?.let { g -> floatArrayOf(g[0], 1f, 1f, g[3]) }
+        val freshWb: FloatArray? = (overrideGains?.let { g -> floatArrayOf(g[0], 1f, 1f, g[3]) }
             ?: fallbackGains?.let { g -> floatArrayOf(g[0], 1f, 1f, g[3]) } ?: halGains?.let { gains ->
             val sensor = floatArrayOf(gains.red, gains.greenEven, gains.greenOdd, gains.blue)
             val mapped = floatArrayOf(sensor[0], sensor[if (greenRow == 0) 1 else 2],
@@ -1119,7 +1119,7 @@ class BguViewfinder @JvmOverloads constructor(
                 val v = inv[if (k == 0) 0 else if (k == 3) 2 else 1]
                 v.takeIf { it.isFinite() && it > 0 }?.toFloat()?.coerceIn(1f / 16, 16f) ?: 1f
             }
-        }
+        })?.let { if (overrideGains == null) AutoWbBias.gains(c, it) else it }
         // RAW-branch CCM: the HAL transform (row-major rationals) to the
         // look's column-major floats; null unless every element is usable.
         val halCcm = try {
@@ -1136,10 +1136,12 @@ class BguViewfinder @JvmOverloads constructor(
             }
             out
         }
-        val freshNeutral: DoubleArray? = overrideNeutral?.copyOf() ?: fallbackNeutral?.copyOf()
-            ?: neutralPts?.takeIf { it.size >= 3 }?.let { n -> DoubleArray(3) { n[it].toDouble() } }
-        val freshGains: FloatArray? = overrideGains?.copyOf() ?: fallbackGains
-            ?: halGains?.let { floatArrayOf(it.red, it.greenEven, it.greenOdd, it.blue) }
+        val freshNeutral: DoubleArray? = overrideNeutral?.copyOf() ?: (fallbackNeutral?.copyOf()
+            ?: neutralPts?.takeIf { it.size >= 3 }?.let { n -> DoubleArray(3) { n[it].toDouble() } })
+                ?.let { AutoWbBias.neutral(c, it) }
+        val freshGains: FloatArray? = overrideGains?.copyOf() ?: (fallbackGains
+            ?: halGains?.let { floatArrayOf(it.red, it.greenEven, it.greenOdd, it.blue) })
+                ?.let { AutoWbBias.gains(c, it) }
         if (colorHoldCam !== c) {
             colorHold = null
             levelsHold = null

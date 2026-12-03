@@ -1618,7 +1618,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             (if (channels[1] / 2 == 0) gains?.greenEven else gains?.greenOdd) ?: 1f,
             (if (channels[2] / 2 == 0) gains?.greenEven else gains?.greenOdd) ?: 1f,
             gains?.blue ?: 1f
-        )
+        ).let { if (overrideGains == null) AutoWbBias.gains(c, it) else it }
         var sanitized = false
         for (i in 0..3) {
             val clean = sanitizeWbGain(rawGains[i])
@@ -1660,12 +1660,13 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                 calibIlluminant1 = c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1)
                 calibIlluminant2 = c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2)?.toInt()
             }
-            val neutralNow = overrideNeutral?.copyOf() ?: fallbackNeutral?.copyOf()
+            val neutralNow = overrideNeutral?.copyOf() ?: (fallbackNeutral?.copyOf()
                 ?: result?.get(CaptureResult.SENSOR_NEUTRAL_COLOR_POINT)?.let { rationals ->
                     DoubleArray(rationals.size) { rationals[it].toDouble() }
-                }
-            val gainsSensor = overrideGains ?: fallbackGains
-                ?: gains?.let { floatArrayOf(it.red, it.greenEven, it.greenOdd, it.blue) }
+                })?.let { AutoWbBias.neutral(c, it) }
+            val gainsSensor = overrideGains ?: (fallbackGains
+                ?: gains?.let { floatArrayOf(it.red, it.greenEven, it.greenOdd, it.blue) })
+                ?.let { AutoWbBias.gains(c, it) }
             val calibrated = calibratedColorCache.resolve(
                 calibStaticMats, calibIlluminant1, calibIlluminant2,
                 neutralNow, gainsSensor, out.gains, out.matrix

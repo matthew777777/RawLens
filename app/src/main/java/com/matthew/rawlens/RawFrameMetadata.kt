@@ -342,12 +342,14 @@ object RawFrameMetadataFactory {
                 "rawEstimate=${fallbackNeutral?.joinToString { "%.4f".format(java.util.Locale.US, it) }} " +
                 "previewNeutral=${previewAwb?.neutral?.joinToString { "%.4f".format(java.util.Locale.US, it) }}")
         }
+        // Auto white only: the user's AutoWbBias taste shift (manual WB is taken as-is).
         val gains = wbGainsOverride?.let(::ImmutableFloatValues)
-            ?: fallbackNeutral?.let { ImmutableFloatValues(RawWhiteBalanceFallback.gainsFor(it)) }
-            ?: previewAwb?.let { ImmutableFloatValues(it.gains) } ?: reportedGains
+            ?: (fallbackNeutral?.let { RawWhiteBalanceFallback.gainsFor(it) }
+                ?: previewAwb?.gains ?: reportedGains?.toFloatArray())
+                ?.let { ImmutableFloatValues(AutoWbBias.gains(characteristics, it)) }
         val neutral = wbNeutralOverride?.let(::ImmutableDoubleValues)
-            ?: fallbackNeutral?.let(::ImmutableDoubleValues)
-            ?: previewAwb?.let { ImmutableDoubleValues(it.neutral) } ?: reportedNeutral
+            ?: (fallbackNeutral ?: previewAwb?.neutral ?: reportedNeutral?.toDoubleArray())
+                ?.let { ImmutableDoubleValues(AutoWbBias.neutral(characteristics, it)) }
         val noise = sensorKey(CaptureResult.SENSOR_NOISE_PROFILE)?.let { pairs ->
             ImmutableDoubleValues(DoubleArray(pairs.size * 2) { index ->
                 if (index and 1 == 0) pairs[index / 2].first else pairs[index / 2].second

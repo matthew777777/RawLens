@@ -110,6 +110,41 @@ internal fun MainActivity.showExposureSettings(p: SettingsPage) {
             })
         })
         content.addView(sectionDesc("Green / magenta trim for manual white balance (positive = magenta). JPEG, DNG and the viewfinder all use the same white."))
+        content.addView(sectionTitle("Auto white balance taste"))
+        fun autoWbSlider(label: (Int) -> String, min: Int, max: Int, initial: Int,
+                         apply: (Int) -> Unit, save: (Int) -> Unit) {
+            val text = TextView(this).apply {
+                this.text = label(initial)
+                setTextColor(getColor(R.color.text_primary))
+                textSize = 14f
+                setPadding(dp(12), dp(4), dp(12), 0)
+            }
+            content.addView(text)
+            content.addView(SettingsSlider(this).apply {
+                this.max = max - min
+                progress = initial - min
+                setOnSettingsSliderChangeListener(object : SettingsSlider.OnSettingsSliderChangeListener {
+                    override fun onProgressChanged(seekBar: SettingsSlider, progress: Int, fromUser: Boolean) {
+                        text.text = label(progress + min)
+                        if (fromUser) apply(progress + min)
+                    }
+                    override fun onStartTrackingTouch(seekBar: SettingsSlider) = Unit
+                    override fun onStopTrackingTouch(seekBar: SettingsSlider) = save(seekBar.progress + min)
+                })
+            })
+        }
+        val wbPrefs = lensPreferences()
+        AutoWbBias.load(wbPrefs)
+        autoWbSlider({ v -> "Warmth (Cooler / Warmer): ${if (v > 0) "+" else ""}$v mired" },
+            -AutoWbBias.WARMTH_RANGE, AutoWbBias.WARMTH_RANGE, AutoWbBias.warmthMired,
+            { AutoWbBias.warmthMired = it }, { wbPrefs.edit().putInt(AutoWbBias.KEY_WARMTH, it).apply() })
+        autoWbSlider({ v -> "Tint (Green / Magenta): $v" }, -50, 50,
+            kotlin.math.round(AutoWbBias.tint * 100f).toInt(),
+            { AutoWbBias.tint = it / 100f }, { wbPrefs.edit().putFloat(AutoWbBias.KEY_TINT, it / 100f).apply() })
+        autoWbSlider({ v -> "Keep warm light: $v%" }, 0, 100,
+            kotlin.math.round(AutoWbBias.keepWarm * 100f).toInt(),
+            { AutoWbBias.keepWarm = it / 100f }, { wbPrefs.edit().putFloat(AutoWbBias.KEY_KEEP_WARM, it / 100f).apply() })
+        content.addView(sectionDesc("A fixed shift applied after auto white balance, for when the auto result is always a bit too cold or too warm for your taste. Warmth is in mireds, so one step looks the same in daylight and indoors. Keep warm light leaves part of the warmth of indoor bulbs (below 4000 K) in the picture instead of turning it neutral. The viewfinder, JPEG and DNG all use the shifted white; manual Kelvin is not affected."))
         content.addView(sectionTitle("Program AE"))
         content.addView(sectionDesc(FlashStillPolicy.AUTO_UNAVAILABLE_NOTE))
         var dynamicSettings = dynamicExposureSettings()
