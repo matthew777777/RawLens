@@ -1,0 +1,16 @@
+RawLens LK-R Lite
+Copyright 2026 The RawLens Authors
+
+Licensed under the Apache License, Version 2.0, except where a file's
+SPDX-License-Identifier says otherwise (shaders/rcd_start.comp is
+GPL-3.0-or-later: RCD demosaic, Luis Sanz Rodriguez and RawTherapee).
+
+Algorithms reimplemented from published work (no code copied):
+- Lecouat et al., "Lucas-Kanade Reloaded" (2021) and the 2022 HDR+SR paper.
+- Wronski et al., SIGGRAPH 2019 handheld multi-frame super-resolution.
+- Grain evening in lkrl_solver.cpp follows the idea of rawr's rx_even
+  (adityawarmanfw/rawr, GPL-3.0-only), implemented independently on a
+  different grid structure.
+- Highlight reconstruction follows the inpaint-opposed idea of darktable
+  (GPL-3.0-or-later), implemented independently.
+Builds that link this library into RawLens are distributed under GPL-3.0.

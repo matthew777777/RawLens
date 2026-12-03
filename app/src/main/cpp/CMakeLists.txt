@@ -66,9 +66,20 @@ target_link_options(rawTherapeeAmaze PRIVATE "-Wl,-z,max-page-size=16384")
 include(FetchContent)
 include(ExternalProject)
 set(LIBJPEG_TURBO_VERSION "3.2.0")
+# Source releases (tools/make_source_release.sh) carry the pinned tarball in
+# third_party/libjpeg-turbo/, so the complete corresponding source builds
+# offline. Same SHA-256 either way.
+set(_rawlens_jpeg_tarball
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/libjpeg-turbo/libjpeg-turbo-${LIBJPEG_TURBO_VERSION}.tar.gz")
+if(EXISTS "${_rawlens_jpeg_tarball}")
+    set(_rawlens_jpeg_url "${_rawlens_jpeg_tarball}")
+else()
+    set(_rawlens_jpeg_url
+        "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/${LIBJPEG_TURBO_VERSION}/libjpeg-turbo-${LIBJPEG_TURBO_VERSION}.tar.gz")
+endif()
 
 FetchContent_Declare(libjpeg_turbo_source
-    URL "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/${LIBJPEG_TURBO_VERSION}/libjpeg-turbo-${LIBJPEG_TURBO_VERSION}.tar.gz"
+    URL "${_rawlens_jpeg_url}"
     URL_HASH "SHA256=6f30092cef9fb839779646608f4ee14ae3cbac989c47fa05e841b0841f09878e"
 )
 FetchContent_GetProperties(libjpeg_turbo_source)
@@ -166,7 +177,7 @@ set(_rawlens_jxl_src "${LIBJXL_SOURCE_DIR}")
 # existing build tree cached, so bumping it here would silently rebuild the old
 # release. -DRAWLENS_LIBJXL_VERSION_OVERRIDE=<tag> selects another one.
 set(RAWLENS_LIBJXL_VERSION_OVERRIDE "" CACHE STRING "Optional libjxl tag instead of the pinned release")
-set(LIBJXL_VERSION "v0.12.0")
+set(LIBJXL_VERSION "v0.13.0")  # keep equal to the third_party/libjxl submodule
 if(NOT RAWLENS_LIBJXL_VERSION_OVERRIDE STREQUAL "")
     set(LIBJXL_VERSION "${RAWLENS_LIBJXL_VERSION_OVERRIDE}")
 endif()
