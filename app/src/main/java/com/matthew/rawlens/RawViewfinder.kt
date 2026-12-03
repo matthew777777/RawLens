@@ -319,8 +319,14 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     @Volatile private var vfLevelsFallbackActive = false
     /** Sticky Vulkan skip after repeated compute failures; reset per session. */
     @Volatile private var vulkanDisabledForSession = false
-    /** GL-worker-only consecutive Vulkan failure count. */
-    private var consecutiveVulkanFailures = 0
+    /**
+     * GL-worker-only consecutive failure count per Vulkan sub-tier (indexed by
+     * [VulkanTier.ordinal]). Per tier, not shared: a frame presented by a
+     * lower tier must not reset a broken upper tier, or that tier is retried
+     * (and fails) on every frame forever (realme GT 7 Pro: zero-copy and
+     * bridge import failed twice per frame for whole sessions).
+     */
+    private val consecutiveVulkanFailures = IntArray(5)
     /**
      * Vulkan sub-tier latches (zero-copy import / plane upload / gpu-copy
      * staging), set on the GL worker by explicit failures or the black-output
@@ -765,7 +771,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         gpuDisabledForSession = false
         consecutiveGpuFailures = 0
         vulkanDisabledForSession = false
-        consecutiveVulkanFailures = 0
+        consecutiveVulkanFailures.fill(0)
         worker.removeCallbacks(vulkanRecoverRunnable)
         vulkanRecoverPosted = false
         vulkanRecoverDelayMs = VfGpuImport.VULKAN_RECOVER_INITIAL_DELAY_MS
@@ -1079,9 +1085,11 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                 vfColorDiagStage = 1
                 vfColorDiagFirstMs = now
                 logColorDiag("first", c, result)
+                logChannelFloor("first", buffer, rowStride, pixelStride, image.width, image.height, channels, levels)
             } else if (vfColorDiagStage == 1 && now - vfColorDiagFirstMs >= VF_COLOR_DIAG_SETTLE_MS) {
                 vfColorDiagStage = 2
                 logColorDiag("settled", c, result)
+                logChannelFloor("settled", buffer, rowStride, pixelStride, image.width, image.height, channels, levels)
             }
             // Coarse 2 Hz statistic on the user geometry; the grid stride
             // adapts, so the CPU cap below does not skew it.
@@ -1217,6 +1225,55 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         }
         if (n == 0L) return null
         return Triple(min, max, sum / n)
+    }
+
+    /**
+     * Field diagnostic for tinted shadows (realme GT 7 Pro green shadows with
+     * sane-looking 64/1023 levels): per-CFA-channel p1/p5/p50 codes over a
+     * quad-aligned grid, printed in R,Gr,Gb,B order next to the black in use.
+     * [sampleRawCodes] steps by even offsets, so it only ever sees the top-left
+     * site. A dark floor that differs per channel (e.g. G p1 above R/B p1 in
+     * a dim scene) shows a per-channel black mismatch; equal floors clear the
+     * levels. Two lines per session (first/settled), camera thread only.
+     */
+    private fun logChannelFloor(
+        stage: String, buffer: ByteBuffer, rowStride: Int, pixelStride: Int,
+        width: Int, height: Int, channels: IntArray, levels: FloatArray
+    ) {
+        runCatching {
+            if (pixelStride <= 0 || rowStride <= 0 || width < 2 || height < 2) return
+            val lastReadable = buffer.limit() - 2
+            val stepX = maxOf(2, (width / 96) and 1.inv())
+            val stepY = maxOf(2, (height / 72) and 1.inv())
+            val perSite = Array(4) { IntArray(((width + stepX - 1) / stepX) * ((height + stepY - 1) / stepY)) }
+            var n = 0
+            var y = 0
+            while (y + 1 < height) {
+                var x = 0
+                while (x + 1 < width) {
+                    val base = y.toLong() * rowStride + x.toLong() * pixelStride
+                    val last = base + rowStride + pixelStride
+                    if (last > lastReadable) break
+                    perSite[0][n] = buffer.getShort(base.toInt()).toInt() and 0xffff
+                    perSite[1][n] = buffer.getShort((base + pixelStride).toInt()).toInt() and 0xffff
+                    perSite[2][n] = buffer.getShort((base + rowStride).toInt()).toInt() and 0xffff
+                    perSite[3][n] = buffer.getShort(last.toInt()).toInt() and 0xffff
+                    n++
+                    x += stepX
+                }
+                y += stepY
+            }
+            if (n < 16) return
+            fun pct(sorted: IntArray, p: Double) = sorted[((n - 1) * p).toInt()]
+            val names = arrayOf("R", "Gr", "Gb", "B")
+            val parts = (0..3).map { ch ->
+                val site = channels[ch]
+                val sorted = perSite[site].copyOf(n).also { it.sort() }
+                "${names[ch]}=${pct(sorted, 0.01)}/${pct(sorted, 0.05)}/${pct(sorted, 0.5)}" +
+                    "(blk ${String.format(java.util.Locale.US, "%.1f", levels[site])})"
+            }
+            Log.i("RawLensLevels", "VF channel floor $stage p1/p5/p50 n=$n ${parts.joinToString(" ")}")
+        }
     }
 
     /**
@@ -2223,7 +2280,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                 insertFrameFence()
                 synchronized(lock) { if (frame.epoch == epoch) lastDisplayed = frame.timestamp }
                 if (bayer) consecutiveGpuFailures = 0 else {
-                    consecutiveVulkanFailures = 0
+                    consecutiveVulkanFailures[presentedTier.ordinal] = 0
                     // A rendered frame proves the device healthy: repeated
                     // fail/recover cycles keep backing off, recovery resets here.
                     vulkanRecoverDelayMs = VfGpuImport.VULKAN_RECOVER_INITIAL_DELAY_MS
@@ -2361,7 +2418,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             VulkanTier.COPY -> vulkanCopyDisabled = true
             VulkanTier.IMAGE -> Unit
         }
-        consecutiveVulkanFailures = 0
+        consecutiveVulkanFailures[tier.ordinal] = 0
         maybeClearInputProbe()
         if (vulkanZeroCopyDisabled && vulkanBridgeDisabled && vulkanPlaneDisabled && vulkanCopyDisabled) {
             if (!vulkanDisabledForSession) {
@@ -2504,9 +2561,9 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
 
     /** Vulkan sub-tier failure: warn, and skip the sub-tier after repeated failures. */
     private fun noteVulkanFailure(reason: String, tier: VulkanTier) {
-        consecutiveVulkanFailures++
+        val failures = ++consecutiveVulkanFailures[tier.ordinal]
         if (VfVulkan.shouldDisableImmediately(reason) ||
-            consecutiveVulkanFailures >= VfGpuImport.MAX_CONSECUTIVE_FAILURES
+            failures >= VfGpuImport.MAX_CONSECUTIVE_FAILURES
         ) {
             latchVulkanSubTier(tier, reason)
             if (VfVulkan.shouldRecover(reason)) scheduleVulkanRecovery()
@@ -2553,7 +2610,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         // Successful creation alone does not prove the queue can render.
         // Back off the next cycle too; only a presented Vulkan frame resets it.
         vulkanRecoverDelayMs = VfGpuImport.nextVulkanRecoverDelayMs(vulkanRecoverDelayMs)
-        consecutiveVulkanFailures = 0
+        consecutiveVulkanFailures.fill(0)
         vulkanDisabledForSession = false
         vulkanZeroCopyDisabled = false
         vulkanBridgeDisabled = false
