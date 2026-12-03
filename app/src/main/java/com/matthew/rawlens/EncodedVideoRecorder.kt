@@ -313,6 +313,23 @@ class EncodedVideoRecorder internal constructor(
     private class ApvSample(val data: java.nio.ByteBuffer?, val size: Int, val ptsUs: Long)
     private val apvSamples = LinkedBlockingQueue<ApvSample>()
     private val apvEos = ApvSample(null, 0, Long.MIN_VALUE)
+    private val apvLogNs = java.util.concurrent.atomic.AtomicLong(0L)
+
+    /** Once a second: APV per-stage timing window (logcat tag $TAG, "APV perf"). */
+    private fun logApvPerf(enc: ApvVideoEncoder) {
+        val now = android.os.SystemClock.elapsedRealtimeNanos()
+        val last = apvLogNs.get()
+        if (last != 0L && now - last < 1_000_000_000L) return
+        if (!apvLogNs.compareAndSet(last, now)) return
+        if (last == 0L) return
+        val t = enc.times()
+        if (t.size < 15 || t[2] <= 0f) return
+        Log.i(TAG, ("APV perf %.0ffps slots=%.0f contended=%.0f | avg/max ms wait %.1f/%.1f " +
+            "upload %.1f/%.1f encode %.1f/%.1f (gpu %.1f/%.1f) out %.1f/%.1f | job %.1f/%.1f " +
+            "dropped=%d starved=%d pool=%d muxQ=%d").format(
+            t[2] * 1e9f / (now - last), t[4], t[3], t[5], t[10], t[6], t[11], t[7], t[12], t[9], t[14],
+            t[8], t[13], copyMsAvg, copyMsMax, dropped.get(), inputStarved.get(), apvPool.size, apvSamples.size))
+    }
     /** True when this take feeds the encoder through a P010 ImageWriter (Surface-only encoders). */
     internal var preferRcdGpuWriter = false // Compatibility test lever; GPU writer is retired.
     private var gpuWriterMode = false
@@ -930,6 +947,10 @@ class EncodedVideoRecorder internal constructor(
             startApvEncoder()
             return
         }
+        if (videoCodec == VideoCodec.APV_ANDROID) {
+            startAndroidApvEncoder()
+            return
+        }
         // True-10-bit encoder, two input modes (RAWR parity):
         // DIRECT_P010 writes the codec's own P010 input images, and
         // IMAGE_WRITER feeds P010 through an ImageWriter over the codec
@@ -1172,6 +1193,61 @@ class EncodedVideoRecorder internal constructor(
         }
         EncodedVideoBreadcrumb.mark(appContext, "codec-started")
         true10Bit = !eightBitMode
+    }
+
+    /**
+     * APV take on the platform encoder (Android 16+: c2.android.apv.encoder,
+     * software on most phones). Direct P010 input through the regular
+     * MediaCodec plane-copy path; fails loudly, never switches to HEVC.
+     */
+    private fun startAndroidApvEncoder() {
+        if (Build.VERSION.SDK_INT < 36) error("Android APV encoder needs Android 16")
+        val mime = MediaFormat.MIMETYPE_VIDEO_APV
+        val gate = cropRect ?: error("geometry not resolved")
+        height = EncodedVideoLadder.encodedVideoHeight(width, recordingCrop, gate.width, gate.height)
+        val p010 = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUVP010
+        val infos = android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos
+            .filter { it.isEncoder && it.supportedTypes.any { t -> t.equals(mime, true) } }
+            .sortedBy { if (it.isHardwareAccelerated) 0 else 1 }
+        if (infos.isEmpty()) error("no APV encoder on this device (Android 16+ platform encoder missing)")
+        val tried = ArrayList<String>()
+        for (info in infos) {
+            val caps = info.getCapabilitiesForType(mime)
+            if (p010 !in caps.colorFormats) { tried += "${info.name}: no P010"; continue }
+            if (caps.videoCapabilities?.areSizeAndRateSupported(width, height, fps.toDouble()) == false) {
+                tried += "${info.name}: ${width}x$height@$fps unsupported"; continue
+            }
+            val br = caps.videoCapabilities?.bitrateRange?.clamp(bitrate) ?: bitrate
+            val colors = outputProfile.targetColors().copy(
+                mime = mime, width = width, height = height, fps = fps, bitrate = br,
+                profile = MediaCodecInfo.CodecProfileLevel.APVProfile422_10)
+            val mc = MediaCodec.createByCodecName(info.name)
+            try {
+                mc.configure(EncodedVideoProbe.toMediaFormat(colors, p010), null, null,
+                    MediaCodec.CONFIGURE_FLAG_ENCODE)
+            } catch (e: Exception) {
+                tried += "${info.name}: ${e.message}"
+                runCatching { mc.release() }
+                continue
+            }
+            writerMode = false
+            gpuWriterMode = false
+            eightBitMode = false
+            codec = mc
+            Log.i(TAG, "Android APV encoder ${info.name} hw=${info.isHardwareAccelerated} " +
+                "${width}x$height@$fps ${br / 1_000_000} Mbps")
+            mc.start()
+            if (previewEnabled) {
+                val dims = VfRecordPreview.previewDims(width, height)
+                previewWidth = dims[0]
+                previewHeight = dims[1]
+                previewBox = VfRecordPreview.previewBox(width, height, previewWidth, previewHeight)
+            }
+            EncodedVideoBreadcrumb.mark(appContext, "codec-started")
+            true10Bit = true
+            return
+        }
+        error("Android APV encoder unavailable for ${width}x$height@$fps (${tried.joinToString("; ")})")
     }
 
     /**
@@ -3009,6 +3085,7 @@ class EncodedVideoRecorder internal constructor(
         val ms = (android.os.SystemClock.elapsedRealtimeNanos() - t0) / 1e6f
         copyMsAvg = if (copyMsAvg == 0f) ms else copyMsAvg * 0.9f + ms * 0.1f
         if (ms > copyMsMax) copyMsMax = ms
+        logApvPerf(enc)
         if (n <= 0) {
             Log.w(TAG, "APV encode rc=$n (seq=${job.seq}); dropping frame")
             apvPool.offer(buf)

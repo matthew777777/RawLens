@@ -2673,7 +2673,7 @@ class MainActivity : Activity() {
         rawBadge.text = encodedVideoBadgeLabel(recording = true)
         rawBadge.setTextColor(getColor(R.color.danger))
         refreshVideoAudioDescription()
-        setStatus("REC • ${profile.hudLabel} • ${if (videoCodecPref() == VideoCodec.APV) "APV10" else "HEVC10"}")
+        setStatus("REC • ${profile.hudLabel} • ${if (videoCodecPref().isApv) "APV10" else "HEVC10"}")
         scheduleVideoHud()
         window.decorView.postDelayed({
             if (videoRecording && encodedVideoRecorder === recorder &&
@@ -3237,7 +3237,7 @@ class MainActivity : Activity() {
         VideoDemosaic.fromPreference(lensPreferences().getString(KEY_VIDEO_DEMOSAIC, null))
 
     internal fun encodedCodecShortLabel(): String =
-        if (videoCodecPref() == VideoCodec.APV) "APV 10-bit" else "HEVC 10-bit"
+        if (videoCodecPref().isApv) "APV 10-bit" else "HEVC 10-bit"
 
     private fun encodedVideoBadgeLabel(recording: Boolean = false): String =
         if (recording) "● ${encodedCodecShortLabel()}" else encodedCodecShortLabel()

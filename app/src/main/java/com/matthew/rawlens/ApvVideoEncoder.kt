@@ -36,7 +36,11 @@ class ApvVideoEncoder private constructor(
         return n
     }
 
-    /** [GPU ms, encode wall ms] running averages. */
+    /**
+     * [GPU ms, encode wall ms] running averages, then a stats window that
+     * resets per call: frames, contended, slots, avg wait/upload/encode/out/gpu,
+     * max wait/upload/encode/out/gpu (ms).
+     */
     fun times(): FloatArray = if (handle != 0L) nativeTimes(handle) else floatArrayOf(0f, 0f)
 
     /** MP4 track format: Media3 writes `apv1` + `apvC` (FullBox header + csd-0). */
@@ -87,7 +91,11 @@ class ApvVideoEncoder private constructor(
 /** Encoded-video codec (Settings → Video). HEVC stays the default. */
 enum class VideoCodec(val label: String) {
     HEVC("HEVC"),
-    APV("APV 4:2:2 10-bit");
+    APV("APV 4:2:2 10-bit"),
+    /** Android 16+ platform APV encoder (software c2.android.apv.encoder on most phones). */
+    APV_ANDROID("APV 10-bit (Android encoder)");
+
+    val isApv get() = this != HEVC
 
     companion object {
         fun fromPreference(value: String?): VideoCodec = entries.firstOrNull { it.name == value } ?: HEVC

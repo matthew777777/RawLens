@@ -85,10 +85,15 @@ public:
         const uint64_t p010Bytes = uint64_t(cfg.width) * 2 * cfg.height + uint64_t(cfg.width) * 2 * ((cfg.height + 1) / 2);
         const uint64_t srcBytes = cfg.p010 ? (p010Bytes + 15) / 16 * 16 : planarWords * 4;
         capWords_ = uint32_t(planarWords + 1024);  // >= 16-bit raw 4:2:2 size; overflow detected
-        if (!makeBuf(srcBytes, &src_, err) || !makeBuf(uint64_t(totalBlocks_) * 128, &lvl_, err) ||
-            !makeBuf(uint64_t(capWords_) * 4, &out_, err) || !makeBuf(jobBase_.size() * 4ull, &jobBaseBuf_, err) ||
-            !makeBuf(uint64_t(totalBlocks_) * 16, &meta_, err) || !makeBuf(uint64_t(numJobs_) * 8, &jobs_, err) ||
-            !makeBuf(4 * (1 + 512), &info_, err) || !makeBuf(uint64_t(totalBlocks_) * 8, &mask_, err))
+        // Intermediates stay GPU-only: on Adreno, host-cached memory is
+        // IO-coherent (snooped) and slower for the GPU.
+        if (!makeBuf(srcBytes, &src_, err, MEM_UPLOAD) || !makeBuf(uint64_t(totalBlocks_) * 128, &lvl_, err, MEM_GPU) ||
+            !makeBuf(uint64_t(capWords_) * 4, &out_, err, MEM_READBACK) ||
+            !makeBuf(jobBase_.size() * 4ull, &jobBaseBuf_, err, MEM_UPLOAD) ||
+            !makeBuf(uint64_t(totalBlocks_) * 16, &meta_, err, MEM_GPU) ||
+            !makeBuf(uint64_t(numJobs_) * 8, &jobs_, err, MEM_GPU) ||
+            !makeBuf(4 * (1 + 512), &info_, err, MEM_READBACK) ||
+            !makeBuf(uint64_t(totalBlocks_) * 8, &mask_, err, MEM_GPU))
             return false;
         memcpy(jobBaseBuf_.p, jobBase_.data(), jobBase_.size() * 4);
         return buildPipelines(err) && recordCommands(err);
@@ -143,7 +148,8 @@ public:
     const char* deviceName() const override { return props_.deviceName; }
 
 private:
-    bool makeBuf(VkDeviceSize size, Buf* r, std::string* err) {
+    enum MemUse { MEM_READBACK, MEM_UPLOAD, MEM_GPU };
+    bool makeBuf(VkDeviceSize size, Buf* r, std::string* err, MemUse use) {
         r->size = size;
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         bi.size = size;
@@ -153,22 +159,29 @@ private:
         vkGetBufferMemoryRequirements(dev_, r->b, &mr);
         VkPhysicalDeviceMemoryProperties mp;
         vkGetPhysicalDeviceMemoryProperties(pd_, &mp);
-        // Host-cached first (fast CPU readback of the bitstream), then coherent.
-        const uint32_t prefs[2] = {
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT};
+        const uint32_t HV = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, HC = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                       CA = VK_MEMORY_PROPERTY_HOST_CACHED_BIT, DL = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+        // {want, avoid}: readback = cached (fast CPU reads of the bitstream);
+        // upload = write-combined uncached; GPU = device-local, not host-visible.
+        struct Pref { uint32_t want, avoid; };
+        const Pref rb[] = {{HV | HC | CA, 0}, {HV | HC, 0}};
+        const Pref up[] = {{HV | HC | DL, CA}, {HV | HC, CA}, {HV | HC, 0}};
+        const Pref gp[] = {{DL, HV}, {DL, 0}, {HV | HC, 0}};
+        const Pref* prefs = use == MEM_READBACK ? rb : use == MEM_UPLOAD ? up : gp;
+        const int np = use == MEM_READBACK ? 2 : 3;
         uint32_t idx = ~0u;
-        for (uint32_t want : prefs) {
-            for (uint32_t i = 0; i < mp.memoryTypeCount && idx == ~0u; ++i)
-                if ((mr.memoryTypeBits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & want) == want) idx = i;
-            if (idx != ~0u) break;
-        }
-        if (idx == ~0u) { if (err) *err = "no host-visible memory"; return false; }
+        for (int k = 0; k < np && idx == ~0u; ++k)
+            for (uint32_t i = 0; i < mp.memoryTypeCount && idx == ~0u; ++i) {
+                const uint32_t f = mp.memoryTypes[i].propertyFlags;
+                if ((mr.memoryTypeBits & (1u << i)) && (f & prefs[k].want) == prefs[k].want && !(f & prefs[k].avoid)) idx = i;
+            }
+        if (idx == ~0u) { if (err) *err = "no suitable memory type"; return false; }
         VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         ai.allocationSize = mr.size; ai.memoryTypeIndex = idx;
         VKCHECK(vkAllocateMemory(dev_, &ai, nullptr, &r->m));
         VKCHECK(vkBindBufferMemory(dev_, r->b, r->m, 0));
-        VKCHECK(vkMapMemory(dev_, r->m, 0, size, 0, &r->p));
+        if (mp.memoryTypes[idx].propertyFlags & HV) VKCHECK(vkMapMemory(dev_, r->m, 0, size, 0, &r->p));
+        else if (use != MEM_GPU) { if (err) *err = "buffer not host-visible"; return false; }
         return true;
     }
 
@@ -340,6 +353,41 @@ Encoder* Encoder::create(const EncoderConfig& cfg, std::string* err) {
     std::string local;
     if (!e->init(cfg, err ? err : &local)) { delete e; return nullptr; }
     return e;
+}
+
+std::string selfCheckP010(const uint16_t* p010, int w, int h, int qp, const std::vector<uint8_t>& gpuAu,
+                          bool* match) {
+    Frame422 f = loadP010(p010, w, h);
+    const int q[3] = {qp, qp, qp};
+    TileGrid g = makeGrid(w, h);
+    std::vector<uint8_t> cpu = wrapAu(encodeFrame(f, g, q, nullptr));
+    auto stat = [](const std::vector<uint16_t>& v, double* mean, int* mn, int* mx) {
+        double s = 0; *mn = 1 << 30; *mx = -1;
+        for (uint16_t x : v) { s += x; if (x < *mn) *mn = x; if (x > *mx) *mx = x; }
+        *mean = v.empty() ? 0 : s / double(v.size());
+    };
+    double my, mcb, mcr; int y0, y1, b0, b1, r0, r1;
+    stat(f.y, &my, &y0, &y1); stat(f.cb, &mcb, &b0, &b1); stat(f.cr, &mcr, &r0, &r1);
+    size_t zeros = 0;
+    for (uint8_t b : gpuAu) zeros += b == 0;
+    size_t diff = 0, n = std::min(cpu.size(), gpuAu.size());
+    while (diff < n && cpu[diff] == gpuAu[diff]) ++diff;
+    const bool ok = cpu.size() == gpuAu.size() && diff == n;
+    if (match) *match = ok;
+    char buf[512];
+    int len = snprintf(buf, sizeof buf,
+                       "%s gpu=%zuB cpu=%zuB zeroBytes=%.1f%% | input Y mean %.0f [%d..%d] Cb %.0f [%d..%d] Cr %.0f [%d..%d] (10-bit, 512 = grey)",
+                       ok ? "MATCH" : "MISMATCH", gpuAu.size(), cpu.size(),
+                       gpuAu.empty() ? 0.0 : 100.0 * zeros / gpuAu.size(), my, y0, y1, mcb, b0, b1, mcr, r0, r1);
+    if (!ok && len > 0 && size_t(len) < sizeof buf) {
+        // AU header 16 B + frame header; report the byte and neighbours
+        snprintf(buf + len, sizeof buf - len, " | first diff at byte %zu: gpu %02x %02x %02x %02x cpu %02x %02x %02x %02x",
+                 diff, diff < gpuAu.size() ? gpuAu[diff] : 0, diff + 1 < gpuAu.size() ? gpuAu[diff + 1] : 0,
+                 diff + 2 < gpuAu.size() ? gpuAu[diff + 2] : 0, diff + 3 < gpuAu.size() ? gpuAu[diff + 3] : 0,
+                 diff < cpu.size() ? cpu[diff] : 0, diff + 1 < cpu.size() ? cpu[diff + 1] : 0,
+                 diff + 2 < cpu.size() ? cpu[diff + 2] : 0, diff + 3 < cpu.size() ? cpu[diff + 3] : 0);
+    }
+    return buf;
 }
 
 std::vector<uint8_t> apvDecoderConfig(int width, int height) {
