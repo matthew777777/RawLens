@@ -77,7 +77,7 @@ class VfToneLutTest {
 
     @Test fun worst() {
         if (System.getenv("VF_LUT_SWEEP") == null) return
-        for (m in listOf(PhotoToneMapper.BASIC, PhotoToneMapper.SIGMOID)) {
+        for (m in listOf(PhotoToneMapper.SIGMOID)) {
             val st = JpegOutputSettings(toneMapper = m); val lut = VfToneLut.bake(st)
             samples().map { a -> val d = VfToneLut.encode(a, st); val l = VfToneLut.lookup(lut, a)
                 Triple(a, d, l) }.sortedByDescending { (_, d, l) -> (0..2).maxOf { abs(d[it] - l[it]) } }.take(6).forEach { (a, d, l) ->

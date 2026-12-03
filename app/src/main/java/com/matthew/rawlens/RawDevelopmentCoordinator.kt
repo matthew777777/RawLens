@@ -142,13 +142,7 @@ class RawDevelopmentCoordinator(context: Context) {
         val result = AdaptiveDevelopmentExposure.analyzeRgb(
             rgb, width, height, adaptiveWorkspace, settings.adaptiveExposureTuning
         )
-        val correction = if (output.toneMapper == PhotoToneMapper.BASIC) {
-            val transform = SceneLinearColorProcessor.resolve(SceneLinearColorMetadata.from(metadata))
-            minOf(result.correctionEv, BasicRgbExposureGuard.limitEv(rgb, width, height,
-                transform.cameraToAcescg.toDoubleArray(), output.highlightSoftHeadroom.toDouble(),
-                output.highlightHeadroom.toDouble(), output.displayP3))
-        } else result.correctionEv
-        android.util.Log.i("BasicRgbExposure", "sensorEV=${result.correctionEv} guardedEV=$correction")
+        val correction = result.correctionEv
         return settings.exposureEv + correction *
             settings.adaptiveExposureStrength.coerceIn(0f, 1f)
     }
@@ -717,7 +711,7 @@ class RawDevelopmentCoordinator(context: Context) {
         return monoSession().run(source, look.mono.mode, balance, neutral, wantMono, wantPacked)
     }
 
-    /** Develops a [MonoFrame] through the normal ACEScg -> AgX/Basic -> JPEG tail. */
+    /** Develops a [MonoFrame] through the normal ACEScg -> tone mapper -> JPEG tail. */
     fun developMonoJpeg(
         frame: MonoFrame, metadata: RawFrameMetadata, settings: RawDevelopmentSettings,
         outputSettings: JpegOutputSettings, merged: Boolean = false,

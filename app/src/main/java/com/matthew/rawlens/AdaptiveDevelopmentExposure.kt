@@ -90,13 +90,10 @@ data class AdaptiveExposureTuning(
             )
             return AdaptiveExposureTuning(
                 highlightHeadroom = resolved.highlightHeadroom.toDouble(),
-                // Basic shoulder is display-only: keep the sensor-domain sky guard
-                // fixed so rolling off clouds cannot buy more capture/develop exposure.
-                highlightSoftHeadroom = if (resolved.toneMapper == PhotoToneMapper.BASIC)
-                    resolved.highlightSoftHeadroom.toDouble() else AgxDisplayTransform.invertScopeCurve(
-                        encodedAnchor, resolved.copy(highlightRecovery = 0f)
-                    ).toDouble(),
-                highlightShoulder = if (resolved.toneMapper == PhotoToneMapper.BASIC) 0f else resolved.highlightShoulder,
+                highlightSoftHeadroom = AgxDisplayTransform.invertScopeCurve(
+                    encodedAnchor, resolved.copy(highlightRecovery = 0f)
+                ).toDouble(),
+                highlightShoulder = resolved.highlightShoulder,
                 centerWeight = resolved.centerWeight,
                 focusX = focus?.first,
                 focusY = focus?.second,

@@ -89,7 +89,7 @@ class DngImportQueueInstrumentedTest {
         try { for((name,cleanup) in listOf("off" to ChromaCleanup(false,0f),
             "defringe" to ChromaCleanup(false,1f),"median" to ChromaCleanup(true,0f),"both" to ChromaCleanup(true,1f))) {
             image.rgb.rewind()
-            val look=JpegOutputSettings(toneMapper=PhotoToneMapper.BASIC,chromaCleanup=cleanup)
+            val look=JpegOutputSettings(toneMapper=PhotoToneMapper.SIGMOID,chromaCleanup=cleanup)
             val settings=RawDevelopmentSettings(adaptiveExposureStrength=1f,adaptiveExposureTuning=AdaptiveExposureTuning.fromOutputSettings(look))
             val developed=developer.developMfsrJpeg(image.rgb,image.width,image.height,metadata,settings,look)
             try { File(context.getExternalFilesDir(null),"flower-$name.jpg").outputStream().use { developed.bitmap.compress(Bitmap.CompressFormat.JPEG,100,it) } }

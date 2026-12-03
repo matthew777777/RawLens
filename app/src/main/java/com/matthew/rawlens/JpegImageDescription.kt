@@ -20,7 +20,7 @@ internal fun jpegImageDescription(
     val rgbMerge = typeSuffix == CaptureFileNames.TYPE_MFSR || typeSuffix == CaptureFileNames.TYPE_LKR
     val mono = monochromeMode?.takeIf { it != MonoMode.OFF }
     val input = if (mono != null) "B&W ${mono.label} photosite luminance" else if (rgbMerge) "Merged linear camera RGB" else "RAW_SENSOR"
-    val tone = if (settings.toneMapper == PhotoToneMapper.ACES_2) "ACES 2.0" else if (settings.toneMapper == PhotoToneMapper.SIGMOID) "Sigmoid" else if (settings.toneMapper == PhotoToneMapper.BASIC) "Basic" else if (settings.toneMapper == PhotoToneMapper.OPENDRT) "OpenDRT ${OpenDrt.LOOKS[settings.toneLook.openDrt.look].first}" else "AgX ${settings.agxLook.label}"
+    val tone = if (settings.toneMapper == PhotoToneMapper.ACES_2) "ACES 2.0" else if (settings.toneMapper == PhotoToneMapper.SIGMOID) "Sigmoid" else if (settings.toneMapper == PhotoToneMapper.OPENDRT) "OpenDRT ${OpenDrt.LOOKS[settings.toneLook.openDrt.look].first}" else "AgX ${settings.agxLook.label}"
     val gamut = if (settings.displayP3) "Display P3" else "sRGB"
     if (!description.isNullOrBlank()) append(description.trimEnd()).append("\n\nJPEG DEVELOPMENT\n")
     else append("Captured with RawLens\nJPEG DEVELOPMENT\n")
@@ -28,10 +28,7 @@ internal fun jpegImageDescription(
     if (ultraHdrEncoded) append(" -> Ultra HDR gainmap (JPEG_R)")
     append("\n\nPARAMETERS\n")
     append("- Tone mapper: ${settings.toneMapper.label}\n")
-    if (settings.toneMapper == PhotoToneMapper.BASIC) {
-        append("- Basic response: Neutral v2, linear midtones, sRGB transfer\n")
-        append("- Highlight compression: Khronos-derived rational shoulder and path to white; knee 0.760..0.600, white limit 1.000, strength ${number(settings.highlightShoulder)}\n")
-    } else if (settings.toneMapper == PhotoToneMapper.ACES_2) {
+    if (settings.toneMapper == PhotoToneMapper.ACES_2) {
         append("- ACES 2.0: perceptual tone/chroma/gamut mapping, 100 nit SDR output, reference LUT\n")
     } else if (settings.toneMapper == PhotoToneMapper.OPENDRT) {
         val o = settings.toneLook.openDrt.bounded()

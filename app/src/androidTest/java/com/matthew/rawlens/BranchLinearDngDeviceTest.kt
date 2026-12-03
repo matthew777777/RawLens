@@ -27,7 +27,7 @@ class BranchLinearDngDeviceTest {
     else -> ChromaCleanup()
    }
    rgb.rewind()
-   val look=JpegOutputSettings(toneMapper=if(mode.startsWith("agx")) PhotoToneMapper.AGX else PhotoToneMapper.BASIC, highlightShoulder=1f, chromaCleanup=cleanup)
+   val look=JpegOutputSettings(toneMapper=if(mode.startsWith("agx")) PhotoToneMapper.AGX else PhotoToneMapper.SIGMOID, highlightShoulder=1f, chromaCleanup=cleanup)
    val settings=RawDevelopmentSettings(adaptiveExposureStrength=if(mode.endsWith("zero")) 0f else 1f, adaptiveExposureTuning=AdaptiveExposureTuning.fromOutputSettings(look))
    val ev=if(mode.endsWith("zero")) 0.0 else AdaptiveDevelopmentExposure.analyzeRgb(rgb,W,H).correctionEv
    File(dir,"$mode-transform.txt").writeText(SceneLinearColorProcessor.resolve(SceneLinearColorMetadata.from(metadata()),ev).toString())
@@ -54,7 +54,7 @@ class BranchLinearDngDeviceTest {
     cameraCalibration1=matrix("calibration1"),cameraCalibration2=matrix("calibration2"))
    val bytes=File(dir,"$name.f32").readBytes()
    val rgb=ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder()).put(bytes).apply { flip() }
-   val look=JpegOutputSettings(toneMapper=PhotoToneMapper.BASIC,highlightShoulder=1f)
+   val look=JpegOutputSettings(toneMapper=PhotoToneMapper.SIGMOID,highlightShoulder=1f)
    val settings=RawDevelopmentSettings(adaptiveExposureStrength=1f,adaptiveExposureTuning=AdaptiveExposureTuning.fromOutputSettings(look))
    val developed=coordinator.developMfsrJpeg(rgb,w,h,meta,settings,look)
    try { File(dir,"${name}_BASIC_FIXED.jpg").outputStream().use { developed.bitmap.compress(Bitmap.CompressFormat.JPEG,100,it) } }

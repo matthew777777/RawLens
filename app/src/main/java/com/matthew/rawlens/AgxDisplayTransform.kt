@@ -64,10 +64,6 @@ object AgxDisplayTransform {
 
         fun outputLinear(acescg: FloatArray): FloatArray = acescgToOutputLinear(acescg, outputMatrix, settings, this)
 
-        /** Basic's display-linear input before its shoulder and clip. */
-        fun basicOutput(input: FloatArray): FloatArray =
-            map(outputMatrix, ToneLook.pre(map(ACESCG_TO_REC2020_D65, toneBalance(input)), look, aces))
-
         fun toneBalance(rgb: FloatArray): FloatArray {
             val scale = CameraToneBalance.gain(maxOf(rgb[0], rgb[1], rgb[2]), settings.shadowLift, settings.highlightRecovery, whiteLog2)
             return FloatArray(3) { rgb[it] * scale }
@@ -89,11 +85,6 @@ object AgxDisplayTransform {
         if (settings.toneMapper == PhotoToneMapper.SIGMOID) return map(outputMatrix,
             if (prepared != null) SigmoidDisplayTransform.map(sceneRec2020, prepared.sigmoidLook, prepared.sigmoidParams)
             else SigmoidDisplayTransform.map(sceneRec2020, settings.toneLook))
-        if (settings.toneMapper == PhotoToneMapper.BASIC) {
-            val output = map(outputMatrix, pre(sceneRec2020))
-            val encoded = BasicDisplayTransform.encodeRgb(output, settings.highlightShoulder)
-            return FloatArray(3) { BasicDisplayTransform.decode(encoded[it]) }
-        }
         // AgX's log domain is non-negative. This is the pinned view-transform domain guard,
         // not the final display-gamut boundary.
         val positiveScene = FloatArray(3) { max(0f, sceneRec2020[it]) }
@@ -189,7 +180,6 @@ object AgxDisplayTransform {
         if (resolved.toneMapper == PhotoToneMapper.ACES_2) return srgbOetf(Aces2DisplayTransform.map(ToneLook.pre(floatArrayOf(linear,linear,linear), p.look, true))[0])
         if (resolved.toneMapper == PhotoToneMapper.OPENDRT) return srgbOetf(OpenDrt.map(floatArrayOf(linear, linear, linear), p.look, false)[0])
         if (resolved.toneMapper == PhotoToneMapper.SIGMOID) return srgbOetf(SigmoidDisplayTransform.curve(linear, p.sigmoidParams))
-        if (resolved.toneMapper == PhotoToneMapper.BASIC) return BasicDisplayTransform.encode(ToneLook.pre(floatArrayOf(linear,linear,linear), p.look, false)[0], resolved.highlightShoulder)
         val positive = max(0f, linear)
         val shoulder = resolved.highlightShoulder.coerceIn(0f, 1f)
         val soft = when {
