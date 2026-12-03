@@ -2763,7 +2763,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             val attrs = intArrayOf(EGL14.EGL_RENDERABLE_TYPE, bit, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
                 EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8, EGL14.EGL_NONE)
             if (!EGL14.eglChooseConfig(display, attrs, 0, configs, 0, 1, IntArray(1), 0)) continue
-            eglContext = EGL14.eglCreateContext(display, configs[0], EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, version, EGL14.EGL_NONE), 0)
+            eglContext = EGL14.eglCreateContext(display, configs[0], EGL14.EGL_NO_CONTEXT, vfContextAttribs(display, version), 0)
             if (eglContext == EGL14.EGL_NO_CONTEXT) continue
             surface = EGL14.eglCreateWindowSurface(display, configs[0], target, intArrayOf(EGL14.EGL_NONE), 0)
             if (surface == EGL14.EGL_NO_SURFACE) {
