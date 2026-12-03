@@ -936,6 +936,7 @@ class RawDevelopmentCoordinator(context: Context) {
         if (drops.isEmpty()) return first
         first.bitmap.recycle()
         Log.w(LOG_TAG, "Dropped GPU tile(s) $drops in $tag; retrying develop once")
+        discardDevelopGlSession()
         val second = once()
         val redrops = DevelopTileDropDetector.findZeroTiles(
             second.bitmap.width, second.bitmap.height
@@ -1303,8 +1304,26 @@ class RawDevelopmentCoordinator(context: Context) {
             once()
         } catch (failure: JxlGpuOutputException) {
             Log.w(LOG_TAG, "Invalid GPU output in $tag; retrying develop once", failure)
+            discardDevelopGlSession()
             once()
         }
+
+    /**
+     * Invalid/zeroed GPU output almost always means a GPU fault reset the shared AMaZE EGL
+     * context (Adreno KGSL errno 35): every cached program, FBO and texture name in it is
+     * dead, and reusing them failed the retry with "uniform 'u_size' is missing". Drop the
+     * whole session so the retry builds a fresh context; every holder recreates lazily.
+     * Deletes on a lost context are no-ops, so each close is best-effort.
+     */
+    private fun discardDevelopGlSession() {
+        fun quietly(what: String, block: () -> Unit) =
+            try { block() } catch (e: Exception) { Log.w(LOG_TAG, "GL session discard: $what failed", e) }
+        quietly("makeCurrent") { amaze.makeProcessingContextCurrent() }
+        quietly("jxl") { jxlOutput.close() }
+        quietly("jpeg") { jpegOutput.close() }
+        quietly("bokeh") { portraitBokeh.close() }
+        quietly("amaze") { amaze.close() }
+    }
 
     /** Releases cached programs and the thread-confined EGL session after queued saves finish. */
     fun close() {

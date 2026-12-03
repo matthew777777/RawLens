@@ -63,13 +63,21 @@ class Gles31AmazeProcessor(
         check(processingThread === Thread.currentThread()) {
             "AMaZE processing session must be closed by its owning worker thread"
         }
-        session.egl.makeCurrent()
-        session.textures.close()
-        session.uploads.close()
-        session.programs.close()
-        session.egl.close()
-        processingSession = null
-        processingThread = null
+        // Best-effort per step: after a GPU fault the context is lost and any step may throw,
+        // but the dead session must still be dropped so the next develop builds a fresh one.
+        fun step(block: () -> Unit) = try { block() } catch (e: Exception) {
+            Log.w(LOG_TAG, "AMaZE session close step failed", e)
+        }
+        try {
+            step { session.egl.makeCurrent() }
+            step { session.textures.close() }
+            step { session.uploads.close() }
+            step { session.programs.close() }
+            step { session.egl.close() }
+        } finally {
+            processingSession = null
+            processingThread = null
+        }
         MemoryLeakDiagnostics.sample("amaze-session-closed")
     }
 
@@ -313,6 +321,7 @@ class Gles31AmazeProcessor(
     private var rcdScratch: android.hardware.HardwareBuffer? = null
     private var rcdOutW = 0
     private var rcdOutH = 0
+    @Volatile private var rcdDataBufferRefused = false
 
     private fun rcdOutputsFor(
         width: Int,
@@ -326,12 +335,26 @@ class Gles31AmazeProcessor(
             return rgb to scratch
         }
         releaseRcdOutputs()
-        val usage = android.hardware.HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or
-            android.hardware.HardwareBuffer.USAGE_GPU_DATA_BUFFER or
+        val base = android.hardware.HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or
             android.hardware.HardwareBuffer.USAGE_GPU_COLOR_OUTPUT
-        val freshRgb = android.hardware.HardwareBuffer.create(
-            width, height, android.hardware.HardwareBuffer.RGBA_FP16, 1, usage
-        )
+        // Gralloc 4.0 (Adreno 610 class) refuses GPU_DATA_BUFFER on non-BLOB formats
+        // ("not supported prior to gralloc 4.1"). Vulkan imports these as storage images,
+        // so fall back to a linear (CPU_READ_RARELY defeats UBWC) colour buffer instead.
+        var usage = if (rcdDataBufferRefused) base or android.hardware.HardwareBuffer.USAGE_CPU_READ_RARELY
+        else base or android.hardware.HardwareBuffer.USAGE_GPU_DATA_BUFFER
+        val freshRgb = try {
+            android.hardware.HardwareBuffer.create(
+                width, height, android.hardware.HardwareBuffer.RGBA_FP16, 1, usage
+            )
+        } catch (e: IllegalArgumentException) {
+            if (rcdDataBufferRefused) throw e
+            rcdDataBufferRefused = true
+            usage = base or android.hardware.HardwareBuffer.USAGE_CPU_READ_RARELY
+            Log.w(LOG_TAG, "RCD RGBA_FP16 GPU_DATA_BUFFER refused by gralloc; using linear colour buffer")
+            android.hardware.HardwareBuffer.create(
+                width, height, android.hardware.HardwareBuffer.RGBA_FP16, 1, usage
+            )
+        }
         val freshScratch = try {
             android.hardware.HardwareBuffer.create(
                 width, height, android.hardware.HardwareBuffer.RGBA_FP16, 1, usage
@@ -1134,6 +1157,11 @@ class Gles31AmazeProcessor(
             for (tileY in 0 until ceilDiv(input.height, AmazePipelineContract.TILE)) {
                 for (tileX in 0 until ceilDiv(input.width, AmazePipelineContract.TILE)) {
                     runTile(tileX * AmazePipelineContract.TILE, tileY * AmazePipelineContract.TILE, source)
+                    // One GPU submission per tile. Unflushed, the whole frame (12 tiles x ~20
+                    // passes at 12 MP) reaches KGSL as one command at the first fence; on
+                    // Adreno 610 that ran >2 s, tripped the GPU fault ("IOCTL_KGSL_GPU_COMMAND
+                    // failed: errno 35") and lost the context. glFlush does not block.
+                    GLES31.glFlush()
                 }
             }
             // The fused output is read back via FBO/glReadPixels. Make the tile image stores
