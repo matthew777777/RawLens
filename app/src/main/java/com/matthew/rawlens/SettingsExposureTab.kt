@@ -85,6 +85,31 @@ internal fun MainActivity.showExposureSettings(p: SettingsPage) {
             }
         })
         content.addView(sectionDesc("Extends manual shutter times up to 30 seconds for this lens in Photo mode. Uses Camera2 without root. Exposure times above the advertised range depend on the phone; preview uses a shorter exposure while the saved still uses the selected shutter. Photo mode only; DCG/DSG keeps automatic exposure."))
+        val tintPref = lensPreferences().getFloat(ManualWhiteBalance.KEY_TINT, 0f)
+        fun tintText(v: Int) = "White balance trim (Green / Magenta): $v"
+        val tintLabel = TextView(this).apply {
+            text = tintText(kotlin.math.round(tintPref * 100f).toInt())
+            setTextColor(getColor(R.color.text_primary))
+            textSize = 14f
+            setPadding(dp(12), dp(4), dp(12), 0)
+        }
+        content.addView(tintLabel)
+        content.addView(SettingsSlider(this).apply {
+            max = 200
+            progress = kotlin.math.round(tintPref * 100f).toInt() + 100
+            setOnSettingsSliderChangeListener(object : SettingsSlider.OnSettingsSliderChangeListener {
+                override fun onProgressChanged(seekBar: SettingsSlider, progress: Int, fromUser: Boolean) {
+                    tintLabel.text = tintText(progress - 100)
+                    if (fromUser) controller.setManualWbTint((progress - 100) / 100f)
+                }
+                override fun onStartTrackingTouch(seekBar: SettingsSlider) = Unit
+                override fun onStopTrackingTouch(seekBar: SettingsSlider) {
+                    lensPreferences().edit().putFloat(ManualWhiteBalance.KEY_TINT,
+                        ((seekBar.progress - 100) / 100f).coerceIn(-1f, 1f)).apply()
+                }
+            })
+        })
+        content.addView(sectionDesc("Green / magenta trim for manual white balance (positive = magenta). JPEG, DNG and the viewfinder all use the same white."))
         content.addView(sectionTitle("Program AE"))
         content.addView(sectionDesc(FlashStillPolicy.AUTO_UNAVAILABLE_NOTE))
         var dynamicSettings = dynamicExposureSettings()

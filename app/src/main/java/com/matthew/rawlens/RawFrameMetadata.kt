@@ -197,7 +197,10 @@ object RawFrameMetadataFactory {
         levelOverrides: DngMetadataOverrides = DngMetadataOverrides(),
         vendorFullResolution: Boolean = false,
         boundPhysicalId: String? = null,
-        cfaOverride: Int? = null
+        cfaOverride: Int? = null,
+        /** Manual WB: camera-space neutral / RGGB gains to override the HAL's reported white. */
+        wbNeutralOverride: DoubleArray? = null,
+        wbGainsOverride: FloatArray? = null
     ): RawFrameMetadata {
         val cfaValue = cfaOverride ?: characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
         val cfaResult = runCatching { cfaValue?.let(BayerPattern::fromCamera2) }
@@ -339,9 +342,11 @@ object RawFrameMetadataFactory {
                 "rawEstimate=${fallbackNeutral?.joinToString { "%.4f".format(java.util.Locale.US, it) }} " +
                 "previewNeutral=${previewAwb?.neutral?.joinToString { "%.4f".format(java.util.Locale.US, it) }}")
         }
-        val gains = fallbackNeutral?.let { ImmutableFloatValues(RawWhiteBalanceFallback.gainsFor(it)) }
+        val gains = wbGainsOverride?.let(::ImmutableFloatValues)
+            ?: fallbackNeutral?.let { ImmutableFloatValues(RawWhiteBalanceFallback.gainsFor(it)) }
             ?: previewAwb?.let { ImmutableFloatValues(it.gains) } ?: reportedGains
-        val neutral = fallbackNeutral?.let(::ImmutableDoubleValues)
+        val neutral = wbNeutralOverride?.let(::ImmutableDoubleValues)
+            ?: fallbackNeutral?.let(::ImmutableDoubleValues)
             ?: previewAwb?.let { ImmutableDoubleValues(it.neutral) } ?: reportedNeutral
         val noise = sensorKey(CaptureResult.SENSOR_NOISE_PROFILE)?.let { pairs ->
             ImmutableDoubleValues(DoubleArray(pairs.size * 2) { index ->
