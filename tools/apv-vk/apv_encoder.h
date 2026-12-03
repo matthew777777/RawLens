@@ -38,4 +38,11 @@ public:
 // configurationVersion 1, one entry for the primary frame and its frame_info.
 std::vector<uint8_t> apvDecoderConfig(int width, int height);
 
+// On-device correctness check: CPU-reference encode of the same tight P010
+// frame (w*h Y + w*h/2 UV, uint16) vs the GPU access unit. Returns one log
+// line: MATCH, or MISMATCH with first differing byte (+ tile), plus input and
+// output statistics (sample means, zero-byte share) to spot blank/grey output.
+std::string selfCheckP010(const uint16_t* p010, int w, int h, int qp, const std::vector<uint8_t>& gpuAu,
+                          bool* match);
+
 }  // namespace apv
