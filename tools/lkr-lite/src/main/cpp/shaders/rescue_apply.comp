@@ -11,6 +11,13 @@ layout(std430, binding = 0) readonly buffer S { float sup[]; };
 layout(std430, binding = 1) readonly buffer W0 { float w0[]; };
 layout(std430, binding = 4) writeonly buffer WL { float wl[]; };
 
+// Median of 9 (Paeth / Devillard exchange network, 19 compare-swaps).
+#define S2(a, b) { float lo = min(v[a], v[b]); v[b] = max(v[a], v[b]); v[a] = lo; }
+float median9(float v[9]) {
+  S2(1, 2) S2(4, 5) S2(7, 8) S2(0, 1) S2(3, 4) S2(6, 7) S2(1, 2) S2(4, 5) S2(7, 8)
+  S2(0, 3) S2(5, 8) S2(4, 7) S2(3, 6) S2(1, 4) S2(2, 5) S2(4, 7) S2(4, 2) S2(6, 4) S2(4, 2)
+  return v[4];
+}
 void main() {
   int j = int(gl_GlobalInvocationID.x), i = int(gl_GlobalInvocationID.y), k = int(gl_GlobalInvocationID.z);
   if (j >= pc.w || i >= pc.h) return;
@@ -23,11 +30,36 @@ void main() {
       v = 1.0;
       int base = k * pc.h * pc.w;
       ivec2 hi = ivec2(pc.w, pc.h) - 1;
+      if (pc.dscale > 0.5) {
+        // Packed (e, gate) per tap; pc.robk = rescue energy limit, pc.tau = strict limit. Old rule: min over the 18 taps
+        // of min(t(e), gate). New: the texture gate may be the neighbourhood median (mean of frame k's and the
+        // reference's 3x3 medians) instead of the minimum, but only where even the worst tap's residual stays near the
+        // noise (t_strict = t at the strict limit): aliased static panels (one flat tap no longer vetoes) pass, a faint
+        // mover over a flat area (residual up to the full limit) still needs texture at every tap.
+        float gk[9], gr[9];
+        float emax = 0.0, gmin = 1.0;
+        int n = 0;
+        for (int dy = -2; dy <= 2; dy += 2)
+          for (int dx = -2; dx <= 2; dx += 2) {
+            ivec2 a = clamp(ivec2(j + dx, i + dy), ivec2(0), hi), b = clamp(X + ivec2(dx, dy), ivec2(0), hi);
+            vec2 sa = unpackHalf2x16(floatBitsToUint(sup[base + a.y * pc.w + a.x]));
+            vec2 sb = unpackHalf2x16(floatBitsToUint(sup[b.y * pc.w + b.x]));
+            emax = max(emax, max(sa.x, sb.x));
+            gmin = min(gmin, min(sa.y, sb.y));
+            gk[n] = sa.y; gr[n] = sb.y; ++n;
+          }
+        float t = clamp(2.0 - emax / pc.robk, 0.0, 1.0);
+        float strict = pc.tau > 0.0 ? clamp(2.0 - emax / pc.tau, 0.0, 1.0) : 0.0;
+        float gmed = 0.5 * (median9(gk) + median9(gr));
+        v = min(t, max(gmin, min(gmed, strict)));
+        v *= v;
+      } else {
       for (int dy = -2; dy <= 2; dy += 2)
         for (int dx = -2; dx <= 2; dx += 2) {
           ivec2 a = clamp(ivec2(j + dx, i + dy), ivec2(0), hi), b = clamp(X + ivec2(dx, dy), ivec2(0), hi);
           v = min(v, min(sup[base + a.y * pc.w + a.x], sup[b.y * pc.w + b.x]));
         }
+      }
     }
     w = max(w, v);
   }
