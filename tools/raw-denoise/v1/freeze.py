@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """Frozen v1 parity fixtures: CFA in -> raw-stage CFA, Lw, final RGB (float32 LE .npy) for night / mid / day crops.
   freeze.py OUT FILE..."""
 import os,sys,json,numpy as np

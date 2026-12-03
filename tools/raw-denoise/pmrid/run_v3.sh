@@ -1,4 +1,6 @@
 #!/bin/zsh
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 # Train PMRID v3 without slowing the Mac: lowest CPU priority (not taskpolicy -b: E-cores only, 2x slower data), paused while a Gradle build runs,
 # resumes from the last saved state (every 500 steps) after a kill or reboot. Re-run this script to continue.
 D=${0:A:h}; R=~/Downloads/pmrid_runs

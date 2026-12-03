@@ -1,4 +1,6 @@
 #!/bin/zsh
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 # SNR baseline: LK-R and Lite on synthetic bursts (vs truth) and real-burst crops (flat-patch SNR).
 # snr_bench.sh OUT_DIR [TAG] ; extra env (LKRL_*, LKR flags in XTRA) is passed through.
 O=${1:?out}; T=${2:-base}; mkdir -p $O

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """Clean training crops: Redmi single raw frames, ISO<=100, not HDR+/merged/linear, burst frames F00 only.
 Packed RGGB float16 (4,256,256) per crop (512 px CFA), 6 crops/file, + wb. -> CACHE/crops.npy, wb.npy"""
 import sys,os,subprocess,numpy as np,tifffile

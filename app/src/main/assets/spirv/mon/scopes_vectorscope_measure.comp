@@ -1,4 +1,6 @@
 #version 450
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 #extension GL_GOOGLE_include_directive : require
 #include "shared/common.glsl"
 

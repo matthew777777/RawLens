@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Read-only media graph survey. No links, formats, controls or streams are changed. */
 #include <errno.h>
 #include <fcntl.h>

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """GPU parity: run the shipped DenoisePipeline (denoise_bench, MoltenVK) on the
 frozen fixtures and compare against the float32 oracle goldens.
 

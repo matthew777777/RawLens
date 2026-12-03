@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 import sys, numpy as np
 sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[1])

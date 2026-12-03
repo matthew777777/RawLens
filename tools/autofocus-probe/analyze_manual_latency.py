@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Summarize exact-frame lens feedback. Optical settling is provisional, not an AF verdict."""
 import argparse
 import json

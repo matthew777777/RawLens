@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """Cheap candidates for the Vulkan port. Columns: noisy | frozen v1 | A raw s2 + demosaic grain | B raw s4 + demosaic grain
 | C raw s4 + RAW-domain grain (no second demosaic) | D = C with DCT stage 1 only on chroma (no Wiener)."""
 import os,sys,json,glob,numpy as np,cv2

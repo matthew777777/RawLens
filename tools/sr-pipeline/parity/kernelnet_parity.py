@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """KernelNet parity: the engine's (s1, s2, rho) map vs an exact float64
 evaluation of PhotonCamera's model, built straight from the .ncnn.bin.
 

@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 // RawLens diagnostic harness for rawr's GPL-3.0-only block-CFA converter.
 // Source pixels remain unchanged. Output is conventional Bayer at half width/height.
 #include "third_party/rawr/CfaRemosaicFast.h"

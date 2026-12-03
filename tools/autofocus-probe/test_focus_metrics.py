@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 import unittest
 import numpy as np
 from compare_focus_metrics import scores, BLUR, repeatability_gate

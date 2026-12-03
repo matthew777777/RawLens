@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """Per-level flows (after block matching, after ICA) of the reference for frames 1 and 6."""
 import sys, os, numpy as np
 repo, d = sys.argv[1], sys.argv[2]; sys.path.insert(0, repo)

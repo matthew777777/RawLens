@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """Per-stage CPU-vs-GPU reference dump on IDENTICAL fixture inputs.
 
 READ-ONLY with respect to both reference sources: this script only

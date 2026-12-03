@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Faithful port of darktable denoiseprofile.c wavelets path (new VST, Y0U0V0).
 
 Reference sources (cloned to ./tmp/upstream/darktable):

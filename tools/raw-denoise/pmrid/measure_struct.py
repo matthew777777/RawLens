@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """Structured noise (row, LF chroma) vs the white model, as a function of patch flatness. Texture inflates both
 ratios, so only the flattest patches (total HP std / model sigma ~ 1) are evidence."""
 import sys,os,numpy as np,cv2

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Compare shipping C++ bridge with independent RAWR, including sensor clip uploads.
 Run prove_parity.py first; --proof points to its output. No processing source is edited.
 Only Android asset IO is stubbed for the host. Requires macOS/MoltenVK and NumPy.

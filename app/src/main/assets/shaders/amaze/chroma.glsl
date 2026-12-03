@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2008-2010 Emil Martinec <ejmartin@uchicago.edu>
+// SPDX-FileCopyrightText: 2020-2022 Eszdman and PhotonCamera contributors
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 #import amaze
 // AMaZE pass 14: fancy chroma smoothing (C++ lines 1426-1435)
 uniform sampler2D u_gd3;   // rgbgreen'', D0, D1

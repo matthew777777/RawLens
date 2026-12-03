@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 # Compile shaders -> app assets spirv/rawdn and the specialised modules for the offline analysers -> build/shader-analysis/v1dn-spv
 set -e
 cd "$(dirname "$0")/../../../app/src/main/cpp/rawdn/shaders"; O=../../../assets/spirv/rawdn; B=../../../../../../build/shader-analysis/v1dn-spv; mkdir -p "$O" "$B"; rm -f "$B"/*.spv

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Summarize MhcHighlightDeviceTest A/B logcat lines (one per size x variant x round).
 
 Usage: python3 tools/shader-analysis/parity/summarize_ab.py LOG [--bundled-label NEW] [--candidate-label HEAD]

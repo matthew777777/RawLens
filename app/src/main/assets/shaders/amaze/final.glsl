@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2008-2010 Emil Martinec <ejmartin@uchicago.edu>
+// SPDX-FileCopyrightText: 2020-2022 Eszdman and PhotonCamera contributors
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 #import amaze
 // AMaZE pass 15: final RGB assembly (C++ lines 1520-1577), with the tile
 // skirt crop folded in: the dispatch covers the tile's interior (unpadded

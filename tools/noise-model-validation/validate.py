@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Controlled model comparison using compiled production C++ and pinned Photon Java.
 
 Shared measurements isolate storage/fitting from the different image pipelines.

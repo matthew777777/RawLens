@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "image_scopes/image_scopes.h"
 #if IMAGE_SCOPES_HAS_VULKAN
 #include <algorithm>

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """Clamp-wrap (TEMP-TOOL for identity hunt).
 
 Wraps selected FMA results in a never-engaging FClamp: compilers cannot

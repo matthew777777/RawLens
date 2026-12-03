@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Dataset layout readers (DBSR Sec 4-5 + RealBSR Sec 3, numpy reference).
 
 Conventions (match the official toolboxes so future downloads just work):

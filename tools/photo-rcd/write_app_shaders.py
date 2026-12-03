@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Build source-traceable app shaders with the pinned NDK compiler supplied by AGP."""
 import argparse
 import hashlib

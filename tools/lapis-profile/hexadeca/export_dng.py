@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Export the diagnostic converter's tightly packed GBRG output using captured metadata.
 
 Requires numpy/tifffile. Factory camera matrices are retained, not recalibrated.

@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
 // First on-device dispatch run of the sr-pipeline native backend.
 //
 // Usage: srp_proof_dispatch <merge_accumulate.spv>

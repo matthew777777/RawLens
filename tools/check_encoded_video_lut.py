@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Compare EncodedVideoLutDeviceTest artifacts to FFmpeg's independent lut3d.
 
 No Sony files are bundled. Pass the user-supplied .cube and pulled device

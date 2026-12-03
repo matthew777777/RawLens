@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2008-2010 Emil Martinec <ejmartin@uchicago.edu>
+// SPDX-FileCopyrightText: 2020-2022 Eszdman and PhotonCamera contributors
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Post-demosaic chroma cleanup, fused into the AMaZE / RCD final passes so it
 // costs no extra texture, pass, or readback.
 //

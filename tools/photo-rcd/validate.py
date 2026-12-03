@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Reproducible M1 host contract checks; requires Python stdlib and clang++."""
 import argparse
 from array import array

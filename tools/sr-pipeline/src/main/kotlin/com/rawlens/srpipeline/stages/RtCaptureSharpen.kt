@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2019 Ingo Weyrich <heckflosse67@gmx.de>
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * Port of RawTherapee's Capture Sharpening (rtengine/capturesharpening.cc,
  * rtengine/rt_algo.cc buildBlendMask / calcContrastThreshold,

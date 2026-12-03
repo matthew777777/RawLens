@@ -1,4 +1,6 @@
 #!/bin/zsh
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 # Parity pass: every burst (My/Bursts + HDR+ subset with frames), full 1x then 2x, LK-R and Lite
 # with identical flags; both DNGs kept in OUT for side-by-side review (render_parity.py).
 O=${1:-$HOME/Downloads/LKRL_parity}; mkdir -p $O

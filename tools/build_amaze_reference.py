@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Make the pinned upstream scalar kernel buildable without RawTherapee's GUI.
 
 Only includes are replaced. The algorithm body is not translated or rewritten,

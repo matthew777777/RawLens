@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Bake ACES 2 reference output transforms. Requires OpenColorIO 2.6 and numpy.
 
 The signed logarithmic shaper includes negative AP1 values (important for saturated

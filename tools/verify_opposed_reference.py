@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Build a scalar host oracle from the pinned OpenCL kernel bodies, then emit a fixture.
 Requires clang++ (or CXX). No third-party Python packages. Run from any directory.
 The OpenCL kernel bodies are used verbatim except their image coordinate constructor.

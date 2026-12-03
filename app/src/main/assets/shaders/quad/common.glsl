@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2020-2022 Eszdman and PhotonCamera contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 precision highp float;
 precision highp int;

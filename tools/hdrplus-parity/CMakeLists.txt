@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Desktop parity runner for the HDR+ merge port: builds the SAME host +
 # recorder sources the app ships (app/src/main/cpp/hdrplus/*, minus JNI)
 # against desktop Vulkan and runs both merge paths on synthetic bursts.

@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Rebuild the checked-in RawTherapee capture-sharpening modules (one per RT
 # kernel class: 3x3, 5x5, 7x7 with border 5; 9x9, 13x13 with border 8 and a
 # 24 px tile so four shared arrays fit Mali's 32 KB). Run from the repo root.

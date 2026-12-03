@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Diagnostic RAW16 pack-only timestamps; never a recording/FPS benchmark."""
 import argparse
 import hashlib

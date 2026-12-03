@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """Side-by-side parity crops for every LK-R / Lite DNG pair in a folder.
 
 python -I render_parity.py DIR [OUTDIR]

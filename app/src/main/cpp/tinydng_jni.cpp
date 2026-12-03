@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include <jni.h>
 #include "tinydng.h"
 #include "raw_dng_stream.h"

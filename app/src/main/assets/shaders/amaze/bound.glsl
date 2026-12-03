@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2008-2010 Emil Martinec <ejmartin@uchicago.edu>
+// SPDX-FileCopyrightText: 2020-2022 Eszdman and PhotonCamera contributors
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 #import amaze
 // AMaZE pass 3: variance selection + saturation bounding (C++ lines 599-686)
 uniform sampler2D u_cda;   // vcd, hcd, vcdalt, hcdalt

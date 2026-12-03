@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
 // On-device proof for robustness estimation (shaders/robustness.comp,
 // Alg.6-9, bayer): init (ops 0+1) -> smap (op 6) -> compute (ops
 // 0+1+2+3+4+5), composed end to end on-device.

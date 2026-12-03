@@ -1,4 +1,7 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-FileCopyrightText: 2023 Jamy Lafenetre <jamy.lafenetre@ens-paris-saclay.fr>
+// SPDX-FileCopyrightText: 2015 Colour Developers
+// SPDX-License-Identifier: Apache-2.0 AND MIT AND BSD-3-Clause
 #version 450
 // Menon2007 (DDFAPD) demosaicing grey path, RGGB only (Vulkan 1.2,
 // MoltenVK-safe). Line-by-line port of colour_demosaicing menon2007.py

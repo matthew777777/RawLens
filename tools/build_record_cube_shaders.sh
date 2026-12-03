@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 set -euo pipefail
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 shader_dir="$repo_root/app/src/main/assets/shaders"

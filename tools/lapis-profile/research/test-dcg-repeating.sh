@@ -1,4 +1,6 @@
 #!/system/bin/sh
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
 test ! -e /data/adb/rawlens-lapis/lease
 test -z "$(getprop vendor.debug.cameng.force_sensormode)"

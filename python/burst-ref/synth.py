@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Synthetic RAW burst synthesis (DBSR Sec 5.1 + NEBI Sec 3.1, numpy reference).
 
 Pipeline per burst, given one sRGB HR image (H, W, 3) float32 in [0, 1]:

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Training/eval losses (DBSR Sec 5.2 + FBAnet Sec 4.4, numpy reference).
 
 1. aligned_l1(pred, gt, flow, ...): DBSR real-data loss.

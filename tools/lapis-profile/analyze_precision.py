@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Inspect RAW16 code lattices. This cannot establish ADC precision or dynamic range."""
 import argparse, array, collections, json, math, sys
 p=argparse.ArgumentParser(description=__doc__)

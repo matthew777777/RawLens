@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Byte-exact A/B for vf_mhcyuv*.spv variants on a local Vulkan device (MoltenVK on macOS).
 // Runs two SPIR-V modules on identical random inputs over a case matrix (CFA layouts,
 // origin parities, output modes, shading, 1:1 / 2:1 / 3:2 scale, odd sizes) and compares

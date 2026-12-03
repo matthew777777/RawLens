@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2008-2010 Emil Martinec <ejmartin@uchicago.edu>
+// SPDX-FileCopyrightText: 2020-2022 Eszdman and PhotonCamera contributors
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 #import amaze
 // AMaZE pass 9+10 (fused): diagonal gradients delp/delm + R-B variances (C++
 // lines 1044-1060) and the diagonal interpolation of the other chroma (C++

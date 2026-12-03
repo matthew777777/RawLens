@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Standalone headless Vulkan correctness, no camera/UI/recording or app install."""
 from array import array
 import argparse

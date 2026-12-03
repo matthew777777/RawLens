@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2017-2020 Luis Sanz Rodriguez and Ingo Weyrich
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.matthew.rawlens
 

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Compile every RapidRAW develop variant (standalone passes and fused JPEG output) with
 glslangValidator and, when available, Arm Mali Offline Compiler.
 

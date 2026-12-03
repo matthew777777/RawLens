@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """Quality cost of cheaper stage-2 / luma variants, vs frozen v1, on the frozen crops (in: CFA).
 Reports, per fixture: RMS difference of the final RGB (sqrt domain, %) and residual LF chroma (16 px blocks) ratio to v1."""
 import os,sys,json,glob,numpy as np

@@ -1,4 +1,6 @@
 #!/bin/zsh
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 # Acceptance sweep: every burst in ~/Downloads/My/Bursts and ~/Downloads/hdrplus_subset, 1x and 2x,
 # LK-R vs Lite with identical flags. Usage: sweep.sh OUT_DIR [extra flags...]
 O=$1; shift

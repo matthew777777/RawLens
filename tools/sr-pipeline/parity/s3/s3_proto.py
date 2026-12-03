@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """S.3 (Wronski 2019 supplement) high-frequency artefact rejection prototype.
 
 R is set to 0 where the reference shows variance loss under the robustness

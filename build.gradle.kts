@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 plugins {
     id("com.android.application") version "9.4.1" apply false
     // AGP 9 compiles Kotlin itself (built-in Kotlin); KGP is declared only to

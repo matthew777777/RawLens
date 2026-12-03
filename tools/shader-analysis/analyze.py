@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Run offline GPU analysis against SPIR-V, retaining vendor reports and hashes."""
 import argparse
 import concurrent.futures

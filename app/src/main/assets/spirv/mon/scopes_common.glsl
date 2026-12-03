@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 uint lumaQ16(uvec3 rgb) { return (13933u * rgb.r + 46871u * rgb.g + 4732u * rgb.b + 32768u) >> 16u; }
 uint hash2(uvec2 p) {
     uint h = p.x * 0x9E3779B9u ^ p.y * 0x85EBCA6Bu ^ 0xC2B2AE35u;

@@ -1,4 +1,8 @@
 #version 450
+// SPDX-FileCopyrightText: 2008-2011 Emil Martinec <ejmartin@uchicago.edu>
+// SPDX-FileCopyrightText: 2019 Ingo Weyrich <heckflosse67@gmx.de>
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 // hand-maintained replica of the tools/srvk_shader_transform.py output
 // (script absent from checkout); ESSL source of truth is shaders/hl/hlrecon.glsl.
 // Regenerate with tools/hlrecon_transform.py after editing the source.

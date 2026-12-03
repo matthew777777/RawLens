@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Run the production LUT-upload function against fake JNI/Vulkan on the host.
 
 Checks content changes, tail clearing, context reset and failed-flush retries.

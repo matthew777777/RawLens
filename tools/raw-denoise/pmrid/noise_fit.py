@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """Fit the Redmi per-ISO noise model var = a*x + b from our OWN blind estimates (never the DNG profile).
 Writes noise_iso.json: log-log fits a(ISO), b(ISO) + raw points."""
 import sys,os,glob,json,subprocess,numpy as np

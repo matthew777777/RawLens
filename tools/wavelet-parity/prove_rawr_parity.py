@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Verify exact RAWR source identity, then independently build and compare GPU output.
 
 Usage: python3 tools/wavelet-parity/prove_rawr_parity.py --reference /path/to/rawr --out /tmp/rawr-proof

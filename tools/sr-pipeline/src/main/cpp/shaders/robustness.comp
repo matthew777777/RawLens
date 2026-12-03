@@ -1,4 +1,6 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-FileCopyrightText: 2023 Jamy Lafenetre <jamy.lafenetre@ens-paris-saclay.fr>
+// SPDX-License-Identifier: Apache-2.0 AND MIT
 #version 450
 // 1:1 port of robustness.py (Alg.6-9): guide image, local stats, Dogson
 // (op-for-op identical to the proven Vulkan-port decomposition,

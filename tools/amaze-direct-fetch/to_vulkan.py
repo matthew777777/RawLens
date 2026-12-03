@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Host parity harness: GLES AMaZE passes -> Vulkan SPIR-V. usage: to_vulkan.py <shaders dir> <out dir>"""
 import re, subprocess, sys
 from pathlib import Path

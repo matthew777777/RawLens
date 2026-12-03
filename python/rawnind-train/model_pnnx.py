@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 # pnnx model stat
 # model inputshape = [1,5,528,528]f32
 # FLOPS = 73.01G

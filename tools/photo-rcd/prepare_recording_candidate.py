@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Prepare the preserved 200 ms photo candidate without restoring its archive.
 
 This is a compatibility candidate, not the pinned RawTherapee oracle. Outputs

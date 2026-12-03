@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Desktop HDR+ burst runner: merges real DNG bursts through the SAME host +
 # recorder sources the app ships (app/src/main/cpp/hdrplus/*, minus JNI)
 # against desktop Vulkan, with DNG I/O via the vendored tinydng the app

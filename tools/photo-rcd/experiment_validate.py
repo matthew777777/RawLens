@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Exact optimization checks against the saved same-device GPU baseline corpus."""
 from array import array
 import argparse

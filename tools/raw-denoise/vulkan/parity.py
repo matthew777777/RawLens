@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """Vulkan vs (a) numpy mirror of the same algorithm is implied by RMS vs frozen v1; here: final RGB vs frozen v1 + CFA bias."""
 import sys,os,json,glob,subprocess,numpy as np,cv2
 H=os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0,H+'/../v1')

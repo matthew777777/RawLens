@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Rebuild the checked-in Vulkan module; run from the repository root.
 set -eu
 glslangValidator -V --target-env vulkan1.0 -S comp \

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Reproduce Android-test-only fixtures from the approved pinned scalar oracle."""
 from pathlib import Path
 import hashlib

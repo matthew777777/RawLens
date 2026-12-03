@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+// SPDX-FileCopyrightText: 2017-2020 Luis Sanz Rodriguez and Ingo Weyrich
 // SPDX-License-Identifier: GPL-3.0-or-later
 // LK-R Lite start image (2026-11-19): RCD v2.3 (RawTherapee rcd_demosaic.cc, L. Sanz Rodriguez /
 // I. Weyrich, GPL-3.0), the app's Encoded Video vf_rcd.comp ported to SSBOs: the reference frame

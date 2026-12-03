@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Merge analyze.py / gles.py summaries into the stage-ordered shader catalog table.
 
 Usage: python3 tools/shader-analysis/catalog.py SUMMARY_DIR... > table.md

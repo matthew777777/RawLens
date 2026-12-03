@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Import bounded CFA crops from verified raw.pixls.us CC0 fixture 3115.
 
 Download/LibRaw decoding is explicit: see README.md. No developed pixels used.

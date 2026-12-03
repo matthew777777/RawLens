@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Phone shape diagnostics, fixed full crop. No recording/FPS acceptance."""
 import argparse,hashlib,json,statistics,subprocess
 from pathlib import Path

@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Environment for the verbatim RawTherapee HLRecovery_inpaint body
 // (references/RawTherapee/hilite_recon.cc == upstream dev). Real RT headers
 // (array2D, LUT, sleef, rescale, guidedfilter, boxblur) are used unmodified;

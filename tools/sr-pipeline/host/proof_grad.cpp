@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
 // On-device proof for the small-kernel gradient + preprocessing stage
 // (shaders/grad.comp ops 0-3).
 //

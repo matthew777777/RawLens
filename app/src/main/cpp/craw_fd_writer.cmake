@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Build-tree FD adaptation; do not modify the vendored upstream CRAW files.
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/craw-fd/include/craw" "${CMAKE_CURRENT_BINARY_DIR}/craw-fd/src")
 file(READ "${CRAW_DIR}/encoder/include/craw/Writer.h" craw_adapted)

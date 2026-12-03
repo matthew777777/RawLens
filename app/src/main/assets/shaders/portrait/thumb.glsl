@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Area-averaged, display-encoded thumbnail for the depth and person networks.
 layout(local_size_x = 16, local_size_y = 16) in;
 layout(rgba16f, binding = 1) readonly uniform image2D u_scene;

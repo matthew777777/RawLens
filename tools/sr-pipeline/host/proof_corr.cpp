@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
 // On-device proof for align-L2 extract + argmin (shaders/corr.comp ops 0-1).
 //
 // Usage: srp_proof_corr <corr.spv> <ref_dir>

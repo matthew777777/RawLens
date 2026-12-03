@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Build an opt-in, firmware-specific SMH classification diagnostic (not an app asset).
 
 Changes ConfigIn scenario flags only for the selected configured sensor mode.

@@ -1,4 +1,6 @@
 #!/system/bin/sh
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Exact-firmware, bounded headless A/B. Run only with usable temporary root.
 # No permanent vendor writes; no shipped app defaults are changed.
 set -eu

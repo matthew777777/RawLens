@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
 // On-device proof for the per-level L1 refinement (shaders/align.comp).
 //
 // Usage: srp_proof_align <align.spv> <ref_dir>

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 import sys, numpy as np, json, torch
 repo, d = sys.argv[1], sys.argv[2]; sys.path.insert(0, repo)
 import handheld_super_resolution.alignment as AL

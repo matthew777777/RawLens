@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 import java.io.File
 import java.util.Properties
 import java.util.zip.GZIPOutputStream

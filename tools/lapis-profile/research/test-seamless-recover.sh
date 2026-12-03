@@ -1,4 +1,6 @@
 #!/system/bin/sh
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Single-session seamless probe; original properties/libraries and working DCG restored on EXIT.
 set -eu
 [ "$(id -u)" = 0 ]

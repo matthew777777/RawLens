@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Validate DNG OpcodeList2 GainMap geometry and payload using only stdlib."""
 from __future__ import annotations
 import struct, sys

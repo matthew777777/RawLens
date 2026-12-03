@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 # RawTherapee HLRecovery_inpaint oracle (docs/refactor/jpeg-pipeline-study.md).
 # Builds the verbatim references/RawTherapee/hilite_recon.cc body against RT
 # headers fetched at a pinned commit (SHA-256 checked). Usage: tools/hl_oracle/build.sh <outdir>

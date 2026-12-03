@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Compare a saved baseline bench/shader set with a candidate, on the same GPU.
 
 Use a Python with NumPy. The frozen fixture is checked by run_parity.sh;

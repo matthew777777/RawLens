@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
 // On-device proof for the kernel-covariance build (shaders/kernels.comp,
 // Alg.5), composed end to end on-device: GAT (gat.comp op 0) -> decimate
 // (gat.comp op 1) -> kernel gradients (grad.comp op 0) -> covariance.

@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
 // Proof for the TinyDNG v3 raw reader (SrpReadDngMeta/Pixels).
 //
 // Usage: srp_proof_dngread <frame.dng> <ground_truth_dir>

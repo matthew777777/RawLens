@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """DCT variants for the port, all raw-domain with raw grain. Prints RMS vs frozen v1 and flat-area block-grid energy."""
 import os,sys,json,glob,numpy as np,cv2
 sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))

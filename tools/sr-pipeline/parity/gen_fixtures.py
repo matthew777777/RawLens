@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """Deterministic parity fixtures for the RawLens sr-pipeline Kotlin port.
 
 READ-ONLY with respect to the Python reference source: this script only

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Execute production GLSL scalar snippets as C++ (no GPU required).
 
 The helper subset uses identical GLSL/C++ integer and bool semantics. This checks

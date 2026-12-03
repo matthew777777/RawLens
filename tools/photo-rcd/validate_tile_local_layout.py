@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Independent ownership, halo and memory model for the tile-local schedule."""
 import argparse,hashlib,json
 from pathlib import Path

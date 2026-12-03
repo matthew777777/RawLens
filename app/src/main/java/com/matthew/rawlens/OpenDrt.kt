@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: Jed Smith (OpenDRT)
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.matthew.rawlens
 
