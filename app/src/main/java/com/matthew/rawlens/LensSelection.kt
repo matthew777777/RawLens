@@ -31,11 +31,8 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.TextView
 import android.graphics.drawable.GradientDrawable
-import android.util.TypedValue
-import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.Button
-import android.widget.ProgressBar
 import android.widget.SeekBar
 import android.widget.CheckBox
 import android.widget.ImageButton
@@ -57,63 +54,19 @@ import java.util.Locale
 import android.os.Build
 import android.os.SystemClock
 
-// First-run and settings lens discovery and selection screens. Moved verbatim from MainActivity.
+// Lens discovery and the Lenses page, shared by first launch and Settings → Lenses.
 
 /**
  * @param retestAf re-runs the AF scan probe on every route, discarding saved
  *   AF verdicts (the "Re-test autofocus" link).
  */
 internal fun MainActivity.showLensDiscovery(firstRun: Boolean, retestAf: Boolean = false) {
-    // First launch covers the whole camera UI (including the top bar)
-    // with an opaque black overlay — a dialog window can't reliably do
-    // that — while later invocations keep the floating progress dialog.
-    var progressDialog: AlertDialog? = null
-    var progressOverlay: View? = null
-    var progressText: TextView? = null
-    if (firstRun) {
-        // First launch: a small card over the dimmed viewfinder instead of
-        // a full black page — the scrim still eats touches while routes are
-        // probed, since the AF probe stops the camera.
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = getDrawable(R.drawable.glass_button)
-            setPadding(dp(20), dp(14), dp(20), dp(14))
-            addView(ProgressBar(this@showLensDiscovery).apply { isIndeterminate = true },
-                LinearLayout.LayoutParams(dp(24), dp(24)))
-            progressText = TextView(this@showLensDiscovery).apply {
-                text = "Setting up lenses…"
-                setTextColor(getColor(R.color.text_primary))
-                textSize = 14f
-                setPadding(dp(12), 0, 0, 0)
-            }
-            addView(progressText)
-        }
-        progressOverlay = FrameLayout(this).apply {
-            setBackgroundColor(0x66000000)
-            elevation = 32f
-            isClickable = true
-            isFocusableInTouchMode = true
-            addView(card, FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER
-            ).apply { marginStart = dp(24); marginEnd = dp(24) })
-        }.also { overlay ->
-            blockBackKey(overlay)
-            findViewById<ViewGroup>(android.R.id.content)
-                .addView(overlay, ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                ))
-            overlay.requestFocus()
-        }
-    } else {
-        progressDialog = RawLensDialogBuilder(this)
-            .setTitle("Finding RAW lenses")
-            .setMessage("Checking every Camera2 ID for RAW support (rear and front).\nThis usually takes a few seconds…")
-            .setCancelable(true)
-            .show()
-    }
+    // First launch and Settings → Lenses share the same discovery and full lens page.
+    val progressDialog: AlertDialog = RawLensDialogBuilder(this)
+        .setTitle("Finding RAW lenses")
+        .setMessage("Checking every Camera2 ID for RAW support (rear and front).\nThis usually takes a few seconds…")
+        .setCancelable(true)
+        .show()
     val stored = runCatching { lensVerdictStore.snapshot() }.getOrDefault(LensVerdicts.EMPTY)
     val verdicts = if (retestAf) stored.copy(af = emptyMap()) else stored
     lensDiscovery.discover(verdicts) { discovered ->
@@ -123,7 +76,7 @@ internal fun MainActivity.showLensDiscovery(firstRun: Boolean, retestAf: Boolean
         // Only on an explicit "Re-test autofocus": an automatic probe stops the
         // camera, races its reopen (open error 2 / device closed) and made the
         // lens page hang after a clean install. Unprobed routes stay UNKNOWN.
-        val toProbe = if (firstRun || !retestAf) emptyList() else discovered.filter {
+        val toProbe = if (!retestAf) emptyList() else discovered.filter {
             it.kind != LensRouteKind.UNAVAILABLE && it.af == AfVerdict.UNKNOWN
         }
         val canProbe = toProbe.isNotEmpty() &&
@@ -133,8 +86,7 @@ internal fun MainActivity.showLensDiscovery(firstRun: Boolean, retestAf: Boolean
             var restart = false
             runOnUiThread {
                 controllerIfReady?.let { restart = it.isRunning(); it.stop() }
-                progressDialog?.setMessage("Testing autofocus on ${toProbe.size} route(s)…\nPoint the camera at something with detail.")
-                progressText?.text = "Setting up lenses… point at something with detail"
+                progressDialog.setMessage("Testing autofocus on ${toProbe.size} route(s)…\nPoint the camera at something with detail.")
                 stopped.countDown()
             }
             stopped.await()
@@ -151,217 +103,12 @@ internal fun MainActivity.showLensDiscovery(firstRun: Boolean, retestAf: Boolean
         }
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
-            progressDialog?.dismiss()
-            progressOverlay?.let { (it.parent as? ViewGroup)?.removeView(it) }
-            progressOverlay = null
-            if (firstRun) {
-                showFirstRunLensList(lenses)
-                return@runOnUiThread
-            }
+            progressDialog.dismiss()
             val missingSaved = selectedLensIds()
                 .filterNot { savedId -> lenses.any { it.id == savedId } }
                 .map { unavailableLens(it) }
-            // First run stays fullscreen throughout: dismissing the
-            // selection page re-applies immersive mode, never shows bars.
             showLensSelection(lenses + missingSaved, firstRun)
         }
-    }
-}
-
-/**
- * First-run lens list: one plain row per available route, nothing
- * preselected, and a single Done button. The full picker (duplicates,
- * manual IDs, profiles, AF re-test) stays under Settings → Lenses.
- */
-internal fun MainActivity.showFirstRunLensList(lenses: List<DiscoveredLens>) {
-    val available = lenses.filter { it.kind != LensRouteKind.UNAVAILABLE }
-        .sortedWith(compareBy<DiscoveredLens> { it.role == LensRole.FRONT }
-            .thenBy { it.opticalMetric }.thenBy { it.id })
-    if (available.isEmpty()) {
-        showLensSelection(lenses, firstRun = true)
-        return
-    }
-    val rearMetrics = available.filter { it.role != LensRole.FRONT }.map { it.opticalMetric }
-    val checked = mutableSetOf<String>()
-    val selectable = TypedValue().also {
-        theme.resolveAttribute(android.R.attr.selectableItemBackground, it, true)
-    }.resourceId
-
-    val done = Button(this).apply {
-        text = "Choose at least one lens"
-        RawLensUi.styleButton(this, false)
-        isEnabled = false
-    }
-    fun refreshDone() {
-        val n = checked.size
-        done.isEnabled = n > 0
-        RawLensUi.styleButton(done, n > 0)
-        done.text = if (n == 0) "Choose at least one lens"
-            else "Continue with $n lens${if (n == 1) "" else "es"}"
-    }
-
-    // Same rounded-card column as the Settings pages: headings start cards,
-    // rows inside one card get hairline dividers.
-    val column = SettingsCardColumn(this).apply { setPadding(0, 0, 0, dp(16)) }
-    fun heading(label: String) = TextView(this).apply {
-        text = label
-        textSize = 12f
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        isAllCaps = true
-        letterSpacing = 0.12f
-        tag = SettingsCardColumn.SECTION_TAG
-        setTextColor(getColor(R.color.text_secondary))
-        setPadding(dp(16), dp(22), dp(16), dp(8))
-    }
-    fun row(lens: DiscoveredLens): View {
-        val front = lens.role == LensRole.FRONT
-        val zoom = if (front) "F"
-            else LensZoom.display(lens.opticalMetric, rearMetrics, LensZoom.focalLabels(this))
-        val box = SettingsCheckBox(this).apply {
-            isClickable = false
-            isFocusable = false
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundResource(selectable)
-            minimumHeight = dp(72)
-            setPadding(dp(16), dp(12), dp(8), dp(12))
-            isClickable = true
-            isFocusable = true
-            contentDescription = "$zoom ${lens.title}, camera ${lens.id}"
-            // Zoom badge: the same tinted rounded square as the Settings page list.
-            addView(TextView(context).apply {
-                text = zoom
-                gravity = Gravity.CENTER
-                textSize = 13f
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setTextColor(getColor(R.color.accent))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(12).toFloat()
-                    setColor(getColor(R.color.accent_soft))
-                }
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(14) })
-            addView(LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                addView(TextView(context).apply {
-                    text = lens.title
-                    textSize = 15f
-                    setTextColor(getColor(R.color.text_primary))
-                })
-                addView(TextView(context).apply {
-                    text = listOfNotNull(
-                        "Camera ${lens.id}",
-                        lens.megapixels?.let { "%.0f MP".format(it) }
-                    ).joinToString(" · ")
-                    textSize = 13f
-                    setTextColor(getColor(R.color.text_secondary))
-                    setPadding(0, dp(3), 0, 0)
-                })
-            }, LinearLayout.LayoutParams(0, wrapContent(), 1f))
-            addView(box)
-            setOnClickListener {
-                box.isChecked = !box.isChecked
-                if (box.isChecked) checked += lens.id else checked -= lens.id
-                isSelected = box.isChecked
-                refreshDone()
-            }
-        }
-    }
-    var dismissList: () -> Unit = {}
-    DeviceLensProfiles.matching().firstOrNull()?.let { profile ->
-        column.addView(heading("Recommended for this phone"))
-        column.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundResource(selectable)
-            minimumHeight = dp(72)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            isClickable = true
-            isFocusable = true
-            addView(TextView(context).apply {
-                text = "Use the ${profile.name} setup"
-                textSize = 15f
-                setTextColor(getColor(R.color.accent))
-            })
-            addView(TextView(context).apply {
-                text = "${profile.lenses.joinToString(" · ") { it.name }} — from rawr's tested profile"
-                textSize = 13f
-                setTextColor(getColor(R.color.text_secondary))
-                setPadding(0, dp(3), 0, 0)
-            })
-            setOnClickListener {
-                DeviceLensProfiles.apply(this@showFirstRunLensList, profile)
-                controller.reloadLenses()
-                dismissList()
-                ImmersiveMode.apply(window)
-                setStatus("${profile.name.uppercase()} LENSES LOADED")
-                updateFlow.showPendingConsent()
-            }
-        })
-    }
-    val (frontLenses, rearLenses) = available.partition { it.role == LensRole.FRONT }
-    if (rearLenses.isNotEmpty()) {
-        column.addView(heading("Rear"))
-        rearLenses.forEach { column.addView(row(it)) }
-    }
-    if (frontLenses.isNotEmpty()) {
-        column.addView(heading("Front"))
-        frontLenses.forEach { column.addView(row(it)) }
-    }
-
-    val root = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setBackgroundColor(getColor(R.color.surface))
-        elevation = 32f
-        isClickable = true
-        isFocusableInTouchMode = true
-        setPadding(dp(16), dp(28), dp(16), dp(20))
-    }
-    root.addView(TextView(this).apply {
-        text = "Choose your lenses"
-        textSize = 24f
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        isAccessibilityHeading = true
-        setTextColor(getColor(R.color.text_primary))
-        setPadding(dp(16), 0, dp(16), 0)
-    })
-    root.addView(TextView(this).apply {
-        text = "Each lens becomes a button in the viewfinder. Some phones list the same lens twice."
-        textSize = 13f
-        setTextColor(getColor(R.color.text_secondary))
-        setPadding(dp(16), dp(6), dp(16), 0)
-    })
-    root.addView(ScrollView(this).apply {
-        isVerticalScrollBarEnabled = false
-        addView(column)
-    }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-    root.addView(TextView(this).apply {
-        text = "You can change this anytime in Settings → Lenses."
-        textSize = 12f
-        gravity = Gravity.CENTER
-        setTextColor(getColor(R.color.text_muted))
-        setPadding(0, dp(4), 0, dp(10))
-    })
-    root.addView(done, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, wrapContent()))
-    refreshDone()
-    blockBackKey(root)
-    findViewById<ViewGroup>(android.R.id.content).addView(root, ViewGroup.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-    root.requestFocus()
-    dismissList = { (root.parent as? ViewGroup)?.removeView(root) }
-    done.setOnClickListener {
-        if (checked.isEmpty()) return@setOnClickListener
-        lensPreferences().edit()
-            .putStringSet(KEY_SELECTED_LENSES, checked.toSet())
-            .putBoolean(KEY_LENS_SETUP_COMPLETE, true)
-            .apply()
-        controller.reloadLenses()
-        (root.parent as? ViewGroup)?.removeView(root)
-        ImmersiveMode.apply(window)
-        setStatus("${checked.size} RAW LENS${if (checked.size == 1) "" else "ES"} ADDED")
-        updateFlow.showPendingConsent()
     }
 }
 
@@ -544,7 +291,7 @@ internal fun MainActivity.showLensSelection(lenses: List<DiscoveredLens>, firstR
         setPadding(0, dp(2), 0, dp(10))
     }
     var closeSelectionLater: () -> Unit = {}
-    if (!firstRun && DeviceLensProfiles.matching().isNotEmpty()) more.addView(TextView(this).apply {
+    if (DeviceLensProfiles.matching().isNotEmpty()) more.addView(TextView(this).apply {
         text = "Load device profile"
         setTextColor(getColor(R.color.accent))
         textSize = 12f
@@ -553,7 +300,7 @@ internal fun MainActivity.showLensSelection(lenses: List<DiscoveredLens>, firstR
         setPadding(0, dp(2), 0, dp(10))
         setOnClickListener { pickDeviceLensProfile { closeSelectionLater() } }
     }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, wrapContent()))
-    if (!firstRun) more.addView(TextView(this).apply {
+    more.addView(TextView(this).apply {
         text = "Viewfinder order & names"
         setTextColor(getColor(R.color.accent))
         textSize = 12f
@@ -565,8 +312,10 @@ internal fun MainActivity.showLensSelection(lenses: List<DiscoveredLens>, firstR
     more.addView(copyReport, LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, wrapContent()
     ))
-    // Set by whichever page variant is shown below, so the retest link can close it.
+    // Set by the page below, so the retest link can close it.
     var closeSelection: () -> Unit = {}
+    // Re-test closes this page only to reopen it: first-run setup is not over yet.
+    var reopening = false
     closeSelectionLater = { closeSelection() }
     val retestAf = TextView(this).apply {
         text = "Re-test autofocus"
@@ -576,6 +325,7 @@ internal fun MainActivity.showLensSelection(lenses: List<DiscoveredLens>, firstR
         gravity = Gravity.CENTER
         setPadding(0, 0, 0, dp(10))
         setOnClickListener {
+            reopening = true
             closeSelection()
             showLensDiscovery(firstRun, retestAf = true)
         }
@@ -871,101 +621,18 @@ internal fun MainActivity.showLensSelection(lenses: List<DiscoveredLens>, firstR
     refreshQuickState()
     refreshDuplicates()
 
-    // First initial setup: dedicated full-screen black page (welcome
-    // continuity) that scales to the bottom — the list fills the window
-    // and Save / Use default pin to the bottom. Gone on either tap.
-    // Later opens keep the floating panel below.
-    if (firstRun) {
-        container.setPadding(0, 0, 0, 0)
-        fun bottomAction(label: String, primary: Boolean): Button = Button(this).apply {
-            text = label
-            RawLensUi.styleButton(this, primary)
-        }
-        val saveButton = bottomAction("Save", primary = true)
-        val defaultButton = bottomAction("Use default", primary = false)
-        val bottomBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(12), 0, 0)
-        }
-        bottomBar.addView(
-            defaultButton,
-            LinearLayout.LayoutParams(0, wrapContent(), 1f).apply { marginEnd = dp(8) }
-        )
-        bottomBar.addView(saveButton, LinearLayout.LayoutParams(0, wrapContent(), 1f))
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(getColor(R.color.surface))
-            elevation = 32f
-            isClickable = true
-            isFocusableInTouchMode = true
-            setPadding(dp(20), dp(16), dp(20), dp(20))
-        }
-        root.addView(TextView(this).apply {
-            text = "Add RAW lenses"
-            setTextColor(getColor(R.color.text_primary))
-            textSize = 22f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, 0, 0, dp(8))
-        })
-        root.addView(
-            container,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
-            )
-        )
-        val saveHint = TextView(this).apply {
-            text = "Select at least one lens to continue"
-            setTextColor(getColor(R.color.danger))
-            textSize = 12f
-            gravity = Gravity.CENTER
-            setPadding(0, dp(8), 0, 0)
-            visibility = View.GONE
-        }
-        root.addView(saveHint)
-        root.addView(bottomBar)
-        blockBackKey(root)
-        findViewById<ViewGroup>(android.R.id.content).addView(
-            root,
-            ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        )
-        root.requestFocus()
-        closeSelection = { (root.parent as? ViewGroup)?.removeView(root) }
-        fun dismissPage() {
-            (root.parent as? ViewGroup)?.removeView(root)
-            // Used to showStatusBar() here: first install kept the
-            // notification bar until relaunch. Stay fullscreen instead.
-            ImmersiveMode.apply(window)
-            // First run ends here: the deferred keep-up-to-date ask
-            // gets its own moment now that discovery is off screen.
-            updateFlow.showPendingConsent()
-        }
-        saveButton.setOnClickListener {
-            val ids = checked.filterValues { it }.keys.toMutableSet()
-            if (ids.isEmpty()) {
-                saveHint.visibility = View.VISIBLE
-                return@setOnClickListener
-            }
-            lensPreferences().edit()
-                .putStringSet(KEY_SELECTED_LENSES, ids)
-                .putBoolean(KEY_LENS_SETUP_COMPLETE, true)
-                .apply()
-            controller.reloadLenses()
-            setStatus("${ids.size} RAW LENS${if (ids.size == 1) "" else "ES"} ADDED")
-            dismissPage()
-        }
-        defaultButton.setOnClickListener {
-            lensPreferences().edit().putBoolean(KEY_LENS_SETUP_COMPLETE, true).apply()
-            dismissPage()
-        }
-        return
-    }
-
-    // Later opens: a full-screen page like the rest of Settings (back arrow and title on
-    // top, Cancel / Save pinned to the bottom) instead of a floating panel.
+    // Full-screen page like the rest of Settings (back arrow and title on top,
+    // Cancel / Save pinned to the bottom). First launch uses this same page.
     val dialog = android.app.Dialog(this, R.style.Theme_RawLens)
+    if (firstRun) dialog.setOnDismissListener {
+        if (reopening) return@setOnDismissListener
+        // First run ends however the page closes (Save, Cancel, back): Cancel
+        // keeps the default lenses, like the old "Use default".
+        lensPreferences().edit().putBoolean(KEY_LENS_SETUP_COMPLETE, true).apply()
+        ImmersiveMode.apply(window)
+        // The deferred keep-up-to-date ask gets its moment once lenses are off screen.
+        updateFlow.showPendingConsent()
+    }
     closeSelection = { dialog.dismiss() }
     val backButton = TextView(this).apply {
         text = "←"
