@@ -20,9 +20,11 @@ produces a **source-only** build:
 - JPEG XL is built from the `third_party/libjxl` git submodule (libjxl
   v0.12.0, BSD-3-Clause), so the recipe needs `submodules: true`; no
   configure-time download is involved.
-- The Halide AOT `.a` filters are ignored; `rawLensBgu`, `rawLensHdrMeter`,
-  and `rawLensScopeMeter` are not built. The viewfinder fails over to the
-  legacy engine, the HDR/scope meters use their Kotlin fallbacks.
+- The Halide AOT `.a` filters are ignored. `rawLensBgu` is built from the
+  portable C++ BGU filters instead (`bgu_cpu.cpp`, Halide parity checked by
+  `tools/halide/check_bgu_cpu.sh`), so the BGU viewfinder works there too.
+  `rawLensHdrMeter` and `rawLensScopeMeter` are not built; the HDR/scope
+  meters use their Kotlin fallbacks.
 - The in-app GitHub update check is compiled out (`BuildConfig.ENABLE_UPDATE_CHECK
   == false` in the fdroid flavor); Settings → About shows no updater UI. Its
   `INTERNET` and `REQUEST_INSTALL_PACKAGES` permissions and its
