@@ -9,7 +9,7 @@
 #define SRP_RGBA rgba32f
 #endif
 // Guide image (robustness.comp op 0) and its clamped 3x3 means (op 1) in one
-// pass, straight from the raw image. width/height = guide grid.
+// pass, straight from the raw image; .w = 3x3 variance sum. width/height = guide grid.
 layout(local_size_x = 16, local_size_y = 16) in;
 struct HmsrPush {
   uint width; uint height; uint pixelCount; uint tileCount;
@@ -29,8 +29,14 @@ vec3 guide(ivec2 g) {
 void main() {
   ivec2 q = ivec2(gl_GlobalInvocationID.xy), sz = ivec2(p.width, p.height);
   if (any(greaterThanEqual(q, sz))) return;
-  vec3 m = vec3(0.0);
-  for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++)
-    m += guide(clamp(q + ivec2(dx, dy), ivec2(0), sz - 1));
-  imageStore(out_, q, vec4(m / 9.0, 0.0));
+  vec3 m = vec3(0.0), s = vec3(0.0);
+  for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+    vec3 v = guide(clamp(q + ivec2(dx, dy), ivec2(0), sz - 1));
+    m += v;
+    s += v * v;
+  }
+  m /= 9.0;
+  s = max(s / 9.0 - m * m, vec3(0.0));
+  // .w = the frame's own 3 x 3 variance sum (ref_stats' .w for the reference): rob_test's min-variance rule (rawr).
+  imageStore(out_, q, vec4(m, s.x + s.y + s.z));
 }

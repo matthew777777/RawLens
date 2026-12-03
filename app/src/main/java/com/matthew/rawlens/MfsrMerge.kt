@@ -48,6 +48,9 @@ import java.nio.ByteBuffer
  * lens shading on the merged RGB (C19).
  */
 internal object MfsrMerge {
+    /** Bench hook (MergeMemoryDeviceTest): CPU block matcher for the mobile path (Halide aligner probe); null = GPU. */
+    @Volatile internal var cpuMatcherForTest: ((java.nio.ByteBuffer, Int, Int) -> com.rawlens.srpipeline.stages.MobileCpuMatcher?)? = null
+
 
     /**
      * One selected frame. The unpacked CFA is deliberately NOT retained:
@@ -95,10 +98,21 @@ internal object MfsrMerge {
      * One offline input: a decoded `_BURST.craw` frame plus its unpacked
      * CFA. Mirrors [MfsrFrame] without the live [BufferedRawFrame].
      */
-    data class MfsrDecodedFrame(
+    class MfsrDecodedFrame(
         val source: OfflineBurstFrame,
-        val cfa: UnpackedRawCfa
-    )
+        val width: Int,
+        val height: Int,
+        val pattern: BayerPattern,
+        private val unpack: () -> UnpackedRawCfa,
+        /** [BurstSharpness.measure] of this frame, taken while it was unpacked for the geometry. */
+        val sharpness: Double = 0.0
+    ) {
+        /**
+         * Unpacks the normalised CFA now (50 MB of floats at 12.5 MP). Not kept: holding every frame
+         * unpacked OOM'd the 512 MB Java heap at 16 frames; the merge decodes one frame at a time.
+         */
+        fun cfa(): UnpackedRawCfa = unpack()
+    }
 
     /**
      * Unpacks + normalises every frame (capture order) and plans the merge
@@ -472,7 +486,8 @@ internal object MfsrMerge {
             kept[0].norm.sensorPattern, RawNoiseModel.Source.of(kept[0].metadata),
             kept[0].metadata.neutralColorPoint?.toDoubleArray(),
             RawPreDemosaicPipeline.lensShadingModel(kept[0].metadata),
-            kept.drop(1).take(2).map { liveVerifier(it, w, h) }
+            kept.drop(1).take(2).map { liveVerifier(it, w, h) },
+            exposureGains(kept.map { it.metadata.exposureTimeNanos to it.metadata.sensitivityIso })
         ) ?: return null
         return MfsrResult(engine.rgb, engine.width, engine.height, count,
             engine.mergeMs, kept[0].metadata, kept[0].frame.result)
@@ -490,20 +505,21 @@ internal object MfsrMerge {
         val count = minOf(ordered.size, MfsrSettings.MAX_MERGE_FRAMES)
         if (count < MfsrSettings.MIN_MERGE_FRAMES) return null
         val kept = ordered.take(count)
-        val w = kept[0].cfa.width
-        val h = kept[0].cfa.height
+        val w = kept[0].width
+        val h = kept[0].height
         val engine = runEngine(
-            context, kept.map { decoded -> { decodeRows(decoded.cfa) } }, w, h,
+            context, kept.map { decoded -> { decodeRows(decoded.cfa()) } }, w, h,
             kept[0].source.metadata.noiseProfile?.toDoubleArray(), settings,
-            kept[0].cfa.pattern, RawNoiseModel.Source.of(kept[0].source.metadata),
+            kept[0].pattern, RawNoiseModel.Source.of(kept[0].source.metadata),
             kept[0].source.metadata.neutralColorPoint?.toDoubleArray(),
             RawPreDemosaicPipeline.lensShadingModel(kept[0].source.metadata),
             kept.drop(1).take(2).map { decoded ->
-                val codes = dngCodesFor(decoded.cfa.pattern)
-                val v = decoded.cfa.values
+                val codes = dngCodesFor(decoded.pattern)
+                val v = decoded.cfa().values
                 val f: (Int, Int) -> Float = { y, x -> v[flipSrcIndex(y * w + x, w, h, codes)] }
                 f
-            }
+            },
+            exposureGains(kept.map { it.source.exposureNanos to it.source.sensitivityIso })
         ) ?: return null
         return MfsrResult(engine.rgb, engine.width, engine.height, count,
             engine.mergeMs, kept[0].source.metadata, null)
@@ -520,10 +536,13 @@ internal object MfsrMerge {
                 val layout = RawPlaneLayout(
                     frame.width, frame.height, frame.rowStride, 2, 0, 0
                 )
-                val cfa = RawSensorUnpacker.unpackNormalized(
-                    frame.pixels.duplicate(), layout, frame.normalization
-                )
-                MfsrDecodedFrame(frame, cfa)
+                val unpack = { RawSensorUnpacker.unpackNormalized(frame.pixels.duplicate(), layout, frame.normalization) }
+                // Unpack once here only for the geometry and to fail early on an unusable frame.
+                val probe = unpack()
+                val sharp = BurstSharpness.measure(probe.width, probe.height,
+                    { x, y -> probe.pattern.colorAt(x + probe.sensorCropLeft, y + probe.sensorCropTop) == CfaColor.GREEN }
+                ) { x, y -> probe.values[y * probe.width + x] }
+                MfsrDecodedFrame(frame, probe.width, probe.height, probe.pattern, unpack, sharp)
             } catch (failure: Exception) {
                 Log.w(LOG_TAG, "sharp offline prepare: frame $index unusable", failure)
                 null
@@ -541,13 +560,7 @@ internal object MfsrMerge {
     private fun selectSharpestDecoded(frames: List<MfsrDecodedFrame>): List<Int>? {
         return try {
             val inTime = frames.indices.sortedBy { frames[it].source.timestampNanos }
-            val sharpness = inTime.map { i ->
-                val cfa = frames[i].cfa
-                BurstSharpness.measure(
-                    cfa.width, cfa.height,
-                    { x, y -> cfa.pattern.colorAt(x + cfa.sensorCropLeft, y + cfa.sensorCropTop) == CfaColor.GREEN }
-                ) { x, y -> cfa.values[y * cfa.width + x] }
-            }
+            val sharpness = inTime.map { i -> frames[i].sharpness }
             val plan = BurstSharpness.plan(sharpness, MfsrSettings.MIN_MERGE_FRAMES)
             logPlan("offline", inTime.map { frames[it].source.timestampNanos }, sharpness, plan)
             plan.order.map { inTime[it] }
@@ -600,6 +613,19 @@ internal object MfsrMerge {
      * alike; thunks decode just in time (one live frame at a time under
      * memoryTight), mirroring the CLI's decode-then-release discipline.
      */
+    /**
+     * Gains that bring each comparison (frames 1..) to the reference's exposure (frame 0), exposure = time x ISO:
+     * an AE step or a longer frame mid-burst otherwise misaligns (a 4x brighter frame's flow is garbage) and is
+     * rejected. Null when every frame has the same exposure or any frame lacks the metadata.
+     */
+    internal fun exposureGains(exposures: List<Pair<Long?, Int?>>): FloatArray? {
+        val e = exposures.map { (t, iso) -> if (t == null || iso == null || t <= 0L || iso <= 0) return null else t.toDouble() * iso }
+        val gains = FloatArray(e.size - 1) { (e[0] / e[it + 1]).toFloat() }
+        if (gains.none { kotlin.math.abs(it - 1f) > 1e-3f }) return null
+        Log.i(LOG_TAG, "mfsr exposure gains to the reference: ${gains.joinToString { "%.3f".format(it) }}")
+        return gains
+    }
+
     private fun runEngine(
         context: Context,
         decoders: List<() -> Array<FloatArray>>,
@@ -614,7 +640,9 @@ internal object MfsrMerge {
         /** Reference lens-shading model, applied to the merged RGB (C19). */
         shading: LensShadingModel?,
         /** Value accessors (engine rows coordinates, normalised) of two more frames, for HotPixels.confirm. */
-        verifiers: List<(Int, Int) -> Float> = emptyList()
+        verifiers: List<(Int, Int) -> Float> = emptyList(),
+        /** Per-comparison gain to the reference's exposure ([exposureGains]); null = all frames at one exposure. */
+        exposureGains: FloatArray? = null
     ): EngineOut? {
         val count = decoders.size
         // MFSR resolution (viewfinder round button, like LK-R): 2x super-resolution
@@ -710,12 +738,14 @@ internal object MfsrMerge {
             val config = PipelineConfig(
                 scale = scale.toFloat(), bayer = true, factors = levels.factors, tileSizes = levels.tileSizes,
                 searchRadii = levels.searchRadii, alignV2 = alignV2,
+                mobileCpuMatcher = cpuMatcherForTest,
                 // Mobile grey for alignment (perf 2026-11-14): half-band FIR,
                 // known-truth flow error <= the IPOL FFT grey, ~8x cheaper on Mali.
                 greyMethod = "FIR7",
                 // SNR-tuned Wronski kernel params (update_snr_config) times the
                 // MFSR Lab multipliers; kMin 0.64 default = the C26 checker fix.
-                kernelParams = tuning.kernelParams(fin),
+                kernelParams = tuning.kernelParams(fin, scale.toFloat()),
+                greenKernel = tuning.greenKernel(scale.toFloat()),
                 kernelPreprocessing = "gat",
                 kernelAlpha = FloatArray(4) { alpha[it].toFloat() },
                 kernelBeta = FloatArray(4) { beta[it].toFloat() },
@@ -742,6 +772,7 @@ internal object MfsrMerge {
                 ghostGrow = true,
                 // Down-weight blurry frames (detail energy vs the reference).
                 blurGamma = 1f,
+                exposureGains = exposureGains,
                 // Subtract a neutral black floor above the metadata black.
                 blackPedestal = true,
                 // Two-band reconstruction (needs colourDiff; ignored without it).

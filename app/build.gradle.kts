@@ -47,6 +47,17 @@ abstract class CompileSrpShaders : DefaultTask() {
                     source.absolutePath, "-o", destination.resolve("${source.nameWithoutExtension}_h.spv")
                 )
             }
+            // Per-op variants (shaders marked "srp:variants a b"): <name>_a.spv with -DSRP_V_A, so each pass only
+            // carries its own registers and shared memory (Mali occupancy).
+            Regex("srp:variants ([a-z0-9 ]+)").find(text)?.groupValues?.get(1)?.trim()?.split(Regex(" +"))?.forEach { v ->
+                execOperations.exec {
+                    commandLine(
+                        compiler.get().asFile.absolutePath,
+                        "--target-env=vulkan1.0", "-fshader-stage=compute", "-DSRP_V_${v.uppercase()}",
+                        source.absolutePath, "-o", destination.resolve("${source.nameWithoutExtension}_$v.spv")
+                    )
+                }
+            }
             // Packed fp16 merge accumulators (rawr-style; shaders marked srp:halfacc).
             if (text.contains("srp:halfacc")) execOperations.exec {
                 commandLine(
@@ -54,6 +65,18 @@ abstract class CompileSrpShaders : DefaultTask() {
                     "--target-env=vulkan1.0", "-fshader-stage=compute", "-DSRP_HALF_ACC",
                     source.absolutePath, "-o", destination.resolve("${source.nameWithoutExtension}_a.spv")
                 )
+            }
+            // Device-address twins (shaders marked srp:bda; _ab = with packed accumulators too): MFSR
+            // buffers beyond maxStorageBufferRange (Adreno 128 MiB). Vulkan 1.2 SPIR-V (buffer_reference).
+            if (text.contains("srp:bda")) {
+                val twins = mutableListOf("_b" to listOf("-DSRP_BDA"))
+                if (text.contains("srp:halfacc")) twins += "_ab" to listOf("-DSRP_BDA", "-DSRP_HALF_ACC")
+                for ((suffix, defs) in twins) execOperations.exec {
+                    commandLine(
+                        listOf(compiler.get().asFile.absolutePath, "--target-env=vulkan1.2", "-fshader-stage=compute") +
+                            defs + listOf(source.absolutePath, "-o", destination.resolve("${source.nameWithoutExtension}$suffix.spv").absolutePath)
+                    )
+                }
             }
         }
     }
@@ -362,6 +385,8 @@ android {
                 manifestPlaceholders["appLabel"] = "RawLens Portrait"
             }
             if (project.hasProperty("vfCheck")) applicationIdSuffix = ".vfcheck"
+            // Isolated MFSR speed bench (MergeMemoryDeviceTest, 8/16-frame bursts headless).
+            if (project.hasProperty("mfsrBench")) applicationIdSuffix = ".mfsrbench"
             if (project.hasProperty("stabCheck")) {
                 applicationIdSuffix = ".stabcheck"
                 manifestPlaceholders["appLabel"] = "RawLens Stab"
@@ -617,5 +642,14 @@ tasks.register<Exec>("verifyFreshCloneSigning") {
             .joinToString(" ") { "\"$it\"" })
     } else {
         commandLine(listOf(rootDir.resolve("gradlew").absolutePath) + nestedArgs)
+    }
+}
+
+// MFSR bench builds compile only the bench test (other androidTest files may lag main-tree refactors).
+if (project.hasProperty("mfsrBench")) {
+    tasks.matching { it.name == "compileGithubDeviceTestAndroidTestKotlin" }.configureEach {
+        (this as org.jetbrains.kotlin.gradle.tasks.KotlinCompile).exclude { f ->
+            f.file.path.contains("/androidTest/") && f.file.name.endsWith("Test.kt") && f.file.name != "MergeMemoryDeviceTest.kt" && f.file.name != "HalideAlignmentProbe.kt"
+        }
     }
 }

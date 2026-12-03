@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 # Build the desktop CLI, JNI library and shaders, then forward CLI arguments.
 set -euo pipefail
 module_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -38,7 +40,7 @@ for shader in merge_accumulate gat align corr fft ica demosaic grad kernels divi
     targets+=("srp_${shader}_spv")
 done
 # The app's Vulkan path also uses these image-backed shaders and storage variants.
-for shader in raw_image colour_diff kern_pre kern_cov ref_stats ref_hf motion_field rob_means rob_test unblocker rob_window noise_acc_img grey_fir_img green_gather merge_app merge_app_ref mfsr_finish mfsr_divide img_dump pyr_img hess_img flow_up align_l2_img align_l2_tie align_l2_tie64 align_l1_img align_l1_tie ica_img rexture_fit align_wg corr_argmin_wg corr_l2_fused raw_image_h kern_pre_h kern_cov_h ref_stats_h ref_hf_h rob_means_h rob_test_h rob_window_h merge_app_a merge_app_ref_a mfsr_divide_a; do
+for shader in raw_image colour_diff kern_pre kern_cov ref_stats ref_hf motion_field rob_means rob_test unblocker rob_window noise_acc_img grey_fir_img green_gather merge_app merge_app_ref mfsr_finish mfsr_divide img_dump pyr_img hess_img flow_up align_l2_img align_l2_tie align_l2_tie64 align_l1_img align_l1_tie ica_img rexture_fit pyr_even pyr_even_cells pyr_even_down pyr_even_gain pyr_even_up ref_fallback ref_fallback_demosaic ref_fallback_blend align_wg corr_argmin_wg corr_l2_fused raw_image_h kern_pre_h kern_cov_h ref_stats_h ref_hf_h rob_means_h rob_test_h rob_window_h merge_app_a merge_app_ref_a mfsr_divide_a; do
     targets+=("srp_${shader}_spv")
 done
 cmake --build "$native_dir" --parallel 8 --target "${targets[@]}"

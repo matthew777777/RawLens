@@ -4,7 +4,10 @@
 // from the reference image (sobel, zero outside), so no gradient planes.
 // 8 px tiles keep ica.comp's own rules (clamped reads, clipped tree terms,
 // unclipped step). Same sums in the same order. pad: [1] tiles per row [2] clip bits [3] iterations.
-layout(local_size_x = 256) in;
+// 64 threads per tile (was 256: at 8 px tiles 192 lanes only added zeros, and the cost scaled with the tile count).
+// 8 px tiles: one pixel per lane and the radix-4 tree from distance 16 = the same additions and clips (bit-exact);
+// 16 px tiles: each lane first sums its 4 pixels (q, q+64, q+128, q+192), then the same tree.
+layout(local_size_x = 64) in;
 struct HmsrPush {
   uint width; uint height; uint pixelCount; uint tileCount;
   uint level; uint tileSize; float scale;
@@ -16,7 +19,7 @@ layout(set = 0, binding = 0) uniform highp sampler2D ref_;
 layout(set = 0, binding = 1) uniform highp sampler2D mov_;
 layout(set = 0, binding = 2) readonly buffer Hess { vec4 hess[]; };
 layout(set = 0, binding = 3) buffer Flow { vec2 flow[]; };
-shared vec2 red[256];
+shared vec2 red[64];
 shared vec2 cur;
 shared bool converged;
 float movAt(int x, int y, int W, int H) {
@@ -44,7 +47,7 @@ void main() {
     for (uint it = 0u; solvable && it < limit; it++) {
       vec2 a = cur;
       vec2 b = vec2(0.0);
-      for (uint q = lid; q < T * T; q += 256u) {
+      for (uint q = lid; q < T * T; q += 64u) {
         ivec2 x = o + ivec2(q % T, q / T);
         vec2 f = vec2(x) + a;
         ivec2 f0 = ivec2(floor(f));
@@ -74,8 +77,8 @@ void main() {
       }
       red[lid] = b;
       barrier();
-      // Binary tree (partner distance 128 .. 1) as radix-4 steps: same additions, half the barriers.
-      for (uint n = 64u; n > 0u; n >>= 2u) {
+      // Binary tree (partner distance 32 .. 1) as radix-4 steps: same additions, half the barriers.
+      for (uint n = 16u; n > 0u; n >>= 2u) {
         if (lid < n) {
           vec2 v0 = red[lid], v1 = red[lid + n], v2 = red[lid + 2u * n], v3 = red[lid + 3u * n];
           if (small) { v2 = clamp(v2, -clip_radius, clip_radius); v3 = clamp(v3, -clip_radius, clip_radius); }

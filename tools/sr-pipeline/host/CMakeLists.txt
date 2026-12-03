@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 # Host-only proof harness for the sr-pipeline native backend.
 #
 # NOT part of the Android build: nothing in this directory is referenced by
@@ -91,8 +93,39 @@ foreach(_a merge_app merge_app_ref mfsr_divide)
       DEPENDS "${SRP_ROOT}/shaders/${_a}.comp")
   add_custom_target("srp_${_a}_a_spv" ALL DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/${_a}_a.spv")
 endforeach()
+# Device-address twins (shaders marked srp:bda): buffers beyond maxStorageBufferRange.
+function(srp_spv_bda name suffix defs)
+  add_custom_command(
+      OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${name}${suffix}.spv"
+      COMMAND "${SRP_GLSLANG}" -V --target-env vulkan1.2 ${defs} -o "${CMAKE_CURRENT_BINARY_DIR}/${name}${suffix}.spv"
+              "${SRP_ROOT}/shaders/${name}.comp"
+      DEPENDS "${SRP_ROOT}/shaders/${name}.comp")
+  add_custom_target("srp_${name}${suffix}_spv" ALL DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/${name}${suffix}.spv")
+endfunction()
+foreach(_b merge_app merge_app_ref mfsr_divide mfsr_finish noise_even ca_warp rexture_fit)
+  srp_spv_bda(${_b} _b "-DSRP_BDA")
+endforeach()
+foreach(_b merge_app merge_app_ref mfsr_divide)
+  srp_spv_bda(${_b} _ab "-DSRP_BDA;-DSRP_HALF_ACC")
+endforeach()
 srp_spv(merge_accumulate)
 srp_spv(rexture_fit)
+srp_spv(pyr_even)
+srp_spv(ref_fallback)
+# Per-op variants (shaders marked "srp:variants ..."): <name>_<v>.spv with -DSRP_V_<V>.
+function(srp_spv_variants name)
+  foreach(_v ${ARGN})
+    string(TOUPPER "${_v}" _V)
+    add_custom_command(
+        OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${name}_${_v}.spv"
+        COMMAND "${SRP_GLSLANG}" -V -DSRP_V_${_V} -o "${CMAKE_CURRENT_BINARY_DIR}/${name}_${_v}.spv"
+                "${SRP_ROOT}/shaders/${name}.comp"
+        DEPENDS "${SRP_ROOT}/shaders/${name}.comp")
+    add_custom_target("srp_${name}_${_v}_spv" ALL DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/${name}_${_v}.spv")
+  endforeach()
+endfunction()
+srp_spv_variants(pyr_even cells down gain up)
+srp_spv_variants(ref_fallback demosaic blend)
 srp_spv(gat)
 srp_spv(align)
 srp_spv(corr)
@@ -147,6 +180,8 @@ srp_spv(img_dump)
 srp_spv(pyr_img)
 srp_spv(hess_img)
 srp_spv(flow_up)
+srp_spv(flow_cand)
+srp_spv(grey_half_img)
 srp_spv(align_l2_img)
 srp_spv(align_l2_tie)
 srp_spv(align_l2_tie64)
