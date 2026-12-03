@@ -208,6 +208,7 @@ internal object BurstCrawStore {
         }
         val factors = FloatArray(map.gainFactorCount)
         map.copyGainFactors(factors, 0)
+                LensShadingStrength.apply(factors)
         val snapshot = LensShadingSnapshot(map.rowCount, map.columnCount, ImmutableFloatValues(factors))
         return CrawLensShading.resample(snapshot, cfa, area, area.width, area.height, 0, area.height)
     }

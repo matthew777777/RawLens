@@ -3346,6 +3346,7 @@ class EncodedVideoRecorder internal constructor(
         if (rows <= 0 || cols <= 0) return shadeDims to shadeGains
         val gains = FloatArray(map.gainFactorCount)
         map.copyGainFactors(gains, 0)
+                LensShadingStrength.apply(gains)
         val key = VfGpuImport.lensContentKey(cols, rows, gains)
         if (key == shadeKey && shadeDims != null && shadeGains != null) {
             return shadeDims to shadeGains

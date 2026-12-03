@@ -303,6 +303,7 @@ object RawFrameMetadataFactory {
             ?.let { map ->
                 val factors = FloatArray(map.gainFactorCount)
                 map.copyGainFactors(factors, 0)
+                LensShadingStrength.apply(factors)
                 LensShadingSnapshot(map.rowCount, map.columnCount, ImmutableFloatValues(factors))
             }
         val hotPixels = sensorKey(CaptureResult.STATISTICS_HOT_PIXEL_MAP)

@@ -1309,6 +1309,7 @@ class BguViewfinder @JvmOverloads constructor(
                     if (rows > 0 && cols > 0 && map.gainFactorCount == rows * cols * 4) {
                         val raw = FloatArray(rows * cols * 4)
                         map.copyGainFactors(raw, 0)
+                LensShadingStrength.apply(raw)
                         if (raw.all { it.isFinite() && it >= 1f }) {
                             // Every map element affects the operator. Comparing
                             // three sentinels missed changes in other cells.
