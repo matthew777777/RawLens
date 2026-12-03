@@ -541,6 +541,8 @@ class RawCameraController(
     private var rawZslRealtimeTimestamps = false
     private var rawZslBuffer: RawZslBuffer? = null
     private var rawZslWatchdog: Runnable? = null
+    /** Repeating preview exposure capped while a long manual burst runs. */
+    private var shortPreviewDuringStill = false
     private var rawZslReportedSize = 0
     private var lastRawZslStatus: RawZslStatus? = null
     private val samplerGuard = SamplerGuard()
@@ -4409,6 +4411,11 @@ class RawCameraController(
         lostRawBufferFrames.clear()
         activeFramesRemaining.set(frameCount)
         val extendedStill = extendedStillExposure()
+        // Serialized stills queue behind in-flight repeating frames; at a long
+        // manual shutter each of those costs a full exposure (measured 5x per
+        // still at 1.6 s). Shorten the preview for the duration of the burst.
+        shortPreviewDuringStill = !extendedStill && frameCount > 1 &&
+            (selectedExposureNanos ?: 0L) >= LONG_STILL_PREVIEW_CAP_NS * 2
         if (extendedStill) stopRepeatingRawBeforeForwardCapture(currentSession, reader)
         else updateRepeatingRequest(allowRawZsl = false)
         val generation = lifecycleGeneration
@@ -4580,10 +4587,15 @@ class RawCameraController(
             val tag = next.tag as? CaptureTag
             if (tag != null) {
                 cancelCaptureTimeout()
+                // The still queues behind the in-flight repeating frames, which
+                // in manual mode run at the same long exposure: measured 5x the
+                // exposure per still (1.6 s -> 8.04 s). Budget the queue depth.
+                val stillExposureMs = (next.get(CaptureRequest.SENSOR_EXPOSURE_TIME)
+                    ?: lastExposureNanos).coerceAtLeast(0L) / 1_000_000L
                 scheduleCaptureTimeout(
                     tag.captureId,
-                    (next.get(CaptureRequest.SENSOR_EXPOSURE_TIME)
-                        ?: lastExposureNanos).coerceAtLeast(0L) / 1_000_000L
+                    maxOf(stillExposureMs, lastExposureNanos.coerceAtLeast(0L) / 1_000_000L) *
+                        CHAINED_STILL_QUEUE_EXPOSURES
                 )
             }
             currentSession.capture(next, callback, cameraHandler)
@@ -6515,6 +6527,23 @@ class RawCameraController(
                 if (companionTargeted) companionReader?.let { addTarget(it.surface) }
                 setTag(includeRaw)
                 applyCameraControls(this, deviceAeFpsRange = deviceAeRange)
+                if (shortPreviewDuringStill) {
+                    // Brightness kept by trading exposure for gain (capped at
+                    // the sensor maximum); only shown while the burst runs.
+                    val ns = get(CaptureRequest.SENSOR_EXPOSURE_TIME) ?: 0L
+                    val iso = get(CaptureRequest.SENSOR_SENSITIVITY)
+                    if (ns > LONG_STILL_PREVIEW_CAP_NS) {
+                        set(CaptureRequest.SENSOR_EXPOSURE_TIME, LONG_STILL_PREVIEW_CAP_NS)
+                        set(CaptureRequest.SENSOR_FRAME_DURATION, LONG_STILL_PREVIEW_CAP_NS)
+                        if (iso != null) {
+                            val maxIso = characteristics?.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.upper ?: iso
+                            set(CaptureRequest.SENSOR_SENSITIVITY,
+                                (iso.toLong() * ns / LONG_STILL_PREVIEW_CAP_NS).coerceAtMost(maxIso.toLong()).toInt())
+                        }
+                        rawViewfinder?.expectFrameInterval(LONG_STILL_PREVIEW_CAP_NS)
+                        bguViewfinder?.expectFrameInterval(LONG_STILL_PREVIEW_CAP_NS)
+                    }
+                }
                 if (extendedStillExposure()) {
                     // Long integration belongs to the forward still. Keep repeating
                     // preview short so queued frames cannot delay it by many exposures.
@@ -8530,7 +8559,9 @@ class RawCameraController(
         lostRawBufferFrames.clear()
         activeBurstPipelined = false
         captureInProgress.getAndSet(false)
-        if (restoreDcgPreview && running && session != null) updateRepeatingRequest()
+        val restoreLongPreview = shortPreviewDuringStill
+        shortPreviewDuringStill = false
+        if ((restoreDcgPreview || restoreLongPreview) && running && session != null) updateRepeatingRequest()
         endFullSizePhoto()
         resumeRawZslIfIdle()
         refreshCaptureAvailability()
@@ -9886,6 +9917,10 @@ class RawCameraController(
 
     companion object {
         private const val CAPTURE_TIMEOUT_MS = 8_000L
+        /** Exposures a chained still may wait: own + in-flight repeating frames (5x measured). */
+        private const val CHAINED_STILL_QUEUE_EXPOSURES = 7L
+        /** Preview exposure cap while a long-shutter burst runs. */
+        private const val LONG_STILL_PREVIEW_CAP_NS = 100_000_000L
         private const val PAIR_TIMEOUT_MS = 5_000L
         private const val FULL_SIZE_PAIR_TIMEOUT_MS = 20_000L
         private const val FULL_SIZE_DECISION_TIMEOUT_MS = 2_000L
