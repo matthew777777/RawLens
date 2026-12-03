@@ -312,6 +312,10 @@ class RawCameraController(
     /** Fresh Photo bursts retain exact RAW/result pairs until one merge owns them. */
     private var activePhotoMerge = false
     private val pendingPhotoMergeFrames = ArrayList<BufferedRawFrame>()
+    /** Non-ZSL "save bursts for later": forward burst goes to this .craw instead of a merge. */
+    private var burstCrawTarget: java.io.File? = null
+    private var burstCrawOrientation = 0
+    private var burstCrawDone: ((BurstCrawStore.BurstDumpStats?) -> Unit)? = null
     /**
      * Hybrid top-up (ZSL frames before the press + forward frames after it, as
      * in https://research.google/blog/hdr-with-bracketing-on-pixel-phones/): ring frames held aside while fresh
@@ -2952,6 +2956,53 @@ class RawCameraController(
             onState("BURST ERROR")
             null
         }
+    }
+
+    /**
+     * Offline-merge BURST from any non-ZSL mode: captures a fresh forward
+     * burst (selected frame count, frozen exposure like HDR+/MFSR) and writes
+     * it to [output]. Blocks the caller (never the camera thread) until done.
+     */
+    internal fun captureForwardBurstCraw(
+        output: java.io.File
+    ): BurstCrawStore.BurstDumpStats? {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var stats: BurstCrawStore.BurstDumpStats? = null
+        var started = false
+        val outputFormat = captureFormat
+        val orientationSnapshot = deviceOrientationDegrees
+        postShutter {
+            if (fullSizeStills || photoStream != null) {
+                onState("BURST: FULL-SIZE RAW USES SINGLE CAPTURE"); return@postShutter
+            }
+            val count = zslSelectedFrameCount(outputFormat).coerceAtLeast(2)
+            if (!beginCapture(outputFormat, requiredSaveSlots = 1, orientationSnapshot = orientationSnapshot)) return@postShutter
+            if (!photoMergeFitsReader(count)) {
+                finishCapture("BURST UNAVAILABLE: RAW buffer capacity"); return@postShutter
+            }
+            started = true
+            burstCrawTarget = output
+            burstCrawOrientation = orientationSnapshot
+            burstCrawDone = { stats = it; latch.countDown() }
+            activePhotoMerge = true
+            onPhotoCaptureAccepted?.invoke()
+            captureFrames(count, captureAlreadyStarted = true)
+        }
+        // postShutter may drop the request (busy); give it a moment to start.
+        val deadline = SystemClock.elapsedRealtime() + 2_000L
+        while (!started && SystemClock.elapsedRealtime() < deadline && latch.count > 0) {
+            if (latch.await(50, java.util.concurrent.TimeUnit.MILLISECONDS)) break
+        }
+        if (!started) return null
+        latch.await(120, java.util.concurrent.TimeUnit.SECONDS)
+        return stats
+    }
+
+    private fun takeBurstCrawDone(): ((BurstCrawStore.BurstDumpStats?) -> Unit)? {
+        val done = burstCrawDone
+        burstCrawDone = null
+        burstCrawTarget = null
+        return done
     }
 
     /** Uses the current lens and RAW session, including physical-camera outputs. */
@@ -7843,6 +7894,32 @@ class RawCameraController(
         val selected = pendingPhotoMergeFrames.toList()
         pendingPhotoMergeFrames.clear()
         activePhotoMerge = false
+        val crawTarget = burstCrawTarget
+        if (crawTarget != null) {
+            val done = takeBurstCrawDone()
+            val chars = characteristics
+            if (selected.isEmpty() || chars == null) {
+                selected.forEach { RawImageOwnership.release(it.image) }
+                finishCapture("BURST EMPTY")
+                done?.invoke(null)
+                return
+            }
+            val orientation = burstCrawOrientation
+            val physicalId = activePhysicalCameraId
+            onState("BURST ×${selected.size} • SAVING")
+            finishCapture()
+            // Encoding takes ownership of every image; keep it off the camera thread.
+            Thread({
+                val stats = try {
+                    BurstCrawStore.writeZslRingToCraw(selected, chars, rawZslRealtimeTimestamps, crawTarget, orientation, physicalId)
+                } catch (failure: Exception) {
+                    Log.w(LOG_TAG, "forward BURST craw failed", failure)
+                    null
+                }
+                done?.invoke(stats)
+            }, "BurstCrawForward").start()
+            return
+        }
         if (selected.size < 2) {
             selected.forEach { RawImageOwnership.release(it.image) }
             finishCapture("MERGE FAILED: fewer than two RAW frames")
@@ -8426,6 +8503,7 @@ class RawCameraController(
         activePhotoMerge = false
         pendingPhotoMergeFrames.forEach { RawImageOwnership.release(it.image) }
         pendingPhotoMergeFrames.clear()
+        takeBurstCrawDone()?.invoke(null)
         activeDualRaw = false
         pendingDualRawFrames.forEach { RawImageOwnership.release(it.image) }
         pendingDualRawFrames.clear()

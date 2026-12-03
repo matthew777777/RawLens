@@ -88,8 +88,8 @@ internal fun MainActivity.showBurstSettings(p: SettingsPage) {
             }
         })
         content.addView(sectionDesc(
-            "When on, the shutter dumps the whole ZSL ring to one " +
-                "IMG_<ts>_BURST.craw instead of merging immediately."
+            "When on, the shutter saves one IMG_<ts>_BURST.craw instead of merging " +
+                "immediately: the whole ring in ZSL, a fresh burst of the selected frame count in other modes."
         ))
         content.addView(sectionTitle("Zero shutter lag"))
         content.addView(SettingsSwitch(this).apply {
