@@ -31,7 +31,7 @@ internal fun MainActivity.wireVideoQuickControls() {
     }
     findViewById<View>(R.id.videoBinningQuick).setOnClickListener {
         if (videoRecording || encodedVideoEnabled) return@setOnClickListener
-        val enabled = !lensPreferences().getBoolean(MainActivity.KEY_VIDEO_BINNING, false)
+        val enabled = !lensPreferences().getBoolean(MainActivity.KEY_VIDEO_BINNING, MainActivity.VIDEO_BINNING_DEFAULT)
         lensPreferences().edit().putBoolean(MainActivity.KEY_VIDEO_BINNING, enabled).apply()
         refreshVideoSensorInfo()
         updateQuickControls()
@@ -90,7 +90,7 @@ internal fun MainActivity.updateVideoQuickControls() {
         VideoCrop.UNIVISIUM_2_00 -> "2.00"
     }
     tile(R.id.encodedVideoCropQuick, "CROP\n$cropLabel", crop != VideoCrop.WIDE_16_9, idle)
-    val binning = lensPreferences().getBoolean(MainActivity.KEY_VIDEO_BINNING, false)
+    val binning = lensPreferences().getBoolean(MainActivity.KEY_VIDEO_BINNING, MainActivity.VIDEO_BINNING_DEFAULT)
     tile(R.id.videoBinningQuick, "BINNING\n${if (binning) "ON" else "OFF"}", binning, idle)
     findViewById<View>(R.id.videoResolutionQuick).visibility = if (encodedVideoEnabled) View.VISIBLE else View.GONE
     val res = encodedVideoResPref()

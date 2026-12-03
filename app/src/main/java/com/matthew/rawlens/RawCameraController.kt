@@ -461,6 +461,24 @@ class RawCameraController(
     @Volatile private var selectedWbPreset: Int = CaptureRequest.CONTROL_AWB_MODE_AUTO
     @Volatile var wbPresetsEnabled: Boolean = false
         private set
+
+    /** 2x photo binning ([PhotoBinning]) on every still path; read per shutter press. */
+    @Volatile var photoBinning: Boolean = PhotoBinning.DEFAULT
+
+    /**
+     * Binning function for this press, or null when off / not Bayer. CFA and
+     * white level are frozen now; vendor 4x4 sums carry their level scale.
+     */
+    private fun photoBinner(): ((RawImageView) -> RawImageView?)? {
+        if (!photoBinning) return null
+        val c = characteristics ?: return null
+        val cfa = photoStream?.colourOrder ?: c.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
+        if (cfa == null || cfa !in 0..3) return null
+        val scale = photoStream?.levelScale ?: 1.0
+        val white = ((dngMetadataOverrides(selectedCameraId).whiteLevel
+            ?: c.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL)?.toDouble() ?: 1023.0) * scale).toInt()
+        return { view -> PhotoBinning.bin(view, cfa, white) }
+    }
     private var selectedFocusDistanceDiopters: Float? = null
     private var exposureCompensation = 0
     @Volatile private var dynamicExposureSettings = initialDynamicExposureSettings
@@ -3898,7 +3916,7 @@ class RawCameraController(
      * DNGs from the live Images, so those bursts are not staged.
      */
     private fun mergeInputs(selected: List<BufferedRawFrame>, keepSourceBurst: Boolean, outputScale: Int = 1): MergeInputs =
-        MergeInputs(context, selected, mergeInputStager.takeUnless { keepSourceBurst }, outputScale) {
+        MergeInputs(context, selected, mergeInputStager.takeUnless { keepSourceBurst }, outputScale, photoBinner()) {
             cameraHandler.post {
                 pendingFrameSaveCount.addAndGet(-selected.size)
                 closeRetiredRawReaders()
@@ -7977,7 +7995,23 @@ class RawCameraController(
             val sourceSize = "${image.width}x${image.height}"
             RawImageOwnership.release(image)
             Log.i(LOG_TAG, "Full-size RAW $sourceSize block=${photo?.block ?: 1} -> ${view.width}x${view.height}")
-            saveRawFrame(image, result, captureLabel, CloseOnceOwner(listOf(view), FullSizeRaw::free), raw = view)
+            val binned = photoBinner()?.invoke(view)
+            if (binned != null) {
+                FullSizeRaw.free(view)
+                saveRawFrame(image, result, captureLabel, CloseOnceOwner(listOf(binned), PhotoBinning::free), raw = binned)
+            } else {
+                saveRawFrame(image, result, captureLabel, CloseOnceOwner(listOf(view), FullSizeRaw::free), raw = view)
+            }
+            return
+        }
+        val binned = photoBinner()?.let { binner ->
+            try { binner(RawImageView.of(image)) } catch (failure: Throwable) {
+                Log.w(LOG_TAG, "photo binning failed; saving full size", failure); null
+            }
+        }
+        if (binned != null) {
+            RawImageOwnership.release(image)
+            saveRawFrame(image, result, captureLabel, CloseOnceOwner(listOf(binned), PhotoBinning::free), raw = binned)
             return
         }
         saveRawFrame(

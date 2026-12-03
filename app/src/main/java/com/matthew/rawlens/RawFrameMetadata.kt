@@ -276,7 +276,7 @@ object RawFrameMetadataFactory {
                 "halWhite=${dynamicWhite ?: staticWhite}")
         }
 
-        val fullSize = if (vendorFullResolution) Size(image.width, image.height) else null
+        val fullSize = if (vendorFullResolution || image.binned) Size(image.width, image.height) else null
         val pixelSize = fullSize ?: characteristics.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
         val imageCrop = image.cropRect.snapshot()!!
         val plane = image.buffer?.takeIf { image.planeCount == 1 }
