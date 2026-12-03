@@ -142,7 +142,7 @@ internal fun MainActivity.showMergeSettings(p: SettingsPage) {
                 "RawLens improvements: DSLR look, motion and water rejection, local motion, " +
                 "shadow cleanup. Own quick tile; same shutter, ZSL and save path as MFSR."
         ))
-        content.addView(settingsCheck("Bypass denoising", mfsrSettings.lkrNoPrior).apply {
+        content.addView(settingsCheck("Skip all denoising", mfsrSettings.lkrNoPrior).apply {
             setOnCheckedChangeListener { _, checked ->
                 if (checked != mfsrSettings.lkrNoPrior &&
                     !applyMfsrSettings(mfsrSettings.copy(lkrNoPrior = checked))) {
@@ -150,8 +150,8 @@ internal fun MainActivity.showMergeSettings(p: SettingsPage) {
                 }
             }
         })
-        content.addView(sectionDesc("Bypasses the networks, DCT and additional denoising."))
-        content.addView(settingsCheck("Highlight recovery", mfsrSettings.lkrHighlightRecovery).apply {
+        content.addView(sectionDesc("Raw merge only: turns off AI colour-dot cleanup, NPU denoise and shadow grain smoothing. For testing."))
+        content.addView(settingsCheck("Rebuild blown highlights", mfsrSettings.lkrHighlightRecovery).apply {
             setOnCheckedChangeListener { _, checked ->
                 if (checked != mfsrSettings.lkrHighlightRecovery &&
                     !applyMfsrSettings(mfsrSettings.copy(lkrHighlightRecovery = checked))) {
@@ -160,7 +160,7 @@ internal fun MainActivity.showMergeSettings(p: SettingsPage) {
             }
         })
         content.addView(sectionDesc("Rebuilds blown lamps, bulbs and sky from the neighbouring unclipped colour. Off keeps the old neutral white."))
-        content.addView(settingsCheck("Network denoise", mfsrSettings.lkrNetwork).apply {
+        content.addView(settingsCheck("AI colour-dot cleanup", mfsrSettings.lkrNetwork).apply {
             setOnCheckedChangeListener { _, checked ->
                 if (checked != mfsrSettings.lkrNetwork &&
                     !applyMfsrSettings(mfsrSettings.copy(lkrNetwork = checked))) {
@@ -173,7 +173,7 @@ internal fun MainActivity.showMergeSettings(p: SettingsPage) {
                 "brightness, detail and grain stay as merged. Default on for phones with an NPU (MediaTek " +
                 "APU, Qualcomm Hexagon), where it is nearly free; elsewhere it runs on the GPU and adds time."
         ))
-        content.addView(settingsCheck("NPU denoise", mfsrSettings.lkrNpuDenoise).apply {
+        content.addView(settingsCheck("Fast denoise on NPU", mfsrSettings.lkrNpuDenoise).apply {
             setOnCheckedChangeListener { _, checked ->
                 if (checked != mfsrSettings.lkrNpuDenoise &&
                     !applyMfsrSettings(mfsrSettings.copy(lkrNpuDenoise = checked))) {
@@ -183,9 +183,9 @@ internal fun MainActivity.showMergeSettings(p: SettingsPage) {
         })
         content.addView(sectionDesc(
             "Uses a shorter merge for regular bursts and denoises on the NPU while Vulkan fits the next tile. " +
-                "Takes precedence over Network and falls back to DCT if needed."
+                "Replaces AI colour-dot cleanup when on; falls back to the GPU denoiser if the NPU is unavailable."
         ))
-        content.addView(settingsCheck("Shadow luminance denoise", mfsrSettings.lkrDctPrior).apply {
+        content.addView(settingsCheck("Smooth shadow grain", mfsrSettings.lkrDctPrior).apply {
             setOnCheckedChangeListener { _, checked ->
                 if (checked != mfsrSettings.lkrDctPrior &&
                     !applyMfsrSettings(mfsrSettings.copy(lkrDctPrior = checked))) {
@@ -198,11 +198,11 @@ internal fun MainActivity.showMergeSettings(p: SettingsPage) {
                 "On: also cleans luma noise in shadows down to a fine, even grain; mid-tones and highlights " +
                 "are left untouched. Off: luma is not touched."
         ))
-        content.addView(settingsButton("LK-R HDR").apply {
-            fun refresh() { text = "LK-R HDR: ${mfsrSettings.lkrHdr.label}" }
+        content.addView(settingsButton("Exposure bracketing (HDR)").apply {
+            fun refresh() { text = "Exposure bracketing (HDR): ${mfsrSettings.lkrHdr.label}" }
             refresh()
             setOnClickListener {
-                p.kit.chooseEnum("LK-R HDR", mfsrSettings.lkrHdr, { it.label }) { picked ->
+                p.kit.chooseEnum("Exposure bracketing (HDR)", mfsrSettings.lkrHdr, { it.label }) { picked ->
                     applyMfsrSettings(mfsrSettings.copy(lkrHdr = picked))
                     refresh()
                 }
@@ -214,7 +214,7 @@ internal fun MainActivity.showMergeSettings(p: SettingsPage) {
                 "the ZSL frames: highlights keep detail, the JPEG / Ultra HDR is tone-mapped. On: always. " +
                 "Off: a normal burst. Same frame count, same merge time."
         ))
-        content.addView(settingsCheck("Use middle frame as reference", mfsrSettings.lkrMiddleReference).apply {
+        content.addView(settingsCheck("Burst around shutter press", mfsrSettings.lkrMiddleReference).apply {
             setOnCheckedChangeListener { _, checked ->
                 if (checked != mfsrSettings.lkrMiddleReference &&
                     !applyMfsrSettings(mfsrSettings.copy(lkrMiddleReference = checked))) {
@@ -230,7 +230,7 @@ internal fun MainActivity.showMergeSettings(p: SettingsPage) {
         ))
         val labPrefs = LkrTuning.prefs(this)
         val labBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        content.addView(settingsCheck("Show LK-R Lab",
+        content.addView(settingsCheck("Show expert tuning (LK-R Lab)",
             labPrefs.getBoolean(LkrTuning.KEY_SHOW_LAB, false)).apply {
             setOnCheckedChangeListener { _, checked ->
                 labPrefs.edit().putBoolean(LkrTuning.KEY_SHOW_LAB, checked).apply()
