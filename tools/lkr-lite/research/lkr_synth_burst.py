@@ -105,6 +105,14 @@ def main():
                     help='> 0: contrast-expand the scene so its brightest 0.1 %% sits this many stops above clip at 0 EV '
                          '(median stays mid-grey); gt keeps the unclipped values')
     ap.add_argument('--clean-out', default=None, help='also write the same burst without noise here (training pairs: one run)')
+    ap.add_argument('--lamp', type=float, nargs=4, default=None, metavar=('X', 'Y', 'R', 'STOPS'),
+                    help='bright lamp: centre X Y and radius R as fractions of the square, peak STOPS above clip '
+                         'at 0 EV; brightness falls 2^STOPS -> ~1.4x clip towards the rim, with LED-dot texture '
+                         'and a sub-clip glow around it (labels: lamp mask)')
+    ap.add_argument('--lamp-flicker', type=float, default=0.0,
+                    help='mains flicker depth 0..1 of the lamp (100 Hz, random phase per frame), integrated over '
+                         'each frame\'s shutter (0 EV shutter = --lamp-shutter)')
+    ap.add_argument('--lamp-shutter', type=float, default=1 / 50, help='0 EV shutter, s (flicker integration)')
     a = ap.parse_args()
     rng = np.random.default_rng(a.seed)
     S, K = a.size, a.frames
@@ -135,6 +143,33 @@ def main():
         gam = np.log(0.18 / hi) / np.log(med / top)
         bg *= (hi * ln ** gam / np.maximum(lum, 1e-9))[..., None]
     yy, xx = np.mgrid[0:HR, 0:HR].astype('f4')
+    # lamp: own layer so flicker can scale it per frame; gt = background + lamp at full brightness
+    lamp = np.zeros((HR, HR, 3), 'f4')
+    lamp_mask = np.zeros((HR, HR), bool)
+    if a.lamp:
+        lx0, ly0, lr0, lst = a.lamp[0] * HR, a.lamp[1] * HR, a.lamp[2] * HR, a.lamp[3]
+        rr = np.hypot(xx - lx0, yy - ly0) / lr0
+        inside = rr <= 1.0
+        # log-brightness ramp from the core (2^stops) to the rim (2^0.5), LED dots of +-40 %
+        lev = 2.0 ** (lst * (1 - rr) + 0.5 * rr)
+        dots = 1 + 0.4 * np.sin(2 * np.pi * xx / 5.0) * np.sin(2 * np.pi * yy / 5.0)
+        warm = np.array([1.0, 0.82, 0.55], 'f4')
+        body = np.where(inside, lev * dots, 0.0)
+        glow = 0.6 * np.exp(-np.maximum(rr - 1, 0) * 3.0) * (~inside)   # sub-clip halo
+        lamp = ((body + glow)[..., None] * warm).astype('f4')
+        lamp = np.stack([gaussian_filter(lamp[..., c], 0.7) for c in range(3)], -1)
+        lamp_mask = inside
+        bg = bg * (1 - np.clip(body, 0, 1)[..., None])   # the lamp covers the background
+    lamp_phase = rng.uniform(0, 2 * np.pi, K) if a.lamp else np.zeros(K)   # no draw: old bursts unchanged
+
+    def lamp_gain(k, ek):
+        if a.lamp_flicker <= 0: return 1.0
+        # mean of 1 + d sin(2 pi 100 t + phi) over the shutter T
+        T = a.lamp_shutter * ek
+        w = 2 * np.pi * 100.0
+        ph = lamp_phase[k]
+        return 1.0 + a.lamp_flicker * (np.cos(ph) - np.cos(w * T + ph)) / (w * T)
+
     # person: textured ellipse, strongly blue, own texture from another part of the source
     ptex = conv(src[(sy + HR // 2) % (src.shape[0] - HR):, :][:HR, :HR])
     # fine-textured clothing, mean level close to the bars (the real hard case), blue tint
@@ -198,6 +233,7 @@ def main():
         return out
 
     gt, _ = composite(pc[0], pc[1])
+    gt = gt + lamp
 
     # ---- template sensor geometry ----
     with rawpy.imread(a.template) as r:
@@ -239,6 +275,7 @@ def main():
         th = 0.0 if k == 0 else np.deg2rad(rng.normal(0, a.rot))
         px, py = pc[0] + 2 * a.person_speed * k, pc[1]
         scene, pm = composite(px, py, k)
+        if a.lamp: scene = scene + lamp * np.float32(lamp_gain(k, ek))
         scene = np.stack([gaussian_filter(scene[..., c], 2 * a.blur) for c in range(3)], -1)
         # sensor sample (i, j) integrates HR 2x2 cell around camera-mapped position
         cxh, cyh = HR / 2, HR / 2
@@ -283,7 +320,8 @@ def main():
         print(f'frame {k}: shift ({dx:+.2f}, {dy:+.2f}) LR px, rot {np.rad2deg(th):+.3f} deg', flush=True)
     for od in [a.out] + ([a.clean_out] if a.clean_out else []):
         np.savez_compressed(os.path.join(od, 'labels.npz'), gt=gt.astype('f4'), masks=np.array(masks),
-                            region=np.array([x0, y0, S]), rail=rail > 0.5, shifts=np.array(shifts))
+                            region=np.array([x0, y0, S]), rail=rail > 0.5, shifts=np.array(shifts),
+                            lamp=lamp_mask)
     print('wrote', a.out)
 
 

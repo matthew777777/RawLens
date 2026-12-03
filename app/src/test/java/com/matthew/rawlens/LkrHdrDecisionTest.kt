@@ -16,14 +16,38 @@ class LkrHdrDecisionTest {
 
     @Test fun onAlwaysBracketsAndKeepsTotal() {
         val p = LkrHdrDecision.decide(LkrHdrMode.ON, null, tile, true, 8)
-        assertArrayEquals(floatArrayOf(-2f, -2f, 1.5f), p.evs, 0f)
-        assertArrayEquals(floatArrayOf(-2f, -2f), LkrHdrDecision.decide(LkrHdrMode.ON, null, tile, false, 8).evs, 0f)
+        assertArrayEquals(floatArrayOf(-3f, -6f, 1.5f), p.evs, 0f)
+        assertArrayEquals(floatArrayOf(-3f, -6f), LkrHdrDecision.decide(LkrHdrMode.ON, null, tile, false, 8).evs, 0f)
     }
 
-    @Test fun autoShortFramesOnlyForClippedAreaOfAtLeastOneTile() {
-        assertFalse(LkrHdrDecision.decide(LkrHdrMode.AUTO, stats(tile / 2), tile, false, 8).any)
-        assertArrayEquals(floatArrayOf(-2f, -2f),
-            LkrHdrDecision.decide(LkrHdrMode.AUTO, stats(tile), tile, false, 8).evs, 0f)
+    @Test fun autoShortFramesForAnyClippedPlateauIncludingLamps() {
+        assertFalse(LkrHdrDecision.decide(LkrHdrMode.AUTO, stats(0.0), tile, false, 8).any)
+        // A lamp far smaller than one merge tile still gets the short frames.
+        assertArrayEquals(floatArrayOf(-3f, -6f),
+            LkrHdrDecision.decide(LkrHdrMode.AUTO, stats(tile / 100), tile, false, 8).evs, 0f)
+    }
+
+    private fun raw16(w: Int, h: Int, fill: (Int, Int) -> Int): RawImageView {
+        val buf = java.nio.ByteBuffer.allocateDirect(w * h * 2).order(java.nio.ByteOrder.nativeOrder())
+        for (y in 0 until h) for (x in 0 until w) buf.putShort(fill(x, y).toShort())
+        buf.rewind()
+        return RawImageView(w, h, android.graphics.ImageFormat.RAW_SENSOR, 0L, null, buf, w * 2, 2, 1)
+    }
+
+    @Test fun measureFindsSmallClippedLampButNotATiedMaximum() {
+        val black = floatArrayOf(64f, 64f, 64f, 64f)
+        // Noisy smooth scene (a bright blob) with a small block at the clip (a lamp, ~0.4 % of the frame).
+        fun scene(x: Int, y: Int): Int {
+            val r2 = ((x - 300) * (x - 300) + (y - 260) * (y - 260)).toDouble()
+            val n = ((x * 73856093 xor y * 19349663) ushr 7 and 15) - 8   // +-8 codes
+            return (64 + 120 + 500 * kotlin.math.exp(-r2 / 20000.0) + n).toInt()
+        }
+        val lamp = raw16(512, 512) { x, y -> if (x in 100..131 && y in 100..131) 1023 else scene(x, y) }
+        val s = LkrHdrDecision.measure(lamp, black, 1023f)!!
+        assertTrue(s.clippedFraction > 0.0)
+        // Same scene without the lamp: its maximum (noise on the blob's top) is no clip.
+        val plain = raw16(512, 512) { x, y -> scene(x, y) }
+        assertEquals(0.0, LkrHdrDecision.measure(plain, black, 1023f)!!.clippedFraction, 0.0)
     }
 
     @Test fun autoLongFrameWhenShadowsAreReadNoiseLimited() {
@@ -41,7 +65,7 @@ class LkrHdrDecisionTest {
     }
 
     @Test fun keepsTwoZeroEvFrames() {
-        assertArrayEquals(floatArrayOf(-2f), LkrHdrDecision.decide(LkrHdrMode.ON, null, tile, true, 3).evs, 0f)
+        assertArrayEquals(floatArrayOf(-3f), LkrHdrDecision.decide(LkrHdrMode.ON, null, tile, true, 3).evs, 0f)
         assertFalse(LkrHdrDecision.decide(LkrHdrMode.ON, null, tile, true, 2).any)
     }
 

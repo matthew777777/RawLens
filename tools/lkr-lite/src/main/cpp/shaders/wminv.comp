@@ -14,12 +14,24 @@ float yv(int o) { vec2 v = unpackHalf2x16(yh[o >> 1]); return (o & 1) != 0 ? v.y
 // Samples are in reference units (y / e), so frame k's noise is a y / e + b / e^2: weight by
 // the inverse-variance ratio to the reference (Hasinoff 2010; Lecouat 2022 Eq. 7). 1 for e = 1.
 layout(std430, binding = 4) readonly buffer FE { float fe[]; };
+// Bracket hand-over (2026-12-03): a frame's weight fades out from 75 % to 97 % of ITS OWN clip, so
+// the next shorter frame takes over gradually. The hard valid / clipped switch drew stair-stepped
+// lamp outlines with a bright rim on the Bayer grid (bathroom bracket 232926). Own clip in reference
+// units = fe[K+1] / e (fe[K+1] = the 0 EV clip); the shortest frame (own clip = pc.clip) never fades.
+float clipFade(int k, int o) {
+  float rc = fe[pc.K + 1];
+  if (rc <= 0.0) return 1.0;
+  float own = rc / fe[k];
+  if (own >= 0.99 * pc.clip) return 1.0;
+  float u = max(yv(o), 0.0) / own;
+  return 1.0 - smoothstep(0.75, 0.97, u);
+}
 float exposureWeight(int k, int o) {
   float e = fe[k];
-  if (e == 1.0) return 1.0 / fe[pc.K];
+  if (e == 1.0) return clipFade(k, o) / fe[pc.K];
   float yy = max(yv(o), 0.0);
   float vr = pc.a * yy + pc.b;
-  return vr / max(pc.a * yy / e + pc.b / (e * e), 1e-20) / fe[pc.K];
+  return vr / max(pc.a * yy / e + pc.b / (e * e), 1e-20) / fe[pc.K] * clipFade(k, o);
 }
 // fe[K + 1] = the reference's own clip level (reference units; 0 = not a bracket). Where frame k's
 // samples within 2 px reach it, the reference is clipped there and cannot judge frame k: its motion
