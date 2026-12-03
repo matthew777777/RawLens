@@ -42,32 +42,31 @@ void store(ivec2 o, float y) {
 }
 
 #if defined(QUINCUNX)
-// rwmono quincunx (flat output would keep every photosite; this keeps greens only).
-// Output (x, y) -> J = x + jMin, i = y; the photosite is r = i - J, c = i + J + c0,
-// with c0 = column of the first green site in row 0 (p.size.w). Greens lie on the
-// lattice r + c - c0 even, so every in-range lattice site is a real green. Gb sites
-// (green on a row with blue) are scaled by p.noise.z = mean(Gr) / mean(Gb), as rwmono.
-// Out-of-frame lattice points stay 0. Output is roughly W*H/2 pixels, rotated 45 degrees.
+// rwmono quincunx idea (greens only), but written UPRIGHT at sensor size so the
+// JPEG/thumbnail/DNG are not a 45-degree diamond with black corners (rwmono's
+// rotated lattice is meant to be rotated in post; a camera can't ship that).
+// Green photosites keep their measured value; every R/B site is the mean of its
+// in-frame 4-neighbours, which are all greens (green lattice = quincunx).
+// Gb sites (green beside blue) are scaled by p.noise.z = mean(Gr) / mean(Gb), as rwmono.
+float greenAt(int c, int r) {
+    int beside = p.cells[((c ^ 1) & 1) + 2 * (r & 1)];
+    float gb = beside == 2 ? p.noise.z : 1.0;
+    return min(texelFetch(srcTex, ivec2(c, r), 0).r * gainOf(1) * gb, p.gain.w * p.gain.y);
+}
 void main() {
-    int w = p.size.x, h = p.size.y, c0 = p.size.w;
-    int jMin = -((h - 1 + c0) / 2);
-    int jMax = (w - 1 - c0) / 2;
-    int iMax = (h - 1 + w - 1 - c0) / 2;
+    int w = p.size.x, h = p.size.y;
     ivec2 o = ivec2(gl_GlobalInvocationID.xy);
-    if (o.x > jMax - jMin || o.y > iMax) return;
-    int J = o.x + jMin;
-    int r = o.y - J;
-    int c = o.y + J + c0;
-    float y = 0.0;
-    if (r >= 0 && r < h && c >= 0 && c < w) {
-        int col = p.cells[(c & 1) + 2 * (r & 1)];
-        if (col == 1) {
-            // Green on a row that also holds red is Gr; green beside blue is Gb.
-            int beside = p.cells[((c ^ 1) & 1) + 2 * (r & 1)];
-            float gb = beside == 2 ? p.noise.z : 1.0;
-            float raw = texelFetch(srcTex, ivec2(c, r), 0).r;
-            y = min(raw * gainOf(1) * gb, p.gain.w * p.gain.y);
-        }
+    if (o.x >= w || o.y >= h) return;
+    float y;
+    if (p.cells[(o.x & 1) + 2 * (o.y & 1)] == 1) {
+        y = greenAt(o.x, o.y);
+    } else {
+        float sum = 0.0, n = 0.0;
+        if (o.x > 0)     { sum += greenAt(o.x - 1, o.y); n += 1.0; }
+        if (o.x < w - 1) { sum += greenAt(o.x + 1, o.y); n += 1.0; }
+        if (o.y > 0)     { sum += greenAt(o.x, o.y - 1); n += 1.0; }
+        if (o.y < h - 1) { sum += greenAt(o.x, o.y + 1); n += 1.0; }
+        y = sum / n;
     }
     store(o, y);
 }
