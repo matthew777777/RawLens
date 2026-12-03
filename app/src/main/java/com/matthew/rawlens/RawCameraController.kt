@@ -485,6 +485,9 @@ class RawCameraController(
     @Volatile private var programAeProfile = initialProgramAeProfile.validated()
     /** PROGRAM custom-AE live state (see ProgramAeLoop). */
     private val program = ProgramAeLoop()
+    /** AE_OFF pair the live repeating request actually carries (null = HAL AE). The PROGRAM
+     * pair can be seeded or settle without a rebuild; the ramp pushes whenever they differ. */
+    private var repeatingSensorExposure: SensorExposure? = null
     private var programStreaming = false
     private var programRampCallback: Runnable? = null
     /** RAW-based ETTR single-exposure state (see EttrLoop). */
@@ -5500,7 +5503,13 @@ class RawCameraController(
             return
         }
         val (changed, settled) = program.tick(1) ?: return
-        if (changed) pushProgramPairLive()
+        // A seeded or deadbanded pair reports "unchanged" although the repeating
+        // request may still run HAL AE or an older pair: push until it carries it.
+        val liveIso = program.iso
+        val liveShutter = program.shutterNanos
+        val stale = liveIso != null && liveShutter != null &&
+            repeatingSensorExposure != SensorExposure(liveIso, liveShutter)
+        if (changed || stale) pushProgramPairLive()
         if (!settled) scheduleProgramRampTick()
     }
 
@@ -6487,6 +6496,11 @@ class RawCameraController(
                     set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF)
                 }
                 applyPhysical3a(this)
+                repeatingSensorExposure = if (get(CaptureRequest.CONTROL_AE_MODE) == CaptureRequest.CONTROL_AE_MODE_OFF) {
+                    val iso = get(CaptureRequest.SENSOR_SENSITIVITY)
+                    val ns = get(CaptureRequest.SENSOR_EXPOSURE_TIME)
+                    if (iso != null && ns != null) SensorExposure(iso, ns) else null
+                } else null
             }.build()
             // Keep motion telemetry available throughout preview for burst metadata.
             motionTracker.start(cameraHandler)
