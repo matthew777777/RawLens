@@ -1150,11 +1150,18 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
             ? std::clamp(float(std::atof(std::getenv("LKRL_RESCUE_ALIAS"))), 0.0f, 16.0f) : 16.0f;
         // Exposure-normalised residuals need a per-frame noise model before using this test.
         pe.rpow = s == 2 && !hdr ? alias_tolerance : 0.0f;
+        // Texture gate by neighbourhood median (rescue_e writes (t, gate) packed; rescue_apply keeps the residual test's
+        // minimum over its taps but takes the gate's 3x3 median in frame k and in the reference). LKRL_RESCUE_GMED=0: old
+        // minimum of t * gate (one flat tap vetoed the whole rescue on aliased static panels at 2x).
+        static const bool gate_median = !(std::getenv("LKRL_RESCUE_GMED") && std::getenv("LKRL_RESCUE_GMED")[0] == '0');
+        static const float strict_lim = std::getenv("LKRL_RESCUE_STRICT") ? float(std::atof(std::getenv("LKRL_RESCUE_STRICT"))) : 1.5f;
+        pe.dscale = gate_median ? 1.0f : 0.0f;
+        Push pa = q; pa.dscale = pe.dscale; pa.robk = lim; pa.tau = strict_lim;
         const uint32_t tx = div_up(uint32_t(w), 16), ty = div_up(uint32_t(h), 16);
         static const bool rescue_skip = !(std::getenv("LKRL_RESCUE_SKIP") && std::getenv("LKRL_RESCUE_SKIP")[0] == '0');
         pe.scale = rescue_skip ? 1.0f : 0.0f;
         gpu_->dispatch(rescue_e_, gpu_->set(rescue_e_, {&r, &vm, &y, &s3, rvm ? &wl : &s4}), &pe, tx, ty, uint32_t(K));
-        gpu_->dispatch(rescue_apply_, gpu_->set(rescue_apply_, {&s3, rvm ? &wl : &s4, &pb, &db, &wl}), &q, tx, ty, uint32_t(K));   // in place: own sample only
+        gpu_->dispatch(rescue_apply_, gpu_->set(rescue_apply_, {&s3, rvm ? &wl : &s4, &pb, &db, &wl}), &pa, tx, ty, uint32_t(K));   // in place: own sample only
         if (std::getenv("LKRL_RESCUE_LOG")) {
           if (!submit()) return fail("rescue log");
           const float *W0 = s4.as<float>(), *W1 = wl.as<float>();

@@ -6,7 +6,8 @@
 // fitted the samples it is tested on). Texture below the noise floor gets no support.
 // For 2x equal-exposure fusion, rpow enables extra model-error tolerance when the
 // raw residual oscillates at Bayer scale and the signed patch residual stays small.
-// robk is the energy limit and tau sets the minimum texture SNR.
+// robk is the energy limit and tau sets the minimum texture SNR. dscale > 0.5: write (e, gate) as packed halves instead
+// of min(t, gate)^2, for rescue_apply's median texture gate.
 #include "lite_common.glsl"
 layout(local_size_x = 16, local_size_y = 16) in;
 layout(std430, binding = 0) readonly buffer R { float r[]; };
@@ -100,8 +101,16 @@ void main() {
       }
     }
     float t = clamp(2.0 - e / pc.robk, 0.0, 1.0);
-    if (pc.tau > 0.0) t = min(t, clamp((var - sn) / max(pc.tau * sn, 1e-12) - 1.0, 0.0, 1.0));
+    float g = pc.tau > 0.0 ? clamp((var - sn) / max(pc.tau * sn, 1e-12) - 1.0, 0.0, 1.0) : 1.0;
+    if (pc.dscale > 0.5) {   // packed (residual energy e, texture gate) for rescue_apply's median gate
+      sup[base + i * pc.w + j] = uintBitsToFloat(packHalf2x16(vec2(min(e, 60000.0), g)));
+      return;
+    }
+    t = min(t, g);
     s = t * t;
+  } else if (pc.dscale > 0.5) {
+    sup[base + i * pc.w + j] = uintBitsToFloat(packHalf2x16(vec2(60000.0, 0.0)));   // too few samples: no support
+    return;
   }
   sup[base + i * pc.w + j] = s;
 }
