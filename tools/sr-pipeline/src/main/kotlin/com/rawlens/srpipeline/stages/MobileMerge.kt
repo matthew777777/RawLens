@@ -117,8 +117,9 @@ internal class MobileMerge(
     private val movLevels = shapes.map { (lh, lw) -> image(lw, lh, 1) }
     /** Finest tile halves with [halfAlign]: the same tile grid in sensor pixels. */
     private fun tileOf(p: Int) = loop.tileSizes[levels - 1 - p] / (if (p == levels - 1) alignScale else 1)
-    private fun tilesX(p: Int) = shapes[p].second / tileOf(p)
-    private fun tilesY(p: Int) = shapes[p].first / tileOf(p)
+    // At least one tile per level: small frames with large (low-SNR) tiles left coarse levels empty.
+    private fun tilesX(p: Int) = maxOf(1, shapes[p].second / tileOf(p))
+    private fun tilesY(p: Int) = maxOf(1, shapes[p].first / tileOf(p))
     private val ftx = tilesX(levels - 1)
     private val fty = tilesY(levels - 1)
     private val flowN = 2L * ftx * fty
@@ -290,7 +291,13 @@ internal class MobileMerge(
         ok(what, SrpBridge.nativeDispatchRes(handle, mobile[what], b, sizes, push, 64, minOf(count, 65535))) }
 
     /** Coarse-to-fine block matching and ICA (AlignGpu.alignLevelsGpuResident), all on the GPU. */
-    private fun align(slot: Int, firstLevel: Int = 0) {
+    /** CPU-seeded refinement experiments: wider finest search (srpipeline.cpuRadius), neighbour candidates (srpipeline.cpuCand). */
+    private val cpuRadius = System.getProperty("srpipeline.cpuRadius")?.toIntOrNull()
+    private val cpuCand = System.getProperty("srpipeline.cpuCand") == "1"
+    private val seedRes = if (config.mobileCpuMatcher != null && cpuCand) res(flowN) else 0L
+    private val seedMap = if (seedRes != 0L) mapOf(seedRes, flowN) else null
+
+    private fun align(slot: Int, firstLevel: Int = 0, radiusOverride: Int? = null, seed: Long = 0L) {
         for (p in firstLevel until levels) {
             val c = levels - 1 - p
             val (lh, lw) = shapes[p]
@@ -298,6 +305,13 @@ internal class MobileMerge(
             val flow = if (c == 0) flowRes[slot] else coarseFlow[p]
             val flowSize = 2L * count
             if (p == 0) run2d("flow_up", longArrayOf(flow, flow), longArrayOf(flowSize, flowSize), push(0 to nx, 1 to ny, 10 to 1), nx, ny)
+            else if (seed != 0L && p == firstLevel && mobile.has("flow_cand")) {
+                // CPU seed: each tile starts from the best of its 3x3 neighbours' CPU motions and zero (flow_cand, f = 1).
+                tiles("flow_cand", longArrayOf(refLevels[p], movLevels[p], seed, flow),
+                    longArrayOf(SAMPLED, SAMPLED, flowSize, flowSize),
+                    push(0 to lw, 1 to lh, 3 to count, 5 to ts, 7 to 1f, 11 to nx, 12 to ny,
+                        13 to nx, 14 to ny, 15 to 1, 16 to VulkanPipeline.flowCandMargin.coerceAtLeast(0f)), (count + 3) / 4)
+            }
             else if (p > firstLevel) {
                 val f = loop.factors[c + 1]
                 run2d("flow_up", longArrayOf(coarseFlow[p - 1], flow), longArrayOf(2L * tilesX(p - 1) * tilesY(p - 1), flowSize),
@@ -312,7 +326,7 @@ internal class MobileMerge(
                         13 to tilesX(p - 1), 14 to tilesY(p - 1), 15 to f * tileOf(p - 1) / ts, 16 to margin), (count + 3) / 4)   // 4 tiles per group
             }
             val l1 = loop.metrics[c] == BlockMetric.L1
-            val radius = loop.searchRadii[c]
+            val radius = radiusOverride ?: loop.searchRadii[c]
             // Word 21: keep the best shift next to the coarser estimate unless a far minimum costs < ratio x it (repeating
             // texture: plate letters jumped one glyph). Not at the coarsest level, whose prior is zero motion.
             val match = push(0 to lw, 1 to lh, 3 to count, 5 to ts, 12 to (if (l1) radius else nx), 13 to (if (l1) nx else radius),
@@ -535,9 +549,10 @@ internal class MobileMerge(
                     } else {
                         begin(slot + 2)
                         setFlow(slot, cpuFlow)
+                        seedMap?.let { it.duplicate().order(ByteOrder.nativeOrder()).asFloatBuffer().put(cpuFlow) }
                         if (config.refineMobileCpuFlow) {
                             rawAndGrey(slot, movLevels.last())
-                            align(slot, levels - 1)
+                            align(slot, levels - 1, cpuRadius, seedRes)
                         } else {
                             run2d("raw_image", longArrayOf(frameRes[slot], rawImg[slot]),
                                 longArrayOf(px, STORAGE), push(0 to w, 1 to h), w, h)
