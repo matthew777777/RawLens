@@ -436,7 +436,7 @@ internal class MfsrZslSaveJob(private val context: Context, private val host: Hd
                 if (developedFormat == DevelopedFormat.JXL) {
                     val developed = developer.developMfsrJxl(merged.rgb, merged.width, merged.height,
                         merged.refMetadata, development,
-                        look = outputSettings, jxl = jxlSettings, hdrWhite = merged.hdrWhite)
+                        look = outputSettings, jxl = jxlSettings, hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f)
                     host.publishDevelopedJxlScope(developed)
                     JxlSaver(context).save(developed, merged.refMetadata, merged.refResult,
                         captureTimeMillis = captureTimeMillis,
@@ -444,7 +444,7 @@ internal class MfsrZslSaveJob(private val context: Context, private val host: Hd
                     host.reportSaveState(if (referenceDng != null) "${settings.label} MERGED+DNG • JXL" else "${settings.label} MERGED • JXL")
                 } else {
                     val developed = developer.developMfsrJpeg(merged.rgb, merged.width, merged.height,
-                        merged.refMetadata, development, outputSettings, hdrWhite = merged.hdrWhite)
+                        merged.refMetadata, development, outputSettings, hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f)
                     try {
                         JpegSaver(context).save(developed, merged.refMetadata,
                             merged.refResult, captureTimeMillis = captureTimeMillis,
@@ -478,7 +478,7 @@ internal class MfsrZslSaveJob(private val context: Context, private val host: Hd
         return LinearRgbDngSaver(context).saveLinearRgbStriped(
             merged.width, merged.height, merged.rgb.asFloatBuffer(),
             merged.refMetadata, provenance, captureId = captureTimeMillis, gps = captureGps,
-            white = merged.hdrWhite
+            white = merged.hdrWhite, floatHdr = merged.hdrBracket
         )
     }
 
