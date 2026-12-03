@@ -1287,7 +1287,7 @@ class EncodedVideoRecorder internal constructor(
         // Above 30 fps the result lag spans more frames (measured ~115-130 ms at 60 on MT6878); four extra buffers
         // (~75 MB at 9.4 MP) let the measured hold grow without starving GPU work.
         readerImages = if (fps > 30) READER_IMAGES_HIGH_RATE else READER_IMAGES_BASE
-        val r = ImageReader.newInstance(size.width, size.height, ImageFormat.RAW_SENSOR, readerImages)
+        val r = RawReaderUsage.videoReader(appContext, cameraManager, videoRoute.openCameraId, size.width, size.height, readerImages)
         reader = r
         sensorPreview = LapisVideoPreview.create(lapisLease?.spec,handler)
         accepting = true

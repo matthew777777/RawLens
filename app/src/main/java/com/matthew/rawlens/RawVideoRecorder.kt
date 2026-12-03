@@ -583,9 +583,9 @@ internal class RawVideoRecorder(
         val handler = Handler(thread.looper)
         camHandler = handler
 
-        val r = ImageReader.newInstance(
-            frameSize.width, frameSize.height,
-            android.graphics.ImageFormat.RAW_SENSOR, READER_MAX_IMAGES
+        val r = RawReaderUsage.videoReader(
+            appContext, cameraManager, videoRoute.openCameraId,
+            frameSize.width, frameSize.height, READER_MAX_IMAGES
         )
         reader = r
         sensorPreview = LapisVideoPreview.create(lapisLease?.spec,handler)

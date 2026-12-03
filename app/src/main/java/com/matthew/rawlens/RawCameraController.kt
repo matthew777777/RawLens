@@ -1405,17 +1405,23 @@ class RawCameraController(
                 handleSessionSetupFailed(generation, "RAW reader ${rawSize.width}x${rawSize.height} rejected: ${failure.message}")
                 return
             }
-        } else if (vfGpuReaderTrialArmed && !packedSession) {
-            ImageReader.newInstance(
-                rawSize.width,
-                rawSize.height,
-                sessionRawFormat,
-                readerMaxImages,
-                HardwareBuffer.USAGE_CPU_READ_OFTEN or HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE
-            )
         } else {
+            // Settings > Photo > RAW ImageReader usage. Auto adds PhotonCamera's
+            // 0x100000 only when the map hides RAW_SENSOR (Samsung M35 trial size).
+            val gpuReader = vfGpuReaderTrialArmed && !packedSession
+            val baseUsage = if (gpuReader)
+                HardwareBuffer.USAGE_CPU_READ_OFTEN or HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE
+            else HardwareBuffer.USAGE_CPU_READ_OFTEN
+            val usageMode = RawReaderUsage.mode(context)
+            val rawAdvertised = runCatching { map.getOutputSizes(sessionRawFormat)?.isNotEmpty() == true }.getOrDefault(false)
+            val usage = RawReaderUsage.override(usageMode, rawAdvertised, baseUsage)
+                ?: baseUsage.takeIf { gpuReader }
+            if (usage != null && usage != baseUsage) {
+                Log.i(LOG_TAG, "RAW reader usage ${usageMode.name} 0x${usage.toString(16)} (advertised=$rawAdvertised)")
+            }
             try {
-                ImageReader.newInstance(rawSize.width, rawSize.height, sessionRawFormat, readerMaxImages)
+                if (usage != null) ImageReader.newInstance(rawSize.width, rawSize.height, sessionRawFormat, readerMaxImages, usage)
+                else ImageReader.newInstance(rawSize.width, rawSize.height, sessionRawFormat, readerMaxImages)
             } catch (failure: RuntimeException) {
                 handleSessionSetupFailed(generation, "RAW reader ${rawSize.width}x${rawSize.height} rejected: ${failure.message}")
                 return
@@ -9515,6 +9521,16 @@ class RawCameraController(
                 restartCameraForConfigurationChange()
             }
         }
+    }
+
+    internal fun setRawReaderUsage(mode: RawReaderUsage.Mode) {
+        if (!isOnCameraThread()) {
+            cameraHandler.post { setRawReaderUsage(mode) }
+            return
+        }
+        RawReaderUsage.setMode(context, mode)
+        ladder.reset()
+        restartCameraForConfigurationChange()
     }
 
     internal fun setPackageSpoof(name: String) {

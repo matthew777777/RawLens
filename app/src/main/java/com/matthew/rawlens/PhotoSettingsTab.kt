@@ -96,6 +96,20 @@ internal class PhotoSettingsTab(
             }
         })
         kit.content.addView(kit.sectionDesc("Experimental. Sends another app's package name when opening the camera, so OEM HALs that unlock modes for their own apps (Xiaomi 64 MP unbinned: com.android.camera, com.xiaomi.scanner) may allow them. If the camera fails to open, set it back to Off."))
+        kit.content.addView(kit.settingsButton("RAW ImageReader usage: ${RawReaderUsage.mode(activity).label}").apply {
+            setOnClickListener {
+                val modes = RawReaderUsage.Mode.entries
+                AlertDialog.Builder(activity).setTitle("RAW ImageReader usage")
+                    .setSingleChoiceItems(modes.map { it.label }.toTypedArray(),
+                        RawReaderUsage.mode(activity).ordinal) { dialog, which ->
+                        host.controller.setRawReaderUsage(modes[which])
+                        dialog.dismiss()
+                        host.reshow()
+                    }
+                    .setNegativeButton("Cancel", null).show()
+            }
+        })
+        kit.content.addView(kit.sectionDesc("How the RAW stream buffer is requested. Auto uses PhotonCamera's flag only on phones that hide RAW from apps (Samsung Galaxy M35), which lets the camera accept RAW anyway. Try another option if the viewfinder stays black or the camera fails to start."))
         kit.content.addView(kit.sectionTitle("RAW & DNG tools"))
         kit.content.addView(kit.navRow("Develop DNGs", "Import photos and export developed images") {
             activity.startActivity(android.content.Intent(activity, DevelopQueueActivity::class.java))
