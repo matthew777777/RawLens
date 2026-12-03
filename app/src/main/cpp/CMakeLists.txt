@@ -332,6 +332,11 @@ target_include_directories(tinydng_v3 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/dng_i
 target_link_libraries(tinydng_v3 PUBLIC z)
 target_compile_definitions(tinydng_v3 PRIVATE
     TINYDNG_NO_BASELINE_JPEG TINYDNG_NO_PSD TINYDNG_DISABLE_THREADS)
+# Camera package spoof: hidden-API exemption (PackageSpoof.kt).
+add_library(rawLensHiddenApi SHARED hidden_api_jni.cpp)
+target_link_libraries(rawLensHiddenApi PRIVATE log)
+target_link_options(rawLensHiddenApi PRIVATE "-Wl,-z,max-page-size=16384")
+
 add_library(rawLensDng SHARED tinydng_jni.cpp dng_import/dng_import_jni.cpp)
 target_link_libraries(rawLensDng PRIVATE tinydng_v3)
 target_link_options(rawLensDng PRIVATE "-Wl,-z,max-page-size=16384")
