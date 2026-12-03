@@ -2489,7 +2489,7 @@ class MainActivity : Activity() {
         val recorder = RawVideoRecorder(manager, cameraId, size, this, lapisRecordingLease).apply {
             fps = rawVideoFpsPref()
             crop = videoCrop
-            compressionCodec = CrawWriter.normalizeCodec(lensPreferences().getInt(KEY_VIDEO_CODEC, CrawWriter.CODEC_LIVE))
+            compressionCodec = CrawWriter.normalizeCodec(lensPreferences().getInt(KEY_VIDEO_CRAW_CODEC, CrawWriter.CODEC_LIVE))
             binning = lensPreferences().getBoolean(KEY_VIDEO_BINNING, false)
             binningRgb = lensPreferences().getString(KEY_VIDEO_BINNING_MODE, BINNING_RGB) != BINNING_CFA
             dctDenoise = lensPreferences().getBoolean(KEY_VIDEO_RAW_DCT_DENOISE, false)
@@ -2638,6 +2638,8 @@ class MainActivity : Activity() {
             recordLutIntensity = lutLibrary.intensity
             recordingCrop = encodedVideoCrop()
             videoDemosaic = videoDemosaic()
+            videoCodec = videoCodecPref()
+            apvQuality = apvQualityPref()
             configureVideoManual(videoSnapshot, meteredIso, meteredShutter, meteredFocus, recordLocks)
             focusPeakingEnabled = this@MainActivity.focusPeakingEnabled
             onFocusPeaking = this@MainActivity::publishRecordingFocusPeaking
@@ -2681,7 +2683,7 @@ class MainActivity : Activity() {
         rawBadge.text = encodedVideoBadgeLabel(recording = true)
         rawBadge.setTextColor(getColor(R.color.danger))
         refreshVideoAudioDescription()
-        setStatus("REC • ${profile.hudLabel} • HEVC10")
+        setStatus("REC • ${profile.hudLabel} • ${if (videoCodecPref() == VideoCodec.APV) "APV10" else "HEVC10"}")
         scheduleVideoHud()
         window.decorView.postDelayed({
             if (videoRecording && encodedVideoRecorder === recorder &&
@@ -3235,11 +3237,18 @@ class MainActivity : Activity() {
         StabOutputMode.fromName(lensPreferences().getString(KEY_VIDEO_STAB_OUTPUT, null))
 
     /** Persisted Encoded Video demosaic backend: MHC out of the box. Applies to the next take. */
+    internal fun videoCodecPref(): VideoCodec =
+        VideoCodec.fromPreference(lensPreferences().getString(KEY_VIDEO_CODEC, null))
+
+    internal fun apvQualityPref(): ApvVideoEncoder.Quality =
+        ApvVideoEncoder.Quality.fromPreference(lensPreferences().getString(KEY_APV_QUALITY, null))
     internal fun videoDemosaic(): VideoDemosaic =
         VideoDemosaic.fromPreference(lensPreferences().getString(KEY_VIDEO_DEMOSAIC, null))
 
+    internal fun encodedCodecShortLabel(): String =
+        if (videoCodecPref() == VideoCodec.APV) "APV 10-bit" else "HEVC 10-bit"
     private fun encodedVideoBadgeLabel(recording: Boolean = false): String =
-        if (recording) "● HEVC 10-bit" else "HEVC 10-bit"
+        if (recording) "● ${encodedCodecShortLabel()}" else encodedCodecShortLabel()
 
     internal fun encodedVideoOutputProfileLabel(): String {
         val profile = encodedVideoProfile()
@@ -4810,7 +4819,7 @@ class MainActivity : Activity() {
         const val UPDATE_INSTALL_SOURCES = 47
         const val AUDIO_PERMISSION = 45
         const val KEY_VIDEO_CROP = "video_crop"
-        const val KEY_VIDEO_CODEC = "video_craw_codec"
+        const val KEY_VIDEO_CRAW_CODEC = "video_craw_codec"
         const val KEY_VIDEO_BINNING = "video_binning"
         /** RAW Video (.craw) temporal 4x4 DCT denoise on the GPU before encode. Default off. */
         const val KEY_VIDEO_RAW_DCT_DENOISE = "video_raw_dct_denoise"
@@ -4822,6 +4831,8 @@ class MainActivity : Activity() {
         const val KEY_VIDEO_AUDIO = "video_audio"
         const val KEY_VIDEO_STAB_OUTPUT = "video_stab_output"
         const val KEY_VIDEO_DEMOSAIC = "video_demosaic"
+        const val KEY_VIDEO_CODEC = "video_codec"
+        const val KEY_APV_QUALITY = "apv_quality"
         // v2: the v1 default (+1.5) compensated for the old lift-everything
         // chain; the corrected chain meters at 0, so stored v1 values are
         // not carried over.

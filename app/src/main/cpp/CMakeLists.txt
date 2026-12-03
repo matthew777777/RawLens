@@ -281,6 +281,17 @@ target_link_libraries(rawLensRawDn PRIVATE ${RAWDN_VULKAN_LIB} ${RAWDN_LOG_LIB} 
 set_target_properties(rawLensRawDn PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_link_options(rawLensRawDn PRIVATE "-Wl,-z,max-page-size=16384")
 
+# APV 422-10 video encoder (Vulkan compute, RFC 9924). Encoder library in
+# tools/apv-vk, referenced by path; SPIR-V in assets spirv/apv, built by
+# tools/apv-vk/build_app_spv.sh.
+set(APV_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/apv-vk")
+add_library(rawLensApv SHARED apv/apv_jni.cpp "${APV_DIR}/apv_encoder.cpp")
+target_include_directories(rawLensApv PRIVATE "${APV_DIR}")
+target_compile_options(rawLensApv PRIVATE -O2 -Wall -Werror=return-type)
+target_link_libraries(rawLensApv PRIVATE ${RAWDN_VULKAN_LIB} ${RAWDN_LOG_LIB} ${RAWDN_ANDROID_LIB})
+set_target_properties(rawLensApv PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+target_link_options(rawLensApv PRIVATE "-Wl,-z,max-page-size=16384")
+
 # Capture sharpening (Vulkan): host around the vendored rawr::capture_sharpening.
 add_library(rawLensSharpen SHARED capture_sharpening/sharpen_host.cpp)
 target_compile_options(rawLensSharpen PRIVATE -Wall -Wextra -Werror=return-type)

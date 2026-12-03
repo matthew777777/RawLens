@@ -1,0 +1,146 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// APV 422-10 pass 1: forward 8x8 integer DCT (partial butterfly) + dead-zone
+// quantiser. 4 threads per block, 16 blocks per 64-thread workgroup:
+// thread t transforms rows 2t, 2t+1, then frequency columns 2t, 2t+1.
+// Input: 16-bit samples, 2 per uint, plane layout.
+// Output, in bitstream block order:
+//   lvl4: 32 uints per block, column-major: word x * 4 + (y >> 1) holds
+//         levels (x, y & ~1) low and (x, y | 1) high (int16)
+//   mask: 64-bit nonzero AC mask per block (bit p = APV scan position p)
+// Mobile notes (Mali is load/store bound): the transpose is stored as packed
+// int16 pairs (8 stores + 2 vector loads per thread), there is no scan-order
+// scatter/gather, QP constants are push constants, scan positions are arithmetic.
+layout(local_size_x = 64) in;
+
+layout(std430, binding = 0) readonly buffer Src { uvec4 src4[]; };
+layout(std430, binding = 1) writeonly buffer Lvl { uvec4 lvl4[]; };
+layout(std430, binding = 3) readonly buffer JobBase { uint jobBase[]; };
+layout(std430, binding = 7) writeonly buffer Mask { uvec2 mask[]; };
+
+layout(push_constant) uniform PC {
+    uint stride4;   // plane stride in uvec4 (8 samples)
+    uint planeOff4; // plane start in uvec4
+    uint blocksX;   // 8x8 blocks per plane row
+    uint numBlocks; // blocks in this plane
+    uint qs;        // quant scale for qp % 6
+    uint qbits;     // 16 + qp / 6
+    uint comp;      // 0 Y, 1 Cb, 2 Cr
+    uint tw, th, wMbs, cols;
+    // -DINPUT_P010 only: camera P010 (Y rows + interleaved UV rows at half
+    // height, 10 bits in the high bits). Rows past frameH replicate the last
+    // row (MB padding); chroma rows are repeated (4:2:0 -> 4:2:2).
+    uint yStride4, uvStride4, uvOff4, frameH;
+} pc;
+
+shared uint sT[16][32];   // [block][freq k * 4 + t] = rows (2t, 2t+1) packed int16
+shared uvec2 sM[16][4];   // partial nonzero masks
+
+// 8-point forward DCT with the RFC 9924 basis (exact integer equivalent).
+void dct8(in int s[8], out int d[8]) {
+    int e0 = s[0] + s[7], e1 = s[1] + s[6], e2 = s[2] + s[5], e3 = s[3] + s[4];
+    int o0 = s[0] - s[7], o1 = s[1] - s[6], o2 = s[2] - s[5], o3 = s[3] - s[4];
+    int ee0 = e0 + e3, ee1 = e1 + e2, eo0 = e0 - e3, eo1 = e1 - e2;
+    d[0] = 64 * (ee0 + ee1);
+    d[4] = 64 * (ee0 - ee1);
+    d[2] = 84 * eo0 + 35 * eo1;
+    d[6] = 35 * eo0 - 84 * eo1;
+    d[1] = 89 * o0 + 75 * o1 + 50 * o2 + 18 * o3;
+    d[3] = 75 * o0 - 18 * o1 - 89 * o2 - 50 * o3;
+    d[5] = 50 * o0 - 89 * o1 + 18 * o2 + 75 * o3;
+    d[7] = 18 * o0 - 50 * o1 + 75 * o2 - 89 * o3;
+}
+
+void loadRow(uvec4 w, out int s[8]) {
+#ifdef INPUT_P010
+    w = (w >> 6) & uvec4(0x03FF03FFu);
+#endif
+    s[0] = int(w.x & 0xFFFFu) - 512; s[1] = int(w.x >> 16) - 512;
+    s[2] = int(w.y & 0xFFFFu) - 512; s[3] = int(w.y >> 16) - 512;
+    s[4] = int(w.z & 0xFFFFu) - 512; s[5] = int(w.z >> 16) - 512;
+    s[6] = int(w.w & 0xFFFFu) - 512; s[7] = int(w.w >> 16) - 512;
+}
+#ifdef INPUT_P010
+void fetchRow(uint ry, uint bx, out int s[8]) {
+    uint y = min(ry, pc.frameH - 1u);
+    if (pc.comp == 0u) { loadRow(src4[y * pc.yStride4 + bx], s); return; }
+    uint base = pc.uvOff4 + (y >> 1) * pc.uvStride4 + bx * 2u;
+    uvec4 a = (src4[base] >> 6) & uvec4(0x03FF03FFu), b = (src4[base + 1u] >> 6) & uvec4(0x03FF03FFu);
+    uint sh = pc.comp == 1u ? 0u : 16u;   // U low half, V high half
+    s[0] = int((a.x >> sh) & 0x3FFu) - 512; s[1] = int((a.y >> sh) & 0x3FFu) - 512;
+    s[2] = int((a.z >> sh) & 0x3FFu) - 512; s[3] = int((a.w >> sh) & 0x3FFu) - 512;
+    s[4] = int((b.x >> sh) & 0x3FFu) - 512; s[5] = int((b.y >> sh) & 0x3FFu) - 512;
+    s[6] = int((b.z >> sh) & 0x3FFu) - 512; s[7] = int((b.w >> sh) & 0x3FFu) - 512;
+}
+#else
+void fetchRow(uint ry, uint bx, out int s[8]) {
+    loadRow(src4[pc.planeOff4 + ry * pc.stride4 + bx], s);
+}
+#endif
+int lo16(uint v) { return int(v << 16) >> 16; }
+int hi16(uint v) { return int(v) >> 16; }
+
+// zigzag scan position of raster (x, y)
+uint zz(uint x, uint y) {
+    uint s = x + y;
+    if (s < 8u) return (s * (s + 1u) >> 1) + ((s & 1u) != 0u ? y : x);
+    uint o = s - 7u;
+    return 64u - ((15u - s) * (16u - s) >> 1) + ((s & 1u) != 0u ? y - o : x - o);
+}
+
+int quant(int c, uint off) {
+    uint l = min((uint(abs(c)) * pc.qs + off) >> pc.qbits, 32767u);
+    return c < 0 ? -int(l) : int(l);
+}
+
+void main() {
+    uint lb = gl_LocalInvocationID.x >> 2, t = gl_LocalInvocationID.x & 3u;
+    uint blk = gl_WorkGroupID.x * 16u + lb;
+    bool live = blk < pc.numBlocks;
+    uint bx = blk % pc.blocksX, by = blk / pc.blocksX;
+
+    int s[8], d0[8];
+    if (live) {
+        fetchRow(by * 8u + 2u * t, bx, s); dct8(s, d0);
+        uint p0[8];
+        for (uint k = 0u; k < 8u; ++k) p0[k] = uint((d0[k] + 8) >> 4) & 0xFFFFu;
+        fetchRow(by * 8u + 2u * t + 1u, bx, s); dct8(s, d0);
+        for (uint k = 0u; k < 8u; ++k) sT[lb][k * 4u + t] = p0[k] | (uint((d0[k] + 8) >> 4) << 16);
+    }
+    barrier();
+    uvec2 m = uvec2(0u);
+    uint g = 0u;
+    if (live) {
+        uint bpmX = pc.comp == 0u ? 2u : 1u;          // blocks per MB horizontally
+        uint mbx = bx / bpmX, mby = by >> 1;
+        uint sub = (by & 1u) * bpmX + (bx % bpmX);
+        uint tc = mbx / pc.tw, tr = mby / pc.th;
+        uint mbw = min(pc.tw, pc.wMbs - tc * pc.tw);
+        uint idx = ((mby - tr * pc.th) * mbw + (mbx - tc * pc.tw)) * (bpmX * 2u) + sub;
+        g = jobBase[(tr * pc.cols + tc) * 3u + pc.comp] + idx;
+        uint off = 171u << (pc.qbits - 9u);
+        for (uint c = 0u; c < 2u; ++c) {
+            uint x = 2u * t + c;
+            uvec4 v = uvec4(sT[lb][x * 4u], sT[lb][x * 4u + 1u], sT[lb][x * 4u + 2u], sT[lb][x * 4u + 3u]);
+            s[0] = lo16(v.x); s[1] = hi16(v.x); s[2] = lo16(v.y); s[3] = hi16(v.y);
+            s[4] = lo16(v.z); s[5] = hi16(v.z); s[6] = lo16(v.w); s[7] = hi16(v.w);
+            dct8(s, d0);
+            uint o[4];
+            for (uint y = 0u; y < 8u; y += 2u) {
+                int l0 = quant((d0[y] + 256) >> 9, off), l1 = quant((d0[y + 1u] + 256) >> 9, off);
+                o[y >> 1] = (uint(l0) & 0xFFFFu) | (uint(l1) << 16);
+                if (l0 != 0) { uint p = zz(x, y); if (p < 32u) m.x |= 1u << p; else m.y |= 1u << (p - 32u); }
+                if (l1 != 0) { uint p = zz(x, y + 1u); if (p < 32u) m.x |= 1u << p; else m.y |= 1u << (p - 32u); }
+            }
+            lvl4[g * 8u + x] = uvec4(o[0], o[1], o[2], o[3]);
+        }
+    }
+    sM[lb][t] = m;
+    barrier();
+    if (live) {
+        if (t == 0u) {
+            uvec2 mm = sM[lb][0] | sM[lb][1] | sM[lb][2] | sM[lb][3];
+            mask[g] = mm & uvec2(0xFFFFFFFEu, 0xFFFFFFFFu);  // AC only
+        }
+    }
+}

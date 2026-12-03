@@ -22,7 +22,7 @@ internal fun MainActivity.setEncodedVideoMode(enabled: Boolean) {
             if (enabled) "Record Encoded Video" else "Record RAW Video"
     }
     updateQuickControls()
-    setStatus(if (enabled) "${encodedVideoProfile().hudLabel} • HEVC 10-BIT" else "VIDEO READY")
+    setStatus(if (enabled) "${encodedVideoProfile().hudLabel} • ${encodedCodecShortLabel().uppercase()}" else "VIDEO READY")
 }
 
 internal fun MainActivity.wireVideoQuickControls() {
@@ -78,7 +78,7 @@ internal fun MainActivity.updateVideoQuickControls() {
             setQuickTileState(this, active)
         }
     }
-    tile(R.id.videoModeQuick, "Format\n${if (encodedVideoEnabled) "HEVC 10-bit" else "CRAW"}", encodedVideoEnabled, idle)
+    tile(R.id.videoModeQuick, "Format\n${if (encodedVideoEnabled) encodedCodecShortLabel() else "CRAW"}", encodedVideoEnabled, idle)
     findViewById<View>(R.id.videoBinningQuick).visibility = if (encodedVideoEnabled) View.GONE else View.VISIBLE
     findViewById<View>(R.id.encodedVideoCropQuick).visibility =
         if (isVideoMode && encodedVideoEnabled) View.VISIBLE else View.GONE

@@ -243,6 +243,12 @@ class EncodedVideoRecorder internal constructor(
      * to the next take. MHC initialization failure falls back to superpixel.
      */
     @Volatile var videoDemosaic: VideoDemosaic = VideoDemosaic.MHC
+
+    /** Encoded-video codec for the take: HEVC (MediaCodec) or APV (our Vulkan encoder). */
+    @Volatile var videoCodec: VideoCodec = VideoCodec.HEVC
+
+    /** APV fixed-QP quality preset (APV takes only). */
+    @Volatile var apvQuality: ApvVideoEncoder.Quality = ApvVideoEncoder.Quality.HIGH
     /** Internal validation only; deliberately absent from preferences and the UI.
      * Requires later Android quality/cadence acceptance before public selection.
      */
@@ -297,6 +303,16 @@ class EncodedVideoRecorder internal constructor(
     private var channels: IntArray = intArrayOf(0, 1, 2, 3)
 
     private var codec: MediaCodec? = null
+
+    // APV take: copy workers encode the P010 staging on our Vulkan encoder,
+    // the ordered gate queues samples, the drain thread muxes them. MediaCodec
+    // is not created. Output buffers are pooled (Media3 copies on write).
+    private var apvEncoder: ApvVideoEncoder? = null
+    private val apvMode get() = apvEncoder != null
+    private val apvPool = LinkedBlockingQueue<java.nio.ByteBuffer>()
+    private class ApvSample(val data: java.nio.ByteBuffer?, val size: Int, val ptsUs: Long)
+    private val apvSamples = LinkedBlockingQueue<ApvSample>()
+    private val apvEos = ApvSample(null, 0, Long.MIN_VALUE)
     /** True when this take feeds the encoder through a P010 ImageWriter (Surface-only encoders). */
     internal var preferRcdGpuWriter = false // Compatibility test lever; GPU writer is retired.
     private var gpuWriterMode = false
@@ -910,6 +926,10 @@ class EncodedVideoRecorder internal constructor(
 
     /** Stage 4: negotiate and start the HEVC encoder (10-bit, then 8-bit SDR). */
     private fun startEncoder() {
+        if (videoCodec == VideoCodec.APV) {
+            startApvEncoder()
+            return
+        }
         // True-10-bit encoder, two input modes (RAWR parity):
         // DIRECT_P010 writes the codec's own P010 input images, and
         // IMAGE_WRITER feeds P010 through an ImageWriter over the codec
@@ -1152,6 +1172,38 @@ class EncodedVideoRecorder internal constructor(
         }
         EncodedVideoBreadcrumb.mark(appContext, "codec-started")
         true10Bit = !eightBitMode
+    }
+
+    /**
+     * APV take: our Vulkan encoder at the requested size (no ladder: no
+     * MediaCodec limits apply). Fails the take loudly if Vulkan compute or
+     * the size is unsupported, never a silent switch to HEVC.
+     */
+    private fun startApvEncoder() {
+        val gate = cropRect ?: error("geometry not resolved")
+        height = EncodedVideoLadder.encodedVideoHeight(width, recordingCrop, gate.width, gate.height)
+        val enc = try {
+            ApvVideoEncoder.open(appContext, width, height)
+        } catch (e: Throwable) {
+            throw IllegalStateException("APV encoder unavailable for ${width}x$height: ${e.message}", e)
+        }
+        apvEncoder = enc
+        apvPool.clear(); apvSamples.clear()
+        repeat(APV_POOL_BUFFERS) { apvPool.add(enc.newOutputBuffer()) }
+        videoFormat = enc.mediaFormat(fps)
+        eightBitMode = false
+        writerMode = false
+        gpuWriterMode = false
+        Log.i(TAG, "APV encoder ${width}x$height qp=${apvQuality.qp} (${apvQuality.label}) " +
+            "output profile=${outputProfile.name} inputProfile=${sessionProfile.name}")
+        if (previewEnabled) {
+            val dims = VfRecordPreview.previewDims(width, height)
+            previewWidth = dims[0]
+            previewHeight = dims[1]
+            previewBox = VfRecordPreview.previewBox(width, height, previewWidth, previewHeight)
+        }
+        EncodedVideoBreadcrumb.mark(appContext, "codec-started")
+        true10Bit = true
     }
 
     /** Stage 5: P010 staging, demosaic working and monitor buffers. */
@@ -1826,6 +1878,7 @@ class EncodedVideoRecorder internal constructor(
         // fields so teardown below must not double-close them.
         stopCopyWorker()
         for (s in slots) s.fd = -1
+        if (apvMode) apvSamples.add(apvEos)
         val mcEOS = codec
         if (mcEOS != null) {
             try {
@@ -2203,7 +2256,7 @@ class EncodedVideoRecorder internal constructor(
         // Fused (one dispatch: CFA -> demosaic -> grade -> P010) is the
         // record path; superpixel + grade-YUV (two dispatches, same-queue
         // ordered) is the session fallback.
-        val mc = codec ?: return false
+        if (codec == null && !apvMode) return false
         val slotReadyNs = if (diagnoseFrameStages) SystemClock.elapsedRealtimeNanos() else 0L
         var writerReadyNs = slotReadyNs
         var writerFencedNs = slotReadyNs
@@ -2640,6 +2693,8 @@ class EncodedVideoRecorder internal constructor(
         val size: Int,
         /** Set on the ImageWriter path (inIdx is -1 there). Ownership transfers on queue. */
         val writerImage: android.media.Image? = null,
+        /** APV take: encoded sample in a pooled buffer ([size] bytes). */
+        val apvData: java.nio.ByteBuffer? = null,
     )
 
     private val copyQueue = LinkedBlockingQueue<CopyJob>()
@@ -2838,6 +2893,7 @@ class EncodedVideoRecorder internal constructor(
             logDiagnosticImage("gpu-writer-output", job, job.writerImage)
             return ReadyQueue(-1, null, 0, job.writerImage)
         }
+        if (apvMode) return processApvJob(job)
         val diagnosticSource = if (!eightBitMode) sampleDiagnosticStaging(job) else null
         if (writerMode) return processWriterCopyJob(job, diagnosticSource)
         if (eightBitMode) return processSdrCopyJob(job)
@@ -2926,6 +2982,37 @@ class EncodedVideoRecorder internal constructor(
         }
         logDiagnosticImage("codec-after-copy", job, inImage, diagnosticSource)
         return ReadyQueue(inIdx, inImage, p010Size)
+    }
+
+    /** APV take: encode the fenced P010 staging into a pooled sample buffer. */
+    private fun processApvJob(job: CopyJob): ReadyQueue? {
+        val enc = apvEncoder ?: return null
+        val buf = apvPool.poll(50L, TimeUnit.MILLISECONDS)
+        if (buf == null) {
+            Log.w(TAG, "APV output pool dry (seq=${job.seq}); starving frame")
+            inputStarved.incrementAndGet()
+            dropped.incrementAndGet()
+            return null
+        }
+        val t0 = android.os.SystemClock.elapsedRealtimeNanos()
+        buf.clear()
+        val n = try {
+            enc.encode(job.p010.buffer, ourYStrideB, ourUvStrideB, apvQuality.qp, buf)
+        } catch (e: Exception) {
+            Log.w(TAG, "APV encode threw: ${e.message}")
+            -3
+        }
+        val ms = (android.os.SystemClock.elapsedRealtimeNanos() - t0) / 1e6f
+        copyMsAvg = if (copyMsAvg == 0f) ms else copyMsAvg * 0.9f + ms * 0.1f
+        if (ms > copyMsMax) copyMsMax = ms
+        if (n <= 0) {
+            Log.w(TAG, "APV encode rc=$n (seq=${job.seq}); dropping frame")
+            apvPool.offer(buf)
+            degradedFrames.incrementAndGet()
+            dropped.incrementAndGet()
+            return null
+        }
+        return ReadyQueue(-1, null, n, apvData = buf)
     }
 
     private fun logDiagnosticBuffer(stage: String, sequence: Long, buffer: android.hardware.HardwareBuffer) {
@@ -3162,6 +3249,13 @@ class EncodedVideoRecorder internal constructor(
             noteQueuedOk(job, queuedOk)
             return
         }
+        // APV: the sample is already encoded; hand it to the drain in order.
+        val apvData = ready.apvData
+        if (apvData != null) {
+            apvSamples.add(ApvSample(apvData, ready.size, job.ptsUs))
+            noteQueuedOk(job, true)
+            return
+        }
         // ImageWriter path: timestamp + queue transfers ownership to the
         // writer (never close after a successful queue); close returns a
         // failed image to the pool.
@@ -3342,6 +3436,7 @@ class EncodedVideoRecorder internal constructor(
     }
 
     private fun drainLoop() {
+        if (apvMode) { apvDrainLoop(); return }
         val mc = codec ?: return
         val info = MediaCodec.BufferInfo()
         var outputEos = false
@@ -3425,6 +3520,67 @@ class EncodedVideoRecorder internal constructor(
             Log.w(TAG, "encoder stopped without output EOS; saved samples=${outBufs.get()}")
         }
         try {
+            writeAudioQueue()
+        } finally {
+            eosSeen.countDown()
+        }
+    }
+
+    /** APV drain: ordered encoded samples -> muxer (every sample a sync sample), plus audio. */
+    private fun apvDrainLoop() {
+        maybeStartMuxer()
+        val info = MediaCodec.BufferInfo()
+        var outputEos = false
+        try {
+            while (SystemClock.elapsedRealtime() < drainDeadlineMs) {
+                val now = SystemClock.elapsedRealtime()
+                if (directOutput != null && now - lastStorageCheckMs >= 500L) {
+                    lastStorageCheckMs = now
+                    try {
+                        if (directOutput!!.freeBytes() < RawVideoRecorder.STORAGE_RESERVE_BYTES) {
+                            failRecording(java.io.IOException("Recording destination is full"))
+                        }
+                    } catch (e: Exception) { failRecording(e) }
+                }
+                if (!muxerStarted) maybeStartMuxer()
+                val sample = apvSamples.poll(10L, TimeUnit.MILLISECONDS)
+                if (sample === apvEos) { outputEos = true; break }
+                if (sample != null) {
+                    val data = checkNotNull(sample.data)
+                    try {
+                        if (muxerStarted && videoTrack >= 0) {
+                            info.set(0, sample.size, sample.ptsUs, MediaCodec.BUFFER_FLAG_KEY_FRAME)
+                            val w0 = android.os.SystemClock.elapsedRealtimeNanos()
+                            data.position(0); data.limit(sample.size)
+                            muxer?.writeSampleData(videoTrack, data, info)
+                            val w1 = android.os.SystemClock.elapsedRealtimeNanos()
+                            if (firstOutNs == 0L) firstOutNs = w1
+                            val writeMs = (w1 - w0) / 1e6f
+                            muxWriteMsAvg = if (muxWriteMsAvg == 0f) writeMs else muxWriteMsAvg * 0.9f + writeMs * 0.1f
+                            outBufs.incrementAndGet()
+                            outBytes.addAndGet(sample.size.toLong())
+                        } else {
+                            Log.w(TAG, "APV sample before muxer start; dropped pts=${sample.ptsUs}")
+                            dropped.incrementAndGet()
+                        }
+                        val queuedAt = synchronized(queuedPtsLock) { queuedPtsNs.remove(sample.ptsUs) }
+                        if (queuedAt != null) {
+                            val latMs = (android.os.SystemClock.elapsedRealtimeNanos() - queuedAt) / 1e6f
+                            encLatencyMsAvg = if (encLatencyMsAvg == 0f) latMs else encLatencyMsAvg * 0.9f + latMs * 0.1f
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "APV mux failed: ${e.message}")
+                        failRecording(e)
+                    } finally {
+                        apvPool.offer(data)
+                    }
+                } else if (!draining.get()) break
+                writeAudioQueue()
+            }
+            if (!outputEos && drainDeadlineMs != Long.MAX_VALUE) {
+                Log.w(TAG, "APV drain stopped without EOS; saved samples=${outBufs.get()}")
+            }
+            apvEncoder?.times()?.let { Log.i(TAG, "APV encoder gpu=%.2fms wall=%.2fms".format(it[0], it[1])) }
             writeAudioQueue()
         } finally {
             eosSeen.countDown()
@@ -3605,6 +3761,10 @@ class EncodedVideoRecorder internal constructor(
 
     /** teardown step 4: Codec, then the ImageWriter input path. */
     private fun releaseEncoder() {
+        val apv = apvEncoder
+        apvEncoder = null
+        try { apv?.close() } catch (_: Exception) {}
+        apvSamples.clear(); apvPool.clear()
         val mc = codec
         codec = null
         try { mc?.stop() } catch (_: Exception) {}
@@ -3656,6 +3816,8 @@ class EncodedVideoRecorder internal constructor(
          */
         private const val QUEUE_DEPTH = 6
         private const val READER_IMAGES_BASE = 8
+        /** APV sample buffers in flight: two copy workers + one at the muxer. */
+        private const val APV_POOL_BUFFERS = 3
         private const val READER_IMAGES_HIGH_RATE = 12
         /** Reader images never held for results: GPU copies in flight + backlog slack. */
         private const val READER_GPU_RESERVE = 4
