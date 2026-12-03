@@ -50,6 +50,7 @@ import java.io.File
 import java.util.Locale
 import android.os.Build
 import android.os.SystemClock
+import kotlin.math.abs
 
 // Per-lens DNG calibration overrides (levels, noise, matrices). Moved verbatim from MainActivity.
 
@@ -124,12 +125,24 @@ internal fun MainActivity.showDngLevelsEditor(cameraId: String, defaults: DngMet
     } + metadataField("White level", white ?: 0.0)
     showDngGroupDialog(
         "Sensor levels", cameraId, "Uses the camera's declared black RGGB pattern and white level. " +
-            "Custom levels apply to the RAW viewfinder and how RAW editors decode the file.", available,
+            "Custom levels apply to the RAW viewfinder and how RAW editors decode the file. " +
+            "Only changed values are pinned: leave white at its default to keep it automatic " +
+            "(merged DNGs keep their own 16-bit white).", available,
         current.blackLevels != null || current.whiteLevel != null, inputs
     ) { custom ->
         if (custom) {
             val values = metadataValues(inputs) ?: return@showDngGroupDialog false
-            val updated = current.copy(blackLevels = values.take(4), whiteLevel = values[4])
+            // Pin only what differs from the camera's declaration: editing
+            // black alone keeps white automatic, so merged/deeper outputs
+            // keep their own white (16383/65535) instead of a pinned 1023.
+            val blackValues = values.take(4)
+            val pinBlack = defaults.blackLevels?.let { declared ->
+                declared.size != 4 || declared.indices.any { abs(declared[it] - blackValues[it]) > 1e-6 }
+            } ?: true
+            val pinWhite = defaults.whiteLevel?.let { abs(it - values[4]) > 1e-6 } ?: true
+            val updated = current.copy(
+                blackLevels = blackValues.takeIf { pinBlack },
+                whiteLevel = values[4].takeIf { pinWhite })
             saveDngMetadata(cameraId, updated)
         } else saveDngMetadata(cameraId, current.copy(blackLevels = null, whiteLevel = null))
     }

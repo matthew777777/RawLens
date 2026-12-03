@@ -271,8 +271,14 @@ class DngSaver(private val context: Context) {
         context.contentResolver.openOutputStream(uri, "w")?.use { output ->
             HdrPlusDngWriter.write(output, cfa, metadata, gps)
         } ?: throw IOException("Could not open DNG output stream")
-        if (!overrides.isEmpty()) {
-            runCatching { DngMetadataPatcher.apply(context, uri, overrides) }
+        // The payload is normalized (BlackLevel 4096 / WhiteLevel 65535) and
+        // already used the user's levels via [normalization]. Patching those
+        // native-code levels (e.g. 64/1023) over it broke every packed DNG
+        // with custom levels: white clipped at 1023, black 0 tinted pink.
+        // Only the colour/noise calibration still applies as tags.
+        val tagOverrides = overrides.copy(blackLevels = null, whiteLevel = null)
+        if (!tagOverrides.isEmpty()) {
+            runCatching { DngMetadataPatcher.apply(context, uri, tagOverrides) }
                 .onFailure { Log.w(LOG_TAG, "Packed DNG calibration patch skipped for $displayName", it) }
         }
     }
