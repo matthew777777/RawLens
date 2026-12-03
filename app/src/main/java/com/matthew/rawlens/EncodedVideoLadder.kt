@@ -141,14 +141,28 @@ object EncodedVideoLadder {
         val top = ((sensorH - h) / 2 / 2) * 2
         return Crop(left, top, w, h)
     }
-    /** Encoded Video excludes open gate; preserve the existing 16:9 field of view. */
+    /**
+     * Center window at the sensor's own aspect, capped at [maxW] wide (even
+     * origin/dims, Bayer phase kept): Encoded Video open gate. Like the 16:9
+     * cap, a 4080-wide sensor records a 3840-wide window 1:1 with the encode.
+     */
+    fun centerCropCappedSensor(sensorW: Int, sensorH: Int, maxW: Int = 3840): Crop {
+        require(sensorW % 2 == 0 && sensorH % 2 == 0) { "odd sensor" }
+        val w = (minOf(sensorW, maxW) / 2) * 2
+        val h = minOf(sensorH, ((w.toLong() * sensorH / sensorW) / 2 * 2).toInt())
+        return Crop(((sensorW - w) / 2 / 2) * 2, ((sensorH - h) / 2 / 2) * 2, w, h)
+    }
+
+    /** Encoded Video compute window: open gate = sensor aspect, otherwise the 16:9 field of view cropped to [crop]. */
     fun encodedVideoCrop(sensorW: Int, sensorH: Int, crop: VideoCrop): Crop {
+        if (crop == VideoCrop.OPEN_GATE) return centerCropCappedSensor(sensorW, sensorH)
         val base = centerCropCapped16x9(sensorW, sensorH)
         val h = minOf(base.height, encodedVideoHeight(base.width, crop))
         return Crop(base.left, ((sensorH - h) / 4) * 2, base.width, h)
     }
 
-    fun encodedVideoHeight(width: Int, crop: VideoCrop): Int =
-        (width / (crop.ratio ?: (16.0 / 9.0)) / 2).toInt() * 2
+    /** Encode height for [width]; open gate follows the sensor aspect ([sensorW]x[sensorH], 4:3 when unknown). */
+    fun encodedVideoHeight(width: Int, crop: VideoCrop, sensorW: Int = 4, sensorH: Int = 3): Int =
+        (width / (crop.ratio ?: (sensorW.toDouble() / sensorH)) / 2).toInt() * 2
 
 }
