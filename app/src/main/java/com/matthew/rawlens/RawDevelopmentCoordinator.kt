@@ -898,29 +898,24 @@ class RawDevelopmentCoordinator(context: Context) {
         MemoryLeakDiagnostics.stillCapture()
         metadata.rawDevelopmentUnsupportedReason?.let { throw UnsupportedOperationException(it) }
         val sceneMetadata = SceneLinearColorMetadata.from(metadata)
-        // A bracket merge keeps radiance above the reference clip. Meter the merged frame
-        // itself (scene-linear) and cap exposure so the highlight mass and specular spike
-        // land inside the user's soft/spike headroom; the user's tone mapper is kept, its
-        // shoulder (Sigmoid asymptote, AgX/ACES/OpenDRT range) rolls them off.
+        // A bracket merge keeps radiance above the reference clip. Exposure is metered exactly as
+        // for a normal merge (HDR must not darken the picture, user 2026-12-03); only the range above
+        // white is compressed (local highlight compression, then the tone mapper's shoulder).
         val mergedHdr = hdrWhite > 1.02f
-        val guardedExposure = if (mergedHdr) {
-            val ceiling = MergedRgbExposureGuard.limitEv(
-                rgb, width, height,
-                SceneLinearColorProcessor.resolve(sceneMetadata).cameraToAcescg.toDoubleArray(),
-                outputSettings.highlightSoftHeadroom.toDouble(),
-                outputSettings.highlightHeadroom.toDouble(),
-            )
-            val metered = resolveMfsrExposure(rgb, width, height, settings, metadata, outputSettings)
-            minOf(metered, ceiling).also {
-                if (it < metered) Log.i(
-                    LOG_TAG,
-                    "Merged HDR JPEG: hdrWhite=%.2f exposure guarded %.2f -> %.2f EV".format(
-                        hdrWhite, metered, it
-                    )
-                )
-            }
-        } else {
-            resolveMfsrExposure(rgb, width, height, settings, metadata, outputSettings)
+        val guardedExposure = resolveMfsrExposure(rgb, width, height, settings, metadata, outputSettings)
+        if (mergedHdr && outputSettings.localHighlightCompression && !outputSettings.ultraHdr) {
+            // In place: the DNG tail has already written these samples.
+            val t0 = android.os.SystemClock.elapsedRealtime()
+            runCatching {
+                LocalHighlightCompression.apply(rgb, width, height,
+                    SceneLinearColorProcessor.resolve(sceneMetadata).cameraToAcescg.toDoubleArray(),
+                    guardedExposure, outputSettings.highlightSoftHeadroom.toDouble().coerceIn(0.5, 1.0),
+                    outputSettings.highlightHeadroom.toDouble().coerceIn(0.5, 1.5))
+            }.onSuccess { r ->
+                Log.i(LOG_TAG, if (r == null) "Local highlight compression: nothing over white" else
+                    "Local highlight compression: excess %.2f EV, min gain %.2f EV, touched %.3f %% in %d ms".format(
+                        r.excessEv, r.minGainEv, r.touched * 100, android.os.SystemClock.elapsedRealtime() - t0))
+            }.onFailure { Log.w(LOG_TAG, "Local highlight compression skipped", it) }
         }
         val transform = SceneLinearColorProcessor.resolve(sceneMetadata, guardedExposure)
         return amaze.processMfsrRgb(

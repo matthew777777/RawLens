@@ -60,6 +60,7 @@ internal class JpegLookSettingsSection(
             host.lensPreferences().edit()
                 .putString(ActiveDLighting.PREFERENCE_KEY, resolved.activeDLighting.name)
                 .putBoolean(MainActivity.KEY_JPEG_ULTRA_HDR, resolved.ultraHdr)
+                .putBoolean(MainActivity.KEY_JPEG_LOCAL_HIGHLIGHTS, resolved.localHighlightCompression)
                 .putBoolean(MainActivity.KEY_JPEG_DISPLAY_P3, resolved.displayP3)
                 .putInt(MainActivity.KEY_JPEG_QUALITY, resolved.jpegQuality)
                 .putString(MainActivity.KEY_JPEG_CHROMA_SUBSAMPLING, resolved.chromaSubsampling.name)
@@ -180,6 +181,22 @@ internal class JpegLookSettingsSection(
                 }
             }
         })
+        kit.content.addView(SettingsSwitch(activity).apply {
+            text = "HDR local highlight compression"
+            setTextColor(activity.getColor(R.color.text_primary))
+            isChecked = currentJpegSettings.localHighlightCompression
+            setOnCheckedChangeListener { button, enabled ->
+                if (enabled == currentJpegSettings.localHighlightCompression) return@setOnCheckedChangeListener
+                if (!applyJpegOutputSettings(currentJpegSettings.copy(localHighlightCompression = enabled))) {
+                    button.isChecked = currentJpegSettings.localHighlightCompression
+                }
+            }
+        })
+        kit.content.addView(kit.sectionDesc(
+            "LK-R HDR merges: brings lamps, sun and other small very bright areas back into the JPEG " +
+                "(bulb shape and filament instead of a white blob). Only areas that would blow out are " +
+                "darkened; the rest of the picture is unchanged. Not applied with Ultra HDR."
+        ))
         kit.content.addView(SettingsSwitch(activity).apply {
             text = "Display P3 JPEG"
             setTextColor(activity.getColor(R.color.text_primary))

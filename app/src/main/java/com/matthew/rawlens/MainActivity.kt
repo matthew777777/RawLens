@@ -4136,6 +4136,7 @@ class MainActivity : Activity() {
         },
         highlightHeadroom = lensPreferences().getFloat(KEY_JPEG_HIGHLIGHT_HEADROOM, 1f),
         highlightSoftHeadroom = lensPreferences().getFloat(KEY_JPEG_SKY_PROTECTION, 0.85f),
+        localHighlightCompression = lensPreferences().getBoolean(KEY_JPEG_LOCAL_HIGHLIGHTS, true),
         shadowLift = lensPreferences().getFloat(CameraToneBalance.KEY_SHADOW_LIFT, CameraToneBalance.DEFAULT_SHADOW_LIFT),
         highlightRecovery = lensPreferences().getFloat(CameraToneBalance.KEY_HIGHLIGHT_RECOVERY, 0f),
         highlightShoulder = lensPreferences().getFloat(KEY_JPEG_HIGHLIGHT_SHOULDER, 1f),
@@ -4894,6 +4895,7 @@ class MainActivity : Activity() {
         const val KEY_HDR_BRACKET_STOPS = "hdr_bracket_stops"
         const val KEY_LKR_HDR_DEBUG = "lkr_hdr_debug_bracket"
         const val KEY_JPEG_ULTRA_HDR = "jpeg_ultra_hdr"
+        const val KEY_JPEG_LOCAL_HIGHLIGHTS = "jpeg_local_highlight_compression"
         const val KEY_JPEG_DISPLAY_P3 = "jpeg_display_p3"
         const val KEY_JPEG_QUALITY = "jpeg_quality"
         const val KEY_JPEG_CHROMA_SUBSAMPLING = "jpeg_chroma_subsampling"
