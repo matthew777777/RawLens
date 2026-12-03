@@ -997,7 +997,7 @@ class RawCameraController(
             }
             try {
                 val callback = deviceCallback(generation)
-                cameraManager.openCamera(openCameraId, callback, cameraHandler)
+                PackageSpoof.cameraManager(context, cameraManager).openCamera(openCameraId, callback, cameraHandler)
                 pendingDeviceOpen = callback
             } catch (failure: IllegalArgumentException) {
                 // Queryable but not openable: hidden/vendor IDs answer
@@ -9515,6 +9515,16 @@ class RawCameraController(
                 restartCameraForConfigurationChange()
             }
         }
+    }
+
+    internal fun setPackageSpoof(name: String) {
+        if (!isOnCameraThread()) {
+            cameraHandler.post { setPackageSpoof(name) }
+            return
+        }
+        PackageSpoof.setPackageName(context, name)
+        ladder.reset()
+        restartCameraForConfigurationChange()
     }
 
     internal fun setVivoGateMode(mode: VivoCameraGate.Mode) {

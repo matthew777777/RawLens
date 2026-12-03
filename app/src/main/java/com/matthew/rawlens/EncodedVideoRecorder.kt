@@ -3604,7 +3604,7 @@ class EncodedVideoRecorder internal constructor(
         val latch = CountDownLatch(1)
         var opened: CameraDevice? = null
         var error: String? = null
-        cameraManager.openCamera(videoRoute.openCameraId, object : CameraDevice.StateCallback() {
+        PackageSpoof.cameraManager(appContext, cameraManager).openCamera(videoRoute.openCameraId, object : CameraDevice.StateCallback() {
             override fun onOpened(d: CameraDevice) {
                 opened = d
                 latch.countDown()

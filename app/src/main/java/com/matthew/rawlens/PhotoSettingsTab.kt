@@ -69,6 +69,33 @@ internal class PhotoSettingsTab(
             })
             kit.content.addView(kit.sectionDesc("Experimental. Opens the camera with vivo's own-camera permission for full-size RAW. Used only by the H and F lenses, or by a Custom RAW reader of about 50 MP or more."))
         }
+        kit.content.addView(kit.sectionTitle("Package spoofing"))
+        kit.content.addView(kit.settingsButton("Open camera as: ${PackageSpoof.label(activity)}").apply {
+            setOnClickListener {
+                val presets = PackageSpoof.presets
+                val current = PackageSpoof.packageName(activity)
+                val labels = presets.map { it.second } + "Custom..."
+                val checked = presets.indexOfFirst { it.first == current }.let { if (it < 0) presets.size else it }
+                AlertDialog.Builder(activity).setTitle("Open camera as")
+                    .setSingleChoiceItems(labels.toTypedArray(), checked) { dialog, which ->
+                        dialog.dismiss()
+                        if (which < presets.size) {
+                            host.controller.setPackageSpoof(presets[which].first)
+                            host.reshow()
+                        } else {
+                            val input = android.widget.EditText(activity).apply { setText(current); hint = "com.example.camera" }
+                            AlertDialog.Builder(activity).setTitle("Package name").setView(input)
+                                .setPositiveButton("OK") { _, _ ->
+                                    host.controller.setPackageSpoof(input.text.toString())
+                                    host.reshow()
+                                }
+                                .setNegativeButton("Cancel", null).show()
+                        }
+                    }
+                    .setNegativeButton("Cancel", null).show()
+            }
+        })
+        kit.content.addView(kit.sectionDesc("Experimental. Sends another app's package name when opening the camera, so OEM HALs that unlock modes for their own apps (Xiaomi 64 MP unbinned: com.android.camera, com.xiaomi.scanner) may allow them. If the camera fails to open, set it back to Off."))
         kit.content.addView(kit.sectionTitle("RAW & DNG tools"))
         kit.content.addView(kit.navRow("Develop DNGs", "Import photos and export developed images") {
             activity.startActivity(android.content.Intent(activity, DevelopQueueActivity::class.java))
