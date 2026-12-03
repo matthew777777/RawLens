@@ -104,7 +104,7 @@ class DngImportQueueInstrumentedTest {
         assertEquals(8,sources.size)
         DevelopQueue.snapshot(context).forEach { DevelopQueue.remove(context,it.id) }
         DevelopQueue.add(context,sources.map { Uri.fromFile(it).toString() to it.name })
-        DevelopQueue.prepare(context,DevelopQueueOptions())
+        DevelopQueueLook.ensureSeeded(context)
         startHeadlessQueue()
         val deadline=android.os.SystemClock.elapsedRealtime()+180_000
         while(android.os.SystemClock.elapsedRealtime()<deadline) {
@@ -122,7 +122,7 @@ class DngImportQueueInstrumentedTest {
         val first=raster("queue-stop-first",channels=3);val second=raster("queue-stop-second",channels=3)
         DevelopQueue.snapshot(context).forEach { DevelopQueue.remove(context,it.id) }
         DevelopQueue.add(context,listOf(first,second).map { Uri.fromFile(it).toString() to it.name })
-        DevelopQueue.prepare(context,DevelopQueueOptions(autoExposure=false))
+        DevelopQueueLook.ensureSeeded(context);DevelopQueueLook.setExposureEv(context,0.0)
         val entered=java.util.concurrent.CountDownLatch(1);val release=java.util.concurrent.CountDownLatch(1)
         val blocker=PhotoDevelopmentExecutor(1)
         blocker.execute { entered.countDown();release.await(30,java.util.concurrent.TimeUnit.SECONDS) }
@@ -149,7 +149,7 @@ class DngImportQueueInstrumentedTest {
         val sources=listOf(raster("queue-good-linear",channels=3),File(context.cacheDir,"queue-bad.dng").apply { writeText("invalid") },raster("queue-good-bayer",zip=true))
         DevelopQueue.snapshot(context).forEach { DevelopQueue.remove(context,it.id) }
         DevelopQueue.add(context,sources.map { Uri.fromFile(it).toString() to it.name })
-        DevelopQueue.prepare(context,DevelopQueueOptions(autoExposure=false))
+        DevelopQueueLook.ensureSeeded(context);DevelopQueueLook.setExposureEv(context,0.0)
         startHeadlessQueue()
         val deadline=android.os.SystemClock.elapsedRealtime()+90_000
         while(android.os.SystemClock.elapsedRealtime()<deadline) {
