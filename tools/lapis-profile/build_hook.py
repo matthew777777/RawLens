@@ -22,4 +22,4 @@ with tempfile.TemporaryDirectory() as work:
                     *[f'-Wl,--defsym={k}={v:#x}' for k, v in symbols.items()],
                     str(root / 'tools/lapis-profile/metadata-hook.S'), '-o', str(elf)], check=True)
     subprocess.run([str(a.llvm_bin / 'llvm-objcopy'), '-O', 'binary', '--only-section=.text',
-                    str(elf), str(root / 'app/src/main/assets/device-profiles' / ('lapis-dsg-video-hook.bin' if a.video_dsg else 'lapis-50mp-hook.bin'))], check=True)
+                    str(elf), str(root / 'app/src/github/assets/device-profiles' / ('lapis-dsg-video-hook.bin' if a.video_dsg else 'lapis-50mp-hook.bin'))], check=True)

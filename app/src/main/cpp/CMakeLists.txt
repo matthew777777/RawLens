@@ -3,6 +3,15 @@
 cmake_minimum_required(VERSION 3.22.1)
 project(dngCreator)
 
+# Reproducible native libraries: no build-machine paths in the binaries
+# (__FILE__, debug paths). The fdroid reference APK must match F-Droid's
+# build byte for byte; see docs/fdroid.md.
+get_filename_component(RAWLENS_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../.." ABSOLUTE)
+set(RAWLENS_PREFIX_MAP "-ffile-prefix-map=${RAWLENS_REPO_ROOT}=. -ffile-prefix-map=${ANDROID_NDK}=/ndk")
+string(APPEND CMAKE_C_FLAGS " ${RAWLENS_PREFIX_MAP}")
+string(APPEND CMAKE_CXX_FLAGS " ${RAWLENS_PREFIX_MAP}")
+string(APPEND CMAKE_ASM_FLAGS " ${RAWLENS_PREFIX_MAP}")
+
 add_library(rawLensLapis SHARED lapis_root_camera_jni.cpp)
 target_compile_options(rawLensLapis PRIVATE -O3)
 target_link_options(rawLensLapis PRIVATE "-Wl,-z,max-page-size=16384")
@@ -118,6 +127,8 @@ ExternalProject_Add(libjpeg_turbo_external
         "-DWITH_TOOLS=OFF"
         "-DWITH_TESTS=OFF"
         "-DWITH_SIMD=ON"
+        "-DCMAKE_C_FLAGS=${RAWLENS_PREFIX_MAP}"
+        "-DCMAKE_ASM_FLAGS=${RAWLENS_PREFIX_MAP}"
     BUILD_COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --target jpeg-static
     INSTALL_COMMAND ""
     BUILD_BYPRODUCTS "${LIBJPEG_TURBO_STATIC_LIB}"
