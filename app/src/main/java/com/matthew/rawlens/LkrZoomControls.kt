@@ -83,6 +83,7 @@ internal fun MainActivity.updateLkrZoomChip() {
     val showResolution = shown || kbShown
     res?.visibility = if (showResolution) View.VISIBLE else View.GONE
     modeButton.compact = showResolution
+    refreshNightUi()
     (chip as? RotatingContent)?.contentRotation = controlRotationDegrees
     (res as? RotatingContent)?.contentRotation = controlRotationDegrees
     val zoom = if (shown) mfsrSettings.lkrZoom else LkrZoom.X1

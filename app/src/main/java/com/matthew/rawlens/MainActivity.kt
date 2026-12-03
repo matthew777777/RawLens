@@ -274,6 +274,7 @@ class MainActivity : Activity() {
         }
         applyControllerSettings(shutter)
         wireModeAndQuickControls(shutter)
+        initNightUi(shutter)
         wireTouchAndManualControls(viewfinder)
         finishStartup()
     }
@@ -2159,6 +2160,9 @@ class MainActivity : Activity() {
             LOG_TAG,
             "Shutter mode=${captureModeLabel(useHdr, useBurst)} forceBurst=$forceBurst"
         )
+        if (!useHdr) findViewById<View>(R.id.shutter)?.let {
+            startNightCountdown(it, if (useBurst) RawCameraController.BURST_FRAME_COUNT else null)
+        }
         when {
             useHdr && lkrHdrDebugBracket() -> controller.captureLkrHdrBracket()
             useHdr -> controller.captureHdrBracket(bracketStops = hdrBracketStops())
@@ -3957,6 +3961,7 @@ class MainActivity : Activity() {
         })
         updateQuickControls()
         updateProgramChipStates()
+        refreshNightUi()
     }
 
     private fun openIsoControl() {
