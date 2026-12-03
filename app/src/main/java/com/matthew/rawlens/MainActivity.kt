@@ -66,6 +66,8 @@ class MainActivity : Activity() {
     internal lateinit var wbControl: RotatingTextView
     internal lateinit var focusControl: TextView
     internal lateinit var evControl: TextView
+    internal var focusHeld = false
+    internal var exposureHeld = false
     private lateinit var afOnButton: TextView
     private lateinit var aeLockButton: TextView
     internal lateinit var lensSwitcher: LinearLayout
@@ -641,6 +643,8 @@ class MainActivity : Activity() {
                     afOnButton.isSelected = held
                     afOnButton.text = if (held) "AF-ON\nLOCKED" else "AF-ON"
                     afOnButton.contentDescription = if (held) "Focus locked. Tap to release." else "Focus at selected point"
+                    focusHeld = held
+                    refreshRulerStateButton()
                 }
             },
             { histogram ->
@@ -753,6 +757,8 @@ class MainActivity : Activity() {
                         requested -> "Locking exposure. Tap to cancel."
                         else -> "Lock exposure"
                     }
+                    exposureHeld = confirmed
+                    refreshRulerStateButton()
                 }
             }
         )
@@ -849,6 +855,9 @@ class MainActivity : Activity() {
             showManualControl(ManualControl.FOCUS_DISTANCE)
         }
         evControl.setOnClickListener { showManualControl(ManualControl.EXPOSURE_COMPENSATION) }
+        // Hold a readout to send just that value back to Auto (EV back to 0).
+        evControl.setOnLongClickListener { resetManualToAuto(ManualControl.EXPOSURE_COMPENSATION); true }
+        focusControl.setOnLongClickListener { resetManualToAuto(ManualControl.FOCUS_DISTANCE); true }
         flashControl.setOnClickListener {
             hideManualControl()
             controller.toggleTorch()
@@ -1036,11 +1045,17 @@ class MainActivity : Activity() {
         }
         meteringOverlay.onOverlayTouched = { closeFloatingPanels() }
         meteringOverlay.onPanelSwipe = ::openPreviewPanel
+        meteringOverlay.panelSwipeAllowed = { x, y ->
+            val loc = IntArray(2).also(meteringOverlay::getLocationInWindow)
+            previewSwipeAllowedAt(x + loc[0], y + loc[1])
+        }
         manualSlider.max = SLIDER_STEPS
         manualSlider.onProgressChanged = {
             val control = activeProgramAxis ?: activeManualControl
             if (control != null) {
                 manualAuto.isEnabled = true
+                // Moving the ruler is the override: the state button reads MANUAL at once.
+                if (activeManualControl != null) refreshRulerStateButton(manual = true)
                 refreshRuleSliderAccessibility()
                 // Apply the newest position at a steady rate, even if touch events never pause.
                 if (pendingSliderUpdate == null) {
@@ -1082,9 +1097,27 @@ class MainActivity : Activity() {
                 return@setOnClickListener
             }
             activeManualControl?.let { control ->
-                setManualValueFor(control, null)
-                showManualControl(control, allowToggle = false)
+                val automatic = manualRangeFor(control)?.automatic ?: true
+                when {
+                    !automatic -> {
+                        setManualValueFor(control, null)
+                        showManualControl(control, allowToggle = false)
+                    }
+                    rulerLockActive(control) -> toggleRulerLock(control)
+                    else -> setStatus(rulerHint(control))
+                }
             }
+        }
+        // Hold AUTO/RESET: every manual value back to Auto at once.
+        // Hold the state button = lock (AF-ON on the focus ruler, AE-L on exposure rulers).
+        manualAuto.setOnLongClickListener {
+            val control = activeManualControl ?: return@setOnLongClickListener false
+            toggleRulerLock(control)
+            true
+        }
+        findViewById<View>(R.id.allAutoQuick).setOnClickListener {
+            resetAllManualToAuto()
+            hideQuickControls()
         }
         // PROGRAM ruler limits/metering editor shortcut; visible only while a PROGRAM axis is up.
         manualLimits.setOnClickListener {
@@ -2294,8 +2327,7 @@ class MainActivity : Activity() {
     private fun enterVideoMode() {
         lastPhotoExposureMode = captureExposureMode
         isVideoMode = true
-        afOnButton.visibility = View.GONE
-        aeLockButton.visibility = View.GONE
+        hideManualControl()
         // Video owns a temporary AUTO session. Photo preferences and merge switches stay intact.
         captureExposureMode = CaptureExposureMode.AUTO
         controller.beginVideoPreview()
@@ -2340,8 +2372,7 @@ class MainActivity : Activity() {
         }
         Log.i(LOG_TAG, "video exit to $lastPhotoExposureMode")
         isVideoMode = false
-        afOnButton.visibility = View.VISIBLE
-        aeLockButton.visibility = View.VISIBLE
+        hideManualControl()
         recordingTools.stop()
         recordingTools.hide()
         videoTorchOn = false
@@ -3980,6 +4011,11 @@ class MainActivity : Activity() {
      * seeded from the live pair. Holding a locked axis releases it.
      */
     private fun toggleProgramAxisLock(isIso: Boolean) {
+        // Outside PROGRAM, holding ISO/SS is the per-value reset to Auto.
+        if (isVideoMode || captureExposureMode == CaptureExposureMode.MANUAL) {
+            resetManualToAuto(if (isIso) ManualControl.ISO else ManualControl.SHUTTER)
+            return
+        }
         // PROGRAM locks need the live preview loop; while rolling use the take request instead.
         if (isVideoMode) {
             setStatus("PROGRAM IS PHOTO ONLY")
@@ -4374,6 +4410,39 @@ class MainActivity : Activity() {
         refreshScopeContentDescription()
     }
 
+    /** One manual value back to Auto (EV to 0), keeping its ruler open if it is showing. */
+    internal fun resetManualToAuto(control: ManualControl, announce: Boolean = true) {
+        cancelPendingSliderUpdate()
+        setManualValueFor(control, null)
+        if (activeManualControl == control) showManualControl(control, allowToggle = false)
+        if (announce) {
+            window.decorView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            setStatus(when (control) {
+                ManualControl.ISO -> "ISO AUTO"
+                ManualControl.SHUTTER -> "SHUTTER AUTO"
+                ManualControl.WHITE_BALANCE -> "WB AUTO"
+                ManualControl.FOCUS_DISTANCE -> "AF AUTO"
+                ManualControl.EXPOSURE_COMPENSATION -> "EV 0"
+            })
+        }
+    }
+
+    /** Reset all: ISO, shutter, WB, focus and EV to Auto; PROGRAM locks released. */
+    internal fun resetAllManualToAuto() {
+        cancelPendingSliderUpdate()
+        if (captureExposureMode == CaptureExposureMode.PROGRAM && !isVideoMode) {
+            saveProgramProfile(programProfile().copy(lockMode = ProgramLockMode.NONE))
+            updateProgramChipStates()
+        }
+        // PROGRAM/S own ISO and shutter through their profile, not manual values.
+        val programOwnsExposure = !isVideoMode && captureExposureMode.usesProgramAe
+        ManualControl.entries
+            .filterNot { programOwnsExposure && (it == ManualControl.ISO || it == ManualControl.SHUTTER) }
+            .forEach { resetManualToAuto(it, announce = false) }
+        window.decorView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        setStatus("ALL AUTO")
+    }
+
     internal fun cancelPendingSliderUpdate() {
         pendingSliderUpdate?.let(manualSlider::removeCallbacks)
         pendingSliderUpdate = null
@@ -4408,6 +4477,26 @@ class MainActivity : Activity() {
         return getGlobalVisibleRect(bounds) && bounds.contains(x.toInt(), y.toInt())
     }
 
+    /**
+     * Window point: may a touch starting here open a panel by swiping? Off when the user
+     * disabled panel swipes, and never right next to a floating control on the preview,
+     * where near-misses on a ruler or the histogram used to open Settings.
+     */
+    private fun previewSwipeAllowedAt(x: Float, y: Float): Boolean {
+        if (!lensPreferences().getBoolean(KEY_PREVIEW_PANEL_SWIPE, true)) return false
+        // Focusing with the loupe up: every touch is aiming, never a panel request.
+        if (::focusPeakingOverlay.isInitialized && focusPeakingOverlay.loupeShowing) return false
+        val margin = dp(PreviewPanelSwipe.CONTROL_MARGIN_DP)
+        val bounds = android.graphics.Rect()
+        return listOfNotNull(
+            if (::manualPanel.isInitialized) manualPanel else null,
+            if (::histogramView.isInitialized) histogramView else null,
+        ).none { view ->
+            view.isShown && view.getGlobalVisibleRect(bounds) &&
+                bounds.apply { inset(-margin, -margin) }.contains(x.toInt(), y.toInt())
+        }
+    }
+
     private fun openPreviewPanel(action: PreviewPanelSwipe.Action) {
         closeFloatingPanels()
         when (action) {
@@ -4433,7 +4522,8 @@ class MainActivity : Activity() {
             if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
                 val action = if (ev.actionMasked == MotionEvent.ACTION_UP && quickDismissAllowsSwipe)
                     PreviewPanelSwipe.classify(ev.rawX - quickDismissDownX, ev.rawY - quickDismissDownY,
-                        dp(48).toFloat(), deviceOrientationDegrees) else null
+                        dp(PreviewPanelSwipe.MIN_DISTANCE_DP).toFloat(), deviceOrientationDegrees,
+                        ev.eventTime - ev.downTime) else null
                 swallowQuickDismissGesture = false
                 quickDismissAllowsSwipe = false
                 action?.let(::openPreviewPanel)
@@ -4452,7 +4542,8 @@ class MainActivity : Activity() {
                 else -> {
                     quickDismissDownX = ev.rawX
                     quickDismissDownY = ev.rawY
-                    quickDismissAllowsSwipe = ::meteringOverlay.isInitialized && meteringOverlay.containsWindowPoint(x, y)
+                    quickDismissAllowsSwipe = ::meteringOverlay.isInitialized &&
+                        meteringOverlay.containsWindowPoint(x, y) && previewSwipeAllowedAt(x, y)
                     hideQuickControls()
                     swallowQuickDismissGesture = true
                     return true
@@ -4857,6 +4948,7 @@ class MainActivity : Activity() {
         const val KEY_HISTOGRAM_LOG = "histogram_log_scale"
         const val KEY_FOCUS_PEAKING = "focus_peaking"
         const val KEY_FOCUS_MAGNIFIER = "focus_magnifier"
+        const val KEY_PREVIEW_PANEL_SWIPE = "preview_panel_swipe"
         const val KEY_FOCUS_PEAKING_COLOR = "focus_peaking_color"
         const val KEY_OIS = "optical_image_stabilization"
         const val KEY_RAW_ZSL = "raw_zero_shutter_lag"

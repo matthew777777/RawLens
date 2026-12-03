@@ -350,6 +350,9 @@
                 android:layout_width="0dp"
                 android:layout_weight="1"
                 android:layout_height="48dp" />
+            <!-- Kept hidden for their lock-state wiring; AF-ON / AE-L now live on the ruler state button (hold). -->
+            <com.matthew.rawlens.RotatingTextView android:id="@+id/afOnButton" android:layout_width="wrap_content" android:layout_height="48dp" android:layout_marginStart="6dp" android:background="@drawable/exposure_control_state" android:minWidth="48dp" android:paddingStart="6dp" android:paddingEnd="6dp" android:fontFamily="sans-serif-condensed" android:gravity="center" android:textColor="@color/text_primary" android:textSize="10sp" android:textStyle="bold" android:visibility="gone" android:contentDescription="Focus at selected point" android:text="AF-ON" />
+            <com.matthew.rawlens.RotatingTextView android:id="@+id/aeLockButton" android:layout_width="wrap_content" android:layout_height="48dp" android:layout_marginStart="6dp" android:background="@drawable/exposure_control_state" android:minWidth="48dp" android:paddingStart="6dp" android:paddingEnd="6dp" android:fontFamily="sans-serif-condensed" android:gravity="center" android:textColor="@color/text_primary" android:textSize="10sp" android:textStyle="bold" android:visibility="gone" android:contentDescription="Lock exposure" android:text="AE-L" />
             <com.matthew.rawlens.RotatingButton android:id="@+id/manualAutoButton" android:layout_width="wrap_content" android:layout_height="48dp" android:background="@drawable/capture_control_round" android:layout_marginStart="6dp" android:minWidth="48dp" android:minHeight="48dp" android:paddingStart="6dp" android:paddingEnd="6dp" android:text="AUTO" android:textColor="@color/accent" android:textSize="10sp" android:textStyle="bold" />
         </LinearLayout>
     </LinearLayout>
@@ -423,6 +426,7 @@
             <LinearLayout android:id="@+id/toolsQuickSection" android:visibility="gone" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="3dp" android:orientation="horizontal" android:baselineAligned="false">
                 <com.matthew.rawlens.QuickControlTileView android:id="@+id/ettrQuick" style="@style/QuickControlTile" android:text="ETTR\nOFF" />
                 <com.matthew.rawlens.QuickControlTileView android:id="@+id/resetTargetsQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="AF / AE\nRESET" />
+                <com.matthew.rawlens.QuickControlTileView android:id="@+id/allAutoQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="ALL\nAUTO" android:contentDescription="Reset ISO, shutter, white balance, focus and EV to Auto" />
                 <com.matthew.rawlens.QuickControlTileView android:id="@+id/lightQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="LIGHT\nOFF" />
                 <com.matthew.rawlens.QuickControlTileView android:id="@+id/monoQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="B&amp;W\nOFF" />
                 <com.matthew.rawlens.QuickControlTileView android:id="@+id/nightQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="NIGHT\nOFF" />
@@ -483,19 +487,6 @@
             android:orientation="horizontal"
             android:paddingBottom="8dp">
 
-            <com.matthew.rawlens.RotatingTextView
-                android:id="@+id/afOnButton"
-                android:layout_width="36dp"
-                android:layout_height="48dp"
-                android:background="@drawable/exposure_control_state"
-                android:contentDescription="Focus at selected point"
-                android:fontFamily="sans-serif-condensed"
-                android:gravity="center"
-                android:text="AF-ON"
-                android:textColor="@color/text_primary"
-                android:textSize="10sp"
-                android:textStyle="bold" />
-
             <!-- Keep oversized content start-aligned: centering the child
                  itself puts its leading lenses outside the scroll range.
                  fillViewport centers short strips via their own gravity. -->
@@ -539,18 +530,6 @@
                     android:textStyle="bold" />
             </LinearLayout>
             </HorizontalScrollView>
-
-            <com.matthew.rawlens.RotatingTextView
-                android:id="@+id/aeLockButton"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:background="@drawable/exposure_control_state"
-                android:contentDescription="Lock exposure"
-                android:gravity="center"
-                android:text="AE-L"
-                android:textColor="@color/text_primary"
-                android:textSize="12sp"
-                android:textStyle="bold" />
             <com.matthew.rawlens.RotatingImageButton
                 android:id="@+id/quickButton"
                 android:layout_width="48dp"

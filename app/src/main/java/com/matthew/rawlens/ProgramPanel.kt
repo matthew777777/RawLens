@@ -106,6 +106,10 @@ internal fun MainActivity.showProgramAxisSlider(isIso: Boolean) {
     manualAuto.visibility = if (shutterPriority) View.GONE else View.VISIBLE
     manualAuto.text = "AUTO"
     manualAuto.isEnabled = true
+    manualAuto.isSelected = false
+    manualAuto.setTextColor(getColor(R.color.accent))
+    manualAuto.contentDescription = "Return ISO and shutter to Auto"
+    showRulerActions(null)
     refreshRuleSliderAccessibility()
     manualPanel.visibility = View.VISIBLE
     updateOverlayStack()

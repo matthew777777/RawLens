@@ -6,6 +6,8 @@ package com.matthew.rawlens
 import android.app.AlertDialog
 import android.content.SharedPreferences
 import android.os.Build
+import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -327,10 +329,11 @@ internal class JpegLookSettingsSection(
         fun addAgxSlider(
             title: String,
             maximum: Int,
-            initial: Int,
+            initialOf: (JpegOutputSettings) -> Int,
             format: (Int) -> String,
             update: (JpegOutputSettings, Int) -> JpegOutputSettings
         ) {
+            val initial = initialOf(currentJpegSettings)
             var selected = initial.coerceIn(0, maximum)
             val label = TextView(activity).apply {
                 text = "$title: ${format(selected)}"
@@ -338,10 +341,27 @@ internal class JpegLookSettingsSection(
                 textSize = 14f
                 setPadding(kit.dp(12), kit.dp(8), kit.dp(12), 0)
             }
-            kit.content.addView(label)
+            val defaultValue = initialOf(JpegOutputSettings()).coerceIn(0, maximum)
+            // Visible reset: shown only while the slider is off its default.
+            val resetIcon = TextView(activity).apply {
+                text = "↺"
+                textSize = 18f
+                gravity = android.view.Gravity.CENTER
+                setTextColor(activity.getColor(R.color.accent))
+                contentDescription = "Reset $title to ${format(defaultValue)}"
+                visibility = if (selected != defaultValue) View.VISIBLE else View.INVISIBLE
+            }
+            kit.content.addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                addView(label, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(resetIcon, LinearLayout.LayoutParams(kit.dp(44), kit.dp(36)))
+            })
             kit.content.addView(SettingsSlider(activity).apply {
                 max = maximum
                 progress = selected
+                defaultProgress = defaultValue
+                resetIcon.setOnClickListener { resetToDefault() }
                 setOnSettingsSliderChangeListener(object : SettingsSlider.OnSettingsSliderChangeListener {
                     override fun onProgressChanged(
                         seekBar: SettingsSlider,
@@ -350,6 +370,7 @@ internal class JpegLookSettingsSection(
                     ) {
                         selected = progress
                         label.text = "$title: ${format(selected)}"
+                        resetIcon.visibility = if (selected != defaultValue) View.VISIBLE else View.INVISIBLE
                         // Smooth the drag: live-push the candidate look to the VF
                         // (preview-only; the saved contract commits on release).
                         if (fromUser) host.previewLive(update(currentJpegSettings, selected))
@@ -395,6 +416,32 @@ internal class JpegLookSettingsSection(
                 })
             }
         })
+        // One visible reset at the top of the section: the selected mapper's look sliders
+        // back to their defaults (the mapper itself and exposure/highlight settings stay).
+        kit.content.addView(Button(activity).apply {
+            isAllCaps = false
+            text = "↺  Reset ${currentJpegSettings.toneMapper.label} to defaults"
+            setOnClickListener {
+                val cur = currentJpegSettings
+                val d = JpegOutputSettings()
+                val next = when (cur.toneMapper) {
+                    PhotoToneMapper.AGX -> cur.copy(
+                        agxLook = d.agxLook, agxPurityBoost = d.agxPurityBoost, agxContrast = d.agxContrast,
+                        agxSaturation = d.agxSaturation, agxHuePreservation = d.agxHuePreservation,
+                        agxShadowEv = d.agxShadowEv, agxHighlightEv = d.agxHighlightEv,
+                        agxGamutCompression = d.agxGamutCompression)
+                    PhotoToneMapper.OPENDRT -> cur.copy(toneLook = cur.toneLook.copy(
+                        openDrt = OpenDrtSettings().withLook(cur.toneLook.openDrt.look)))
+                    else -> cur.copy(toneLook = ToneLookSettings(openDrt = cur.toneLook.openDrt))
+                }
+                if (next == cur) host.setStatus("${cur.toneMapper.label.uppercase()} • ALREADY DEFAULT")
+                else if (applyJpegOutputSettings(next)) {
+                    host.setStatus("${cur.toneMapper.label.uppercase()} • RESET")
+                    host.reshow()
+                }
+            }
+        })
+        kit.content.addView(kit.sectionDesc("Double-tap a slider or tap ↺ beside it to reset just that value."))
         if (currentJpegSettings.toneMapper == PhotoToneMapper.ACES_2) {
             kit.content.addView(kit.sectionDesc("ACES 2.0 perceptual tone and gamut mapping. 100 nit SDR rendering for sRGB or Display P3. Look controls are under Advanced tone & color."))
         }
@@ -456,44 +503,44 @@ internal class JpegLookSettingsSection(
             })
             addAgxSlider(
                 "AgX contrast", 100,
-                ((currentJpegSettings.agxContrast - 0.5f) * 100f).toInt(),
+                { s -> ((s.agxContrast - 0.5f) * 100f).toInt() },
                 { "${it + 50}%" },
                 { settings, value -> settings.copy(agxContrast = 0.5f + value / 100f) }
             )
             addAgxSlider(
                 "AgX saturation", 200,
-                (currentJpegSettings.agxSaturation * 100f).toInt(),
+                { s -> (s.agxSaturation * 100f).toInt() },
                 { "$it%" },
                 { settings, value -> settings.copy(agxSaturation = value / 100f) }
             )
             addAgxSlider(
                 "Preserve hue", 100,
-                (currentJpegSettings.agxHuePreservation * 100f).toInt(),
+                { s -> (s.agxHuePreservation * 100f).toInt() },
                 { "$it%" },
                 { settings, value -> settings.copy(agxHuePreservation = value / 100f) }
             )
             addAgxSlider(
                 "Highlight range", 70,
-                ((currentJpegSettings.agxHighlightEv - 3f) * 10f).toInt(),
+                { s -> ((s.agxHighlightEv - 3f) * 10f).toInt() },
                 { String.format(Locale.US, "+%.1f EV", 3f + it / 10f) },
                 { settings, value -> settings.copy(agxHighlightEv = 3f + value / 10f) }
             )
             addAgxSlider(
                 "Shadow range", 100,
-                ((currentJpegSettings.agxShadowEv - 4f) * 10f).toInt(),
+                { s -> ((s.agxShadowEv - 4f) * 10f).toInt() },
                 { String.format(Locale.US, "%.1f EV", 4f + it / 10f) },
                 { settings, value -> settings.copy(agxShadowEv = 4f + value / 10f) }
             )
             addAgxSlider(
                 "Gamut compression", 100,
-                (currentJpegSettings.agxGamutCompression * 100f).toInt(),
+                { s -> (s.agxGamutCompression * 100f).toInt() },
                 { "$it%" },
                 { settings, value -> settings.copy(agxGamutCompression = value / 100f) }
             )
         }
         fun addLookSlider(title: String, maximum: Int, toProgress: (ToneLookSettings) -> Float, fromProgress: (Int) -> Float,
                           format: (Int) -> String, apply: (ToneLookSettings, Float) -> ToneLookSettings) =
-            addAgxSlider(title, maximum, toProgress(currentJpegSettings.toneLook).roundToInt(), format) { settings, value ->
+            addAgxSlider(title, maximum, { s -> toProgress(s.toneLook).roundToInt() }, format) { settings, value ->
                 settings.copy(toneLook = apply(settings.toneLook, fromProgress(value)))
             }
         val pct: (Int) -> String = { "$it%" }
@@ -563,7 +610,11 @@ internal class JpegLookSettingsSection(
                         else -> {
                             val steps = 1000
                             val span = p.max - p.min
-                            addAgxSlider(p.label, steps, ((odrt[p] - p.min) / span * steps).roundToInt(),
+                            addAgxSlider(p.label, steps, { s ->
+                                // Default = the chosen look preset's own value, like "Reset look".
+                                val o = if (s === currentJpegSettings) odrt else OpenDrtSettings().withLook(odrt.look).bounded()
+                                ((o[p] - p.min) / span * steps).roundToInt()
+                            },
                                 { String.format(Locale.US, "%.3f", p.min + span * it / steps) }) { settings, v ->
                                 settings.copy(toneLook = settings.toneLook.copy(openDrt = settings.toneLook.openDrt.with(p, p.min + span * v / steps)))
                             }
@@ -597,7 +648,7 @@ internal class JpegLookSettingsSection(
         })
         addAgxSlider(
             "PROGRAM adaptive exposure", 100,
-            (currentJpegSettings.adaptiveExposureProgramStrength * 100f).toInt(),
+            { s -> (s.adaptiveExposureProgramStrength * 100f).toInt() },
             { "$it%" },
             { settings, value -> settings.copy(adaptiveExposureProgramStrength = value / 100f) }
         )
@@ -610,13 +661,13 @@ internal class JpegLookSettingsSection(
         })
         addAgxSlider(
             "Shadow lift", 100,
-            (currentJpegSettings.shadowLift * 100f).toInt(),
+            { s -> (s.shadowLift * 100f).toInt() },
             { "$it%" },
             { settings, value -> settings.copy(shadowLift = value / 100f) }
         )
         addAgxSlider(
             "Highlight recovery", 100,
-            (currentJpegSettings.highlightRecovery * 100f).toInt(),
+            { s -> (s.highlightRecovery * 100f).toInt() },
             { "$it%" },
             { settings, value -> settings.copy(highlightRecovery = value / 100f) }
         )
@@ -636,19 +687,19 @@ internal class JpegLookSettingsSection(
         })
         addAgxSlider(
             "Highlight headroom", 100,
-            ((currentJpegSettings.highlightHeadroom - 0.5f) * 100f).toInt(),
+            { s -> ((s.highlightHeadroom - 0.5f) * 100f).toInt() },
             { String.format(Locale.US, "%.2f", 0.5f + it / 100f) },
             { settings, value -> settings.copy(highlightHeadroom = 0.5f + value / 100f) }
         )
         addAgxSlider(
             "Sky protection", 40,
-            ((currentJpegSettings.highlightSoftHeadroom - 0.6f) * 100f).toInt(),
+            { s -> ((s.highlightSoftHeadroom - 0.6f) * 100f).toInt() },
             { String.format(Locale.US, "%.2f", 0.6f + it / 100f) },
             { settings, value -> settings.copy(highlightSoftHeadroom = 0.6f + value / 100f) }
         )
         addAgxSlider(
             "Highlight shoulder", 100,
-            (currentJpegSettings.highlightShoulder * 100f).toInt(),
+            { s -> (s.highlightShoulder * 100f).toInt() },
             { "$it%" },
             { settings, value -> settings.copy(highlightShoulder = value / 100f) }
         )

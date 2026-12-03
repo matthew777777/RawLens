@@ -60,6 +60,9 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
             clearLoupe()
         }
 
+    /** True while the focus loupe is drawn over the preview. */
+    internal val loupeShowing: Boolean get() = magnifierEnabled && loupeMask != null && isShown
+
     private val density = resources.displayMetrics.density
     private val handler = Handler(Looper.getMainLooper())
     private val overlayLocation = IntArray(2)
