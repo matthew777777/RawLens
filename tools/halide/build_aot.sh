@@ -63,6 +63,25 @@ build_one() {
     done
 }
 
+# PhotonCamera burst aligner (MFSR CPU tile alignment): vendored generators,
+# PhotonCamera's own recipes (HalideAlignment.cmake), arm64 only (fp16 raw input).
+build_photon_align() {
+    local src="$GEN/photon_align" out="$ROOT/app/src/main/cpp/halide/photon_align/arm64-v8a"
+    local t=arm-64-android-no_runtime
+    echo "== generator: photon_align"
+    c++ -std=c++17 -O2 -fno-rtti -I "$HALIDE/include" -I "$src" \
+        "$src/generator.cpp" "$HALIDE/lib/libHalide_GenGen.a" \
+        -L "$HALIDE/lib" -lHalide -lpthread -ldl -o "$WORK/gen-photon_align"
+    mkdir -p "$out"
+    local g="$WORK/gen-photon_align"
+    "$g" -g alignburst_base_f16 -f alignburst_base_f16 -o "$out" -e static_library,h target=$t
+    "$g" -g alignburst_f16 -f alignburst_f16_global -o "$out" -e static_library,h target=$t coarse_prior=256
+    "$g" -g alignflow_base -f alignflow_base -o "$out" -e static_library,h target=$t
+    "$g" -g alignflow_f16 -f alignflow_f16 -o "$out" -e static_library,h target=$t
+    "$g" -r halide_runtime_photon_align -o "$out" -e static_library target=arm-64-android
+    cp "$src/align_pads.h" "$HALIDE/include/HalideBuffer.h" "$HALIDE/include/HalideRuntime.h" "$out/"
+}
+
 # Optional filter names allow an audited stage to be regenerated without
 # touching unrelated checked-in archives. No arguments retain the full build.
 filters=("$@")
@@ -76,6 +95,7 @@ for name in "${filters[@]}"; do
         bgu_fit) build_one "$name" fit_check.cpp ;;
         hdrplus_meter) build_one "$name" meter_check.cpp ;;
         scope_meter) build_one "$name" scope_meter_check.cpp ;;
+        photon_align) build_photon_align ;;
         *) echo "Unknown filter: $name" >&2; exit 2 ;;
     esac
 done

@@ -112,10 +112,8 @@ class MergeMemoryDeviceTest {
         }
         if (args.getString("mergeSync") == "true") System.setProperty("srpipeline.sync", "true")
         val mfsrSettings = MfsrSettings(mfsrFullRes = args.getString("mergeScale") == "2")
-        // `-e mergeHalide true`: PhotonCamera Halide CPU aligner (needs -PhalideProbeLibraries at build time).
-        MfsrMerge.cpuMatcherForTest = if (args.getString("mergeHalide") == "true") {
-            { raw, width, height -> HalideAlignmentProbe.open(raw, width, height) }
-        } else null
+        // `-e mergeHalide true`: Halide CPU aligner (opt-in; the GPU aligner is the default).
+        System.setProperty("srpipeline.halide", if (args.getString("mergeHalide") == "true") "1" else "0")
         val runs = args.getString("mergeRuns")?.toIntOrNull() ?: 1
 
         val handle = CrawReader.open(take.absolutePath)

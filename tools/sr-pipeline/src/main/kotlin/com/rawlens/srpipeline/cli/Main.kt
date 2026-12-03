@@ -34,6 +34,8 @@ internal data class Plan(
     val backend: String,
     val scale: Float,
     val lib: String?,
+    /** Halide CPU aligner library, "off", or null = look beside [lib] / in build/halide-align. */
+    val halideLib: String? = null,
     val spvDir: Path?,
     val lut: String?,
     val heapBudgetMb: Int?,
@@ -93,6 +95,9 @@ private fun usage(): String = """
       --backend NAME compute backend, one of: cpu, vulkan (default vulkan)
       --scale F      super-resolution factor, >= 1 (default 1, as in RawLens)
       --lib PATH     JNI library file to load (default: System.loadLibrary lookup)
+      --halide-lib PATH|off
+                     Halide CPU tile aligner (tools/halide/build_host_aligner.sh); opt-in: a PATH, or
+                     SRP_HALIDE=1 to find librawlens_halide_align beside --lib / in build/halide-align
       --spv-dir DIR  directory with the compiled stage .spv modules (required for --backend vulkan)
       --lut PATH     noise LUT .npz, "auto" to simulate it in-process, or "off" to disable correction
                      (Vulkan default: auto; CPU default: off)
@@ -157,6 +162,7 @@ internal fun parseArgs(args: Array<String>): Plan {
     var backend = "vulkan"
     var scale = 1f
     var lib: String? = null
+    var halideLib: String? = null
     var spvDir: String? = null
     var lut: String? = null
     var kernel = "wronski"
@@ -239,6 +245,10 @@ internal fun parseArgs(args: Array<String>): Plan {
             }
             "--lib" -> {
                 lib = args.getOrNull(++i) ?: fail("--lib requires a PATH value")
+                i++
+            }
+            "--halide-lib" -> {
+                halideLib = args.getOrNull(++i) ?: fail("--halide-lib requires a PATH or off")
                 i++
             }
             "--spv-dir" -> {
@@ -371,6 +381,7 @@ internal fun parseArgs(args: Array<String>): Plan {
         backend = b,
         scale = scale,
         lib = lib,
+        halideLib = halideLib,
         spvDir = if (spvDir == null) null else Paths.get(spvDir),
         lut = (lut ?: "auto".takeIf { b == "vulkan" && tune != null }).takeUnless { it == "off" },
         kernel = kernel,
@@ -481,6 +492,26 @@ internal fun colourDiffGains(plan: Plan, neutral: DoubleArray?): FloatArray? {
     val r = (neutral[1] / neutral[0]).toFloat()
     val b = (neutral[1] / neutral[2]).toFloat()
     return if (r.isFinite() && b.isFinite() && r > 0f && b > 0f) floatArrayOf(r, b) else fallback
+}
+
+/** The app's default CPU aligner, so CLI results match the phone; GPU alignment when unavailable. */
+private fun halideMatcher(plan: Plan): ((java.nio.ByteBuffer, Int, Int) -> com.rawlens.srpipeline.stages.MobileCpuMatcher?)? {
+    if (plan.halideLib == null && !com.rawlens.srpipeline.stages.HalideAligner.enabled) return null
+    if (plan.halideLib == "off" || plan.backend != "vulkan") return null
+    val name = System.mapLibraryName(com.rawlens.srpipeline.stages.HalideAligner.LIBRARY)
+    val path = plan.halideLib ?: listOfNotNull(
+        plan.lib?.let { Paths.get(it).toAbsolutePath().parent?.resolve(name) },
+        Paths.get("tools/sr-pipeline/build/halide-align", name),
+        Paths.get("build/halide-align", name),
+    ).firstOrNull { Files.isRegularFile(it) }?.toAbsolutePath()?.toString()
+    if (path == null) {
+        println("sr-pipeline: Halide aligner not built (tools/halide/build_host_aligner.sh); GPU alignment")
+        return null
+    }
+    val aligner = com.rawlens.srpipeline.stages.HalideAligner
+    if (!aligner.load(path)) return null
+    println("sr-pipeline: Halide aligner $path")
+    return aligner::open
 }
 
 private fun merge(plan: Plan) {
@@ -602,6 +633,7 @@ private fun merge(plan: Plan) {
         if (kotlin.math.abs(g - 1f) > 1e-3f) println("sr-pipeline: ${comps[i].fileName} exposure gain %.4f (scaled to the reference)".format(g))
     }
     val config = PipelineConfig(
+        mobileCpuMatcher = halideMatcher(plan),
         scale = plan.scale,
         bayer = true,
         factors = factors,

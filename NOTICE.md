@@ -58,6 +58,10 @@ and "rawr Hexadeca" sections below. In addition:
 - Quad-Bayer green/colour reconstruction (`assets/shaders/quad/`, `assets/spirv/{color,green}.*.glsl`)
   adapts `demosaicp0quad.glsl`, `demosaicp12quad.glsl` and `demosaicp2quad.glsl` at commit
   `4ee108e169496f429c0afa0cc33e57bb6b2ec724`.
+- MFSR CPU tile aligner (opt-in, arm64): the Halide `alignburst_*` / `alignflow_*` generators in
+  `tools/halide/generators/photon_align/` are vendored unmodified from
+  `app/src/main/cpp/esd4d/halide/` at commit `c6e71a2`; their AOT archives live in
+  `app/src/main/cpp/halide/photon_align/`.
 - Research references, no code copied: the PROGRAM shutter-first exposure policy (change
   `5bb9cf47fa9313abb00f1eb594b647e0553fd866`), the RAW ZSL lifecycle (`capture/CaptureController.java`,
   `control/Gyro.java`), and the learned noise model idea (`cpp/noise/noise_model.h`, after

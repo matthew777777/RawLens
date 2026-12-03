@@ -729,7 +729,7 @@ tasks.register<Exec>("verifyFreshCloneSigning") {
 if (project.hasProperty("mfsrBench")) {
     tasks.matching { it.name == "compileGithubDeviceTestAndroidTestKotlin" }.configureEach {
         (this as org.jetbrains.kotlin.gradle.tasks.KotlinCompile).exclude { f ->
-            f.file.path.contains("/androidTest/") && f.file.name.endsWith("Test.kt") && f.file.name != "MergeMemoryDeviceTest.kt" && f.file.name != "HalideAlignmentProbe.kt"
+            f.file.path.contains("/androidTest/") && f.file.name.endsWith("Test.kt") && f.file.name != "MergeMemoryDeviceTest.kt"
         }
     }
 }

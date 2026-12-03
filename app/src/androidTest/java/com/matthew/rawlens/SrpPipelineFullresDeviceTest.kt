@@ -159,7 +159,7 @@ class SrpPipelineFullresDeviceTest {
                 greyMethod = "FIR7",
                 refineMobileCpuFlow = args.getString("rawlensSrpHalideRefine") != "false",
                 mobileCpuMatcher = if (args.getString("rawlensSrpHalide") == "true") {
-                    { raw, width, height -> HalideAlignmentProbe.open(raw, width, height) }
+                    com.rawlens.srpipeline.stages.HalideAligner.factoryOrNull()
                 } else null,
                 kernelParams = tuning.kernelParams(fin),
                 kernelPreprocessing = "gat",
