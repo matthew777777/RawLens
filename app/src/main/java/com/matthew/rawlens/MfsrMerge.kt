@@ -81,7 +81,9 @@ internal object MfsrMerge {
         val refResult: android.hardware.camera2.CaptureResult?,
         val mergeDetails: String = "",
         /** LK-R HDR bracket: level of the sensor clip in [rgb] (reference units, > 1); 1 = normal merge. */
-        val hdrWhite: Float = 1f
+        val hdrWhite: Float = 1f,
+        /** Merged from an exposure bracket (LK-R HDR On / Auto that triggered): the DNG is 32-bit float. */
+        val hdrBracket: Boolean = false
     ) {
         private val released = java.util.concurrent.atomic.AtomicBoolean(false)
 

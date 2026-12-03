@@ -307,6 +307,6 @@ internal object LkrMerge {
                 append("- GPU: ${stats[LkrBridge.STAT_MS_GPU]} ms\n")
                 append("- Prior time: ${stats[LkrBridge.STAT_MS_PRIOR]} ms\n")
                 if (hdrWhite > 1f) append("- HDR white (bracket / highlight reconstruction): ${"%.2f".format(hdrWhite)}x the reference clip\n")
-            }, hdrWhite = hdrWhite)
+            }, hdrWhite = hdrWhite, hdrBracket = exposures != null)
     }
 }

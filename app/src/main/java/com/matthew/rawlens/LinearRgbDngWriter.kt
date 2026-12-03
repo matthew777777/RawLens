@@ -202,14 +202,18 @@ object LinearRgbDngWriter {
          */
         white: Float = 1f,
         losslessJpeg: Boolean = false,
+        /** Exposure-bracket merge: 32-bit float samples (full HDR range); an integer file otherwise. */
+        floatHdr: Boolean = false,
         fillRgbStrip: (startY: Int, rows: Int, rgb: FloatArray) -> Unit
     ) {
         require(stripRows > 0) { "Strip height must be positive" }
         val fields = headerFields(width, height, metadata, provenance,
-            noiseProfileOverride, captureTimeMillis, white)
+            noiseProfileOverride, captureTimeMillis, white, floatHdr)
         // LibRaw and dcraw wrap at the stored image width while decoding JPEG
         // rows. Include right-edge padding in the raster and crop via ActiveArea.
-        val storedWidth = if (losslessJpeg) (width + 15) and -16 else width
+        // Lossless JPEG has no float mode: an HDR (float) file is written uncompressed.
+        val ljpeg = losslessJpeg && !fields.float32
+        val storedWidth = if (ljpeg) (width + 15) and -16 else width
         if (storedWidth != width) {
             fields.fields.longs(50829, 0, 0, height, width)
             fields.fields.longs(50719, 0, 0)
@@ -218,26 +222,48 @@ object LinearRgbDngWriter {
         val stripCount = (height + stripRows - 1) / stripRows
         val band = FloatArray(Math.multiplyExact(Math.multiplyExact(width, stripRows), 3))
         TinyDngImageWriter.write(output, storedWidth, height,
-            samplesPerPixel = 3, bitsPerSample = 16, sampleFormat = 1,
+            samplesPerPixel = 3, bitsPerSample = if (fields.float32) 32 else 16, sampleFormat = if (fields.float32) 3 else 1,
             photometric = 34892, rowsPerStrip = stripRows,
             fields = fields.fields, exif = fields.exif,
             gps = gps?.let { GpsTiffDirectory.fields(it) }, stripCount = stripCount,
-            losslessJpeg = losslessJpeg) { strip ->
+            losslessJpeg = ljpeg) { strip ->
             val startY = strip * stripRows
             val rows = minOf(stripRows, height - startY)
             fillRgbStrip(startY, rows, band)
-            if (white > 1f) {
-                val k = 1f / white
+            if (fields.white > 1f) {
+                val k = 1f / fields.white
                 for (j in 0 until width * rows * 3) band[j] *= k
             }
-            val rowBytes = Math.multiplyExact(storedWidth, 6)
+            val rowBytes = Math.multiplyExact(storedWidth, if (fields.float32) 12 else 6)
             quantizeStrip(band, 0, width * rows, Math.multiplyExact(rowBytes, rows),
-                rowSamples = width * 3, paddingBytes = (storedWidth - width) * 6)
+                rowSamples = width * 3, paddingBytes = (storedWidth - width) * 6, float32 = fields.float32)
         }
     }
 
     /** Tag field lists shared by [write] and [writeStriped]. */
-    private class HeaderFields(val fields: TiffFields, val exif: TiffFields?)
+    /** [white] = sample level of the sensor clip in the file; [float32] = 32-bit float samples (HDR). */
+    private class HeaderFields(val fields: TiffFields, val exif: TiffFields?, val white: Float = 1f,
+                               val float32: Boolean = false)
+
+    /**
+     * Sample level of the sensor clip actually written: [white] (the merge's HDR white), capped so
+     * the file's own noise still spans at least one 16-bit code at black. Dividing by a large white
+     * (a -6 EV bracket frame on a bulb gave 225) otherwise leaves the scene a few dozen codes above
+     * the pedestal: posterized shadows, and a near-black picture in viewers that ignore
+     * BaselineExposure. With noise sigma >= 1 code, quantization adds under 1/12 of the noise
+     * variance. [offsets] = the unscaled NoiseProfile O terms (variance at black, white = 1);
+     * none known keeps [white]. Only normal merges use this: an exposure-bracket merge ([writeStriped]
+     * floatHdr) is written as 32-bit float linear RGB (SampleFormat 3, like darktable / HDRMerge
+     * float output), BlackLevel 0, WhiteLevel 1, samples / white with BaselineExposure, nothing
+     * clipped. Real-tag check 2026-12-03: LibRaw 0.22 and RawTherapee 5.13 render the float file like
+     * the integer one; darktable opens it ~1.8 EV darker (own float defaults).
+     */
+    internal fun fileWhite(white: Float, offsets: DoubleArray?): Float {
+        if (white <= 1f) return 1f
+        val o = offsets?.filter { it.isFinite() && it > 0.0 }?.minOrNull() ?: return white
+        val cap = kotlin.math.sqrt(o) * (QUANTIZATION_SCALE - BLACK_PEDESTAL)
+        return minOf(white.toDouble(), maxOf(1.0, cap)).toFloat()
+    }
 
     /**
      * Shared tags for [write] and [writeStriped]: identical fields for
@@ -253,7 +279,8 @@ object LinearRgbDngWriter {
         provenance: MergeProvenance,
         noiseProfileOverride: DoubleArray?,
         captureTimeMillis: Long?,
-        white: Float = 1f
+        white: Float = 1f,
+        floatHdr: Boolean = false
     ): HeaderFields {
         require(width > 0 && height > 0) { "Linear RGB frame must have positive dimensions" }
         require(metadata.cameraId == provenance.sourceCameraId) {
@@ -277,16 +304,9 @@ object LinearRgbDngWriter {
             ascii(50708, cameraName)
             ascii(50936, "RawLens Camera2 calibration")
             shorts(50713, 1, 1)
-            rationals(50714, doubleArrayOf(BLACK_PEDESTAL.toDouble(), BLACK_PEDESTAL.toDouble(), BLACK_PEDESTAL.toDouble()))
-            // One WhiteLevel per sample channel: the DNG spec fixes this
-            // tag's count to SamplesPerPixel. A single value leaves
-            // LibRaw-based readers with zero per-channel whites, which
-            // crashes channel-normalizing consumers.
-            longs(50717, 65535, 65535, 65535)
             srationals(50721, matrix)
             rationals(50728, neutral)
             shorts(50778, metadata.referenceIlluminant1 ?: 21)
-            if (white > 1f) srationals(50730, doubleArrayOf(kotlin.math.log2(white.toDouble())))
         }
         // A non-positive exposure carries no information; omit rather than
         // write a zero-second tag. Same truthfulness rule as the ISO range.
@@ -320,24 +340,37 @@ object LinearRgbDngWriter {
         // else falls back to the reference model, never to fabrication.
         val mergedProfile = noiseProfileOverride
             ?.takeIf { it.size == 6 && it.all(Double::isFinite) }
-        // Samples scaled by k = 1 / white: variance k^2 (S x + O) at x = x' / k -> S' = k S, O' = k^2 O.
-        fun scaled(p: DoubleArray): DoubleArray {
-            if (white <= 1f) return p
-            val k = 1.0 / white
-            return DoubleArray(p.size) { if (it % 2 == 0) p[it] * k else p[it] * k * k }
-        }
-        if (mergedProfile != null) {
-            fields.doubles(51041, scaled(mergedProfile))
-        } else metadata.cfaPattern?.let { pattern ->
+        val profile = mergedProfile ?: metadata.cfaPattern?.let { pattern ->
             DngNoiseProfile.toRgb(metadata.noiseProfile?.toDoubleArray(), pattern,
                 metadata.blackLevels?.toFloatArray(), metadata.whiteLevel)
-                ?.let { fields.doubles(51041, scaled(it)) }
         }
+        val offsets = profile?.filterIndexed { i, _ -> i % 2 == 1 }?.toDoubleArray()
+        val float32 = floatHdr
+        val fw = if (float32) white else fileWhite(white, offsets)
+        if (float32) {
+            fields.rationals(50714, doubleArrayOf(0.0, 0.0, 0.0))
+            fields.longs(50717, 1, 1, 1)
+        } else {
+            fields.rationals(50714, doubleArrayOf(BLACK_PEDESTAL.toDouble(), BLACK_PEDESTAL.toDouble(), BLACK_PEDESTAL.toDouble()))
+            // One WhiteLevel per sample channel: the DNG spec fixes this
+            // tag's count to SamplesPerPixel. A single value leaves
+            // LibRaw-based readers with zero per-channel whites, which
+            // crashes channel-normalizing consumers.
+            fields.longs(50717, 65535, 65535, 65535)
+        }
+        if (fw > 1f) fields.srationals(50730, doubleArrayOf(kotlin.math.log2(fw.toDouble())))
+        // Samples scaled by k = 1 / white: variance k^2 (S x + O) at x = x' / k -> S' = k S, O' = k^2 O.
+        fun scaled(p: DoubleArray): DoubleArray {
+            if (fw <= 1f) return p
+            val k = 1.0 / fw
+            return DoubleArray(p.size) { if (it % 2 == 0) p[it] * k else p[it] * k * k }
+        }
+        profile?.let { fields.doubles(51041, scaled(it)) }
         // The provenance timestamp is sensor-nanos (monotonic), not wall
         // clock: EXIF dates come only from the saver's wall-clock
         // captureTimeMillis, never from the sensor timebase.
         val exif = DngExifDirectory.fields(metadata, captureTimeMillis)
-        return HeaderFields(fields, exif)
+        return HeaderFields(fields, exif, fw, float32)
     }
 
     /**
@@ -347,12 +380,26 @@ object LinearRgbDngWriter {
      */
     private fun quantizeStrip(
         triplets: FloatArray, offset: Int, pixels: Int, stripBytes: Int,
-        rowSamples: Int = pixels * 3, paddingBytes: Int = 0
+        rowSamples: Int = pixels * 3, paddingBytes: Int = 0, float32: Boolean = false
     ): ByteArray {
         val bytes = ByteArray(stripBytes)
         // Sharded over samples: each sample quantizes independently into
         // disjoint byte pairs, so any worker count emits identical bytes.
         val samples = pixels * 3
+        if (float32) {
+            // 32-bit IEEE float, little endian, no padding (float files are never lossless JPEG).
+            ShardWorkers.forEachShard(samples) { p0, p1 ->
+                for (p in p0 until p1) {
+                    val v = triplets[offset + p]
+                    require(v.isFinite()) { "Linear RGB DNG cannot contain NaN or infinity" }
+                    val b = java.lang.Float.floatToRawIntBits(v)
+                    val o = p * 4
+                    bytes[o] = b.toByte(); bytes[o + 1] = (b shr 8).toByte()
+                    bytes[o + 2] = (b shr 16).toByte(); bytes[o + 3] = (b shr 24).toByte()
+                }
+            }
+            return bytes
+        }
         ShardWorkers.forEachShard(samples) { p0, p1 ->
             var o = p0 * 2 + (p0 / rowSamples) * paddingBytes
             var nextRow = (p0 / rowSamples + 1) * rowSamples

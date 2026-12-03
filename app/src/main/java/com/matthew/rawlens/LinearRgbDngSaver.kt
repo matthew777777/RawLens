@@ -42,7 +42,9 @@ class LinearRgbDngSaver(private val context: Context) {
         captureId: Long = System.currentTimeMillis(),
         gps: GpsLocation? = null,
         noiseProfileOverride: DoubleArray? = null,
-        white: Float = 1f
+        white: Float = 1f,
+        /** Exposure-bracket merge ([MfsrMerge.MfsrResult.hdrBracket]): 32-bit float DNG, full range. */
+        floatHdr: Boolean = false
     ): String {
         require(rgb.capacity() >= Math.multiplyExact(Math.multiplyExact(width, height), 3)) { "RGB buffer too small" }
         val losslessJpeg = context.getSharedPreferences(SettingsBackup.STORE_MAIN, Context.MODE_PRIVATE)
@@ -50,7 +52,7 @@ class LinearRgbDngSaver(private val context: Context) {
         return publish(captureId, metadata.exifOrientation, seekable = losslessJpeg) { out ->
             LinearRgbDngWriter.writeStriped(out, width, height, metadata, provenance, gps,
                 noiseProfileOverride = noiseProfileOverride, captureTimeMillis = captureId, white = white,
-                losslessJpeg = losslessJpeg) { startY, rows, band ->
+                losslessJpeg = losslessJpeg, floatHdr = floatHdr) { startY, rows, band ->
                 val src = rgb.duplicate()
                 src.position(startY * width * 3)
                 src.get(band, 0, rows * width * 3)

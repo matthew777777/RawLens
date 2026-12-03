@@ -545,4 +545,59 @@ class LinearRgbDngWriterTest {
         }
         assertArrayEquals("$message pixels", pa.stripBytes(), pb.stripBytes())
     }
+
+    @Test
+    fun hdrWhiteIsCappedSoFileNoiseSpansOneCode() {
+        // Phone 2026-12-03 lamp bracket (-3/-6 EV): merge white 224.8, merged NoiseProfile O 4.69e-8
+        // (read-noise variance at black, white = 1) -> the file keeps sigma >= 1 code: white ~13.3.
+        val o = doubleArrayOf(4.69e-8, 4.0e-8, 4.7e-8)
+        val w = LinearRgbDngWriter.fileWhite(224.8f, o)
+        val expected = kotlin.math.sqrt(4.0e-8) * (65535 - 4096)
+        assertEquals(expected, w.toDouble(), 1e-3)
+        // A small white (highlight reconstruction) is kept; no noise model keeps the merge's white.
+        assertEquals(2.96f, LinearRgbDngWriter.fileWhite(2.96f, o), 0f)
+        assertEquals(224.8f, LinearRgbDngWriter.fileWhite(224.8f, null), 0f)
+        assertEquals(1f, LinearRgbDngWriter.fileWhite(0.9f, o), 0f)
+    }
+
+
+
+    @Test
+    fun hdrWhiteBeyondIntegerRangeWritesFloat32WithFullRange() {
+        // Gradient over 20 stops (1e-4 .. 200 x the clip): an integer file would clip or posterize.
+        val w = 64; val h = 8; val white = 200f
+        val rgb = FloatArray(w * h * 3) { i -> (1e-4 * Math.pow(2e6, ((i / 3) % w) / (w - 1.0))).toFloat() }
+        val override = doubleArrayOf(1e-5, 4e-12, 1e-5, 4e-12, 1e-5, 4e-12)   // sigma 2e-6 at black -> cap ~0.12
+        val bytes = ByteArrayOutputStream().also {
+            LinearRgbDngWriter.writeStriped(it, w, h, metadata(), provenance(), noiseProfileOverride = override,
+                white = white, losslessJpeg = true, floatHdr = true) { startY, rows, band ->
+                rgb.copyInto(band, 0, startY * w * 3, (startY + rows) * w * 3)
+            }
+        }.toByteArray()
+                val d = parse(bytes)
+        assertEquals(listOf(3, 3, 3), d.shorts(339))   // SampleFormat IEEE float
+        assertEquals(1, d.entry(259).value)          // uncompressed (no lossless JPEG for float)
+        assertEquals(listOf(32, 32, 32), d.shorts(258))
+        val strip = ByteBuffer.wrap(d.stripBytes()).order(ByteOrder.LITTLE_ENDIAN)
+        for (x in listOf(0, w / 2, w - 1)) {
+            assertEquals(rgb[x * 3] * (1f / white), strip.getFloat(x * 12), 0f)   // writer scales by k = 1 / white
+        }
+    }
+
+    @Test
+    fun hdrWhiteDefaultsToIntegerCappedByNoise() {
+        val w = 8; val h = 2
+        val rgb = FloatArray(w * h * 3) { it * 10f }
+        val override = doubleArrayOf(1e-5, 4e-8, 1e-5, 4e-8, 1e-5, 4e-8)   // sigma 2e-4 -> cap 12.29
+        val bytes = ByteArrayOutputStream().also {
+            LinearRgbDngWriter.writeStriped(it, w, h, metadata(), provenance(), noiseProfileOverride = override,
+                white = 200f) { startY, rows, band -> rgb.copyInto(band, 0, startY * w * 3, (startY + rows) * w * 3) }
+        }.toByteArray()
+        val d = parse(bytes)
+        assertEquals(listOf(1, 1, 1), d.shorts(339))
+        val cap = kotlin.math.sqrt(4e-8) * (65535 - 4096)
+        val strip = d.stripBytes()
+        fun sample(i: Int) = (strip[2 * i].toInt() and 0xff) or ((strip[2 * i + 1].toInt() and 0xff) shl 8)
+        assertEquals(LinearRgbDngWriter.quantize((10f / cap).toFloat()), sample(1))
+    }
 }
