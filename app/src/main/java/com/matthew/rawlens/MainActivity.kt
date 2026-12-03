@@ -3947,6 +3947,7 @@ class MainActivity : Activity() {
             refreshScopeContentDescription()
         }
         captureExposureMode = mode
+        onExposureModeChosenForNight(mode)
         val dynamic = dynamicExposureSettings().copy(enabled = mode.usesProgramAe)
         lensPreferences().edit()
             .putInt(KEY_CAPTURE_EXPOSURE_MODE, mode.ordinal)

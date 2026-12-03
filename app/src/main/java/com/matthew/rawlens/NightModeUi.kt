@@ -12,6 +12,8 @@ import android.widget.TextView
  * HOLD STILL overlay timed from the controller's night capture plan.
  */
 private const val KEY_NIGHT_MODE = "night_mode"
+/** Exposure mode (ordinal) active before the NIGHT tile forced PROGRAM; -1 = none. */
+private const val KEY_NIGHT_PREV_MODE = "night_prev_mode"
 /** Per-frame readout/ISP gap added to the countdown estimate. */
 private const val NIGHT_FRAME_OVERHEAD_MS = 40L
 
@@ -21,15 +23,35 @@ internal fun MainActivity.initNightUi(shutter: View) {
     overlay?.shakeSource = { controller.currentShakeRadPerSec() }
     controller.setNightMode(lensPreferences().getBoolean(KEY_NIGHT_MODE, false))
     chip.setOnClickListener {
-        val enabled = !lensPreferences().getBoolean(KEY_NIGHT_MODE, false)
-        lensPreferences().edit().putBoolean(KEY_NIGHT_MODE, enabled).apply()
-        controller.setNightMode(enabled)
+        if (isVideoMode) return@setOnClickListener
+        val prefs = lensPreferences()
+        val enabled = !(prefs.getBoolean(KEY_NIGHT_MODE, false) &&
+            captureExposureMode == CaptureExposureMode.PROGRAM)
+        if (enabled) {
+            // Night lives on PROGRAM: remember where the user came from, then switch.
+            val prev = captureExposureMode
+            prefs.edit()
+                .putInt(KEY_NIGHT_PREV_MODE,
+                    if (prev == CaptureExposureMode.PROGRAM) -1 else prev.ordinal)
+                .putBoolean(KEY_NIGHT_MODE, true)
+                .apply()
+            if (prev != CaptureExposureMode.PROGRAM) applyCaptureExposureMode(CaptureExposureMode.PROGRAM)
+            controller.setNightMode(true)
+        } else {
+            val prevOrdinal = prefs.getInt(KEY_NIGHT_PREV_MODE, -1)
+            prefs.edit().putBoolean(KEY_NIGHT_MODE, false).putInt(KEY_NIGHT_PREV_MODE, -1).apply()
+            controller.setNightMode(false)
+            CaptureExposureMode.entries.getOrNull(prevOrdinal)
+                ?.takeIf { it != CaptureExposureMode.PROGRAM }
+                ?.let { applyCaptureExposureMode(it) }
+        }
         chip.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         // Little pop so the switch reads as a mode change, not a setting.
         shutter.animate().cancel()
         shutter.scaleX = 0.8f; shutter.scaleY = 0.8f
         shutter.animate().scaleX(1f).scaleY(1f).setDuration(220L).start()
-        setStatus(if (enabled) "NIGHT • HOLD STILL WHILE CAPTURING" else "PROGRAM")
+        if (enabled) setStatus("NIGHT • HOLD STILL WHILE CAPTURING")
+        else if (captureExposureMode == CaptureExposureMode.PROGRAM) setStatus("PROGRAM")
         refreshNightUi()
     }
     refreshNightUi()
@@ -39,9 +61,11 @@ internal fun MainActivity.initNightUi(shutter: View) {
 internal fun MainActivity.refreshNightUi() {
     val chip = findViewById<TextView>(R.id.nightQuick) ?: return
     val shutter = findViewById<View>(R.id.shutter) ?: return
-    val available = !isVideoMode && captureExposureMode == CaptureExposureMode.PROGRAM
+    // The tile shows in every photo mode; turning it on switches to PROGRAM.
+    val available = !isVideoMode
+    val inProgram = captureExposureMode == CaptureExposureMode.PROGRAM
     val enabled = lensPreferences().getBoolean(KEY_NIGHT_MODE, false)
-    val night = available && enabled
+    val night = available && inProgram && enabled
     chip.visibility = if (available) View.VISIBLE else View.GONE
     chip.text = if (night) "NIGHT\nON" else "NIGHT\nOFF"
     setQuickTileState(chip, night)
@@ -51,6 +75,18 @@ internal fun MainActivity.refreshNightUi() {
         shutter.contentDescription = if (night) "Capture night photo" else "Capture RAW photo"
     }
     if (!night) findViewById<NightCaptureOverlay>(R.id.nightOverlay)?.stop()
+}
+
+/**
+ * Called when the user picks an exposure mode by hand: leaving PROGRAM turns night off and
+ * forgets the mode to return to (the user's own choice wins).
+ */
+internal fun MainActivity.onExposureModeChosenForNight(mode: CaptureExposureMode) {
+    if (mode == CaptureExposureMode.PROGRAM) return
+    val prefs = lensPreferences()
+    if (!prefs.getBoolean(KEY_NIGHT_MODE, false)) return
+    prefs.edit().putBoolean(KEY_NIGHT_MODE, false).putInt(KEY_NIGHT_PREV_MODE, -1).apply()
+    controller.setNightMode(false)
 }
 
 /**
