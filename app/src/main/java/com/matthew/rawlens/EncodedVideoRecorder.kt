@@ -1704,6 +1704,10 @@ class EncodedVideoRecorder internal constructor(
             ) {
                 builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF)
                 stabOisPolicy = "off"
+            } else if (builder.get(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE) == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON) {
+                // Hidden OIS switched on by HiddenOisProbe (HAL lists only OFF): same reason, turn it off.
+                builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF)
+                stabOisPolicy = "off"
             } else {
                 stabOisPolicy = "none"
             }

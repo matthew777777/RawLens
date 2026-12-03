@@ -505,6 +505,7 @@ class RawCameraController(
     /** Latest repeating AE state; the flash precapture waiter polls this. */
     @Volatile private var lastAeState: Int? = null
     private var oisEnabled = initialOisEnabled
+    private val hiddenOis = HiddenOisProbe(context)
     @Volatile private var aeMeteringMode = initialAeMeteringMode
     @Volatile private var rawZslRequested = initialRawZslEnabled
     @Volatile private var rawZslFrameCount = initialRawZslFrameCount.coerceIn(1, MAX_ZSL_FRAMES)
@@ -914,6 +915,7 @@ class RawCameraController(
             val openCameraId = effectiveRoute.openCameraId
             activePhysicalCameraId = effectiveRoute.physicalCameraId
             characteristics = effectiveRoute.characteristics
+            hiddenOis.bind(id, characteristics)
             supportsDualRaw() // refresh the cached answer for Settings
             if (id == "0") lapisSessionSpec?.let { LapisRootSession.bind(effectiveRoute.characteristics,it) }
             vendorKeyCharacteristics = if (effectiveRoute.physicalCameraId == null) effectiveRoute.characteristics
@@ -2046,7 +2048,9 @@ class RawCameraController(
             Log.i(LOG_TAG, "Session ready (zsl=$rawZslStreaming vf=$rawViewfinderStreaming) camera=$selectedCameraId " +
                 "oisModes=${characteristics?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)?.contentToString()} oisWanted=$oisEnabled " +
                 "physical=$activePhysicalCameraId logicalOisModes=${vendorKeyCharacteristics?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)?.contentToString()} " +
-                "physicalOisRoute=$physicalOisRoute oisPhysicalKey=${runCatching { vendorKeyCharacteristics?.availablePhysicalCameraRequestKeys?.contains(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE) }.getOrNull()}")
+                "physicalOisRoute=$physicalOisRoute oisPhysicalKey=${runCatching { vendorKeyCharacteristics?.availablePhysicalCameraRequestKeys?.contains(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE) }.getOrNull()} " +
+                "oisHidden=${hiddenOis.verdict} oisSent=${oisEnabled && isOisSupported()} oisTrusted=${isOisEnabled()} " +
+                "vendorOisKeys=${vendorOisRequestKeyNames(vendorKeyCharacteristics ?: characteristics)}")
             logAfCapabilities()
             onState(when {
                 xiaomiRaw50Session -> "READY • 50 MP RAW"
@@ -5100,11 +5104,22 @@ class RawCameraController(
     fun isFlashAvailable(): Boolean = lapisSessionSpec?.dcg!=true &&
         characteristics?.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
 
-    fun isOisSupported(): Boolean = characteristics
+    private fun oisAdvertised(): Boolean = characteristics
         ?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
         ?.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON) == true
 
-    fun isOisEnabled(): Boolean = oisEnabled && isOisSupported()
+    /** OIS ON may be requested: advertised by the HAL, or hidden and on trial / confirmed ([HiddenOisProbe]). */
+    fun isOisSupported(): Boolean = oisAdvertised() || hiddenOis.requestable
+
+    /** Vendor request keys that look OIS-related, for logs (finds the vendor switch if the standard key is ignored). */
+    private fun vendorOisRequestKeyNames(chars: CameraCharacteristics?): List<String> =
+        runCatching {
+            chars?.availableCaptureRequestKeys.orEmpty().map { it.name }
+                .filter { it.contains('.') && !it.startsWith("android.") && it.contains("ois", ignoreCase = true) }
+        }.getOrDefault(emptyList())
+
+    /** OIS is on and trusted (advertised, or hidden but confirmed): only then do blur limits relax. */
+    fun isOisEnabled(): Boolean = oisEnabled && (oisAdvertised() || hiddenOis.confirmed)
 
     fun toggleOis() {
         if (!isOnCameraThread()) {
@@ -6548,6 +6563,10 @@ class RawCameraController(
                 cameraAccessReason(failure), if (running) "CONTROL ERROR" else null)
         } catch (failure: IllegalArgumentException) {
             Log.w(LOG_TAG, "Repeating request rejected: ${failure.message}", failure)
+            if (hiddenOis.onRequestRejected(failure.message)) {
+                cameraHandler.post { if (isCurrent(generation)) controlsChanged() }
+                return
+            }
             if (retryPhysicalRouteWithLogicalRequestKeys()) return
             onRepeatingRequestFailed(useRawStream, useRawZsl, useRawHistogram,
                 failure.message ?: "stream combination rejected", "NOT SUPPORTED")
@@ -6590,6 +6609,11 @@ class RawCameraController(
             ) {
                 if (!isCurrent(generation) || requestEpoch != rawZslRequestEpoch) return
                 diagnostics.result(request, result)
+                if (hiddenOis.onResult(
+                        request.get(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE) == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON,
+                        (pinnedSensorResult(result) ?: result).get(CaptureResult.LENS_OPTICAL_STABILIZATION_MODE))) {
+                    cameraHandler.post { if (isCurrent(generation)) controlsChanged() }
+                }
                 val physical = pinnedSensorResult(result)
                 fun <T> sensor(key: CaptureResult.Key<T>): T? = physical?.get(key) ?: result.get(key)
                 if (pinnedPhysicalRoute && latestPreviewResult == null) {
@@ -6728,6 +6752,11 @@ class RawCameraController(
                 request: CaptureRequest,
                 failure: CaptureFailure
             ) {
+                if (isCurrent(generation) && requestEpoch == rawZslRequestEpoch && hiddenOis.onFailure(
+                        request.get(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE) == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON,
+                        failure.reason)) {
+                    cameraHandler.post { if (isCurrent(generation)) controlsChanged() }
+                }
                 val includesRaw = rawSurface != null && request.tag == true
                 if (isCurrent(generation) && includesRaw &&
                     requestEpoch == rawZslRequestEpoch
