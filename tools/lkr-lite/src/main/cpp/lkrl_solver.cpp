@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <fstream>
 #include <chrono>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <cstdio>
@@ -183,6 +184,12 @@ static const uint32_t lkr_resid_cubic[] = {
 static const uint32_t upfine[] = {
 #include "upfine.inc"
 };
+static const uint32_t finelk[] = {
+#include "finelk.inc"
+};
+static const uint32_t perpix[] = {
+#include "perpix.inc"
+};
 static const uint32_t rescue_e[] = {
 #include "rescue_e.inc"
 };
@@ -224,6 +231,8 @@ struct DctPush {   // = lkr_solver.cpp DctPush
   float chroma_norm;             // 1: colour thresholds in the colour channel's own noise units
   float grain_tilt;              // grain mode: coarse-vs-fine threshold tilt (log units)
   float grain_sub;               // grain mode: > 0 = detail-keeping subtraction gain, beta (dct_x.glsl)
+  float wien2;                   // coloured-noise luma Wiener: k^2 (0 = off), shape at iw float offset sho
+  int32_t sho;
 };
 
 // float -> IEEE half, round to nearest even (frames: normalised raw, |x| < 65504).
@@ -292,7 +301,11 @@ static std::vector<float> HdrFillReference(const float* frames, int K, int h, in
           }
         if (!ok) continue;
         const double ek = std::max(double(e[size_t(k)]), 1e-3), yy = std::max(v, 0.0);
-        if (self_clip && v < 0.9 * ref_clip - 3.0 * std::sqrt(std::max(na * yy / ek + nb / (ek * ek), 0.0))) continue;
+        // Flicker / motion rule for BRACKET frames only. A same-exposure frame darker than the reference's clip
+        // is a normal burst sample (a glint only the reference caught on a moving car): skipping those left the
+        // glint "unfilled" and the white fill drew white dots with dark rims (33TJ taxi, 2026-12-02).
+        if (self_clip && std::fabs(ek - 1.0) > 1e-3 &&
+            v < 0.9 * ref_clip - 3.0 * std::sqrt(std::max(na * yy / ek + nb / (ek * ek), 0.0))) continue;
         const double wk = (na * yy + nb) / std::max(na * yy / ek + nb / (ek * ek), 1e-20);
         sw += wk; sv += wk * v;
       }
@@ -350,7 +363,7 @@ bool solve6(double A[6][6], double b[6], double x[6]) {   // Gaussian eliminatio
 LiteSolver::LiteSolver(Gpu* gpu) : gpu_(gpu) {
   if (!gpu_ || !gpu_->ok()) return;
   LKRL_PIPE(resid, 6); LKRL_PIPE(werr, 3); LKRL_PIPE(wavg, 2); LKRL_PIPE(wminh, 3); LKRL_PIPE(wminv, 5);
-  LKRL_PIPE(adj, 7); LKRL_PIPE(adj_s1, 7); LKRL_PIPE(adj_s2, 7); LKRL_PIPE(edgeshift, 3); LKRL_PIPE(cdupd, 5); LKRL_PIPE(cdrow, 3); LKRL_PIPE(le_tensor, 2); LKRL_PIPE(le_blur, 2); LKRL_PIPE(le_apply, 3); LKRL_PIPE(dln_apply, 3); LKRL_PIPE(axn_apply, 3); LKRL_PIPE(gcf_apply, 3); LKRL_PIPE(canc_apply, 5); LKRL_PIPE(rcd_start, 4); LKRL_PIPE(prior_conv, 4); LKRL_PIPE(zupd, 4); LKRL_PIPE(jac, 6); LKRL_PIPE(jacblk, 6); LKRL_PIPE(solveblk, 3); LKRL_PIPE(gstats, 3); LKRL_PIPE(wguide, 5); LKRL_PIPE(wvalid, 5);
+  LKRL_PIPE(adj, 7); LKRL_PIPE(adj_s1, 7); LKRL_PIPE(adj_s2, 7); LKRL_PIPE(edgeshift, 3); LKRL_PIPE(cdupd, 5); LKRL_PIPE(cdrow, 3); LKRL_PIPE(le_tensor, 2); LKRL_PIPE(le_blur, 2); LKRL_PIPE(le_apply, 3); LKRL_PIPE(dln_apply, 3); LKRL_PIPE(axn_apply, 3); LKRL_PIPE(gcf_apply, 3); LKRL_PIPE(canc_apply, 6); LKRL_PIPE(rcd_start, 4); LKRL_PIPE(prior_conv, 4); LKRL_PIPE(zupd, 4); LKRL_PIPE(jac, 6); LKRL_PIPE(jacblk, 6); LKRL_PIPE(solveblk, 3); LKRL_PIPE(gstats, 3); LKRL_PIPE(wguide, 5); LKRL_PIPE(wvalid, 5);
 #define LKRL_KPIPE(name, nb) name##_ = gpu_->pipeline(spv::name, sizeof(spv::name), nb, sizeof(KPush))
   LKRL_KPIPE(kresid, 6); LKRL_KPIPE(ktdet, 4); LKRL_KPIPE(kth, 5); LKRL_KPIPE(kt, 6); LKRL_KPIPE(ktv, 8);
   LKRL_KPIPE(ktd, 8); LKRL_KPIPE(kguide, 6); LKRL_KPIPE(kminh, 3); LKRL_KPIPE(kmin, 5);
@@ -379,7 +392,7 @@ std::string LiteSolver::profileNames() const {
       {&ktdet_, "lkr_weight_tdet"}, {&kth_, "lkr_weight_th"}, {&kt_, "lkr_weight_t"}, {&ktv_, "lkr_weight_tv"},
       {&ktd_, "lkr_weight_td"}, {&kguide_, "lkr_weight_guide"}, {&kminh_, "lkr_weight_minh"}, {&kmin_, "lkr_weight_min"},
       {&kdy_, "dct_y"}, {&kdu_, "dct_u"}, {&kdv_, "dct_v"}, {&kdyo_, "dct_y_old"}, {&kduo_, "dct_u_old"}, {&kdvo_, "dct_v_old"}, {&kdyuv_, "dct_yuv"},
-      {&hyb_, "hyb"}, {&adjwg_, "adj_wg"}, {&fin_, "fin"}, {&edgeshift_, "edgeshift"}, {&cdupd_, "cdupd"}, {&cdrow_, "cdrow"}, {&le_tensor_, "le_tensor"}, {&le_blur_, "le_blur"}, {&le_apply_, "le_apply"}, {&dln_apply_, "dln_apply"}, {&axn_apply_, "axn_apply"}, {&gcf_apply_, "gcf_apply"}, {&canc_apply_, "canc_apply"}, {&rcd_start_, "rcd_start"}, {&prior_conv_, "prior_conv"}, {&upfine_, "upfine"}, {&local_search_, "local_search"}, {&rescue_e_, "rescue_e"}, {&rescue_apply_, "rescue_apply"}};
+      {&hyb_, "hyb"}, {&adjwg_, "adj_wg"}, {&fin_, "fin"}, {&edgeshift_, "edgeshift"}, {&cdupd_, "cdupd"}, {&cdrow_, "cdrow"}, {&le_tensor_, "le_tensor"}, {&le_blur_, "le_blur"}, {&le_apply_, "le_apply"}, {&dln_apply_, "dln_apply"}, {&axn_apply_, "axn_apply"}, {&gcf_apply_, "gcf_apply"}, {&canc_apply_, "canc_apply"}, {&rcd_start_, "rcd_start"}, {&prior_conv_, "prior_conv"}, {&upfine_, "upfine"}, {&finelk_, "finelk"}, {&perpix_, "perpix"}, {&local_search_, "local_search"}, {&rescue_e_, "rescue_e"}, {&rescue_apply_, "rescue_apply"}};
   for (const auto& n : names) {
     std::snprintf(b, sizeof(b), "%s%s=%p", out.empty() ? "" : " ", n.second, static_cast<const void*>(n.first));
     out += b;
@@ -390,7 +403,7 @@ std::string LiteSolver::profileNames() const {
 LiteSolver::~LiteSolver() {
   if (!gpu_ || !gpu_->ok()) return;
   gpu_->destroy(local_search_);
-  for (Pipeline* q : {&ne_zupd_, &upfine_, &rescue_e_, &rescue_apply_, &adj_cubic_, &jac_cubic_, &jacblk_cubic_, &kresid_cubic_}) if (q->pipe) gpu_->destroy(*q);
+  for (Pipeline* q : {&ne_zupd_, &upfine_, &finelk_, &perpix_, &rescue_e_, &rescue_apply_, &adj_cubic_, &jac_cubic_, &jacblk_cubic_, &kresid_cubic_}) if (q->pipe) gpu_->destroy(*q);
   for (Entry& e : cache_) gpu_->free(e.buf);
   for (Entry& e : dcache_) gpu_->free(e.buf);
   for (Entry& e : fcache_) gpu_->free(e.buf);
@@ -468,7 +481,20 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
   }
 
   const int nbf = ((w + 7) / 8) * ((h + 7) / 8);   // 8 px field for the merge (local_fine)
-  const bool fine = prm.local_fine && !dense_path && LB == 16 && K > 1;
+  // Sub-pixel 8 px refinement of the merge field (finelk.comp). LKRL_FINELK=0: the resampled 16 px field (old),
+  // and the 8 px field only where the tile preparation measured own offsets.
+  static const bool finelk_env = !(std::getenv("LKRL_FINELK") && std::getenv("LKRL_FINELK")[0] == '0');
+  const bool finelk_hdr = std::any_of(prm.exposure.begin(), prm.exposure.end(), [](float e) { return std::fabs(e - 1.0f) > 1e-3f; });
+  // Only on tiles where the tile preparation measured local motion (prm.local_fine: foliage, movers). On rigid
+  // tiles the 16 px field fits within noise and the refinement fitted template bias instead (align bench shake_2
+  // 0.07 -> 0.10 px, repeat_2 2x -3.5 dB, gated or not). LKRL_FINELK_ALL=1: every tile (night_motion 2x 0.63 -> 0.46).
+  static const bool finelk_all = std::getenv("LKRL_FINELK_ALL") && std::getenv("LKRL_FINELK_ALL")[0] == '1';
+  const bool finelk_want = finelk_env && !finelk_hdr && !prm.direct_rgb && prm.fine_allowed;
+  const bool fine = (prm.local_fine || (finelk_want && finelk_all)) && !dense_path && LB == 16 && K > 1;
+  const bool finelk_on = fine && finelk_want;
+  // Per-pixel choice among the 8 px field and its 4 nodes after the last finelk pass (perpix.comp). LKRL_PERPIX=0: off.
+  static const bool perpix_env = !(std::getenv("LKRL_PERPIX") && std::getenv("LKRL_PERPIX")[0] == '0');
+  const bool perpix_on = finelk_on && perpix_env;
   bool fine_pending = fine;
   // Buffers persist per solver (one per worker) and are reused while the tile size matches:
   // per-tile allocation cost 3.4 s summed on Mali for a 63-tile 1x merge.
@@ -485,7 +511,10 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
     return en.buf;
   };
   Buffer &y = buf((nLR + 1) / 2 * 4), &pb = buf(size_t(K) * 24, true),
-         &db = buf(dense_path ? dense.size() * sizeof(float) : size_t(K) * std::max(nb, fine ? nbf : 0) * 8, true);
+         &db = buf(dense_path ? dense.size() * sizeof(float)
+                              : std::max(size_t(K) * std::max(nb, fine ? nbf : 0) * 8, perpix_on ? nLR * 12 : size_t(0)), true);
+  Buffer &dpp_own = buf(perpix_on && !(prm.lkr_weights && prm.guide > 0.0f && !(h & 1) && !(w & 1)) ? nLR * 12 : 16);
+  Buffer &fms = buf(finelk_on ? size_t(K) * nbf * 4 : 16);   // finelk block misfit
   // 1x merge on summed normal equations (nes.comp / ne_apply.comp / ne_zupd.comp). Default since 2026-11-26
   // (96-101 dB vs the adjoint scatter, phone 1x ~-3 s); LKRL_NE=0 = the scatter path.
   static const bool ne_env = !(std::getenv("LKRL_NE") && std::atoi(std::getenv("LKRL_NE")) == 0);
@@ -507,8 +536,17 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
   Buffer &gm = buf(guide ? nLR * 4 : 16), &gv = buf(guide ? size_t(h) * w * 4 : 16);
   const bool lkw = prm.lkr_weights && guide;
   const size_t kb = lkw ? nLR * 4 : 16;
-  Buffer &rrt = buf(kb), &rwt2 = buf(lkw ? nLR * 16 : 16), &wvt2 = buf(kb), &tdetb = buf(kb), &wtr = buf(kb);
-  Buffer &kebuf = buf(kb), &wrawb = buf(kb), &wl = buf(kb), &s3 = buf(kb), &s4 = buf(kb), &s5 = buf(kb);
+  Buffer &rrt = buf(kb), &rwt2 = buf(lkw ? nLR * 16 : 16), &wvt2 = buf(kb), &tdetb = buf(kb);
+  Buffer &kebuf = buf(kb), &wrawb = buf(kb), &wl = buf(kb), &s3 = buf(kb), &s4 = buf(kb);
+  // Memory (2026-12-03, bit-identical): weight_th rewrites all of rwt2 (16 B per sample) at the start of every weight
+  // chain and only weight_t / weight_tv read it, so it also holds weight_min's unused validity output and the per-pixel
+  // field before its copy to db (-55 MB per worker at 1x with the refinement on).
+  // LKRL_ALIAS=0: separate buffers (A/B).
+  static const bool alias = !(std::getenv("LKRL_ALIAS") && std::getenv("LKRL_ALIAS")[0] == '0');
+  // weight_th is the only reader of the motion-gate term (tdetb), weight_t the first writer of wtr.
+  Buffer &wtr = alias ? tdetb : buf(kb);
+  Buffer &s5 = lkw && alias ? rwt2 : buf(kb);
+  Buffer &dpp = lkw && alias ? rwt2 : (alias ? dpp_own : buf(perpix_on ? nLR * 12 : 16));
   Buffer &blk = buf(size_t(std::max(K - 1, 1)) * nb * 5 * 4), &dtmp = buf(size_t(K) * nb * 8);
   Buffer& dvb = buf(nHR * 4);   // merge-step divisor, recomputed when the coverage changes
   Buffer& zstart = buf(cavg >= 2 ? nHR * 4 : 16);
@@ -621,9 +659,14 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
     std::memcpy(pb.map, p.data(), p.size() * 4);
     std::memcpy(db.map, dloc.data(), dloc.size() * 4);
     if (fine) {
-      std::memcpy(fxb.map, prm.local_fine, size_t(K) * nbf * 8);
+      if (prm.local_fine) std::memcpy(fxb.map, prm.local_fine, size_t(K) * nbf * 8);
+      else std::fill_n(fxb.as<float>(), size_t(K) * nbf * 2, 1e9f);   // no own offsets: upfine resamples the 16 px field
       if (!upfine_.pipe) upfine_ = gpu_->pipeline(spv::upfine, sizeof(spv::upfine), 3, sizeof(Push));
       if (!upfine_.pipe) return fail("upfine pipeline");
+      if (finelk_on && !finelk_.pipe) finelk_ = gpu_->pipeline(spv::finelk, sizeof(spv::finelk), 6, sizeof(Push));
+      if (finelk_on && !finelk_.pipe) return fail("finelk pipeline");
+      if (perpix_on && !perpix_.pipe) perpix_ = gpu_->pipeline(spv::perpix, sizeof(spv::perpix), 6, sizeof(Push));
+      if (perpix_on && !perpix_.pipe) return fail("perpix pipeline");
     }
   }
   // HDR bracket: the start images demosaic the reference with its clipped samples filled from the
@@ -966,6 +1009,14 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
   }
   local_search_pending = local_search_pending && local_search_.pipe;
   int trace_j = 0;
+  // Default bit 0 only (the start pass against z0), 2026-12-03: the passes against the merged z (bits 2, 3) misfit
+  // the moving car's plate text in 184641 at 2x (fine detail 0.132 HEAD -> 0.109; bit 0 only 0.131) with the same
+  // frame count. Align bench (14 scenes): textured EPE mean 0.828 -> 0.835 px at 2x (foliage 0.27 -> 0.31, off 0.52),
+  // psnr 44.78 -> 44.81, sharp_texture 0.912 -> 0.915. LKRL_FINELK_AT=13 = all three passes.
+  static const int finelk_at = std::getenv("LKRL_FINELK_AT") ? std::atoi(std::getenv("LKRL_FINELK_AT")) : 1;
+  int merges_done = 0;
+  int finelk_last = -1;   // highest merge count with a finelk pass
+  for (int b = 0; b < std::min(n_merge, 31); ++b) if ((finelk_at >> b) & 1) finelk_last = b;
   trace("schedule.txt",sched.data(),sched.size());
   trace("affine-initial.f32",pb.map,size_t(K)*24);
   const size_t field_bytes = dense_path ? nLR * 2 * sizeof(float) : size_t(K) * nb * 8;
@@ -993,6 +1044,42 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
         weights_stale = true;
         fine_pending = false;
       }
+      // Own sub-pixel offset per 8 px block (finelk.comp). fxb (upfine's input) is free by then. Against the start
+      // alone, its demosaic interpolation bias moved rigid textured scenes 0.05 -> 0.07 px; after two merges alone,
+      // foliage kept less of its gain (merged z is softened where leaves sway).
+      // Runs at the merge counts in LKRL_FINELK_AT (bit n = before merge step n; default 0, 2, 3): first against the
+      // single-frame start (sharp where leaves sway: the large corrections; only blocks that misfit), then against
+      // the multi-frame estimate after two and three merges (no single-frame demosaic bias: rigid precision).
+      // Align bench, textured median px (old field -> this): foliage 0.55-0.60 -> 0.31-0.39, person 0.09-0.12 ->
+      // 0.09-0.11, vehicle_2 0.050 -> 0.053-0.062; foliage background 0.47-0.60 -> 0.20-0.29; psnr up to +1.1 dB.
+      if (finelk_on && !fine_pending && merges_done < 31 && ((finelk_at >> merges_done) & 1)) {
+        Push fq = q;
+        fq.tau = merges_done == 0 ? 2.0f : 1.0f + 1.0f / float(K);   // template noise: single frame vs K-frame merge
+        static const int finelk_gate = std::getenv("LKRL_FINELK_GATE") ? std::atoi(std::getenv("LKRL_FINELK_GATE")) : 0;
+        fq.mode = (merges_done == 0 || finelk_gate) ? 1 : 0;          // only blocks the field does not fit within noise
+        static const bool finelk_bic = !(std::getenv("LKRL_FINELK_BIC") && std::getenv("LKRL_FINELK_BIC")[0] == '0');
+        fq.rpow = finelk_bic ? 1.0f : 0.0f;                           // acceptance: BIC (2 ln n) vs AIC (4)
+        static const bool finelk_scale = !(std::getenv("LKRL_FINELK_SCALE") && std::getenv("LKRL_FINELK_SCALE")[0] == '0');
+        fq.robk = finelk_scale ? 1.0f : 0.0f;
+        const VkDescriptorSet fset = gpu_->set(finelk_, {merges_done == 0 ? &z0 : &z, &y, &pb, &db, &fxb, &fms});
+        if (finelk_scale) { Push sq = fq; sq.mode = 3; gpu_->dispatch(finelk_, fset, &sq, div_up(uint32_t(K * nbf), 64)); }
+        gpu_->dispatch(finelk_, fset, &fq, div_up(uint32_t(K * nbf), 64));
+        gpu_->copy(fxb, db, size_t(K) * nbf * 8);
+        weights_stale = true;
+        if (std::getenv("LKRL_FINELK_LOG")) std::fprintf(stderr, "finelk before merge step %d (%c)\n", merges_done, c);
+        if (perpix_on && merges_done == finelk_last) {   // last finelk pass: per-pixel field for the remaining merges
+          Push pq = q;
+          pq.tau = merges_done == 0 ? 2.0f : 1.0f + 1.0f / float(K);
+          static const int pp_r = std::getenv("LKRL_PERPIX_R") ? std::atoi(std::getenv("LKRL_PERPIX_R")) : 2;
+          static const int pp_soft = std::getenv("LKRL_PERPIX_SOFT") ? std::atoi(std::getenv("LKRL_PERPIX_SOFT")) : 1;
+          pq.LB = pp_r; pq.mode = pp_soft;
+          pq.robk = fq.robk;   // fms holds this template's misfit (the stats pass above)
+          gpu_->dispatch(perpix_, gpu_->set(perpix_, {merges_done == 0 ? &z0 : &z, &y, &pb, &db, &dpp, &fms}), &pq, div_up(uint32_t(size_t(K) * ((h + 1) / 2) * ((w + 1) / 2)), 64));   // one thread per Bayer cell
+          gpu_->copy(dpp, db, nLR * 12);
+          q.LB = 1; kq.kOff = 1;
+        }
+      }
+      ++merges_done;
       // Reference-only tests can reject static detail whose Bayer alias changes with sampling phase.
       // Probe all aligned frames with a 1x merge and restore weight only where both the frame and
       // the reference agree with the probe throughout the neighbourhood (rescue_e / rescue_apply).
@@ -1013,7 +1100,7 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
       wvalid_skip = false;
       if (rescue_now) {
         rescued = true;
-        if (!rescue_e_.pipe) rescue_e_ = gpu_->pipeline(spv::rescue_e, sizeof(spv::rescue_e), 4, sizeof(Push));
+        if (!rescue_e_.pipe) rescue_e_ = gpu_->pipeline(spv::rescue_e, sizeof(spv::rescue_e), 5, sizeof(Push));
         if (!rescue_apply_.pipe) rescue_apply_ = gpu_->pipeline(spv::rescue_apply, sizeof(spv::rescue_apply), 5, sizeof(Push));
         if (!rescue_e_.pipe || !rescue_apply_.pipe) return fail("rescue pipelines");
         if (!rvm) {   // s4 keeps LK-R's weights, s3 the support (both free between weight refreshes).
@@ -1064,7 +1151,9 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
         // Exposure-normalised residuals need a per-frame noise model before using this test.
         pe.rpow = s == 2 && !hdr ? alias_tolerance : 0.0f;
         const uint32_t tx = div_up(uint32_t(w), 16), ty = div_up(uint32_t(h), 16);
-        gpu_->dispatch(rescue_e_, gpu_->set(rescue_e_, {&r, &vm, &y, &s3}), &pe, tx, ty, uint32_t(K));
+        static const bool rescue_skip = !(std::getenv("LKRL_RESCUE_SKIP") && std::getenv("LKRL_RESCUE_SKIP")[0] == '0');
+        pe.scale = rescue_skip ? 1.0f : 0.0f;
+        gpu_->dispatch(rescue_e_, gpu_->set(rescue_e_, {&r, &vm, &y, &s3, rvm ? &wl : &s4}), &pe, tx, ty, uint32_t(K));
         gpu_->dispatch(rescue_apply_, gpu_->set(rescue_apply_, {&s3, rvm ? &wl : &s4, &pb, &db, &wl}), &q, tx, ty, uint32_t(K));   // in place: own sample only
         if (std::getenv("LKRL_RESCUE_LOG")) {
           if (!submit()) return fail("rescue log");
@@ -1519,7 +1608,7 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
       cq.LB = int(envf("LKRL_CANC_R", 3.0f)); cq.clip = envf("LKRL_CANC_K", 3.0f);
       const uint32_t ggx = div_up(uint32_t(W), 16), ggy = div_up(uint32_t(H), 16);
       if (weights_stale) weights();   // final per-sample weights -> frames used per pixel
-      VkDescriptorSet cS = gpu_->set(canc_apply_, {&hybO, &z0, &cA, &cB, &wt});
+      VkDescriptorSet cS = gpu_->set(canc_apply_, {&hybO, &z0, &cA, &cB, &wt, &fx});
       for (int m = 0; m < 3; ++m) { cq.mode = m; gpu_->dispatch(canc_apply_, cS, &cq, ggx, ggy); }
     }
     hyb_done = true;
@@ -1628,7 +1717,8 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
   // pixels are at least the shortest frame's clip: set them clipped (all planes) so the finish turns
   // them neutral white like any clipped area. Mask = reference samples that clipped themselves and no
   // frame filled (HdrFillReference).
-  if (!ref_fused.empty()) {
+  static const bool hdr_fill_off = std::getenv("LKRL_HDR_FILL") && std::getenv("LKRL_HDR_FILL")[0] == '0';
+  if (!ref_fused.empty() && !hdr_fill_off) {
     const float cl = HalfRound(prm.clip);
     // Soft: strength f = clamp(2 x binomial 3 x 3 of the mask) (often only the green sites of a lamp clip:
     // the raw mask is a checkerboard; a hard fill gave a dotted / jagged line). z = max(z, f x white),
@@ -1653,10 +1743,18 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
         const float fy = std::clamp((Y + 0.5f) / s - 0.5f, 0.0f, float(h - 1)), fx = std::clamp((X + 0.5f) / s - 0.5f, 0.0f, float(w - 1));
         const int y0 = int(fy), x0 = int(fx), y1 = std::min(y0 + 1, h - 1), x1 = std::min(x0 + 1, w - 1);
         const float ay = fy - y0, ax = fx - x0;
-        const float st = (1 - ay) * ((1 - ax) * f[size_t(y0) * w + x0] + ax * f[size_t(y0) * w + x1]) +
+        float st = (1 - ay) * ((1 - ax) * f[size_t(y0) * w + x0] + ax * f[size_t(y0) * w + x1]) +
                          ay * ((1 - ax) * f[size_t(y1) * w + x0] + ax * f[size_t(y1) * w + x1]);
         if (st <= 0.0f) continue;
         const size_t q = size_t(Y) * W + X;
+        // Lift only as far as the solve fell below the clip (33TJ sunset, 2026-12-02): where the solved
+        // pixel already sits at the clip (the sun's rim, data from the reference itself) a full neutral fill
+        // made the area all-clipped, the finish lifted it to one flat level and drew a hard-edged blob.
+        // Lamps pulled down to ~1/4 of white still get the full fill; continuous in z, so no edge.
+        const float zmax = std::max({zo[q], zo[HWp + q], zo[2 * HWp + q]});
+        const float pulled = std::clamp((cl - zmax) / (0.25f * cl), 0.0f, 1.0f);
+        st *= pulled;
+        if (st <= 0.0f) continue;
         // neutral after white balance (equal camera RGB turned magenta); G reaches the clip mark at st = 1
         for (int c = 0; c < 3; ++c) zo[c * HWp + q] = std::max(zo[c * HWp + q], st * v * prm.wb[1] / std::max(prm.wb[c], 1e-3f));
       }
@@ -1863,7 +1961,7 @@ bool LiteSolver::denoiseDct(const std::vector<float>& fit, int H, int W, const L
   };
   const size_t nHR = size_t(H) * W * 3;
   if (prm.dct_fallback && noise_scale && noise_scale->size() == size_t(H) * W &&
-      prm.dct_grain <= 0.0f && !prm.dct_chroma_all &&
+      prm.dct_grain <= 0.0f && !prm.dct_chroma_all && prm.dct_wiener <= 0.0f &&
       std::none_of(noise_scale->begin(), noise_scale->end(), [](float value) { return value > 1.0f; })) {
     *x_out = fit;
     return true;
@@ -1883,7 +1981,7 @@ bool LiteSolver::denoiseDct(const std::vector<float>& fit, int H, int W, const L
   };
   if (H < 8 || W < 8 || (H & 3) || (W & 3)) return fail("dct needs H, W >= 8 and divisible by 4");
   const int ny = (H - 8) / 4 + 1, nx = (W - 8) / 4 + 1;
-  Buffer &z = buf(nHR * 4), &xb = buf(nHR * 4, true), &dns = buf(size_t(H) * W * 4), &diw = buf(size_t(H + W + 8) * 4),
+  Buffer &z = buf(nHR * 4), &xb = buf(nHR * 4, true), &dns = buf(size_t(H) * W * 4), &diw = buf(size_t(((H + W + 8 + 3) & ~3) + 64) * 4),
          &dnv = buf(size_t(ny) * nx * 4);
   for (const auto& entry : dcache_) if (!entry.buf.map) return fail("dct buffers");
   std::memcpy(z.map, fit.data(), nHR * 4);
@@ -1899,9 +1997,28 @@ bool LiteSolver::denoiseDct(const std::vector<float>& fit, int H, int W, const L
   axis(H, ny, iw);
   axis(W, nx, iw + H);
   const bool hns = noise_scale && noise_scale->size() == size_t(H) * W;
-  if (hns && prm.dct_fallback) {   // only the noise left by lost frames: sqrt(max(ns^2 - 1, 0))
+  if (hns && prm.dct_fallback) {
     float* d = dns.as<float>();
-    for (size_t i = 0; i < size_t(H) * W; ++i) d[i] = std::sqrt(std::max((*noise_scale)[i] * (*noise_scale)[i] - 1.0f, 0.0f));
+    static const int even = std::getenv("LKRL_EVEN") ? std::atoi(std::getenv("LKRL_EVEN")) : 1;
+    if (!even) {   // old: only the noise left by lost frames relative to a full merge, sqrt(max(ns^2 - 1, 0))
+      for (size_t i = 0; i < size_t(H) * W; ++i) d[i] = std::sqrt(std::max((*noise_scale)[i] * (*noise_scale)[i] - 1.0f, 0.0f));
+    } else {
+      // Grain evening (rawr rx_even, 2026-12-02): remove the noise above a FULL merge's level, not above 1.
+      // m = ns^2 (variance vs an equal-exposure full merge, 0.8 = all frames). An HDR bracket's long frames
+      // take static areas well below that (m_full = 0.8 K / sum e^2, 33TJ 0.29), so moving people kept the
+      // reference's m ~ 1-8 untouched next to clean ground. A local "clean neighbours" minimum (first try)
+      // failed on large movers: inside the woman of 33TJ (~800 px at 2x) every neighbour was as noisy.
+      // Normal bursts: tol x m_full = 1 = the old rule.
+      static const float tol = std::getenv("LKRL_EVEN_TOL") ? float(std::atof(std::getenv("LKRL_EVEN_TOL"))) : 1.25f;
+      double se = 0;
+      for (float e : prm.exposure) se += double(e) * e;
+      const float mfull = prm.exposure.empty() || se <= 0 ? 0.8f : float(0.8 * prm.exposure.size() / se);
+      const float mt = tol * std::max(mfull, 0.09f);   // 0.09 = ns floor 0.3 squared
+      for (size_t i = 0; i < size_t(H) * W; ++i) {
+        const float m = (*noise_scale)[i] * (*noise_scale)[i];
+        d[i] = std::sqrt(std::max(m - mt, 0.0f));
+      }
+    }
   } else if (hns) std::memcpy(dns.map, noise_scale->data(), size_t(H) * W * 4);
   const float denom = prm.noise_a * 0.18f + prm.noise_b;
   // Measured merged noise (2026-11-17): sigma/sqrt(K) under-reads Lite's real merged noise ~3x on
@@ -1916,22 +2033,30 @@ bool LiteSolver::denoiseDct(const std::vector<float>& fit, int H, int W, const L
     const size_t HW = size_t(H) * W;
     const float la = denom > 0 ? prm.noise_a / denom : 0.0f, lb = denom > 0 ? prm.noise_b / denom : 1.0f;
     const float s2 = prm.dct_sigma * prm.dct_sigma;
-    std::vector<float> rr;
+    std::vector<float> rr, rl;   // rl: blocks with lost frames, variance divided by their mean ns^2
     for (int by = 0; by + 8 <= H; by += 8)
       for (int bx = 0; bx + 8 <= W; bx += 8) {
-        double sm = 0, sq = 0; bool lostb = false;
+        double sm = 0, sq = 0, n2 = 0; bool lostb = false;
         for (int y = by; y < by + 8; ++y)
           for (int x = bx; x < bx + 8; ++x) {
             const size_t i = size_t(y) * W + x;
-            if (hns && (*noise_scale)[i] > 1.0f) lostb = true;
+            const float ns = hns ? (*noise_scale)[i] : 1.0f;
+            if (ns > 1.0f) lostb = true;
+            n2 += double(std::max(ns, 1.0f)) * std::max(ns, 1.0f);
             const double v = 0.25 * (zz[i] * prm.wb[0] + zz[2 * HW + i] * prm.wb[2]) + 0.5 * zz[HW + i] * prm.wb[1];
             sm += v; sq += v * v;
           }
-        if (lostb) continue;
         const double m = sm / 64, var = std::max(sq / 64 - m * m, 0.0) * 64.0 / 63.0;
         const double mv = s2 * std::max(la * std::max(m, 0.0) + lb, 0.0);
-        if (mv > 0) rr.push_back(float(var / mv));
+        if (!(mv > 0)) continue;
+        if (lostb) rl.push_back(float(var / (mv * n2 / 64.0)));
+        else rr.push_back(float(var / mv));
       }
+    // A tile whose blocks all lost frames (moving water, people) used to fall back to gain 1 while its
+    // neighbours measured ~16: rectangles of noisy next to smooth (0006_20160721_193344_227 river,
+    // "lower half noisy, upper half heavily denoised", 2026-12-02). Measure it on the lost blocks with
+    // their known extra noise (ns^2) instead, so every tile follows the same measured merged noise.
+    if (rr.size() < 16) rr.insert(rr.end(), rl.begin(), rl.end());
     if (rr.size() >= 16) {
       const size_t k = size_t(qf * (rr.size() - 1));
       std::nth_element(rr.begin(), rr.begin() + k, rr.end());
@@ -1941,7 +2066,71 @@ bool LiteSolver::denoiseDct(const std::vector<float>& fit, int H, int W, const L
       // Cap: a tile with no flat block cannot be measured (texture reads as noise); 16 = 4x the model sigma.
       noise_gain = std::min(std::max(rr[k] / pq, 1.0f), 16.0f);
     }
-    if (std::getenv("LKRL_NGAIN_LOG")) std::fprintf(stderr, "dct noise gain %.2f (%zu blocks)\n", noise_gain, rr.size());
+    if (std::getenv("LKRL_NGAIN_LOG")) std::fprintf(stderr, "dct noise gain %.2f (%zu blocks) sigma %.3g\n", noise_gain, rr.size(), prm.dct_sigma);
+  }
+  // Coloured-noise luma Wiener: per-coefficient noise spectrum of THIS tile's merged luma, in units of the
+  // push's sigma2 x level (so the shader's threshold is k^2 x sigma2 x level x shape[j][r]). Blocks: 8x8 on
+  // an 8 px grid, no lost frames, ranked by their LOW-frequency AC energy (u + v = 1..3) only, so the
+  // lowest 10 % are flat without biasing the high-frequency estimate (ranking on all AC would pick blocks
+  // whose fine noise happened to be small). Mean energy per coefficient over those blocks.
+  const int sho = (H + W + 8 + 3) & ~3;
+  float wien2 = 0.0f;
+  if (prm.dct_wiener > 0.0f) {
+    float* shape = diw.as<float>() + sho;
+    for (int i = 0; i < 64; ++i) shape[i] = 0.0f;
+    float Cm[8][8];
+    for (int u = 0; u < 8; ++u)
+      for (int x = 0; x < 8; ++x)
+        Cm[u][x] = (u == 0 ? std::sqrt(0.125f) : 0.5f) * std::cos(float(M_PI) * (2 * x + 1) * u / 16.0f);
+    const float* zz = fit.data();
+    const size_t HW = size_t(H) * W;
+    const float la = denom > 0 ? prm.noise_a / denom : 0.0f, lb = denom > 0 ? prm.noise_b / denom : 1.0f;
+    const float s2g = prm.dct_sigma * prm.dct_sigma * noise_gain;
+    struct Blk { float lf; std::array<float, 64> e; };
+    std::vector<Blk> blks;
+    blks.reserve(size_t(H / 8) * (W / 8));
+    for (int by = 0; by + 8 <= H; by += 8)
+      for (int bx = 0; bx + 8 <= W; bx += 8) {
+        float b[8][8], t[8][8];
+        double m = 0; bool lost = false;
+        for (int y = 0; y < 8; ++y)
+          for (int x = 0; x < 8; ++x) {
+            const size_t i = size_t(by + y) * W + bx + x;
+            if (hns && (*noise_scale)[i] > 1.0f) lost = true;
+            b[y][x] = 0.25f * (zz[i] * prm.wb[0] + zz[2 * HW + i] * prm.wb[2]) + 0.5f * zz[HW + i] * prm.wb[1];
+            m += b[y][x];
+          }
+        if (lost) continue;
+        m /= 64.0;
+        const double mv = s2g * std::max(la * std::max(m, 0.0) + lb, 0.0);
+        if (!(mv > 0)) continue;
+        for (int y = 0; y < 8; ++y)
+          for (int u = 0; u < 8; ++u) { float a = 0; for (int x = 0; x < 8; ++x) a += Cm[u][x] * b[y][x]; t[y][u] = a; }
+        Blk k; k.lf = 0;
+        for (int v = 0; v < 8; ++v)
+          for (int u = 0; u < 8; ++u) {
+            float a = 0; for (int y = 0; y < 8; ++y) a += Cm[v][y] * t[y][u];
+            const float e = float(a * a / mv);
+            k.e[size_t(v * 8 + u)] = e;
+            if (u + v >= 1 && u + v <= 3) k.lf += e;
+          }
+        blks.push_back(k);
+      }
+    if (blks.size() >= 64) {
+      const size_t q = std::max<size_t>(32, blks.size() / 10);
+      std::nth_element(blks.begin(), blks.begin() + q, blks.end(), [](const Blk& a, const Blk& b) { return a.lf < b.lf; });
+      for (size_t i = 0; i < q; ++i)
+        for (int c = 0; c < 64; ++c) shape[c] += blks[i].e[size_t(c)] / float(q);
+      shape[0] = 0.0f;
+      wien2 = prm.dct_wiener * prm.dct_wiener;
+      if (std::getenv("LKRL_WIEN_LOG")) {
+        std::fprintf(stderr, "wiener shape (%zu/%zu blocks), row v=0: ", q, blks.size());
+        for (int c = 0; c < 8; ++c) std::fprintf(stderr, "%.2f ", shape[c]);
+        std::fprintf(stderr, " diag: ");
+        for (int c = 0; c < 8; ++c) std::fprintf(stderr, "%.2f ", shape[c * 9]);
+        std::fprintf(stderr, "\n");
+      }
+    }
   }
   DctPush d{H, W, ny, nx, 0, 0, H / 4, hns ? 1 : 0, prm.dct_sigma * prm.dct_sigma * noise_gain,
             denom > 0 ? prm.noise_a / denom : 0.0f, denom > 0 ? prm.noise_b / denom : 1.0f,
@@ -1949,7 +2138,7 @@ bool LiteSolver::denoiseDct(const std::vector<float>& fit, int H, int W, const L
             prm.dct_dark_level, prm.dct_dark_cap, prm.dct_dark_luma, prm.dct_luma_cap, prm.dct_chroma_all ? 1.0f : 0.0f, prm.dct_luma_floor,
             prm.dct_fallback ? prm.dct_grain * prm.dct_grain : 0.0f,
             prm.dct_grain_rel * prm.dct_grain_rel, prm.dct_grain_rho, prm.dct_chroma_norm ? 1.0f : 0.0f, prm.dct_grain_tilt,
-            prm.dct_grain_sub};
+            prm.dct_grain_sub, wien2, sho};
   gpu_->resetSets();
   // LKRL_DCT_OLD (debug.lkr.dctold): the previous one-block-per-invocation shaders, for A/B.
   static const bool dct_old = std::getenv("LKRL_DCT_OLD") && std::atoi(std::getenv("LKRL_DCT_OLD")) != 0;
@@ -1985,7 +2174,7 @@ bool LiteSolver::denoiseDct(const std::vector<float>& fit, int H, int W, const L
     after[c] /= pixels;
     sane &= std::abs(after[c] - before[c]) <= 0.003 + 0.10 * std::abs(before[c]);
   }
-  if (sane && d.k_y2 == 0.0f && d.grain_rel2 == 0.0f) {
+  if (sane && d.k_y2 == 0.0f && d.grain_rel2 == 0.0f && d.wien2 == 0.0f) {
     // Colour-only filtering also preserves the white-balanced luma at each pixel.
     const auto luma = [&](const float* rgb, size_t i) {
       return 0.25f * (prm.wb[0] * rgb[i] + prm.wb[2] * rgb[2 * pixels + i]) +
@@ -2011,6 +2200,10 @@ bool LiteSolver::denoiseDct(const std::vector<float>& fit, int H, int W, const L
     return true;
   }
   x_out->assign(xb.as<float>(), xb.as<float>() + nHR);
+  if (std::getenv("LKRL_WIEN_LOG")) {
+    double dmax = 0; for (size_t i = 0; i < nHR; ++i) dmax = std::max(dmax, double(std::fabs((*x_out)[i] - fit[i])));
+    std::fprintf(stderr, "dct wien2 %.3f sho %d sigma2 %.3g max|x-fit| %.4g\n", d.wien2, d.sho, d.sigma2, dmax);
+  }
   ++st->prior_calls;
   return true;
 }

@@ -51,6 +51,7 @@ struct LiteParams {
   float dct_luma = 1.0f, dct_chroma = 2.0f;   // thresholds, multiples of the noise level
   float dct_grain_rel = 0.0f, dct_grain_rho = 0.15f, dct_grain_tilt = 0.0f, dct_grain_sub = 0.0f;   // night grain mode (lkrl_api.h SolveParams)
   bool dct_chroma_norm = false;
+  float dct_wiener = 0.0f;   // lkrl_api.h SolveParams::dct_wiener
   float dct_dark_level = 0.02f, dct_dark_cap = 8.0f, dct_dark_luma = 0.25f;
   float wb[3] = {1.0f, 1.0f, 1.0f};
   bool robust = true;
@@ -66,6 +67,7 @@ struct LiteParams {
   // Motion v2 (SolveParams::align2): informs nothing here but the fields below; the patch seed and the 8 px
   // offsets come from the tile preparation (lkrl_patchseed.h).
   bool align2 = false;
+  bool fine_allowed = false;           // the 8 px merge field may be built without own offsets (finelk refines it)
   const float* local_fine = nullptr;   // K x nb8 vec2 (8 px blocks): own offset, >= 1e8 = the 16 px field after the motion steps
   // 2x: below this share of the burst's expected coverage the green step is the local mean (no comb in
   // moving water). 0 = off.
@@ -128,7 +130,7 @@ class LiteSolver {
   Gpu* gpu_;
   bool ok_ = false;
   Pipeline nes_, ne_apply_, ne_zupd_;
-  Pipeline local_search_, upfine_, rescue_e_, rescue_apply_, adj_cubic_, jac_cubic_, jacblk_cubic_, kresid_cubic_;
+  Pipeline local_search_, upfine_, finelk_, perpix_, rescue_e_, rescue_apply_, adj_cubic_, jac_cubic_, jacblk_cubic_, kresid_cubic_;
   Pipeline resid_, werr_, wavg_, wminh_, wminv_, adj_, adj_s1_, adj_s2_, zupd_, jac_, jacblk_, solveblk_, gstats_, wguide_, wvalid_,
       kresid_, ktdet_, kth_, kt_, ktv_, ktd_, kguide_, kminh_, kmin_, kdy_, kdu_, kdv_, kdyuv_, kdyo_, kduo_, kdvo_, hyb_, adjwg_, fin_, edgeshift_, cdupd_, cdrow_, le_tensor_, le_blur_, le_apply_, dln_apply_, axn_apply_, gcf_apply_, canc_apply_, rcd_start_, prior_conv_;
 };

@@ -5,6 +5,7 @@
 // (Bayer notch, stronger where frames were rejected; clip halo; highlight desaturation).
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <future>
@@ -12,6 +13,7 @@
 #include <cstdlib>
 
 #include "lkrl_prior.h"
+#include "lkrl_mhc.h"
 #ifdef __ANDROID__
 #include <android/log.h>
 #define LKRA_LOG(...) __android_log_print(ANDROID_LOG_INFO, "RawLensLkr", __VA_ARGS__)
@@ -79,6 +81,119 @@ void ScoreHoldout(const float* image, int h, int w, int scale, float clip,
         stats->ho_valid[i] = 1.0f;
       }
     }
+}
+
+// Few-frame fallback (2026-12-03; the idea of rawr rx_finalize, as MFSR's ref_fallback.comp). Where only the
+// reference really merged (moving people, 33TJ), the 2x solve inverts the pixel box on ONE frame and lifts its
+// noise into 2-8 px coloured speckle that no denoiser removes afterwards. There the fit is blended toward a
+// bounded MHC demosaic of the reference (each channel clamped to its own samples' 5 x 5 range: no rings),
+// Catmull-Rom upsampled: z = fb + (z - fb) conf, conf = smoothstep(lo, hi, I), I = information merged in
+// reference-frame units: 1 + sum_k r_k e_k (r_k = frame k's robust weight without the HDR exposure factor,
+// e_k its exposure / the reference's). Static, merged areas (I >= hi) are untouched.
+void RefFallback(const float* raw, int h, int w, int s, const std::vector<float>& wt, int K,
+                 const std::vector<float>& expo, float lo, float hi, float na, float nb, std::vector<float>* z, std::vector<float>* ns) {
+  const int H = s * h, W = s * w;
+  const size_t hw = size_t(h) * w, HW = size_t(H) * W;
+  if (z->size() != 3 * HW || wt.size() != size_t(K) * hw || hi <= lo) return;
+  float fmax = 1.0f;
+  std::vector<float> e(size_t(K), 1.0f);
+  if (int(expo.size()) == K)
+    for (int k = 0; k < K; ++k) { e[size_t(k)] = std::max(expo[size_t(k)], 1e-3f); fmax = std::max(fmax, e[size_t(k)] * e[size_t(k)]); }
+  std::vector<float> conf(hw);
+  bool any = false;
+  for (size_t i = 0; i < hw; ++i) {
+    double inf = 1.0;
+    for (int k = 1; k < K; ++k) {
+      const float ek = e[size_t(k)];
+      const float r = std::min(wt[size_t(k) * hw + i] * fmax / (ek * ek), 1.0f);   // canc_apply's normalisation
+      inf += double(r) * ek;
+    }
+    const float t = std::clamp(float((inf - lo) / (hi - lo)), 0.0f, 1.0f);
+    conf[i] = t * t * (3.0f - 2.0f * t);
+    any |= conf[i] < 1.0f;
+  }
+  if (!any) return;
+  std::vector<float> fb(3 * hw);
+  MhcCoherentRggb(raw, h, w, fb.data());
+  // SNR gate: only where the reference is noise-dominated does its demosaic beat the box-inverting fit. Bright
+  // moving areas (water glints, 0006_20160722_095223_970) carry little noise per frame: the fit keeps its detail
+  // there (an ungated fallback blurred the water, fine detail -39 %). SNR = local mean / one frame's noise
+  // sqrt(a m + b) from the measured model, mean = 3 x 3 box of the demosaic's green. Full fallback below
+  // LKRL_FB_SNR lo (3), none above hi (8): 33TJ hair ~1, scooter ~3-5, water ~12.
+  if (nb > 0.0f || na > 0.0f) {
+    static float slo = 3.0f, shi = 8.0f;
+    static const bool once = [] { if (const char* v = std::getenv("LKRL_FB_SNR")) std::sscanf(v, "%f,%f", &slo, &shi); return true; }();
+    (void)once;
+    const float* G = fb.data() + hw;
+    for (int i = 0; i < h; ++i)
+      for (int j = 0; j < w; ++j) {
+        float m = 0;
+        for (int di = -1; di <= 1; ++di)
+          for (int dj = -1; dj <= 1; ++dj) m += G[size_t(std::clamp(i + di, 0, h - 1)) * w + std::clamp(j + dj, 0, w - 1)];
+        m = std::max(m / 9.0f, 0.0f);
+        const float snr = m / std::sqrt(std::max(na * m + nb, 1e-20f));
+        const float t = shi > slo ? std::clamp((snr - slo) / (shi - slo), 0.0f, 1.0f) : 0.0f;
+        const float keep = t * t * (3.0f - 2.0f * t);   // 1 = noise-free enough: keep the fit
+        float& c = conf[size_t(i) * w + j];
+        c = c + (1.0f - c) * keep;
+      }
+  }
+  for (int i = 0; i < h; ++i)
+    for (int j = 0; j < w; ++j) {
+      float mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
+      for (int di = -2; di <= 2; ++di)
+        for (int dj = -2; dj <= 2; ++dj) {
+          const int y = std::clamp(i + di, 0, h - 1), x = std::clamp(j + dj, 0, w - 1);
+          const int c = ((y & 1) == 0 && (x & 1) == 0) ? 0 : (((y & 1) && (x & 1)) ? 2 : 1);
+          const float v = raw[size_t(y) * w + x];
+          mn[c] = std::min(mn[c], v); mx[c] = std::max(mx[c], v);
+        }
+      for (int c = 0; c < 3; ++c) {
+        float& v = fb[c * hw + size_t(i) * w + j];
+        v = std::clamp(v, mn[c], mx[c]);
+      }
+    }
+  auto cr = [](float t, float* wq) {   // Catmull-Rom weights for offsets -1, 0, 1, 2
+    const float t2 = t * t, t3 = t2 * t;
+    wq[0] = -0.5f * t3 + t2 - 0.5f * t; wq[1] = 1.5f * t3 - 2.5f * t2 + 1.0f;
+    wq[2] = -1.5f * t3 + 2.0f * t2 + 0.5f * t; wq[3] = 0.5f * t3 - 0.5f * t2;
+  };
+  for (int Y = 0; Y < H; ++Y) {
+    const float fy = (Y + 0.5f) / s - 0.5f;
+    const int y0 = int(std::floor(fy));
+    float wy[4]; cr(fy - y0, wy);
+    for (int X = 0; X < W; ++X) {
+      const float fx = (X + 0.5f) / s - 0.5f;
+      const int x0 = int(std::floor(fx));
+      float wx[4]; cr(fx - x0, wx);
+      float cf = 0;
+      for (int a = 0; a < 4; ++a)
+        for (int b = 0; b < 4; ++b)
+          cf += wy[a] * wx[b] * conf[size_t(std::clamp(y0 - 1 + a, 0, h - 1)) * w + std::clamp(x0 - 1 + b, 0, w - 1)];
+      cf = std::clamp(cf, 0.0f, 1.0f);
+      if (cf >= 1.0f) continue;
+      const size_t o = size_t(Y) * W + X;
+      // The blended part carries the reference's own noise: K x a full merge's variance (0.8 = ns's full-merge
+      // convention), so the DCT look that follows denoises it as such (the merge's ns under-reads it).
+      if (ns && ns->size() == HW) {
+        const float m0 = (*ns)[o] * (*ns)[o];
+        (*ns)[o] = std::sqrt(m0 * cf + std::max(0.8f * float(K), m0) * (1.0f - cf));
+      }
+      for (int c = 0; c < 3; ++c) {
+        const float* P = fb.data() + c * hw;
+        float v = 0, lo2 = 1e30f, hi2 = -1e30f;
+        for (int a = 0; a < 4; ++a)
+          for (int b = 0; b < 4; ++b) {
+            const float q = P[size_t(std::clamp(y0 - 1 + a, 0, h - 1)) * w + std::clamp(x0 - 1 + b, 0, w - 1)];
+            v += wy[a] * wx[b] * q;
+            if (a == 1 || a == 2) if (b == 1 || b == 2) { lo2 = std::min(lo2, q); hi2 = std::max(hi2, q); }
+          }
+        v = std::clamp(v, lo2, hi2);   // no Catmull-Rom overshoot
+        float& zz = (*z)[c * HW + o];
+        zz = v + (zz - v) * cf;
+      }
+    }
+  }
 }
 }  // namespace
 
@@ -194,6 +309,7 @@ bool Solver::solveBegin(const float* frames, int Kall, int h, int w, float* p, c
   lp.local_floor = prm.local_floor;
   lp.align2 = prm.align2;
   lp.local_fine = prm.local_block == 16 && !prm.holdout ? prm.local_fine : nullptr;
+  lp.fine_allowed = prm.local_block == 16 && !prm.holdout;
   lp.support_step = prm.support_step;
   lp.auto_local_lambda = false;
   lp.profile = gpu_->profiling();
@@ -225,6 +341,8 @@ bool Solver::solveBegin(const float* frames, int Kall, int h, int w, float* p, c
   if (lp.dct && prm.dct_prior) { lp.dct_grain = prm.dct_grain; lp.dct_luma = prm.dct_luma; lp.dct_luma_floor = prm.dct_luma_floor; lp.dct_luma_cap = prm.dct_luma_cap; }
   lp.dct_grain_rel = prm.dct_grain_rel; lp.dct_grain_rho = prm.dct_grain_rho; lp.dct_chroma_norm = prm.dct_chroma_norm; lp.dct_grain_tilt = prm.dct_grain_tilt; lp.dct_grain_sub = prm.dct_grain_sub;
   if (const char* v = std::getenv("LKRL_GSUB")) lp.dct_grain_sub = float(std::atof(v));
+  lp.dct_wiener = lp.dct ? prm.dct_wiener : 0.0f;
+  if (const char* v = std::getenv("LKRL_WIEN")) lp.dct_wiener = lp.dct ? float(std::atof(v)) : 0.0f;
   if (const char* v = std::getenv("LKRL_GTILT")) lp.dct_grain_tilt = float(std::atof(v));
   if (const char* v = std::getenv("LKRL_GREL")) lp.dct_grain_rel = float(std::atof(v));
   if (const char* v = std::getenv("LKRL_GRHO")) lp.dct_grain_rho = float(std::atof(v));
@@ -233,6 +351,10 @@ bool Solver::solveBegin(const float* frames, int Kall, int h, int w, float* p, c
   if (const char* v = std::getenv("LKRL_LFLOOR")) lp.dct_luma_floor = float(std::atof(v));
   if (const char* v = std::getenv("LKRL_GRAIN")) lp.dct_grain = float(std::atof(v));
   if (lp.dct_grain > 0.0f && lp.dct_luma <= 0.0f) lp.dct_luma = prm.dct_luma;
+  // Grain evening (with LKRL_EVEN, solver denoiseDct): luma is shrunk too, but only by the noise above the clean
+  // neighbours' level (lost / few-frame areas), at k = 1. LKRL_EVEN=0 or LKRL_DLUMA override.
+  if (lp.dct && lp.dct_fallback && lp.dct_luma <= 0.0f && !(std::getenv("LKRL_EVEN") && std::getenv("LKRL_EVEN")[0] == '0'))
+    lp.dct_luma = 1.0f;
   if (const char* v = std::getenv("LKRL_DSIG")) lp.dct_sigma *= float(std::atof(v));
   if (const char* v = std::getenv("LKRL_DLUMA")) lp.dct_luma = float(std::atof(v));
   if (const char* v = std::getenv("LKRL_DCHROMA")) lp.dct_chroma = float(std::atof(v));
@@ -263,12 +385,86 @@ bool Solver::solveBegin(const float* frames, int Kall, int h, int w, float* p, c
   // images by ~0.01 / 255 on average and cost CPU time); LKRL_MLOOK=1 restores it for comparisons.
   static const bool mlook = std::getenv("LKRL_MLOOK") && std::atoi(std::getenv("LKRL_MLOOK")) != 0;
   const bool msmooth = !prm.no_prior && mlook && prm.motion_smooth > 0.0f && prm.robust && prm.noise_b > 0 && K > 1 && !prm.holdout;
+  // Few-frame fallback (RefFallback): LKRL_FB_REF=lo,hi (0 = off). Default at 2x+ (1x keeps its own samples:
+  // no box inversion to undo): lo 1, hi = 0.45 x the full burst's information 1 + sum e_k, within 3..6
+  // (MFSR uses Neff 1..3; 33TJ's half-merged hair at I ~3.4 still showed worm speckle, so a bracket with
+  // I_full 13 goes to 6, an 8-frame burst to 3.6).
+  float ifull = 1.0f;
+  for (int k = 1; k < K; ++k) ifull += int(lp.exposure.size()) == K ? std::max(lp.exposure[size_t(k)], 1e-3f) : 1.0f;
+  float fb_lo = 1.0f, fb_hi = prm.s >= 2 ? std::clamp(0.45f * ifull, 3.0f, 6.0f) : 0.0f;
+  if (const char* v = std::getenv("LKRL_FB_REF")) {
+    fb_lo = 0; fb_hi = 0;
+    if (std::sscanf(v, "%f,%f", &fb_lo, &fb_hi) != 2) fb_hi = 0;
+  }
+  const bool reffb = fb_hi > fb_lo && K > 1;
   if (!lite_.solve(frames, K, h, w, pv, dloc, lp, &z, &ls, &err, &nscale, msmooth ? &rr : nullptr,
-                   (msmooth || prm.debug_maps) ? &wt : nullptr, lp.dct ? &xd : nullptr)) {
+                   (msmooth || prm.debug_maps || reffb) ? &wt : nullptr, (lp.dct && !reffb) ? &xd : nullptr)) {
     std::fprintf(stderr, "lkr-lite: %s\n", err.c_str());
     return false;
   }
+  if (reffb) {
+    RefFallback(frames, h, w, prm.s, wt, K, lp.exposure, fb_lo, fb_hi, lp.noise_a, lp.noise_b, &z, &nscale);
+    if (lp.dct && !lite_.denoiseDct(z, prm.s * h, prm.s * w, lp, nscale.empty() ? nullptr : &nscale, &xd, &ls, &err)) {
+      std::fprintf(stderr, "lkr-lite: %s\n", err.c_str());
+      return false;
+    }
+  }
   std::copy(pv.begin(), pv.end(), p);
+  // Colour sanity of the GPU solve (Adreno 650 pink LK-R, 2026-12-02: a saved DNG had green at 0.1x of
+  // R/B in every tile while the finish check stayed quiet, so the solve itself broke). The solve keeps
+  // each channel's mean: compare the solved tile with the reference frame's own RGGB site means and,
+  // when a channel is off by more than 1.5x, log it and rescale that channel to the raw mean.
+  {
+    const int Hs = prm.s * h, Ws = prm.s * w;
+    const size_t hrp = size_t(Hs) * Ws;
+    // Real HDR brackets (exposures spread past 1.4x): the reference raw is not in output units; skip.
+    // Ordinary bursts carry per-frame brightness factors within a few % of the reference's 1.
+    float emin = 1.0f, emax = 1.0f;
+    for (float e : lp.exposure) { emin = std::min(emin, e); emax = std::max(emax, e); }
+    const bool bracketed = !(emin > 0.0f) || emax > 1.4f * emin;
+    if (z.size() == 3 * hrp && !bracketed) {
+      double raw[3]{}, sol[3]{};
+      size_t nraw[3]{}, nsol = 0;
+      for (int i = 0; i < h; ++i)
+        for (int j = 0; j < w; ++j) {
+          const float v = frames[size_t(i) * w + j];
+          if (!(v < 0.95f * prm.clip)) continue;
+          const int c = ((i & 1) == 0 && (j & 1) == 0) ? 0 : (((i & 1) && (j & 1)) ? 2 : 1);
+          raw[c] += v; ++nraw[c];
+        }
+      for (size_t i = 0; i < hrp; i += 3) {
+        if (!(z[i] < 0.95f * prm.clip && z[hrp + i] < 0.95f * prm.clip && z[2 * hrp + i] < 0.95f * prm.clip)) continue;
+        for (int c = 0; c < 3; ++c) sol[c] += z[c * hrp + i];
+        ++nsol;
+      }
+      bool bad = false;
+      float gain[3] = {1.0f, 1.0f, 1.0f};
+      for (int c = 0; c < 3; ++c) {
+        if (!nraw[c] || !nsol) continue;
+        raw[c] /= nraw[c];
+        sol[c] /= nsol;
+        if (!std::isfinite(sol[c])) { bad = true; continue; }
+        if (raw[c] < 0.002 * prm.clip) continue;   // too dark for a stable ratio
+        const double r = sol[c] / raw[c];
+        if (r > 1.5 || r < 1.0 / 1.5) { bad = true; if (sol[c] > 1e-6) gain[c] = float(raw[c] / sol[c]); }
+      }
+      static std::atomic<int> logged{0};
+      if (bad || logged.fetch_add(1) < 2) {
+        LKRA_LOG("solve colour %s: raw RGGB means %.4f %.4f %.4f, solved %.4f %.4f %.4f%s",
+                 bad ? "BROKEN" : "ok", raw[0], raw[1], raw[2], sol[0], sol[1], sol[2],
+                 bad ? ", channel gains applied" : "");
+      }
+      if (bad) {
+        for (std::vector<float>* v : {&z, &xd})
+          if (v->size() == 3 * hrp)
+            for (int c = 0; c < 3; ++c)
+              for (size_t i = 0; i < hrp; ++i) {
+                float& q = (*v)[c * hrp + i];
+                q = std::isfinite(q) ? q * gain[c] : float(raw[c]);
+              }
+      }
+    }
+  }
   if (prm.holdout) {
     const size_t pixels = size_t(h) * w;
     T.holdout_raw.assign(frames + K * pixels, frames + Kall * pixels);
@@ -311,9 +507,16 @@ bool Solver::solveBegin(const float* frames, int Kall, int h, int w, float* p, c
     for (int Y = 0; Y < H; ++Y)
       for (int X = 0; X < W; ++X) {
         const int i = std::min(Y / prm.s, h - 1), j = std::min(X / prm.s, w - 1);
-        float eff = 1.0f;
-        for (int k = 1; k < K; ++k) eff += wt[(size_t(k) * h + i) * w + j];
+        float eff = 1.0f, inf = 1.0f, fm = 1.0f;
+        for (float e : lp.exposure) fm = std::max(fm, e * e);
+        for (int k = 1; k < K; ++k) {
+          const float wk = wt[(size_t(k) * h + i) * w + j];
+          const float ek = int(lp.exposure.size()) == K ? std::max(lp.exposure[size_t(k)], 1e-3f) : 1.0f;
+          eff += wk;
+          inf += std::min(wk * fm / (ek * ek), 1.0f) * ek;
+        }
         S.dbg[size_t(Y) * W + X] = eff;
+        S.dbg[size_t(H) * W + size_t(Y) * W + X] = inf;   // plane 1: information in reference frames (RefFallback's I)
       }
   }
   if (prior) {

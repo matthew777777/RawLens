@@ -26,7 +26,10 @@ float exposureWeight(int k, int o) {
 // rejection (guide / temporal tests against the reference) is skipped. Only the short frames get here.
 bool refClipped(int k, int i, int j) {
   float rc = fe[pc.K + 1];
-  if (rc <= 0.0) return false;
+  // Short frames only (as intended): a same-exposure or longer frame's bright sample is not a sign that
+  // the reference clipped, and skipping its rejection let moving glints from single frames through as
+  // white / purple dots (33TJ bracket taxi, 2026-12-02).
+  if (rc <= 0.0 || fe[k] >= 0.99) return false;
   int base = k * pc.h * pc.w;
   for (int di = -2; di <= 2; ++di)
     for (int dj = -2; dj <= 2; ++dj) {

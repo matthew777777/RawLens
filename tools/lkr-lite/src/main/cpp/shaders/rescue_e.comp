@@ -14,6 +14,10 @@ layout(std430, binding = 1) readonly buffer VM { float vm[]; };
 layout(std430, binding = 2) readonly buffer Y { uint yh[]; };
 float yv(int o) { vec2 v = unpackHalf2x16(yh[o >> 1]); return (o & 1) != 0 ? v.y : v.x; }
 layout(std430, binding = 3) writeonly buffer S { float sup[]; };
+// pc.scale > 0.5: skip (no write) a frame-k > 0 block whose samples within +-2 px all keep weight w0 >= 1: rescue_apply
+// reads support only where w0 < 1, from samples 2 px apart (the reference frame is always computed). Bit-identical.
+layout(std430, binding = 4) readonly buffer W0 { float w0[]; };
+shared uint needed;
 
 const int P = 20;   // 16 + 2 x 2 halo
 shared vec4 tile[P * P];   // signed residual, noise variance, y, valid
@@ -21,16 +25,21 @@ shared vec4 tile[P * P];   // signed residual, noise variance, y, valid
 void main() {
   ivec2 origin = ivec2(gl_WorkGroupID.xy) * 16 - 2;
   int k = int(gl_WorkGroupID.z), base = k * pc.h * pc.w;
+  bool skip = pc.scale > 0.5 && k > 0;
+  if (gl_LocalInvocationIndex == 0) needed = skip ? 0u : 1u;
+  barrier();
   for (int t = int(gl_LocalInvocationIndex); t < P * P; t += 256) {
     ivec2 q = origin + ivec2(t % P, t / P);
     vec4 v = vec4(0.0);
     if (q.x >= 0 && q.y >= 0 && q.x < pc.w && q.y < pc.h) {
       int o = base + q.y * pc.w + q.x;
+      if (skip && w0[o] < 1.0) atomicOr(needed, 1u);
       if (vm[o] > 0.5) { float y = yv(o); v = vec4(r[o], pc.a * max(y, 0.0) + pc.b, y, 1.0); }
     }
     tile[t] = v;
   }
   barrier();
+  if (needed == 0u) return;   // uniform per workgroup (after the only barrier)
   int j = int(gl_GlobalInvocationID.x), i = int(gl_GlobalInvocationID.y);
   if (j >= pc.w || i >= pc.h) return;
   float se = 0.0, sn = 0.0, n = 0.0, sr = 0.0;

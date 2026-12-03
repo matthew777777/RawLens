@@ -16,6 +16,13 @@ layout(std430, binding = 2) writeonly buffer TD { float tdet[]; };
 // Local block offsets (K x nb vec2, LR px on top of the tile affine; lite_common.glsl dloc).
 layout(std430, binding = 3) readonly buffer LD { vec2 dloc[]; };
 
+// Lattice node (x, y) of frame k: the stored node, or for a per-pixel field (kOff 1) its value at the node centre.
+vec2 node(int k, int b, int x, int y, int nbx, int B) {
+  if (pc.kOff != 1) return dloc[(b + y) * nbx + x];
+  int px = min(B * x + B / 2, pc.w - 1), py = min(B * y + B / 2, pc.h - 1);
+  return dloc[(k * pc.h + py) * pc.w + px];
+}
+
 void main() {
   int c = int(gl_GlobalInvocationID.x), i = int(gl_GlobalInvocationID.y);
   int k = int(gl_GlobalInvocationID.z);
@@ -35,13 +42,16 @@ void main() {
   // scale by d0^2 / (d0^2 + |d|^2), d0 = misregistration tol; d below (pc.f2 selects the measure).
   float g = 1.0;
   if (pc.rob_k > 0.0) {
-    int B = pc.kOff, nbx = (pc.w + B - 1) / B, nby = (pc.h + B - 1) / B;
+    // Measured on a node lattice of spacing B (a per-pixel field, kOff 1: 8 px lattice sampled from it -- its
+    // own 1 px differences shrink a smooth field's curvature 64x and switched the gate off: 2x foliage checker
+    // +30 %, psnr -1 dB with identical motion). For B = 8 / 16 the lattice nodes are the stored nodes.
+    int B = pc.kOff == 1 ? 8 : pc.kOff, nbx = (pc.w + B - 1) / B, nby = (pc.h + B - 1) / B;
     vec2 cc = (vec2(c, i) + 0.5) / float(B) - 0.5, fl = floor(cc), f = cc - fl;
     int x0 = clamp(int(fl.x), 0, nbx - 1), y0 = clamp(int(fl.y), 0, nby - 1);
     int x1 = clamp(int(fl.x) + 1, 0, nbx - 1), y1 = clamp(int(fl.y) + 1, 0, nby - 1);
     int b = k * nby;
-    vec2 a00 = dloc[(b + y0) * nbx + x0], a10 = dloc[(b + y0) * nbx + x1];
-    vec2 a01 = dloc[(b + y1) * nbx + x0], a11 = dloc[(b + y1) * nbx + x1];
+    vec2 a00 = node(k, b, x0, y0, nbx, B), a10 = node(k, b, x1, y0, nbx, B);
+    vec2 a01 = node(k, b, x0, y1, nbx, B), a11 = node(k, b, x1, y1, nbx, B);
     float d2;
     if (pc.f2 > 1.5) {
       // Field curvature (default): bilinear interpolation follows a smooth field exactly (approaching,
@@ -49,9 +59,9 @@ void main() {
       // (moving outline over background, swaying branch). Second difference around the nearest block,
       // halved ~ the largest bilinear error between two block centres.
       int xc = clamp(int(floor(cc.x + 0.5)), 1, max(nbx - 2, 1)), yc = clamp(int(floor(cc.y + 0.5)), 1, max(nby - 2, 1));
-      vec2 m = dloc[(b + yc) * nbx + xc];
-      vec2 sx = dloc[(b + yc) * nbx + min(xc + 1, nbx - 1)] + dloc[(b + yc) * nbx + max(xc - 1, 0)] - 2.0 * m;
-      vec2 sy = dloc[(b + min(yc + 1, nby - 1)) * nbx + xc] + dloc[(b + max(yc - 1, 0)) * nbx + xc] - 2.0 * m;
+      vec2 m = node(k, b, xc, yc, nbx, B);
+      vec2 sx = node(k, b, min(xc + 1, nbx - 1), yc, nbx, B) + node(k, b, max(xc - 1, 0), yc, nbx, B) - 2.0 * m;
+      vec2 sy = node(k, b, xc, min(yc + 1, nby - 1), nbx, B) + node(k, b, xc, max(yc - 1, 0), nbx, B) - 2.0 * m;
       d2 = 0.25 * max(dot(sx, sx), dot(sy, sy));
     } else if (pc.f2 > 0.0) {
       // Field disagreement: a block offset that is large but shared by the neighbours is

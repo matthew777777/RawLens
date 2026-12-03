@@ -25,6 +25,11 @@ layout(std430, binding = 1) readonly buffer R { float zr[]; };
 layout(std430, binding = 2) buffer A { vec4 ta[]; };
 layout(std430, binding = 3) buffer B { vec4 tb[]; };
 layout(std430, binding = 4) readonly buffer WT { float wt[]; };
+// fe[k] = frame k's exposure / the reference's, fe[K] = the weight normaliser (max e^2; 1 without a bracket).
+// HDR weights carry the exposure factor (a normal frame <= 1 / fe[K]): count each frame as its weight over
+// its full-acceptance weight, else every pixel read as "most frames rejected" and the anchor pulled the
+// colour everywhere -- purple dots on a moving taxi (33TJ bracket, 2026-12-02).
+layout(std430, binding = 5) readonly buffer FE { float fe[]; };
 void main() {
   int X = int(gl_GlobalInvocationID.x), Y = int(gl_GlobalInvocationID.y);
   if (X >= pc.W || Y >= pc.H) return;
@@ -34,7 +39,7 @@ void main() {
     float ym = 0.25 * m.x + 0.5 * m.y + 0.25 * m.z, yf = 0.25 * f.x + 0.5 * f.y + 0.25 * f.z;
     int li = min(Y / pc.s, pc.h - 1) * pc.w + min(X / pc.s, pc.w - 1), hw = pc.h * pc.w;
     float eff = 1.0;
-    for (int k = 1; k < pc.K; ++k) eff += wt[k * hw + li];
+    for (int k = 1; k < pc.K; ++k) eff += min(wt[k * hw + li] * fe[pc.K] / max(fe[k] * fe[k], 1e-6), 1.0);
     ta[i] = vec4((m.x - ym) - (f.x - yf), (m.z - ym) - (f.z - yf), yf, eff);
     return;
   }

@@ -1,3 +1,4 @@
+#include <cstdlib>
 // SPDX-License-Identifier: Apache-2.0
 #include "lkrl_patchseed.h"
 
@@ -93,7 +94,7 @@ PatchSeedStats PatchSeed(const float* ref, const float* mov, int n, const double
   const Img R{ref, n}, M{mov, n};
   const int nb = nbx * nby;
   S.blocks = nb;
-  struct B { float cost, noise; int sup; bool act; };
+  struct B { float cost, noise, thr; int sup; bool act; };
   std::vector<B> bl(static_cast<size_t>(nb));
   auto win = [&](int bx, int by, int m, int* x0, int* y0, int* x1, int* y1) {
     *x0 = std::max(bx * 8 - m, 0); *y0 = std::max(by * 8 - m, 0);
@@ -116,7 +117,8 @@ PatchSeedStats PatchSeed(const float* ref, const float* mov, int n, const double
     // Aliasing and sub-pixel error on sharp texture are left to the Gauss-Newton steps: only a residual
     // beyond noise plus prm.slack px of motion (mean |gradient| per grey px) starts a search.
     // A block whose seed leaves the image is left alone: its few samples cannot tell a better warp.
-    bl[size_t(b)].act = bl[size_t(b)].cost < 1e8f && bl[size_t(b)].cost > prm.trigger * bl[size_t(b)].noise + prm.slack * float(c ? 0.5 * g / c : 0);
+    bl[size_t(b)].thr = prm.trigger * bl[size_t(b)].noise + prm.slack * float(c ? 0.5 * g / c : 0);
+    bl[size_t(b)].act = bl[size_t(b)].cost < 1e8f && bl[size_t(b)].cost > bl[size_t(b)].thr;
     active += bl[size_t(b)].act;
   }
   S.checked = active;
@@ -171,6 +173,15 @@ PatchSeedStats PatchSeed(const float* ref, const float* mov, int n, const double
         // small corrections may follow any improvement; a real jump needs a clear one
         const bool jump = std::fabs(bdx - sx) + std::fabs(bdy - sy) > 1.0f;
         bool take = !jump || best < prm.gain * s.cost;
+        // The new offset must explain the block (residual back near the level that would not have started a
+        // search), not merely fit it less badly: turbulent water / foliage in wind has no true offset, and a
+        // "least bad" one kept those blocks from being rejected, so misaligned frames were averaged in --
+        // ghosted, blurred water at 1x and 2x (0006_20160721_193344_227, 0006_20160722_095223_970, 2026-12-02).
+        static const float fit = [] { const char* v = std::getenv("LKRL_PS_FIT"); return v ? float(std::atof(v)) : 1.0f; }();
+        // A rigid mover (car) can stay above that level (occlusion, rotation) yet the right offset cuts the
+        // residual by a large factor; water only improves a little. Accept either (LKRL_PS_REL, 0 = off).
+        static const float rel = [] { const char* v = std::getenv("LKRL_PS_REL"); return v ? float(std::atof(v)) : 0.7f; }();
+        if (fit > 0 && best > fit * s.thr && !(rel > 0 && best < rel * s.cost)) take = false;
         if (take && jump && prm.unique > 0) {
           // A jump needs a match that stands out from its surroundings: 3 px off in any direction the fit must be
           // worse by unique standard errors of a mean |residual| (flat and edge-only blocks fit anywhere).

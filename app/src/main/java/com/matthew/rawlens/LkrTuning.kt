@@ -53,7 +53,7 @@ internal object LkrTuning {
         CLIP(22, "Clipped level", "Raw level treated as clipped.", Kind.FLOAT, .90f, 1f, .005f),
         MHC_INIT(23, "Video demosaic start", "Start from the encoded-video demosaic (off = bilinear).", Kind.SWITCH),
         STEP_SCALE(24, "Step size", "Data step size; above 1.95 can diverge.", Kind.FLOAT, .5f, 1.95f, .05f),
-        OVERLAP(25, "Tile overlap", "Overlap between tiles (px).", Kind.INT, 16f, 96f, 2f),
+        OVERLAP(25, "Tile overlap", "Overlap between tiles (px).", Kind.INT, 32f, 96f, 2f),
         WORKERS(26, "Parallel tiles", "Tiles solved at once (GPU/CPU overlap).", Kind.INT, 1f, 4f),
         SIGMA_MAX(27, "Schedule start", "First denoise level, in multiples of the noise.", Kind.FLOAT, 2f, 20f, .5f);
 

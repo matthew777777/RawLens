@@ -1,0 +1,129 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-License-Identifier: Apache-2.0
+// Sub-pixel refinement of the 8 px merge field (2026-12-02): one thread per (frame, 8 px block). A robust
+// Gauss-Newton fit of a 2-parameter shift of the block's node against the start image z0, with the solver's own
+// forward model: each raw sample = mean of its s x s sub-samples, each bilinear in its Bayer plane of z0 at
+// s (warp + shift). Cauchy weights on the noise model (var = a y + b). Before this the 8 px field was the
+// 16 px field resampled (own offsets only where the patch seed flagged a block): align bench foliage median
+// 0.55 px against a 16 px floor of 0.31-0.40 and an 8 px floor of 0.18-0.24.
+// Kept only when the noise-normalised error falls by more than its two fitted parameters explain
+// (delta chi^2 > 4, AIC; pc.rpow > 0: 2 ln n, BIC), so flat and pure-edge (aperture) blocks keep the field they had.
+// pc.tau = variance factor of the template's own noise (single-frame start ~2, merged estimate 1 + 1/K);
+// pc.mode 1 = gate: only blocks whose misfit is significant (chi^2 > n + 3 sqrt(2 n)) are refitted.
+#define LITE_WARP 2
+#include "lite_common.glsl"
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer Z { float z[]; };
+layout(std430, binding = 1) readonly buffer Y { uint raw[]; };
+layout(std430, binding = 4) writeonly buffer DOUT { vec2 dout[]; };
+// Per-(frame, block) misfit chi^2 / n at the current field (written by the mode 3 pass). Where the template's own
+// reconstruction bias -- not noise -- dominates the misfit (sharp low-noise scenes), every textured block looks
+// significantly misfit and the fit follows the bias (align bench shake_2 0.07 -> 0.10 px with finelk on every
+// tile). The noise model is scaled by the lower quartile of the 7x7 neighbouring blocks' misfit (>= 1): a block
+// is refitted only where it fits worse than its surroundings. pc.robk > 0 = on.
+layout(std430, binding = 5) buffer MS { float misfit[]; };
+
+float misfitScale(int k, int bx, int by, int nx, int ny) {
+  if (!(pc.robk > 0.0)) return 1.0;
+  float v[49];
+  int n = 0;
+  for (int dy = -3; dy <= 3; ++dy)
+    for (int dx = -3; dx <= 3; ++dx) {
+      int x = bx + dx, y = by + dy;
+      if (x < 0 || y < 0 || x >= nx || y >= ny) continue;
+      float m = misfit[(k * ny + y) * nx + x];
+      if (m > 0.0) v[n++] = m;
+    }
+  if (n == 0) return 1.0;
+  int want = n / 4;   // lower quartile: a mover covering much of the window does not raise its own reference
+  for (int a = 0; a <= want; ++a) {
+    int lo = a;
+    for (int b = a + 1; b < n; ++b) if (v[b] < v[lo]) lo = b;
+    float t = v[a]; v[a] = v[lo]; v[lo] = t;
+  }
+  return max(v[want], 1.0);
+}
+
+const int ITERS = 4;
+const float MAX_SHIFT = 1.5;   // LR px: a refinement, larger moves are the patch seed's / motion steps' job
+
+// Prediction of LR sample (k, u) at an extra shift d, and its gradient with respect to d. False if a tap leaves z0.
+bool predict(int k, ivec2 u, int c, vec2 d, out float p, out vec2 g) {
+  p = 0.0; g = vec2(0.0);
+  float inv = 1.0 / float(pc.s * pc.s);
+  int plane = c * pc.H * pc.W;
+  for (int oy = 0; oy < pc.s; ++oy)
+    for (int ox = 0; ox < pc.s; ++ox) {
+      vec2 q = float(pc.s) * (warpLR(k, subPos(u.y, u.x, ox, oy)) + d);
+      ivec2 b; vec2 f;
+      if (!taps(q, b, f)) return false;
+      int j = plane + b.y * pc.W + b.x;
+      float z00 = z[j], z01 = z[j + 1], z10 = z[j + pc.W], z11 = z[j + pc.W + 1];
+      p += mix(mix(z00, z01, f.x), mix(z10, z11, f.x), f.y);
+      g += vec2(mix(z01 - z00, z11 - z10, f.y), mix(z10 - z00, z11 - z01, f.x));
+    }
+  p *= inv;
+  g *= inv * float(pc.s);
+  return true;
+}
+
+// Weighted normal equations of the block at shift d; chi = sum w e^2 / var over the samples both fits use.
+float vscale = 1.0;   // misfitScale of this block
+void accumulate(int k, ivec2 origin, vec2 d, out mat2 A, out vec2 bv, out float chi, out float n) {
+  A = mat2(0.0); bv = vec2(0.0); chi = 0.0; n = 0.0;
+  for (int y = 0; y < 8; ++y)
+    for (int x = 0; x < 8; ++x) {
+      ivec2 u = origin + ivec2(x, y);
+      if (u.x >= pc.w || u.y >= pc.h) continue;
+      int i = (k * pc.h + u.y) * pc.w + u.x;
+      float obs = unpackHalf2x16(raw[i >> 1])[i & 1];
+      if (!(obs < pc.clip)) continue;
+      float p; vec2 g;
+      if (!predict(k, u, bayerChannel(u.y, u.x), d, p, g)) continue;
+      float var = max(vscale * pc.tau * (pc.a * max(obs, 0.0) + pc.b), 1e-12);
+      float e = obs - p;
+      float r2 = e * e / var;
+      float w = 1.0 / (1.0 + r2 / (2.385 * 2.385));   // Cauchy, 95 % Gaussian efficiency constant
+      A += w / var * outerProduct(g, g);
+      bv += w / var * e * g;
+      chi += w * r2;
+      n += 1.0;
+    }
+}
+
+void main() {
+  int nx = (pc.w + 7) / 8, ny = (pc.h + 7) / 8, blocks = nx * ny;
+  int i = int(gl_GlobalInvocationID.x);
+  if (i >= blocks * pc.K) return;
+  int k = i / blocks, b = i - k * blocks;
+  vec2 cur = dloc[i];
+  ivec2 origin = ivec2(b % nx, b / nx) * 8;
+  mat2 A; vec2 bv; float chi0, n0;
+  if (pc.mode == 3) {   // misfit statistics pass (plain chi^2 / n, Cauchy-weighted terms keep outliers bounded)
+    float m = 0.0;
+    if (k > 0) { accumulate(k, origin, vec2(0.0), A, bv, chi0, n0); m = n0 >= 16.0 ? chi0 / n0 : 0.0; }
+    misfit[i] = m;
+    return;
+  }
+  dout[i] = cur;
+  if (k == 0) return;
+  vscale = misfitScale(k, b % nx, b / nx, nx, ny);
+  accumulate(k, origin, vec2(0.0), A, bv, chi0, n0);
+  if (n0 < 16.0) return;
+  if (pc.mode == 1 && !(chi0 > n0 + 3.0 * sqrt(2.0 * n0))) return;   // the field already fits this block within noise
+  vec2 d = vec2(0.0);
+  for (int it = 0; it < ITERS; ++it) {
+    if (it > 0) { float c, n; accumulate(k, origin, d, A, bv, c, n); }
+    float tr = A[0][0] + A[1][1];
+    mat2 M = A + mat2(1e-3 * tr + 1e-20);   // Levenberg damping relative to the block's own information
+    float det = determinant(M);
+    if (!(det > 0.0)) break;
+    vec2 step = inverse(M) * bv;
+    d = clamp(d + step, vec2(-MAX_SHIFT), vec2(MAX_SHIFT));
+    if (dot(step, step) < 1e-6) break;
+  }
+  mat2 A1; vec2 b1; float chi1, n1;
+  accumulate(k, origin, d, A1, b1, chi1, n1);
+  if (n1 >= n0 - n0 / 10.0 && chi1 * (n0 / max(n1, 1.0)) < chi0 - (pc.rpow > 0.0 ? 2.0 * log(n0) : 4.0)) dout[i] = cur + d;
+}

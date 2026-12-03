@@ -132,9 +132,10 @@ jobject Merge(JNIEnv* env, jobjectArray frames, jint w, jint h, jint row_stride_
 #ifdef __ANDROID__
   {
     char v[PROP_VALUE_MAX] = {0};
-    if (__system_property_get("debug.lkr.workers", v) > 0) prm.workers = std::atoi(v);
+    // Digits only: a "cleared" prop (setprop x "''" leaves the two quote characters) read as 0 = one worker.
+    if (__system_property_get("debug.lkr.workers", v) > 0 && v[0] >= '0' && v[0] <= '9') prm.workers = std::atoi(v);
     if (__system_property_get("debug.lkr.tilelk", v) > 0 && v[0] == '0') prm.tile_lk = false;
-    if (__system_property_get("debug.lkr.phaseseed", v) > 0) prm.phase_seed = v[0] == '1';
+    if (__system_property_get("debug.lkr.phaseseed", v) > 0 && (v[0] == '0' || v[0] == '1')) prm.phase_seed = v[0] == '1';
     // A/B of the colour-difference fit: debug.lkr.cdfit = D radius, -1 = the old independent fit (read once per process).
     if (__system_property_get("debug.lkr.cdfit", v) > 0 && v[0]) setenv("LKRL_CDFIT", v, 0);
     if (__system_property_get("debug.lkr.chromasupport", v) > 0 && v[0]) setenv("LKRL_CHROMA_SUPPORT", v, 0);
@@ -167,10 +168,25 @@ jobject Merge(JNIEnv* env, jobjectArray frames, jint w, jint h, jint row_stride_
     if (__system_property_get("debug.lkr.axn", v) > 0 && v[0]) setenv("LKRL_AXN", v, 0);
     if (__system_property_get("debug.lkr.gcf", v) > 0 && v[0]) setenv("LKRL_GCF", v, 0);
     if (__system_property_get("debug.lkr.canc", v) > 0 && v[0]) setenv("LKRL_CANC", v, 0);
+    if (__system_property_get("debug.lkr.wien", v) > 0 && v[0]) setenv("LKRL_WIEN", v, 0);
+    if (__system_property_get("debug.lkr.geq", v) > 0 && v[0]) setenv("LKRL_GEQ", v, 0);
     if (__system_property_get("debug.lkr.sched", v) > 0 && v[0] && v[0] != '-') setenv("LKRL_SCHEDULE", v, 1);
     else unsetenv("LKRL_SCHEDULE");
     // Speed A/B (2026-11-20): debug.lkr.coarsethr = coarse alignment threads ("-" = default).
     if (__system_property_get("debug.lkr.coarsethr", v) > 0 && v[0] && v[0] != '-') setenv("LKRL_COARSE_THR", v, 1);
+    // Generic A/B (headless benchmarks): debug.lkr.env / debug.lkr.env2 = "LKRL_X=1,LKRL_Y=0" (overrides; LKRL_* only).
+    for (const char* key : {"debug.lkr.env", "debug.lkr.env2"}) {
+      if (__system_property_get(key, v) <= 0 || !v[0] || v[0] == '-') continue;
+      std::string all(v);
+      for (size_t pos = 0; pos < all.size();) {
+        size_t end = all.find(',', pos);
+        if (end == std::string::npos) end = all.size();
+        const std::string kv = all.substr(pos, end - pos);
+        const size_t eq = kv.find('=');
+        if (eq != std::string::npos && kv.compare(0, 5, "LKRL_") == 0) setenv(kv.substr(0, eq).c_str(), kv.substr(eq + 1).c_str(), 1);
+        pos = end + 1;
+      }
+    }
     // Blown-highlight neutralise A/B: debug.lkr.hlold=1 = the old all-channels-clipped rule (pink / yellow).
     if (__system_property_get("debug.lkr.hlold", v) > 0 && v[0] == '1') setenv("LKRL_HL_OLD", "1", 0);
     // A/B for GPU-specific output (Adreno 650 pink LK-R, 2026-11-27): 1 = CPU finish (FinishLook).

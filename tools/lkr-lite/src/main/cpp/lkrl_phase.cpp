@@ -101,6 +101,43 @@ void PhaseSearch::read(std::vector<float>* correlations) const {
     (*correlations)[i] = result_.as<float>()[2 * i];
 }
 
+// Robust photometric misfit of moving(u + d) against reference(u) on the 128 px guides: the 80th percentile of the
+// absolute, median-debiased error on a staggered sparse grid inside a 20 px margin. |d| must stay within 19 px.
+float PhaseGuideCost(const float* guides, const float* moving, float dx, float dy, std::vector<float>& error) {
+  constexpr int side = int(PhaseSearch::kSide), margin = 20;
+  error.clear();
+  error.reserve(size_t((side - 2 * margin) / 2) * ((side - 2 * margin) / 2));
+  const int ix = int(std::floor(dx)), iy = int(std::floor(dy));
+  const float fx = dx - ix, fy = dy - iy;
+  // Stagger alternate rows so the sparse samples do not repeat one
+  // column phase across the whole overlap.
+  for (int y = margin; y < side - margin; y += 2) {
+    const float* top = moving + (y + iy) * side + ix;
+    const float* bottom = top + side;
+    const float* ref = guides + y * side;
+    const int first = margin + ((y - margin) / 2 & 1);
+    for (int x = first; x < side - margin; x += 2) {
+      const float a = top[x] + fx * (top[x + 1] - top[x]);
+      const float b = bottom[x] + fx * (bottom[x + 1] - bottom[x]);
+      const float e = ref[x] - (a + fy * (b - a));
+      error.push_back(e);
+    }
+  }
+  auto mid = error.begin() + error.size() / 2;
+  std::nth_element(error.begin(), mid, error.end());
+  const float bias = *mid;
+  for (float& e : error) e = std::abs(e - bias);
+  auto q = error.begin() + error.size() * 4 / 5;
+  std::nth_element(error.begin(), q, error.end());
+  return *q;
+}
+
+float PhaseSearch::cost_at(const float* guides, uint32_t k, float dx, float dy) {
+  if (!guides || k == 0 || !(std::abs(dx) <= 19.0f && std::abs(dy) <= 19.0f)) return std::numeric_limits<float>::infinity();
+  std::vector<float> error;
+  return PhaseGuideCost(guides, guides + size_t(k) * kPixels, dx, dy, error);
+}
+
 void PhaseSearch::rank(const float* guides, std::vector<std::vector<PhasePeak>>* candidates) const {
   candidates->clear();
   if (!hasResult_ || !guides) return;
@@ -111,32 +148,7 @@ void PhaseSearch::rank(const float* guides, std::vector<std::vector<PhasePeak>>*
     std::vector<float> error;
     const int samples = (side - 2 * margin) / 2;
     error.reserve(size_t(samples) * samples);
-    const auto cost = [&](const float* moving, float dx, float dy) {
-      error.clear();
-      const int ix = int(std::floor(dx)), iy = int(std::floor(dy));
-      const float fx = dx - ix, fy = dy - iy;
-      // Stagger alternate rows so the sparse samples do not repeat one
-      // column phase across the whole overlap.
-      for (int y = margin; y < side - margin; y += 2) {
-        const float* top = moving + (y + iy) * side + ix;
-        const float* bottom = top + side;
-        const float* ref = guides + y * side;
-        const int first = margin + ((y - margin) / 2 & 1);
-        for (int x = first; x < side - margin; x += 2) {
-          const float a = top[x] + fx * (top[x + 1] - top[x]);
-          const float b = bottom[x] + fx * (bottom[x + 1] - bottom[x]);
-          const float e = ref[x] - (a + fy * (b - a));
-          error.push_back(e);
-        }
-      }
-      auto mid = error.begin() + error.size() / 2;
-      std::nth_element(error.begin(), mid, error.end());
-      const float bias = *mid;
-      for (float& e : error) e = std::abs(e - bias);
-      auto q = error.begin() + error.size() * 4 / 5;
-      std::nth_element(error.begin(), q, error.end());
-      return *q;
-    };
+    const auto cost = [&](const float* moving, float dx, float dy) { return PhaseGuideCost(guides, moving, dx, dy, error); };
     const float* plane = result_.as<float>() + size_t(k - 1) * kPixels * 2;
     const auto corr = [&](int x, int y) {
       return plane[2 * (((y + side) % side) * side + (x + side) % side)];
