@@ -291,7 +291,40 @@ static int initContext(JNIEnv* env, jbyteArray spv) {
         f16Features.pNext = nullptr;
         devInfo.pNext = &f16Features;
     }
-    if (vkCreateDevice(ctx->gpu, &devInfo, nullptr, &ctx->device) != VK_SUCCESS) {
+    // HIGH global queue priority (no permission needed, unlike REALTIME) so VF frames are
+    // scheduled ahead of LK-R / MFSR merge dispatches, which run at LOW (srp_context.cpp).
+    // Retried without it if the driver refuses.
+    {
+        uint32_t extCount = 0;
+        vkEnumerateDeviceExtensionProperties(ctx->gpu, nullptr, &extCount, nullptr);
+        std::vector<VkExtensionProperties> exts(extCount);
+        vkEnumerateDeviceExtensionProperties(ctx->gpu, nullptr, &extCount, exts.data());
+        const char* prioExt = nullptr;
+        for (const auto& e : exts) {
+            if (strcmp(e.extensionName, "VK_KHR_global_priority") == 0) { prioExt = "VK_KHR_global_priority"; break; }
+            if (strcmp(e.extensionName, "VK_EXT_global_priority") == 0) prioExt = "VK_EXT_global_priority";
+        }
+        if (prioExt != nullptr) {
+            VkDeviceQueueGlobalPriorityCreateInfoEXT prio{};
+            prio.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO_EXT;
+            prio.globalPriority = VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT;
+            const void* oldNext = queueInfo.pNext;
+            prio.pNext = oldNext;
+            queueInfo.pNext = &prio;
+            std::vector<const char*> withPrio = devExt;
+            withPrio.push_back(prioExt);
+            devInfo.enabledExtensionCount = static_cast<uint32_t>(withPrio.size());
+            devInfo.ppEnabledExtensionNames = withPrio.data();
+            if (vkCreateDevice(ctx->gpu, &devInfo, nullptr, &ctx->device) != VK_SUCCESS) {
+                ctx->device = VK_NULL_HANDLE;
+            }
+            queueInfo.pNext = oldNext;
+            devInfo.enabledExtensionCount = static_cast<uint32_t>(devExt.size());
+            devInfo.ppEnabledExtensionNames = devExt.data();
+        }
+    }
+    if (ctx->device == VK_NULL_HANDLE &&
+        vkCreateDevice(ctx->gpu, &devInfo, nullptr, &ctx->device) != VK_SUCCESS) {
         vkDestroyInstance(ctx->instance, nullptr);
         delete ctx;
         return VFVK_DEVICE_FAILED;

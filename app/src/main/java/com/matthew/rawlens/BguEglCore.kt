@@ -8,6 +8,25 @@ import android.opengl.EGLContext
 import android.opengl.EGLDisplay
 import android.opengl.EGLSurface
 
+private const val EGL_CONTEXT_PRIORITY_LEVEL_IMG = 0x3100
+private const val EGL_CONTEXT_PRIORITY_HIGH_IMG = 0x3101
+
+/**
+ * Viewfinder context attributes: HIGH context priority where EGL_IMG_context_priority exists, so
+ * VF frames preempt / overtake LK-R and MFSR merge compute (which runs at LOW, srp_context.cpp)
+ * instead of waiting ~60 ms in eglSwapBuffers behind it. The driver may grant a lower level;
+ * an unlisted extension would fail context creation, hence the check.
+ */
+internal fun vfContextAttribs(display: EGLDisplay, clientVersion: Int): IntArray {
+    val ext = EGL14.eglQueryString(display, EGL14.EGL_EXTENSIONS) ?: ""
+    return if (ext.split(' ').contains("EGL_IMG_context_priority")) {
+        intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, clientVersion,
+            EGL_CONTEXT_PRIORITY_LEVEL_IMG, EGL_CONTEXT_PRIORITY_HIGH_IMG, EGL14.EGL_NONE)
+    } else {
+        intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, clientVersion, EGL14.EGL_NONE)
+    }
+}
+
 /** Minimal ES3-only EGL owner: display, config, context, window surface. */
 internal class BguEglCore(surface: android.view.Surface) {
     private val display: EGLDisplay
@@ -40,7 +59,7 @@ internal class BguEglCore(surface: android.view.Surface) {
         }
         context = EGL14.eglCreateContext(
             display, configs[0], EGL14.EGL_NO_CONTEXT,
-            intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0
+            vfContextAttribs(display, 3), 0
         )
         if (context === EGL14.EGL_NO_CONTEXT) {
             EGL14.eglTerminate(display)

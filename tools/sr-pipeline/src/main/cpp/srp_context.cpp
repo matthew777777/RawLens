@@ -260,8 +260,54 @@ Status Create(Context** out_ctx) {
     if (want_bda) device_info.pNext = &bda_features;
   }
 
+  // Merge work runs at LOW global queue priority where the driver offers it, so the live
+  // viewfinder (HIGH EGL / Vulkan contexts) is scheduled ahead of the long merge dispatches
+  // instead of waiting ~60 ms per frame behind them. With nothing else on the GPU the
+  // priority changes nothing, so merge speed is unaffected. debug.srp.qprio=0 turns it off.
+  bool want_low_prio = true;
+  if (const char* env = std::getenv("SRP_QPRIO")) want_low_prio = env[0] != '0';
+#ifdef __ANDROID__
+  {
+    char v[8] = {};
+    if (__system_property_get("debug.srp.qprio", v) > 0) want_low_prio = v[0] != '0';
+  }
+#endif
+  const char* prio_ext = nullptr;
+  if (want_low_prio) {
+    uint32_t ext_count = 0;
+    vkEnumerateDeviceExtensionProperties(chosen, nullptr, &ext_count, nullptr);
+    std::vector<VkExtensionProperties> exts(ext_count);
+    vkEnumerateDeviceExtensionProperties(chosen, nullptr, &ext_count, exts.data());
+    for (const auto& e : exts) {
+      if (std::strcmp(e.extensionName, "VK_KHR_global_priority") == 0) { prio_ext = "VK_KHR_global_priority"; break; }
+      if (std::strcmp(e.extensionName, "VK_EXT_global_priority") == 0) prio_ext = "VK_EXT_global_priority";
+    }
+  }
+  // Same struct layout and sType value for the EXT and KHR names.
+  VkDeviceQueueGlobalPriorityCreateInfoEXT prio_info{};
+  prio_info.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO_EXT;
+  prio_info.globalPriority = VK_QUEUE_GLOBAL_PRIORITY_LOW_EXT;
+
   VkDevice device = VK_NULL_HANDLE;
-  if (vkCreateDevice(chosen, &device_info, nullptr, &device) != VK_SUCCESS) {
+  VkResult dev_res = VK_ERROR_INITIALIZATION_FAILED;
+  if (prio_ext != nullptr) {
+    queue_info.pNext = &prio_info;
+    device_info.enabledExtensionCount = 1;
+    device_info.ppEnabledExtensionNames = &prio_ext;
+    dev_res = vkCreateDevice(chosen, &device_info, nullptr, &device);
+    if (dev_res != VK_SUCCESS) {
+      queue_info.pNext = nullptr;
+      device_info.enabledExtensionCount = 0;
+      device_info.ppEnabledExtensionNames = nullptr;
+      prio_ext = nullptr;
+    }
+  }
+  if (prio_ext == nullptr) dev_res = vkCreateDevice(chosen, &device_info, nullptr, &device);
+#ifdef __ANDROID__
+  __android_log_print(ANDROID_LOG_INFO, "SrpContext", "merge queue priority: %s",
+                      prio_ext ? "LOW" : (want_low_prio ? "default (no global_priority)" : "default (off)"));
+#endif
+  if (dev_res != VK_SUCCESS) {
     vkDestroyInstance(instance, nullptr);
     return Status::kInitFailed;
   }
