@@ -417,7 +417,14 @@ target_include_directories(rawLensBgu PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(rawLensBgu PRIVATE halide_bgu_spike halide_bgu_fit halide_bgu_look log)
 target_link_options(rawLensBgu PRIVATE "-Wl,-z,max-page-size=16384")
 else()
-message(STATUS "rawlens: source-only build, rawLensBgu skipped")
+# Source-only builds: same rawLensBgu JNI surface on the portable C++
+# filters (bgu_cpu.cpp, Halide parity: tools/halide/check_bgu_cpu.sh).
+add_library(rawLensBgu SHARED bgu_cpu_jni.cpp bgu_cpu.cpp)
+target_include_directories(rawLensBgu PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_options(rawLensBgu PRIVATE -O3)
+target_link_libraries(rawLensBgu PRIVATE log)
+target_link_options(rawLensBgu PRIVATE "-Wl,-z,max-page-size=16384")
+message(STATUS "rawlens: source-only build, rawLensBgu on portable C++ filters")
 endif()
 
 # HDR+ motion meter: JNI bridge to the Halide AOT meter filter (same
