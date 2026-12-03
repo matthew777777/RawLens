@@ -491,6 +491,9 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     /** Field-telemetry cadence gate for [noteFrameRendered]; GL worker only. */
     private var lastVfStatsLogMs = 0L
     override var onStarvation: (() -> Unit)? = null
+
+    /** Settled dark floors are impossible for this RAW_SENSOR stream (camera thread). */
+    var onBlackMismatch: (() -> Unit)? = null
     private var recoveryAttempts = 0
     private var recoverySinceMs = SystemClock.elapsedRealtime()
     @Volatile private var lastDisplayed = 0L
@@ -1096,7 +1099,9 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             } else if (vfColorDiagStage == 1 && now - vfColorDiagFirstMs >= VF_COLOR_DIAG_SETTLE_MS) {
                 vfColorDiagStage = 2
                 logColorDiag("settled", c, result)
-                logChannelFloor("settled", buffer, rowStride, pixelStride, image.width, image.height, channels, levels)
+                if (logChannelFloor("settled", buffer, rowStride, pixelStride, image.width, image.height, channels, levels)) {
+                    onBlackMismatch?.invoke()
+                }
             }
             // Coarse 2 Hz statistic on the user geometry; the grid stride
             // adapts, so the CPU cap below does not skew it.
@@ -1246,9 +1251,9 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     private fun logChannelFloor(
         stage: String, buffer: ByteBuffer, rowStride: Int, pixelStride: Int,
         width: Int, height: Int, channels: IntArray, levels: FloatArray
-    ) {
-        runCatching {
-            if (pixelStride <= 0 || rowStride <= 0 || width < 2 || height < 2) return
+    ): Boolean = runCatching {
+        run {
+            if (pixelStride <= 0 || rowStride <= 0 || width < 2 || height < 2) return@run false
             val lastReadable = buffer.limit() - 2
             val stepX = maxOf(2, (width / 96) and 1.inv())
             val stepY = maxOf(2, (height / 72) and 1.inv())
@@ -1270,7 +1275,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                 }
                 y += stepY
             }
-            if (n < 16) return
+            if (n < 16) return@run false
             fun pct(sorted: IntArray, p: Double) = sorted[((n - 1) * p).toInt()]
             val names = arrayOf("R", "Gr", "Gb", "B")
             val parts = (0..3).map { ch ->
@@ -1280,8 +1285,14 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                     "(blk ${String.format(java.util.Locale.US, "%.1f", levels[site])})"
             }
             Log.i("RawLensLevels", "VF channel floor $stage p1/p5/p50 n=$n ${parts.joinToString(" ")}")
+            val p1 = IntArray(4); val p5 = IntArray(4); val blk = FloatArray(4)
+            for (ch in 0..3) {
+                val sorted = perSite[channels[ch]].copyOf(n).also { it.sort() }
+                p1[ch] = pct(sorted, 0.01); p5[ch] = pct(sorted, 0.05); blk[ch] = levels[channels[ch]]
+            }
+            SessionStreamSelection.rawSensorBlackMismatch(p1, p5, blk)
         }
-    }
+    }.getOrDefault(false)
 
     /**
      * Zero-copy branch: hand the gralloc [HardwareBuffer] reference to the GL worker,

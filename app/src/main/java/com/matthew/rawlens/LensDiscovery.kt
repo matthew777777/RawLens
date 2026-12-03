@@ -114,6 +114,7 @@ data class LensGroup(
  * recognizes. No focal length, zoom factor, or particular ID number is hard-coded.
  */
 class LensDiscovery(context: Context) {
+    private val context = context.applicationContext
     private val manager = context.getSystemService(CameraManager::class.java)
     private val executor = Executors.newSingleThreadExecutor()
 
@@ -137,6 +138,7 @@ class LensDiscovery(context: Context) {
     }
 
     private fun discoverBlocking(verdicts: LensVerdicts): List<DiscoveredLens> {
+            PackageSpoof.primeForDiscovery(context)
             val official = cameraIds()
             Log.i(LOG_TAG, "Official camera IDs: $official")
 

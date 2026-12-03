@@ -208,6 +208,21 @@ internal object SessionStreamSelection {
      * so packed capture stays strictly opt-in and stale choices degrade
      * to today's behavior instead of wedging the session.
      */
+    /**
+     * True when RAW_SENSOR dark floors are physically impossible: red or blue
+     * p1 sits below black by more than the noise spread while green p1 sits
+     * above black by more than it (OnePlus/OPPO tele: R 33/41 vs blk 64,
+     * G 91/111). Noise scale = the widest per-channel p5-p1 spread in the same
+     * frame, so the test scales with ISO and scene. Arrays in R,Gr,Gb,B order.
+     */
+    internal fun rawSensorBlackMismatch(p1: IntArray, p5: IntArray, black: FloatArray): Boolean {
+        if (p1.size != 4 || p5.size != 4 || black.size != 4) return false
+        val noise = (0..3).maxOf { p5[it] - p1[it] }.coerceAtLeast(1)
+        val redBlueBelow = intArrayOf(0, 3).any { p1[it] < black[it] - noise }
+        val greenAbove = intArrayOf(1, 2).all { p1[it] > black[it] + noise }
+        return redBlueBelow && greenAbove
+    }
+
     internal fun resolveRawFormatPreference(
         wanted: String?,
         availableFormats: Set<Int>
