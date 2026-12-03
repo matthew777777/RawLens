@@ -554,6 +554,13 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     private val toneLutGl = VfToneLutGl(context.cacheDir)
     private val photoLutGl = PhotoLutGl()
     @Volatile private var previewPhotoLut: PhotoLutLook? = null
+    @Volatile private var wbOverrideNeutral: DoubleArray? = null
+    @Volatile private var wbOverrideGains: FloatArray? = null
+
+    override fun setWbOverride(neutral: DoubleArray?, gains: FloatArray?) {
+        wbOverrideNeutral = neutral?.copyOf()
+        wbOverrideGains = gains?.copyOf()
+    }
     private var gpuBasicToneLoc = -1
     private var gpuAgxPunchyLoc = -1
     private var gpuAgxContrastLoc = -1
@@ -1592,7 +1599,9 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     ) {
         val fallbackNeutral = wbFallbackNeutral
         val gains = result?.get(CaptureResult.COLOR_CORRECTION_GAINS)
-        val fallbackGains = fallbackNeutral?.let(RawWhiteBalanceFallback::gainsFor)
+        val overrideNeutral = wbOverrideNeutral
+        val overrideGains = wbOverrideGains
+        val fallbackGains = overrideGains ?: fallbackNeutral?.let(RawWhiteBalanceFallback::gainsFor)
         val rawGains = if (fallbackGains != null) fallbackGains.copyOf() else floatArrayOf(
             gains?.red ?: 1f,
             (if (channels[1] / 2 == 0) gains?.greenEven else gains?.greenOdd) ?: 1f,
@@ -1640,11 +1649,11 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                 calibIlluminant1 = c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1)
                 calibIlluminant2 = c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2)?.toInt()
             }
-            val neutralNow = fallbackNeutral?.copyOf()
+            val neutralNow = overrideNeutral?.copyOf() ?: fallbackNeutral?.copyOf()
                 ?: result?.get(CaptureResult.SENSOR_NEUTRAL_COLOR_POINT)?.let { rationals ->
                     DoubleArray(rationals.size) { rationals[it].toDouble() }
                 }
-            val gainsSensor = fallbackGains
+            val gainsSensor = overrideGains ?: fallbackGains
                 ?: gains?.let { floatArrayOf(it.red, it.greenEven, it.greenOdd, it.blue) }
             val calibrated = calibratedColorCache.resolve(
                 calibStaticMats, calibIlluminant1, calibIlluminant2,

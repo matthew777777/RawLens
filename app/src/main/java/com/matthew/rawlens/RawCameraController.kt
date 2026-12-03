@@ -461,6 +461,11 @@ class RawCameraController(
         set(value) { field = value; DigitalGain.requestedIso = value }
     private var selectedExposureNanos: Long? = null
     private var selectedWbKelvin: Int? = null
+    /** Green/magenta trim for the manual white balance (-1..1), applied to the app pipeline. */
+    @Volatile private var manualWbTint = 0f
+    /** White the app pipeline must develop with while the manual WB is engaged; null = HAL's. */
+    @Volatile private var wbNeutralOverride: DoubleArray? = null
+    @Volatile private var wbGainsOverride: FloatArray? = null
     @Volatile private var selectedWbPreset: Int = CaptureRequest.CONTROL_AWB_MODE_AUTO
     @Volatile var wbPresetsEnabled: Boolean = false
         private set
@@ -6327,7 +6332,9 @@ class RawCameraController(
             }
             ManualControl.WHITE_BALANCE -> {
                 wbPresetsEnabled = false
-                selectedWbKelvin = value?.toInt()?.coerceIn(MIN_WB_KELVIN, MAX_WB_KELVIN)
+                selectedWbKelvin = value?.toInt()?.let { ManualWhiteBalance.quantise(it) }
+                    ?.coerceIn(MIN_WB_KELVIN, MAX_WB_KELVIN)
+                refreshWbOverride()
             }
             ManualControl.FOCUS_DISTANCE -> {
                 val minimumDistance = characteristics?.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
@@ -8255,7 +8262,9 @@ class RawCameraController(
                 levelOverrides = captureDngOverrides,
                 vendorFullResolution = fullSizeStills,
                 boundPhysicalId = activePhysicalCameraId,
-                cfaOverride = photo?.colourOrder
+                cfaOverride = photo?.colourOrder,
+                wbNeutralOverride = wbNeutralOverride,
+                wbGainsOverride = wbGainsOverride
             )
         } catch (failure: Exception) {
             ownership.close()
@@ -8776,6 +8785,7 @@ class RawCameraController(
     }
 
     private fun pushVfRenderState() {
+        refreshWbOverride()
         val preview = photoPreviewOutput(jpegOutputSettings)
         val jpeg = !vfPreviewMode.resolve(captureFormat)
         val strength = adaptivePreviewStrength(captureExposureMode, jpegOutputSettings)
@@ -9178,6 +9188,46 @@ class RawCameraController(
         return if (includeAuto) null else values.first()
     }
 
+    /**
+     * Manual WB green/magenta trim, -1..1 (positive = magenta). Pushed straight to the
+     * renderers, never into the capture request: the sensor keeps the HAL's white and the
+     * app pipeline owns the offset, so JPEG, DNG and the viewfinder share one white.
+     */
+    fun setManualWbTint(tint: Float) {
+        val bounded = tint.takeIf(Float::isFinite)?.coerceIn(-1f, 1f) ?: 0f
+        if (bounded == manualWbTint) return
+        manualWbTint = bounded
+        refreshWbOverride()
+    }
+
+    /** Recomputes the manual-WB white from the chosen temperature + tint; null means HAL AWB. */
+    private fun refreshWbOverride() {
+        val c = characteristics
+        val kelvin = selectedWbKelvin
+        if (c == null || kelvin == null || wbPresetsEnabled) {
+            if (wbNeutralOverride == null && wbGainsOverride == null) return
+            wbNeutralOverride = null
+            wbGainsOverride = null
+            rawViewfinder?.setWbOverride(null, null)
+            bguViewfinder?.setWbOverride(null, null)
+            return
+        }
+        val setting = CameraWhiteBalance.setting(c, kelvin)
+        if (setting == null) {
+            wbNeutralOverride = null
+            wbGainsOverride = null
+            rawViewfinder?.setWbOverride(null, null)
+            bguViewfinder?.setWbOverride(null, null)
+            return
+        }
+        val gains = ManualWhiteBalance.gains(setting, manualWbTint)
+        val neutral = ManualWhiteBalance.neutral(gains)
+        wbNeutralOverride = neutral
+        wbGainsOverride = gains
+        rawViewfinder?.setWbOverride(neutral, gains)
+        bguViewfinder?.setWbOverride(neutral, gains)
+    }
+
     fun whiteBalanceLabel(): String = if (wbPresetsEnabled) CameraWhiteBalance.presets[selectedWbPreset] ?: "Auto"
         else selectedWbKelvin?.let { "$it K" } ?: lastWbKelvin?.let { "Auto · ~$it K" } ?: "Auto"
 
@@ -9190,6 +9240,7 @@ class RawCameraController(
             if (whiteBalancePresets().none { it.first == mode }) return@post
             wbPresetsEnabled = true
             selectedWbPreset = mode
+            refreshWbOverride()
             controlsChanged()
             onChanged()
         }
@@ -9198,6 +9249,7 @@ class RawCameraController(
     fun toggleWhiteBalanceInterface(onChanged: () -> Unit) {
         cameraHandler.post {
             wbPresetsEnabled = !wbPresetsEnabled
+            refreshWbOverride()
             controlsChanged()
             onChanged()
         }

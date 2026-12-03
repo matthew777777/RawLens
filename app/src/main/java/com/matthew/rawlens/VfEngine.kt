@@ -48,6 +48,12 @@ interface VfEngine {
     /** Live-link AgX sliders. Only volatile writes; applies to the next frame. Any thread. */
     fun setAgx(settings: JpegOutputSettings)
 
+    /**
+     * Manual white balance: camera-space neutral and RGGB gains to use instead of the HAL's
+     * reported white. Null restores the HAL's values. Volatile write; next frame. Any thread.
+     */
+    fun setWbOverride(neutral: DoubleArray?, gains: FloatArray?) {}
+
     /** Adaptive preview-EV strength (same rule as saves). Any thread. */
     fun setPreviewExposureStrength(strength: Float)
 

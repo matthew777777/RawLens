@@ -58,6 +58,13 @@ class BguViewfinder @JvmOverloads constructor(
     @Volatile private var previewFocusX: Float? = null
     @Volatile private var previewFocusY: Float? = null
     @Volatile private var photoLut: PhotoLutLook? = null
+    @Volatile private var wbNeutralOverride: DoubleArray? = null
+    @Volatile private var wbGainsOverride: FloatArray? = null
+
+    override fun setWbOverride(neutral: DoubleArray?, gains: FloatArray?) {
+        wbNeutralOverride = neutral?.copyOf()
+        wbGainsOverride = gains?.copyOf()
+    }
     @Volatile private var agx = floatArrayOf(1f, 1f, 1f, 0f, 10f, 6.5f, 0f, 1f, 0f, 0f, CameraToneBalance.DEFAULT_SHADOW_LIFT, 0f)
     @Volatile private var frameIntervalNs = 1_000_000_000L / 30
     override var onStarvation: (() -> Unit)? = null
@@ -1094,8 +1101,11 @@ class BguViewfinder @JvmOverloads constructor(
             Log.w(TAG, "HAL reported no white balance; estimated neutral=" +
                 ColorDiagnostics.values(fallbackNeutral))
         }
+        val overrideNeutral = wbNeutralOverride
+        val overrideGains = wbGainsOverride
         val fallbackGains = fallbackNeutral?.let(RawWhiteBalanceFallback::gainsFor)
-        val freshWb: FloatArray? = fallbackGains?.let { g -> floatArrayOf(g[0], 1f, 1f, g[3]) } ?: halGains?.let { gains ->
+        val freshWb: FloatArray? = overrideGains?.let { g -> floatArrayOf(g[0], 1f, 1f, g[3]) }
+            ?: fallbackGains?.let { g -> floatArrayOf(g[0], 1f, 1f, g[3]) } ?: halGains?.let { gains ->
             val sensor = floatArrayOf(gains.red, gains.greenEven, gains.greenOdd, gains.blue)
             val mapped = floatArrayOf(sensor[0], sensor[if (greenRow == 0) 1 else 2],
                 sensor[if (greenRow == 0) 2 else 1], sensor[3])
@@ -1126,9 +1136,9 @@ class BguViewfinder @JvmOverloads constructor(
             }
             out
         }
-        val freshNeutral: DoubleArray? = fallbackNeutral?.copyOf()
+        val freshNeutral: DoubleArray? = overrideNeutral?.copyOf() ?: fallbackNeutral?.copyOf()
             ?: neutralPts?.takeIf { it.size >= 3 }?.let { n -> DoubleArray(3) { n[it].toDouble() } }
-        val freshGains: FloatArray? = fallbackGains
+        val freshGains: FloatArray? = overrideGains?.copyOf() ?: fallbackGains
             ?: halGains?.let { floatArrayOf(it.red, it.greenEven, it.greenOdd, it.blue) }
         if (colorHoldCam !== c) {
             colorHold = null

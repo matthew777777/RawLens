@@ -467,13 +467,24 @@ internal fun MainActivity.sliderSteps(control: ManualControl, range: ManualContr
 private fun usesLogScale(control: ManualControl, range: ManualControlRange): Boolean =
     range.minimum > 0L && (control == ManualControl.SHUTTER || control == ManualControl.ISO)
 
+/**
+ * Colour temperature is perceived on the reciprocal (mired) axis, not in Kelvin: a linear
+ * Kelvin slider crawls at 9000 K and jumps at 2500 K. Same travel now means the same shift.
+ */
+private fun usesMiredScale(control: ManualControl, range: ManualControlRange): Boolean =
+    control == ManualControl.WHITE_BALANCE && range.minimum > 0L
+
 internal fun MainActivity.sliderProgress(control: ManualControl, range: ManualControlRange): Int {
     if (range.maximum <= range.minimum) return 0
-    val fraction = if (usesLogScale(control, range)) {
-        kotlin.math.ln(range.current.toDouble() / range.minimum) /
+    val fraction = when {
+        usesLogScale(control, range) -> kotlin.math.ln(range.current.toDouble() / range.minimum) /
             kotlin.math.ln(range.maximum.toDouble() / range.minimum)
-    } else {
-        (range.current - range.minimum).toDouble() / (range.maximum - range.minimum)
+        usesMiredScale(control, range) -> {
+            val min = ManualWhiteBalance.mired(range.minimum.toInt())
+            val max = ManualWhiteBalance.mired(range.maximum.toInt())
+            (ManualWhiteBalance.mired(range.current.toInt()) - min) / (max - min)
+        }
+        else -> (range.current - range.minimum).toDouble() / (range.maximum - range.minimum)
     }
     return kotlin.math.round(fraction.coerceIn(0.0, 1.0) * sliderSteps(control, range)).toInt()
 }
@@ -487,10 +498,15 @@ internal fun MainActivity.sliderValue(
     if (progress <= 0) return range.minimum
     if (progress >= steps) return range.maximum
     val fraction = progress.toDouble() / steps
-    val value = if (usesLogScale(control, range)) {
-        range.minimum * kotlin.math.exp(fraction * kotlin.math.ln(range.maximum.toDouble() / range.minimum))
-    } else {
-        range.minimum + fraction * (range.maximum - range.minimum)
+    val value = when {
+        usesLogScale(control, range) ->
+            range.minimum * kotlin.math.exp(fraction * kotlin.math.ln(range.maximum.toDouble() / range.minimum))
+        usesMiredScale(control, range) -> {
+            val min = ManualWhiteBalance.mired(range.minimum.toInt())
+            val max = ManualWhiteBalance.mired(range.maximum.toInt())
+            ManualWhiteBalance.kelvin(min + fraction * (max - min)).toDouble()
+        }
+        else -> range.minimum + fraction * (range.maximum - range.minimum)
     }
     return kotlin.math.round(value).toLong().coerceIn(range.minimum, range.maximum)
 }
