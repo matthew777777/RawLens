@@ -32,7 +32,8 @@ object PackageSpoof {
 
     /** Presets; "" = off. */
     val presets = listOf("" to "Off", "com.android.camera" to "com.android.camera (Xiaomi camera)",
-        "com.xiaomi.scanner" to "com.xiaomi.scanner (Xiaomi scanner)")
+        "com.xiaomi.scanner" to "com.xiaomi.scanner (Xiaomi scanner)",
+        "com.meitu.meiyancamera" to "com.meitu.meiyancamera (OPPO telephotos)")
 
     fun packageName(context: Context): String =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, "") ?: ""

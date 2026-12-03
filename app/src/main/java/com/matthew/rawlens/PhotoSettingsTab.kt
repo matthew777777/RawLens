@@ -51,6 +51,15 @@ internal class PhotoSettingsTab(
             })
             kit.content.addView(kit.sectionDesc("Experimental. Uses the full-resolution RAW mode for single photos on supported rear lenses."))
         }
+        if (OppoNativeFullRes.supported()) {
+            kit.content.addView(kit.sectionTitle("OPPO / OnePlus / realme"))
+            kit.content.addView(kit.settingsCheck("Full-resolution RAW (no remosaic)", OppoNativeFullRes.enabled(activity)).apply {
+                setOnCheckedChangeListener { _, checked ->
+                    host.controller.setOppoFullResEnabled(checked)
+                }
+            })
+            kit.content.addView(kit.sectionDesc("Experimental. Captures the sensor's own full-size mosaic for single photos via the engineer-camera mode, and spoofs the camera package so hidden telephotos appear. Tuned/measured on the Find X7 Ultra; other models try the largest sensor mode. Turns off package spoofing when disabled."))
+        }
         if (VivoCameraGate.supported()) {
             kit.content.addView(kit.sectionTitle("vivo"))
             kit.content.addView(kit.settingsButton("High-res access: ${VivoCameraGate.mode(activity).label}").apply {
