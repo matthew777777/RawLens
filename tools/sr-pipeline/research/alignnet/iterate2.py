@@ -3,6 +3,8 @@
 
 usage: iterate2.py NET.pt SCENE_DIR... [--iters 2] [--smooth B] [--seed 9]
 Every tile with a single true shift is scored (dataset.py rules); coarse = truth + coarse_error.
+--coarse DIR: start from a real aligner's dumped flow (DIR/<scene>/pre_XX.f32, MobileMerge SRP_R_DUMP)
+instead of synthetic coarse errors; 16 px tile grids only.
 --smooth B: tiles whose predicted Laplace scale b > B take the 1/b^2-weighted mean of their 3 x 3 neighbourhood.
 'textured' = tile mean of the scene's texture label >= 0.004 (sensor-noise-scale detail present).
 """
@@ -17,6 +19,7 @@ def main():
     ap.add_argument('net'); ap.add_argument('scenes', nargs='+')
     ap.add_argument('--iters', type=int, default=2); ap.add_argument('--smooth', type=float, default=0.0)
     ap.add_argument('--seed', type=int, default=9); ap.add_argument('--frames', type=int, default=3)
+    ap.add_argument('--coarse', default=None)
     a = ap.parse_args()
     net = T.load_net(a.net); v2 = net.head.out_features == 3
     rng = np.random.default_rng(a.seed)
@@ -26,6 +29,9 @@ def main():
         ref = ds.grey(f'{d}/f000.dng', ev[0]); s = ref.shape[0]; n = s // ds.TILE
         tex = lab['texture'].reshape(n, 2 * ds.TILE, n, 2 * ds.TILE).mean((1, 3))
         cat = d.rstrip('/').split('/')[-1].rsplit('_', 1)[0]
+        name = d.rstrip('/').split('/')[-1]
+        if a.coarse and not os.path.exists(f'{a.coarse}/{name}/flow_00_{n}x{n}.f32'):
+            print(f'{name}: no {n}x{n} dump, skipped'); continue
         for k in rng.permutation(np.arange(1, lab['flow'].shape[0]))[:a.frames]:
             D = ds.tile_targets(lab['flow'][k], lab['vis'][k], s)
             mov = ds.grey(f'{d}/f{k:03}.dng', ev[k])
@@ -34,7 +40,12 @@ def main():
             if len(ok) < 4:
                 continue
             t = D[ok[:, 0], ok[:, 1]]
-            c = t + ds.coarse_error(rng, len(ok)); c0 = c.copy()
+            if a.coarse:
+                F = np.fromfile(f'{a.coarse}/{name}/pre_{k - 1:02}.f32', np.float32).reshape(n, n, 2)
+                c = F[ok[:, 0], ok[:, 1]].copy()
+            else:
+                c = t + ds.coarse_error(rng, len(ok))
+            c0 = c.copy()
             refp = np.stack([ds.patch(ref, tx * ds.TILE, ty * ds.TILE) for ty, tx in ok])
             b = np.ones(len(ok), np.float32)
             for _ in range(a.iters):
