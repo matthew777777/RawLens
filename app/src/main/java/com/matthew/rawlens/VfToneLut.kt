@@ -10,7 +10,7 @@ import kotlin.math.min
  * Viewfinder JPEG-preview tone LUT.
  *
  * The VF used to run the whole still tone pipeline on every display pixel: tone balance, then
- * AgX, Sigmoid, ACES 2.0, Basic or OpenDRT, then the gamut step and the OETF. That über-shader
+ * AgX, Sigmoid, ACES 2.0 or OpenDRT, then the gamut step and the OETF. That über-shader
  * used 63 work registers and filled the uniform file on Mali, and ran about 2.7k instructions
  * on Adreno. Now the same pipeline is baked once per settings change, using the stills CPU twin
  * ([AgxDisplayTransform]), into an N^3 LUT addressed by a per-channel log2 shaper of scene
@@ -73,8 +73,6 @@ internal object VfToneLut {
         bakeValue(acescg, AgxDisplayTransform.Prepared(settings))
 
     fun bakeValue(acescg: FloatArray, p: AgxDisplayTransform.Prepared): FloatArray {
-        if (p.settings.toneMapper == PhotoToneMapper.BASIC)
-            return BasicDisplayTransform.encodeRgbUnclipped(p.basicOutput(acescg), p.settings.highlightShoulder)
         val linear = p.outputLinear(acescg)
         return FloatArray(3) { if (linear[it].isFinite()) BasicDisplayTransform.signedOetf(linear[it].coerceIn(-4f, 64f)) else 0f }
     }

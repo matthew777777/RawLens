@@ -19,23 +19,6 @@ class JpegImageDescriptionTest {
         }
     }
 
-    @Test fun basicReportsItsOwnCurveAndActiveControlsWithoutAgxClaims() {
-        val old = Locale.getDefault()
-        try {
-            Locale.setDefault(Locale.GERMANY)
-            val settings = JpegOutputSettings(toneMapper = PhotoToneMapper.BASIC,
-                agxLook = AgxLook.PUNCHY, agxContrast = 1.4f,
-                highlightShoulder = .75f, displayP3 = true, jpegQuality = 92)
-            val text = jpegImageDescription(settings, null, null, outputWidth = 4080, outputHeight = 3060)
-            assertTrue(text.contains("RAW_SENSOR -> ACEScg -> Basic -> Display P3"))
-            assertFalse(text.contains("AgX"))
-            for (field in listOf("PARAMETERS", "DEVELOPMENT SETTINGS", "Neutral v2",
-                "linear midtones", "strength 0.750", "Dimensions: 4080x3060",
-                "JPEG quality: 92", "Demosaic preference", "False-color suppression", "Purple defringe")) {
-                assertTrue(field, text.contains(field))
-            }
-        } finally { Locale.setDefault(old) }
-    }
     @Test fun agxRecordsAllStoredAndEffectiveControls() {
         val s = JpegOutputSettings(toneMapper = PhotoToneMapper.AGX, agxLook = AgxLook.PUNCHY, agxContrast = 1.2f,
             agxSaturation = .8f, agxPurityBoost = 1.1f, agxHuePreservation = .3f,
@@ -49,11 +32,11 @@ class JpegImageDescriptionTest {
     }
     @Test fun mergeProvenanceIsPreservedAndActualHdrFallbackIsTruthful() {
         val provenance = "Captured with RawLens\nLK-R merge\nPARAMETERS\n- Frames: 8\nTIMINGS\n- Merge: 123 ms"
-        val s = JpegOutputSettings(toneMapper = PhotoToneMapper.BASIC, ultraHdr = true)
+        val s = JpegOutputSettings(toneMapper = PhotoToneMapper.SIGMOID, ultraHdr = true)
         val fallback = jpegImageDescription(s, CaptureFileNames.TYPE_LKR, provenance,
             ultraHdrEncoded = false, encodeMs = 42)
         assertTrue(fallback.startsWith(provenance))
-        assertTrue(fallback.contains("Merged linear camera RGB -> ACEScg -> Basic"))
+        assertTrue(fallback.contains("Merged linear camera RGB -> ACEScg -> Sigmoid"))
         assertFalse(fallback.contains("AMaZE"))
         assertTrue(fallback.contains("no additional demosaic"))
         assertTrue(fallback.contains("SDR fallback written"))

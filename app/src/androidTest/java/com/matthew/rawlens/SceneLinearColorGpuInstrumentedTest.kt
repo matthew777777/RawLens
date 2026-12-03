@@ -111,7 +111,7 @@ class SceneLinearColorGpuInstrumentedTest {
             RawCrop(0, 0, IDENTITY_WIDTH, IDENTITY_HEIGHT)
         )
         val settings = JpegOutputSettings(
-            toneMapper = PhotoToneMapper.BASIC, displayP3 = true,
+            toneMapper = PhotoToneMapper.SIGMOID, displayP3 = true,
             agxPurityBoost = 1.2f,
             agxContrast = 1.08f,
             agxSaturation = 0.9f,

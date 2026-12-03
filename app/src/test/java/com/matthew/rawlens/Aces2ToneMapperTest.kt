@@ -10,7 +10,7 @@ class Aces2ToneMapperTest {
         assertEquals(PhotoToneMapper.ACES_2, PhotoToneMapper.fromPreference("ACES_2"))
         assertEquals(3, PhotoToneMapper.ACES_2.shaderMode)
         assertEquals(0, PhotoToneMapper.AGX.shaderMode)
-        assertEquals(1, PhotoToneMapper.BASIC.shaderMode)
+        assertEquals(PhotoToneMapper.SIGMOID, PhotoToneMapper.fromPreference("BASIC"))
         assertEquals(2, PhotoToneMapper.SIGMOID.shaderMode)
     }
 

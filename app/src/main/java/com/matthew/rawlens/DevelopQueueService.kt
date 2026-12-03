@@ -111,8 +111,7 @@ class DevelopQueueService : Service() {
                                 JpegSaver(this).save(developed, metadata, null, captureTimeMillis = time,
                                     typeSuffix = "DEVELOPED", subfolder = "Developed",
                                     description = "RawLens development queue\nSource: ${item.name}\nTone mapper: ${look.toneMapper.label}\n" +
-                                        "Automatic exposure: ${look.adaptiveExposureAuto}\nExposure compensation: $queueExposure EV\n" +
-                                        "Calibrated Basic highlight guards: ${look.toneMapper == PhotoToneMapper.BASIC && look.adaptiveExposureAuto}\n",
+                                        "Automatic exposure: ${look.adaptiveExposureAuto}\nExposure compensation: $queueExposure EV\n",
                                     sourceCamera = sourceCamera, onPublished = { outputUri = it })
                             } finally {
                                 developed.bitmap.recycle()

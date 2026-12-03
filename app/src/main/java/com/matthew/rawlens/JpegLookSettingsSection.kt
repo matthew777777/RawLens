@@ -502,11 +502,6 @@ internal class JpegLookSettingsSection(
                     { "${50 + it}%" }) { t, v -> t.copy(acesContrast = v) }
                 addLookSlider("ACES saturation", 200, { it.acesSaturation * 100f }, { it / 100f }, pct) { t, v -> t.copy(acesSaturation = v) }
             }
-            PhotoToneMapper.BASIC -> {
-                addLookSlider("Basic contrast", 100, { (it.basicContrast - 0.5f) * 100f }, { 0.5f + it / 100f },
-                    { "${50 + it}%" }) { t, v -> t.copy(basicContrast = v) }
-                addLookSlider("Basic saturation", 200, { it.basicSaturation * 100f }, { it / 100f }, pct) { t, v -> t.copy(basicSaturation = v) }
-            }
             PhotoToneMapper.OPENDRT -> {
                 kit.content.addView(kit.sectionDesc("OpenDRT v1.1.0 by Jed Smith (GPL-3.0). Pick a look or tonescale preset to load its upstream values, then fine-tune every OpenDRT parameter below. SDR 100 nit, sRGB or Display P3 output."))
                 fun setOdrt(next: OpenDrtSettings) {

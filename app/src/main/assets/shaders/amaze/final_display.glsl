@@ -95,18 +95,12 @@ void main() {
     highp vec3 balancedRec2020 = ACESCG_TO_REC2020_D65 * balancedAcescg;
     highp mat3 outputMatrix = u_display_p3 != 0 ? REC2020_TO_DISPLAY_P3 : REC2020_TO_SRGB;
     highp vec3 outputLinear;
-    highp vec3 basicEncoded = vec3(0.0);
     if (u_basic == 3) outputLinear = aces2_output(tl_aces_pre(balancedAcescg), u_display_p3);
     else if (u_basic == 4) outputLinear = odrt(balancedRec2020, u_display_p3);
     else if (u_basic == 2) outputLinear = outputMatrix * dt_sigmoid(balancedRec2020);
-    else if (u_basic == 1) {
-        basicEncoded = basic_encoded(outputMatrix * tl_basic_pre(balancedRec2020));
-        outputLinear = vec3(0.0);
-        if (u_write_gainmap != 0) outputLinear = basic_decode(basicEncoded);
-    }
     else outputLinear = compress_output_gamut(outputMatrix * agx_base(balancedAcescg));
     highp vec3 baseLinear = clamp(outputLinear, 0.0, 1.0);
-    highp vec3 encoded = photoCube((u_basic == 1) ? basicEncoded : srgb_oetf(baseLinear));
+    highp vec3 encoded = photoCube(srgb_oetf(baseLinear));
     highp vec3 dither = vec3(
         hash01(outputPixel, 0u), hash01(outputPixel, 1u), hash01(outputPixel, 2u)
     ) - 0.5;

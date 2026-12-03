@@ -159,20 +159,7 @@ highp vec3 srgb_oetf(highp vec3 linear) {
 
 // SIGMOID_FUNCTIONS
 
-// Photographic neutral: Khronos highlight compression, without the PBR shadow offset.
-highp vec3 basic_encoded(highp vec3 scene) {
-    scene = max(scene, vec3(0.0));
-    highp float peak = max(scene.r, max(scene.g, scene.b));
-    highp float knee = 0.76 - 0.16 * clamp(u_highlight_shoulder, 0.0, 1.0);
-    if (peak > knee) {
-        highp float d = 1.0 - knee;
-        highp float mapped = 1.0 - d * (d / (peak + d - knee));
-        scene *= mapped / peak;
-        highp float white = 1.0 - 1.0 / (1.0 + 0.15 * (peak - mapped));
-        scene = mix(scene, vec3(mapped), white);
-    }
-    return srgb_oetf(clamp(scene, 0.0, 1.0));
-}
+// sRGB EOTF (decode after the photo cube).
 highp vec3 basic_decode(highp vec3 encoded) {
     return mix(pow((encoded + 0.055) / 1.055, vec3(2.4)),
                encoded / 12.92, lessThanEqual(encoded, vec3(0.04045)));
@@ -249,25 +236,17 @@ void main() {
     highp vec3 balancedRec2020 = ACESCG_TO_REC2020_D65 * balancedAcescg;
     highp mat3 outputMatrix = u_display_p3 != 0 ? REC2020_TO_DISPLAY_P3 : REC2020_TO_SRGB;
     highp vec3 outputLinear;
-    highp vec3 basicEncoded = vec3(0.0);
     if (u_basic == 3) outputLinear = aces2_output(tl_aces_pre(balancedAcescg), u_display_p3);
     else if (u_basic == 4) outputLinear = odrt(balancedRec2020, u_display_p3);
     else if (u_basic == 2) outputLinear = outputMatrix * dt_sigmoid(balancedRec2020);
-    else if (EFFECTIVE_BASIC == 1) {
-        highp vec3 sceneOutput = outputMatrix * tl_basic_pre(balancedRec2020);
-        basicEncoded = basic_encoded(sceneOutput);
-        outputLinear = vec3(0.0);
-        // Ordinary SDR goes straight to encoded output, skipping decode/re-encode.
-        if (writeGain) outputLinear = basic_decode(basicEncoded);
-    }
     else outputLinear = compress_output_gamut(outputMatrix * agx_base(balancedAcescg));
 
     highp vec3 baseLinear = clamp(outputLinear, 0.0, 1.0);
-    highp vec3 sdr = (EFFECTIVE_BASIC == 1) ? basicEncoded : srgb_oetf(baseLinear);
+    highp vec3 sdr = srgb_oetf(baseLinear);
     highp vec3 encoded = photoCube(sdr);
     #ifdef RAWLENS_JXL
     if (EFFECTIVE_HDR_PQ != 0) {
-        highp vec3 graded = (EFFECTIVE_BASIC == 1 || u_photoCubeEnabled)
+        highp vec3 graded = u_photoCubeEnabled
             ? basic_decode(encoded) : baseLinear;
         highp mat3 toRec2020 = u_display_p3 != 0
             ? inverse(REC2020_TO_DISPLAY_P3) : inverse(REC2020_TO_SRGB);

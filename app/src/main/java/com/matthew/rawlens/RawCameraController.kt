@@ -83,7 +83,6 @@ internal fun vfOverlayEffectBits(
 ): List<String> = buildList {
     if (settings.ultraHdr) add("UHDR")
     if (denoise) add("DENOISE")
-    if (jpegTonemap && settings.toneMapper == PhotoToneMapper.BASIC) add("BASIC")
     if (jpegTonemap && settings.toneMapper == PhotoToneMapper.AGX && (settings.agxLook == AgxLook.PUNCHY || settings.agxContrast != 1f ||
         settings.agxSaturation != 1f ||
         settings.agxPurityBoost != 1f ||

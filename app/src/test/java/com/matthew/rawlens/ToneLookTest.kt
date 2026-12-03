@@ -27,9 +27,9 @@ class ToneLookTest {
         }
     }
 
-    @Test fun neutralAcesAndBasicLookIsIdentity() {
+    @Test fun neutralAcesLookIsIdentity() {
         val rgb = floatArrayOf(.3f, .12f, .05f)
-        for (m in listOf(PhotoToneMapper.ACES_2, PhotoToneMapper.BASIC)) {
+        for (m in listOf(PhotoToneMapper.ACES_2)) {
             val out = ToneLook.pre(rgb, JpegOutputSettings(toneMapper = m))
             for (c in 0..2) assertEquals(rgb[c], out[c], 1e-5f)
         }

@@ -6,8 +6,8 @@ import kotlin.math.ln
 import kotlin.math.pow
 
 /**
- * Per-mapper look controls for Sigmoid, ACES 2.0 and Basic. The defaults are neutral:
- * Sigmoid reproduces darktable's sigmoid defaults, and ACES/Basic are left unchanged.
+ * Per-mapper look controls for Sigmoid and ACES 2.0. The defaults are neutral:
+ * Sigmoid reproduces darktable's sigmoid defaults, and ACES is left unchanged.
  */
 data class ToneLookSettings(
     /** darktable sigmoid "contrast" (middle_grey_contrast). */
@@ -25,8 +25,6 @@ data class ToneLookSettings(
     val acesExposureEv: Float = 0f,
     val acesContrast: Float = 1f,
     val acesSaturation: Float = 1f,
-    val basicContrast: Float = 1f,
-    val basicSaturation: Float = 1f,
     /** Full OpenDRT v1.1.0 parameter set (used when the tone mapper is OpenDRT). */
     val openDrt: OpenDrtSettings = OpenDrtSettings()
 ) {
@@ -37,7 +35,6 @@ data class ToneLookSettings(
             b(sigmoidWhite, 0.5f, 1f, 1f), b(sigmoidBlack, 0f, 0.02f, 0.000152f),
             b(sigmoidHue, 0f, 1f, 1f), b(sigmoidColorfulness, 0f, 2f, 1f),
             b(acesExposureEv, -2f, 2f, 0f), b(acesContrast, 0.5f, 1.5f, 1f), b(acesSaturation, 0f, 2f, 1f),
-            b(basicContrast, 0.5f, 1.5f, 1f), b(basicSaturation, 0f, 2f, 1f),
             openDrt.bounded()
         )
     }
@@ -47,7 +44,6 @@ data class ToneLookSettings(
             .putFloat(K_SW, it.sigmoidWhite).putFloat(K_SB, it.sigmoidBlack)
             .putFloat(K_SH, it.sigmoidHue).putFloat(K_SCF, it.sigmoidColorfulness)
             .putFloat(K_AE, it.acesExposureEv).putFloat(K_AC, it.acesContrast).putFloat(K_AS, it.acesSaturation)
-            .putFloat(K_BC, it.basicContrast).putFloat(K_BS, it.basicSaturation)
             .also { e -> it.openDrt.save(e) }
     }
 
@@ -61,8 +57,6 @@ data class ToneLookSettings(
         private const val K_AE = "tone_aces_exposure"
         private const val K_AC = "tone_aces_contrast"
         private const val K_AS = "tone_aces_saturation"
-        private const val K_BC = "tone_basic_contrast"
-        private const val K_BS = "tone_basic_saturation"
 
         fun load(p: SharedPreferences): ToneLookSettings {
             val d = ToneLookSettings()
@@ -71,7 +65,6 @@ data class ToneLookSettings(
                 p.getFloat(K_SW, d.sigmoidWhite), p.getFloat(K_SB, d.sigmoidBlack),
                 p.getFloat(K_SH, d.sigmoidHue), p.getFloat(K_SCF, d.sigmoidColorfulness),
                 p.getFloat(K_AE, d.acesExposureEv), p.getFloat(K_AC, d.acesContrast), p.getFloat(K_AS, d.acesSaturation),
-                p.getFloat(K_BC, d.basicContrast), p.getFloat(K_BS, d.basicSaturation),
                 OpenDrtSettings.load(p)
             ).bounded()
         }
@@ -85,7 +78,7 @@ internal object ToneLook {
     /**
      * [0] sigmoid magnitude, paper exposure, film fog, film power
      * [1] sigmoid paper power, hue preservation, colorfulness, highlight white level (log2)
-     * [2] pre-map exposure gain, contrast, saturation (ACES 2.0 or Basic, by mode), unused
+     * [2] pre-map exposure gain, contrast, saturation (ACES 2.0; neutral otherwise), unused
      * [3..23] OpenDRT ([OpenDrt.pack])
      */
     fun values(settings: JpegOutputSettings): FloatArray {
@@ -98,8 +91,8 @@ internal object ToneLook {
             p.paperPower, t.sigmoidHue, t.sigmoidColorfulness,
             (ln(r.highlightHeadroom.toDouble()) / ln(2.0)).toFloat(),
             if (aces) 2f.pow(t.acesExposureEv) else 1f,
-            if (aces) t.acesContrast else t.basicContrast,
-            if (aces) t.acesSaturation else t.basicSaturation,
+            if (aces) t.acesContrast else 1f,
+            if (aces) t.acesSaturation else 1f,
             0f
         ) + OpenDrt.pack(t.openDrt)
     }
@@ -137,6 +130,5 @@ vec3 tl_pre(vec3 rgb, vec3 lum) {
     return max(vec3(yc) + (rgb - vec3(yc)) * u_tone_look[2].z, vec3(0.0));
 }
 vec3 tl_aces_pre(vec3 ap1) { return tl_pre(ap1, vec3(0.2722287, 0.6740818, 0.0536895)); }
-vec3 tl_basic_pre(vec3 rec2020) { return tl_pre(rec2020, vec3(0.2627, 0.6780, 0.0593)); }
 """.trimIndent() + "\n" + OpenDrt.glsl
 }
