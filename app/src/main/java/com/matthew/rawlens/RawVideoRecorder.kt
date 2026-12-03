@@ -1559,7 +1559,7 @@ internal class RawVideoRecorder(
         val latch = CountDownLatch(1)
         var opened: CameraDevice? = null
         var error: String? = null
-        cameraManager.openCamera(videoRoute.openCameraId, object : CameraDevice.StateCallback() {
+        (appContext?.let { PackageSpoof.cameraManager(it, cameraManager) } ?: cameraManager).openCamera(videoRoute.openCameraId, object : CameraDevice.StateCallback() {
             override fun onOpened(d: CameraDevice) {
                 opened = d
                 latch.countDown()
