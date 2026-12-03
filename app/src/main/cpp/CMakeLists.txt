@@ -451,6 +451,22 @@ else()
 message(STATUS "rawlens: source-only build, rawLensScopeMeter skipped")
 endif()
 
+# MFSR CPU tile aligner (HalideAligner.kt): PhotonCamera's Halide burst aligner
+# (tools/halide/generators/photon_align, AOT by tools/halide/build_aot.sh
+# photon_align) + phase recovery. arm64 only; elsewhere MFSR aligns on the GPU.
+if(RAWLENS_PREBUILT_NATIVE AND ANDROID_ABI STREQUAL "arm64-v8a")
+set(PHOTON_ALIGN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/halide/photon_align/arm64-v8a")
+add_library(rawlens_halide_align SHARED "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/halide/burst_alignment_probe.cpp")
+target_include_directories(rawlens_halide_align PRIVATE "${PHOTON_ALIGN_DIR}")
+target_compile_options(rawlens_halide_align PRIVATE -O3)
+set_target_properties(rawlens_halide_align PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+foreach(k alignburst_base_f16 alignburst_f16_global alignflow_base alignflow_f16 halide_runtime_photon_align)
+    target_link_libraries(rawlens_halide_align PRIVATE "${PHOTON_ALIGN_DIR}/${k}.a")
+endforeach()
+target_link_libraries(rawlens_halide_align PRIVATE log)
+target_link_options(rawlens_halide_align PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,--no-undefined")
+endif()
+
 # Zero-copy viewfinder: EGL import bridge, the Vulkan superpixel compute
 # module (import HAL RAW -> RGBA8 superpixel export buffer), and the NEON CPU
 # fallback sampler (fast native replacement for the old Kotlin copy).

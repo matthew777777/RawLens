@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <jni.h>
+#ifdef __ANDROID__
 #include <android/log.h>
+#define ALIGN_LOG(...) __android_log_print(ANDROID_LOG_INFO, "HalideAligner", __VA_ARGS__)
+#else
+#include <cstdio>
+#define ALIGN_LOG(...) (std::fprintf(stderr, "HalideAligner: " __VA_ARGS__), std::fputc('\n', stderr))
+#endif
 #include "burst_phase_recovery.h"
 #include "burst_tile_refine.h"
 
@@ -39,7 +45,7 @@ static std::vector<_Float16> read(JNIEnv* env, jobject source, int w, int h) {
 static Buffer<> view(std::vector<_Float16>& raw, int w, int h) {
     return Buffer<>(halide_type_t(halide_type_float, 16), raw.data(), w, h);
 }
-extern "C" JNIEXPORT jlong JNICALL Java_com_matthew_rawlens_HalideAlignmentProbe_create(
+extern "C" JNIEXPORT jlong JNICALL Java_com_rawlens_srpipeline_stages_HalideAligner_create(
         JNIEnv* env, jobject, jobject source, jint w, jint h) {
     auto r = std::make_unique<Reference>();
     r->w = w;
@@ -60,8 +66,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_matthew_rawlens_HalideAlignmentProbe
     // Keep dark or globally flat references on the Vulkan path before allocating a Halide pyramid.
     r->useVulkan = mean < .055 || contrast < .12;
     if (r->useVulkan && !RAWLENS_HALIDE_ONLY) {
-        __android_log_print(ANDROID_LOG_INFO, "HalideAlignmentProbe",
-                            "reference routed to Vulkan mean %.4f contrast %.4f", mean, contrast);
+        ALIGN_LOG("reference routed to Vulkan mean %.4f contrast %.4f", mean, contrast);
         return reinterpret_cast<jlong>(r.release());
     }
     const auto pads = halide_align::level_paddings({});
@@ -79,7 +84,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_matthew_rawlens_HalideAlignmentProbe
     if (RAWLENS_HALIDE_ONLY) r->refine = std::make_unique<rawlens::halide_probe::TileRefine>(pixels, w, h);
     return reinterpret_cast<jlong>(r.release());
 }
-extern "C" JNIEXPORT jfloatArray JNICALL Java_com_matthew_rawlens_HalideAlignmentProbe_estimate(
+extern "C" JNIEXPORT jfloatArray JNICALL Java_com_rawlens_srpipeline_stages_HalideAligner_estimate(
         JNIEnv* env, jobject, jlong handle, jobject source, jint nx, jint ny, jint tile) {
     auto& r = *reinterpret_cast<Reference*>(handle);
     if (r.useVulkan && !RAWLENS_HALIDE_ONLY) return nullptr;
@@ -113,8 +118,7 @@ extern "C" JNIEXPORT jfloatArray JNICALL Java_com_matthew_rawlens_HalideAlignmen
     }
     const auto* pixels = static_cast<const float*>(env->GetDirectBufferAddress(source));
     auto confidence = r.recovery->recover(pixels, nx, ny, tile, result);
-    __android_log_print(ANDROID_LOG_INFO, "HalideAlignmentProbe",
-                        "tiles %d phase %d propagated %d unresolved %d fallback %d",
+    ALIGN_LOG("tiles %d phase %d propagated %d unresolved %d fallback %d",
                         nx * ny, confidence.recovered, confidence.propagated,
                         confidence.unresolved, int(confidence.fallback));
     if (confidence.fallback && !RAWLENS_HALIDE_ONLY) return nullptr;
@@ -123,7 +127,7 @@ extern "C" JNIEXPORT jfloatArray JNICALL Java_com_matthew_rawlens_HalideAlignmen
     if (out) env->SetFloatArrayRegion(out,0,result.size(),result.data());
     return out;
 }
-extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_HalideAlignmentProbe_destroy(
+extern "C" JNIEXPORT void JNICALL Java_com_rawlens_srpipeline_stages_HalideAligner_destroy(
         JNIEnv*, jobject, jlong handle) {
     delete reinterpret_cast<Reference*>(handle);
 }

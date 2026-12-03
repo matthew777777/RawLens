@@ -738,7 +738,8 @@ internal object MfsrMerge {
             val config = PipelineConfig(
                 scale = scale.toFloat(), bayer = true, factors = levels.factors, tileSizes = levels.tileSizes,
                 searchRadii = levels.searchRadii, alignV2 = alignV2,
-                mobileCpuMatcher = cpuMatcherForTest,
+                // Halide CPU tile aligner when enabled (srpipeline.halide=1, arm64); GPU alignment otherwise.
+                mobileCpuMatcher = cpuMatcherForTest ?: com.rawlens.srpipeline.stages.HalideAligner.factoryOrNull(),
                 // Mobile grey for alignment (perf 2026-11-14): half-band FIR,
                 // known-truth flow error <= the IPOL FFT grey, ~8x cheaper on Mali.
                 greyMethod = "FIR7",
