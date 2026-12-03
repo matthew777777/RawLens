@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.matthew.rawlens
 
-import java.util.zip.GZIPInputStream
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.ln
@@ -17,7 +16,8 @@ internal object Aces2DisplayTransform {
     private val srgb by lazy { load("srgb") }
     private val p3 by lazy { load("display_p3") }
     private fun load(name: String): ByteArray =
-        GZIPInputStream(requireNotNull(javaClass.getResourceAsStream("/aces2/$name.rgb.gz"))).use {
+        // Stored raw, not .gz: fdroidserver's scanner deletes gzip archives.
+        requireNotNull(javaClass.getResourceAsStream("/aces2/$name.rgb")).use {
             it.readBytes().also { bytes -> check(bytes.size == SIZE * SIZE * SIZE * 3) }
         }
 

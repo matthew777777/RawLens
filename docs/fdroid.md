@@ -181,6 +181,36 @@ git submodule update --init --recursive
 
 Expected: exactly one APK, `app/build/outputs/apk/fdroid/release/RawLens-2.0.2-release.apk`,
 with `versionCode` equal to the tagged `VERSION_CODE`, no `INTERNET` /
-`REQUEST_INSTALL_PACKAGES` permission, no `rawLensBgu` / `rawLensHdrMeter` /
-`rawLensScopeMeter` `.so` files, and `ncnnMl` built from upstream ncnn sources.
+`REQUEST_INSTALL_PACKAGES` permission, `librawLensBgu.so` present (C++ filters),
+no `rawLensHdrMeter` / `rawLensScopeMeter` `.so` files, and `ncnnMl` built from upstream ncnn sources.
 `aapt2 dump badging` on the APK confirms the versions and permissions.
+
+## Reproducible build (Binaries: / AllowedAPKSigningKeys:)
+
+The recipe can list our signed APK so F-Droid publishes it with our
+signature (`AllowedAPKSigningKeys: cf7fbdb8…a769`). F-Droid then rebuilds
+from source and requires the APK to match ours byte for byte apart from the
+signature. 2.4.65 failed this because the reference was built on macOS
+from the full tree:
+
+- fdroidserver's scanner deletes `.gz` archives and `.bin` files before
+  building. The ACES tables are therefore stored raw
+  (`app/src/main/resources/aces2/*.rgb`; before 2.4.66 F-Droid builds
+  shipped **without** them), and the Lapis root hooks live in the github
+  flavor (`app/src/github/assets/device-profiles/`), since root mode is not
+  part of the F-Droid build.
+- The NDK's macOS and Linux host compilers are different builds (even
+  `glslc` reports `ndk-r27-rc1` vs `ndk-r26c`), so native libraries never
+  match across hosts. CMake maps the repo and NDK paths out of the
+  binaries (`-ffile-prefix-map`), but the host compiler difference stays.
+
+So the reference APK is **F-Droid's own build**, signed by us:
+
+1. Tag and push the release, then open or update the fdroiddata MR
+   **without** the `Binaries:` line. CI builds the unsigned APK.
+2. `RAWLENS_KEYSTORE=… RAWLENS_KEY_ALIAS=… tools/fdroid/sign-reference.sh <job id> <versionName> <versionCode>`
+   (job id of the MR's "fdroid build" job). It signs the artifact
+   unchanged (v2 only) and checks the certificate.
+3. `gh release upload <tag> RawLens-<v>-fdroid.apk --clobber`, then add
+   `Binaries:` + `AllowedAPKSigningKeys:` to the recipe. The next CI run
+   compares against it.

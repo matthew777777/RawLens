@@ -6,7 +6,6 @@ The signed logarithmic shaper includes negative AP1 values (important for satura
 camera colours). RGB nodes are sRGB-encoded UNORM8; interpolation is explicitly
 trilinear and identical on CPU and GLES, including the ES2 fallback.
 """
-import gzip
 from pathlib import Path
 import numpy as np
 import PyOpenColorIO as ocio
@@ -39,8 +38,9 @@ def bake(style, name):
     rgb = np.nan_to_num(rgb).clip(0, 1)
     # Store encoded nodes; runtime returns output-linear via the sRGB EOTF.
     nodes = np.rint(rgb * 255).astype(np.uint8)
-    target = ROOT / "app/src/main/resources/aces2" / (name + ".rgb.gz")
-    target.write_bytes(gzip.compress(nodes.tobytes(), mtime=0))
+    target = ROOT / "app/src/main/resources/aces2" / (name + ".rgb")
+    # Raw bytes: fdroidserver's scanner deletes .gz archives from the source.
+    target.write_bytes(nodes.tobytes())
     print(name, style, target.stat().st_size)
 
 if __name__ == "__main__":
