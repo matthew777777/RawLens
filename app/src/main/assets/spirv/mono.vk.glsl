@@ -1,4 +1,6 @@
 #version 450
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 #extension GL_EXT_control_flow_attributes : require
 // RawLens B&W from photosites (no demosaic). GPL-3.0-or-later.
 // Idea after rwmono (github.com/mristuccia/rwmono): every output pixel comes

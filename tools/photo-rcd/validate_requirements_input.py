@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Validate GPU-only RAW packing → pinned RCD reconstruction, host Vulkan only."""
 import argparse
 from array import array

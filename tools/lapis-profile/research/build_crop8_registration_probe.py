@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Temporary exact-firmware mode8 crop registration diagnostic. Not a shipped asset.
 Mode8 is a documented 4x crop in the lapiss5khpewide driver. This adds it to the
 custom helper's general crop classification; all SMH and resource checks stay on.

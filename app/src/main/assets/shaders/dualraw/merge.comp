@@ -1,4 +1,6 @@
 #version 450
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 layout(local_size_x=16, local_size_y=16) in;
 layout(binding=0) readonly buffer Low { uint lo[]; };
 layout(binding=1) readonly buffer High { uint hi[]; };

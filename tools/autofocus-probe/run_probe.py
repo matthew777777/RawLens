@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Run the opt-in Camera2 probe in its own package; leave RawLens installed unchanged."""
 import argparse
 import os

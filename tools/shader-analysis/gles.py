@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Assemble RawLens runtime GLES compute shaders and analyze them offline.
 
 Mirrors Gles31AmazeProcessor.ProgramCache: `#import amaze|quad|agx_output|cleanup|luma`

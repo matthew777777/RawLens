@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Runs the old (shared-memory staging) and new (direct fetch) AMaZE pass chains on the host GPU and compares the final RGB.
 // usage: parity <old spv dir> <new spv dir>
 #include <vulkan/vulkan.h>

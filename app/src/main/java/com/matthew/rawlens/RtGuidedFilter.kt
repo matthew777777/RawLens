@@ -1,4 +1,6 @@
 // SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-FileCopyrightText: 2019 Ingo Weyrich <heckflosse67@gmx.de>
+// SPDX-FileCopyrightText: RawTherapee contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // CPU reference for RawTherapee's guided filter used by "Color propagation"

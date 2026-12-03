@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Independently compile pinned RAWR and vendored RawLens; compare full GPU outputs.
 Requires macOS MoltenVK, a glslc executable, clang++, and NumPy.
 Processing sources/shaders are never rewritten. Only the host test's portability

@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 // One depth layer at one pyramid level: premultiply by the layer's tent weight,
 // then an anti-aliased disc gather (radius <= RMAX texels) with a cat's-eye cut.
 layout(local_size_x = 16, local_size_y = 16) in;

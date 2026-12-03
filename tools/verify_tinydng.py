@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Build the Android-vendored C writer on the host and check its serialized output."""
 from pathlib import Path
 import subprocess

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """LK-R vs Lite DNG pair: noise level in dark flat areas, fine detail in bright areas, per channel.
 python -I dng_stats.py DIR  (pairs <burst>-x<s>-lkr.dng / -lite.dng)"""
 import glob, os, sys

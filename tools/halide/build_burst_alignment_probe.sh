@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 set -euo pipefail
 if [[ $# != 3 ]]; then
     echo "Usage: $0 PHOTON_HALIDE_DIR ANDROID_CLANGXX OUTPUT_JNI_DIR" >&2

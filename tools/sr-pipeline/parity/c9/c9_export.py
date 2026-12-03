@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """C9: export a dim real-burst crop + the reference's effective config + its output.
 python c9_export.py <repo> <burst_dir> <out_dir> x y size"""
 import sys, json, os

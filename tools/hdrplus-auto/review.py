@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Create matched development comparisons, without per-output auto exposure."""
 import argparse,json,re
 from pathlib import Path

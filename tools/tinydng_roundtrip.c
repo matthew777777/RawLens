@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Host regression for the exact vendored v3 writer used by Android. */
 #include "tinydng.h"
 #include "../app/src/main/cpp/raw_dng_stream.h"

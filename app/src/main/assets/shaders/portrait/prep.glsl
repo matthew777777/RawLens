@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Full-res disparity from the colour guided-filter coefficients (PortraitDepth.
 // colorGuidedCoefficients): d = a . rgb + b, rgb = 3x3-smoothed display encoding
 // of this pixel (matches the area-averaged thumbnail the CPU fitted against).

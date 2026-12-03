@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Coarse-to-fine compositing. Back chain (far->near, "over") and front chain
 // (near->far, "under") come up from the coarser level by bilinear sampling;
 // this level's layers are merged in. FINAL resolves front over back, adds the

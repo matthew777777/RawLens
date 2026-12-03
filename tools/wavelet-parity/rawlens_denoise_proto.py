@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Prototype: RawLens tuned wavelet shrinkage vs RAWR soft threshold.
 
 Same VST + Y0U0V0 + edge-aware a-trous as denoiseprofile_oracle (RAWR),

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Frozen CC0 RAW crops through the scalar oracle at three compiler modes."""
 from array import array
 import hashlib

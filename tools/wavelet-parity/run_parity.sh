@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Host parity gate for the vendored raw_denoise core (macOS + MoltenVK).
 # Builds denoise_bench against the vendored sources + our compiled SPIR-V,
 # runs it on the frozen fixture, and checks the upstream tolerances.

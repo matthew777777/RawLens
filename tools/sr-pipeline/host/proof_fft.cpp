@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
 // On-device proof for the FFT correlation chain (shaders/fft.comp).
 //
 // Usage: srp_proof_fft <fft.spv> <corr.spv> <ref_dir>

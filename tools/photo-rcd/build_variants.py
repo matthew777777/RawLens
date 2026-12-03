@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Derive layout/scheduling variants from the approved public-source baseline.
 
 No reconstruction equation is substituted. Generated source is reviewable;

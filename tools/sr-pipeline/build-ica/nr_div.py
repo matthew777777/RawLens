@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """Newton-Raphson reciprocal refinement (TEMP-TOOL for identity hunt).
 
 Finds `/%R = OpFDiv %float %ONE %X` immediately followed by

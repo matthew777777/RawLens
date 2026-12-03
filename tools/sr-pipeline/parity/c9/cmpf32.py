@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 import sys, numpy as np
 a = np.fromfile(sys.argv[1], '<f4').astype(np.float64); b = np.fromfile(sys.argv[2], '<f4').astype(np.float64)
 H = int(sys.argv[3]); a = a.reshape(H, -1, 3); b = b.reshape(H, -1, 3)

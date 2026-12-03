@@ -1,4 +1,6 @@
 #version 310 es
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Prompt 5A: direct merged-camera-RGB development. Consumes the live merged
 // linear camera-RGB texture (reference fallback already applied by the merge)
 // plus the half-resolution accumulated-robustness Rc texture, and writes

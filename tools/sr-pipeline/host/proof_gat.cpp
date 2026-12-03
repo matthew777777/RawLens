@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
 // On-device proof for the GAT + decimate stages (shaders/gat.comp).
 //
 // Usage: srp_proof_gat <gat.spv> <ref_dir> <fixtures_dir> <gpuref_dir>

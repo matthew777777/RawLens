@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2008-2010 Emil Martinec <ejmartin@uchicago.edu>
+// SPDX-FileCopyrightText: 2020-2022 Eszdman and PhotonCamera contributors
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 #import amaze
 // AMaZE pass 8b: nyquist refinement using G curvatures (C++ lines 994-1012).
 // The bounding-box test is disabled: refinement runs wherever the dilated

@@ -1,3 +1,8 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-FileCopyrightText: 2023 Jamy Lafenetre <jamy.lafenetre@ens-paris-saclay.fr>
+// SPDX-FileCopyrightText: 2015 Colour Developers
+// SPDX-License-Identifier: Apache-2.0 AND MIT AND BSD-3-Clause
+
 package com.rawlens.srpipeline.stages
 
 /**

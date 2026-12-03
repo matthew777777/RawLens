@@ -1,4 +1,6 @@
 #!/system/bin/sh
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 # 60 fps mode4 RAW experiment, bracketed by proven DCG9 capture checks. No reboot.
 set -eu
 [ "$(id -u)" = 0 ]

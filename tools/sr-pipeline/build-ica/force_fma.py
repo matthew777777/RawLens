@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """Force-FMA rewriter (TEMP-TOOL for the Mali/Desktop identity hunt).
 
 Reads spirv-dis text, replaces every OpFMul whose result feeds an

@@ -1,4 +1,6 @@
 #!/bin/zsh
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 O=$HOME/Downloads/LKRL_hdrplus_1x
 for b in /private/tmp/claude-501/-Users-monikamalinowska-AndroidStudioProjects-RawLens/dd8e0948-6166-4022-a986-573483c43e5b/scratchpad/hdrp_stage/*(/); do
   [[ -f $O/${b:t}-x1.json ]] && continue

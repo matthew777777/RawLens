@@ -1,4 +1,5 @@
 #version 450
+// SPDX-FileCopyrightText: 2020-2022 Eszdman and PhotonCamera contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Adapted from PhotonCamera demosaicp2quad: green-guided color ratios with
 // a linear fallback near black/clipping. Generalized to every Bayer order,

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Firmware-specific diagnostic: request CBN 4x4 for sensor 0, mode 11.
 
 Changes the requested resource setting, preserving allocation/validation checks.

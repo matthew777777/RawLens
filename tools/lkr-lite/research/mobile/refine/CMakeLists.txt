@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 cmake_minimum_required(VERSION 3.22)
 project(lkrl_refine_probe LANGUAGES C CXX)
 get_filename_component(LITE "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)

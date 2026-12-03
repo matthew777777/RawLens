@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2020-2022 Eszdman and PhotonCamera contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Adapted from PhotonCamera demosaicp0quad/demosaicp12quad: directional
 // within-group gradients guide green interpolation at every original photosite.

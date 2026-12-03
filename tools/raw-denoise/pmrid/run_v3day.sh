@@ -1,4 +1,6 @@
 #!/bin/zsh
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 # Day fine-tune of PMRID v3b: half of each batch from make_day_crops.py (bright, textured, low noise), lr 1e-4, 6k steps.
 # Same rules as run_v3.sh: lowest priority, paused during Gradle builds, resumes from the last state when re-run.
 D=${0:A:h}; R=~/Downloads/pmrid_runs

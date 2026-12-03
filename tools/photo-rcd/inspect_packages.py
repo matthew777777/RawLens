@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 from tile_local import source as tile_local_source, image_source as tile_local_image_source
 from requirements_input_shaders import app_packing_source, app_reconstruction_source, app_normalizing_source, app_normalized_reconstruction_source, app_normalized_cached_source, app_normalized_shared_final_source
 """Inspect fresh APK paths, approved shader bytes, notices and native symbols.

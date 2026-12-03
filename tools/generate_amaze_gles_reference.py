@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Generate an experimental ordered GLES oracle from the pinned scalar body.
 
 Not the production fast path. Establish numerical behavior before parallelizing.

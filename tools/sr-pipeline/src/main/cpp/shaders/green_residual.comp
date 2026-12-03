@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
 // Fixed-flow green data step for desktop tiled Wronski replay.
 #version 450
 layout(local_size_x = 256) in;

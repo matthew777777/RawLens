@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
 // Unified DNG writer roundtrip proof.
 //
 // Usage: srp_proof_dng <out.dng>

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Compare shipping JNI output with independently built pinned RAWR on the same Android GPU.
 Run prove_parity.py first and build the app's GithubDeviceTest APKs.
 """

@@ -1,4 +1,6 @@
 // SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-FileCopyrightText: 2008-2011 Emil Martinec <ejmartin@uchicago.edu>
+// SPDX-FileCopyrightText: 2019 Ingo Weyrich <heckflosse67@gmx.de>
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Vulkan compute port of RawTherapee's RT "Color propagation"

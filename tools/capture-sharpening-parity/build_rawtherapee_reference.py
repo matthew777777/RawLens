@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Build RT's scalar Capture Sharpening oracle without changing its algorithm sources."""
 import argparse
 from pathlib import Path

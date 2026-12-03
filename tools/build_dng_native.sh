@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Host librawLensDng for the desktop CLI and JVM unit tests.
 # Mirrors the tinydng_v3/rawLensDng CMake recipe in
 # app/src/main/cpp/CMakeLists.txt (same sources, same defines); the JNI

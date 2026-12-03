@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-FileCopyrightText: 2023 Jamy Lafenetre <jamy.lafenetre@ens-paris-saclay.fr>
+// SPDX-License-Identifier: Apache-2.0 AND MIT
+
 package com.rawlens.srpipeline.stages
 
 import org.jtransforms.fft.DoubleFFT_1D

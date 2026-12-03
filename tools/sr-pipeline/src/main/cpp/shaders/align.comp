@@ -1,4 +1,6 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-FileCopyrightText: 2023 Jamy Lafenetre <jamy.lafenetre@ens-paris-saclay.fr>
+// SPDX-License-Identifier: Apache-2.0 AND MIT
 #version 450
 // 1:1 port of block_matching.py cpu_l1_local_search (exhaustive L1, Alg.2).
 // The L2 FFT/correlation stage (align_lvl_block_matching_L2, torch FFT +

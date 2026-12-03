@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Host Vulkan gate for requirements-derived integer packing and FP32 normalization."""
 import argparse
 import hashlib

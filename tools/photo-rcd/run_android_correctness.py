@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Run only isolated, synthetic headless Android correctness instrumentation.
 
 No activity, camera, recording, benchmark or package uninstall command.

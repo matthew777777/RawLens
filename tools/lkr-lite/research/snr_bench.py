@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """SNR benchmark for LK-R / Lite outputs (camera-linear interleaved .dng.f32).
 
   python -I snr_bench.py syn OUT.f32 SYN_DIR --s 1|2        # vs ground truth (lkr_synth_burst.py)

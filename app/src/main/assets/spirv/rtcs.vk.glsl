@@ -1,4 +1,7 @@
 #version 450
+// SPDX-FileCopyrightText: 2019 Ingo Weyrich <heckflosse67@gmx.de>
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 // RawTherapee Capture Sharpening on the GPU (rtengine/capturesharpening.cc
 // CaptureDeconvSharpening, rtengine/rt_algo.cc buildBlendMask).
 // Copyright (c) 2019 Ingo Weyrich, Jacques Desmis 2024-2025 (RawTherapee);

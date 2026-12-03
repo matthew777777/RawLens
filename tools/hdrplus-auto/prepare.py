@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Decode local bursts for the opt-in production Kotlin selector test.
 Requires numpy, rawpy and Pillow. Writes only to the explicit output directory.
 Dense MAD uses the definition in tools/halide/generators/hdrplus_meter.cpp;

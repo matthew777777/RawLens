@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """rawdn2 numpy prototype (no torch). CFA in -> CFA out.
 GAT + sqrt(wb) eq -> Hadamard (Y,Ca,Cb,D) half-res planes
 Y   : 2-stage sliding 8x8 DCT (hard pilot -> Wiener), 2-level pyramid for LF, uniform grain back

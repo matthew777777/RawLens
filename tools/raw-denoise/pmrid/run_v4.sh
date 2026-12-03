@@ -1,4 +1,6 @@
 #!/bin/zsh
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 # PMRID v4: every phone DNG on the Mac (make_crops_v4.py: Redmi + iPhone 11 + others, ~4.9k crops), warm start from v3b, 60k steps.
 # Validation = the same held-out crops as v3 (--val pmrid_cache). Same rules as run_v3.sh: lowest priority, paused during Gradle builds,
 # resumes from the last state (every 500 steps) when re-run.

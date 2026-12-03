@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
 // On-device proof for the merge splat (shaders/merge_splat.comp, Alg.4).
 //
 // Usage: srp_proof_merge_splat <merge_splat.spv> <fixtures_dir> <gpuref_dir>

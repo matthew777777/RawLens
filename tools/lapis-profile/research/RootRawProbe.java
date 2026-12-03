@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 import android.content.Context;
 import android.graphics.ImageFormat;
 import android.hardware.camera2.*;

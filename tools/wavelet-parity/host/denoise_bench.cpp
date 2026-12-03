@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Timing and parity harness for the tiled production pipeline (host MoltenVK
 // or on-device). Loads the shipped shaders from --spv-dir, runs
 // DenoisePipeline on an RGBA32F fixture (converted to the pipeline's RGBA16F),

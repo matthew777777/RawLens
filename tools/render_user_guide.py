@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Render the guide's Markdown subset to portable, printable HTML (stdlib only)."""
 from html import escape
 from pathlib import Path

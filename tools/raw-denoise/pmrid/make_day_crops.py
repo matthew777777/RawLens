@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """Textured day crops for the day fine-tune: the most detailed 512 px CFA crops of each clean frame.
 Frames: CACHE/files.txt (make_crops.py) + Redmi CFA frames ISO<=200 under DIRS (one per burst), minus the eval photos.
 Packed RGGB float16 (4,256,256), PER crops/file: the highest-detail of 6*PER random candidates.

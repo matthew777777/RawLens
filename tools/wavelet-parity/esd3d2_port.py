@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-FileCopyrightText: 2020-2022 Eszdman and PhotonCamera contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """NumPy port of PhotonCamera's ESD3D2 denoiser, for side-by-side comparison.
 
 Source (GPL-3.0, github.com/eszdman/PhotonCamera):

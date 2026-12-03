@@ -1,4 +1,7 @@
 #version 450
+// SPDX-FileCopyrightText: 2022-2026 darktable developers
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 // darktable basic.cl, revision 891e46cd57b64d67dbde183d5d3c0e430edd11d6.
 // Copyright darktable developers / RawLens contributors. GPL-3.0-or-later.
 layout(local_size_x=8, local_size_y=8) in;

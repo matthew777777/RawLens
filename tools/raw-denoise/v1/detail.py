@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """Raw-domain detail recovery + grain instead of binomial grain. Columns: noisy | v1 | old C | variants."""
 import os,sys,json,glob,numpy as np,cv2
 cv2.setNumThreads(1)

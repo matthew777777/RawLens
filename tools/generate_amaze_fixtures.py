@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Generate host-upstream oracle fixtures; never derive expected values on Android."""
 from pathlib import Path
 import math

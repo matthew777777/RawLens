@@ -1,4 +1,8 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: Timon Käch and RapidRAW contributors
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// Highlight recovery ports RapidRAW 1.7 highlight_shift (https://github.com/CyberTimon/RapidRAW,
+// src-tauri shader.wgsl), AGPL-3.0; see NOTICE.md and assets/licenses/AGPL-3.0-RapidRAW.txt.
 package com.matthew.rawlens
 
 import kotlin.math.exp

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Vendors the Cinematic RAW Studio (.CRAW) encoder and decoder sources
 # (Apache-2.0) into third_party/craw. Run after updating the sibling repos.
 #   tools/sync_craw.sh [encoder-repo] [decoder-repo]

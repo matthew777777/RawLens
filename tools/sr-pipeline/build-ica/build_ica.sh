@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 # Reproducible pinned-ICA build (FINAL-14 recipe).
 #   ica_pristine.comp -> glslang -> force_fma(PINS) -> nr_div
 #     -> wrap_clamp ALL -> spirv-as/val.

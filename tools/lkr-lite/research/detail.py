@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """Lite vs LK-R z on trace tiles: PSNR, fine-detail ratio (DoG 0.7/2 band energy, Lite/LK-R,
 1 = same detail), and correlation of that band (1 = same detail in the same places)."""
 import os,sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """Run the trained PMRID on a CFA (RGGB normalised) with our own noise estimate; returns denoised CFA."""
 import os,sys,numpy as np,torch
 sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))

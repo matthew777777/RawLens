@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
 package com.rawlens.srpipeline.stages
 
 /** RGGB normalization flips (DngRead.flipToRggb) for a DNG CFA pattern. */

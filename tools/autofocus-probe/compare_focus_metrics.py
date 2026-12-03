@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Compare candidate metrics on exact-frame crops. Requires numpy; no training or runtime AF changes."""
 import argparse
 import json

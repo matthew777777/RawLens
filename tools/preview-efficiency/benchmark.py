@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Host CPU comparison against a git revision; not an Android power measurement.
 
 Run the GithubDebug unit tests first to compile current classes. Uses only the

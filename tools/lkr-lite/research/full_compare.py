@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """Full-frame LK-R vs LK-R Lite: run both CLIs on one burst with identical flags, score, render.
 
 python -I full_compare.py BURST_DIR OUT_DIR --s 2 [--extra "--guide 2 --msmooth 1 --msr 1"] [--keep]

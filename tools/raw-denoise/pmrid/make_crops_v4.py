@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """v4 clean training crops from every phone DNG on the Mac: Redmi (the target sensor) and, as extra scene content,
 iPhone 11 and other phones. Bayer data is read from IFD0 or a SubIFD (iPhone / some Redmi saves keep it there).
 Redmi: single native frames only (white level <= 4095, not HDR+): merged / linear / HDR saves are left out.

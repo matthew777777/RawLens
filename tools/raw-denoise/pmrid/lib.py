@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """Shared helpers: DNG load, noise estimate, demosaic, display, metrics."""
 import numpy as np, tifffile, cv2
 from scipy.ndimage import uniform_filter

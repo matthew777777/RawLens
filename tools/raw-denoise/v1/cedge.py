@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """Luma-guided chroma edge restore (joint bilateral of chroma residual, guide = clean full-res luma)."""
 import numpy as np,cv2
 F=np.float32

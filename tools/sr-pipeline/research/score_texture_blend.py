@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """Score the desktop blend against truth from the Vulkan Wronski diagnostic.
 
 Pass the temporary directory used for BENCH_TEXTURE_EXPORT in

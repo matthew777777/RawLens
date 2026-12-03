@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 import numpy as np,json,sys
 pipe=sys.modules[__name__]
 from lib import demosaic

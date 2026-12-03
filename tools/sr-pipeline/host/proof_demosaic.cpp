@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
 // On-device proof for the Menon2007 demosaic-grey stage
 // (shaders/demosaic.comp ops 0-11, RGGB only).
 //

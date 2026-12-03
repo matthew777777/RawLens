@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """Experimental noise-aware luma/chroma finish for RawLens desktop linear DNGs.
 
 Run with NumPy and ExifTool. The independent channel filters borrow the

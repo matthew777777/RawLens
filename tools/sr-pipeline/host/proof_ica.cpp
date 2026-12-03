@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
 // On-device proof for ICA Hessian + refine (shaders/ica.comp ops 0-1).
 //
 // Usage: srp_proof_ica <ica.spv> <ref_dir>

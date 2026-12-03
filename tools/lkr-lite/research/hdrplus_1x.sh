@@ -1,4 +1,6 @@
 #!/bin/zsh
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 # All HDR+ subset bursts at 1x, LK-R and Lite DNGs kept: OUT/<burst>-x1-{lkr,lite}.dng + worst-region PNGs.
 O=${1:-$HOME/Downloads/LKRL_hdrplus_1x}; mkdir -p $O
 for b in ~/Downloads/hdrplus_subset/*(/); do

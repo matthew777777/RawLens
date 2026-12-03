@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 // in.f16 (RGBA half, normalized tap) out.f32 (RGB, normalized) W H white black y0 y1 y2
 #include "hl_env.h"
 #include <cstdlib>

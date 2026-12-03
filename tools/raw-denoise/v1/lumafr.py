@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """Full-res post-demosaic luma pass.
 Ln noisy luma, Lb clean base luma (from raw stage). Noise of Ln measured from (Ln-Lb):
   var(L) = al*L + be fit on flat-ish residual, GAT, per-DCT-coef noise var = robust median of residual coefs.

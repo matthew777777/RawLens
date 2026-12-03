@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 """Local colour bias + residual LF chroma of denoisers on real CFAs: 16x16-plane block means, denoised vs noisy.
 Block-mean chroma noise of the input is known (a*m+b)/256, so excess/lost colour is measurable without truth.
   eval_bias.py NET.pt FILE..."""

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2008-2010 Emil Martinec <ejmartin@uchicago.edu>
+// SPDX-FileCopyrightText: 2020-2022 Eszdman and PhotonCamera contributors
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Common header of the AMaZE compute passes (amaze/*.glsl).
 // GLES 3.1 port derived from the GLSL 4.30 pipeline in amazeGLSL.
 // See docs/amaze-rawtherapee-audit.md for remaining differences from RawTherapee.

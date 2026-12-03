@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 #import amaze
 // RCD-to-ACEScg tail: the Vulkan RCD modes output camera-native RGB;
 // this pass applies the AMaZE final-stage color contract (negative

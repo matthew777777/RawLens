@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Descriptive RAW agreement with Google HDR+ (not a noise-free ground truth).
 Uses active-area crops, per-CFA black/white normalization and one integer
 CFA-cell translation estimated from the selected input reference. The same

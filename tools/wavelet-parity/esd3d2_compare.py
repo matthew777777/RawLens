@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """RawLens (steps 1-4 host logic) vs RAWR vs PhotonCamera ESD3D2 on real DNGs.
 Production chain: clip01 -> RCD oracle -> denoise. Writes PNG grids + report.
 usage: esdcmp.py <scratch> <repo> <out_dir> dng [dng ...]"""

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """RawLens denoise v2 prototype: luminance / colour split (not RAWR-derived).
 
 Design (2026-11-03), from the ESD3D2 comparison lessons:

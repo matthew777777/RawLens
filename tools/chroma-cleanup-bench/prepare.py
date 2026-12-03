@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Prepare read-only DNG crops and exact CPU mirrors of RawLens cleanup variants."""
 from pathlib import Path
 import argparse,json,hashlib,time

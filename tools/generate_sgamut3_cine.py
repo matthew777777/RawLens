@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Derive the D65 linear-sRGB -> S-Gamut3.Cine matrix; no third-party modules.
 
 Sony Technical Summary for S-Gamut3.Cine/S-Log3, v1.00, last page:

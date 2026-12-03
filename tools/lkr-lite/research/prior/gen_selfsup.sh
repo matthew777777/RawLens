@@ -1,4 +1,6 @@
 #!/bin/zsh
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
 # Self-supervised tiles from REAL bursts: Lite 2x with one frame held out, traces kept (hybrid merge +
 # held-out raw + motion). gen_selfsup.sh BURSTS_DIR OUT_DIR [tiles_per_burst=6]
 B=${1:?bursts}; O=${2:?out}; N=${3:-6}; mkdir -p $O

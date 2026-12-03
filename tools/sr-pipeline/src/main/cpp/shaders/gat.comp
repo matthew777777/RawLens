@@ -1,4 +1,6 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-FileCopyrightText: 2023 Jamy Lafenetre <jamy.lafenetre@ens-paris-saclay.fr>
+// SPDX-License-Identifier: Apache-2.0 AND MIT
 #version 450
 // 1:1 port of utils_image.py cpu_GAT + cpu_decimate_to_grey (Alg.3 helpers).
 // CPU: float64 intermediates rounded on store to float32; GPU: float32

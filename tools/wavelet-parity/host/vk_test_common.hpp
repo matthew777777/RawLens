@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // Header-only Vulkan helpers for host (MoltenVK) validation and benchmark
 // executables. Not for production code; see include/rawr/vk for that.

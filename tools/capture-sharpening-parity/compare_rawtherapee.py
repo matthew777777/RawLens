@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Direct RawTherapee scalar C++ vs RawLens GPU comparison on identical half-float input.
 First run prove_parity.py. Supply the original RT cs_ref compiled with the vendored
 rt_harness/build.sh (RT commit b2ee504). No NumPy algorithm substitutes for RT here.

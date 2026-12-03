@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "photo_rcd_engine.h"
 #include <cmath>
 #include <cstring>
