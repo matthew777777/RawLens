@@ -16,7 +16,7 @@ void main() {
   if (j >= pc.w || i >= pc.h) return;
   int o = (k * pc.h + i) * pc.w + j;
   float w = w0[o];
-  if (k > 0) {
+  if (k > 0 && w < 1.0) {   // w >= 1 keeps w (support <= 1); rescue_e skips blocks without such samples
     ivec2 X = ivec2(floor(warpLR(k, vec2(j, i) + 0.5)));
     float v = 0.0;
     if (X.x >= 0 && X.y >= 0 && X.x < pc.w && X.y < pc.h) {

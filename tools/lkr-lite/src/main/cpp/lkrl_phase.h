@@ -35,6 +35,8 @@ class PhaseSearch {
   // Select distinct phase peaks and rank them using the unwindowed guides.
   // Each frame gets up to six alternatives, best photometric fit first.
   void rank(const float* guides, std::vector<std::vector<PhasePeak>>* candidates) const;
+  // The cost rank() uses, for frame k (>= 1) at any guide displacement (inf outside +-19 px).
+  static float cost_at(const float* guides, uint32_t k, float dx, float dy);
 
  private:
   Gpu& gpu_;

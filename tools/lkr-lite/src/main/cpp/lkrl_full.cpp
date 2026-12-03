@@ -68,6 +68,99 @@ void LoadTile(const RawFrame& f, const Grid& g, int gx, int gy, int tw, int th, 
   }
 }
 
+// Green balance (2026-12-02): Gb / Gr gain map of the sensor, measured on smooth mid-tone Bayer cells
+// (every 2nd cell row / column). Sensors read the two greens with slightly different gains, varying
+// across the sensor (hdrplus 133623: 1.0023 globally, ~1.004 in the sky); the merge treats both as one G,
+// so the imbalance becomes a luma tone at the Bayer frequency (period 4 HR px at 2x) -- the fine grid in
+// flat skies. Cells of kGbCell sensor px; cells without enough smooth samples take the global ratio
+// (or 1 when the whole frame is too busy to measure). Accumulated over a few frames (a sensor property).
+constexpr int kGbCell = 256;
+struct GreenMap {
+  int cw = 0, ch = 0, x0 = 0, y0 = 0;
+  std::vector<float> r;   // Gb/Gr per cell; empty = balanced
+  float at(int sx, int sy) const {   // bilinear between cell centres, sensor coordinates
+    const float fx = std::clamp((sx - x0 + 0.5f) / kGbCell - 0.5f, 0.0f, float(cw - 1));
+    const float fy = std::clamp((sy - y0 + 0.5f) / kGbCell - 0.5f, 0.0f, float(ch - 1));
+    const int ix = int(fx), iy = int(fy), jx = std::min(ix + 1, cw - 1), jy = std::min(iy + 1, ch - 1);
+    const float ax = fx - ix, ay = fy - iy;
+    return (1 - ay) * ((1 - ax) * r[size_t(iy) * cw + ix] + ax * r[size_t(iy) * cw + jx]) +
+           ay * ((1 - ax) * r[size_t(jy) * cw + ix] + ax * r[size_t(jy) * cw + jx]);
+  }
+};
+
+void GreenSums(const RawFrame& f, const Grid& g, const float black[4], float white, int cw,
+               std::vector<double>& sr, std::vector<double>& sb, std::vector<uint32_t>& sn) {
+  std::vector<uint16_t> tmp(size_t(g.w));
+  const float lo = 0.03f, hi = 0.85f;
+  std::vector<float> gr(size_t(g.w / 2)), gb(size_t(g.w / 2)), pgr(size_t(g.w / 2)), pgb(size_t(g.w / 2));
+  bool have_prev = false;
+  for (int cy = 0; cy + 1 < g.h; cy += 4) {   // cell rows 0, 2, 4, ... (sensor rows step 4)
+    const int y = g.y0 + cy;
+    const uint16_t* r0 = RowSamples(f, y, g.x0, g.w, tmp.data());
+    const int c01 = ((y & 1) << 1) | ((g.x0 + 1) & 1);
+    for (int cx = 0; cx < g.w / 2; ++cx) gr[size_t(cx)] = (float(r0[2 * cx + 1]) - black[c01]) / (white - black[c01]);
+    const uint16_t* r1 = RowSamples(f, y + 1, g.x0, g.w, tmp.data());
+    const int c10 = (((y + 1) & 1) << 1) | (g.x0 & 1);
+    for (int cx = 0; cx < g.w / 2; ++cx) gb[size_t(cx)] = (float(r1[2 * cx]) - black[c10]) / (white - black[c10]);
+    if (have_prev)
+      for (int cx = 2; cx + 2 < g.w / 2; cx += 2) {
+        const size_t i = size_t(cx);
+        const float m = 0.5f * (gr[i] + gb[i]);
+        if (m < lo || m > hi) continue;
+        // smooth: this cell's mean green within 2 % (+ a noise allowance) of its right and upper neighbours
+        const float tol = 0.02f * m + 0.004f;
+        const float mr = 0.5f * (gr[i + 2] + gb[i + 2]), mu = 0.5f * (pgr[i] + pgb[i]);
+        if (std::fabs(mr - m) > tol || std::fabs(mu - m) > tol || std::fabs(gr[i] - gb[i]) > 0.1f * m) continue;
+        const size_t c = size_t(cy / kGbCell) * cw + size_t(2 * cx / kGbCell);
+        sr[c] += gr[i]; sb[c] += gb[i]; ++sn[c];
+      }
+    std::swap(gr, pgr); std::swap(gb, pgb);
+    have_prev = true;
+  }
+}
+
+GreenMap BuildGreenMap(const std::vector<RawFrame>& frames, const Grid& g, const float black[4], float white) {
+  GreenMap gm;
+  gm.cw = (g.w + kGbCell - 1) / kGbCell; gm.ch = (g.h + kGbCell - 1) / kGbCell; gm.x0 = g.x0; gm.y0 = g.y0;
+  const size_t nc = size_t(gm.cw) * gm.ch;
+  const int F = std::min<int>(int(frames.size()), 4);
+  std::vector<std::vector<double>> sr(F, std::vector<double>(nc)), sb(F, std::vector<double>(nc));
+  std::vector<std::vector<uint32_t>> sn(F, std::vector<uint32_t>(nc));
+  std::vector<std::thread> th;
+  for (int k = 0; k < F; ++k) th.emplace_back([&, k] { GreenSums(frames[k], g, black, white, gm.cw, sr[k], sb[k], sn[k]); });
+  for (auto& t : th) t.join();
+  std::vector<double> R(nc), B(nc); std::vector<uint32_t> N(nc);
+  double tr = 0, tb = 0; size_t tn = 0;
+  for (int k = 0; k < F; ++k)
+    for (size_t c = 0; c < nc; ++c) { R[c] += sr[k][c]; B[c] += sb[k][c]; N[c] += sn[k][c]; tr += sr[k][c]; tb += sb[k][c]; tn += sn[k][c]; }
+  const bool log = std::getenv("LKRL_GEQ_LOG") != nullptr;
+  if (tn < 4096 || !(tr > 0)) { if (log) std::fprintf(stderr, "green balance: %zu cells, unmeasured\n", tn); return gm; }
+  const float glob = std::clamp(float(tb / tr), 0.97f, 1.03f);
+  // per cell: ratio with a prior pulling to the global value (weight 2048 samples): sparse cells stay global
+  const double w0 = 2048.0;
+  std::vector<float> raw(nc);
+  for (size_t c = 0; c < nc; ++c) raw[c] = float((B[c] + w0 * glob * (R[c] / std::max<double>(N[c], 1.0))) /
+                                                  (R[c] + w0 * (R[c] / std::max<double>(N[c], 1.0))));
+  for (size_t c = 0; c < nc; ++c) if (N[c] == 0) raw[c] = glob;
+  gm.r.resize(nc);   // 3x3 box: the gain varies smoothly
+  for (int y = 0; y < gm.ch; ++y)
+    for (int x = 0; x < gm.cw; ++x) {
+      double s = 0; int n = 0;
+      for (int dy = -1; dy <= 1; ++dy)
+        for (int dx = -1; dx <= 1; ++dx) {
+          const int xx = x + dx, yy = y + dy;
+          if (xx < 0 || yy < 0 || xx >= gm.cw || yy >= gm.ch) continue;
+          s += raw[size_t(yy) * gm.cw + xx]; ++n;
+        }
+      gm.r[size_t(y) * gm.cw + x] = std::clamp(float(s / n), 0.97f, 1.03f);
+    }
+  if (log) {
+    float mn = 9, mx = 0; for (float v : gm.r) { mn = std::min(mn, v); mx = std::max(mx, v); }
+    std::fprintf(stderr, "green balance: %zu cells, global Gb/Gr %.5f, map %.5f..%.5f (%dx%d)\n", tn, glob, mn, mx, gm.cw, gm.ch);
+  }
+  return gm;
+}
+
 // Grey at 1/bin of the grid (bin even): mean of all bin x bin raw samples
 // (each 2x2 cell contributes R + 2G + B equally, i.e. luminance-like).
 std::vector<float> BinnedGrey(const RawFrame& f, const Grid& g, int bin, const float black[4], float white,
@@ -406,7 +499,15 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
 
   // 2) Global coarse LK on a binned grey frame (threads over frames).
   t = now_ms();
-  const int bin = std::max(g.w, g.h) >= 2048 ? 4 : 2;
+  // Coarse context (2026-12-02): a crop (1.5x / 2x zoom, bench tiles) aligns on the WHOLE sensor, then the affine
+  // is re-expressed in crop coordinates. On the crop alone, large shakes moved most of its content out of view and
+  // LK (and the phase seeds it refines) settled on wild affines (align bench shake_1: 30-65 px off). The full sensor
+  // binned by 4 has the pixel count of a 2x crop binned by 2, so zoom costs about the same. LKRL_COARSE_CROP=1: old.
+  const Grid full_grid_c{ox, oy, (W - ox) & ~1, (H - oy) & ~1};
+  static const bool coarse_crop = std::getenv("LKRL_COARSE_CROP") && std::atoi(std::getenv("LKRL_COARSE_CROP")) != 0;
+  const bool full_ctx = !coarse_crop && !prm.paper_parity && (g.w < full_grid_c.w || g.h < full_grid_c.h);
+  const Grid cg = full_ctx ? full_grid_c : g;
+  const int bin = std::max(cg.w, cg.h) >= 2048 ? 4 : 2;
   std::vector<std::array<double, 6>> P(K, {1, 0, 0, 0, 1, 0});
   // Per-frame exposure gain (AE steps inside a burst: up to 4% measured),
   // ratio of medians of the binned grey frames -- an uncompensated step
@@ -422,7 +523,7 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
   };
   auto alignmentGrey = [&](const RawFrame& frame, int* bw, int* bh) {
     if (hdr) {   // bracket: near-clipped bins (raw units) carry no exposure-consistent signal -> NaN, skipped by LK
-      std::vector<float> v = BinnedGrey(frame, g, bin, black, white, bw, bh);
+      std::vector<float> v = BinnedGrey(frame, cg, bin, black, white, bw, bh);
       const float lim = 0.8f * prm.solve.clip;
       for (float& x : v) if (x >= lim) x = std::numeric_limits<float>::quiet_NaN();
       return v;
@@ -430,8 +531,8 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
     if (!prm.paper_parity) {
       const char* bilinear = std::getenv("LKRL_COARSE_BILINEAR");
       if (bilinear && std::atoi(bilinear) != 0)
-        return BinnedBilinearGrey(frame, g, bin, black, white, bw, bh);
-      return BinnedGrey(frame, g, bin, black, white, bw, bh);
+        return BinnedBilinearGrey(frame, cg, bin, black, white, bw, bh);
+      return BinnedGrey(frame, cg, bin, black, white, bw, bh);
     }
     // Paper section 3.4: coarse forward-additive LK on bilinear-demosaiced
     // grayscale, rather than averaging Bayer cells before demosaicking.
@@ -452,15 +553,18 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
     const int ncpu = std::max(1, int(std::thread::hardware_concurrency()));
     const int nthr = std::max(1, std::min(K - 1, coarse_thr > 0 ? coarse_thr : std::max(1, ncpu - 1)));
     std::vector<std::vector<PhasePeak>> phase;
+    std::vector<float> guides;
     // The full sensor contains context outside a crop that can break a
     // repeating pattern. Use a common Bayer-aligned grid for all frames.
     const Grid phase_grid{ox, oy, (W - ox) & ~1, (H - oy) & ~1};
-    if (prm.phase_seed && s == 2 && K > 1 && K <= 32 &&
+    if (prm.phase_seed && K > 1 && K <= 32 &&
         !hdr && !prm.paper_parity && g.w >= 256 && g.h >= 256 &&
         !std::getenv("LKRL_AFFINE_FILE")) {
+      const double tp0 = now_ms();
       Gpu phase_gpu;
       PhaseSearch search(phase_gpu, K);
-      std::vector<float> guides(size_t(K) * PhaseSearch::kPixels);
+      const double tp1 = now_ms();
+      guides.assign(size_t(K) * PhaseSearch::kPixels, 0.0f);
       std::vector<std::thread> guide_workers;
       for (int tt = 0; tt < nthr; ++tt)
         guide_workers.emplace_back([&, tt] {
@@ -471,7 +575,10 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
           }
         });
       for (auto& thread : guide_workers) thread.join();
+      const double tp2 = now_ms();
       if (search.prepare(guides.data()) && search.dispatch()) search.rank(guides.data(), &phase);
+      if (std::getenv("LKRL_PHASE_T"))
+        std::fprintf(stderr, "phase: gpu init %.1f ms, guides %.1f ms, fft+rank %.1f ms\n", tp1 - tp0, tp2 - tp1, now_ms() - tp2);
     }
     std::vector<std::thread> pool;
     for (int tt = 0; tt < nthr; ++tt)
@@ -502,35 +609,70 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
           if (!phase.empty()) {
             const auto& peaks = phase[size_t(k - 1)];
             const auto& peak = peaks.front();
-            // Phase correlation maps reference to moving. LK samples the reference
-            // at each moving pixel and therefore needs the inverse translation.
-            const double dx = -peak.x * phase_grid.w / (PhaseSearch::kSide * double(bin));
-            const double dy = -peak.y * phase_grid.h / (PhaseSearch::kSide * double(bin));
             const double cx = bw * 0.5, cy = bh * 0.5;
-            const double qx = (q[0] - 1) * cx + q[1] * cy + q[2];
-            const double qy = q[3] * cx + (q[4] - 1) * cy + q[5];
-            if (std::hypot(dx - qx, dy - qy) > 1.0) {
+            auto centre = [&](const std::array<double, 6>& a, double* x, double* y) {
+              *x = (a[0] - 1) * cx + a[1] * cy + a[2];
+              *y = a[3] * cx + (a[4] - 1) * cy + a[5];
+            };
+            double qx, qy;
+            centre(q, &qx, &qy);
+            // Candidates (2026-12-02): every distinct, photometrically plausible peak (cost <= 4 x the best),
+            // up to LKRL_PHASE_TRY (4), refined translation-first (LkAffineT: the full affine only on the finest
+            // level) and kept when it fits better than the current best on common samples. Before: the top peak
+            // only, refined by the full affine from the coarsest level -- which walked correct seeds out of their
+            // basin (align bench shake_1 frames 6/7: 30-65 px off) -- and one wrong top peak decided repeats.
+            static const int ntry = std::getenv("LKRL_PHASE_TRY") ? std::atoi(std::getenv("LKRL_PHASE_TRY")) : 4;
+            const int tlev = std::max(0, int(lref.r.size()) - 1);
+            // Cheap gate: score plain LK's own displacement with the guide cost the peaks were ranked by; a peak
+            // that does not beat it is not worth an LK refinement (normal bursts then pay ~nothing extra).
+            const double to_guide = PhaseSearch::kSide * double(bin) / phase_grid.w;
+            const float lk0_cost = PhaseSearch::cost_at(guides.data(), uint32_t(k), float(-qx * to_guide), float(-qy * to_guide));
+            std::array<double, 6> best = q;
+            std::vector<std::array<double, 2>> tried{{qx, qy}};
+            for (size_t pi = 0; pi < peaks.size() && int(pi) < ntry; ++pi) {
+              const auto& pk = peaks[pi];
+              if (pi > 0 && !(pk.cost <= 4.0f * peaks.front().cost + 1e-6f)) break;
+              if (!(pk.cost < lk0_cost)) continue;
+              const double dx = -pk.x * phase_grid.w / (PhaseSearch::kSide * double(bin));
+              const double dy = -pk.y * phase_grid.h / (PhaseSearch::kSide * double(bin));
+              bool dup = false;
+              for (const auto& t : tried) dup |= std::hypot(dx - t[0], dy - t[1]) <= 1.0;
+              // The strongest correlation peak agrees with plain LK: trust it, no further candidates (normal
+              // bursts pay no extra LK; car burst 1x was byte-identical with them, at +150 ms Mac coarse).
+              if (pi == 0 && dup) break;
+              if (dup) continue;
+              tried.push_back({dx, dy});
               const std::array<double, 6> seed{1, 0, dx, 0, 1, dy};
-              const auto candidate = LkAffine(lref, mov.data(), coarse_it, &seed);
-              const double candidate_x = (candidate[0] - 1) * cx + candidate[1] * cy + candidate[2];
-              const double candidate_y = candidate[3] * cx + (candidate[4] - 1) * cy + candidate[5];
-              // A repeating crop can give a lower residual at the wrong repeat.
-              // Only let the wider view override it when it resolves the peak
-              // and the refined displacement stays in the same basin.
-              const bool wider_context = g.w < phase_grid.w && g.h < phase_grid.h &&
+              const auto candidate = LkAffineT(lref, mov.data(), coarse_it, &seed, 0.0, tlev);
+              double candidate_x, candidate_y;
+              centre(candidate, &candidate_x, &candidate_y);
+              // A repeating crop can give a lower residual at the wrong repeat. Only let the wider view
+              // override it when it resolves the peak and the refined displacement stays in the same basin.
+              const bool wider_context = pi == 0 && !full_ctx && g.w < phase_grid.w && g.h < phase_grid.h &&
                   peaks.size() > 1 && peak.cost < 0.75f * peaks[1].cost &&
                   std::hypot(dx - qx, dy - qy) * bin > 8.0 &&
                   std::hypot(dx - candidate_x, dy - candidate_y) * bin < 4.0;
-              if (wider_context || LkCompareFits(lref, mov.data(), q, candidate).improves(0.95)) {
-                q = candidate;
+              const auto fit = LkCompareFits(lref, mov.data(), best, candidate);
+              if (std::getenv("LKRL_PHASE_DBG"))
+                std::fprintf(stderr, "frame %d peak %zu cost %.4f seed %.1f %.1f -> %.2f %.2f (A %.3f %.3f %.3f %.3f) err best %.5f cand %.5f n %zu/%zu\n",
+                             k, pi, pk.cost, dx * bin, dy * bin, candidate_x * bin, candidate_y * bin, candidate[0], candidate[1], candidate[3], candidate[4],
+                             fit.seed_error, fit.candidate_error, size_t(fit.common_samples), size_t(fit.seed_samples));
+              if (wider_context || fit.improves(0.95)) {
+                best = candidate;
                 if (std::getenv("LKRL_PRINT_AFFINE"))
-                  std::fprintf(stderr, "phase seed selected for frame %d\n", k);
+                  std::fprintf(stderr, "phase seed %zu selected for frame %d\n", pi, k);
               }
             }
+            q = best;
           }
           const int alignment_scale = prm.paper_parity ? 1 : bin;
           q[2] *= alignment_scale;
           q[5] *= alignment_scale;
+          if (full_ctx) {   // full-sensor affine -> crop coordinates: t' = t + (A - I) o, o = crop origin in the sensor grid
+            const double cox = g.x0 - cg.x0, coy = g.y0 - cg.y0;
+            q[2] += (q[0] - 1) * cox + q[1] * coy;
+            q[5] += q[3] * cox + (q[4] - 1) * coy;
+          }
           P[k] = q;
         }
       });
@@ -551,6 +693,13 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
         std::fprintf(stderr, "affine %d: %.6f %.6f %.3f %.6f %.6f %.3f gain %.4f\n", k, P[k][0], P[k][1], P[k][2], P[k][3], P[k][4], P[k][5], gain[k]);
   }
   noise_fit.join();
+  // Green balance map (see BuildGreenMap). LKRL_GEQ=0: off. Applied to the merge data only.
+  // Measured on the whole sensor (Bayer-aligned like the phase guides), also in crop runs.
+  GreenMap gmap;
+  {
+    static const bool geq = !(std::getenv("LKRL_GEQ") && std::getenv("LKRL_GEQ")[0] == '0');
+    if (geq && !prm.paper_parity) gmap = BuildGreenMap(frames, Grid{ox, oy, (W - ox) & ~1, (H - oy) & ~1}, black, white);
+  }
   S.ms_coarse = now_ms() - t;   // wall, noise fit included
 
   // 3) Overlapping tiles, feathered accumulation into the interleaved output.
@@ -559,9 +708,14 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
   // The DCT x-step needs the solved tile (s * tile) to be a multiple of 4.
   const int tile_target = prm.tile > 0 ? prm.tile : (prm.s == 1 ? 416 : 320);
   const int tile_align = ((prm.solve.dct_prior || prm.solve.dct_fallback) && prm.s == 1) ? 4 : 2;
-  const int tile_req = prm.tile > 0 ? tile_target : AutoTileSize(g.w, g.h, prm.s, prm.overlap, tile_align);
+  // Overlap is given in output pixels' worth at 1x: at 2x half as many sensor px give the same 32 px solved blend
+  // band (2026-12-02). 2x seam bands stay quieter than tile interiors (flat HF 0.89 vs 0.93 at the old width), and
+  // the smaller tiles cut 2x crop -10 %, 2x full -8 % (Mac, car burst). LKRL_OV2_FULL=1: old sensor-px overlap.
+  static const bool ov2_full = std::getenv("LKRL_OV2_FULL") && std::atoi(std::getenv("LKRL_OV2_FULL")) != 0;
+  const int overlap = (prm.s == 2 && !ov2_full) ? prm.overlap / 2 : prm.overlap;
+  const int tile_req = prm.tile > 0 ? tile_target : AutoTileSize(g.w, g.h, prm.s, overlap, tile_align);
   const int tile = std::min({tile_req, g.w, g.h}) & ~(tile_align - 1);
-  const int ov = std::min(prm.overlap, tile / 4) & ~1;
+  const int ov = std::min(overlap, tile / 4) & ~1;
   const int step = tile - ov;
   auto starts = [&](int len) {
     std::vector<int> v;
@@ -589,6 +743,9 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
   if (const char* v = std::getenv("LKRL_ALIGN2")) sp.align2 = std::atoi(v) != 0;
   if (sp.align2 && sp.support_step <= 0.0f) sp.support_step = 0.5f;
   sp.s = s;
+  // Coloured-noise luma Wiener (dct_x.glsl): default k 1 at 2x (133623 sky dot band -33 %, car textured
+  // detail energy kept 90 %), off at 1x (not evaluated). A caller's explicit value wins; LKRL_WIEN overrides.
+  if (sp.dct_wiener <= 0.0f && s == 2) sp.dct_wiener = 1.0f;
   sp.sigma_noise = S.sigma;
   sp.sigma_max = prm.smax_x * S.sigma;
   sp.sigma_end = prm.end_x * S.sigma;
@@ -826,6 +983,22 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
       for (int k = 0; k < K; ++k) {
         float* fk = tf.data() + size_t(k) * n * n;
         LoadTile(frames[k], g, gx, gy, n, n, black, white, fk);
+        if (!gmap.r.empty()) {   // Gr up, Gb down by sqrt(Gb/Gr), map bilinear across the tile; clipped untouched
+          const int sx0 = g.x0 + gx, sy0 = g.y0 + gy;
+          const float c00 = std::sqrt(gmap.at(sx0, sy0)), c10 = std::sqrt(gmap.at(sx0 + n - 1, sy0));
+          const float c01 = std::sqrt(gmap.at(sx0, sy0 + n - 1)), c11 = std::sqrt(gmap.at(sx0 + n - 1, sy0 + n - 1));
+          const float inv = n > 1 ? 1.0f / float(n - 1) : 0.0f;
+          for (int ii = 0; ii < n; ++ii) {
+            const int ry = (gy + ii) & 1;   // grid row parity: 0 = R Gr, 1 = Gb B
+            const float ay = ii * inv, l = c00 + ay * (c01 - c00), r = c10 + ay * (c11 - c10);
+            float* row = fk + size_t(ii) * n;
+            for (int jj = ((gx + (ry ? 0 : 1)) & 1); jj < n; jj += 2) {
+              if (row[jj] >= prm.solve.clip) continue;
+              const float sg = l + jj * inv * (r - l);
+              row[jj] *= ry ? 1.0f / sg : sg;
+            }
+          }
+        }
         if (hdr) {   // reference units; clipped samples (any frame, the reference too) marked above hdr_clip
           const float gk = 1.0f / erel[size_t(k)];
           for (size_t i = 0; i < size_t(n) * n; ++i) fk[i] = fk[i] >= prm.solve.clip ? hdr_mark : fk[i] * gk;
@@ -861,6 +1034,9 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
       // daylight; larger, smoothed ones at night (small noisy patches misaligned
       // and blurred the night treeline).
       const int sub_size = prm.sub_lk == 0 ? 0 : (look_t > 0.5f ? prm.sub_lk_night : prm.sub_lk);
+      // Quadrants must also fit the majority of their samples no worse (LkFitComparison::improves_robust).
+      // LKRL_SUB_ROBUST=0: mean error only (old).
+      static const bool sub_robust = !(std::getenv("LKRL_SUB_ROBUST") && std::getenv("LKRL_SUB_ROBUST")[0] == '0');
       const int sub_blur = int(std::lround(prm.sub_lk_blur_night * look_t));
       // Any tile size (2026-11-20): quadrants of sub_size spread evenly over the tile (overlapping when n is
       // not a multiple), each 16 px field block from the nearest quadrant. The old n % sub_size == 0 rule
@@ -946,10 +1122,10 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
                                        pt[3], pt[4], pt[3] * qx + pt[4] * qy + tgy - qy};
               const std::array<double, 6> pq = LkAffine(sr, sm.data(), 30, &ps, sub_prior);
               const auto fit = LkCompareFits(sr, sm.data(), ps, pq);
-              const bool keep = fit.improves(prm.sub_lk_gain);
+              const bool keep = sub_robust ? fit.improves_robust(prm.sub_lk_gain) : fit.improves(prm.sub_lk_gain);
               if (std::getenv("LKR_DEBUG_SUB"))
-                std::fprintf(stderr, "sub k%d q(%d,%d) size %d blur %d: residual %.5f -> %.5f, support %zu/%zu (%s)\n",
-                             k, qx, qy, sub_size, sub_blur, fit.seed_error, fit.candidate_error,
+                std::fprintf(stderr, "sub k%d q(%d,%d) size %d blur %d: residual %.5f -> %.5f, median %.5f -> %.5f, support %zu/%zu (%s)\n",
+                             k, qx, qy, sub_size, sub_blur, fit.seed_error, fit.candidate_error, fit.seed_median, fit.candidate_median,
                              fit.common_samples, fit.seed_samples, keep ? "kept" : "rejected");
               if (!keep)
                 continue;   // no clear improvement: keep the tile affine here
@@ -1061,7 +1237,7 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
             const LkRef& sr = qref[sb.qi];
             const auto& pq = sj[i].p;
             const auto& pt = pts[size_t(sb.k)];
-            if (!LkCompareFits(sr, sms[i].data(), sb.ps, pq).improves(prm.sub_lk_gain)) continue;   // no clear improvement: keep the tile affine
+            if (!(sub_robust ? LkCompareFits(sr, sms[i].data(), sb.ps, pq).improves_robust(prm.sub_lk_gain) : LkCompareFits(sr, sms[i].data(), sb.ps, pq).improves(prm.sub_lk_gain))) continue;   // no clear improvement: keep the tile affine
             const int qx = sb.qx, qy = sb.qy, k = sb.k;
             const double ax = pq[0], bx_ = pq[1], ay = pq[3], by_ = pq[4];
             const double tx = 2.0 * (pq[2] + qx - (ax * qx + bx_ * qy));

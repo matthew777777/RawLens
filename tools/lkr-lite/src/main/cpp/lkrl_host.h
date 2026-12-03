@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
+#include <cstdlib>
 
 // CPU-side stages of LK-Reloaded, mirrors of python/lkr (run.py, lkr.py):
 // burst crop loading (RGGB-normalised), OUR OWN noise estimates (never the
@@ -56,12 +57,23 @@ LkRef LkPrepare(const float* ref, int h, int w, int levels);
 // relative to the total image gradient energy.
 std::array<double, 6> LkAffine(const LkRef& ref, const float* mov, int iters,
                                const std::array<double, 6>* p0 = nullptr, double seed_prior = 0.0);
+// As LkAffine; the coarsest trans_levels levels fit the translation only (seeded refinement, lkrl_host.cpp).
+std::array<double, 6> LkAffineT(const LkRef& ref, const float* mov, int iters, const std::array<double, 6>* p0,
+                                double seed_prior, int trans_levels);
 struct LkFitComparison {
   double seed_error = 0;
   double candidate_error = 0;
   std::size_t seed_samples = 0;
   std::size_t common_samples = 0;
+  // Median |e| on the common samples: what the majority of them (the background, not a mover) does.
+  double seed_median = 0, candidate_median = 0;
 
+  // improves() and the majority of the samples fit no worse (2026-12-02: night_motion_1's 256 px night quadrant
+  // followed a car covering ~10 % of it -- mean error -25 %, median +23 %, background 1.5-2 px worse).
+  // A Cauchy-loss veto was tried first: it still rewarded fitting the mover.
+  bool improves_robust(double error_ratio = 1.0) const {
+    return improves(error_ratio) && candidate_median <= seed_median;
+  }
   bool improves(double error_ratio = 1.0) const {
     // Require enough evidence for a six-parameter fit and retain most of the seed's support.
     return common_samples >= 16 && common_samples >= seed_samples - seed_samples / 10 &&

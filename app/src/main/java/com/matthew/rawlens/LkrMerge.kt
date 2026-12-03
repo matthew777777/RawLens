@@ -47,7 +47,7 @@ internal object LkrMerge {
         val scale: Int = 1,
         /** LR tile edge; 0 = native auto (416 at 1x, 320 at 2x: fastest on Mali-G615). */
         val tile: Int = 0,
-        val overlap: Int = 16,
+        val overlap: Int = 32,
         /** Regularise with the Vulkan sliding-DCT x-step; false = no prior. */
         val dctPrior: Boolean = false,
         /** Learned post-fit network on the NPU (Settings -> Merge -> "Network"). */

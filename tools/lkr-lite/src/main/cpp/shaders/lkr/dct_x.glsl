@@ -34,6 +34,8 @@ layout(push_constant) uniform P {
   float luma_cap, chroma_all, luma_floor, grain2;
   float grain_rel2, grain_rho, chroma_norm, grain_tilt;
   float grain_sub;
+  float wien2;   // coloured-noise luma Wiener: k^2 (0 = off); noise shape [v * 8 + u] at iw float offset sho
+  int sho;
 } pc;
 
 const float C4 = 0.35355339, C1 = 0.98078528, C2 = 0.92387953, C3 = 0.83146961,
@@ -179,6 +181,16 @@ void main() {
   t = live ? pc.k_c2 * cn * pc.sigma2 * nv[iy * pc.nx + ix] : 0.0;
 #endif
 #if CH == 0
+  if (pc.wien2 > 0.0) {
+    // Coloured-noise Wiener (2026-12-02): this coefficient's own noise variance = sigma2 x level x shape,
+    // shape measured on the tile's flat blocks (lkrl_solver.cpp denoiseDct). A step of its own, before the
+    // look's rules below (the day look also runs the grain branch).
+    float tw = pc.wien2 * pc.sigma2 * totalLevel;
+    for (int j = 0; j < 8; ++j) {
+      int si = pc.sho + j * 8 + r;
+      v[j] = shrink(v[j], tw * iw[si >> 2][si & 3]);
+    }
+  }
   if (pc.grain_rel2 > 0.0 && pc.grain_sub > 0.0) {
     // Grain mode, detail-keeping gain (2026-11-20, user: night trees smeared): spectral subtraction with a
     // floor, g^2 = max(1 - beta (1 - rho) N / c^2, rho), N = this coefficient's noise variance (tilted as

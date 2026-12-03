@@ -388,6 +388,8 @@ LkFitComparison LkCompareFits(const LkRef& ref, const float* mov,
     const int ix = int(x), iy = int(y);
     return tap(r, size_t(iy) * w + ix, w, x - ix, y - iy);
   };
+  std::vector<float> es, ec;
+  es.reserve(size_t(h) * w); ec.reserve(size_t(h) * w);
   for (int i = 0; i < h; ++i)
     for (int j = 0; j < w; ++j) {
       const double observed = mov[size_t(i) * w + j];
@@ -398,11 +400,14 @@ LkFitComparison LkCompareFits(const LkRef& ref, const float* mov,
       if (!std::isfinite(candidate_error)) continue;
       fit.seed_error += seed_error;
       fit.candidate_error += candidate_error;
+      es.push_back(float(seed_error)); ec.push_back(float(candidate_error));
       ++fit.common_samples;
     }
   if (fit.common_samples) {
     fit.seed_error /= fit.common_samples;
     fit.candidate_error /= fit.common_samples;
+    auto med = [](std::vector<float>& v) { auto m = v.begin() + v.size() / 2; std::nth_element(v.begin(), m, v.end()); return double(*m); };
+    fit.seed_median = med(es); fit.candidate_median = med(ec);
   }
   return fit;
 }
@@ -456,6 +461,16 @@ void LkApplySeedPrior(double A[6][6], double b[6], int h, int w, int level,
 
 std::array<double, 6> LkAffine(const LkRef& ref, const float* mov, int iters,
                                const std::array<double, 6>* p0, double seed_prior) {
+  return LkAffineT(ref, mov, iters, p0, seed_prior, 0);
+}
+
+// trans_levels > 0: the coarsest trans_levels pyramid levels solve the translation only (2x2 of the same normal
+// equations), the finer ones the full affine. Seeded from an already-close translation (a phase-correlation
+// peak), a full 6-parameter fit at the coarse levels drifts: rotation / scale soak up the misfit of parallax and
+// occlusion and pull the translation out of its basin (align bench shake_1: correct seeds 17.5/-57.5 and
+// 35/-42.5 refined to -16.9/-45.2 and 13.0/-36.5).
+std::array<double, 6> LkAffineT(const LkRef& ref, const float* mov, int iters,
+                                const std::array<double, 6>* p0, double seed_prior, int trans_levels) {
   const int levels = int(ref.r.size());
   std::array<double, 6> p{1, 0, 0, 0, 1, 0};
   if (p0) p = *p0;
@@ -474,11 +489,23 @@ std::array<double, 6> LkAffine(const LkRef& ref, const float* mov, int iters,
   static const double lk_tol = std::getenv("LKRL_LK_TOL") ? std::atof(std::getenv("LKRL_LK_TOL")) : 0.05;
   static const int lk_cap = std::getenv("LKRL_LK_IT") ? std::atoi(std::getenv("LKRL_LK_IT")) : 5;
   if (lk_cap > 0) iters = std::min(iters, lk_cap);
+  // Robust IRLS (2026-12-02): Cauchy weights 1 / (1 + (e / (2.385 sigma))^2), sigma = 1.4826 median |e| of the
+  // previous iteration (95 % Gaussian efficiency constant; nothing tuned). Plain least squares let a mover
+  // drag the whole tile affine: align bench night_motion_1 background near the car 3 px off, 1 px far away.
+  // LKRL_LK_ROBUST=0: plain least squares.
+  static const bool robust = !(std::getenv("LKRL_LK_ROBUST") && std::getenv("LKRL_LK_ROBUST")[0] == '0');
+  double rsig = 0.0;   // 0 = no scale yet: unweighted
+  std::vector<float> rabs;
   for (int lv = levels - 1; lv >= 0; --lv) {
     const int H = ref.hs[size_t(lv)], W = ref.ws[size_t(lv)];
     const double* rg = ref.rgg[size_t(lv)].data();
     const double* m = M[size_t(lv)].data();
+    // The scale carries over from the coarser level (finer levels are a little noisier, so their weights start
+    // slightly stricter); only the coarsest level begins unweighted. Restarting per level cost +50 % CPU prep.
+    const int rrow = std::max(1, H / 128), rcol = std::max(1, W / 128);   // ~16k residual samples
     for (int it = 0; it < iters; ++it) {
+      const double ic2 = (robust && rsig > 0.0) ? 1.0 / (2.385 * 2.385 * rsig * rsig) : 0.0;
+      if (robust) rabs.clear();
       // J = (sx ux, sx uy, sx, sy ux, sy uy, sy): J J^T and J e are the three gradient products
       // (and two residual products) times monomials of (ux, uy). uy is constant along a row, so a
       // row accumulates only the ux moments and the uy factors are applied once per row.
@@ -488,6 +515,8 @@ std::array<double, 6> LkAffine(const LkRef& ref, const float* mov, int iters,
         double xx[3] = {}, xy[3] = {}, yy[3] = {}, ex[2] = {}, ey[2] = {};   // sums of q, q ux, q ux^2
         const double bx = p[1] * uy + p[2] - 0.5, by = p[4] * uy + p[5] - 0.5;
         const double* mrow = m + size_t(i) * W;
+        const bool srow = robust && i % rrow == 0;
+        int scnt = 0;
         for (int j = 0; j < W; ++j) {
           const double ux = j + 0.5;
           const double fx = p[0] * ux + bx, fy = p[3] * ux + by;
@@ -499,7 +528,10 @@ std::array<double, 6> LkAffine(const LkRef& ref, const float* mov, int iters,
           const double wr = tap3(rg, o, W, 0, ax, ay), sx = tap3(rg, o, W, 1, ax, ay), sy = tap3(rg, o, W, 2, ax, ay);
           const double e = mrow[j] - wr;
           if (!std::isfinite(e + sx + sy)) continue;   // NaN = masked (HDR bracket: clipped in either image)
-          const double qxx = sx * sx, qxy = sx * sy, qyy = sy * sy, qex = sx * e, qey = sy * e;
+          if (srow && --scnt <= 0) { rabs.push_back(float(std::fabs(e))); scnt = rcol; }
+          const double rw = ic2 > 0.0 ? 1.0 / (1.0 + e * e * ic2) : 1.0;
+          const double wsx = rw * sx, wsy = rw * sy;
+          const double qxx = wsx * sx, qxy = wsx * sy, qyy = wsy * sy, qex = wsx * e, qey = wsy * e;
           const double u2 = ux * ux;
           xx[0] += qxx; xx[1] += qxx * ux; xx[2] += qxx * u2;
           xy[0] += qxy; xy[1] += qxy * ux; xy[2] += qxy * u2;
@@ -515,6 +547,11 @@ std::array<double, 6> LkAffine(const LkRef& ref, const float* mov, int iters,
         b[0] += ex[1]; b[1] += ex[0] * uy; b[2] += ex[0];
         b[3] += ey[1]; b[4] += ey[0] * uy; b[5] += ey[0];
       }
+      if (robust && rabs.size() >= 64) {
+        auto mid = rabs.begin() + rabs.size() / 2;
+        std::nth_element(rabs.begin(), mid, rabs.end());
+        rsig = 1.4826 * double(*mid);
+      }
       if (p0 && seed_prior > 0.0)
         LkApplySeedPrior(A, b, H, W, lv, p, *p0, seed_prior);
       for (int a = 0; a < 6; ++a) {
@@ -522,9 +559,15 @@ std::array<double, 6> LkAffine(const LkRef& ref, const float* mov, int iters,
         A[a][a] += 1e-6;
       }
       double dp[6];
-      if (!solve6(A, b, dp)) break;
+      if (lv >= levels - trans_levels) {   // translation only
+        const double a = A[2][2], c = A[2][5], d = A[5][5], det = a * d - c * c;
+        if (!(std::fabs(det) > 1e-30)) break;
+        dp[0] = dp[1] = dp[3] = dp[4] = 0.0;
+        dp[2] = (d * b[2] - c * b[5]) / det;
+        dp[5] = (a * b[5] - c * b[2]) / det;
+      } else if (!solve6(A, b, dp)) break;
       for (int a = 0; a < 6; ++a) p[a] += dp[a];
-      if (std::max(std::fabs(dp[2]), std::fabs(dp[5])) < lk_tol) { if (std::getenv("LKRL_LK_STATS")) std::fprintf(stderr, "lkstat lv%d W%d it%d\n", lv, W, it + 1); break; }
+      if (std::max(std::fabs(dp[2]), std::fabs(dp[5])) < lk_tol && (ic2 > 0.0 || !robust || rabs.size() < 64)) { if (std::getenv("LKRL_LK_STATS")) std::fprintf(stderr, "lkstat lv%d W%d it%d\n", lv, W, it + 1); break; }
       if (it + 1 == iters && std::getenv("LKRL_LK_STATS")) std::fprintf(stderr, "lkstat lv%d W%d it%d cap\n", lv, W, it + 1);
     }
     if (lv) {

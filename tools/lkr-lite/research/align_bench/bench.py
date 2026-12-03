@@ -83,7 +83,7 @@ def motion(trace, n, s, stage=''):
     p = np.fromfile(f'{trace}-affine{stage}.f32', '<f4').reshape(-1, 6)
     K = len(p)
     d = np.fromfile(f'{trace}-local{stage}.f32', '<f4')
-    LB = 16 if d.size == K * ((n + 15) // 16) ** 2 * 2 else 8
+    LB = 16 if d.size == K * ((n + 15) // 16) ** 2 * 2 else (1 if d.size == K * n * n * 2 else 8)   # 1: per-pixel field (perpix)
     nb = (n + LB - 1) // LB
     d = d.reshape(K, nb, nb, 2)
     y, x = np.mgrid[0:n, 0:n] + 0.5
@@ -244,6 +244,10 @@ def score(img, flow, wt, lab, s, o):
     # false-colour / zipper energy: 2 HR px-period component of the luma error
     ck = (-1.0) ** np.add.outer(np.arange(h), np.arange(h))
     r['checker'] = float(np.sqrt(np.mean(gaussian_filter(e * ck, 2 * s)[use] ** 2)))
+    cke = gaussian_filter(e * ck, 2 * s) ** 2
+    for k, mk in reg.items():
+        if mk.sum() > 200:
+            r['checker_' + k] = float(np.sqrt(np.mean(cke[mk])))
     if flow is not None:
         tr = lab['flow'][1:, o:o + n, o:o + n] - o
         vis = lab['vis'][1:, o:o + n, o:o + n].copy()

@@ -100,6 +100,8 @@ class LkrPipelineDeviceTest {
             }
             Log.i(TAG, "loaded $n frames ${w}x$h in ${SystemClock.elapsedRealtime() - tLoad} ms")
             val dct = (args.getString("lkrDct") ?: "0") == "1"
+            // Tile overlap as the app passes it (LkrMerge.Settings.overlap); -e lkrOverlap N for A/B.
+            val overlap = args.getString("lkrOverlap")?.toIntOrNull() ?: LkrMerge.Settings().overlap
             LkrBridge.nativeSetCacheDir(context.codeCacheDir.absolutePath)
             // Optional learned noise model (rawlens-noise v2 store file) + the burst's ISO.
             val noiseModel = args.getString("lkrNoiseModel")
@@ -109,7 +111,7 @@ class LkrPipelineDeviceTest {
                 LkrBridge.nativeSetNoiseModel(noiseModel, noiseIso)
                 val t0 = SystemClock.elapsedRealtime()
                 val rgb = LkrBridge.nativeMerge(bufs.toTypedArray(), w, h, w, cfa, black, white, wb,
-                    c.scale, 0, 16, c.crop, dct, stats, null, c.outW, c.outH)   // tile 0 = native auto, as LkrMerge
+                    c.scale, 0, overlap, c.crop, dct, stats, null, c.outW, c.outH)   // tile 0 = native auto, as LkrMerge
                 val ms = SystemClock.elapsedRealtime() - t0
                 assertNotNull("merge ${c.name} failed", rgb)
                 if (c.outW > 0) org.junit.Assert.assertEquals("${c.name} output size", c.outW.toLong() * c.outH * 12, rgb!!.capacity().toLong())

@@ -35,7 +35,7 @@ struct FullParams {
   int tile = 0;
   // LR overlap between tiles (even). 32 -> 16 (2026-11-20): Mali 2x zoom 11.6 -> 9.8 s (42 -> 35 tiles);
   // no seam build-up (differences in the overlap strips 0.76-1.26x elsewhere, 52-63 dB vs 32).
-  int overlap = 16;
+  int overlap = 32;   // 16 left a noisier band along every tile seam (fit edge effect reaches ~20 px), 2026-12-02
   // Low-frequency colour noise on the finished image (lkrl_lfc.cpp): Wiener strength in measured-noise
   // units, 0 = off. Self-gating (measured noise), so on for every scene. LKRL_LFC overrides.
   float lfc_k = 16.0f;   // night burst 194618: colour blotches -31 %; day 184641: no pixel changes > 0.01

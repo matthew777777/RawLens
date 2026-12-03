@@ -1,0 +1,144 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-License-Identifier: Apache-2.0
+// Per-pixel motion for the merge (2026-12-02): every LR pixel of every frame picks its local offset among the
+// 8 px field's bilinear value there and the vectors of the 4 surrounding 8 px nodes -- whichever predicts the
+// frame's own raw samples in a 5x5 window best (solver forward model: s x s box of bilinear Bayer-plane taps of z).
+// A smooth field cannot jump at a leaf edge (align bench foliage oracle: 8 px bilinear 0.18-0.24 px, best of
+// bilinear + 4 nodes 0.09-0.11). A node only replaces the bilinear value when it lowers the window's chi^2 by more
+// than 2 ln n (BIC for one extra choice), so flat and noise-only pixels keep the smooth field.
+// Output (dense layout, read with LB = 1): K h w vec2 offsets, then K h w validity floats (all 1).
+// pc.tau = variance factor of the template's own noise (1 + 1/K for the merged estimate).
+#define LITE_WARP 2
+#include "lite_common.glsl"
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer Z { float z[]; };
+layout(std430, binding = 1) readonly buffer Y { uint raw[]; };
+layout(std430, binding = 4) writeonly buffer DOUT { float dout[]; };
+layout(std430, binding = 5) readonly buffer MS { float misfit[]; };   // finelk's block misfit (noise-model scale)
+float vscale = 1.0;
+
+// Window radius pc.LB (2 = 5x5). pc.mode 1 = soft: candidates blended with weights exp(-(chi - chi_min) / 2), the
+// smooth field carrying the BIC penalty 2 ln n -- hard switching left a checker at 2x (foliage checker +60-70 %).
+#define R pc.LB
+
+vec2 affine(int k, vec2 u) {
+  int o = k * 6;
+  return vec2(pm[o] * u.x + pm[o + 1] * u.y + pm[o + 2], pm[o + 3] * u.x + pm[o + 4] * u.y + pm[o + 5]);
+}
+
+// chi^2 of the (2R+1)^2 window around (i, j) for frame k with local offset d; n = samples used (taps inside, not clipped).
+// (i, j) = the Bayer cell's top-left pixel: the window covers the cell plus R px around it.
+float windowChi(int k, int i, int j, vec2 d, out float n) {
+  float chi = 0.0; n = 0.0;
+  float inv = 1.0 / float(pc.s * pc.s);
+  for (int dy = -R; dy <= R + 1; ++dy)
+    for (int dx = -R; dx <= R + 1; ++dx) {
+      int y = i + dy, x = j + dx;
+      if (x < 0 || y < 0 || x >= pc.w || y >= pc.h) continue;
+      int idx = (k * pc.h + y) * pc.w + x;
+      float obs = unpackHalf2x16(raw[idx >> 1])[idx & 1];
+      if (!(obs < pc.clip)) continue;
+      int plane = bayerChannel(y, x) * pc.H * pc.W;
+      float p = 0.0;
+      bool ok = true;
+      for (int oy = 0; oy < pc.s && ok; ++oy)
+        for (int ox = 0; ox < pc.s; ++ox) {
+          vec2 q = float(pc.s) * (affine(k, subPos(y, x, ox, oy)) + d);
+          ivec2 b; vec2 f;
+          if (!taps(q, b, f)) { ok = false; break; }
+          int t = plane + b.y * pc.W + b.x;
+          p += mix(mix(z[t], z[t + 1], f.x), mix(z[t + pc.W], z[t + pc.W + 1], f.x), f.y);
+        }
+      if (!ok) continue;
+      float e = obs - p * inv;
+      chi += e * e / max(vscale * pc.tau * (pc.a * max(obs, 0.0) + pc.b), 1e-12);
+      n += 1.0;
+    }
+  return chi;
+}
+
+void main() {
+  // One thread per Bayer 2x2 cell: the decision is shared by its R, G, G, B samples (per-pixel decisions put one
+  // cell's colours at inconsistent positions -- a 1 LR px / 2 HR px at 2x checker, foliage 2x checker +45-60 %).
+  int hw = pc.h * pc.w, cw = (pc.w + 1) / 2, ch = (pc.h + 1) / 2;
+  int g = int(gl_GlobalInvocationID.x);
+  if (g >= pc.K * ch * cw) return;
+  int k = g / (ch * cw), p = g - k * ch * cw, i = 2 * (p / cw), j = 2 * (p - (p / cw) * cw);
+  int nbx = (pc.w + 7) / 8, nby = (pc.h + 7) / 8;
+  vec2 uc = vec2(j, i) + 1.0;   // cell centre: the node set and the scores are the cell's
+  vec2 baseC = blockOffset(k, uc, 8, nbx, nby);
+  // Result per pixel = (wb * own smooth value + nodeSum) / (wb + nodeW); wb = 1, nodeW = 0: the smooth field.
+  float wb = 1.0, nodeW = 0.0;
+  vec2 nodeSum = vec2(0.0);
+  if (k > 0 && pc.mode != 2) {   // mode 2: pass-through (A/B of the per-pixel layout itself)
+    if (pc.robk > 0.0) {   // the cell's block: same lower-quartile 7x7 scale as finelk
+      int bx = min(j / 8, nbx - 1), by = min(i / 8, nby - 1);
+      float v[49]; int n = 0;
+      for (int dy = -3; dy <= 3; ++dy)
+        for (int dx = -3; dx <= 3; ++dx) {
+          int x = bx + dx, y = by + dy;
+          if (x < 0 || y < 0 || x >= nbx || y >= nby) continue;
+          float m = misfit[(k * nby + y) * nbx + x];
+          if (m > 0.0) v[n++] = m;
+        }
+      if (n > 0) {
+        int want = n / 4;
+        for (int a = 0; a <= want; ++a) {
+          int lo = a;
+          for (int b2 = a + 1; b2 < n; ++b2) if (v[b2] < v[lo]) lo = b2;
+          float t = v[a]; v[a] = v[lo]; v[lo] = t;
+        }
+        vscale = max(v[want], 1.0);
+      }
+    }
+    float n0;
+    float c0 = windowChi(k, i, j, baseC, n0);
+    if (n0 >= float((2 * R + 2) * (2 * R + 2)) * 0.5) {
+      vec2 c = uc / 8.0 - 0.5, fl = floor(c);
+      int x0 = clamp(int(fl.x), 0, nbx - 1), y0 = clamp(int(fl.y), 0, nby - 1);
+      int x1 = clamp(int(fl.x) + 1, 0, nbx - 1), y1 = clamp(int(fl.y) + 1, 0, nby - 1);
+      int o = k * nby;
+      vec2 cand[4] = vec2[4](dloc[(o + y0) * nbx + x0], dloc[(o + y0) * nbx + x1], dloc[(o + y1) * nbx + x0], dloc[(o + y1) * nbx + x1]);
+      float pen = 2.0 * log(n0);
+      float lowest = c0 - pen;
+      float cc[4];
+      int bestm = -1;
+      for (int m = 0; m < 4; ++m) {
+        cc[m] = 1e30;
+        if (dot(cand[m] - baseC, cand[m] - baseC) < 1e-4) continue;
+        float n1;
+        float c1 = windowChi(k, i, j, cand[m], n1);
+        if (n1 < n0) continue;
+        cc[m] = c1;
+        if (c1 < lowest) { lowest = c1; bestm = m; }
+      }
+      // Soft: only nodes that pass the BIC test (chi^2 < c0 - 2 ln n) get weight, exp(-(chi - chi_min) / 2), against
+      // the smooth field at its own score. Nodes that merely tie it stay out: in flat areas every node ties, and the
+      // 16 px field's unconstrained sky vectors (px off) blended in at ~1/n each bent the field there (shake_2 1x
+      // -2.7 dB: the motion gate rejected frames).
+      if (bestm >= 0) {
+        if (pc.mode == 0) { wb = 0.0; nodeW = 1.0; nodeSum = cand[bestm]; }
+        else {
+          wb = exp(-0.5 * (c0 - lowest));
+          for (int m = 0; m < 4; ++m) {
+            if (!(cc[m] < c0 - pen)) continue;
+            float wm = exp(-0.5 * (cc[m] - lowest));
+            nodeSum += wm * cand[m]; nodeW += wm;
+          }
+        }
+      }
+    }
+  }
+  for (int dy = 0; dy < 2; ++dy)
+    for (int dx = 0; dx < 2; ++dx) {
+      int y = i + dy, x = j + dx;
+      if (x >= pc.w || y >= pc.h) continue;
+      int o = (k * pc.h + y) * pc.w + x;
+      vec2 own = blockOffset(k, vec2(x, y) + 0.5, 8, nbx, nby);
+      vec2 d = (wb * own + nodeSum) / (wb + nodeW);
+      dout[2 * o] = d.x;
+      dout[2 * o + 1] = d.y;
+      dout[2 * pc.K * hw + o] = 1.0;   // validity
+    }
+}
