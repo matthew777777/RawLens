@@ -1467,7 +1467,7 @@ class RawCameraController(
         fpsProbeShot = captureSequence.get()
         // Arm the 3A probe on the first raw-only step only: a degraded
         // raw-only tail means the preview steps were already refused.
-        threeAProbeArmed = mode == RawStreamMode.AUTO && photoStream == null && !pinnedPhysicalRoute &&
+        threeAProbeArmed = THREE_A_AF_PROBE_ENABLED && mode == RawStreamMode.AUTO && photoStream == null && !pinnedPhysicalRoute &&
             combo.preview == null && ladder.comboIndex == 0 && sessionOffersPreview &&
             lapisSessionSpec == null && selectedCameraId != null &&
             threeAPreviewState(selectedCameraId) < THREE_A_MAX_TRIALS
@@ -10138,6 +10138,8 @@ class RawCameraController(
         private const val THREE_A_REFUSED = 11
         /** Dead-3A results needed before the raw-only session is rebuilt. */
         private const val THREE_A_PROBE_SETTLE_MS = 3000L
+        // Off: the AF probe restarted the session (RECOVERING PREVIEW) on the first switch to each lens.
+        private const val THREE_A_AF_PROBE_ENABLED = false
         /** HAL pixel format for RAW16 sessions (gralloc allocator queries). */
         internal const val HAL_PIXEL_FORMAT_RAW16 = 0x20
         // JPEG development retains large intermediate CPU/GPU buffers, so keep one serialized
