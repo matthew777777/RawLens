@@ -23,8 +23,8 @@ import kotlin.math.roundToInt
  * DETAIL keeps full resolution (ratio-corrected flat mosaic, see
  * assets/spirv/mono.vk.glsl); CLEAN is rwmono `bin luma` (2x2 average,
  * half linear resolution, about 1 stop cleaner); QUINCUNX is rwmono `quincunx`
- * (green photosites only on a 45-degree lattice, roughly half the pixels,
- * rotated; Gr/Gb balanced). Off is the default.
+ * (green photosites only; R/B sites filled from their 4 green neighbours,
+ * upright at sensor size; Gr/Gb balanced). Off is the default.
  * Noise is measured on the frame ([MonoNoise]); no Camera2 noise profile is used.
  */
 enum class MonoMode(val label: String, val token: String) {
@@ -228,11 +228,11 @@ internal class MonoVulkan(
         val noise = MonoNoise.estimate(cfa, balance)
         val mode = requested
         val clean = mode == MonoMode.CLEAN
-        val lattice = if (mode == MonoMode.QUINCUNX) QuincunxLattice.of(w, h, cfa.pattern) else null
+        val quincunx = mode == MonoMode.QUINCUNX
         val pipeline = pipelines[when (mode) { MonoMode.CLEAN -> 1; MonoMode.QUINCUNX -> 2; else -> 0 }]
         check(pipeline != 0L) { "Mono session is closed" }
-        val ow = lattice?.width ?: if (clean) w / 2 else w
-        val oh = lattice?.height ?: if (clean) h / 2 else h
+        val ow = if (clean) w / 2 else w
+        val oh = if (clean) h / 2 else h
         val images = mutableListOf<Long>()
         fun image(x: Int, y: Int, format: Int) = vk.createImage(x, y, format).also { images += it }
         val started = System.nanoTime()
@@ -245,11 +245,11 @@ internal class MonoVulkan(
             vk.bindImage(pipeline, 2, packedImg)
             vk.bindImage(pipeline, 4, src)
             val u = ByteBuffer.allocateDirect(UBO_BYTES).order(ByteOrder.nativeOrder())
-            u.putInt(w).putInt(h).putInt((if (wantMono) 1 else 0) or (if (wantPacked) 2 else 0)).putInt(lattice?.c0 ?: 0)
+            u.putInt(w).putInt(h).putInt((if (wantMono) 1 else 0) or (if (wantPacked) 2 else 0)).putInt(0)
             for (i in 0..3) u.putInt(cfa.pattern.colorAt(i and 1, i shr 1).ordinal)
             u.putFloat(balance[0]).putFloat(balance[1]).putFloat(balance[2]).putFloat(OpposedHighlights.CLIP)
             u.putFloat(neutral[0]).putFloat(neutral[1]).putFloat(neutral[2]).putFloat(0f)
-            u.putFloat(noise.a).putFloat(noise.b).putFloat(if (lattice != null) quincunxGreenBalance(cfa) else 1f).putFloat(0f)
+            u.putFloat(noise.a).putFloat(noise.b).putFloat(if (quincunx) quincunxGreenBalance(cfa) else 1f).putFloat(0f)
             u.flip(); vk.writeUniforms(pipeline, u)
             vk.dispatch(pipeline, (ow + LOCAL_X - 1) / LOCAL_X,
                 (oh + (if (clean) 8 else 16) - 1) / (if (clean) 8 else 16), 1)
@@ -295,23 +295,6 @@ internal class MonoVulkan(
         const val LOCAL_X = 16
         const val FORMAT_R32F = 0
         const val FORMAT_R32UI = 1
-    }
-}
-
-/**
- * rwmono quincunx lattice: green sites r + c - c0 even, re-indexed as
- * J = (c - c0 - r) / 2 and i = (r + c - c0) / 2 (mono.vk.glsl QUINCUNX).
- * [c0] is the column of the first green site in row 0; output x = J - jMin, y = i.
- */
-internal class QuincunxLattice(val width: Int, val height: Int, val c0: Int, val jMin: Int) {
-    companion object {
-        fun of(w: Int, h: Int, pattern: BayerPattern): QuincunxLattice {
-            val c0 = if (pattern.colorAt(0, 0) == CfaColor.GREEN) 0 else 1
-            val jMin = -((h - 1 + c0) / 2)
-            val jMax = (w - 1 - c0) / 2
-            val iMax = (h - 1 + w - 1 - c0) / 2
-            return QuincunxLattice(jMax - jMin + 1, iMax + 1, c0, jMin)
-        }
     }
 }
 
