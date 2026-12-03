@@ -172,7 +172,7 @@ class MfsrMergeTest {
         ) ?: throw AssertionError("prepareDecoded returned null")
         assertEquals(3, ordered.size)
         val plain = 448f / 959f
-        for (decoded in ordered) assertEquals("frames stay unshaded", plain, decoded.cfa.values[0], 1e-6f)
+        for (decoded in ordered) assertEquals("frames stay unshaded", plain, decoded.cfa().values[0], 1e-6f)
     }
 
     @Test fun shadingAfterMergeScalesEachChannel() {
