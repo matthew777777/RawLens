@@ -1,0 +1,8 @@
+RawLens 2.4.66
+- LK-R HDR: lamps keep their shape (-3/-6 EV bracket), local highlight compression, float DNG
+- Auto white balance taste: warmth, tint, keep warm light
+- Calmer swipes, one ruler state button, quick resets to Auto
+- Night mode from any photo mode
+- APV on the Android encoder; viewfinder smoother during merges
+- F-Droid: BGU viewfinder and ACES tone mapper now included
+- Fixes for Galaxy M35, OnePlus/OPPO lenses, Quincunx B&W
