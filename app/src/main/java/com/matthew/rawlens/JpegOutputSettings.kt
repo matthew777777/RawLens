@@ -39,6 +39,12 @@ data class JpegOutputSettings(
      */
     val highlightSoftHeadroom: Float = 0.85f,
     /**
+     * Merged HDR JPEGs (LK-R HDR bracket / highlight reconstruction): locally compress small, very
+     * bright areas (lamps, sun) that the global curve would blow out ([LocalHighlightCompression]).
+     * Skipped with Ultra HDR, whose gain map needs the uncompressed highlights.
+     */
+    val localHighlightCompression: Boolean = true,
+    /**
      * Highlight shoulder strength: 0..1. AgX: bypass to full strength.
      * AgX uses a per-channel exponential shoulder (knee 0.9, scale 0.8).
      * Basic Neutral varies the compression knee from 0.76 to 0.6 with a smooth
