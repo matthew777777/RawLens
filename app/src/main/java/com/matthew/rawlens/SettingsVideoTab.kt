@@ -106,7 +106,7 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
             fun refresh() { text = "Encoded Video crop: ${encodedVideoCrop().label}" }
             refresh()
             setOnClickListener {
-                p.kit.pickByStepping("Encoded Video crop", listOf(VideoCrop.WIDE_16_9, VideoCrop.SCOPE_2_39, VideoCrop.UNIVISIUM_2_00).map { it.label },
+                p.kit.pickByStepping("Encoded Video crop", listOf(VideoCrop.WIDE_16_9, VideoCrop.OPEN_GATE, VideoCrop.SCOPE_2_39, VideoCrop.UNIVISIUM_2_00).map { it.label },
                     { encodedVideoCrop().label }, { cycleEncodedVideoCrop() }) { refresh() }
             }
         })

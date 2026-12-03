@@ -3329,14 +3329,16 @@ class MainActivity : Activity() {
 
     internal fun encodedVideoCrop(): VideoCrop =
         runCatching { VideoCrop.valueOf(lensPreferences().getString("encoded_video_crop", null) ?: "") }
-            .getOrDefault(VideoCrop.WIDE_16_9).let {
-                if (it == VideoCrop.OPEN_GATE) VideoCrop.WIDE_16_9 else it
-            }
+            .getOrDefault(VideoCrop.WIDE_16_9)
 
     internal fun cycleEncodedVideoCrop() {
         if (videoRecording) return
-        val crops = listOf(VideoCrop.WIDE_16_9, VideoCrop.SCOPE_2_39, VideoCrop.UNIVISIUM_2_00)
-        val next = crops[(crops.indexOf(encodedVideoCrop()) + 1) % crops.size]
+        val crops = listOf(VideoCrop.WIDE_16_9, VideoCrop.OPEN_GATE, VideoCrop.SCOPE_2_39, VideoCrop.UNIVISIUM_2_00)
+        setEncodedVideoCrop(crops[(crops.indexOf(encodedVideoCrop()) + 1) % crops.size])
+    }
+
+    internal fun setEncodedVideoCrop(next: VideoCrop) {
+        if (videoRecording) return
         lensPreferences().edit().putString("encoded_video_crop", next.name).apply()
         if (encodedVideoEnabled) guideOverlay.videoCrop = next
         refreshVideoSensorInfo()
@@ -3364,7 +3366,7 @@ class MainActivity : Activity() {
         if (!isVideoMode) return
         if (encodedVideoEnabled && videoRecorder == null) {
             val width = encodedVideoResPref().width
-            val size = if (width == 3840) "4K" else "${width}×${EncodedVideoLadder.encodedVideoHeight(width, encodedVideoCrop())}"
+            val size = if (width == 3840 && encodedVideoCrop() != VideoCrop.OPEN_GATE) "4K" else "${width}×${EncodedVideoLadder.encodedVideoHeight(width, encodedVideoCrop())}"
             findViewById<TextView>(R.id.sensorInfo)?.text = "$size · ${encodedVideoFpsPref()} fps"
             findViewById<TextView>(R.id.dngInfo)?.text = "· ${encodedVideoOutputProfileLabel()}"
             return

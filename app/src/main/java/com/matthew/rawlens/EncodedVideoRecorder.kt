@@ -787,7 +787,7 @@ class EncodedVideoRecorder internal constructor(
         rawSize = size
         val crop = EncodedVideoLadder.encodedVideoCrop(size.width, size.height, recordingCrop)
         cropRect = crop
-        // 16:9 compute region (not full 4:3 frame): the blit stretches
+        // Compute region at the encode aspect (16:9 crops or open gate): the blit stretches
         // texture->surface, so correct aspect comes from the region.
         val export = EncodedVideoLadder.exportDims(
             EncodedVideoLadder.RawSize(crop.width, crop.height), effStep
@@ -917,7 +917,8 @@ class EncodedVideoRecorder internal constructor(
         // recordable configs top out at 8-bit). Per ladder rung, prefer
         // direct; MediaCodec.configure (plus the writer build) is the
         // final gate.
-        height = EncodedVideoLadder.encodedVideoHeight(width, recordingCrop)
+        val gate = cropRect ?: error("geometry not resolved")
+        height = EncodedVideoLadder.encodedVideoHeight(width, recordingCrop, gate.width, gate.height)
         bitrate = EncodedVideoProbe.clampedBitrate(bitrate, EncodedVideoProbe.maxBitrateMbps)
         val writerAllowed = EncodedVideoProbe.writerPathAvailable()
         val tried = ArrayList<String>()

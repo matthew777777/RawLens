@@ -125,6 +125,10 @@ class EncodedVideoStabilizer(private val appContext: Context) {
             val srcW = videoFormat.getInteger(MediaFormat.KEY_WIDTH)
             val srcH = videoFormat.getInteger(MediaFormat.KEY_HEIGHT)
             val mime = videoFormat.getString(MediaFormat.KEY_MIME) ?: error("no video mime")
+            // Frames are stored in sensor orientation; the source's tkhd rotation must carry over
+            // or portrait takes play back sideways.
+            val rotationDeg = if (videoFormat.containsKey(MediaFormat.KEY_ROTATION))
+                videoFormat.getInteger(MediaFormat.KEY_ROTATION) else 0
             check(srcW == w && srcH == h) { "size drift ${srcW}x$srcH vs ${w}x$h" }
             val audioTrack = selectTrack(extractor, "audio/")
             val audioFormat = audioTrack?.let { pcmSafe(extractor.getTrackFormat(it)) }
@@ -256,6 +260,7 @@ class EncodedVideoStabilizer(private val appContext: Context) {
 
             if (output.exists()) output.delete()
             muxer = MediaMuxer(output.absolutePath, MediaMuxer.OUTPUT_FORMAT_MP4)
+            if (rotationDeg != 0) muxer.setOrientationHint(((rotationDeg % 360) + 360) % 360)
             VideoLocationMetadata.copyFrom(appContext, source, muxer)
 
             val pass = VideoPass(

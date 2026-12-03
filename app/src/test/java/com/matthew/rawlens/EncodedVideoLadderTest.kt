@@ -188,4 +188,12 @@ class EncodedVideoLadderTest {
         }
     }
 
+    @org.junit.Test fun encodedVideoOpenGateGeometry() {
+        val c = EncodedVideoLadder.encodedVideoCrop(4080, 3060, VideoCrop.OPEN_GATE)
+        assertEquals(EncodedVideoLadder.Crop(120, 90, 3840, 2880), c)
+        val small = EncodedVideoLadder.encodedVideoCrop(2048, 1536, VideoCrop.OPEN_GATE)
+        assertEquals(EncodedVideoLadder.Crop(0, 0, 2048, 1536), small)
+        assertEquals(1440, EncodedVideoLadder.encodedVideoHeight(1920, VideoCrop.OPEN_GATE, c.width, c.height))
+        assertEquals(2880, EncodedVideoLadder.encodedVideoHeight(3840, VideoCrop.OPEN_GATE, c.width, c.height))
+    }
 }
