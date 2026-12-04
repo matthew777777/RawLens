@@ -22,11 +22,21 @@ for path in "tmp/com.matthew.rawlens_$code.apk" "unsigned/com.matthew.rawlens_$c
 done
 test -s "$unsigned" || { echo "no unsigned APK in job $job artifacts" >&2; exit 1; }
 out="RawLens-$name-fdroid.apk"
-# Same schemes as earlier releases: v2 only. No zipalign: F-Droid's output
-# is already aligned and any rewrite would change the compared bytes.
+# Same schemes as earlier releases: v2 only. --alignment-preserved: without
+# it apksigner re-pads local file headers (baseline.prof 2 -> 6 bytes in
+# 2.4.66), so F-Droid's copied signature no longer fits its own build
+# ("CHUNKED_SHA256 digest mismatch"). The entries must stay byte-identical.
 "$apksigner" sign --ks "${RAWLENS_KEYSTORE:?}" --ks-key-alias "${RAWLENS_KEY_ALIAS:?}" \
+    --alignment-preserved \
     --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled false \
     --out "$out" "$unsigned"
 got=$("$apksigner" verify --print-certs "$out" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)
 [ "$got" = "$expected" ] || { echo "signed with $got, recipe expects $expected" >&2; exit 1; }
+# Everything before the signing block must be F-Droid's bytes, unchanged.
+python3 - "$unsigned" "$out" <<'PY' || { echo "$out: ZIP entries differ from F-Droid's build" >&2; exit 1; }
+import struct, sys
+u = open(sys.argv[1], "rb").read(); s = open(sys.argv[2], "rb").read()
+e = u.rfind(b"PK\x05\x06"); cd = struct.unpack("<I", u[e + 16:e + 20])[0]
+sys.exit(0 if u[:cd] == s[:cd] else 1)
+PY
 echo "$out OK ($got). Upload: gh release upload $name $out --clobber"
