@@ -58,8 +58,8 @@ internal object MergeMemoryBudget {
     /**
      * Peak bytes of whichever merge runs a burst of [frames] at [px] pixels:
      * the larger of HDR+ HQ (20 fixed + 2 per frame + 56 scratch B/px, see
-     * HdrPlusMerge.memoryPlan) and the sharp merge (80 B/px native, see
-     * MfsrMerge.fitsMemory), plus the estimate margin.
+     * HdrPlusMerge.memoryPlan) and the sharp merge (69 B/px native with Rexturation
+     * and green fit, see MfsrMerge.estimateNativeBytes), plus the estimate margin.
      *
      * LK-R Lite works per tile, so its peak follows the OUTPUT size, not the
      * frame count: 12 B/px float RGB out (lkrl_full rgb_out) + 12 B/px
@@ -68,7 +68,7 @@ internal object MergeMemoryBudget {
      * pixels (112 B per sensor pixel) and dominates.
      */
     fun mergeWorkingSetBytes(px: Long, frames: Int, outputScale: Int = 1): Long =
-        (px * maxOf(20.0 + 2.0 * frames + 56.0, 80.0,
+        (px * maxOf(20.0 + 2.0 * frames + 56.0, 69.0,
             LKR_BYTES_PER_OUTPUT_PX * outputScale * outputScale) * ESTIMATE_MARGIN).toLong()
 
     private const val LKR_BYTES_PER_OUTPUT_PX = 28.0

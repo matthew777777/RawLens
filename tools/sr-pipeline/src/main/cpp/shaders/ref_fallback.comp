@@ -17,7 +17,7 @@
 //        channels (wbR R - G, G, wbB B - G) into scratch.
 //   op 1 (output grid): the blend; at scale > 1 fb is sampled Catmull-Rom at the output position.
 // Push: width/height = raw, alpha/beta = wbR/wbB, scale, mode = op, pad[0..1] = guide w/h, pad[2..3] = output w/h,
-// pad[4..5] = lo/hi bits. Buffers: 0 = reference CFA (1 float/px), 1 = image (3 floats/output px), 2 = noise_acc
+// pad[4..5] = lo/hi bits, pad[6] = 1: the CFA is packed fp16 (MobileMerge's fp16 upload). Buffers: 0 = reference CFA (1 float/px), 1 = image (3 floats/output px), 2 = noise_acc
 // (vec4/guide px), 3 = scratch (3 floats/raw px).
 layout(local_size_x = 16, local_size_y = 16) in;
 struct HmsrPush {
@@ -27,10 +27,15 @@ struct HmsrPush {
   uint pad[21];
 };
 layout(push_constant) uniform Push { HmsrPush p; };
-layout(set = 0, binding = 0) readonly buffer Cfa { float cfa_[]; };
+// uint, not float: packed fp16 pairs can look like float denormals, which drivers may flush to zero.
+layout(set = 0, binding = 0) readonly buffer Cfa { uint cfa_[]; };
 layout(set = 0, binding = 1) buffer Img { float img_[]; };
 layout(set = 0, binding = 2) readonly buffer Acc { vec4 acc_[]; };
 layout(set = 0, binding = 3) buffer Fb { float fb_[]; };
+
+float cfaAt(int i) {
+  return p.pad[6] != 0u ? unpackHalf2x16(cfa_[i >> 1])[i & 1] : uintBitsToFloat(cfa_[i]);
+}
 
 int refl(int t, int n) { return t < 0 ? -t : (t >= n ? 2 * n - 2 - t : t); }   // keeps the Bayer parity
 
@@ -52,7 +57,7 @@ void main() {
     if (q.x >= W || q.y >= H) return;
     float v[25];
     [[unroll]] for (int j = 0; j < 5; ++j) [[unroll]] for (int i = 0; i < 5; ++i)
-      v[j * 5 + i] = cfa_[refl(q.y + j - 2, H) * W + refl(q.x + i - 2, W)];
+      v[j * 5 + i] = cfaAt(refl(q.y + j - 2, H) * W + refl(q.x + i - 2, W));
     // v index: (dy + 2) * 5 + (dx + 2)
     float C = v[12];
     float N = v[7], S = v[17], Wn = v[11], E = v[13];

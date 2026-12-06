@@ -660,7 +660,7 @@ internal object MfsrMerge {
         var scale = if (settings.mfsrFullRes) 2 else 1
         // 2x needs ~4x the output buffers (POCO F7 12 MP: ~2.5 GB). Drop to the sensor grid
         // rather than saving nothing when only 1x fits.
-        if (scale == 2 && !fitsMemory(context, w, h, 2)) {
+        if (scale == 2 && planMemory(context, w, h, 2, rexturation = false, greenFit = settings.useGreenFit) == null) {
             Log.w(LOG_TAG, "sharp merge: 2x does not fit memory, merging at 1x")
             scale = 1
         }
@@ -668,7 +668,7 @@ internal object MfsrMerge {
         val outH = h * scale
         // MFSR Lab (Settings -> Merge): code defaults + the user's overrides.
         val tuning = MfsrTuning.resolve(context)
-        if (!fitsMemory(context, w, h, scale, settings.rexturation)) return null
+        val memoryPlan = planMemory(context, w, h, scale, settings.rexturation && scale == 1, settings.useGreenFit) ?: return null
         try {
             SrpBridge.loadLibrary()
         } catch (e: UnsatisfiedLinkError) {
@@ -795,16 +795,17 @@ internal object MfsrMerge {
             fun asset(name: String): ByteArray =
                 context.assets.open("sr_spv/$name.spv").use { it.readBytes() }
             if (settings.useGreenFit) {
-                val budget = MergeMemoryBudget.mergeRunHeadroomBytes(context)
-                // The packed equations and robustness map add 10 bytes per sensor pixel.
-                // Allow another byte per pixel for the flow grid and staging.
-                val estimate = w.toDouble() * h * (NATIVE_BYTES_PER_PX + 11.0) *
-                    MergeMemoryBudget.ESTIMATE_MARGIN
-                if (budget == null || estimate <= budget) {
+                // The memory plan already counted it (GREEN_BYTES_PER_PX) or dropped it.
+                // 2x: the packed equations (8 B per output px) and the output must each fit one descriptor
+                // (Adreno: 128 MiB maxStorageBufferRange; no device-address twin yet), else the 1x-only path stays.
+                val fit2xBytes = 12L * w * h * scale * scale
+                val fits = scale == 1 || SrpBridge.nativeMaxStorageRange(handle) >= fit2xBytes
+                if (!fits) Log.i(LOG_TAG, "sharp merge: 2x green fit skipped (buffers beyond maxStorageBufferRange)")
+                if (memoryPlan.greenFit && fits) {
                     greenFit = try {
                         GreenNormalTile.createResident(
-                            handle, asset("green_residual"), asset("green_normal_resident"),
-                            w, h, config.tileSizes.first(), count,
+                            handle, asset(if (scale == 2) "green_gather2x" else "green_residual"), asset("green_normal_resident"),
+                            w, h, config.tileSizes.first(), count, scale,
                         )
                     } catch (failure: Exception) {
                         Log.w(LOG_TAG, "sharp merge: green fit initialization failed", failure)
@@ -931,49 +932,80 @@ internal object MfsrMerge {
      * Checked against measured headroom before any work, so an oversized
      * merge fails cleanly (caller's MFSR ERROR path) instead.
      */
-    private fun fitsMemory(context: Context, w: Int, h: Int, scale: Int = 1, rexturation: Boolean = false): Boolean {
-        val px = w.toDouble() * h
-        // Two peaks (packed fp16 accumulators): the frame loop (working set + 12 B per output px)
-        // and the finish (loop freed; fp32 num + den = 24 B per output px + evening sums 4 B/px).
+    /** What [planMemory] lets the merge keep: Rexturation and the green fit are dropped first when short. */
+    internal data class MemoryPlan(val rexturation: Boolean, val greenFit: Boolean)
+
+    /**
+     * Native GPU/host bytes of one merge: two peaks (packed fp16 accumulators), the frame loop (working set +
+     * 12 B per extra output px) and the finish (loop freed; fp32 num + den per output px), plus the green fit
+     * and Rexturation sums, which live through both. Measured with SRP_MEM_LOG=1 (sr-pipeline MobileMerge).
+     */
+    internal fun estimateNativeBytes(px: Double, scale: Int, rexturation: Boolean, greenFit: Boolean): Double {
         val s2 = (scale * scale).toDouble()
-        // Rexturation at 1x keeps 33 B/px of sums through both peaks.
-        val rex = if (rexturation && scale == 1) 33.0 else 0.0
-        val native = px * (maxOf(NATIVE_BYTES_PER_PX + ACC_BYTES_PER_PX * (s2 - 1), FINISH_BYTES_PER_PX * s2 + 4.0) + rex) *
-            MergeMemoryBudget.ESTIMATE_MARGIN
+        val loop = NATIVE_BYTES_PER_PX + ACC_BYTES_PER_PX * (s2 - 1)
+        val finish = FINISH_BYTES_PER_PX * s2 + FINISH_FIXED_BYTES_PER_PX
+        val extra = (if (greenFit) (if (scale == 2) GREEN_2X_BYTES_PER_PX else GREEN_BYTES_PER_PX) else 0.0) +
+            (if (rexturation) REX_BYTES_PER_PX else 0.0) + KERNELNET_BYTES_PER_PX
+        return px * (maxOf(loop, finish) + extra) * MergeMemoryBudget.ESTIMATE_MARGIN
+    }
+
+    /**
+     * rawr-style arena gate (its MergeArenaEstimate): the engine streams frames just in time, so its footprint
+     * grows with geometry, not N, and at 50 MP it is GBs of GPU/native memory, enough for lmkd to take the whole
+     * system down (logcat 2026-11-12 on the HDR+ twin). Checked against measured headroom before any work. When
+     * the full merge does not fit, the optional stages go first (green fit, then Rexturation, then both) instead
+     * of saving no merge at all (Mi 10 Ultra 2026-12-04: 1095 MB estimate vs 640 MB headroom -> MFSR skipped).
+     * Null = not even the bare merge fits.
+     */
+    private fun planMemory(context: Context, w: Int, h: Int, scale: Int, rexturation: Boolean, greenFit: Boolean): MemoryPlan? {
+        val px = w.toDouble() * h
         val java = px * JAVA_BYTES_PER_PX * MergeMemoryBudget.ESTIMATE_MARGIN
         val systemBudget = MergeMemoryBudget.mergeRunHeadroomBytes(context)
         val javaBudget = MergeMemoryBudget.javaHeapHeadroomBytes()
         val mb = MergeMemoryBudget::mb
-        Log.i(LOG_TAG, "sharp merge memory plan ${w}x$h: native est ${mb(native)}MB " +
-            "budget ${systemBudget?.let { mb(it.toDouble()) } ?: "?"}MB, java est ${mb(java)}MB " +
-            "budget ${mb(javaBudget.toDouble())}MB")
-        if (systemBudget != null && native > systemBudget) {
-            Log.e(LOG_TAG, "sharp merge skipped: ${w}x$h needs ~${mb(native)}MB, " +
-                "only ${mb(systemBudget.toDouble())}MB free above half the low-memory threshold " +
+        val wanted = MemoryPlan(rexturation, greenFit)
+        val ladder = listOf(wanted, MemoryPlan(rexturation, false), MemoryPlan(false, greenFit), MemoryPlan(false, false)).distinct()
+        val plan = ladder.firstOrNull { systemBudget == null || estimateNativeBytes(px, scale, it.rexturation, it.greenFit) <= systemBudget }
+        val native = estimateNativeBytes(px, scale, (plan ?: wanted).rexturation, (plan ?: wanted).greenFit)
+        Log.i(LOG_TAG, "sharp merge memory plan ${w}x$h x$scale: native est ${mb(native)}MB " +
+            "(full ${mb(estimateNativeBytes(px, scale, rexturation, greenFit))}MB) budget ${systemBudget?.let { mb(it.toDouble()) } ?: "?"}MB, " +
+            "java est ${mb(java)}MB budget ${mb(javaBudget.toDouble())}MB -> rexturation=${plan?.rexturation} greenFit=${plan?.greenFit}")
+        if (plan == null) {
+            Log.e(LOG_TAG, "sharp merge skipped: ${w}x$h x$scale needs ~${mb(native)}MB even without Rexturation and green fit, " +
+                "only ${mb(systemBudget!!.toDouble())}MB free above half the low-memory threshold " +
                 "(${MergeMemoryBudget.describeSystem(context)})")
-            return false
+            return null
         }
+        if (plan != wanted) Log.w(LOG_TAG, "sharp merge: memory short, dropping" +
+            (if (wanted.greenFit && !plan.greenFit) " green fit" else "") + (if (wanted.rexturation && !plan.rexturation) " Rexturation" else ""))
         if (java > javaBudget) {
             Log.e(LOG_TAG, "sharp merge skipped: ${w}x$h needs ~${mb(java)}MB Java heap, " +
                 "only ${mb(javaBudget.toDouble())}MB allocatable")
-            return false
+            return null
         }
-        return true
+        return plan
     }
 
-    // Peak bytes per CFA pixel of the mobile path (tools/sr-pipeline MobileMerge) at scale 1, all fp32,
-    // during the frame loop: frame upload x2 8 + RAW images x2 8 + colour difference 4 + ref/moving
-    // pyramids ~11 + num 12 + den 12 + cov 4 + ref stats 4 + six quarter-res maps 6 + noise evening 4
-    // = ~73. The RGB output and the comparison staging no longer add to it (output is created after
-    // the loop's buffers are freed; app decoders need no staging). The quarter-res maps (cov, ref
-    // stats, six singles: 14 B/px) are fp16 on devices with R16F/RGBA16F storage (all current Adreno
-    // and Mali), so ~66.
-    // Packed fp16 mean+weight accumulator (12 B/out-px instead of num+den 24): 66 -> 54 at 1x.
-    private const val NATIVE_BYTES_PER_PX = 54.0
-    // Per extra OUTPUT pixel at scale > 1 during the frame loop: the packed accumulator.
+    // Peak bytes per CFA pixel of the mobile path (tools/sr-pipeline MobileMerge, SRP_MEM_LOG=1 on the Mac,
+    // 12 MP bursts 0543 / 194618, 2026-12-04) with fp16 RAW images + upload buffers, fp16 alignment pyramid and
+    // colour difference, fp16 quarter-res maps and packed fp16 accumulators (all current Adreno / Mali store
+    // R16F/RGBA16F): frame loop at 1x without Rexturation / green fit 40.1 (was 47 with fp32 RAW + pyramid).
+    private const val NATIVE_BYTES_PER_PX = 40.5
+    // Per extra OUTPUT pixel at scale > 1 during the frame loop: the packed accumulator (2x loop measured 76.1).
     private const val ACC_BYTES_PER_PX = 12.0
-    // Per OUTPUT pixel in the finish: fp32 num + den (ping-pong for evening / CA / green fit).
-    private const val FINISH_BYTES_PER_PX = 24.0
+    // Per OUTPUT pixel in the finish: fp32 num + den (ping-pong for evening / CA / green fit) + kept sums;
+    // 2x finish measured 104.8 per sensor pixel.
+    private const val FINISH_BYTES_PER_PX = 25.0
+    private const val FINISH_FIXED_BYTES_PER_PX = 5.0
+    // Green fit (GreenNormalTile resident: packed equations 9 + robustness map 1 + flow grid / staging): 10.5 measured.
+    private const val GREEN_BYTES_PER_PX = 11.0
+    // 2x green fit: packed equations 8 B per OUTPUT px (32 per sensor px) + trust + flow grid; Mac 12 MP: 396 MiB = 34.3.
+    private const val GREEN_2X_BYTES_PER_PX = 35.0
+    // KernelNet (default on): rgba32f covariance per half-res cell (4 per sensor px) + banded scratch (~42 floats x
+    // half width x 128 rows, ~3.5 per px at 3000 rows) + weights; counted always (conservative when switched off).
+    private const val KERNELNET_BYTES_PER_PX = 8.0
+    // Rexturation sums at 1x (four half2 planes + weight): 16.9 measured.
+    private const val REX_BYTES_PER_PX = 17.0
     // Java heap rows: the decoded frame (4) + loop/grey rows (4) live together.
     private const val JAVA_BYTES_PER_PX = 8.0
 

@@ -21,6 +21,12 @@ struct HmsrPush {
   uint pad[21];
 };
 layout(push_constant) uniform Push { HmsrPush p; };
+// Grid (MobileMerge, pad[20] != 0): a 2D dispatch whose rows hold pad[20] items each and pad[19] items in all,
+// so every invocation takes at most one item: no second grid-stride pass and no gl_NumWorkGroups. On the
+// S26 Ultra (Adreno 840) the 1D grid-stride loop wrote only its first 65535 x 256 items at 2x (black below).
+// pad[20] == 0: the 1D grid-stride loop as before.
+#define SRP_FIRST (p.pad[20] != 0u ? gl_GlobalInvocationID.x + gl_WorkGroupID.y * p.pad[20] : gl_GlobalInvocationID.x)
+#define SRP_STRIDE (p.pad[20] != 0u ? p.pad[19] : gl_NumWorkGroups.x * 256u)
 
 #ifndef SRP_BDA
 layout(set = 0, binding = 0) buffer Rgb { float v_[]; };
@@ -29,7 +35,7 @@ layout(set = 0, binding = 0) buffer Rgb { float v_[]; };
 #endif
 void main() {
   float ped = p.robustness, s = 1.0 / (1.0 - ped);
-  for (uint i = gl_GlobalInvocationID.x; i < p.pixelCount; i += gl_NumWorkGroups.x * 256u) {
+  for (uint i = SRP_FIRST; i < p.pixelCount; i += SRP_STRIDE) {
     vec3 c = vec3(v_[3u * i], v_[3u * i + 1u], v_[3u * i + 2u]);
     c = vec3((c.y + c.x) / p.alpha, c.y, (c.y + c.z) / p.beta);
     if (ped > 0.0) c = (c - ped) * s;

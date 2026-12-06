@@ -5,6 +5,7 @@ layout(local_size_x=256) in;
 layout(push_constant) uniform FitParams {
     int width, height, pass;
     float alpha, beta, quantum, offQuantum, pedestal, wbR, wbB;
+    int scale;   // output pixels per sensor pixel (0 = 1); trust is per sensor Bayer cell
 } p;
 layout(set=0,binding=0) readonly buffer Stats { int stats[]; };
 layout(set=0,binding=1) buffer Merged { float rgb[]; };
@@ -66,7 +67,8 @@ void solvePixel(int i) {
     float budget = darkeningBudget(i,green);
     float noise = sqrt(max(p.alpha*max(green,0.0)+p.beta,1e-8));
     if (p.pass == 3) {
-        int guide = (xy.y/2)*(p.width/2)+xy.x/2;
+        int cellPx = 2*max(p.scale,1);
+        int guide = (xy.y/cellPx)*(p.width/cellPx)+xy.x/cellPx;
         float trust = float(stats[2*nPixels+guide])/1024.0;
         float correction = smoothstep(0.25,0.8,trust)*
             selectiveCorrection(xy,nPixels,scratch[nPixels+i],noise,trust);

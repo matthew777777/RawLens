@@ -13,5 +13,9 @@ layout(set = 0, binding = 0) uniform highp sampler2D in_;
 layout(set = 0, binding = 1) writeonly buffer B { float b_[]; };
 void main() {
   uvec2 q = gl_GlobalInvocationID.xy;
-  if (q.x < p.width && q.y < p.height) b_[q.y * p.width + q.x] = texelFetch(in_, ivec2(q), 0).x * p.alpha;
+  if (q.x >= p.width || q.y >= p.height) return;
+  uint i = q.y * p.width + q.x, n = p.width * p.height;
+  vec4 v = texelFetch(in_, ivec2(q), 0) * p.alpha;
+  b_[i] = v.x;
+  if (p.mode == 3u) { b_[n + i] = v.y; b_[2u * n + i] = v.z; }   // planar xyz (covariance dump)
 }
