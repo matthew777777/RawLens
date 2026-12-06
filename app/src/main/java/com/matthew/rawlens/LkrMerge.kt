@@ -284,11 +284,14 @@ internal object LkrMerge {
         // Zoomed output maps each pixel back to its sensor position in the crop.
         val region = settings.crop ?: intArrayOf(0, 0, w, h)
         RawPreDemosaicPipeline.lensShadingModel(metadata)?.let {
-            if (region[0] == 0 && region[1] == 0 && ow == w && oh == h)
-                MfsrMerge.applyShadingAfterMerge(rgb.asFloatBuffer(), ow, oh, it, highlightWb = wb, white = hdrWhite)
-            else
-                MfsrMerge.applyShadingMapped(rgb.asFloatBuffer(), ow, oh, it,
-                    region[0], region[1], region[2].toFloat() / ow, region[3].toFloat() / oh, highlightWb = wb, white = hdrWhite)
+            // Output pixel -> RAW buffer position -> sensor position (buffer origin on the sensor + binning scale,
+            // as the single-frame develop does; 2026-12-05 white-corner fix for cropped / binned RAW readouts).
+            val (ox, oy) = RawPreDemosaicPipeline.shadingOrigin(metadata)
+            val k = RawPreDemosaicPipeline.shadingScale(metadata, w, h)
+            Log.i(LOG_TAG, "lkr lens shading: origin $ox,$oy scale $k buffer ${w}x$h active ${metadata.activeArray?.width}x${metadata.activeArray?.height}")
+            MfsrMerge.applyShadingMapped(rgb.asFloatBuffer(), ow, oh, it,
+                ox + (region[0] * k).toInt(), oy + (region[1] * k).toInt(),
+                region[2] * k / ow, region[3] * k / oh, highlightWb = wb, white = hdrWhite)
         }
         rgb.rewind()
         Log.i(LOG_TAG, "lkr ${ow}x$oh s=${settings.scale} K=${buffers.size} tiles=${stats[LkrBridge.STAT_TILES].toInt()} " +

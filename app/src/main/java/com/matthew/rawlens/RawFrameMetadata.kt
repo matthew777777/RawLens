@@ -308,7 +308,14 @@ object RawFrameMetadataFactory {
             ?.let { map ->
                 val factors = FloatArray(map.gainFactorCount)
                 map.copyGainFactors(factors, 0)
-                LensShadingStrength.apply(factors)
+                // Pre-shaded RAW detection (white corners from a double correction), on the map as returned.
+                if (plane != null && cfaValue != null && black != null && white != null && !image.binned) runCatching {
+                    LensShadingAuto.observe(cameraId, factors, map.rowCount, map.columnCount, plane,
+                        image.rowStride, image.pixelStride, image.width, image.height, cfaValue,
+                        black.average().toFloat(), white.toFloat())
+                }
+                LensShadingAuto.apply(cameraId, factors)
+                LensShadingStrength.apply(factors)   // also drops the map of the open camera when pre-shaded
                 LensShadingSnapshot(map.rowCount, map.columnCount, ImmutableFloatValues(factors))
             }
         val hotPixels = sensorKey(CaptureResult.STATISTICS_HOT_PIXEL_MAP)

@@ -262,6 +262,32 @@ object RawPreDemosaicPipeline {
             )
         }
 
+    /**
+     * Sensor position of RAW buffer pixel (0, 0), in the coordinates [LensShadingModel.gainAt] takes (the
+     * single-frame path's sensorCropLeft / Top). Merges must add it: a RAW buffer cropped in the sensor
+     * (SCALER_RAW_CROP_REGION, in-sensor 2x zoom) sampled from 0 got the full-sensor corner gains at its own
+     * edges, i.e. over-corrected (white) corners (2026-12-05).
+     */
+    internal fun shadingOrigin(metadata: RawFrameMetadata): Pair<Int, Int> =
+        (metadata.bufferGeometry as? RawBufferGeometry.Supported)?.let { it.sensorOriginX to it.sensorOriginY }
+            ?: ((metadata.activeArray?.left ?: 0) to (metadata.activeArray?.top ?: 0))
+
+    /**
+     * Sensor pixels per RAW buffer pixel for the shading map: > 1 when the buffer is a binned readout of a
+     * larger reported active array (12 MP RAW of a 50 MP sensor reporting its full array). Sampling such a
+     * buffer 1:1 stretched the map's top-left quarter over the frame (wrong, uneven corners). 1 when the buffer
+     * is a sensor crop (SCALER_RAW_CROP_REGION: offset only) or matches the array.
+     */
+    internal fun shadingScale(metadata: RawFrameMetadata, bufW: Int, bufH: Int): Float {
+        val geo = metadata.bufferGeometry as? RawBufferGeometry.Supported
+        if (geo != null && geo.provenance.startsWith("SCALER_RAW_CROP_REGION")) return 1f
+        val a = metadata.activeArray ?: return 1f
+        val sx = a.width.toFloat() / bufW; val sy = a.height.toFloat() / bufH
+        // only clean integer binning (2x, 3x, 4x), same on both axes; else trust 1:1
+        val k = kotlin.math.round(sx)
+        return if (k >= 2f && kotlin.math.abs(sx - k) < 0.02f * k && kotlin.math.abs(sy - k) < 0.02f * k) k else 1f
+    }
+
     internal fun lensShadingStatus(metadata: RawFrameMetadata): LensShadingStatus = when {
         metadata.lensShadingAlreadyApplied -> LensShadingStatus.ALREADY_APPLIED
         metadata.lensShadingMap == null -> LensShadingStatus.MISSING_MAP_IDENTITY_FALLBACK
