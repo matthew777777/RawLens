@@ -14,6 +14,9 @@ enum ApvShader { kDct = 0, kCount, kLayout, kWrite, kZero, kShaderCount };
 struct EncoderConfig {
     int width = 0, height = 0;
     bool p010 = false;  // input: camera P010 (else planar 16-bit 4:2:2, MB-padded)
+    // With p010: the UV plane has one interleaved row per luma row (true
+    // 4:2:2, "P210"); spv[kDct] must then be the -DINPUT_P210 build.
+    bool chroma422 = false;
     const uint32_t* spv[kShaderCount] = {};
     size_t spvBytes[kShaderCount] = {};
 };
@@ -42,7 +45,7 @@ std::vector<uint8_t> apvDecoderConfig(int width, int height);
 // frame (w*h Y + w*h/2 UV, uint16) vs the GPU access unit. Returns one log
 // line: MATCH, or MISMATCH with first differing byte (+ tile), plus input and
 // output statistics (sample means, zero-byte share) to spot blank/grey output.
-std::string selfCheckP010(const uint16_t* p010, int w, int h, int qp, const std::vector<uint8_t>& gpuAu,
+std::string selfCheckP010(const uint16_t* p010, int w, int h, int qp, const std::vector<uint8_t>& gpuAu, bool chroma422,
                           bool* match);
 
 }  // namespace apv

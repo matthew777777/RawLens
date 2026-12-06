@@ -971,6 +971,11 @@ class EncodedVideoRecorder internal constructor(
 
     /** Stage 4: negotiate and start the HEVC encoder (10-bit, then 8-bit SDR). */
     private fun startEncoder() {
+        // True 4:2:2 only on our Vulkan APV encoder fed by the fused record
+        // shader (DualGreen/MHC). HEVC, Android APV and superpixel takes stay
+        // P010 4:2:0. Always set: the native switch outlives the take.
+        chroma422 = videoCodec == VideoCodec.APV && useFused && photoRcdRenderer == null
+        VfVideoGrade.setChroma422Native(chroma422)
         if (videoCodec == VideoCodec.APV) {
             startApvEncoder()
             return
@@ -1287,7 +1292,7 @@ class EncodedVideoRecorder internal constructor(
         val gate = cropRect ?: error("geometry not resolved")
         height = EncodedVideoLadder.encodedVideoHeight(width, recordingCrop, gate.width, gate.height)
         val enc = try {
-            ApvVideoEncoder.open(appContext, width, height)
+            ApvVideoEncoder.open(appContext, width, height, chroma422)
         } catch (e: Throwable) {
             throw IllegalStateException("APV encoder unavailable for ${width}x$height: ${e.message}", e)
         }
@@ -1298,7 +1303,7 @@ class EncodedVideoRecorder internal constructor(
         eightBitMode = false
         writerMode = false
         gpuWriterMode = false
-        Log.i(TAG, "APV encoder ${width}x$height qp=${apvQuality.qp} (${apvQuality.label}) " +
+        Log.i(TAG, "APV encoder ${width}x$height ${if (chroma422) "4:2:2" else "4:2:0->4:2:2"} qp=${apvQuality.qp} (${apvQuality.label}) " +
             "output profile=${outputProfile.name} inputProfile=${sessionProfile.name}")
         if (previewEnabled) {
             val dims = VfRecordPreview.previewDims(width, height)
@@ -1316,9 +1321,14 @@ class EncodedVideoRecorder internal constructor(
         // byte buffers at encode res. The app defines tight plane offsets;
         // gralloc's native P010 images can have padded luma slice heights.
         for (s in slots) {
-            val p010 = VfEglImport.createLinearP010(width, height)
+            // P210 (APV 4:2:2): the UV stride handed to the GPU is a ROW PAIR
+            // (width*4 B), so every 4:2:0 reader (validator, monitor preview,
+            // diagnostics) sees the even chroma rows as a normal P010 frame;
+            // only the fused shader writes and the APV encoder reads the odd rows.
+            val p010 = (if (chroma422) VfEglImport.createLinearP210(width, height)
+                else VfEglImport.createLinearP010(width, height))
                 ?: error("P010 staging allocate failed")
-            val info = intArrayOf(width * 2, width * 2)
+            val info = intArrayOf(width * 2, if (chroma422) width * 4 else width * 2)
             if (ourYStrideB == 0) {
                 ourYStrideB = info[0]
                 ourUvStrideB = info[1]
@@ -3105,7 +3115,7 @@ class EncodedVideoRecorder internal constructor(
         val t0 = android.os.SystemClock.elapsedRealtimeNanos()
         buf.clear()
         val n = try {
-            enc.encode(job.p010.buffer, ourYStrideB, ourUvStrideB, apvQuality.qp, buf)
+            enc.encode(job.p010.buffer, ourYStrideB, if (chroma422) width * 2 else ourUvStrideB, apvQuality.qp, buf)
         } catch (e: Exception) {
             Log.w(TAG, "APV encode threw: ${e.message}")
             -3

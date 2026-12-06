@@ -500,6 +500,9 @@ internal object VfVideoGrade {
      * post-MHC RGB gains, pre-WB (demosaiced green takes the Gr/Gb mean),
      * sampled by the GPU with hardware bilinear.
      */
+    /** Fused record pass writes 4:2:2 chroma (P210 staging, APV takes); false = P010 4:2:0. */
+    external fun setChroma422Native(on: Boolean)
+
     external fun fusedYuvSubmitNative(
         cfaBuffer: HardwareBuffer,
         p010Buffer: HardwareBuffer,

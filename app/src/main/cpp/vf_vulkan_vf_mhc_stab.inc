@@ -399,7 +399,7 @@ Java_com_matthew_rawlens_VfVideoGrade_fusedYuvSubmitNative(
                    params.sDims, params.sActive, &shadeView);
     if (shadeView == VK_NULL_HANDLE) return -VFVK_SUBMIT_FAILED;
     // After the uploader (it zeroes sDims.w): the output profile word.
-    params.sDims[3] = outMode;
+    params.sDims[3] = outMode | (gChroma422 ? 16 : 0);
 
     // CFA bytes in (shared input-buffer import, byte-exact).
     auto it = g->inputs.find(cfaBuf);

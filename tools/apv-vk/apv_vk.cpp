@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // APV 422-10 Vulkan encoder CLI (Mac/MoltenVK and Android, headless).
 // usage: apv_vk in.yuv W H FRAMES QP out.apv [shaderDir] [repeats] [p010]
-// input: yuv422p10le, or p010le with "p010" (the app's camera format).
+// input: yuv422p10le, or p010le with "p010" (the app's camera format), p210le with "p210".
 #define APV_NO_MAIN
 #include "apv_encoder.h"
 #include "apv_ref.h"
@@ -17,12 +17,13 @@ int main(int argc, char** argv) {
     int w = atoi(argv[2]), h = atoi(argv[3]), nFrames = atoi(argv[4]), q = atoi(argv[5]);
     std::string sdir = argc > 7 ? argv[7] : ".";
     int repeats = argc > 8 ? atoi(argv[8]) : 1;
-    bool p010 = argc > 9 && std::string(argv[9]) == "p010";
-    const char* names[apv::kShaderCount] = {p010 ? "dct_quant_p010.spv" : "dct_quant.spv", "entropy_count.spv",
+    bool p210 = argc > 9 && std::string(argv[9]) == "p210";
+    bool p010 = p210 || (argc > 9 && std::string(argv[9]) == "p010");
+    const char* names[apv::kShaderCount] = {p210 ? "dct_quant_p210.spv" : p010 ? "dct_quant_p010.spv" : "dct_quant.spv", "entropy_count.spv",
                                             "layout.spv", "entropy_write.spv", "entropy_zero.spv"};
     std::vector<std::vector<char>> code(apv::kShaderCount);
     apv::EncoderConfig cfg;
-    cfg.width = w; cfg.height = h; cfg.p010 = p010;
+    cfg.width = w; cfg.height = h; cfg.p010 = p010; cfg.chroma422 = p210;
     for (int i = 0; i < apv::kShaderCount; ++i) {
         std::ifstream f(sdir + "/" + names[i], std::ios::binary);
         if (!f) { fprintf(stderr, "missing %s\n", names[i]); return 1; }
@@ -37,7 +38,7 @@ int main(int argc, char** argv) {
     FILE* fi = fopen(argv[1], "rb");
     FILE* fo = fopen(argv[6], "wb");
     if (!fi || !fo) { perror("open"); return 1; }
-    std::vector<uint16_t> in(p010 ? (size_t)w * h * 3 / 2 : (size_t)w * h * 2);
+    std::vector<uint16_t> in(p010 && !p210 ? (size_t)w * h * 3 / 2 : (size_t)w * h * 2);
     double gpu = 0, wall = 0;
     int runs = 0, done = 0;
     size_t total = 0;

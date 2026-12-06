@@ -82,7 +82,8 @@ public:
         strideY_ = pw_ / 2; strideC_ = pw_ / 4;  // uint words
         offCb_ = strideY_ * ph_; offCr_ = offCb_ + strideC_ * ph_;
         const uint64_t planarWords = uint64_t(offCr_) + uint64_t(strideC_) * ph_;
-        const uint64_t p010Bytes = uint64_t(cfg.width) * 2 * cfg.height + uint64_t(cfg.width) * 2 * ((cfg.height + 1) / 2);
+        const uint64_t p010Bytes = uint64_t(cfg.width) * 2 * cfg.height +
+            uint64_t(cfg.width) * 2 * (cfg.chroma422 ? cfg.height : (cfg.height + 1) / 2);
         const uint64_t srcBytes = cfg.p010 ? (p010Bytes + 15) / 16 * 16 : planarWords * 4;
         capWords_ = uint32_t(planarWords + 1024);  // >= 16-bit raw 4:2:2 size; overflow detected
         // Intermediates stay GPU-only: on Adreno, host-cached memory is
@@ -112,7 +113,7 @@ public:
         if (yStride == row) memcpy(d, y, row * cfg_.height);
         else for (int r = 0; r < cfg_.height; ++r) memcpy(d + r * row, y + r * yStride, row);
         d += row * cfg_.height;
-        const int ch = (cfg_.height + 1) / 2;
+        const int ch = cfg_.chroma422 ? cfg_.height : (cfg_.height + 1) / 2;
         if (uvStride == row) memcpy(d, uv, row * ch);
         else for (int r = 0; r < ch; ++r) memcpy(d + r * row, uv + r * uvStride, row);
     }
@@ -355,9 +356,9 @@ Encoder* Encoder::create(const EncoderConfig& cfg, std::string* err) {
     return e;
 }
 
-std::string selfCheckP010(const uint16_t* p010, int w, int h, int qp, const std::vector<uint8_t>& gpuAu,
+std::string selfCheckP010(const uint16_t* p010, int w, int h, int qp, const std::vector<uint8_t>& gpuAu, bool chroma422,
                           bool* match) {
-    Frame422 f = loadP010(p010, w, h);
+    Frame422 f = loadP010(p010, w, h, chroma422);
     const int q[3] = {qp, qp, qp};
     TileGrid g = makeGrid(w, h);
     std::vector<uint8_t> cpu = wrapAu(encodeFrame(f, g, q, nullptr));

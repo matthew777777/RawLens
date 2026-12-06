@@ -73,14 +73,19 @@ class ApvVideoEncoder private constructor(
         init { System.loadLibrary("rawLensApv") }
 
         /** Throws IllegalStateException when the device cannot run it (no Vulkan compute, bad size). */
-        fun open(context: Context, width: Int, height: Int): ApvVideoEncoder {
+        /**
+         * [chroma422]: the staging is P210 (one interleaved UV row per luma
+         * row, true 4:2:2 from the fused record shader); else P010 4:2:0 with
+         * chroma rows repeated by the encoder.
+         */
+        fun open(context: Context, width: Int, height: Int, chroma422: Boolean = false): ApvVideoEncoder {
             require(width % 16 == 0 && width > 0 && height > 0) { "APV needs width % 16 == 0 (got ${width}x$height)" }
-            val h = nativeCreate(context.assets, width, height)
+            val h = nativeCreate(context.assets, width, height, chroma422)
             check(h != 0L) { "APV encoder init failed" }
             return ApvVideoEncoder(h, width, height)
         }
 
-        @JvmStatic private external fun nativeCreate(assets: android.content.res.AssetManager, width: Int, height: Int): Long
+        @JvmStatic private external fun nativeCreate(assets: android.content.res.AssetManager, width: Int, height: Int, chroma422: Boolean): Long
         @JvmStatic private external fun nativeEncode(h: Long, p010: HardwareBuffer, yStrideB: Int, uvStrideB: Int, qp: Int, out: ByteBuffer): Int
         @JvmStatic private external fun nativeTimes(h: Long): FloatArray
         @JvmStatic private external fun nativeDecoderConfig(width: Int, height: Int): ByteArray

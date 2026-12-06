@@ -58,7 +58,7 @@ static int importP010Out(Context* ctx, AHardwareBuffer* dstBuf, int yStrideB, in
     // allocation size alone cannot tell us where its chroma plane begins.
     const bool linear = desc.format == AHARDWAREBUFFER_FORMAT_BLOB &&
         desc.height == 1 && desc.width == expect &&
-        yStrideB == fw * 2 && uvStrideB == fw * 2;
+        yStrideB == fw * 2 && (uvStrideB == fw * 2 || uvStrideB == fw * 4);  // fw*4: P210 row-pair view
     if (ahbProps.allocationSize < expect ||
         (!linear && ahbProps.allocationSize - expect > 4096)) {
         LOGW("vf-vk: yuv-out not tight P010: alloc=%llu expect=%llu (y=%d uv=%d %dx%d)",

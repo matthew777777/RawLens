@@ -136,7 +136,9 @@ Frame422 loadPadded(const uint16_t* yuv, int w, int h) {
 
 // Camera P010 (Y rows + interleaved UV rows at half height, 10 bits in the
 // high bits) -> padded planar 4:2:2: chroma rows repeated, edge replication.
-Frame422 loadP010(const uint16_t* p010, int w, int h) {
+// chroma422: one UV row per luma row (P210, true 4:2:2), else P010 4:2:0
+// rows repeated vertically.
+Frame422 loadP010(const uint16_t* p010, int w, int h, bool chroma422) {
     Frame422 f;
     f.w = w; f.h = h;
     f.pw = (w + 15) / 16 * 16;
@@ -150,8 +152,8 @@ Frame422 loadP010(const uint16_t* p010, int w, int h) {
         for (int x = 0; x < f.pw; ++x) f.y[(size_t)y * f.pw + x] = p010[(size_t)yy * w + std::min(x, w - 1)] >> 6;
         for (int x = 0; x < f.pw / 2; ++x) {
             int xx = std::min(x, w / 2 - 1);
-            f.cb[(size_t)y * (f.pw / 2) + x] = uv[(size_t)(yy >> 1) * w + xx * 2] >> 6;
-            f.cr[(size_t)y * (f.pw / 2) + x] = uv[(size_t)(yy >> 1) * w + xx * 2 + 1] >> 6;
+            f.cb[(size_t)y * (f.pw / 2) + x] = uv[(size_t)(chroma422 ? yy : yy >> 1) * w + xx * 2] >> 6;
+            f.cr[(size_t)y * (f.pw / 2) + x] = uv[(size_t)(chroma422 ? yy : yy >> 1) * w + xx * 2 + 1] >> 6;
         }
     }
     return f;
@@ -175,21 +177,22 @@ void storeCropped(const Frame422& f, std::vector<uint16_t>& out) {
 
 #ifndef APV_NO_MAIN
 // usage: apv_ref in.yuv W H FRAMES QP out.apv recon.yuv [p010]
-// input: yuv422p10le, or p010le with the trailing "p010" argument
+// input: yuv422p10le, or p010le / p210le with a trailing "p010" / "p210" argument
 int main(int argc, char** argv) {
     if (argc < 8) { fprintf(stderr, "usage: %s in.yuv W H FRAMES QP out.apv recon.yuv [p010]\n", argv[0]); return 2; }
-    const bool p010 = argc > 8 && std::string(argv[8]) == "p010";
+    const bool p210 = argc > 8 && std::string(argv[8]) == "p210";
+    const bool p010 = p210 || (argc > 8 && std::string(argv[8]) == "p010");
     int w = atoi(argv[2]), h = atoi(argv[3]), n = atoi(argv[4]), q = atoi(argv[5]);
     FILE* fi = fopen(argv[1], "rb");
     FILE* fo = fopen(argv[6], "wb");
     FILE* fr = fopen(argv[7], "wb");
     if (!fi || !fo || !fr) { perror("open"); return 1; }
-    std::vector<uint16_t> in(p010 ? (size_t)w * h * 3 / 2 : (size_t)w * h * 2), out;
+    std::vector<uint16_t> in(p010 && !p210 ? (size_t)w * h * 3 / 2 : (size_t)w * h * 2), out;
     int qp[3] = {q, q, q};
     apv::TileGrid g = apv::makeGrid(w, h);
     size_t total = 0;
     for (int i = 0; i < n && fread(in.data(), 2, in.size(), fi) == in.size(); ++i) {
-        apv::Frame422 f = p010 ? apv::loadP010(in.data(), w, h) : apv::loadPadded(in.data(), w, h), rec;
+        apv::Frame422 f = p010 ? apv::loadP010(in.data(), w, h, p210) : apv::loadPadded(in.data(), w, h), rec;
         auto au = apv::wrapAu(apv::encodeFrame(f, g, qp, &rec));
         fwrite(au.data(), 1, au.size(), fo);
         total += au.size();
