@@ -2151,6 +2151,8 @@ class RawCameraController(
     /** Lens ids switched by [autoPackedForBlackMismatch] this process: one try each,
      * so a packed refusal (which clears back to auto) cannot ping-pong. */
     private val blackMismatchSwitched = mutableSetOf<String>()
+    /** Lenses whose Auto-RAW10 default (OPPO family) was refused: RAW_SENSOR this process. */
+    private val oplusPackedRefused = mutableSetOf<String>()
 
     /**
      * RAW_SENSOR dark floors came back impossible (R/B below black, G above:
@@ -2192,6 +2194,7 @@ class RawCameraController(
         val id = selectedCameraId ?: return false
         if (lastSessionRawFormat == android.graphics.ImageFormat.RAW_SENSOR) return false
         rawFormatPreferenceStore.set(settingsKey(id) ?: id, null)
+        oplusPackedRefused.add(settingsKey(id) ?: id)
         lastSessionRawFormat = android.graphics.ImageFormat.RAW_SENSOR
         ladder.comboIndex = 0
         Log.w(LOG_TAG, "$reason; packed format refused, retrying $id as RAW_SENSOR")
@@ -10146,7 +10149,18 @@ class RawCameraController(
         ).filter { format ->
             runCatching { map.getOutputSizes(format)?.isNotEmpty() == true }.getOrDefault(false)
         }.toSet()
-        val resolved = SessionStreamSelection.resolveRawFormatPreference(settingsKey(cameraId)?.let(rawFormatPreferenceStore::get), available)
+        val key = settingsKey(cameraId) ?: cameraId
+        val stored = key?.let(rawFormatPreferenceStore::get)
+        // OPPO/OnePlus/realme RAW_SENSOR carries a green black offset the
+        // metadata does not declare (RMX5011 tele: G p1 65 vs R 58, blk 64 at
+        // ISO 6400; OnePlus tele G 91 vs R 33): green cast in VF, stills and
+        // video. The same sensors' RAW10 floors are symmetric, so Auto means
+        // RAW10 there unless this lens already refused it this process.
+        val wanted = stored ?: PackedRawFormat.RAW10.name.takeIf {
+            OppoNativeFullRes.family() && android.graphics.ImageFormat.RAW10 in available &&
+                key !in oplusPackedRefused
+        }
+        val resolved = SessionStreamSelection.resolveRawFormatPreference(wanted, available)
         if (resolved != android.graphics.ImageFormat.RAW_SENSOR) {
             Log.i(LOG_TAG, "Packed RAW session format $resolved for $cameraId")
         }
