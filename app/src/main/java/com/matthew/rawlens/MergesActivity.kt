@@ -715,7 +715,6 @@ class MergesActivity : Activity() {
                 toggle("Learned noise model", tuningMfsr.learnedNoise) { tuningMfsr = tuningMfsr.copy(learnedNoise = it) }
             }
             BurstMergeRunner.Method.LKR -> {
-                toggle("Smooth shadow grain", tuningMfsr.lkrDctPrior) { tuningMfsr = tuningMfsr.copy(lkrDctPrior = it) }
                 content.addView(desc("Crop zoom is set on the merge setup card. Output keeps the sensor resolution."))
             }
             BurstMergeRunner.Method.HDRPLUS -> {

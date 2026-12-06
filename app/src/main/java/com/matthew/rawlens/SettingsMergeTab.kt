@@ -175,17 +175,32 @@ internal fun MainActivity.showMergeSettings(p: SettingsPage) {
         content.addView(sectionDesc(
             "RawLens adaptation of Lucas–Kanade Reloaded (Lecouat et al., 2021). " +
                 "RawLens improvements: DSLR look, motion and water rejection, local motion, " +
-                "shadow cleanup. Own quick tile; same shutter, ZSL and save path as MFSR."
+                "shadow cleanup. Own quick tile; same shutter, ZSL and save path as MFSR.\n\n" +
+                "Learned parts are always on, nothing to set: the AI denoiser inside the merge, learned " +
+                "motion rejection and learned alignment. They run on the NPU when the phone has one " +
+                "(Snapdragon after a one-time Wi-Fi download), otherwise on the GPU."
         ))
-        content.addView(settingsCheck("Skip all denoising", mfsrSettings.lkrNoPrior).apply {
-            setOnCheckedChangeListener { _, checked ->
-                if (checked != mfsrSettings.lkrNoPrior &&
-                    !applyMfsrSettings(mfsrSettings.copy(lkrNoPrior = checked))) {
-                    isChecked = mfsrSettings.lkrNoPrior
+        val labPrefs = LkrTuning.prefs(this)
+        val labBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val lkrStrengthLabel = sectionDesc("")
+        fun lkrStrengthText(v: Float) = String.format(Locale.US, "Denoise strength: %.1f (default 0.6). Higher = cleaner, " +
+            "lower = more fine detail and grain. Mostly visible at 2x and at night.", v)
+        lkrStrengthLabel.text = lkrStrengthText(mfsrSettings.lkrDenoiseStrength)
+        content.addView(lkrStrengthLabel)
+        content.addView(android.widget.SeekBar(this).apply {
+            max = 29; progress = (Math.round(mfsrSettings.lkrDenoiseStrength * 10f) - 1).coerceIn(0, 29)
+            contentDescription = "LK-R denoise strength"
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: android.widget.SeekBar, p: Int, user: Boolean) { lkrStrengthLabel.text = lkrStrengthText((p + 1) / 10f) }
+                override fun onStartTrackingTouch(sb: android.widget.SeekBar) {}
+                override fun onStopTrackingTouch(sb: android.widget.SeekBar) {
+                    val v = (sb.progress + 1) / 10f
+                    if (!applyMfsrSettings(mfsrSettings.copy(lkrDenoiseStrength = v))) {
+                        sb.progress = (Math.round(mfsrSettings.lkrDenoiseStrength * 10f) - 1).coerceIn(0, 29)
+                    }
                 }
-            }
+            })
         })
-        content.addView(sectionDesc("Raw merge only: turns off AI colour-dot cleanup, NPU denoise and shadow grain smoothing. For testing."))
         content.addView(settingsCheck("Rebuild blown highlights", mfsrSettings.lkrHighlightRecovery).apply {
             setOnCheckedChangeListener { _, checked ->
                 if (checked != mfsrSettings.lkrHighlightRecovery &&
@@ -195,44 +210,6 @@ internal fun MainActivity.showMergeSettings(p: SettingsPage) {
             }
         })
         content.addView(sectionDesc("Rebuilds blown lamps, bulbs and sky from the neighbouring unclipped colour. Off keeps the old neutral white."))
-        content.addView(settingsCheck("AI colour-dot cleanup", mfsrSettings.lkrNetwork).apply {
-            setOnCheckedChangeListener { _, checked ->
-                if (checked != mfsrSettings.lkrNetwork &&
-                    !applyMfsrSettings(mfsrSettings.copy(lkrNetwork = checked))) {
-                    isChecked = mfsrSettings.lkrNetwork
-                }
-            }
-        })
-        content.addView(sectionDesc(
-            "A small learned network removes colour dots and colour zipper after the merge; " +
-                "brightness, detail and grain stay as merged. Default on for phones with an NPU (MediaTek " +
-                "APU, Qualcomm Hexagon), where it is nearly free; elsewhere it runs on the GPU and adds time."
-        ))
-        content.addView(settingsCheck("Fast denoise on NPU", mfsrSettings.lkrNpuDenoise).apply {
-            setOnCheckedChangeListener { _, checked ->
-                if (checked != mfsrSettings.lkrNpuDenoise &&
-                    !applyMfsrSettings(mfsrSettings.copy(lkrNpuDenoise = checked))) {
-                    isChecked = mfsrSettings.lkrNpuDenoise
-                }
-            }
-        })
-        content.addView(sectionDesc(
-            "Uses a shorter merge for regular bursts and denoises on the NPU while Vulkan fits the next tile. " +
-                "Replaces AI colour-dot cleanup when on; falls back to the GPU denoiser if the NPU is unavailable."
-        ))
-        content.addView(settingsCheck("Smooth shadow grain", mfsrSettings.lkrDctPrior).apply {
-            setOnCheckedChangeListener { _, checked ->
-                if (checked != mfsrSettings.lkrDctPrior &&
-                    !applyMfsrSettings(mfsrSettings.copy(lkrDctPrior = checked))) {
-                    isChecked = mfsrSettings.lkrDctPrior
-                }
-            }
-        })
-        content.addView(sectionDesc(
-            "Colour noise is always removed, following the measured noise, without colour bleeding. " +
-                "On: also cleans luma noise in shadows down to a fine, even grain; mid-tones and highlights " +
-                "are left untouched. Off: luma is not touched."
-        ))
         content.addView(settingsButton("Exposure bracketing (HDR)").apply {
             fun refresh() { text = "Exposure bracketing (HDR): ${mfsrSettings.lkrHdr.label}" }
             refresh()
@@ -263,8 +240,6 @@ internal fun MainActivity.showMergeSettings(p: SettingsPage) {
                 "reference, so moving subjects keep more frames. Off: frames before the press " +
                 "only, reference = sharpest of the newest three."
         ))
-        val labPrefs = LkrTuning.prefs(this)
-        val labBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content.addView(settingsCheck("Show expert tuning (LK-R Lab)",
             labPrefs.getBoolean(LkrTuning.KEY_SHOW_LAB, false)).apply {
             setOnCheckedChangeListener { _, checked ->

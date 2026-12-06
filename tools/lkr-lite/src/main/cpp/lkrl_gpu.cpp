@@ -10,6 +10,10 @@
 #include <vector>
 
 #include "srp_context.h"
+#ifdef __ANDROID__
+#include <android/hardware_buffer.h>
+#include <vulkan/vulkan_android.h>
+#endif
 
 namespace lkrl {
 
@@ -175,12 +179,59 @@ Buffer Gpu::alloc(size_t bytes, bool host_read) {
   return b;
 }
 
+Buffer Gpu::importAhwb(void* ahb, size_t bytes) {
+  Buffer b;
+#ifdef __ANDROID__
+  auto props = reinterpret_cast<PFN_vkGetAndroidHardwareBufferPropertiesANDROID>(
+      vkGetDeviceProcAddr(dev_, "vkGetAndroidHardwareBufferPropertiesANDROID"));
+  if (!props || !ahb) return b;
+  AHardwareBuffer* hb = static_cast<AHardwareBuffer*>(ahb);
+  VkAndroidHardwareBufferPropertiesANDROID hp{VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID};
+  if (props(dev_, hb, &hp) != VK_SUCCESS) return b;
+  VkExternalMemoryBufferCreateInfo eb{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
+  eb.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
+  VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+  bi.pNext = &eb;
+  bi.size = bytes;
+  bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+  if (vkCreateBuffer(dev_, &bi, nullptr, &b.buf) != VK_SUCCESS) return Buffer{};
+  VkMemoryRequirements req;
+  vkGetBufferMemoryRequirements(dev_, b.buf, &req);
+  const uint32_t bits = hp.memoryTypeBits & req.memoryTypeBits;
+  uint32_t type = UINT32_MAX;
+  for (uint32_t i = 0; i < memprops_.memoryTypeCount && type == UINT32_MAX; ++i) if (bits & (1u << i)) type = i;
+  VkImportAndroidHardwareBufferInfoANDROID ii{VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID};
+  ii.buffer = hb;
+  VkMemoryDedicatedAllocateInfo di{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
+  di.pNext = &ii;
+  di.buffer = b.buf;
+  VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+  ai.pNext = &di;
+  ai.allocationSize = hp.allocationSize;
+  ai.memoryTypeIndex = type;
+  if (type == UINT32_MAX || vkAllocateMemory(dev_, &ai, nullptr, &b.mem) != VK_SUCCESS) {
+    ai.pNext = &ii;   // some drivers refuse the dedicated form for buffers
+    if (type == UINT32_MAX || vkAllocateMemory(dev_, &ai, nullptr, &b.mem) != VK_SUCCESS) { vkDestroyBuffer(dev_, b.buf, nullptr); return Buffer{}; }
+  }
+  if (vkBindBufferMemory(dev_, b.buf, b.mem, 0) != VK_SUCCESS) {
+    vkDestroyBuffer(dev_, b.buf, nullptr); vkFreeMemory(dev_, b.mem, nullptr); return Buffer{};
+  }
+  b.bytes = bytes;
+  if (memprops_.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) vkMapMemory(dev_, b.mem, 0, VK_WHOLE_SIZE, 0, &b.map);
+  stats_.live_bytes += b.bytes;
+#else
+  (void)ahb; (void)bytes;
+#endif
+  return b;
+}
+
 void Gpu::free(Buffer& b) {
   if (b.buf == VK_NULL_HANDLE) return;
   stats_.live_bytes -= b.bytes;
   for (size_t i = 0; i < noncoherent_.size(); ++i)
     if (noncoherent_[i].buf == b.buf) { noncoherent_.erase(noncoherent_.begin() + long(i)); break; }
-  vkUnmapMemory(dev_, b.mem);
+  if (b.map) vkUnmapMemory(dev_, b.mem);
   vkDestroyBuffer(dev_, b.buf, nullptr);
   vkFreeMemory(dev_, b.mem, nullptr);
   b = Buffer{};

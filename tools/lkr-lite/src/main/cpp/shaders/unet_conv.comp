@@ -1,0 +1,96 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+// SPDX-License-Identifier: Apache-2.0
+// In-loop UNet2x on Vulkan (no-NPU phones, F-Droid; lkrl_unet.cpp RunNet is the reference): one layer per
+// dispatch. Conv 3x3 (zero pad 1, stride pc.s = 1 or 2) or transposed conv 2x2 stride 2 (pc.s = 0).
+// Activations channel-blocked fp16: block b of 8 channels at uvec4 index (b * h + y) * w + x (4 fp16 pairs),
+// so neighbouring threads load neighbouring 16-byte words. (NHWC with one pair per load made every warp load
+// touch 16 cache lines: ~3 s GPU per pass on Mali-G615, 2026-12-05.) unet_pack writes the input blocked
+// (13 channels + 3 zero); the last layer writes fp32 NHWC 12 for unet_unpack.
+// Each thread: 2 x 2 output pixels x 8 output channels (one output block = gl_WorkGroupID.z). One input-block
+// step = 4 activation + 8 weight uvec4 loads for 256 MACs.
+// pc.h x pc.w input, pc.H x pc.W output, pc.K = cin, pc.LB = cout, pc.mode bits: 1 ReLU, 4 fp32 NHWC 12
+// output (cout channels), 8 + skip (binding 3, output layout), 16 sigmoid on the fp32 output, 32 1x1 conv. pc.dscale > 0: the
+// input is that many rows per frame, stacked (learned rejection: K frames in one dispatch), no taps across frames. pc.clip = weight offset (uvec4), pc.robk = bias offset (float).
+// Weights per layer [co block][tap][ci block][j = 0..7] uvec4 (4 input pairs of output j; tconv tap =
+// (Y & 1) * 2 + (X & 1)).
+#include "lite_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 0) readonly buffer AI { uvec4 ai[]; };
+layout(std430, binding = 1) writeonly buffer AO { uint ao[]; };
+layout(std430, binding = 2) readonly buffer WB { float wb[]; };
+layout(std430, binding = 3) readonly buffer SK { uvec4 sk[]; };
+layout(std430, binding = 4) readonly buffer WQ { uvec4 wq[]; };
+
+float dot8(uvec4 w, uvec4 v) {
+  return dot(unpackHalf2x16(w.x), unpackHalf2x16(v.x)) + dot(unpackHalf2x16(w.y), unpackHalf2x16(v.y)) +
+         dot(unpackHalf2x16(w.z), unpackHalf2x16(v.z)) + dot(unpackHalf2x16(w.w), unpackHalf2x16(v.w));
+}
+
+void main() {
+  int cout = pc.LB, g = int(gl_WorkGroupID.z), co0 = g * 8;
+  int nbi = (pc.K + 7) / 8, wo = int(pc.clip), bo = int(pc.robk), hw = pc.h * pc.w, fh = int(pc.dscale);
+  ivec2 P0 = ivec2(gl_GlobalInvocationID.xy) * 2;
+  if (P0.x >= pc.W || P0.y >= pc.H) return;
+  float acc[4][8];
+  [[unroll]] for (int j = 0; j < 8; ++j) {
+    float b = (co0 + j < cout) ? wb[bo + co0 + j] : 0.0;
+    [[unroll]] for (int k = 0; k < 4; ++k) acc[k][j] = b;
+  }
+  if (pc.s == 0) {   // tconv: the 2 x 2 outputs all come from input pixel P0 / 2, tap = output k
+    int ip = (P0.y >> 1) * pc.w + (P0.x >> 1);
+    for (int b = 0; b < nbi; ++b) {
+      uvec4 v = ai[b * hw + ip];
+      [[unroll]] for (int k = 0; k < 4; ++k) {
+        int wi = wo + ((g * 4 + k) * nbi + b) * 8;
+        [[unroll]] for (int j = 0; j < 8; ++j) acc[k][j] += dot8(wq[wi + j], v);
+      }
+    }
+  } else {
+    int nt = (pc.mode & 32) != 0 ? 1 : 9;   // mode 32: 1x1 conv (centre tap only; learned rejection WNT2)
+    for (int ti = 0; ti < nt; ++ti) {
+      int t = nt == 1 ? 4 : ti;
+      int ty = t / 3 - 1, tx = t - (t / 3) * 3 - 1;
+      int ip[4];
+      [[unroll]] for (int k = 0; k < 4; ++k) {
+        int oy = (P0.y + (k >> 1)) * pc.s, iy = oy + ty, ix = (P0.x + (k & 1)) * pc.s + tx;
+        bool out_frame = fh > 0 && (iy / fh) != (oy / fh);   // stacked frames: no taps across a frame border
+        ip[k] = (iy < 0 || ix < 0 || iy >= pc.h || ix >= pc.w || out_frame) ? -1 : iy * pc.w + ix;
+      }
+      int wt = wo + (g * nt + ti) * nbi * 8;
+      for (int b = 0; b < nbi; ++b) {
+        uvec4 v[4];
+        [[unroll]] for (int k = 0; k < 4; ++k) v[k] = ip[k] < 0 ? uvec4(0u) : ai[b * hw + ip[k]];
+        [[unroll]] for (int j = 0; j < 8; ++j) {
+          uvec4 w = wq[wt + b * 8 + j];
+          [[unroll]] for (int k = 0; k < 4; ++k) acc[k][j] += dot8(w, v[k]);
+        }
+      }
+    }
+  }
+  bool out32 = (pc.mode & 4) != 0;
+  int HWo = pc.H * pc.W;
+  [[unroll]] for (int k = 0; k < 4; ++k) {
+    int Y = P0.y + (k >> 1), X = P0.x + (k & 1);
+    if (Y >= pc.H || X >= pc.W) continue;
+    int o = Y * pc.W + X;
+    if (out32) {   // fp32 NHWC cout (12 for unet_unpack); mode 16: sigmoid (rejection weights)
+      [[unroll]] for (int j = 0; j < 8; ++j)
+        if (co0 + j < cout) {
+          float v = (pc.mode & 16) != 0 ? 1.0 / (1.0 + exp(-acc[k][j])) : acc[k][j];
+          ao[o * cout + co0 + j] = floatBitsToUint(v);
+        }
+      continue;
+    }
+    vec2 r[4];
+    [[unroll]] for (int i = 0; i < 4; ++i) r[i] = vec2(acc[k][2 * i], acc[k][2 * i + 1]);
+    if ((pc.mode & 8) != 0) {
+      uvec4 s = sk[g * HWo + o];
+      r[0] += unpackHalf2x16(s.x); r[1] += unpackHalf2x16(s.y); r[2] += unpackHalf2x16(s.z); r[3] += unpackHalf2x16(s.w);
+    }
+    if ((pc.mode & 1) != 0) [[unroll]] for (int i = 0; i < 4; ++i) r[i] = max(r[i], vec2(0.0));
+    int ob = (g * HWo + o) * 4;
+    [[unroll]] for (int i = 0; i < 4; ++i) ao[ob + i] = packHalf2x16(r[i]);
+  }
+}

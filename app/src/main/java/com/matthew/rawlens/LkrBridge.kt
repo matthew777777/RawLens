@@ -101,11 +101,22 @@ internal object LkrBridge {
      *  NNAPI; no NPU: Vulkan fallback). */
     @JvmStatic external fun nativeSetPrior(enabled: Boolean)
 
+    /** In-loop UNet model paths for one output scale, 1 or 2 (LkrMerge.configureUnet); null = absent. */
+    @JvmStatic external fun nativeSetUnet(scale: Int, tflite: String?, bin: String?)
+
+    /** Folder with the downloaded Qualcomm QNN libraries (QnnRuntime, GitHub build) for the Hexagon NPU. */
+    @JvmStatic external fun nativeSetQnnDir(dir: String)
+
+    /** Learned rejection weights model (asset lkr_wnet.bin); null = LK-R's hand rules + rescue. */
+    @JvmStatic external fun nativeSetWnet(path: String?)
+
     /** Select the NPU denoiser for the next merge on this thread. */
     @JvmStatic external fun nativeSetNpuDenoise(enabled: Boolean, noPrior: Boolean)
 
     /** Local-colour highlight recovery for the NEXT merge on this thread (true = default). */
     @JvmStatic external fun nativeSetHighlightRecovery(enabled: Boolean)
+    /** AI denoiser strength (in-loop UNet), 0.1-3; default 0.6. */
+    @JvmStatic external fun nativeSetDenoiseStrength(strength: Float)
 
     /** A usable NPU for the network (MDLA / Hexagon through NNAPI, every op on that one device). */
     @JvmStatic external fun nativeHasNpu(): Boolean

@@ -1,92 +1,121 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Export the LK-R Lite post-fit prior to TFLite / LiteRT (ai-edge-torch): float32 and int8 (PT2E static
-quantisation, calibrated on training crops). Fixed tile input 1 x 4 x T x T: Lite's result in sqrt space
-(3 ch) + the noise plane (100 * sqrt(a * 0.18)); output 1 x 3 x T x T corrected (sqrt space). Run tile by tile
-on the phone (MediaTek APU / Qualcomm Hexagon delegates; GPU / CPU fallback).
+"""LiteRT (.tflite) export of the LK-R Lite priors for the MediaTek NPU test (research 2026-12-04).
 
-  export_tflite.py MODEL.pt PAIRS_DIR OUT_PREFIX [--tile 256]
+Run with a TensorFlow venv (tf 2.22): torch weights are read from a .npz written by the torch venv (--dump).
+Graph contract = the NNAPI prior: packed input [1, h, w, 13] (12 ch 2x2-packed sqrt RGB (x-0.5)*4 + 100 sigma),
+output [1, h, w, 12] residual before depth-to-space; the host packs / unpacks (x + 0.1 * shuffle(out)).
+Precisions: f32, f16 (fp16 weights), i8 (int8 weights + activations, float I/O), a16 (int16 act / int8 weights).
+
+  torch venv: export_tflite.py --dump one_v1b.pt one_v1b.npz
+  tf venv   : export_tflite.py OUT_DIR [--h 264] [--w 264] [--one one_v1b.npz] [--unet unet_small.npz ...]
 """
-import argparse, glob, os, sys
+import argparse, os, sys
 import numpy as np
-import torch
-import torch.nn as nn
-
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from train import Prior
 
 
-class Tile(nn.Module):
-    """Single 4-channel input (NPU-friendly): channels 0-2 image (sqrt space, 0..1), channel 3 = 100 x noise
-    sigma (~0.1..1): one shared int8 input range (a raw sigma channel set the whole input scale to 0..0.06)."""
-    def __init__(self, m):
-        super().__init__(); self.m = m
-
-    def forward(self, t):
-        return self.m(t[:, :3], t[:, 3:4] * 0.01)
+def dump(pt, out):
+    import torch
+    s = torch.load(pt, map_location='cpu')
+    np.savez(out, c=np.array(s.get('c', '')), **{k.replace('.', '_'): v.numpy() for k, v in s['state'].items()})
 
 
-def crops(pairs_dir, tile, n, seed=0):
-    rng = np.random.default_rng(seed)
-    fs = sorted(glob.glob(os.path.join(pairs_dir, '*.x.npy')))
-    out = []
-    for _ in range(n):
-        f = fs[rng.integers(len(fs))]
-        x = np.load(f, mmap_mode='r'); nz = float(np.load(f.replace('.x.npy', '.n.npy')))
-        i, j = (int(rng.integers(32, x.shape[0] - 32 - tile)) // 4 * 4 for _ in range(2))
-        a = np.sqrt(np.clip(np.asarray(x[i:i + tile, j:j + tile], np.float32), 0, None)).transpose(2, 0, 1)
-        s = np.full((1, tile, tile), 100.0 * np.sqrt(nz * 0.18), np.float32)
-        out.append(torch.from_numpy(np.concatenate([a, s])[None]))
-    return out
+def d2s_perm(c):
+    """torch pixel_shuffle reads channel k*4 + (i*2+j); tf depth_to_space reads (i*2+j)*c + k. perm[tf] = torch."""
+    return np.array([k * 4 + q for q in range(4) for k in range(c)])
+
+
+def build(kind, ch, h, w, wts=None, nopad=False, tconv=False):
+    import tensorflow as tf
+    L = tf.keras.layers
+    convs = []
+
+    def conv(x, co, k=3, stride=1, relu=True, name=None):
+        if stride == 2 and not nopad: x = L.ZeroPadding2D(1)(x)
+        l = L.Conv2D(co, k, strides=stride, padding='valid' if stride == 2 and not nopad else 'same',
+                     activation='relu' if relu else None, name=name)
+        convs.append((name, l)); return l(x)
+
+    d2s = lambda t: L.Lambda(lambda u: tf.nn.depth_to_space(u, 2))(t)
+
+    def up(x, co, name):   # 1x1 conv to 4 co + depth-to-space, or the identical 2x2 stride-2 transposed conv
+        if not tconv: return d2s(conv(x, co * 4, 1, relu=False, name=name))
+        l = L.Conv2DTranspose(co, 2, strides=2, name=name); convs.append((name, l)); return l(x)
+    inp = tf.keras.Input((h, w, 13), batch_size=1)
+    if kind == 'one':
+        x = inp
+        n = len([k for k in (wts or {}) if k.endswith('_weight')]) or 6
+        for i in range(n - 1): x = conv(x, ch[0], name=f'net_{2 * i}')
+        out = conv(x, 12, relu=False, name=f'net_{2 * (n - 1)}')
+    else:
+        c0, c1, c2 = ch
+        f0 = conv(conv(inp, c0, name='e0_0'), c0, name='e0_2')
+        f1 = conv(conv(f0, c1, stride=2, name='d1_0'), c1, name='d1_2')
+        f2 = conv(conv(conv(f1, c2, stride=2, name='d2_0'), c2, name='d2_2'), c2, name='d2_4')
+        g1 = conv(L.Add()([up(f2, c1, 'u2'), f1]), c1, name='m1_0')
+        g0 = L.Add()([up(g1, c0, 'u1'), f0])
+        out = conv(conv(g0, c0, name='m0_0'), 12, relu=False, name='m0_2')
+    m = tf.keras.Model(inp, out)
+    if wts is not None:
+        for name, l in convs:
+            wt, b = wts[name + '_weight'], wts[name + '_bias']          # torch O x I x k x k
+            if isinstance(l, tf.keras.layers.Conv2DTranspose): l.set_weights([wt.transpose(2, 3, 1, 0), b]); continue   # torch I O k k
+            wt = wt.transpose(2, 3, 1, 0)
+            if name in ('u2', 'u1'):                                    # match torch pixel_shuffle channel order
+                p = d2s_perm(wt.shape[-1] // 4); wt, b = wt[..., p], b[p]
+            l.set_weights([wt, b])
+    return m
+
+
+def convert(m, prec, rep):
+    import tensorflow as tf
+    cv = tf.lite.TFLiteConverter.from_keras_model(m)
+    if prec == 'f16':
+        cv.optimizations = [tf.lite.Optimize.DEFAULT]; cv.target_spec.supported_types = [tf.float16]
+    elif prec in ('i8', 'a16'):
+        cv.optimizations = [tf.lite.Optimize.DEFAULT]; cv.representative_dataset = rep
+        cv.target_spec.supported_ops = [tf.lite.OpsSet.TFLITE_BUILTINS_INT8 if prec == 'i8' else
+                                        tf.lite.OpsSet.EXPERIMENTAL_TFLITE_BUILTINS_ACTIVATIONS_INT16_WEIGHTS_INT8]
+    return cv.convert()
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument('model'); ap.add_argument('pairs'); ap.add_argument('out')
-    ap.add_argument('--tile', type=int, default=256)
-    a = ap.parse_args()
-    import litert_torch as ai_edge_torch
-    ck = torch.load(a.model, map_location='cpu')
-    m = Prior(ck['ch'], ck['layers'], ck.get('cond', 1)); m.load_state_dict(ck['state']); m.eval()
-    tm = Tile(m).eval()
-    sample = crops(a.pairs, a.tile, 1, seed=99)[0]
-
-    # float32
-    em = ai_edge_torch.convert(tm, (sample,))
-    em.export(a.out + '_fp32.tflite')
-    with torch.no_grad(): ref = tm(sample).numpy()
-    got = em(sample)
-    got = got.numpy() if hasattr(got, 'numpy') else np.asarray(got)
-    print('fp32 tflite max |diff| vs torch %.2e' % np.abs(got - ref).max())
-
-    # int8 (PT2E static quantisation, per-channel weights, calibrated on 64 training crops)
-    from litert_torch.quantize.pt2e_quantizer import get_symmetric_quantization_config, PT2EQuantizer
-    from litert_torch.quantize.quant_config import QuantConfig
-    from torchao.quantization.pt2e.quantize_pt2e import prepare_pt2e, convert_pt2e
-    q = PT2EQuantizer().set_global(get_symmetric_quantization_config(is_per_channel=True, is_dynamic=False))
-    gm = torch.export.export(tm, (sample,)).module()
-    gm = prepare_pt2e(gm, q)
-    with torch.no_grad():
-        for c in crops(a.pairs, a.tile, 64, seed=1): gm(c)
-    gm = convert_pt2e(gm, fold_quantize=False)
-    qm = ai_edge_torch.convert(gm, (sample,), quant_config=QuantConfig(pt2e_quantizer=q))
-    qm.export(a.out + '_int8.tflite')
-    # fully int8 I/O (NPU friendly): quantise the input / dequantise the output with the model's own params
-    from ai_edge_litert.interpreter import Interpreter
-    it = Interpreter(model_path=a.out + '_int8.tflite'); it.allocate_tensors()
-    di, do = it.get_input_details()[0], it.get_output_details()[0]
-    si, zi = di['quantization']; so, zo = do['quantization']
-    print('int8 I/O:', di['dtype'].__name__, di['shape'], 'in scale %.3g zp %d' % (si, zi), '| out', do['dtype'].__name__, do['shape'], 'scale %.3g zp %d' % (so, zo))
-    xin = sample.numpy()
-    if list(di['shape']) != list(xin.shape): xin = xin.transpose(0, 2, 3, 1)   # NHWC
-    it.set_tensor(di['index'], np.clip(np.round(xin / si + zi), -128, 127).astype(np.int8)); it.invoke()
-    o8 = it.get_tensor(do['index']).astype(np.float32)
-    got8 = (o8 - zo) * so if so else o8   # float output when scale is 0
-    if got8.shape != ref.shape: got8 = got8.transpose(0, 3, 1, 2)
-    # error of the CORRECTION (output - input) relative to the correction itself: what quantisation costs
-    corr = ref - sample[:, :3].numpy()
-    print('int8 tflite: output max |diff| %.2e, correction relative error %.1f %%' % (
-        np.abs(got8 - ref).max(), 100 * np.sqrt(((got8 - ref) ** 2).mean() / max(float((corr ** 2).mean()), 1e-20))))
-    for f in (a.out + '_fp32.tflite', a.out + '_int8.tflite'): print(f, os.path.getsize(f), 'bytes')
+    if len(sys.argv) > 1 and sys.argv[1] == '--dump': return dump(sys.argv[2], sys.argv[3])
+    ap = argparse.ArgumentParser(); ap.add_argument('out')
+    ap.add_argument('--h', type=int, default=264); ap.add_argument('--w', type=int, default=264)
+    ap.add_argument('--one', default=None, help='one_v1b.npz (24 ch x 6 packed conv stack)')
+    ap.add_argument('--unet', nargs='*', default=[], help='trained U-Net .npz files')
+    ap.add_argument('--random-unet', nargs='*', default=['8,16,32', '24,48,64'], help='untrained U-Nets (timing only)')
+    ap.add_argument('--calib', default=None, help='.npy N x h x w x 13 packed inputs for int calibration')
+    ap.add_argument('--prec', default='f32,f16,i8,a16')
+    ap.add_argument('--variants', default='', help='comma list of nopad / tconv / nopad+tconv for the U-Nets')
+    a = ap.parse_args(); os.makedirs(a.out, exist_ok=True)
+    rng = np.random.default_rng(0)
+    if a.calib: cal = np.load(a.calib).astype(np.float32)
+    else:    # plausible ranges: packed (sqrt - 0.5) * 4 in [-2, 2], 100 sigma in [0, 4], smooth-ish image content
+        base = rng.uniform(-2, 1.5, (16, a.h // 8, a.w // 8, 12)).repeat(8, 1).repeat(8, 2)
+        cal = np.concatenate([base + rng.normal(0, 0.15, base.shape), rng.uniform(0, 4, (16, 1, 1, 1)) *
+                              np.ones((16, a.h, a.w, 1))], -1).astype(np.float32)
+    rep = lambda: ([cal[i:i + 1]] for i in range(len(cal)))
+    jobs = []
+    if a.one:
+        w = dict(np.load(a.one)); jobs.append(('one_' + os.path.basename(a.one)[:-4], 'one', (w['net_0_weight'].shape[0],), w))
+    for f in a.unet:
+        w = dict(np.load(f)); c = tuple(int(v) for v in str(w['c']).split(','))
+        jobs.append(('unet_' + os.path.basename(f)[:-4], 'unet', c, w, 'tconv' if w['u2_weight'].shape[-1] == 2 else ''))
+    for c in a.random_unet:
+        c = tuple(int(v) for v in c.split(',')); jobs.append(('unet_rand_' + '_'.join(map(str, c)), 'unet', c, None))
+    for name, kind, ch, w, *_ in list(jobs):
+        for v in filter(None, a.variants.split(',')):
+            if kind == 'unet': jobs.append((name + '_' + v.replace('+', '_'), kind, ch, w, v))
+    for name, kind, ch, w, *v in jobs:
+        v = v[0] if v else ''
+        m = build(kind, ch, a.h, a.w, w, nopad='nopad' in v, tconv='tconv' in v)
+        macs = sum(np.prod(l.kernel.shape) * np.prod(l.output.shape[1:3]) for l in m.layers if hasattr(l, 'kernel'))
+        for p in a.prec.split(','):
+            fn = os.path.join(a.out, f'{name}_{p}.tflite')
+            try: open(fn, 'wb').write(convert(m, p, rep))
+            except Exception as e: print(f'{fn}: skipped ({str(e).splitlines()[-1][:90]})', flush=True); continue
+            print(f'{fn}: {os.path.getsize(fn) / 1024:.0f} KB, {macs / (4 * a.h * a.w):.0f} MAC per 2x px', flush=True)
 
 
 if __name__ == '__main__':

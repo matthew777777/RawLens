@@ -103,6 +103,11 @@ class LkrPipelineDeviceTest {
             // Tile overlap as the app passes it (LkrMerge.Settings.overlap); -e lkrOverlap N for A/B.
             val overlap = args.getString("lkrOverlap")?.toIntOrNull() ?: LkrMerge.Settings().overlap
             LkrBridge.nativeSetCacheDir(context.codeCacheDir.absolutePath)
+            LkrMerge.configureUnet(context)   // the app's default model (2x in-loop UNet)
+            // -e lkrPrewarm 1: the app's start-up warm-up first (NPU compile off the merge's clock), then a pause.
+            if (args.getString("lkrPrewarm") == "1") {
+                Log.i(TAG, "prewarm ${LkrBridge.nativePrewarm(context.codeCacheDir.absolutePath)} ms"); Thread.sleep(3000)
+            }
             // Optional learned noise model (rawlens-noise v2 store file) + the burst's ISO.
             val noiseModel = args.getString("lkrNoiseModel")
             val noiseIso = args.getString("lkrIso")?.toFloatOrNull() ?: 0f

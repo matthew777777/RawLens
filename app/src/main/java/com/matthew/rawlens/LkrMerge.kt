@@ -32,6 +32,7 @@ internal object LkrMerge {
         Thread({
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
             try {
+                configureUnet(context)
                 val ms = LkrBridge.nativePrewarm(dir)
                 Log.i(LOG_TAG, "LK-R prewarm: pipelines cached in $ms ms")
             } catch (failure: Throwable) {
@@ -40,6 +41,43 @@ internal object LkrMerge {
             }
         }, "lkr-prewarm").apply { isDaemon = true; start() }
     }
+    private val unetConfigured = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * LK-R's in-loop learned prior (2026-12-05, replaces the DCT pass at 2x and, with its own model, 1x): copies the UNet model assets
+     * (GitHub: LiteRT on the NPU; everywhere else: Vulkan) to app files once and hands the paths to the
+     * native merge. lkr_unet.bin (all builds) is unet_small: the Vulkan network (unet_conv.comp) when there is no
+     * NPU model (F-Droid, no NPU); within 0.3 dB of the NPU model, phone crop2x 2.49 s vs NPU 2.45 s.
+     */
+    fun configureUnet(context: Context) {
+        if (!unetConfigured.compareAndSet(false, true)) return
+        fun copy(name: String): String? = try {
+            val out = java.io.File(context.filesDir, name)
+            context.assets.open("models/$name").use { input ->
+                val bytes = input.readBytes()
+                if (!out.isFile || out.length() != bytes.size.toLong() || !out.readBytes().contentEquals(bytes)) out.writeBytes(bytes)
+            }
+            out.absolutePath
+        } catch (_: java.io.IOException) { null }
+        // Learned rejection weights (2026-12-05; replaces LK-R's hand rules + rescue when the asset ships)
+        copy("lkr_wnet.bin")?.let { LkrBridge.nativeSetWnet(it); Log.i(LOG_TAG, "LK-R learned rejection: $it") }
+        // Snapdragon Hexagon runtime (GitHub build: QnnRuntime downloads it on Wi-Fi; absent class = F-Droid)
+        try {
+            val q = Class.forName("com.matthew.rawlens.QnnRuntime")
+            val dir = q.getMethod("readyDir", Context::class.java).invoke(null, context) as String?
+            if (dir != null) LkrBridge.nativeSetQnnDir(dir) else q.getMethod("ensureAsync", Context::class.java).invoke(null, context)
+            Log.i(LOG_TAG, "LK-R Hexagon runtime: ${dir ?: "absent"}")
+        } catch (_: ClassNotFoundException) {
+        } catch (e: ReflectiveOperationException) { Log.w(LOG_TAG, "QnnRuntime: $e") }
+        // 2x model lkr_unet.*, 1x model lkr_unet1.* (each scale stays DCT without its model)
+        for ((scale, base) in listOf(2 to "lkr_unet", 1 to "lkr_unet1")) {
+            val tflite = copy("$base.tflite")
+            val bin = copy("$base.bin")
+            if (tflite != null || bin != null) LkrBridge.nativeSetUnet(scale, tflite, bin)
+            Log.i(LOG_TAG, "LK-R UNet prior ${scale}x: tflite=${tflite != null} bin=${bin != null}")
+        }
+    }
+
     /** Sensors deeper than this are staged as plain 16-bit: packing 14 bits saves only an eighth. */
     private const val MAX_PACKED_BITS = 12
 
@@ -65,7 +103,8 @@ internal object LkrMerge {
         val npuDenoise: Boolean = false,
         val noPrior: Boolean = false,
         /** Rebuild clipped highlights from the unclipped neighbours' local colour (Settings -> Merge). */
-        val highlightRecovery: Boolean = true
+        val highlightRecovery: Boolean = true,
+        val denoiseStrength: Float = 0.6f
     )
 
     fun mergeDecoded(
@@ -243,9 +282,12 @@ internal object LkrMerge {
         LkrBridge.nativeSetNoiseModel(
             noiseSource?.let { RawNoiseModel.storePath(RawNoiseModel.noiseDir(context), it) },
             noiseSource?.iso?.toFloat() ?: 0f)
-        LkrBridge.nativeSetPrior(settings.network && !settings.npuDenoise && !settings.noPrior)
+        // The old post-fit colour network ("AI colour-dot cleanup") is retired (2026-12-05): the in-loop UNet
+        // removes colour dots itself; stacking both only cost time and colour.
+        LkrBridge.nativeSetPrior(false)
         LkrBridge.nativeSetNpuDenoise(settings.npuDenoise, settings.noPrior)
         LkrBridge.nativeSetHighlightRecovery(settings.highlightRecovery)
+        LkrBridge.nativeSetDenoiseStrength(settings.denoiseStrength)
         LkrBridge.nativeSetExposures(exposures)
         if (exposures != null) Log.i(LOG_TAG, "lkr HDR bracket exposures (ref first): ${exposures.joinToString { "%.4g".format(it) }}")
         val t0 = SystemClock.elapsedRealtime()
@@ -302,7 +344,7 @@ internal object LkrMerge {
             buildString {
                 append("- Tile size: ${if (settings.tile > 0) settings.tile.toString() else "auto"}, overlap: ${settings.overlap}\n")
                 append("- Tiles: ${stats[LkrBridge.STAT_TILES].toInt()}\n")
-                append("- Prior: ${if (settings.dctPrior) "Shadow luma DCT" else "Colour DCT only"}\n")
+                append("- Denoise: learned (in-loop UNet)\n")
                 append("- Crop (x, y, width, height): ${region.joinToString()}\n")
                 append("- Noise sigma: ${stats[LkrBridge.STAT_SIGMA]}\n")
                 append("- Coarse alignment: ${stats[LkrBridge.STAT_MS_COARSE]} ms\n")

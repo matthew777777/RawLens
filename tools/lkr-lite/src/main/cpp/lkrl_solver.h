@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "lkrl_gpu.h"
+#include "lkrl_unet.h"
 
 namespace lkrl {
 
@@ -130,9 +131,21 @@ class LiteSolver {
   Gpu* gpu_;
   bool ok_ = false;
   Pipeline nes_, ne_apply_, ne_zupd_;
-  Pipeline local_search_, upfine_, finelk_, perpix_, rescue_e_, rescue_apply_, adj_cubic_, jac_cubic_, jacblk_cubic_, kresid_cubic_;
+  // In-loop UNet zero copy (Android): packed in / residual out on AHardwareBuffers shared with the LiteRT NPU.
+  void* uz_ahb_[4] = {nullptr, nullptr, nullptr, nullptr};
+  Buffer uz_buf_[4];
+  size_t uz_npk_ = 0;
+  Buffer wnw_, wnq_;                    // learned rejection net (LKRL_WNET): fp32 biases, fp16 packed weights
+  std::string wn_file_; int wn_c_ = 0, wn_off_[4] = {}, wn_boff_[4] = {}, wn_nt_[4] = {9, 9, 9, 9}; bool wn_half_ = false;
+  Buffer ugw_[2], ugq_[2];              // Vulkan UNet per scale (1x, 2x): fp32 biases, fp16 packed weights
+  std::vector<UnetGpuLayer> ugl_[2];
+  bool ugw_failed_[2] = {false, false};
+  bool uz_failed_ = false;
+  Pipeline hqs_, unet_pack_, unet_unpack_, unet_conv_, wnet_feat_, local_search_, upfine_, finelk_, perpix_, rescue_e_, rescue_apply_, adj_cubic_, jac_cubic_, jacblk_cubic_, kresid_cubic_;
   Pipeline resid_, werr_, wavg_, wminh_, wminv_, adj_, adj_s1_, adj_s2_, zupd_, jac_, jacblk_, solveblk_, gstats_, wguide_, wvalid_,
       kresid_, ktdet_, kth_, kt_, ktv_, ktd_, kguide_, kminh_, kmin_, kdy_, kdu_, kdv_, kdyuv_, kdyo_, kduo_, kdvo_, hyb_, adjwg_, fin_, edgeshift_, cdupd_, cdrow_, le_tensor_, le_blur_, le_apply_, dln_apply_, axn_apply_, gcf_apply_, canc_apply_, rcd_start_, prior_conv_;
 };
 
+// AI denoiser strength (in-loop UNet mu) for the next merges; <= 0 = default. App slider (2026-12-06).
+void SetUnetStrength(float mu);
 }  // namespace lkrl
