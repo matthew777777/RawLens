@@ -269,6 +269,16 @@ android {
             }
         }
     }
+    // GitHub build = LiteRT 2.x (LK-R in-loop UNet on the NPU, 2026-12-05; -PlitertOld = 1.4.2): no NnApiDelegate,
+    // so the (hidden) portrait nets use the stub.
+    val litert2 = !project.hasProperty("litertOld")
+    // src/githubqnn: Hexagon runtime downloader (QnnRuntime, GitHub only; F-Droid never compiles it).
+    sourceSets.getByName("github").apply {
+        val dirs = if (litert2) listOf("src/fdroid/java", "src/githubqnn/java") else listOf("src/github/java", "src/githubqnn/java")
+        java.setSrcDirs(dirs); kotlin.setSrcDirs(dirs)
+    }
+    // LiteRT dispatch libraries are dlopen'ed from a directory (lkrl_unet.cpp): extract native libraries.
+    if (litert2) packaging.jniLibs.useLegacyPackaging = true
 
     buildFeatures {
         buildConfig = true
@@ -593,7 +603,22 @@ dependencies {
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     // Portrait depth/person networks (LiteRT + NNAPI). github only: F-Droid
     // builds native code from source, so its PortraitNetsFactory is a stub.
-    "githubImplementation"("com.google.ai.edge.litert:litert:1.4.2")
+    // -PlitertNpu (research, lkrcheck only): LiteRT 2.x CompiledModel + MediaTek NeuroPilot dispatch for
+    // LiteRtNpuDeviceTest. 2.x keeps the Interpreter API PortraitNetsFactory uses. Never in release builds.
+    // LiteRT 2.x pulls Google Play delivery / Play services libraries (AI packs: proprietary, unused here; the
+    // GitHub app code is the F-Droid code): kept out of every GitHub configuration.
+    configurations.matching { it.name.startsWith("github") }.configureEach {
+        exclude(group = "com.google.android.play")
+        exclude(group = "com.google.android.gms")
+    }
+    if (!project.hasProperty("litertOld")) {   // LK-R in-loop UNet (lkrl_unet.cpp dlopens libLiteRt.so)
+        "githubImplementation"("com.google.ai.edge.litert:litert:2.4.1")
+        "githubImplementation"("com.google.ai.edge.litert:litert-npu-runtime-mediatek:2.4.1")
+        "githubImplementation"("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1")   // + QAIRT libs (not on Maven)
+        "githubImplementation"("com.google.ai.edge.litert:litert-gpu:2.4.1")   // no-NPU fallback (lkrl_unet.cpp)
+    } else {
+        "githubImplementation"("com.google.ai.edge.litert:litert:1.4.2")
+    }
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.mockito:mockito-core:5.24.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")

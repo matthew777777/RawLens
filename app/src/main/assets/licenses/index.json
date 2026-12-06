@@ -77,8 +77,8 @@
      "usage": "UI, media muxer, EXIF, lifecycle and support libraries.", "maven": ["androidx.*:*", "com.google.android.material:*"], "texts": ["licenses/Apache-2.0.txt"]},
     {"name": "Kotlin standard library and kotlinx.coroutines", "license": "Apache-2.0", "copyright": "Copyright JetBrains s.r.o. and Kotlin Programming Language contributors", "url": "https://kotlinlang.org",
      "usage": "Language runtime.", "maven": ["org.jetbrains.kotlin:*", "org.jetbrains.kotlinx:*", "org.jetbrains:annotations"], "texts": ["licenses/Apache-2.0.txt"]},
-    {"name": "Guava, Error Prone annotations, JSpecify", "license": "Apache-2.0", "copyright": "Copyright The Guava Authors; Copyright The Error Prone Authors; Copyright The JSpecify Authors", "url": "https://github.com/google/guava",
-     "usage": "Transitive AndroidX dependencies.", "maven": ["com.google.guava:*", "com.google.errorprone:*", "org.jspecify:*"], "texts": ["licenses/Apache-2.0.txt"]},
+    {"name": "Guava, Error Prone annotations, JSpecify, J2ObjC annotations", "license": "Apache-2.0", "copyright": "Copyright The Guava Authors; Copyright The Error Prone Authors; Copyright The JSpecify Authors; Copyright Google Inc. (J2ObjC)", "url": "https://github.com/google/guava",
+     "usage": "Transitive AndroidX dependencies.", "maven": ["com.google.guava:*", "com.google.errorprone:*", "org.jspecify:*", "com.google.j2objc:*"], "texts": ["licenses/Apache-2.0.txt"]},
     {"name": "Camera shutter sound (cabled_mess, Freesound)", "license": "CC0-1.0", "copyright": "cabled_mess", "url": "https://freesound.org/people/cabled_mess/sounds/338220/",
      "usage": "Shutter sound.", "texts": ["licenses/film-slr-shutter-NOTICE.txt"]}
   ]
