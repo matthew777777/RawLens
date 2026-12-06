@@ -37,7 +37,7 @@ internal object VfVideoGrade {
     /**
      * Pack grade params. C++ reads dims[2] + up to 18 floats
      * (gains[4], ccm row-major[9], exposure, bypass01, contrast,
-     * vibrance, outMode). Slot 15 (contrast) is RESERVED. [saturation] is
+     * brilliance, vibrance, outMode). Slot 15 carries [brilliance]; [contrast] is unused. [saturation] is
      * folded into the CCM rows here (exact: a linear blend about BT.709 luma
      * on the developed linear-sRGB value); slot 16 carries [vibrance], which
      * the record shaders apply per pixel (0 = neutral). Slot 17 is
@@ -54,6 +54,7 @@ internal object VfVideoGrade {
         saturation: Float = DEFAULT_SATURATION,
         profile: EncodedVideoProfile = EncodedVideoProfile.BT709,
         vibrance: Float = DEFAULT_VIBRANCE,
+        brilliance: Float = DEFAULT_BRILLIANCE,
     ): Pair<IntArray, FloatArray> {
         require(dims.size == 2 && gains.size == 4 && ccm.size == 9)
         val iparams = intArrayOf(dims[0], dims[1])
@@ -62,7 +63,8 @@ internal object VfVideoGrade {
         saturateCcm(ccm, saturation).copyInto(fparams, 4)
         fparams[13] = exposureEv
         fparams[14] = if (bypass) 1f else 0f
-        fparams[15] = contrast
+        // Slot 15 (old reserved contrast, never read) now carries brilliance.
+        fparams[15] = brilliance
         fparams[16] = vibrance
         fparams[17] = profile.wireId.toFloat()
         return iparams to fparams
@@ -73,6 +75,8 @@ internal object VfVideoGrade {
     const val DEFAULT_SATURATION = 1f
     /** Neutral vibrance (shader: chroma-weighted saturation, 0 = no-op). */
     const val DEFAULT_VIBRANCE = 0f
+    /** Neutral brilliance (shader: shadow lift + highlight hold + mid contrast, 0 = no-op). */
+    const val DEFAULT_BRILLIANCE = 0f
 
     /** BT.709 luma weights (linear sRGB). */
     private val LUMA_709 = floatArrayOf(0.2126f, 0.7152f, 0.0722f)

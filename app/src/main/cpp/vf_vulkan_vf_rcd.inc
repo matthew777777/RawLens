@@ -407,7 +407,7 @@ Java_com_matthew_rawlens_VfRcd_rcdFusedYuvSubmitNative(
     params.gMisc2[0] = 1.0f;  // fullRgb: demosaiced RGB in
     params.gMisc2[1] = (float)outMode;
     params.gMisc2[2] = gf[16];
-    params.gMisc2[3] = 0.0f;
+    params.gMisc2[3] = gf[15];  // brilliance (0 = neutral)
 
     // CFA bytes in (shared input-buffer import, byte-exact).
     auto it = g->inputs.find(cfaBuf);

@@ -369,10 +369,11 @@ Java_com_matthew_rawlens_VfVideoGrade_fusedYuvSubmitNative(
     params.gCcm[0][3]=float(params.cDims[0])/float(params.oDims[0]);
     params.gCcm[1][3]=float(params.cDims[1])/float(params.oDims[1]);
     params.gMisc[0] = gf[13];
-    // gf[15]/gf[16] (contrast/saturation) are reserved: the record path
+    // gf[15] = brilliance, gf[16] = vibrance (record shaders); otherwise the record path
     // is direct-encode, no look. gGains.w still carries gf[16] (the
     // shader ignores it) so the SSBO layout never drifts.
     params.gGains[3] = gf[16];
+    params.gBrill = gf[15];  // brilliance (0 = neutral)
     const float bypass = gf[14];
     if (params.cDims[0] <= 0 || params.cDims[1] <= 0 ||
         params.cDims[0] > VFVK_MAX_EDGE || params.cDims[1] > VFVK_MAX_EDGE ||
