@@ -1,0 +1,343 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// DualGreen prepass: video-specific replacement for vf_mhc_green.
+//
+// Writes the green plane with ge at R/B sites (raw green at G sites): a
+// ratio-corrected, V/H-discriminated green (RCD-family: RawTherapee-style
+// low-pass ratio estimates and a squared 5-tap high-pass V/H statistic, cut
+// to a 3 px reach; written from scratch). vf_mhcyuv then builds colour by
+// bilinear colour differences on this green (DG_DELTA bit 0; downscale takes
+// use the diff planes, cfa - half(ge), which this pass writes there) and the
+// colour-moire guard (bit 2, vf_dg_moire) cleans aliased colour.
+// Video metric vs the MHC path (Y full res, CbCr 4:2:0, 3 real RAWs,
+// clean/noisy): Y +1.1 dB, CbCr +0.16/+0.32 dB, luma zipper 10.1->3.0 % /
+// 17.9->7.7 %, Pixel perforated-panel moire 25.6->13.8.
+// Prototype: tools/dualgreen-proto (green4.eg, video.cd_bilinear, guard.py).
+//
+// One invocation per 2x2 cell. Mali-G615 is load-instruction bound: the
+// cell loads only the 28 code words its cross-shaped window needs (rows
+// -3..+4) into registers, no shared memory or barrier (a shared-tile
+// version measured 64 regs / 43 LS per px in malioc). Edge cells and odd
+// crop origins fall back to per-tap mirrored loads.
+//
+// Regenerate the SPIR-V with:
+//   glslangValidator -V --target-env vulkan1.1 vf_dualgreen.comp -o vf_dualgreen.spv
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+#extension GL_EXT_control_flow_attributes : require
+// Workgroup = 8x8 cells (64 invocations, 2x2 guard blocks). Phone A/B on
+// Mali-G615 at 1440p: green pass 8x8 ~12.3 ms, 16x16 ~13.2, 4x4 ~22.3 (the
+// block reduction's barrier stalls fewer warps in small groups). Fixed, not
+// a spec constant: spec-constant workgroup sizes broke on MoltenVK.
+const int DG_CELLS = 8;
+layout(local_size_x = 8, local_size_y = 8) in;
+// Pipeline variant (VkSpecializationInfo constant 0), as in vf_mhcyuv:
+// 1 = interior cells only (window path), 3 = edge cells only (mirrored
+// taps), 0 = both. Separate pipelines keep register allocation to the path
+// that runs.
+layout(constant_id = 0) const int DG_PATH = 0;
+
+layout(binding = 0) readonly buffer Bayer { uint codes[]; };
+// green plane (gw * cDims.y words) | diff planes (2 * qw * qh, downscale
+// takes only) | moire planes (vf_dg_moire).
+layout(binding = 5) writeonly buffer Green { uint greenWords[]; };
+struct FusedParams {
+    ivec2 cDims;      // crop W/H (full res)
+    ivec2 cOrigin;    // crop left/top in sensor pixels (CFA phase)
+    ivec4 cChans;     // quad-offset map, channels[] convention
+    vec4 cNormBias;   // per-quad-pos -black * invRange (FMA bias)
+    vec4 cInvRange;   // per-quad-pos 1/(white-black)
+    int cPitch;       // sensor row stride in pixels
+    float gBrill;
+    ivec2 oDims;      // output W/H (encode res)
+    vec4 gGains;
+    vec4 gCcmR;
+    vec4 gCcmG;
+    vec4 gCcmB;
+    vec4 gMisc;
+    ivec4 sDims;
+    vec4 sActive;
+};
+layout(binding = 2) readonly buffer Fused { FusedParams u; };
+
+const float EPS = 1e-5;
+
+int mir(int i, int n) { if (i < 0) i = -i; if (i >= n) i = 2 * n - 2 - i; return i; }
+
+float decode(uint code, ivec2 p) {   // p = sensor coords
+    int q = ((p.y & 1) << 1) | (p.x & 1);
+    return clamp(fma(float(code), u.cInvRange[q], u.cNormBias[q]), 0.0, 1.0);
+}
+float loadPx(ivec2 s) {              // crop coords, mirrored (edge cells)
+    ivec2 m = ivec2(mir(s.x, u.cDims.x), mir(s.y, u.cDims.y));
+    ivec2 p = m + u.cOrigin;
+    uint idx = uint(p.y * u.cPitch + p.x);
+    uint word = codes[idx >> 1u];
+    return decode((word >> ((idx & 1u) * 16u)) & 65535u, p);
+}
+
+// Cell window: rows -3..+4 around the cell origin (even crop coords), each
+// holding the code words for the columns this cell's two R/B sites reach.
+// Word k of row r covers columns 2k-4 .. 2k-3 (k = 0..4, i.e. -4..+5).
+// Only the words a row actually needs are loaded (28 of 40).
+uint W[8][5];
+ivec2 cS;          // cell origin, crop coords
+// Per row, first/last word the two R/B sites reach. The sites sit on the
+// cell's main diagonal (R/B at (0,0)/(1,1)) or its anti-diagonal ((1,0)/(0,1))
+// depending on the take's CFA phase (uniform): two 28-word windows.
+const int LO[8] = int[8](1, 1, 0, 0, 0, 1, 1, 2);
+const int HI[8] = int[8](2, 3, 3, 4, 4, 4, 3, 3);
+const int LO_A[8] = int[8](2, 1, 1, 0, 0, 0, 1, 1);
+const int HI_A[8] = int[8](3, 3, 4, 4, 4, 3, 3, 2);
+
+// Interior tap (window) and edge tap (mirrored load). The green maths
+// below is instantiated once per tap kind (FN/TAP macros) so the compiler
+// never keeps both paths live: one copy runs per cell.
+// Per-cell CFA phase constants: cS is even, so the quad of tap (dx, dy) is
+// fixed by (dx & 1, dy & 1) and the origin parity (uniform). Hoisting the
+// four (invRange, bias) pairs removes the per-tap phase maths (Adreno ALU).
+vec2 kNB[4];
+float TI(int dx, int dy) {            // dx -3..+4 relative to cell origin
+    uint w = W[dy + 3][(dx + 4) >> 1];
+    vec2 k = kNB[((dy & 1) << 1) | (dx & 1)];
+    return clamp(fma(float((w >> uint(((dx + 4) & 1) * 16)) & 65535u), k.x, k.y), 0.0, 1.0);
+}
+float TE(int dx, int dy) { return loadPx(cS + ivec2(dx, dy)); }
+
+#define FN(n) n##_I
+#define TAP TI
+
+float FN(hpV)(int x, int y) { float d = TAP(x, y - 2) + TAP(x, y + 2) - 2.0 * TAP(x, y); return d * d; }
+float FN(hpH)(int x, int y) { float d = TAP(x - 2, y) + TAP(x + 2, y) - 2.0 * TAP(x, y); return d * d; }
+
+// Ratio-corrected, V/H-discriminated green at an R/B site. The five 3x3
+// low-passes share row sums h(x', y') = .5 T(x'-1) + T(x') + .5 T(x'+1):
+// 13 row sums instead of 45 separate taps (Adreno ALU).
+mediump float FN(hrow)(int x, int y) {
+    mediump float a = TAP(x - 1, y), b = TAP(x + 1, y), c = TAP(x, y);
+    return 0.5 * (a + b) + c;
+}
+float FN(edgeGreen)(int x, int y) {
+    float vs = max(1e-10, FN(hpV)(x, y - 1) + FN(hpV)(x, y) + FN(hpV)(x, y + 1));
+    float hs = max(1e-10, FN(hpH)(x - 1, y) + FN(hpH)(x, y) + FN(hpH)(x + 1, y));
+    // Direction statistic in fp32 (squared second differences of dark
+    // frames underflow half); low-passes and ratios in mediump: fp16 on
+    // GPUs that have it (Adreno/Mali double rate), fp32 elsewhere. The
+    // result is stored as half anyway; prototype: no metric change.
+    mediump float vh = vs / (vs + hs);
+    mediump float h_3 = FN(hrow)(x, y - 3), h_2 = FN(hrow)(x, y - 2), h_1 = FN(hrow)(x, y - 1);
+    mediump float h0 = FN(hrow)(x, y), h1 = FN(hrow)(x, y + 1), h2 = FN(hrow)(x, y + 2), h3 = FN(hrow)(x, y + 3);
+    mediump float L = 0.5 * (h_1 + h1) + h0;
+    mediump float Ln = 0.5 * (h_3 + h_1) + h_2;
+    mediump float Ls = 0.5 * (h1 + h3) + h2;
+    mediump float Lw = 0.5 * (FN(hrow)(x - 2, y - 1) + FN(hrow)(x - 2, y + 1)) + FN(hrow)(x - 2, y);
+    mediump float Le = 0.5 * (FN(hrow)(x + 2, y - 1) + FN(hrow)(x + 2, y + 1)) + FN(hrow)(x + 2, y);
+    mediump float L2 = 2.0 * L;
+    mediump float tn = TAP(x, y - 1), ts = TAP(x, y + 1), tw = TAP(x - 1, y), te = TAP(x + 1, y);
+    mediump float ne = tn * L2 / (EPS + L + Ln);
+    mediump float se = ts * L2 / (EPS + L + Ls);
+    mediump float we = tw * L2 / (EPS + L + Lw);
+    mediump float ee = te * L2 / (EPS + L + Le);
+    mediump float g = vh * 0.5 * (we + ee) + (1.0 - vh) * 0.5 * (ne + se);
+    return clamp(g, 0.0, 1.0);
+}
+#undef FN
+#undef TAP
+#define FN(n) n##_E
+#define TAP TE
+
+float FN(hpV)(int x, int y) { float d = TAP(x, y - 2) + TAP(x, y + 2) - 2.0 * TAP(x, y); return d * d; }
+float FN(hpH)(int x, int y) { float d = TAP(x - 2, y) + TAP(x + 2, y) - 2.0 * TAP(x, y); return d * d; }
+
+// Ratio-corrected, V/H-discriminated green at an R/B site. The five 3x3
+// low-passes share row sums h(x', y') = .5 T(x'-1) + T(x') + .5 T(x'+1):
+// 13 row sums instead of 45 separate taps (Adreno ALU).
+mediump float FN(hrow)(int x, int y) {
+    mediump float a = TAP(x - 1, y), b = TAP(x + 1, y), c = TAP(x, y);
+    return 0.5 * (a + b) + c;
+}
+float FN(edgeGreen)(int x, int y) {
+    float vs = max(1e-10, FN(hpV)(x, y - 1) + FN(hpV)(x, y) + FN(hpV)(x, y + 1));
+    float hs = max(1e-10, FN(hpH)(x - 1, y) + FN(hpH)(x, y) + FN(hpH)(x + 1, y));
+    // Direction statistic in fp32 (squared second differences of dark
+    // frames underflow half); low-passes and ratios in mediump: fp16 on
+    // GPUs that have it (Adreno/Mali double rate), fp32 elsewhere. The
+    // result is stored as half anyway; prototype: no metric change.
+    mediump float vh = vs / (vs + hs);
+    mediump float h_3 = FN(hrow)(x, y - 3), h_2 = FN(hrow)(x, y - 2), h_1 = FN(hrow)(x, y - 1);
+    mediump float h0 = FN(hrow)(x, y), h1 = FN(hrow)(x, y + 1), h2 = FN(hrow)(x, y + 2), h3 = FN(hrow)(x, y + 3);
+    mediump float L = 0.5 * (h_1 + h1) + h0;
+    mediump float Ln = 0.5 * (h_3 + h_1) + h_2;
+    mediump float Ls = 0.5 * (h1 + h3) + h2;
+    mediump float Lw = 0.5 * (FN(hrow)(x - 2, y - 1) + FN(hrow)(x - 2, y + 1)) + FN(hrow)(x - 2, y);
+    mediump float Le = 0.5 * (FN(hrow)(x + 2, y - 1) + FN(hrow)(x + 2, y + 1)) + FN(hrow)(x + 2, y);
+    mediump float L2 = 2.0 * L;
+    mediump float tn = TAP(x, y - 1), ts = TAP(x, y + 1), tw = TAP(x - 1, y), te = TAP(x + 1, y);
+    mediump float ne = tn * L2 / (EPS + L + Ln);
+    mediump float se = ts * L2 / (EPS + L + Ls);
+    mediump float we = tw * L2 / (EPS + L + Lw);
+    mediump float ee = te * L2 / (EPS + L + Le);
+    mediump float g = vh * 0.5 * (we + ee) + (1.0 - vh) * 0.5 * (ne + se);
+    return clamp(g, 0.0, 1.0);
+}
+#undef FN
+#undef TAP
+
+bool isGreen(ivec2 s) {
+    ivec2 p = s + u.cOrigin;
+    int q = ((p.y & 1) << 1) | (p.x & 1);
+    return q == u.cChans.y || q == u.cChans.z;
+}
+bool isRed(ivec2 s) {
+    ivec2 p = s + u.cOrigin;
+    return (((p.y & 1) << 1) | (p.x & 1)) == u.cChans.x;
+}
+
+// One cell pixel: green (ge for R/B, raw for G), diff plane on downscale
+// takes. Straight-line (no break/continue) so every window index folds.
+#define PIX_BODY(SUF) \
+float pix##SUF(int dx, int dy) { \
+    ivec2 s = cS + ivec2(dx, dy); \
+    float c = T##SUF(dx, dy); \
+    float g = c; \
+    if (!isGreen(s)) { \
+        g = edgeGreen_##SUF(dx, dy); \
+        if (any(notEqual(u.cDims, u.oDims)) && s.x < u.cDims.x && s.y < u.cDims.y) { \
+            int qw = (u.cDims.x + 1) / 2, qh = (u.cDims.y + 1) / 2; \
+            float gh = unpackHalf2x16(packHalf2x16(vec2(g, 0.0))).x; \
+            greenWords[qw * u.cDims.y + (isRed(s) ? 0 : 1) * qw * qh + (s.y >> 1) * qw + (s.x >> 1)] = floatBitsToUint(c - gh); \
+        } \
+    } \
+    return g; \
+}
+// Writes the green words (both rows) and, on downscale takes, the diff planes.
+#define CELL_BODY(SUF) \
+PIX_BODY(SUF) \
+vec4 cell##SUF() { \
+    int gw = (u.cDims.x + 1) / 2; \
+    float a0 = pix##SUF(0, 0); \
+    float b0 = pix##SUF(1, 0); \
+    if (cS.x + 1 >= u.cDims.x) b0 = a0; \
+    greenWords[cS.y * gw + cS.x / 2] = packHalf2x16(vec2(a0, b0)); \
+    float a1 = a0, b1 = b0; \
+    if (cS.y + 1 < u.cDims.y) { \
+        a1 = pix##SUF(0, 1); \
+        b1 = pix##SUF(1, 1); \
+        if (cS.x + 1 >= u.cDims.x) b1 = a1; \
+        greenWords[(cS.y + 1) * gw + cS.x / 2] = packHalf2x16(vec2(a1, b1)); \
+    } \
+    return vec4(a0, b0, a1, b1); \
+}
+CELL_BODY(I)
+CELL_BODY(E)
+
+// ---- colour-moire guard input (vf_dg_moire area pass reads it) ----
+// Per 8x8 px block (4x4 cells): sums of R, g4 at R, B, g4 at B over its
+// interior cells, and a flag from the block's top-left cell: the colour
+// ratio rho = (c + nf) / (g4 + nf) at its R and B sites deviates from the 4
+// same-colour sites at +-2, gated by luma detail finer than the R/B lattice
+// (|ge - g4| / cell level). Computed here from the register window (a
+// separate pass re-read the whole CFA: +6.6 ms at 1440p on Mali-G615) and
+// reduced per block in shared memory. Two words per block: (R, g4R) with g4R
+// negated when flagged, (B, g4B); plane after the green plane (and after the
+// diff planes on downscale takes). Border / unaligned cells add nothing
+// (their blocks keep a neutral ratio). Prototype: tools/dualgreen-proto
+// guard.py guard_blockN (B 8, T 0.08).
+const float MO_NF = 0.002;
+const float MO_H = 0.1;
+const float MO_T = 0.08;
+float moG4(int x, int y) { return 0.25 * ((TI(x, y - 1) + TI(x, y + 1)) + (TI(x - 1, y) + TI(x + 1, y))); }
+float moRho(int x, int y) { return (TI(x, y) + MO_NF) / (moG4(x, y) + MO_NF); }
+float moLap(int x, int y) {
+    return abs(moRho(x, y) - 0.25 * ((moRho(x, y - 2) + moRho(x, y + 2)) + (moRho(x - 2, y) + moRho(x + 2, y))));
+}
+// (X0,Y0) / (X1,Y1): this cell's R/B sites (literal per branch: static window
+// indices); ge0 / ge1 their DualGreen values. Returns (R, g4R, B, g4B).
+vec4 moSums(int X0, int Y0, int X1, int Y1, float ge0, float ge1, bool tl, out bool flag) {
+    float c0 = TI(X0, Y0), g0 = moG4(X0, Y0);
+    float c1 = TI(X1, Y1), g1 = moG4(X1, Y1);
+    flag = false;
+    if (tl) {
+        float lvl = 0.25 * ((TI(0, 0) + TI(1, 0)) + (TI(0, 1) + TI(1, 1))) + 0.002;
+        float hf = (abs(ge0 - g0) + abs(ge1 - g1)) / lvl;
+        flag = (moLap(X0, Y0) + moLap(X1, Y1)) * hf / (hf + MO_H) > MO_T;
+    }
+    return isRed(cS + ivec2(X0, Y0)) ? vec4(c0, g0, c1, g1) : vec4(c1, g1, c0, g0);
+}
+shared vec4 moS[16][16];
+void moireReduce(vec4 sums, bool flag) {
+    ivec2 l = ivec2(gl_LocalInvocationID.xy);
+    moS[l.y][l.x] = sums;
+    barrier();
+    if (((l.x | l.y) & 3) != 0) return;
+    vec4 t = vec4(0.0);
+    [[unroll]] for (int k = 0; k < 16; ++k) t += moS[l.y + (k >> 2)][l.x + (k & 3)];
+    ivec2 b = ivec2(gl_WorkGroupID.xy) * (DG_CELLS / 4) + (l >> 2);
+    int bw = (u.cDims.x + 7) / 8, bh = (u.cDims.y + 7) / 8;
+    if (b.x >= bw || b.y >= bh) return;
+    int qw = (u.cDims.x + 1) / 2, qh = (u.cDims.y + 1) / 2;
+    int at = qw * u.cDims.y + (any(notEqual(u.cDims, u.oDims)) ? 2 * qw * qh : 0) + 2 * (b.y * bw + b.x);
+    greenWords[at] = packHalf2x16(vec2(t.x, flag ? -max(t.y, 1e-4) : t.y));
+    greenWords[at + 1] = packHalf2x16(t.zw);
+}
+
+// DG_PATH 3: a 1D dispatch over border cells only (the host computes the
+// same count with egBorderCells). Cell rows [0, 2) and [yb, cellsY) are
+// full width; rows in between hold columns [0, 2) and [xr, cellsX). xr / yb
+// are the first cells whose window leaves the crop (interior test below).
+ivec2 borderCell(int i) {
+    int cellsX = (u.cDims.x + 1) / 2, cellsY = (u.cDims.y + 1) / 2;
+    int xr = max(2, (u.cDims.x - 4) / 2), yb = max(2, (u.cDims.y - 3) / 2);
+    int top = 2 * cellsX;
+    if (i < top) return ivec2(i % cellsX, i / cellsX);
+    i -= top;
+    int mid = yb - 2, side = 2 + cellsX - xr;
+    if (i < mid * side) { int r = i / side, k = i % side; return ivec2(k < 2 ? k : xr + k - 2, 2 + r); }
+    i -= mid * side;
+    return ivec2(i % cellsX, yb + i / cellsX);
+}
+
+void main() {
+    if (DG_PATH == 3) {
+        int i = int(gl_WorkGroupID.x) * (DG_CELLS * DG_CELLS) + int(gl_LocalInvocationIndex);
+        int cellsX = (u.cDims.x + 1) / 2, cellsY = (u.cDims.y + 1) / 2;
+        int xr = max(2, (u.cDims.x - 4) / 2), yb = max(2, (u.cDims.y - 3) / 2);
+        if (i >= 2 * cellsX + (yb - 2) * (2 + cellsX - xr) + (cellsY - yb) * cellsX) return;
+        cS = borderCell(i) * 2;
+    } else {
+        cS = ivec2(gl_GlobalInvocationID.xy) * 2;
+    }
+    bool valid = cS.x < u.cDims.x && cS.y < u.cDims.y;
+    // Interior: whole window inside the crop and word aligned (even sensor x
+    // origin + even pitch; the usual centred crop). Else per-tap mirrored loads.
+    bool interior = valid && cS.x >= 4 && cS.x + 5 < u.cDims.x && cS.y >= 3 && cS.y + 4 < u.cDims.y
+        && ((u.cOrigin.x & 1) == 0) && ((u.cPitch & 1) == 0);
+    if (DG_PATH == 3) {
+        // Border list: green only (no block reduction, no barrier here).
+        if (valid && !interior) cellE();
+        return;
+    }
+    // Paths 0 / 1: every invocation reaches the block reduction's barrier.
+    vec4 ms = vec4(0.0);
+    bool flag = false;
+    if (interior) {
+        [[unroll]] for (int k = 0; k < 4; ++k) {
+            ivec2 p = cS + ivec2(k & 1, k >> 1) + u.cOrigin;
+            int q = ((p.y & 1) << 1) | (p.x & 1);
+            kNB[k] = vec2(u.cInvRange[q], u.cNormBias[q]);
+        }
+        // Cell (0,0) green => R/B on the anti-diagonal (uniform per take).
+        bool anti = isGreen(cS);
+        [[unroll]] for (int r = 0; r < 8; ++r) {
+            uint w0 = uint((cS.y + r - 3 + u.cOrigin.y) * u.cPitch + (cS.x - 4 + u.cOrigin.x)) >> 1u;
+            [[unroll]] for (int k = 0; k < 5; ++k)
+                if (k >= (anti ? LO_A[r] : LO[r]) && k <= (anti ? HI_A[r] : HI[r])) W[r][k] = codes[w0 + uint(k)];
+        }
+        vec4 gg = cellI();
+        bool tl = ((gl_LocalInvocationID.x | gl_LocalInvocationID.y) & 3u) == 0u;
+        ms = anti ? moSums(1, 0, 0, 1, gg.y, gg.z, tl, flag) : moSums(0, 0, 1, 1, gg.x, gg.w, tl, flag);
+    } else if (DG_PATH == 0 && valid) {
+        cellE();
+    }
+    moireReduce(ms, flag);
+}

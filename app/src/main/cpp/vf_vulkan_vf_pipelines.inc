@@ -1,4 +1,6 @@
 #include "vf_mhc_green_spv.h"
+#include "vf_dualgreen_spv.h"
+#include "vf_dg_moire_spv.h"
 // Sampled-image twin of createPipeline: binding 0 is the R16 raw sampler,
 // bindings 1-3 (storage output, shading sampler, LUT) match the buffer
 // pipeline so push packing and the export path are shared.
@@ -1036,6 +1038,30 @@ bool createFusedPipeline(Context* ctx, const uint32_t* code, size_t words) {
             ctx->fusedPathPipelines[path - 1] = VK_NULL_HANDLE;
         }
     }
+    // DualGreen variants of the fused kernel: same module, DG_DELTA (constant
+    // 1) set. Paths as above; [all-path] uses every bit. Optional: a failure
+    // leaves dgReady false (MHC green path, unchanged).
+    bool dgOk = true;
+    {
+        const int32_t vals[2] = {0, kDualGreenBits};
+        VkSpecializationMapEntry e1{1, sizeof(int32_t), sizeof(int32_t)};
+        VkSpecializationInfo spec{1, &e1, sizeof(vals), vals};
+        pipeInfo.stage.pSpecializationInfo = &spec;
+        dgOk = vkCreateComputePipelines(ctx->device, pipelineCacheFor(ctx), 1, &pipeInfo, nullptr,
+                                        &ctx->dgFusedPipeline) == VK_SUCCESS;
+        if (!dgOk) ctx->dgFusedPipeline = VK_NULL_HANDLE;
+        for (int path = 1; path <= 3 && dgOk; ++path) {
+            const int32_t pv[2] = {path, path == 2 ? (kDualGreenBits & 6) : (kDualGreenBits & 5)};
+            VkSpecializationMapEntry entries[2] = {{0, 0, sizeof(int32_t)}, {1, sizeof(int32_t), sizeof(int32_t)}};
+            VkSpecializationInfo ps{2, entries, sizeof(pv), pv};
+            pipeInfo.stage.pSpecializationInfo = &ps;
+            if (ctx->fusedPathPipelines[path - 1] != VK_NULL_HANDLE &&
+                vkCreateComputePipelines(ctx->device, pipelineCacheFor(ctx), 1, &pipeInfo, nullptr,
+                                         &ctx->dgFusedPathPipelines[path - 1]) != VK_SUCCESS) {
+                ctx->dgFusedPathPipelines[path - 1] = VK_NULL_HANDLE;
+            }
+        }
+    }
     pipeInfo.stage.pSpecializationInfo = nullptr;
     vkDestroyShaderModule(ctx->device, module, nullptr);
     // Field A/B switch: debug.rawlens.fusedpath=0 binds the all-path
@@ -1073,6 +1099,50 @@ bool createFusedPipeline(Context* ctx, const uint32_t* code, size_t words) {
     r=vkCreateComputePipelines(ctx->device,pipelineCacheFor(ctx),1,&pipeInfo,nullptr,&ctx->fusedGreenPipeline);
     vkDestroyShaderModule(ctx->device,module,nullptr);
     if(r!=VK_SUCCESS) return false;
+    // DualGreen prepass (same layout): [0] all cells, [1] interior, [2] border.
+    if (dgOk) {
+        modInfo.codeSize = sizeof(kDualGreenSpv);
+        modInfo.pCode = kDualGreenSpv;
+        if (vkCreateShaderModule(ctx->device, &modInfo, nullptr, &module) == VK_SUCCESS) {
+            pipeInfo.stage.module = module;
+            const int32_t paths[3] = {0, 1, 3};
+            for (int i = 0; i < 3; ++i) {
+                VkSpecializationMapEntry entry{0, 0, sizeof(int32_t)};
+                VkSpecializationInfo spec{1, &entry, sizeof(int32_t), &paths[i]};
+                pipeInfo.stage.pSpecializationInfo = &spec;
+                if (vkCreateComputePipelines(ctx->device, pipelineCacheFor(ctx), 1, &pipeInfo, nullptr,
+                                             &ctx->dgGreenPipes[i]) != VK_SUCCESS) {
+                    ctx->dgGreenPipes[i] = VK_NULL_HANDLE;
+                }
+            }
+            pipeInfo.stage.pSpecializationInfo = nullptr;
+            vkDestroyShaderModule(ctx->device, module, nullptr);
+        }
+        // Colour-moire guard area pass (same layout).
+        modInfo.codeSize = sizeof(kDgMoireSpv);
+        modInfo.pCode = kDgMoireSpv;
+        if (vkCreateShaderModule(ctx->device, &modInfo, nullptr, &module) == VK_SUCCESS) {
+            pipeInfo.stage.module = module;
+            pipeInfo.stage.pSpecializationInfo = nullptr;
+            if (vkCreateComputePipelines(ctx->device, pipelineCacheFor(ctx), 1, &pipeInfo, nullptr,
+                                         &ctx->dgMoirePipe) != VK_SUCCESS) ctx->dgMoirePipe = VK_NULL_HANDLE;
+            vkDestroyShaderModule(ctx->device, module, nullptr);
+        }
+        // The fused DG variants read the guard plane (bit 2): all three passes
+        // or none (MHC green, unchanged).
+        ctx->dgReady = ctx->dgGreenPipes[0] != VK_NULL_HANDLE && ctx->dgFusedPipeline != VK_NULL_HANDLE
+            && ctx->dgMoirePipe != VK_NULL_HANDLE;
+    }
+    {
+        char prop[PROP_VALUE_MAX] = {0};
+        gDualGreenProp = (__system_property_get("debug.rawlens.dualgreen", prop) > 0) ? atoi(prop) : -1;
+    }
+    LOGI("vf-vk: DualGreen demosaic %s (green %d/%d/%d fused %d paths %d/%d/%d moire %d prop=%d)",
+         ctx->dgReady ? "available" : "UNAVAILABLE, MHC green only",
+         ctx->dgGreenPipes[0] != VK_NULL_HANDLE, ctx->dgGreenPipes[1] != VK_NULL_HANDLE, ctx->dgGreenPipes[2] != VK_NULL_HANDLE,
+         ctx->dgFusedPipeline != VK_NULL_HANDLE, ctx->dgFusedPathPipelines[0] != VK_NULL_HANDLE,
+         ctx->dgFusedPathPipelines[1] != VK_NULL_HANDLE, ctx->dgFusedPathPipelines[2] != VK_NULL_HANDLE,
+         ctx->dgMoirePipe != VK_NULL_HANDLE, gDualGreenProp);
     savePipelineCache(ctx);
     VkDescriptorPoolSize poolSizes[2]{};
     poolSizes[0].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -1282,9 +1352,15 @@ bool ensureShadeSampler(Context* ctx) {
 
 // Green plane (packed half pairs) plus, on downscale takes, vf_mhc_green's
 // two quarter-res float32 colour-difference planes (R, B) right after it.
-bool ensureFusedGreen(Context* ctx,int slot,int width,int height,bool diffPlanes) {
+// DualGreen takes add its delta plane (qw * qh words) after the two diff
+// planes, so the diff-plane space is always reserved then (fixed offset).
+bool ensureFusedGreen(Context* ctx,int slot,int width,int height,bool diffPlanes,bool dualGreen) {
     const VkDeviceSize qw=(VkDeviceSize(width)+1)/2, qh=(VkDeviceSize(height)+1)/2;
-    const VkDeviceSize bytes=(qw*VkDeviceSize(height)+(diffPlanes ? 2*qw*qh : 0))*4;
+    // DualGreen: + moire detect and guard planes, 2 words per 8x8 px block
+    // each (vf_dg_moire.comp).
+    const VkDeviceSize bw=(VkDeviceSize(width)+7)/8, bh=(VkDeviceSize(height)+7)/8;
+    const VkDeviceSize bytes=(qw*VkDeviceSize(height)+(diffPlanes ? 2*qw*qh : 0)
+        +(dualGreen ? 4*bw*bh : 0))*4;
     if(ctx->fusedGreenBufs[slot]!=VK_NULL_HANDLE && ctx->fusedGreenBytes[slot]==bytes) return true;
     if(ctx->fusedGreenBufs[slot]!=VK_NULL_HANDLE) vkDestroyBuffer(ctx->device,ctx->fusedGreenBufs[slot],nullptr);
     if(ctx->fusedGreenMems[slot]!=VK_NULL_HANDLE) vkFreeMemory(ctx->device,ctx->fusedGreenMems[slot],nullptr);

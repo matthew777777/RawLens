@@ -323,6 +323,12 @@ void destroyFused(Context* ctx) {
     }
     if(ctx->fusedGreenPipeline!=VK_NULL_HANDLE) vkDestroyPipeline(ctx->device,ctx->fusedGreenPipeline,nullptr);
     ctx->fusedGreenPipeline=VK_NULL_HANDLE;
+    for (VkPipeline* p : {&ctx->dgGreenPipes[0], &ctx->dgGreenPipes[1], &ctx->dgGreenPipes[2], &ctx->dgMoirePipe, &ctx->dgFusedPipeline,
+                          &ctx->dgFusedPathPipelines[0], &ctx->dgFusedPathPipelines[1], &ctx->dgFusedPathPipelines[2]}) {
+        if (*p != VK_NULL_HANDLE) vkDestroyPipeline(ctx->device, *p, nullptr);
+        *p = VK_NULL_HANDLE;
+    }
+    ctx->dgReady = false; ctx->dgLogged = -1;
     if (ctx->fusedPipeline != VK_NULL_HANDLE) vkDestroyPipeline(ctx->device, ctx->fusedPipeline, nullptr);
     if (ctx->fusedQueries != VK_NULL_HANDLE) vkDestroyQueryPool(ctx->device, ctx->fusedQueries, nullptr);
     ctx->fusedQueries = VK_NULL_HANDLE;

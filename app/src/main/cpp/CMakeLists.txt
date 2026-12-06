@@ -554,7 +554,21 @@ add_custom_command(OUTPUT "${MHC_GREEN_GENERATED}/vf_mhc_green_spv.h"
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/mhc-highlights/embed_spirv.py" "${MHC_GREEN_GENERATED}/vf_mhc_green.spv" "${MHC_GREEN_GENERATED}/vf_mhc_green_spv.h"
     DEPENDS "${MHC_GREEN_SOURCE}" "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/mhc-highlights/embed_spirv.py"
     VERBATIM)
-add_custom_target(rawLensMhcGreenSpirv DEPENDS "${MHC_GREEN_GENERATED}/vf_mhc_green_spv.h")
+# DualGreen video demosaic prepass (vf_dualgreen.comp), same recipe.
+set(DUALGREEN_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../assets/shaders/vf/vf_dualgreen.comp")
+add_custom_command(OUTPUT "${MHC_GREEN_GENERATED}/vf_dualgreen_spv.h"
+    COMMAND "${GLSLC}" --target-env=vulkan1.1 -fshader-stage=compute "${DUALGREEN_SOURCE}" -o "${MHC_GREEN_GENERATED}/vf_dualgreen.spv"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/mhc-highlights/embed_spirv.py" "${MHC_GREEN_GENERATED}/vf_dualgreen.spv" "${MHC_GREEN_GENERATED}/vf_dualgreen_spv.h" kDualGreenSpv
+    DEPENDS "${DUALGREEN_SOURCE}" "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/mhc-highlights/embed_spirv.py"
+    VERBATIM)
+# DualGreen colour-moire guard area pass (vf_dg_moire.comp), same recipe.
+set(DG_MOIRE_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../assets/shaders/vf/vf_dg_moire.comp")
+add_custom_command(OUTPUT "${MHC_GREEN_GENERATED}/vf_dg_moire_spv.h"
+    COMMAND "${GLSLC}" --target-env=vulkan1.1 -fshader-stage=compute "${DG_MOIRE_SOURCE}" -o "${MHC_GREEN_GENERATED}/vf_dg_moire.spv"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/mhc-highlights/embed_spirv.py" "${MHC_GREEN_GENERATED}/vf_dg_moire.spv" "${MHC_GREEN_GENERATED}/vf_dg_moire_spv.h" kDgMoireSpv
+    DEPENDS "${DG_MOIRE_SOURCE}" "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/mhc-highlights/embed_spirv.py"
+    VERBATIM)
+add_custom_target(rawLensMhcGreenSpirv DEPENDS "${MHC_GREEN_GENERATED}/vf_mhc_green_spv.h" "${MHC_GREEN_GENERATED}/vf_dualgreen_spv.h" "${MHC_GREEN_GENERATED}/vf_dg_moire_spv.h")
 foreach(_mhc_target rawLensVfEgl rawLensDualRaw)
     add_dependencies(${_mhc_target} rawLensMhcGreenSpirv)
     target_include_directories(${_mhc_target} PRIVATE "${MHC_GREEN_GENERATED}")

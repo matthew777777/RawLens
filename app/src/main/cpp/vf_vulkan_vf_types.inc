@@ -101,6 +101,20 @@ static std::mutex vkMutex;
 // dispatch width (pixels per invocation). Empty = embedded shader, 2 px.
 static std::vector<uint32_t> gFusedGreenOverride;
 static uint32_t gFusedGreenPixels = 2;
+// DualGreen demosaic for the fused record path (VfVideoGrade.setDualGreenNative,
+// from the Encoded Video demosaic setting). debug.rawlens.dualgreen=0/1
+// overrides it for field A/B (read at fused init).
+static bool gDualGreen = false;
+// 4:2:2 chroma for the fused record pass (APV takes, VfVideoGrade.setChroma422Native):
+// sets FusedParams sDims.w bit 4; HEVC takes keep 4:2:0.
+static bool gChroma422 = false;
+static int gDualGreenProp = -1;
+// DG_DELTA spec value for the fused pass: bit 0 = 1:1 takes (4K, open gate)
+// add the delta plane; bit 1 = downscale takes (1080p, 1440p) whose green
+// plane holds the DualGreen luma (vf_dualgreen always writes it so there):
+// both bits are required together, never configurable apart. Bit 2: the
+// colour-moire guard (vf_dg_moire), part of DualGreen.
+static constexpr int kDualGreenBits = 7;
 // GPU timing for the fused record submit: 3 timestamps per slot (start,
 // after green prepass, after main kernel). On by default (field logs, see
 // docs/refactor/shader-optimization/catalog.md "Field testing"); results
@@ -543,6 +557,15 @@ struct Context {
     int fusedLogPath = -1, fusedLogDims[4] = {0, 0, 0, 0};
     int fusedPathOverride = -1;   // debug.rawlens.fusedpath (0 = all-path), read at init
     VkPipeline fusedGreenPipeline = VK_NULL_HANDLE;
+    // DualGreen video demosaic (vf_dualgreen prepass + vf_mhcyuv DG_DELTA).
+    // Optional: any creation failure leaves dgReady false and takes keep the
+    // vf_mhc_green path. dgGreenPipes: [0] all cells, [1] interior, [2] border.
+    VkPipeline dgGreenPipes[3] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VkPipeline dgMoirePipe = VK_NULL_HANDLE;   // vf_dg_moire area pass
+    VkPipeline dgFusedPipeline = VK_NULL_HANDLE;
+    VkPipeline dgFusedPathPipelines[3] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+    bool dgReady = false;
+    int dgLogged = -1;   // last DualGreen/MHC choice logged (one line per change)
     VkBuffer fusedGreenBufs[3] = {VK_NULL_HANDLE,VK_NULL_HANDLE,VK_NULL_HANDLE};
     VkDeviceMemory fusedGreenMems[3] = {VK_NULL_HANDLE,VK_NULL_HANDLE,VK_NULL_HANDLE};
     VkDeviceSize fusedGreenBytes[3] = {0,0,0};

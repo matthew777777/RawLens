@@ -140,7 +140,10 @@ class EncodedVideoRecordDeviceTest {
             rec.preferMhc = fused
             rec.videoDemosaic = if (fused) VideoDemosaic.MHC else VideoDemosaic.SUPER
             if (singleMode) {
-                rec.videoDemosaic = VideoDemosaic.MHC
+                // -e demosaic MHC|DUALGREEN (default MHC).
+                rec.videoDemosaic = VideoDemosaic.fromPreference(args.getString("demosaic") ?: VideoDemosaic.MHC.name)
+                // -e crop OPEN_GATE|WIDE_16_9 (default 16:9).
+                args.getString("crop")?.let { c -> rec.recordingCrop = VideoCrop.entries.first { it.name == c } }
                 rec.recordingProfile = EncodedVideoProfile.fromName(args.getString("profile") ?: EncodedVideoProfile.ACES.name)
                 args.getString("recordLutPath")?.let { path ->
                     rec.recordLut = File(path).reader().use { CubeLut.parse(it) }
