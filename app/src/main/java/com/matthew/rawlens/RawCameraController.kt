@@ -1017,6 +1017,7 @@ class RawCameraController(
             }
             try {
                 val callback = deviceCallback(generation)
+                LensShadingAuto.currentCamera = openCameraId
                 PackageSpoof.cameraManager(context, cameraManager).openCamera(openCameraId, callback, cameraHandler)
                 pendingDeviceOpen = callback
             } catch (failure: IllegalArgumentException) {

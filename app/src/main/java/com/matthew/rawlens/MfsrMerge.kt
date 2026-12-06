@@ -351,17 +351,23 @@ internal object MfsrMerge {
      * gain(B), same LensShadingModel.gainAt the still path uses. Identity
      * when the map is already applied.
      */
+    /** [runEngine] shadingGeo: RAW buffer origin on the sensor and binning scale for the shading map. */
+    internal fun shadingGeometry(m: RawFrameMetadata, w: Int, h: Int): FloatArray {
+        val (ox, oy) = RawPreDemosaicPipeline.shadingOrigin(m)
+        return floatArrayOf(ox.toFloat(), oy.toFloat(), RawPreDemosaicPipeline.shadingScale(m, w, h))
+    }
+
     internal fun applyShadingAfterMerge(
         rgb: java.nio.FloatBuffer, w: Int, h: Int, model: LensShadingModel, scale: Int = 1,
-        highlightWb: FloatArray? = null, white: Float = 1f
+        highlightWb: FloatArray? = null, white: Float = 1f, originX: Int = 0, originY: Int = 0
     ) {
         if (model.alreadyApplied) return
         ShardWorkers.forEachShard(h) { y0, y1 ->
             for (y in y0 until y1) for (x in 0 until w) {
                 val i = 3 * (y * w + x)
                 // 2x output: the map is in sensor pixels, sample it at the source position.
-                val sx = x / scale
-                val sy = y / scale
+                val sx = originX + x / scale
+                val sy = originY + y / scale
                 val gG = 0.5f * (model.gainAt(sx, sy, CfaColor.GREEN, 0) + model.gainAt(sx, sy, CfaColor.GREEN, 1))
                 shadePixel(rgb, i, model.gainAt(sx, sy, CfaColor.RED), gG, model.gainAt(sx, sy, CfaColor.BLUE), highlightWb, white)
             }
@@ -644,7 +650,9 @@ internal object MfsrMerge {
         /** Value accessors (engine rows coordinates, normalised) of two more frames, for HotPixels.confirm. */
         verifiers: List<(Int, Int) -> Float> = emptyList(),
         /** Per-comparison gain to the reference's exposure ([exposureGains]); null = all frames at one exposure. */
-        exposureGains: FloatArray? = null
+        exposureGains: FloatArray? = null,
+        /** RAW buffer -> sensor for [shading]: origin x, y and binning scale ([shadingGeometry]). */
+        shadingGeo: FloatArray = floatArrayOf(0f, 0f, 1f)
     ): EngineOut? {
         val count = decoders.size
         // MFSR resolution (viewfinder round button, like LK-R): 2x super-resolution
@@ -863,7 +871,9 @@ internal object MfsrMerge {
             rgb.rewind()
             shading?.let { model ->
                 val t0 = SystemClock.elapsedRealtime()
-                applyShadingAfterMerge(rgb.asFloatBuffer(), outW, outH, model, scale)
+                // Buffer origin on the sensor + binning scale (white / uneven corners on cropped or binned RAW).
+                val k = shadingGeo[2] / scale
+                applyShadingMapped(rgb.asFloatBuffer(), outW, outH, model, shadingGeo[0].toInt(), shadingGeo[1].toInt(), k, k)
                 rgb.rewind()
                 Log.i(LOG_TAG, "sharp merge lens shading after merge in ${SystemClock.elapsedRealtime() - t0} ms")
             }
