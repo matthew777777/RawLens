@@ -152,6 +152,11 @@ internal data class PendingHdrFrame(val image: Image, val result: TotalCaptureRe
 // Future SR hook: reintroduce RawSuperResolutionFrame/Capture (burst frame
 // ownership + planner decision) here when SR returns.
 
+/** Calibration frames per exposure ([HotPixelMap.Calibrator] votes need >= 75 % of them). */
+private const val FRAMES_PER_PHASE = 8
+/** Median gyro rate above which a burst counts as handheld (tripod bursts stay near 0). */
+private const val HANDHELD_RAD_PER_S = 0.003f
+
 class RawCameraController(
     private val context: Context,
     private val viewfinder: AutoFitSurfaceView,
@@ -1662,6 +1667,7 @@ class RawCameraController(
                 RawImageOwnership.adopt(image, reader) {
                     cameraHandler.post { closeRetiredRawReaders() }
                 }
+                patchHotPixelsOnArrival(image)
                 // Histogram delivery follows RAW arrival, independent of ZSL pairing
                 // and capture/save state. VF-only repeating frames are useful too.
                 val mergeQuiet = MergeGpuQuiet.active
@@ -2785,6 +2791,7 @@ class RawCameraController(
     }
 
     init {
+        HotPixelMap.init(context)
         // LK-R selected from a previous session: build its pipelines now, not on the first shutter.
         if (initialMfsrSettings.enabled && initialMfsrSettings.engine == MfsrEngine.LKR) LkrMerge.prewarm(context)
         rawViewfinder?.onBlackMismatch = { cameraHandler.post { autoPackedForBlackMismatch() } }
@@ -4033,7 +4040,13 @@ class RawCameraController(
      * DNGs from the live Images, so those bursts are not staged.
      */
     private fun mergeInputs(selected: List<BufferedRawFrame>, keepSourceBurst: Boolean, outputScale: Int = 1): MergeInputs =
-        MergeInputs(context, selected, mergeInputStager.takeUnless { keepSourceBurst }, outputScale, photoBinner()) {
+        MergeInputs(context, selected, mergeInputStager.takeUnless { keepSourceBurst }, outputScale, photoBinner(),
+            HotPixelBurst(
+                key = { v -> hotPixelKey(v.format, v.width, v.height) },
+                period = { v -> hotPixelPeriod(v.width, v.height) },
+                // Hand shake moves the scene against the sensor; a tripod burst cannot tell a tiny light from a defect.
+                handheld = selected.map { it.motionRadiansPerSecond }.sorted()[selected.size / 2] > HANDHELD_RAD_PER_S,
+            )) {
             cameraHandler.post {
                 pendingFrameSaveCount.addAndGet(-selected.size)
                 closeRetiredRawReaders()
@@ -7463,6 +7476,7 @@ class RawCameraController(
         val shadingModes = characteristics?.get(
             CameraCharacteristics.STATISTICS_INFO_AVAILABLE_LENS_SHADING_MAP_MODES
         ) ?: intArrayOf()
+        requestHotPixelMap(builder)
         if (!shadingModes.contains(CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON)) return
         try {
             builder.set(
@@ -7474,6 +7488,148 @@ class RawCameraController(
             // capture and report the missing correction metadata at the save boundary.
             Log.w(LOG_TAG, "Lens-shading map request rejected", failure)
         }
+    }
+
+    /** Layer 1 of [HotPixelMap]: the HAL's own defect list (free; empty on many phones). */
+    private fun requestHotPixelMap(builder: CaptureRequest.Builder) {
+        val modes = characteristics?.get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_HOT_PIXEL_MAP_MODES)
+            ?: booleanArrayOf()
+        if (!modes.contains(true)) return
+        try {
+            builder.set(CaptureRequest.STATISTICS_HOT_PIXEL_MAP_MODE, true)
+        } catch (failure: IllegalArgumentException) {
+            Log.w(LOG_TAG, "Hot-pixel map request rejected", failure)
+        }
+    }
+
+    /** [HotPixelMap] key of this route for one RAW frame shape. */
+    private fun hotPixelKey(format: Int, width: Int, height: Int): String =
+        HotPixelMap.key(selectedCameraId ?: "0", activePhysicalCameraId.takeIf { pinnedPhysicalRoute }, format, width, height)
+
+    /** Same-colour step: 4 on a full-resolution Quad-Bayer plane, else 2. */
+    private fun hotPixelPeriod(width: Int, height: Int): Int {
+        val c = characteristics ?: return 2
+        if (Build.VERSION.SDK_INT < 31) return 2
+        val factor = c.get(CameraCharacteristics.SENSOR_INFO_BINNING_FACTOR) ?: return 2
+        val max = c.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE_MAXIMUM_RESOLUTION) ?: return 2
+        val grouped = factor.width == 2 && factor.height == 2 && width * 4 / 3 > max.width * 3 / 4 &&
+            height * 4 / 3 > max.height * 3 / 4
+        return if (grouped) 4 else 2
+    }
+
+    private fun patchHotPixelsOnArrival(image: Image) {
+        hotPixelCalibration?.let { if (it.offer(image)) return }
+        // Route only: camera memory is never written (single develop patches its own copy).
+        HotPixelMap.register(image.timestamp, hotPixelKey(image.format, image.width, image.height))
+    }
+
+    // --- Layer 3: Calibrate hot pixels (Settings) ---
+    private inner class HotPixelCalibration(val onDone: (String) -> Unit) {
+        private val phases = ArrayList<Pair<Int, Long>>()
+        private var phase = 0
+        private var armedAtNs = 0L
+        private var calibrator: HotPixelMap.Calibrator? = null
+        private val found = java.util.TreeSet<Int>()
+        private var key: String? = null
+        private var width = 0
+        private var height = 0
+        private var period = 2
+        private var rejected = 0
+        private val savedIso = selectedIso
+        private val savedShutter = selectedExposureNanos
+        private val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
+        private var busy = false
+
+        fun start(): Boolean {
+            val c = characteristics ?: return false
+            val isoRange = c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) ?: return false
+            val expRange = c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return false
+            val iso = (c.get(CameraCharacteristics.SENSOR_MAX_ANALOG_SENSITIVITY) ?: isoRange.upper)
+                .coerceIn(isoRange.lower, isoRange.upper)
+            // Night handheld exposure, then the longest the stream allows (up to 1 s): warm pixels grow with time.
+            phases += iso to (100_000_000L).coerceIn(expRange.lower, expRange.upper)
+            phases += iso to (1_000_000_000L).coerceIn(expRange.lower, expRange.upper)
+            arm()
+            return true
+        }
+
+        private fun arm() {
+            val (iso, shutter) = phases[phase]
+            selectedIso = iso
+            selectedExposureNanos = shutter
+            updateRepeatingRequest(preserveRawZslBuffer = false)
+            armedAtNs = SystemClock.elapsedRealtimeNanos() + 3 * shutter + 600_000_000L
+            calibrator = null
+            onState("HOT PIXELS: KEEP LENS COVERED ${phase + 1}/${phases.size}")
+        }
+
+        /** True when the frame was used for calibration. */
+        fun offer(image: Image): Boolean {
+            if (SystemClock.elapsedRealtimeNanos() < armedAtNs || busy) return false
+            val c = characteristics ?: return false
+            if (key == null) {
+                key = hotPixelKey(image.format, image.width, image.height)
+                width = image.width; height = image.height
+                period = hotPixelPeriod(width, height)
+            }
+            if (image.width != width || image.height != height) return false
+            val codes = HotPixelMap.unpack(RawImageView.of(image)) ?: return false
+            val black = c.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)
+                ?.let { p -> (0 until 4).map { p.getOffsetForIndex(it % 2, it / 2) }.average().toFloat() } ?: 0f
+            val white = (c.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL) ?: 1023).toFloat()
+            // RAW10/12 streams can report a 16-bit-scaled level: scale it to the plane's bits.
+            val bits = PackedRawFormat.ofInt(image.format)?.bitsPerPixel
+            val (b, w) = if (bits != null && white > (1 shl bits)) {
+                val scale = ((1 shl bits) - 1) / white
+                black * scale to ((1 shl bits) - 1).toFloat()
+            } else black to white
+            val cal = calibrator ?: HotPixelMap.Calibrator(width, height, period, b, w).also { calibrator = it }
+            busy = true
+            worker.execute {
+                val reason = cal.add(codes, dark = true)
+                cameraHandler.post { onAnalyzed(cal, reason) }
+            }
+            return true
+        }
+
+        private fun onAnalyzed(cal: HotPixelMap.Calibrator, reason: String?) {
+            busy = false
+            if (hotPixelCalibration !== this) return
+            if (reason != null) {
+                if (++rejected >= 3) return finish("HOT PIXELS: ${reason.uppercase()} — COVER THE LENS AND RETRY", save = false)
+                return
+            }
+            if (cal.frames < FRAMES_PER_PHASE) return
+            found += cal.result().asIterable()
+            if (++phase < phases.size) arm() else finish("", save = true)
+        }
+
+        fun finish(message: String, save: Boolean) {
+            hotPixelCalibration = null
+            worker.shutdown()
+            selectedIso = savedIso
+            selectedExposureNanos = savedShutter
+            updateRepeatingRequest(preserveRawZslBuffer = false)
+            val k = key
+            val text = if (save && k != null) {
+                // Redo replaces the map (burst-learned points come back on their own).
+                HotPixelMap.merge(k, width, height, period, found.toIntArray(), replace = true)
+                "HOT PIXELS: ${found.size} SAVED FOR THIS LENS"
+            } else message.ifEmpty { "HOT PIXELS: CANCELLED" }
+            onState(text)
+            onDone(text)
+        }
+    }
+
+    @Volatile private var hotPixelCalibration: HotPixelCalibration? = null
+
+    /** Settings > Calibrate hot pixels: dark bursts at two exposures for the current lens and RAW mode. */
+    fun calibrateHotPixels(onDone: (String) -> Unit) {
+        if (!isOnCameraThread()) { cameraHandler.post { calibrateHotPixels(onDone) }; return }
+        if (hotPixelCalibration != null) return
+        val run = HotPixelCalibration(onDone)
+        hotPixelCalibration = run
+        if (!run.start()) { hotPixelCalibration = null; onDone("HOT PIXELS: CAMERA NOT READY") }
     }
 
     private fun updateDynamicExposureFromMetering(meteredIso: Int, meteredShutter: Long) {
@@ -9593,6 +9749,7 @@ class RawCameraController(
         try {
             val image = reader.acquireNextImage() ?: return
             RawImageOwnership.adopt(image, reader) { cameraHandler.post { closeRetiredRawReaders() } }
+            patchHotPixelsOnArrival(image)
             Log.i(LOG_TAG, "Full-size RAW image ${image.width}x${image.height} ts=${image.timestamp}")
             if (activeFramesRemaining.get() <= 0) {
                 RawImageOwnership.release(image)

@@ -220,6 +220,31 @@ class RawDevelopmentCoordinator(context: Context) {
         allowOutputFusion: Boolean = true,
         consume: (SceneLinearGpuFrame) -> T
     ): T {
+        // Hot pixels: develop from one patched native copy; the camera plane (and DNG) stay untouched.
+        val geometry0 = metadata.bufferGeometry as? RawBufferGeometry.Supported
+        val clean = runCatching {
+            HotPixelMap.cleanCopy(
+                rawPlane, metadata.rawImageFormat, metadata.imageWidth, metadata.imageHeight,
+                metadata.rawPlaneRowStride ?: return@runCatching null, metadata.rawPlanePixelStride ?: 0,
+                metadata.timestampNanos, metadata.hotPixels,
+                geometry0?.sensorOriginX ?: 0, geometry0?.sensorOriginY ?: 0, if (metadata.quadBayer) 4 else 2)
+        }.getOrNull()
+        if (clean == null) return developUnpatched(rawPlane, metadata, settings, fusedOutputSettings, allowOutputFusion, consume)
+        Log.i(LOG_TAG, "single-frame hot pixels patched: ${clean.patched}")
+        return clean.use {
+            developUnpatched(it.buffer, metadata.copy(hotPixels = emptyList()), settings, fusedOutputSettings,
+                allowOutputFusion, consume)
+        }
+    }
+
+    private fun <T> developUnpatched(
+        rawPlane: ByteBuffer,
+        metadata: RawFrameMetadata,
+        settings: RawDevelopmentSettings,
+        fusedOutputSettings: JpegOutputSettings?,
+        allowOutputFusion: Boolean,
+        consume: (SceneLinearGpuFrame) -> T
+    ): T {
         fusedOutputSettings?.let { amaze.chromaCleanup = it.chromaCleanup }
         MemoryLeakDiagnostics.stillCapture()
         val startedAt = SystemClock.elapsedRealtime()
