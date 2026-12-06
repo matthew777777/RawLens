@@ -39,18 +39,25 @@ import java.util.concurrent.atomic.AtomicLong
 
 /** Encoded-video demosaic choices. Still-photo RCD is independent. */
 enum class VideoDemosaic(val label: String) {
+    /**
+     * Default. Ratio-corrected V/H green (vf_dualgreen) + bilinear colour
+     * differences + colour-moire guard (vf_dg_moire); the native side runs
+     * MHC wherever its pipelines are unavailable.
+     */
+    DUALGREEN("DualGreen"),
     MHC("MHC"),
     SUPER("Super pixel");
 
     fun next(): VideoDemosaic = when (this) {
+        DUALGREEN -> MHC
         MHC -> SUPER
-        SUPER -> MHC
+        SUPER -> DUALGREEN
     }
 
     companion object {
-        /** Retired RCD selections and unknown values migrate to MHC. */
+        /** No choice saved, unknown values and retired RCD use the default, DualGreen. */
         fun fromPreference(value: String?): VideoDemosaic =
-            entries.firstOrNull { it.name == value } ?: MHC
+            entries.firstOrNull { it.name == value } ?: DUALGREEN
     }
 }
 
@@ -238,14 +245,20 @@ class EncodedVideoRecorder internal constructor(
      */
     var preferMhc: Boolean = true
     /**
-     * Demosaic backend for the take (default [VideoDemosaic.MHC]).
+     * Demosaic backend for the take (default [VideoDemosaic.DUALGREEN]).
      * Decided at take start like [recordingProfile]; the Video tab applies
      * to the next take. MHC initialization failure falls back to superpixel.
      */
-    @Volatile var videoDemosaic: VideoDemosaic = VideoDemosaic.MHC
+    @Volatile var videoDemosaic: VideoDemosaic = VideoDemosaic.DUALGREEN
 
     /** Encoded-video codec for the take: HEVC (MediaCodec) or APV (our Vulkan encoder). */
     @Volatile var videoCodec: VideoCodec = VideoCodec.HEVC
+
+    /** HEVC 10-bit Master take: [bitrate] is the Master rate, not clamped to the advertised cap. */
+    @Volatile var masterBitrate: Boolean = false
+
+    /** User picked 8-bit HEVC: skip the 10-bit rungs, go straight to the SDR/EGL encoder. */
+    @Volatile var force8Bit: Boolean = false
 
     /** APV fixed-QP quality preset (APV takes only). */
     @Volatile var apvQuality: ApvVideoEncoder.Quality = ApvVideoEncoder.Quality.HIGH
@@ -512,6 +525,10 @@ class EncodedVideoRecorder internal constructor(
     private val fusedCount = AtomicInteger(0)
     /** Session demosaic path (decided in start; fused unless unavailable). */
     private var useFused = false
+    /** Fused take runs DualGreen (native confirmed), else MHC. */
+    private var fusedDualGreen = false
+    /** This take's staging is P210 (true 4:2:2 for our APV encoder). */
+    private var chroma422 = false
     @Volatile private var gpuSessionPinned = false
     @Volatile private var heatThermalStatus: Int = 0
     @Volatile private var heatDegraded: Boolean = false
@@ -855,6 +872,7 @@ class EncodedVideoRecorder internal constructor(
         // with grade init). Failure is never fatal: the take falls back
         // to the superpixel path below.
         useFused = false
+        fusedDualGreen = false
         fusedCount.set(0)
         publicPhotoRcdFrames.set(0)
         fun tryInitFused(): Boolean {
@@ -868,6 +886,14 @@ class EncodedVideoRecorder internal constructor(
                 val fusedspv = appContext.assets.open(asset).use { it.readBytes() }
                 if (VfVideoGrade.initFusedYuvNative(fusedspv) == VfVulkan.OK) {
                     useFused = true
+                    // DualGreen rides the same fused path; the native side
+                    // keeps MHC green where its pipelines are unavailable.
+                    val wantDg = videoDemosaic == VideoDemosaic.DUALGREEN
+                    val dg = try { VfVideoGrade.setDualGreenNative(wantDg) } catch (e: LinkageError) { 0 }
+                    fusedDualGreen = dg == 1
+                    Log.i(TAG, "record demosaic ${if (dg == 1) "DualGreen" else "MHC"} (requested ${videoDemosaic.label})")
+                    if (wantDg && dg != 1) Log.w(TAG, "DualGreen requested but unavailable " +
+                        "(pipelines not ready or debug.rawlens.dualgreen=0); recording MHC")
                     true
                 } else {
                     Log.w(TAG, "fused init failed; superpixel fallback")
@@ -908,7 +934,7 @@ class EncodedVideoRecorder internal constructor(
         Log.i(
             TAG, "demosaic path=" + when {
                 photoRcdRenderer != null -> "public-photo-rcd-validation"
-                useFused -> "fused-mhcyuv"
+                useFused -> if (fusedDualGreen) "fused-dualgreen" else "fused-mhcyuv"
                 else -> "superpixel-fallback"
             }
         )
@@ -1474,7 +1500,7 @@ class EncodedVideoRecorder internal constructor(
             profile = outputProfile.name,
             demosaic = when {
                 photoRcdRenderer != null -> "PHOTO_RCD_VALIDATION"
-                useFused -> "MHC"
+                useFused -> if (fusedDualGreen) "DUALGREEN" else "MHC"
                 else -> "SUPER"
             },
             outputFps = muxedFps(

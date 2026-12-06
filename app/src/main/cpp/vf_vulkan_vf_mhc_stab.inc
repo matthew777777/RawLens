@@ -248,6 +248,23 @@ Java_com_matthew_rawlens_VfVideoGrade_setFusedGreenOverrideNative(JNIEnv* env, j
     return VFVK_OK;
 }
 
+// Encoded Video demosaic setting: DualGreen on/off for following fused
+// submits (no-op on devices where the DualGreen pipelines failed: MHC).
+// Returns 1 when DualGreen will run, 0 otherwise.
+extern "C" JNIEXPORT jint JNICALL
+Java_com_matthew_rawlens_VfVideoGrade_setDualGreenNative(JNIEnv*, jobject, jboolean on) {
+    const std::lock_guard<std::mutex> vkGuard(vkMutex);
+    gDualGreen = on == JNI_TRUE;
+    const bool ready = g != nullptr && g->dgReady;
+    return (ready && (gDualGreenProp >= 0 ? gDualGreenProp != 0 : gDualGreen)) ? 1 : 0;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_matthew_rawlens_VfVideoGrade_setChroma422Native(JNIEnv*, jobject, jboolean on) {
+    const std::lock_guard<std::mutex> vkGuard(vkMutex);
+    gChroma422 = on == JNI_TRUE;
+}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_com_matthew_rawlens_VfVideoGrade_initFusedYuvNative(JNIEnv* env, jobject, jbyteArray spv) {
     const std::lock_guard<std::mutex> vkGuard(vkMutex);
@@ -405,7 +422,12 @@ Java_com_matthew_rawlens_VfVideoGrade_fusedYuvSubmitNative(
         if (r != VFVK_OK) return (r == -20) ? -20 : -r;
     }
     const bool diffPlanes = params.cDims[0] != params.oDims[0] || params.cDims[1] != params.oDims[1];
-    if(!ensureFusedGreen(g,slot,params.cDims[0],params.cDims[1],diffPlanes)) return -VFVK_DEVICE_FAILED;
+    const bool dualGreen = g->dgReady && (gDualGreenProp >= 0 ? gDualGreenProp != 0 : gDualGreen);
+    if (int(dualGreen) != g->dgLogged) {
+        LOGI("vf-vk: record demosaic %s", dualGreen ? "DualGreen" : "MHC (coherent green)");
+        g->dgLogged = int(dualGreen);
+    }
+    if(!ensureFusedGreen(g,slot,params.cDims[0],params.cDims[1],diffPlanes,dualGreen)) return -VFVK_DEVICE_FAILED;
     // Params in (per-slot coherent SSBO; flush for good measure).
     memcpy(g->fusedParamMaps[slot], &params, sizeof(params));
     {
@@ -549,10 +571,43 @@ Java_com_matthew_rawlens_VfVideoGrade_fusedYuvSubmitNative(
     }
     vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,
                            g->fusedPipelineLayout,0,1,&g->fusedSets[slot],0,nullptr);
-    vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,g->fusedGreenPipeline);
-    // vf_mhc_green: 16x16 invocations, 2 pixels of one row each.
-    const uint32_t greenSpan = 16u * gFusedGreenPixels;
-    vkCmdDispatch(cmd,(uint32_t(params.cDims[0])+greenSpan-1)/greenSpan,(uint32_t(params.cDims[1])+15)/16,1);
+    if (dualGreen) {
+        // vf_dualgreen: one 2x2 cell per invocation, 8x8 groups (16x16 px).
+        // Interior pipeline + compact border dispatch when the window path
+        // applies (even sensor-x origin and pitch, >= 5 cells per axis);
+        // else the all-cells pipeline. Same counts as the shader's borderCell.
+        const int cw = params.cDims[0], ch = params.cDims[1];
+        const int cellsX = (cw + 1) / 2, cellsY = (ch + 1) / 2;
+        const bool split = g->dgGreenPipes[1] != VK_NULL_HANDLE && g->dgGreenPipes[2] != VK_NULL_HANDLE &&
+            (params.cOrigin[0] & 1) == 0 && (params.cPitch & 1) == 0 && cellsX >= 5 && cellsY >= 5;
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, split ? g->dgGreenPipes[1] : g->dgGreenPipes[0]);
+        const uint32_t span = 16u;   // vf_dualgreen: 8x8 cells = 16x16 px per group
+        vkCmdDispatch(cmd, (uint32_t(cw) + span - 1) / span, (uint32_t(ch) + span - 1) / span, 1);
+        if (split) {
+            const int xr = std::max(2, (cw - 4) / 2), yb = std::max(2, (ch - 3) / 2);
+            const uint32_t border = uint32_t(2 * cellsX + (yb - 2) * (2 + cellsX - xr) + (cellsY - yb) * cellsX);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g->dgGreenPipes[2]);
+            vkCmdDispatch(cmd, (border + 63) / 64, 1, 1);
+        }
+        // Colour-moire guard area pass on 8x8 px blocks (16x16 blocks per
+        // group); vf_dualgreen wrote its per-block input.
+        const uint32_t blocksX = uint32_t(cw + 7) / 8, blocksY = uint32_t(ch + 7) / 8;
+        VkBufferMemoryBarrier mb{};
+        mb.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        mb.srcQueueFamilyIndex = mb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        mb.buffer = g->fusedGreenBufs[slot]; mb.offset = 0; mb.size = VK_WHOLE_SIZE;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0, 0, nullptr, 1, &mb, 0, nullptr);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g->dgMoirePipe);
+        vkCmdDispatch(cmd, (blocksX + 15) / 16, (blocksY + 15) / 16, 1);
+    } else {
+        vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,g->fusedGreenPipeline);
+        // vf_mhc_green: 16x16 invocations, 2 pixels of one row each.
+        const uint32_t greenSpan = 16u * gFusedGreenPixels;
+        vkCmdDispatch(cmd,(uint32_t(params.cDims[0])+greenSpan-1)/greenSpan,(uint32_t(params.cDims[1])+15)/16,1);
+    }
     VkBufferMemoryBarrier greenBarrier{};
     greenBarrier.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
     greenBarrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;greenBarrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
@@ -583,7 +638,25 @@ Java_com_matthew_rawlens_VfVideoGrade_fusedYuvSubmitNative(
             near(float(params.cDims[1]) / float(params.oDims[1]))) fusedPipe = g->fusedPathPipelines[1];
     }
     if (g->fusedPathOverride == 0) { fusedPipe = g->fusedPipeline; borderPipe = VK_NULL_HANDLE; }
-    const int pathUsed = fusedPipe == g->fusedPathPipelines[0] ? 1 : fusedPipe == g->fusedPathPipelines[1] ? 2 : 0;
+    if (dualGreen) {
+        // Same take-shape choice, DualGreen twin (each falls back to the
+        // DualGreen all-path pipeline; never to a non-DualGreen kernel,
+        // which would ignore the delta plane).
+        auto twin = [&](VkPipeline p) -> VkPipeline {
+            for (int i = 0; i < 3; ++i)
+                if (p == g->fusedPathPipelines[i] && p != VK_NULL_HANDLE) return g->dgFusedPathPipelines[i];
+            return g->dgFusedPipeline;
+        };
+        VkPipeline f = twin(fusedPipe);
+        VkPipeline b = borderPipe != VK_NULL_HANDLE ? twin(borderPipe) : VK_NULL_HANDLE;
+        if (f == VK_NULL_HANDLE || (borderPipe != VK_NULL_HANDLE && (b == VK_NULL_HANDLE || b == g->dgFusedPipeline))) {
+            f = g->dgFusedPipeline; b = VK_NULL_HANDLE;
+        }
+        if (f == g->dgFusedPipeline) b = VK_NULL_HANDLE;   // all-path covers the border itself
+        fusedPipe = f; borderPipe = b;
+    }
+    const int pathUsed = (fusedPipe == g->fusedPathPipelines[0] || fusedPipe == g->dgFusedPathPipelines[0]) ? 1
+        : (fusedPipe == g->fusedPathPipelines[1] || fusedPipe == g->dgFusedPathPipelines[1]) ? 2 : 0;
     if (pathUsed != g->fusedLogPath || params.cDims[0] != g->fusedLogDims[0] || params.oDims[0] != g->fusedLogDims[2]) {
         g->fusedLogN = 0; g->fusedLogGreen = g->fusedLogMain = g->fusedLogGreenMax = g->fusedLogMainMax = 0;
     }

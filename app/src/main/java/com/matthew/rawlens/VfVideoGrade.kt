@@ -456,6 +456,13 @@ internal object VfVideoGrade {
     external fun initFusedYuvNative(spv: ByteArray): Int
 
     /**
+     * DualGreen video demosaic on/off for following fused submits. Returns 1
+     * when DualGreen will run, 0 when MHC green runs (off, or this GPU could
+     * not build the DualGreen pipelines). debug.rawlens.dualgreen=0/1 overrides.
+     */
+    external fun setDualGreenNative(on: Boolean): Int
+
+    /**
      * Test-only A/B hook: the next [initFusedYuvNative] builds its green
      * prepass from [spv] dispatched at [pixelsPerInvocation] (2 or 8 pixels
      * per invocation). null restores the embedded one (2).

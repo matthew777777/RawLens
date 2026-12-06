@@ -25,17 +25,16 @@ class DemosaicBackendTest {
         assertEquals(JpegDemosaic.RCD, JpegOutputSettings().copy(demosaic = JpegDemosaic.RCD).demosaic)
     }
 
-    @Test fun videoDemosaicDefaultsToMhc() {
-        assertEquals(VideoDemosaic.MHC, VideoDemosaic.fromPreference(null))
-        assertEquals(VideoDemosaic.MHC, VideoDemosaic.fromPreference("BOGUS"))
-    }
-
-    @Test fun videoDemosaicRoundTripsAndRetiredRcdMigrates() {
-        assertEquals(VideoDemosaic.MHC, VideoDemosaic.fromPreference("RCD"))
-        assertEquals(listOf(VideoDemosaic.MHC, VideoDemosaic.SUPER), VideoDemosaic.entries.toList())
+    @Test fun videoDemosaicDefaultsToDualGreen() {
+        assertEquals(VideoDemosaic.DUALGREEN, VideoDemosaic.fromPreference(null))
+        assertEquals(VideoDemosaic.DUALGREEN, VideoDemosaic.fromPreference("BOGUS"))
+        assertEquals(VideoDemosaic.DUALGREEN, VideoDemosaic.fromPreference("RCD"))
+        assertEquals(listOf(VideoDemosaic.DUALGREEN, VideoDemosaic.MHC, VideoDemosaic.SUPER), VideoDemosaic.entries.toList())
         assertEquals(VideoDemosaic.MHC, VideoDemosaic.fromPreference("MHC"))
+        assertEquals(VideoDemosaic.DUALGREEN, VideoDemosaic.fromPreference("DUALGREEN"))
+        assertEquals(VideoDemosaic.MHC, VideoDemosaic.DUALGREEN.next())
         assertEquals(VideoDemosaic.SUPER, VideoDemosaic.MHC.next())
-        assertEquals(VideoDemosaic.MHC, VideoDemosaic.SUPER.next())
+        assertEquals(VideoDemosaic.DUALGREEN, VideoDemosaic.SUPER.next())
         assertEquals(VideoDemosaic.SUPER, VideoDemosaic.fromPreference("SUPER"))
     }
 

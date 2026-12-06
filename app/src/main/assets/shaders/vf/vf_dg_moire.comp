@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// DualGreen colour-moire guard, area pass. DualGreen builds colour by
+// bilinear colour differences (vf_mhcyuv dgRgb); on fine repeating detail
+// above the R/B sampling rate those alias into colour moire. The guard pulls
+// such areas to their neighbourhood colour ratio at unchanged luma;
+// everything else is untouched (k = 1). Works on 8x8 px blocks.
+//
+// Input: per block (R, g4R) with g4R negated when flagged, (B, g4B), which
+// vf_dualgreen writes from its register window (detector there).
+// Output per block (one invocation each, 16x16 blocks per group):
+//   k      = 1 / (1 + (2 * density)^2), density = flagged share of the 7x7
+//            blocks around (moire covers an area; a lone edge is a thin
+//            line and stays below it, so edges keep their colour)
+//   mR, mB = ratio of means over the 3x3 blocks (a mean of ratios
+//            over-saturates; real colour keeps its ratio)
+//   -> 2 words: packHalf2x16(mR, mB), packHalf2x16(k, 0)
+// Planes (after the green plane, and after the diff planes on downscale
+// takes): input (2 * bw * bh words) | guard (2 * bw * bh words),
+// bw = (cDims.x + 7) / 8, bh = (cDims.y + 7) / 8 blocks.
+// Prototype and numbers: tools/dualgreen-proto/guard.py (guard_blockN B 8,
+// T 0.08, rb 3, rc 1: chroma 33.39/32.44 dB, panel moire 13.0, false colour
+// 2.55 vs MHC 33.23/32.13, 25.6, 6.1).
+//
+// Regenerate the SPIR-V with:
+//   glslangValidator -V --target-env vulkan1.1 vf_dg_moire.comp -o vf_dg_moire.spv
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(binding = 5) buffer Green { uint greenWords[]; };
+struct FusedParams {
+    ivec2 cDims;
+    ivec2 cOrigin;
+    ivec4 cChans;
+    vec4 cNormBias;
+    vec4 cInvRange;
+    int cPitch;
+    float gBrill;
+    ivec2 oDims;
+    vec4 gGains;
+    vec4 gCcmR;
+    vec4 gCcmG;
+    vec4 gCcmB;
+    vec4 gMisc;
+    ivec4 sDims;
+    vec4 sActive;
+};
+layout(binding = 2) readonly buffer Fused { FusedParams u; };
+
+const float NF = 0.002;
+const int RB = 3;            // density window radius (7x7 blocks)
+const int RC = 1;            // colour window radius (3x3 blocks)
+const int TS = 16 + 2 * RB;  // 22
+
+int moireBase() {
+    int qw = (u.cDims.x + 1) / 2, qh = (u.cDims.y + 1) / 2;
+    return qw * u.cDims.y + (any(notEqual(u.cDims, u.oDims)) ? 2 * qw * qh : 0);
+}
+
+// ------------------------------------------------------------------ area
+shared vec4 tV[TS][TS];      // (R, g4R, B, g4B)
+shared float tF[TS][TS];     // flag
+shared vec4 hV[16 + 2 * RC][16];   // row sums over RC (only the rows the RC column pass reads)
+// Shared total 15.7 KB: within Vulkan's guaranteed 16 KB on every device.
+shared float hF[TS][16];     // row sums over RB
+
+void areaMain() {
+    int bw = (u.cDims.x + 7) / 8, bh = (u.cDims.y + 7) / 8;
+    int inBase = moireBase(), outBase = inBase + 2 * bw * bh;
+    ivec2 g0 = ivec2(gl_WorkGroupID.xy) * 16 - RB;
+    int li = int(gl_LocalInvocationIndex);
+    // Tile + apron, edge-replicated (blocks clamped into the grid).
+    [[unroll]] for (int j = 0; j < (TS * TS + 255) / 256; ++j) {
+        int i = li + 256 * j;
+        if (i >= TS * TS) break;
+        ivec2 t = ivec2(i % TS, i / TS);
+        ivec2 c = clamp(g0 + t, ivec2(0), ivec2(bw - 1, bh - 1));
+        int at = inBase + 2 * (c.y * bw + c.x);
+        vec2 a = unpackHalf2x16(greenWords[at]);
+        vec2 b = unpackHalf2x16(greenWords[at + 1]);
+        tV[t.y][t.x] = vec4(a.x, abs(a.y), b);
+        tF[t.y][t.x] = (a.y < 0.0) ? 1.0 : 0.0;
+    }
+    barrier();
+    ivec2 l = ivec2(gl_LocalInvocationID.xy);
+    [[unroll]] for (int j = 0; j < 2; ++j) {
+        int r = l.y + 16 * j;
+        if (r >= TS) break;
+        vec4 sv = vec4(0.0); float sf = 0.0;
+        [[unroll]] for (int d = -RB; d <= RB; ++d) {
+            sf += tF[r][l.x + RB + d];
+            if (d >= -RC && d <= RC) sv += tV[r][l.x + RB + d];
+        }
+        hF[r][l.x] = sf;
+        if (r >= RB - RC && r < RB + 16 + RC) hV[r - (RB - RC)][l.x] = sv;
+    }
+    barrier();
+    ivec2 blk = ivec2(gl_GlobalInvocationID.xy);
+    if (blk.x >= bw || blk.y >= bh) return;
+    vec4 sv = vec4(0.0); float sf = 0.0;
+    [[unroll]] for (int d = -RB; d <= RB; ++d) {
+        sf += hF[l.y + RB + d][l.x];
+        if (d >= -RC && d <= RC) sv += hV[l.y + RC + d][l.x];
+    }
+    const float nC = float((2 * RC + 1) * (2 * RC + 1)) * 16.0;   // 16 sites per block
+    float dens = sf * (1.0 / float((2 * RB + 1) * (2 * RB + 1)));
+    float k = 1.0 / (1.0 + 4.0 * dens * dens);
+    vec2 m = (sv.xz + nC * NF) / (sv.yw + nC * NF);
+    int at = outBase + 2 * (blk.y * bw + blk.x);
+    greenWords[at] = packHalf2x16(m);
+    greenWords[at + 1] = packHalf2x16(vec2(k, 0.0));
+}
+
+void main() { areaMain(); }
