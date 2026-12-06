@@ -221,6 +221,51 @@ internal class PhotoSettingsTab(
             })
             kit.content.addView(kit.sectionDesc("Strength of the camera's lens-shading (vignetting) map for photos, DNGs, the viewfinder and video. 100% = as the phone reports it, 0% = off. Lower it if the centre of a plain wall looks darker than the corners: some phones already correct the RAW and still report a full map. Below or above 100%, DNGs are written by RawLens' own DNG writer with the adjusted GainMap."))
         }
+        kit.content.addView(kit.sectionTitle("Hot pixels"))
+        kit.content.addView(SettingsSwitch(activity).apply {
+            text = "Remove hot pixels in merges"
+            setTextColor(activity.getColor(R.color.text_primary))
+            isChecked = host.lensPreferences().getBoolean(HotPixelMap.MERGE_PREFERENCE_KEY, HotPixelMap.MERGE_DEFAULT)
+            setOnCheckedChangeListener { _, enabled ->
+                host.lensPreferences().edit().putBoolean(HotPixelMap.MERGE_PREFERENCE_KEY, enabled).apply()
+                HotPixelMap.mergeFix = enabled
+                host.setStatus(if (enabled) "MERGE HOT PIXEL FIX ON" else "MERGE HOT PIXEL FIX OFF")
+            }
+        })
+        kit.content.addView(kit.sectionDesc("Bright single-colour dots that sit at the same spot in every photo. Merges (HDR+, MFSR, LK-R) find them in each burst and remove them, merged DNGs included. Single-frame photos and the viewfinder are cleaned with the saved map below; single-frame DNGs always keep the sensor's original pixels."))
+        val calibrate = Button(activity)
+        fun refreshCalibrate() {
+            val n = HotPixelMap.savedCount()
+            calibrate.text = if (n == 0) "Calibrate hot pixels" else "Redo hot-pixel calibration ($n saved)"
+        }
+        refreshCalibrate()
+        calibrate.setOnClickListener {
+            android.app.AlertDialog.Builder(activity)
+                .setTitle("Calibrate hot pixels")
+                .setMessage("Cover this lens completely (finger, then a dark cloth) and keep it covered for about 20 seconds. Repeat on each lens and RAW mode you use.")
+                .setPositiveButton("Start") { _, _ ->
+                    calibrate.isEnabled = false
+                    host.controller.calibrateHotPixels { message ->
+                        activity.runOnUiThread {
+                            calibrate.isEnabled = true
+                            refreshCalibrate()
+                            host.setStatus(message)
+                        }
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+        kit.content.addView(calibrate)
+        kit.content.addView(Button(activity).apply {
+            text = "Clear hot-pixel maps"
+            setOnClickListener {
+                val removed = HotPixelMap.clearAll()
+                refreshCalibrate()
+                host.setStatus("HOT PIXEL MAPS CLEARED ($removed)")
+            }
+        })
+        kit.content.addView(kit.sectionDesc("Calibration takes dark RAW bursts at two exposures and saves a map for the current lens and RAW mode; merges also add pixels they find in two handheld bursts. Clear removes every saved map."))
         kit.content.addView(kit.sectionTitle("File format"))
         kit.content.addView(Button(activity).apply {
             fun refresh() {

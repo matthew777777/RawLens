@@ -171,14 +171,25 @@ internal object MergeInputStaging {
  * ([onCameraBuffersReturned]) and the merge reads the native copies.
  * [release] is idempotent and frees whichever form the inputs ended in.
  */
+/** Route of one merge burst for [HotPixelMap]: map key and same-colour step per frame shape. */
+internal class HotPixelBurst(
+    val key: (RawImageView) -> String,
+    val period: (RawImageView) -> Int,
+    /** Gyro saw hand shake: burst-learned pixels may join the saved map. */
+    val handheld: Boolean,
+)
+
 internal class MergeInputs(
     context: Context,
     private val selected: List<BufferedRawFrame>,
     stager: ExecutorService?,
     outputScale: Int = 1,
     binning: ((RawImageView) -> RawImageView?)? = null,
+    /** Hot-pixel route of this burst ([HotPixelMap]); null = leave the frames as they arrived. */
+    private val hotPixels: HotPixelBurst? = null,
     private val onCameraBuffersReturned: () -> Unit,
 ) {
+    private var hotPixelsPrepared = false
     private val released = AtomicBoolean(false)
     private val cameraReturned = AtomicBoolean(false)
     private val staging: Future<List<BufferedRawFrame>>? = stager?.let {
@@ -200,8 +211,34 @@ internal class MergeInputs(
     }
 
     /** The frames to merge (staged when staging worked); waits for staging. */
-    fun frames(): List<BufferedRawFrame> =
-        staging?.let { runCatching { it.get() }.getOrNull() } ?: selected
+    fun frames(): List<BufferedRawFrame> {
+        val frames = staging?.let { runCatching { it.get() }.getOrNull() } ?: selected
+        synchronized(this) {
+            if (!hotPixelsPrepared && !released.get()) {
+                hotPixelsPrepared = true
+                hotPixels?.let { route -> runCatching { prepareHotPixels(frames, route) }
+                    .onFailure { android.util.Log.w("RawLensHotPixels", "burst hot-pixel pass failed", it) } }
+            }
+        }
+        return frames
+    }
+
+    /**
+     * Switch on: patch the saved map into the app-owned staged copies, then the burst pass finds
+     * the rest. Camera buffers are never written: an unstaged burst (low memory) stays as is.
+     */
+    private fun prepareHotPixels(frames: List<BufferedRawFrame>, route: HotPixelBurst) {
+        if (!HotPixelMap.mergeFix) return
+        if (frames.any { it.staged == null }) {
+            android.util.Log.i("RawLensHotPixels", "burst kept in camera buffers: hot-pixel pass skipped")
+            return
+        }
+        val views = frames.map { it.view() }
+        val first = views.first()
+        val key = route.key(first)
+        HotPixelMap.lookup(key)?.let { entry -> views.forEach { HotPixelMap.patch(it, entry) } }
+        HotPixelMap.learnFromBurst(views, key, route.period(first), route.handheld)
+    }
 
     fun release() {
         if (!released.compareAndSet(false, true)) return
