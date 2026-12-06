@@ -48,6 +48,7 @@ class BguViewfinder @JvmOverloads constructor(
     @Volatile private var targetLongEdge = 1080
     @Volatile private var recordMode = false
     @Volatile private var powerSave = false
+    @Volatile private var mergeLight = false
     @Volatile private var renderJpeg = true
     @Volatile private var evStrength = 1f
     @Volatile private var previewHeadroom = 1f
@@ -107,8 +108,15 @@ class BguViewfinder @JvmOverloads constructor(
         // mid-range phones at 6-11 ms stay on step-4. [guideBoost] is
         // latched with hysteresis in offer(); record/power-save and the
         // CPU guide never boost.
+        if (mergeLight) return minOf(base, VfResolution.MERGE_MAX)   // merge owns the GPU: cheap guide, no boost
         return if (!packed && guideBoost && !cpuFallback && !cpuForced && !recordMode && !powerSave)
             maxOf(base, BOOST_TARGET) else base
+    }
+
+    override fun setMergeLight(active: Boolean) {
+        if (mergeLight == active) return
+        mergeLight = active
+        Log.i(TAG, "VF merge-light ${if (active) "on (<=${VfResolution.MERGE_MAX}p guide, full rate)" else "off"}")
     }
 
     override fun setRecordMode(active: Boolean) {

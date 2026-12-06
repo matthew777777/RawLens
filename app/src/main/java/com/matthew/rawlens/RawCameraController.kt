@@ -377,6 +377,7 @@ class RawCameraController(
     private var rawReaderHasZslBudget = true
     private var previewSurface: Surface? = null
     private var vfMergeQuiet = false
+    private var vfMergeLight = false
     // Optional ISP viewfinder (Settings -> General). Keep the system preview
     // stream visible instead of rendering the RAW viewfinder.
     @Volatile private var ispPreviewAlways = false
@@ -1667,12 +1668,19 @@ class RawCameraController(
                     vfMergeQuiet = mergeQuiet
                     activeVf()?.setMonitoringSuspended(mergeQuiet || ispDisplayShown)
                 }
+                val mergeLight = MergeGpuQuiet.light
+                if (mergeLight != vfMergeLight) {
+                    vfMergeLight = mergeLight
+                    activeVf()?.setMergeLight(mergeLight)
+                }
                 refreshIspDisplay()
                 if (!mergeQuiet) {
-                characteristics?.let { publishRawScopeIfDue(image, it) }
                 val sensorResult = latestPreviewResult?.let { pinnedSensorResult(it) ?: it }
+                if (!mergeLight) {   // scopes + exposure assist pause while a merge owns the GPU (VF itself keeps running)
+                characteristics?.let { publishRawScopeIfDue(image, it) }
                 characteristics?.let { rawExposureAssist.offer(image, it, developFocusView,
                     result = meteringResults[image.timestamp] ?: latestPreviewResult, cameraId = selectedCameraId ?: "0") }
+                }
                 // The dual-RAW worker owns these allocations through Vulkan completion;
                 // don't concurrently hand the same AHB to the viewfinder GPU context.
                 if (!activeDualRaw && !ispDisplayShown) characteristics?.let {

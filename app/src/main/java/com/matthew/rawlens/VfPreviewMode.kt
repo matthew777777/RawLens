@@ -76,10 +76,14 @@ object VfResolution {
         else -> RATE_FULL_MS
     }
 
-    fun effectiveEdge(userEdge: Int, recordMode: Boolean, powerSave: Boolean): Int {
+    /** Merge-light cap ([MergeGpuQuiet.light]): VF stays at full rate while a merge owns the GPU. */
+    const val MERGE_MAX = MIN
+
+    fun effectiveEdge(userEdge: Int, recordMode: Boolean, powerSave: Boolean, mergeLight: Boolean = false): Int {
         val validatedEdge = validated(userEdge)
         return when {
             recordMode -> MIN
+            mergeLight -> minOf(validatedEdge, MERGE_MAX)
             powerSave -> minOf(validatedEdge, SAVER_MAX)
             else -> validatedEdge
         }
