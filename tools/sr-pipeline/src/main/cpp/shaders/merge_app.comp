@@ -206,10 +206,15 @@ void splat(uvec2 hr) {
 
   float ixx, ixy, iyy, det;
   {
-    float kj = mov_x / 2.0 - 0.5, ki = mov_y / 2.0 - 0.5;
+    // pad[6] != 0: one covariance from the reference (KernelNet, kn_out.comp), looked up at the output position.
+    float cx = p.pad[6] != 0u ? lr_x : mov_x, cy = p.pad[6] != 0u ? lr_y : mov_y;
+    // pad[6] == 2: the KernelNet map is on the quarter-res grid (PhotonCamera v3 layout, ceil(gw / 2) cells).
+    float cdiv = p.pad[6] == 2u ? 4.0 : 2.0;
+    uint cgw = p.pad[6] == 2u ? (gw + 1u) / 2u : gw, cgh = p.pad[6] == 2u ? (gh + 1u) / 2u : gh;
+    float kj = cx / cdiv - 0.5, ki = cy / cdiv - 0.5;
     float fx = kj - float(int(kj)), fy = ki - float(int(ki));
     uint x0 = uint(max(int(kj), 0)), y0 = uint(max(int(ki), 0));
-    uint x1 = min(x0 + 1u, gw - 1u), y1 = min(y0 + 1u, gh - 1u);
+    uint x1 = min(x0 + 1u, cgw - 1u), y1 = min(y0 + 1u, cgh - 1u);
     vec3 c = mix(mix(texelFetch(cov_, ivec2(x0, y0), 0).xyz, texelFetch(cov_, ivec2(x1, y0), 0).xyz, fx),
                  mix(texelFetch(cov_, ivec2(x0, y1), 0).xyz, texelFetch(cov_, ivec2(x1, y1), 0).xyz, fx), fy);
     det = c.x * c.z - c.y * c.y;

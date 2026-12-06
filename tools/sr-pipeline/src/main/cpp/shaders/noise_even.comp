@@ -39,6 +39,12 @@ struct HmsrPush {
   uint pad[21];
 };
 layout(push_constant) uniform Push { HmsrPush p; };
+// Grid (MobileMerge, pad[20] != 0): a 2D dispatch whose rows hold pad[20] items each and pad[19] items in all,
+// so every invocation takes at most one item: no second grid-stride pass and no gl_NumWorkGroups. On the
+// S26 Ultra (Adreno 840) the 1D grid-stride loop wrote only its first 65535 x 256 items at 2x (black below).
+// pad[20] == 0: the 1D grid-stride loop as before.
+#define SRP_FIRST (p.pad[20] != 0u ? gl_GlobalInvocationID.x + gl_WorkGroupID.y * p.pad[20] : gl_GlobalInvocationID.x)
+#define SRP_STRIDE (p.pad[20] != 0u ? p.pad[19] : gl_NumWorkGroups.x * 256u)
 
 #ifndef SRP_BDA
 layout(set = 0, binding = 0) readonly buffer In { float in_[]; };
@@ -73,8 +79,7 @@ void main() {
   float nb = uintBitsToFloat(p.pad[5]);
   int R = int(p.pad[6]);
   float rangeScale = uintBitsToFloat(p.pad[7]);
-  for (uint id = gl_GlobalInvocationID.x; id < p.pixelCount;
-       id += gl_NumWorkGroups.x * gl_WorkGroupSize.x) {
+  for (uint id = SRP_FIRST; id < p.pixelCount; id += SRP_STRIDE) {
     vec3 c = vec3(in_[id * 3u], in_[id * 3u + 1u], in_[id * 3u + 2u]);
     uint y = id / W, x = id % W;
     // Output pixel centre on the guide grid (half-rate bayer grid, offset).

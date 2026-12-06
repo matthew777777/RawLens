@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #version 450
+// srp:half - the build also compiles <name>_h.spv with -DSRP_HALF (fp16 storage, MobileMerge: alignment pyramid,
+// grey temp and colour difference in fp16 since 2026-12-04, SRP_HALF_PYR=0 = fp32).
+#ifdef SRP_HALF
+#define SRP_R r16f
+#else
+#define SRP_R r32f
+#endif
 // grey_fir.comp on images (same terms, same order, circular border).
 // mode 0: horizontal, raw image -> tmp image. mode 1: vertical, tmp image ->
 // pyramid level 0 image, written with the aligner's circular padding
@@ -13,7 +20,7 @@ struct HmsrPush {
 };
 layout(push_constant) uniform Push { HmsrPush p; };
 layout(set = 0, binding = 0) uniform highp sampler2D in_;
-layout(set = 0, binding = 1, r32f) uniform writeonly highp image2D out_;
+layout(set = 0, binding = 1, SRP_R) uniform writeonly highp image2D out_;
 float at(ivec2 q) { return texelFetch(in_, q, 0).x; }
 void main() {
   const int w = int(p.width), h = int(p.height), R = int(p.pad[0]);

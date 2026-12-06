@@ -54,7 +54,11 @@ layout(set = 0, binding = 7) buffer FitDiagonal { uint diagonal_[]; }; // cSE, c
 const float OMEGA = 2.0, DELTA = 1.0, CLIP = 0.95;
 const float KAPPA = 4.0, T1 = 3.0, T2 = 9.0;
 const float DS_FULL = 1.0, TEXF_LO = 1.5, TEXF_HI = 3.0;
-const float TEXG_LO = 1.15, TEXG_HI = 2.3;   // texture gate: asphalt-like texture just above noise keeps the step
+const float TEXG_LO = 1.15, TEXG_HI = 2.3;
+// rawr #168 (64c2ca7): mode 1's step fades out within 2 px of a (nearly) clipped merged green (clipped greens are left out of
+// the fit, so next to a highlight it alternates green / non-green sites = a row of dots), and is bounded by REL of the pixel's
+// value plus 4 single-frame noise SDs (a very steep edge, 50:1 within 3 px, otherwise overshoots to black on every other pixel).
+const float CLIP_FADE_LO = 0.90, CLIP_FADE_HI = 0.99, STEP_REL = 0.12;   // texture gate: asphalt-like texture just above noise keeps the step
 // Zipper gate alternation ratio (mode 2): below LO untouched, above HI fully smoothed on that axis.
 const float ZIP_LO = 0.55, ZIP_HI = 0.85;
 
@@ -131,6 +135,13 @@ void main() {
     // the step now fades where the base green's 3 x 3 SD is near the noise (no structure to restore).
     float sup = clamp(ds / DS_FULL, 0.0, 1.0), tex = smoothstep(p.pad[3] != 0u ? TEXG_LO : TEXF_LO, p.pad[3] != 0u ? TEXG_HI : TEXF_HI, sd / sqrt(noiseVar(base)));
     float dg = OMEGA * (H2(center_, id).x - az + bt) / (ds + bd + DELTA) * (p.pad[3] != 0u ? sup * mix(uintBitsToFloat(p.pad[4]), 1.0, tex) : max(sup, tex));
+    if (isnan(dg) || isinf(dg)) dg = 0.0;   // before the bounds: clamp() would turn a NaN into a finite step
+    float zmax = 0.0;
+    for (int j = -2; j <= 2; ++j)
+      for (int k = -2; k <= 2; ++k) zmax = max(zmax, rgb_[pix(q + ivec2(k, j)) * 3u + 1u]);
+    dg *= 1.0 - smoothstep(CLIP_FADE_LO, CLIP_FADE_HI, zmax);
+    float lim = STEP_REL * max(z0, 0.0) + 4.0 * sqrt(max(noiseVar(z0), 1e-12));
+    dg = clamp(dg, -lim, lim);
     if (isnan(dg) || isinf(dg)) dg = 0.0;
     bg_[id] = packHalf2x16(vec2(dg, sd));
     return;

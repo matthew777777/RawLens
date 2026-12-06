@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #version 450
+// srp:half - the build also compiles <name>_h.spv with -DSRP_HALF (fp16 storage, MobileMerge: alignment pyramid,
+// grey temp and colour difference in fp16 since 2026-12-04, SRP_HALF_PYR=0 = fp32).
+#ifdef SRP_HALF
+#define SRP_R r16f
+#else
+#define SRP_R r32f
+#endif
 // Half-resolution alignment grey (HDR+ / Wronski 2019: align on the 2x2 Bayer-quad average): raw image (w x h) ->
 // finest pyramid level (tileCount x level = padded w/2 x h/2), written with the aligner's circular padding like
 // grey_fir_img mode 1. One pass replaces the two full-res FIR passes; every alignment level is 4x smaller.
@@ -12,7 +19,7 @@ struct HmsrPush {
 };
 layout(push_constant) uniform Push { HmsrPush p; };
 layout(set = 0, binding = 0) uniform highp sampler2D raw_;
-layout(set = 0, binding = 1, r32f) uniform writeonly highp image2D out_;
+layout(set = 0, binding = 1, SRP_R) uniform writeonly highp image2D out_;
 void main() {
   const ivec2 half_ = ivec2(p.width, p.height) / 2;
   ivec2 g = ivec2(gl_GlobalInvocationID.xy);

@@ -8,7 +8,8 @@
 #define SRP_R r32f
 #define SRP_RGBA rgba32f
 #endif
-// Uploaded frame buffer -> R32F image (every later stage samples it).
+// Uploaded frame buffer -> R32F image (every later stage samples it). The fp16 twin (_h) takes the upload as
+// packed fp16 too (two pixels per word, rounded on the CPU): half the upload buffer, same values as rounding here.
 layout(local_size_x = 16, local_size_y = 16) in;
 struct HmsrPush {
   uint width; uint height; uint pixelCount; uint tileCount;
@@ -17,10 +18,20 @@ struct HmsrPush {
   uint pad[21];
 };
 layout(push_constant) uniform Push { HmsrPush p; };
+#ifdef SRP_HALF
+// uint: packed fp16 pairs can look like float denormals, which drivers may flush to zero.
+layout(set = 0, binding = 0) readonly buffer A { uint a_[]; };
+#else
 layout(set = 0, binding = 0) readonly buffer A { float a_[]; };
+#endif
 layout(set = 0, binding = 1, SRP_R) uniform writeonly highp image2D out_;
 void main() {
   uvec2 q = gl_GlobalInvocationID.xy;
   if (any(greaterThanEqual(q, uvec2(p.width, p.height)))) return;
-  imageStore(out_, ivec2(q), vec4(a_[q.y * p.width + q.x]));
+  uint i = q.y * p.width + q.x;
+#ifdef SRP_HALF
+  imageStore(out_, ivec2(q), vec4(unpackHalf2x16(a_[i >> 1u])[i & 1u]));
+#else
+  imageStore(out_, ivec2(q), vec4(a_[i]));
+#endif
 }

@@ -288,21 +288,35 @@ Status Create(Context** out_ctx) {
   prio_info.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO_EXT;
   prio_info.globalPriority = VK_QUEUE_GLOBAL_PRIORITY_LOW_EXT;
 
+  // Optional AHardwareBuffer import (LK-R in-loop UNet: GPU pack buffers shared zero-copy with the LiteRT NPU,
+  // lkrl_gpu importAhwb). Vulkan 1.1 core covers external memory / dedicated allocation / ycbcr; needs these two.
+  std::vector<const char*> opt_exts;
+#ifdef __ANDROID__
+  if (chosen_props.apiVersion >= VK_API_VERSION_1_1) {
+    uint32_t n = 0;
+    vkEnumerateDeviceExtensionProperties(chosen, nullptr, &n, nullptr);
+    std::vector<VkExtensionProperties> all(n);
+    vkEnumerateDeviceExtensionProperties(chosen, nullptr, &n, all.data());
+    auto has = [&](const char* x) { for (const auto& e : all) if (std::strcmp(e.extensionName, x) == 0) return true; return false; };
+    if (has("VK_ANDROID_external_memory_android_hardware_buffer") && has("VK_EXT_queue_family_foreign"))
+      opt_exts = {"VK_ANDROID_external_memory_android_hardware_buffer", "VK_EXT_queue_family_foreign"};
+  }
+#endif
   VkDevice device = VK_NULL_HANDLE;
   VkResult dev_res = VK_ERROR_INITIALIZATION_FAILED;
-  if (prio_ext != nullptr) {
-    queue_info.pNext = &prio_info;
-    device_info.enabledExtensionCount = 1;
-    device_info.ppEnabledExtensionNames = &prio_ext;
+  for (int attempt = 0; attempt < 4 && dev_res != VK_SUCCESS; ++attempt) {   // drop optional parts on failure
+    const bool use_prio = prio_ext != nullptr && attempt < 2, use_opt = !opt_exts.empty() && (attempt % 2) == 0;
+    if (attempt > 0 && opt_exts.empty() && (attempt % 2) == 0) continue;
+    std::vector<const char*> on;
+    if (use_prio) on.push_back(prio_ext);
+    if (use_opt) on.insert(on.end(), opt_exts.begin(), opt_exts.end());
+    queue_info.pNext = use_prio ? &prio_info : nullptr;
+    device_info.enabledExtensionCount = uint32_t(on.size());
+    device_info.ppEnabledExtensionNames = on.empty() ? nullptr : on.data();
     dev_res = vkCreateDevice(chosen, &device_info, nullptr, &device);
-    if (dev_res != VK_SUCCESS) {
-      queue_info.pNext = nullptr;
-      device_info.enabledExtensionCount = 0;
-      device_info.ppEnabledExtensionNames = nullptr;
-      prio_ext = nullptr;
-    }
+    if (dev_res == VK_SUCCESS && !use_prio) prio_ext = nullptr;
   }
-  if (prio_ext == nullptr) dev_res = vkCreateDevice(chosen, &device_info, nullptr, &device);
+  device_info.ppEnabledExtensionNames = nullptr; device_info.enabledExtensionCount = 0;
 #ifdef __ANDROID__
   __android_log_print(ANDROID_LOG_INFO, "SrpContext", "merge queue priority: %s",
                       prio_ext ? "LOW" : (want_low_prio ? "default (no global_priority)" : "default (off)"));
@@ -333,6 +347,11 @@ Status Create(Context** out_ctx) {
   ctx->physical = chosen;
   ctx->device = device;
   ctx->max_storage_range = chosen_props.limits.maxStorageBufferRange;
+  // SRP_MAX_STORAGE_MIB=128 (with SRP_BDA=1): desktop emulation of Adreno's 128 MiB descriptor range.
+  if (const char* env = std::getenv("SRP_MAX_STORAGE_MIB")) {
+    const uint64_t mib = std::strtoull(env, nullptr, 10);
+    if (mib > 0 && (mib << 20) < ctx->max_storage_range) ctx->max_storage_range = mib << 20;
+  }
   if (want_bda) {
     ctx->get_address = reinterpret_cast<PFN_vkGetBufferDeviceAddress>(
         vkGetDeviceProcAddr(device, "vkGetBufferDeviceAddress"));
