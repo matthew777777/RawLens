@@ -343,6 +343,11 @@
             <com.matthew.rawlens.RotatingTextView android:id="@+id/focusMarkB" style="@style/ExposureControl" android:text="Set B" android:layout_marginStart="8dp" />
             <com.matthew.rawlens.RotatingTextView android:id="@+id/focusPullDuration" style="@style/ExposureControl" android:text="1.2s" android:layout_marginStart="8dp" />
         </LinearLayout>
+        <!-- Green / magenta tint ruler, shown only with the WB ruler. -->
+        <LinearLayout android:id="@+id/wbTintRow" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="4dp" android:gravity="center_vertical" android:orientation="horizontal" android:visibility="gone">
+            <com.matthew.rawlens.RuleSliderView android:id="@+id/wbTintSlider" android:layout_width="0dp" android:layout_weight="1" android:layout_height="48dp" android:contentDescription="White balance tint" />
+            <com.matthew.rawlens.RotatingButton android:id="@+id/wbTintReset" android:layout_width="wrap_content" android:layout_height="48dp" android:background="@drawable/capture_control_round" android:layout_marginStart="6dp" android:minWidth="48dp" android:minHeight="48dp" android:paddingStart="6dp" android:paddingEnd="6dp" android:text="TINT 0" android:textColor="@color/accent" android:textSize="10sp" android:textStyle="bold" />
+        </LinearLayout>
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical|end" android:orientation="horizontal">
             <com.matthew.rawlens.RotatingButton android:id="@+id/manualLimitsButton" android:layout_width="wrap_content" android:layout_height="48dp" android:layout_marginEnd="8dp" android:background="@drawable/control_chip" android:minWidth="0dp" android:minHeight="48dp" android:paddingStart="16dp" android:paddingEnd="16dp" android:text="LIMITS" android:textColor="@color/text_primary" android:textSize="10sp" android:textStyle="bold" android:visibility="gone" />
             <com.matthew.rawlens.RuleSliderView

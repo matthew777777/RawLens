@@ -1051,6 +1051,7 @@ class MainActivity : Activity() {
             val loc = IntArray(2).also(meteringOverlay::getLocationInWindow)
             previewSwipeAllowedAt(x + loc[0], y + loc[1])
         }
+        setupWbTintSlider()
         manualSlider.max = SLIDER_STEPS
         manualSlider.onProgressChanged = {
             val control = activeProgramAxis ?: activeManualControl
