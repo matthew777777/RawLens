@@ -56,8 +56,38 @@ internal object LocalHighlightCompression {
         exposureEv: Double, softHeadroom: Double, white: Double
     ): Result? {
         require(cameraToAcescg.size == 9)
-        if (width < SUB * 16 || height < SUB * 16 || !exposureEv.isFinite()) return null
         val f = rgb.duplicate().order(ByteOrder.nativeOrder()).asFloatBuffer()
+        return run(Float3(f), width, height, cameraToAcescg, exposureEv, softHeadroom, white)
+    }
+
+    /**
+     * Same pass on a scene-linear ACEScg RGBA16F readback (exposure already applied: the
+     * single-frame / any-DNG "clipping protection" tail). Alpha is left untouched.
+     */
+    fun applyHalfRgba(rgba: ByteBuffer, width: Int, height: Int, softHeadroom: Double, white: Double): Result? {
+        val h = rgba.duplicate().order(ByteOrder.nativeOrder()).asShortBuffer()
+        return run(Half4(h), width, height, doubleArrayOf(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0), 0.0, softHeadroom, white)
+    }
+
+    /** Pixel access: channel c of pixel index p (not a byte/element offset). */
+    private interface Px { fun get(p: Int, c: Int): Float; fun scale(p: Int, k: Float) }
+    private class Float3(val f: java.nio.FloatBuffer) : Px {
+        override fun get(p: Int, c: Int) = f.get(p * 3 + c)
+        override fun scale(p: Int, k: Float) { val i = p * 3; f.put(i, f.get(i) * k); f.put(i + 1, f.get(i + 1) * k); f.put(i + 2, f.get(i + 2) * k) }
+    }
+    private class Half4(val h: java.nio.ShortBuffer) : Px {
+        override fun get(p: Int, c: Int) = android.util.Half.toFloat(h.get(p * 4 + c))
+        override fun scale(p: Int, k: Float) {
+            val i = p * 4
+            for (c in 0 until 3) h.put(i + c, android.util.Half.toHalf(android.util.Half.toFloat(h.get(i + c)) * k))
+        }
+    }
+
+    private fun run(
+        f: Px, width: Int, height: Int, cameraToAcescg: DoubleArray,
+        exposureEv: Double, softHeadroom: Double, white: Double
+    ): Result? {
+        if (width < SUB * 16 || height < SUB * 16 || !exposureEv.isFinite()) return null
         val m = FloatArray(9) { cameraToAcescg[it].toFloat() }
         val gainExp = 2.0.pow(exposureEv).toFloat()
         val lw = width / SUB
@@ -67,7 +97,7 @@ internal object LocalHighlightCompression {
         val bins = 2048
         val hists = java.util.concurrent.ConcurrentLinkedQueue<IntArray>()
         fun peak(i: Int): Float {
-            val r = f.get(i); val g = f.get(i + 1); val b = f.get(i + 2)
+            val r = f.get(i, 0); val g = f.get(i, 1); val b = f.get(i, 2)
             val a0 = m[0] * r + m[1] * g + m[2] * b
             val a1 = m[3] * r + m[4] * g + m[5] * b
             val a2 = m[6] * r + m[7] * g + m[8] * b
@@ -82,7 +112,7 @@ internal object LocalHighlightCompression {
                     val y = ly * SUB + dy
                     for (dx in 0 until SUB) {
                         val x = lx * SUB + dx
-                        val p = peak((y * width + x) * 3)
+                        val p = peak(y * width + x)
                         sum += p
                         if ((dx or dy) and 1 == 0 && p > 0f) {
                             val bin = ((log2(p.toDouble()) + 16.0) * 64.0).toInt()
@@ -172,7 +202,7 @@ internal object LocalHighlightCompression {
                     val av = (aa[i00] * (1 - fx) + aa[i00 + 1] * fx) * (1 - fy) + (aa[i00 + lw] * (1 - fx) + aa[i00 + lw + 1] * fx) * fy
                     val bv = (bb[i00] * (1 - fx) + bb[i00 + 1] * fx) * (1 - fy) + (bb[i00 + lw] * (1 - fx) + bb[i00 + lw + 1] * fx) * fy
                     if (av == 0f && bv >= 0f) continue
-                    val i = (y * width + x) * 3
+                    val i = y * width + x
                     val p = peak(i)
                     if (p <= kneeF) continue                      // below the knee start: never touched (no halos)
                     val l = (log2(p.toDouble() + FLOOR)).toFloat()
@@ -183,7 +213,7 @@ internal object LocalHighlightCompression {
                     if (g < -0.1f) cnt++
                     if (g < lo) lo = g
                     val k = 2.0.pow(g.toDouble()).toFloat()
-                    f.put(i, f.get(i) * k); f.put(i + 1, f.get(i + 1) * k); f.put(i + 2, f.get(i + 2) * k)
+                    f.scale(i, k)
                 }
             }
             touched.addAndGet(cnt)

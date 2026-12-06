@@ -22,6 +22,7 @@ internal object MergeScreenSettings {
         ultraHdr = prefs.getBoolean(MainActivity.KEY_JPEG_ULTRA_HDR, false),
         displayP3 = prefs.getBoolean(MainActivity.KEY_JPEG_DISPLAY_P3, false),
         localHighlightCompression = prefs.getBoolean(MainActivity.KEY_JPEG_LOCAL_HIGHLIGHTS, true),
+        clippingProtection = prefs.getBoolean(MainActivity.KEY_JPEG_CLIPPING_PROTECTION, false),
         jpegQuality = prefs.getInt(MainActivity.KEY_JPEG_QUALITY, 100),
         chromaSubsampling = JpegChromaSubsampling.fromPreference(
             prefs.getString(MainActivity.KEY_JPEG_CHROMA_SUBSAMPLING, null)
