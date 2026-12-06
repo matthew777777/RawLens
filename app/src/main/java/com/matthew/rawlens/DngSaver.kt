@@ -88,7 +88,7 @@ class DngSaver(private val context: Context) {
         characteristics: CameraCharacteristics,
         result: CaptureResult,
         orientation: Int,
-        overrides: DngMetadataOverrides = DngMetadataOverrides(),
+        userOverrides: DngMetadataOverrides = DngMetadataOverrides(),
         metadata: RawFrameMetadata,
         backend: DngWriterBackend = DngWriterBackend.DEFAULT,
         fileNameSuffix: String? = null,
@@ -104,6 +104,20 @@ class DngSaver(private val context: Context) {
     ): String {
         val view = raw ?: RawImageView.of(image)
         check(orientation == metadata.exifOrientation) { "DNG orientation snapshot mismatch" }
+        // DngCreator writes the HAL's placeholder sRGB ForwardMatrix (OPPO Find X9 Ultra):
+        // patch in the repaired colour set unless the user pinned their own matrices.
+        val overrides = CameraColorRepair.of(characteristics).let { sc ->
+            val reportedFm1 = characteristics.get(CameraCharacteristics.SENSOR_FORWARD_MATRIX1).toImmutableDoubles()
+            val reportedCm1 = characteristics.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1).toImmutableDoubles()
+            val repaired = sc.forwardMatrix1?.toDoubleArray()?.toList() != reportedFm1?.toDoubleArray()?.toList() ||
+                sc.colorMatrix1?.toDoubleArray()?.toList() != reportedCm1?.toDoubleArray()?.toList()
+            if (!repaired) userOverrides
+            else userOverrides.copy(
+                colorMatrix1 = userOverrides.colorMatrix1 ?: sc.colorMatrix1?.toDoubleArray()?.toList(),
+                colorMatrix2 = userOverrides.colorMatrix2 ?: sc.colorMatrix2?.toDoubleArray()?.toList(),
+                forwardMatrix1 = userOverrides.forwardMatrix1 ?: sc.forwardMatrix1?.toDoubleArray()?.toList(),
+                forwardMatrix2 = userOverrides.forwardMatrix2 ?: sc.forwardMatrix2?.toDoubleArray()?.toList())
+        }
         overrides.validate()
         if (subfolder != null) BurstSidecar.requireSubfolder(subfolder)
 

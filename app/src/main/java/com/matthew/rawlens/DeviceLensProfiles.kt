@@ -30,6 +30,8 @@ internal object DeviceLensProfiles {
         val black: Double? = null,
         val white: Double? = null,
         val photo: Photo? = null,
+        /** Request-scope Int32 vendor keys (OPPO agingtest sensor modes). */
+        val requestKeys: List<Pair<String, Int>> = emptyList(),
     )
 
     /** rawr's full-size photo stream: the viewfinder stays binned, stills fill a second RAW16 output. */
@@ -150,7 +152,25 @@ internal object DeviceLensProfiles {
                 Lens("10x", "5", "RAW10", "4096x3072"),
             ),
         ),
+        // rawr oppo_x8u (26e9ff1). F1x (needs mirror) and H1x (50 MP photo stream) left out.
+        Profile(
+            id = "oppo_x8u",
+            name = "OPPO Find X8 Ultra",
+            description = "Standard lenses plus 2x / 6x / 12x vendor sensor-mode lenses, RAW10. No root needed.",
+            models = setOf("PKJ110"),
+            lenses = listOf(
+                Lens("0.6x", "3", "RAW10", "4096x3072"),
+                Lens("1x", "2", "RAW10", "4096x3072"),
+                Lens("3x", "4", "RAW10", "4096x3072"),
+                Lens("5.7x", "5", "RAW10", "4096x3072"),
+                Lens("2x", "2", "RAW10", "4096x3072", requestKeys = listOf(OPPO_MODE to 5)),
+                Lens("6x", "4", "RAW10", "4096x3072", requestKeys = listOf(OPPO_MODE to 22)),
+                Lens("12x", "5", "RAW10", "4096x3072", requestKeys = listOf(OPPO_MODE to 5)),
+            ),
+        ),
     )
+
+    private const val OPPO_MODE = "com.oplus.engineercamera.agingtest.mode.select"
 
     /** Profiles made for this phone model. */
     fun matching(model: String = Build.MODEL): List<Profile> =
@@ -217,9 +237,11 @@ internal object DeviceLensProfiles {
             }
             sizes.set(key, lens.rawSize)
             formats.set(key, lens.rawFormat)
-            if (lens.sessionKeys.isEmpty()) vendor.clear(key)
+            if (lens.sessionKeys.isEmpty() && lens.requestKeys.isEmpty()) vendor.clear(key)
             else vendor.save(key, VendorKeyProfile(lens.sessionKeys.map { (tag, value) ->
                 VendorKeyEntry(tag, VendorKeyType.INT, VendorKeyScope.SESSION, value.toString())
+            } + lens.requestKeys.map { (tag, value) ->
+                VendorKeyEntry(tag, VendorKeyType.INT, VendorKeyScope.REQUEST, value.toString())
             }))
             val current = levels.get(key)
             levels.save(key, current.copy(
