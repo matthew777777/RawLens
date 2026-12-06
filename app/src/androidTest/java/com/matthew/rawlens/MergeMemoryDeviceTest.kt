@@ -111,7 +111,9 @@ class MergeMemoryDeviceTest {
             System.setProperty("srpipeline." + kv.substringBefore('='), kv.substringAfter('='))
         }
         if (args.getString("mergeSync") == "true") System.setProperty("srpipeline.sync", "true")
-        val mfsrSettings = MfsrSettings(mfsrFullRes = args.getString("mergeScale") == "2")
+        args.getString("mergeAlignNet")?.let { System.setProperty("srpipeline.alignnet", it) }
+        val mfsrSettings = MfsrSettings(mfsrFullRes = args.getString("mergeScale") == "2",
+            kernelNet = args.getString("mergeKernelNet") != "false")
         // `-e mergeHalide true`: Halide CPU aligner (opt-in; the GPU aligner is the default).
         System.setProperty("srpipeline.halide", if (args.getString("mergeHalide") == "true") "1" else "0")
         val runs = args.getString("mergeRuns")?.toIntOrNull() ?: 1

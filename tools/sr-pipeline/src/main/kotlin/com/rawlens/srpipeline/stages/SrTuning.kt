@@ -3,7 +3,7 @@
 package com.rawlens.srpipeline.stages
 
 /**
- * KB-SR (Wronski / IPOL engine) tuning, shared by the app's "KB-SR Lab"
+ * MFSR (Wronski / IPOL engine) tuning, shared by the app's MFSR lab
  * (Settings -> Merge) and the desktop tuning sweeps, so a value tuned on the
  * Mac is exactly what the phone runs.
  *
@@ -68,16 +68,35 @@ data class SrTuning(
      * blotches, and static texture keeps its crispness (road luma bands = rawr's). Overrides the scales above at 1x; 2x keeps them.
      */
     val filmKernel1x: Boolean = false,
+    /**
+     * Noise-adaptive widths (research/kernelnet run2, 2026-12-05): kernel width follows the burst's relative noise
+     * n = 10^(-snrDb/20) / sqrt(frames), r = n / 0.01: kDetail 0.065 r^0.36, floor 0.37 r^0.36, flat 0.0374 r^0.62 x
+     * kDetail, stretch 2.61, shrink 3.69 (merge_app units). Fitted on 90 synthetic scenes with realistic align error /
+     * rejection / 3-8 frames: -9 % loss vs the best single setting, -35 % vs the old widths. Replaces the scales above
+     * (film kernel still wins when on). SRP_KADAPT=1 turns it on (off by default).
+     */
+    val noiseAdaptive: Boolean = false,
 ) {
     companion object {
         /** R/B kernel width relative to green with the 1x film kernel (rawr RB_WIDEN). */
         const val FILM_RB_WIDEN = 1.4f   // 1.2 (rawr's number) left 1 px colour speckle 1.2-1.4x rawr in our units; 1.4 matches at +3 EV
+        /** Pre-film default (user 2026-12-04): paper kernels, kStretch 3, sharper base x0.85, smoother flats x1.30. */
         val APP_DEFAULT = SrTuning(
             kDetailScale = 0.85f,
             kDenoiseScale = 1.30f,
             independentWidths = true,
-            filmKernel1x = true,
+            kStretch = 3f,
+            filmKernel1x = false,
+            noiseAdaptive = System.getenv("SRP_KADAPT") == "1",   // OFF: lost to one tuned setting on held-out scenes (run2)
         )
+
+        /** Fitted law of [noiseAdaptive]: (kDetail, kDenoise, kMin, kStretch, kShrink) for a burst. */
+        fun adaptiveWidths(snrDb: Double, frames: Int): FloatArray {
+            val n = Math.pow(10.0, -snrDb / 20.0) / Math.sqrt(frames.coerceAtLeast(1).toDouble())
+            val r = (n / 0.01).coerceIn(0.05, 50.0)
+            val w = Math.pow(r, 0.356)
+            return floatArrayOf((0.0652 * w).toFloat(), (0.0374 * Math.pow(r, 0.62)).toFloat(), (0.368 * w).toFloat(), 2.61f, 3.69f)
+        }
     }
 
     /** R/B width factor for an output [scale]. */
@@ -87,11 +106,25 @@ data class SrTuning(
     fun greenKernel(scale: Float): Boolean = filmKernel1x && scale <= 1f
 
 
-    fun kernelParams(fin: BurstConfig.Final, scale: Float = 2f): KernelParams = if (filmKernel1x && scale <= 1f) KernelParams(
+    /**
+     * Kernel-width experiment override (research/kernelnet): SRP_KW="kDetail,kDenoise,kMin" replaces those three
+     * (sensor px, merge_app's unit); flatSigma follows kDetail x kDenoise when independentWidths is on.
+     */
+    fun kernelParams(fin: BurstConfig.Final, scale: Float = 2f, frames: Int = 8): KernelParams = kernelParamsBase(fin, scale, frames).let { k ->
+        val o = System.getenv("SRP_KW")?.split(",")?.mapNotNull { it.trim().toFloatOrNull() }?.takeIf { it.size == 3 } ?: return@let k
+        k.copy(kDetail = o[0], kDenoise = o[1], kMin = o[2], flatSigma = if (k.flatSigma > 0f) o[0] * o[1] else 0f)
+    }
+
+    private fun kernelParamsBase(fin: BurstConfig.Final, scale: Float, frames: Int): KernelParams = if (filmKernel1x && scale <= 1f) KernelParams(
         kDetail = 0.20f, kDenoise = System.getenv("SRP_FILM_KDEN")?.toFloatOrNull() ?: 3.2f,   // rawr 1.6; 3.2 = flat-area kernel 2x wider: 1 px luma noise -20 %, colour -50 %, edges keep the narrow cross-edge width (detail -1.5 %)
         dTh = 0.71f, dTr = 1.0f, kStretch = 1.75f, kShrink = 2f,
         kMin = 0.25f, weakEdgeNoise = weakEdgeNoise, flatSigma = 0f,
-    ) else KernelParams(
+    ) else if (noiseAdaptive) adaptiveWidths(fin.rawSnr, frames).let { a ->
+        KernelParams(
+            kDetail = a[0], kDenoise = a[1], dTh = (fin.dTh * dThScale).toFloat(), dTr = (fin.dTr * dTrScale).toFloat(),
+            kStretch = a[3], kShrink = a[4], kMin = a[2], weakEdgeNoise = weakEdgeNoise, flatSigma = a[0] * a[1],
+        )
+    } else KernelParams(
         kDetail = (fin.kDetail * kDetailScale).toFloat(),
         kDenoise = (fin.kDenoise * kDenoiseScale).toFloat(),
         dTh = (fin.dTh * dThScale).toFloat(),

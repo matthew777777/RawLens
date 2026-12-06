@@ -44,6 +44,12 @@ data class MfsrSettings(
      */
     val zipperFix: Boolean = true,
     val greenFit: Boolean = true,
+    /** Green fit at 2x too (green_gather2x.comp): sharper fine detail, ~8 B per output pixel more, slower. Off by default. */
+    val greenFit2x: Boolean = false,
+    /** Learned merge kernels (KernelNet, sr-pipeline kn_*.comp) instead of Wronski's hand-made ones. On by default. */
+    val kernelNet: Boolean = true,
+    /** Halide CPU tile aligner instead of the GPU aligner: faster on some phones, a little less accurate. */
+    val halideAlign: Boolean = false,
     /** Rexturation (rawr detail fit) at 1x; on by default like rawr. */
     val rexturation: Boolean = true,
     val rtSharpen: Boolean = false,
@@ -70,6 +76,7 @@ data class MfsrSettings(
     val lkrNoPrior: Boolean = false,
     /** LK-R: rebuild clipped highlights (lamps, bulbs, sky) from the neighbours' local colour; off keeps the old neutral rule. */
     val lkrHighlightRecovery: Boolean = true,
+    val lkrDenoiseStrength: Float = 0.6f,
     /**
      * LK-R: reference = sharpest of the middle three frames instead of the
      * newest three ([BurstSharpness.plan]); more frames survive motion
@@ -116,7 +123,7 @@ data class MfsrSettings(
         configuredCount.coerceIn(MIN_MERGE_FRAMES, maxFrames(engine, if (lkrFullRes && lkrZoom == LkrZoom.X1) LkrZoom.FULL_2X else lkrZoom))
 
     internal val useGreenFit: Boolean
-        get() = greenFit && !mfsrFullRes && zipperFix && !twoBand
+        get() = greenFit && (!mfsrFullRes || greenFit2x) && zipperFix && !twoBand
 
     fun toPreferences(): Map<String, Any> = mapOf(
         KEY_ENABLED to enabled,
@@ -125,6 +132,9 @@ data class MfsrSettings(
         "mfsr_learned_noise" to learnedNoise,
         "mfsr_zipper_fix" to zipperFix,
         "mfsr_green_fit" to greenFit,
+        "mfsr_green_fit_2x" to greenFit2x,
+        "mfsr_kernelnet" to kernelNet,
+        "mfsr_halide_align" to halideAlign,
         "mfsr_rexturation" to rexturation,
         KEY_RT_SHARPEN to rtSharpen,
         KEY_EXPERIMENTAL_TWO_BAND to twoBand,
@@ -134,6 +144,7 @@ data class MfsrSettings(
         "lkr_npu_denoise" to lkrNpuDenoise,
         "lkr_no_prior" to lkrNoPrior,
         "lkr_highlight_rec" to lkrHighlightRecovery,
+        "lkr_denoise_strength" to lkrDenoiseStrength,
         "lkr_middle_reference" to lkrMiddleReference,
         "lkr_zoom" to lkrZoom.name,
         "lkr_full_res" to lkrFullRes,
@@ -169,18 +180,22 @@ data class MfsrSettings(
             learnedNoise = values["mfsr_learned_noise"] as? Boolean ?: true,
             zipperFix = values["mfsr_zipper_fix"] as? Boolean ?: true,
             greenFit = values["mfsr_green_fit"] as? Boolean ?: true,
+            greenFit2x = values["mfsr_green_fit_2x"] as? Boolean ?: false,
+            kernelNet = values["mfsr_kernelnet"] as? Boolean ?: true,
+            halideAlign = values["mfsr_halide_align"] as? Boolean ?: false,
             rexturation = values["mfsr_rexturation"] as? Boolean ?: true,
             rtSharpen = values[KEY_RT_SHARPEN] as? Boolean ?: false,
             twoBand = values[KEY_EXPERIMENTAL_TWO_BAND] as? Boolean ?: false,
             engine = MfsrEngine.entries.firstOrNull { it.name == values["mfsr_engine"] } ?: MfsrEngine.MFSR,
-            lkrDctPrior = values["lkr_dct_prior"] as? Boolean ?: false,
+            lkrDctPrior = false,   // legacy DCT switches removed 2026-12-06: the learned path always runs; stored values ignored
             // Default: on for phones with an NPU (nearly free there; colour-only since d1affb09, no luma
             // sharpening), off otherwise (the Vulkan fallback costs GPU time). Caught here: LkrBridge's class
             // init loads the native library (absent in JVM tests).
-            lkrNetwork = values["lkr_network"] as? Boolean ?: runCatching { LkrBridge.nativeHasNpu() }.getOrDefault(false),
-            lkrNpuDenoise = values["lkr_npu_denoise"] as? Boolean ?: false,
-            lkrNoPrior = values["lkr_no_prior"] as? Boolean ?: false,
+            lkrNetwork = false,   // retired 2026-12-05 (in-loop UNet); the stored value is ignored
+            lkrNpuDenoise = false,
+            lkrNoPrior = false,
             lkrHighlightRecovery = values["lkr_highlight_rec"] as? Boolean ?: true,
+            lkrDenoiseStrength = ((values["lkr_denoise_strength"] as? Number)?.toFloat() ?: 0.6f).coerceIn(0.1f, 3f),
             lkrMiddleReference = values["lkr_middle_reference"] as? Boolean ?: true,
             // Legacy FULL_2X (zoom and resolution in one value) splits into 1x + full res.
             lkrZoom = (LkrZoom.entries.firstOrNull { it.name == values["lkr_zoom"] } ?: LkrZoom.X1)

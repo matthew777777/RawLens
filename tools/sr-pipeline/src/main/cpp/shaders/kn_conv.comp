@@ -1,0 +1,42 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+// KernelNet conv (1x1 or 3x3, zero padding k/2, stride 1/2) + optional residual add + ReLU, 8 output channels per item.
+// Planar [c][y][x]. Weights torch [out][in][k][k] at p8, then bias [out].
+// p0 in ch p1 out ch p2 inW p3 inH p4 outW p5 outH p6 stride p7 k p8 weight offset p9 relu p10 residual; p30/p31 grid.
+layout(local_size_x = 256) in;
+layout(push_constant) uniform Push { uint p[32]; };
+layout(set = 0, binding = 0) readonly buffer In { float src[]; };
+layout(set = 0, binding = 1) writeonly buffer Out { float dst[]; };
+layout(set = 0, binding = 2) readonly buffer W { float wt[]; };
+layout(set = 0, binding = 3) readonly buffer Res { float res[]; };
+void main() {
+  const uint inC = p[0], outC = p[1], inW = p[2], inH = p[3], outW = p[4], outH = p[5], st = p[6], k = p[7], wo = p[8];
+  const uint plane = outW * outH, inPlane = inW * inH, groups = outC / 8u, items = groups * plane, kk = k * k;
+  const int pad = int(k / 2u);
+  for (uint i = gl_GlobalInvocationID.x + gl_WorkGroupID.y * p[31]; i < items; i += p[30]) {
+    uint px = i % plane, oc0 = (i / plane) * 8u;
+    int oy = int(px / outW), ox = int(px % outW);
+    float acc[8];
+    for (int j = 0; j < 8; j++) acc[j] = wt[wo + outC * inC * kk + oc0 + uint(j)];
+    for (uint ic = 0u; ic < inC; ic++) {
+      uint cb = ic * inPlane;
+      for (int ky = 0; ky < int(k); ky++) {
+        int y = oy * int(st) - pad + ky;
+        if (y < 0 || y >= int(inH)) continue;
+        for (int kx = 0; kx < int(k); kx++) {
+          int x = ox * int(st) - pad + kx;
+          if (x < 0 || x >= int(inW)) continue;
+          float v = src[cb + uint(y) * inW + uint(x)];
+          uint wi = wo + (oc0 * inC + ic) * kk + uint(ky) * k + uint(kx);
+          for (int j = 0; j < 8; j++) acc[j] += v * wt[wi + uint(j) * inC * kk];
+        }
+      }
+    }
+    for (int j = 0; j < 8; j++) {
+      uint o = (oc0 + uint(j)) * plane + px;
+      float v = acc[j] + (p[10] != 0u ? res[o] : 0.0);
+      dst[o] = p[9] != 0u ? max(v, 0.0) : v;
+    }
+  }
+}

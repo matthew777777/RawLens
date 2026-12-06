@@ -7,26 +7,33 @@ import java.nio.ByteBuffer
 import kotlin.math.abs
 import kotlin.math.sqrt
 
-/** Streaming 1× green fit. Each merge callback contributes once. */
+/**
+ * Streaming green fit. Each merge callback contributes once. 1x everywhere; [scale] 2 (resident only) fits the
+ * 2x output's green with green_gather2x.comp, given to [recordImages] instead of green_gather.
+ */
 class GreenNormalTile internal constructor(
     private val handle: Long, private val shader: ByteArray,
     private val width: Int, private val height: Int, private val tile: Int,
     private val frameCount: Int,
     private val residentSolve: ByteArray? = null,
+    val scale: Int = 1,
 ) : AutoCloseable {
     companion object {
         fun createResident(
             handle: Long, gather: ByteArray, solve: ByteArray,
-            width: Int, height: Int, tile: Int, frameCount: Int,
-        ): GreenNormalTile = GreenNormalTile(handle, gather, width, height, tile, frameCount, solve)
+            width: Int, height: Int, tile: Int, frameCount: Int, scale: Int = 1,
+        ): GreenNormalTile = GreenNormalTile(handle, gather, width, height, tile, frameCount, solve, scale)
     }
+    init { require(scale == 1 || (scale == 2 && residentSolve != null)) { "2x green fit is resident only" } }
+    /** Output (fit) pixels: the unknowns. */
+    private val outPixels = width.toLong() * scale * height * scale
 
     init { require(frameCount > 0) }
 
     private val fw = (width + tile - 1) / tile
     private val fh = (height + tile - 1) / tile
     private val pixels = width * height
-    private val counts = longArrayOf(1, pixels.toLong(), 2L * fw * fh, pixels / 4L, if (residentSolve == null) 6L * pixels else 9L * pixels / 4)
+    private val counts = longArrayOf(1, pixels.toLong(), 2L * fw * fh, pixels / 4L, if (residentSolve == null) 6L * pixels else 2L * outPixels + pixels / 4)
     private val residents = LongArray(counts.size)
     private val flow = SrpBridge.directFloats(2 * fw * fh)
     // The scatter path uses 32-bit statistics. The resident gather
@@ -98,6 +105,14 @@ class GreenNormalTile internal constructor(
     internal fun recordImages(gather: ByteArray, cd: Long, field: Long, rob: Long) {
         check(residentSolve != null && ++frames <= frameCount)
         val first = frames == 1
+        if (scale == 2) {
+            val p2 = IntArray(32)
+            intArrayOf(0, width, height, tile, fw, fh, quantum.toRawBits(), offQuantum.toRawBits()).copyInto(p2)
+            fun go(op: Int) { p2[0] = op; check(SrpBridge.dispatch2d(handle, gather, longArrayOf(cd, field, rob, residents[4]),
+                longArrayOf(SrpBridge.SAMPLED, SrpBridge.SAMPLED, SrpBridge.SAMPLED, counts[4]), p2, width, height) == 0) }
+            if (first) { go(0); go(1) } else go(2)
+            return
+        }
         push[0] = if (first) 4 else 5
         check(SrpBridge.dispatch2d(handle, gather, longArrayOf(cd, field, rob, residents[4]),
             longArrayOf(SrpBridge.SAMPLED, SrpBridge.SAMPLED, SrpBridge.SAMPLED, counts[4]), push,
@@ -109,14 +124,14 @@ class GreenNormalTile internal constructor(
     ) {
         val solve = requireNotNull(residentSolve)
         val params = IntArray(32)
-        intArrayOf(width, height, 0, alpha.toRawBits(), beta.toRawBits(), quantum.toRawBits(),
-            offQuantum.toRawBits(), pedestal.toRawBits(), wb[0].toRawBits(), wb[1].toRawBits()).copyInto(params)
+        intArrayOf(width * scale, height * scale, 0, alpha.toRawBits(), beta.toRawBits(), quantum.toRawBits(),
+            offQuantum.toRawBits(), pedestal.toRawBits(), wb[0].toRawBits(), wb[1].toRawBits(), scale).copyInto(params)
         val bindings = longArrayOf(residents[4], rgb, scratch)
-        val sizes = longArrayOf(counts[4], 3L * pixels, 2L * pixels)
+        val sizes = longArrayOf(counts[4], 3L * outPixels, 2L * outPixels)
         val start = System.nanoTime()
         for (pass in 0..3) {
             params[2] = pass
-            check(SrpBridge.dispatchRes(handle, solve, bindings, sizes, params, pixels.toLong()) == 0)
+            check(SrpBridge.dispatchRes(handle, solve, bindings, sizes, params, outPixels) == 0)
         }
         println("sr-pipeline: resident fit accumulation %.2f ms; three updates and apply %.2f ms; extra buffers %.2f MiB".format(
             recordNanos / 1e6, (System.nanoTime() - start) / 1e6, (counts.sum() - counts[1]) * 4 / 1048576.0))

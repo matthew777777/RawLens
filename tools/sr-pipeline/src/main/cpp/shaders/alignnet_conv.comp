@@ -1,0 +1,41 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+// AlignNet v2 3x3 conv + ReLU (zero padding 1) over a chunk of tiles; 8 output channels per invocation.
+// Activations per tile at l * 38400, layout [c][y][x]. Weights [out][in][3][3] at p[5], then bias [out].
+// p[0] in channels p[1] out channels p[2] in size p[3] out size p[4] stride p[5] weight offset p[6] tiles in chunk
+layout(local_size_x = 256) in;
+layout(push_constant) uniform Push { uint p[32]; };
+layout(set = 0, binding = 0) readonly buffer In { float src[]; };
+layout(set = 0, binding = 1) writeonly buffer Out { float dst[]; };
+layout(set = 0, binding = 2) readonly buffer W { float wt[]; };
+const uint STRIDE = 38400u;
+void main() {
+  const uint inC = p[0], outC = p[1], inS = p[2], outS = p[3], st = p[4], wo = p[5];
+  const uint groups = outC / 8u, plane = outS * outS;
+  const uint items = p[6] * groups * plane;
+  for (uint i = gl_GlobalInvocationID.x; i < items; i += gl_NumWorkGroups.x * 256u) {
+    uint px = i % plane, r = i / plane, g = r % groups, l = r / groups;
+    int oy = int(px / outS), ox = int(px % outS);
+    uint oc0 = g * 8u;
+    float acc[8];
+    for (int k = 0; k < 8; k++) acc[k] = wt[wo + outC * inC * 9u + oc0 + uint(k)];
+    uint ib = l * STRIDE;
+    for (uint ic = 0u; ic < inC; ic++) {
+      uint cb = ib + ic * inS * inS;
+      for (int ky = 0; ky < 3; ky++) {
+        int y = oy * int(st) - 1 + ky;
+        if (y < 0 || y >= int(inS)) continue;
+        for (int kx = 0; kx < 3; kx++) {
+          int x = ox * int(st) - 1 + kx;
+          if (x < 0 || x >= int(inS)) continue;
+          float v = src[cb + uint(y) * inS + uint(x)];
+          uint wi = wo + (oc0 * inC + ic) * 9u + uint(ky * 3 + kx);
+          for (int k = 0; k < 8; k++) acc[k] += v * wt[wi + uint(k) * inC * 9u];
+        }
+      }
+    }
+    uint ob = l * STRIDE + oc0 * plane + px;
+    for (int k = 0; k < 8; k++) dst[ob + uint(k) * plane] = max(acc[k], 0.0);
+  }
+}

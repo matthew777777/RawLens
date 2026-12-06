@@ -1,0 +1,103 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+// Resident green fit at 2x (green_gather.comp is the 1x one). Unknowns = output green on the 2x grid; each frame's
+// green site g (sensor px, ref position g - shift) is an observation of the bilinear output at c = 2 (g - shift) + 0.5.
+// Normal equations in green_normal_resident.comp's packed format: word 0 = rhs (low 16, signed) | diagonal (high 16),
+// word 1 = couplings to +x (9 bits), +y (9), +x+y (7), -x+y (7); trust (min robustness x 1024) per sensor Bayer cell
+// after the 2 x outW x outH words. One invocation per sensor pixel owns its 2x2 output block: no atomics.
+// op 0 = clear, 1 = reference frame (no shift, confidence 1), 2 = other frame.
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(push_constant) uniform Params {
+    int op, width, height, tile, fw, fh;
+    float quantum, offQuantum;
+} p;
+layout(set = 0, binding = 0) uniform highp sampler2D cd_;
+layout(set = 0, binding = 1) uniform highp sampler2D field_;
+layout(set = 0, binding = 2) uniform highp sampler2D rob_;
+layout(set = 0, binding = 3) buffer Fit { int fit[]; };
+layout(set = 0, binding = 3) buffer Fit4 { ivec4 fit4[]; };   // two owned pixels' words (even x): one 16-byte access
+vec4 basis(float t) {
+    float u = 1.0 - t;
+    return vec4(u*u*u, 4.0-6.0*t*t+3.0*t*t*t, 1.0+3.0*t+3.0*t*t-3.0*t*t*t, t*t*t) / 6.0;
+}
+vec2 shiftAt(vec2 q) {
+    vec2 g = q / float(p.tile) - 0.5;
+    ivec2 start = ivec2(floor(g)) - 1;
+    vec4 wx = basis(fract(g.x)), wy = basis(fract(g.y));
+    vec2 f = vec2(0);
+    for (int j = 0; j < 4; ++j) for (int i = 0; i < 4; ++i) {
+        ivec2 xy = clamp(start + ivec2(i, j), ivec2(0), ivec2(p.fw - 1, p.fh - 1));
+        f += wx[i] * wy[j] * texelFetch(field_, xy, 0).xy;
+    }
+    return f;
+}
+void main() {
+    ivec2 s = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(s, ivec2(p.width, p.height)))) return;
+    const int outW = 2 * p.width;
+    const int trustBase = 2 * outW * 2 * p.height;
+    const int cell = (s.y >> 1) * (p.width >> 1) + (s.x >> 1);
+    const bool cellOwner = ((s.x | s.y) & 1) == 0;
+    const ivec2 o0 = 2 * s;
+    if (p.op == 0) {
+        for (int k = 0; k < 4; ++k) {
+            int id = (o0.y + (k >> 1)) * outW + o0.x + (k & 1);
+            fit[2 * id] = 0; fit[2 * id + 1] = 0;
+        }
+        if (cellOwner) fit[trustBase + cell] = 1024;
+        return;
+    }
+    float conf = 1.0;
+    vec2 shift = vec2(0.0);
+    if (p.op == 2) {
+        float r = clamp(texelFetch(rob_, s >> 1, 0).x, 0.0, 1.0);
+        if (cellOwner) fit[trustBase + cell] = min(fit[trustBase + cell], int(round(1024.0 * r)));
+        conf = r * r * smoothstep(0.65, 0.98, r);
+        if (!(conf > 0.0)) return;
+        shift = shiftAt(vec2(s) + 0.5);
+        if (any(greaterThan(abs(shift), vec2(64)))) return;
+    }
+    // Rows of the four owned outputs (00 10 01 11): rhs, diagonal, packed couplings (+x, +y, +x+y, -x+y). Per axis, the
+    // sample's weight on owned column 0/1 (b), on its +1 partner (n) and on its -1 partner (q): static indices only
+    // (dynamic vector indexing spilled to an alloca on Mali).
+    vec4 rhs = vec4(0), diag = vec4(0);
+    uvec4 off = uvec4(0);   // couplings packed (9/9/7/7 bits), rounded per sample: 4 registers instead of 16
+    ivec2 g0 = ivec2(ceil(vec2(s) + shift - 0.75));   // g - shift in [s - 0.75, s + 0.75): at most 2 per axis
+    [[unroll]] for (int k = 0; k < 4; ++k) {
+        ivec2 g = g0 + ivec2(k & 1, k >> 1);
+        if (((g.x + g.y) & 1) == 0 || any(lessThan(g, ivec2(2))) || any(greaterThanEqual(g, ivec2(p.width - 2, p.height - 2)))) continue;
+        float v = texelFetch(cd_, g, 0).x;
+        if (isnan(v) || isinf(v) || !(v < 0.98)) continue;
+        vec2 c = 2.0 * (vec2(g) - shift) + 0.5;
+        vec2 i0 = floor(c), f = c - i0, u = 1.0 - f;
+        vec2 rel = i0 - vec2(o0);   // support {rel, rel + 1}, owned columns {0, 1}
+        bvec2 m1 = equal(rel, vec2(-1.0)), z = equal(rel, vec2(0.0)), p1 = equal(rel, vec2(1.0));
+        vec2 b0 = mix(mix(vec2(0), f, m1), u, z), b1 = mix(mix(vec2(0), f, z), u, p1);    // owned 0 / 1
+        vec2 n0 = mix(vec2(0), f, z), n1 = mix(vec2(0), f, p1);                           // +1 partner
+        vec2 q0 = mix(vec2(0), u, m1), q1 = mix(vec2(0), u, z);                           // -1 partner
+        vec4 bx = vec4(b0.x, b1.x, b0.x, b1.x), by = vec4(b0.y, b0.y, b1.y, b1.y);
+        vec4 nx = vec4(n0.x, n1.x, n0.x, n1.x), ny = vec4(n0.y, n0.y, n1.y, n1.y);
+        vec4 qx = vec4(q0.x, q1.x, q0.x, q1.x);
+        vec4 w = conf * bx * by;
+        rhs += w * (v - 0.5);
+        diag += w * bx * by;
+        vec4 wq = w * p.offQuantum;
+        off += uvec4(round(wq * nx * by)) | (uvec4(round(wq * bx * ny)) << 9u) |
+               (uvec4(round(wq * nx * ny)) << 18u) | (uvec4(round(wq * qx * ny)) << 25u);
+    }
+    ivec4 ci = ivec4(round(rhs * p.quantum)), cdg = ivec4(round(diag * p.quantum));
+    if (all(equal(cdg, ivec4(0))) && all(equal(ci, ivec4(0))) && all(equal(off, uvec4(0)))) return;
+    [[unroll]] for (int row = 0; row < 2; ++row) {
+        int a4 = ((o0.y + row) * outW + o0.x) >> 1;
+        ivec4 wv = fit4[a4];   // (word0, word1) of the left pixel, then of the right one
+        ivec2 r2 = row == 0 ? ci.xy : ci.zw, d2 = row == 0 ? cdg.xy : cdg.zw;
+        uvec2 o2 = row == 0 ? off.xy : off.zw;
+        ivec2 oldL = ivec2(bitfieldExtract(wv.x, 0, 16), bitfieldExtract(wv.x, 16, 16));
+        ivec2 oldR = ivec2(bitfieldExtract(wv.z, 0, 16), bitfieldExtract(wv.z, 16, 16));
+        uvec2 sL = uvec2(clamp(oldL + ivec2(r2.x, d2.x), ivec2(-32768), ivec2(32767))) & 65535u;
+        uvec2 sR = uvec2(clamp(oldR + ivec2(r2.y, d2.y), ivec2(-32768), ivec2(32767))) & 65535u;
+        fit4[a4] = ivec4(int(sL.x | (sL.y << 16u)), int(uint(wv.y) + o2.x), int(sR.x | (sR.y << 16u)), int(uint(wv.w) + o2.y));
+    }
+}

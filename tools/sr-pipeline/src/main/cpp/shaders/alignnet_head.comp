@@ -1,0 +1,36 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+// AlignNet head: dense C*5*5 -> (dx, dy, log b) per tile; adds (dx, dy) to the tile flow (capped at p[8] px).
+// p[9] = C*25 inputs (0 = 1600: v2's 64 channels; student s1: 24 channels = 600).
+// p[3] first tile p[4] tiles in chunk p[5] total tiles p[6] weight offset p[7] 1 = write (dx, dy, log b) to Dbg
+layout(local_size_x = 64) in;
+layout(push_constant) uniform Push { uint p[32]; };
+layout(set = 0, binding = 0) readonly buffer In { float src[]; };
+layout(set = 0, binding = 1) buffer Flow { vec2 flow[]; };
+layout(set = 0, binding = 2) readonly buffer W { float wt[]; };
+layout(set = 0, binding = 3) buffer Dbg { float dbg[]; };
+const uint STRIDE = 38400u;
+shared vec3 red[64];
+void main() {
+  const uint lid = gl_LocalInvocationIndex, wo = p[6], N = p[9] != 0u ? p[9] : 1600u;
+  const float cap = uintBitsToFloat(p[8]);
+  for (uint l = gl_WorkGroupID.x; l < p[4]; l += gl_NumWorkGroups.x) {
+    uint t = p[3] + l;
+    if (t >= p[5]) break;
+    vec3 s = vec3(0.0);
+    for (uint q = lid; q < N; q += 64u) {
+      float v = src[l * STRIDE + q];
+      s += v * vec3(wt[wo + q], wt[wo + N + q], wt[wo + 2u * N + q]);
+    }
+    red[lid] = s; barrier();
+    for (uint k = 32u; k > 0u; k >>= 1) { if (lid < k) red[lid] += red[lid + k]; barrier(); }
+    if (lid == 0u) {
+      vec3 o = red[0] + vec3(wt[wo + 3u * N], wt[wo + 3u * N + 1u], wt[wo + 3u * N + 2u]);
+      vec2 d = clamp(o.xy, vec2(-cap), vec2(cap));
+      if (!any(isnan(d))) flow[t] += d;
+      if (p[7] == 1u) { dbg[3u * t] = o.x; dbg[3u * t + 1u] = o.y; dbg[3u * t + 2u] = o.z; }
+    }
+    barrier();
+  }
+}

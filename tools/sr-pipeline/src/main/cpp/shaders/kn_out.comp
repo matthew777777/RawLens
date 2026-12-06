@@ -1,0 +1,56 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+// KernelNet tail: relu(fine3x3(x0) + pixel_shuffle(up1x1(y))) -> head 1x1 -> (s1, s2, rho) -> covariance (xx, xy, yy) in
+// sensor px^2 on the half-res grid (merge_app's cov input, looked up at reference positions: push 17).
+// Banded: p1 = band rows, band row 0 = image row p12; only band rows [p13, p14) are written; p15 = image rows (dump).
+// p0 gw p1 band rows p2 qw p3 qh p8 fine weights p9 up weights p10 head weights p11 debug dump; p30/p31 grid.
+layout(local_size_x = 256) in;
+layout(push_constant) uniform Push { uint p[32]; };
+layout(set = 0, binding = 0) readonly buffer X0 { float x0[]; };
+layout(set = 0, binding = 1) readonly buffer Y { float yb[]; };
+layout(set = 0, binding = 2) readonly buffer W { float wt[]; };
+layout(set = 0, binding = 3, rgba32f) uniform writeonly highp image2D cov_;
+layout(set = 0, binding = 4) writeonly buffer Dbg { float dbg[]; };   // p11 != 0: also (xx, xy, yy) planar, for parity
+void main() {
+  const uint gw = p[0], gh = p[1], qw = p[2], qh = p[3], fo = p[8], uo = p[9], ho = p[10];
+  const uint n = gw * gh, qn = qw * qh;
+  for (uint i = gl_GlobalInvocationID.x + gl_WorkGroupID.y * p[31]; i < n; i += p[30]) {
+    int x = int(i % gw), y = int(i / gw);
+    if (uint(y) < p[13] || uint(y) >= p[14]) continue;
+    float h[16];
+    for (int c = 0; c < 16; c++) h[c] = wt[fo + 16u * 16u * 9u + uint(c)];
+    for (uint ic = 0u; ic < 16u; ic++) {
+      for (int ky = 0; ky < 3; ky++) {
+        int yy = y - 1 + ky;
+        if (yy < 0 || yy >= int(gh)) continue;
+        for (int kx = 0; kx < 3; kx++) {
+          int xx = x - 1 + kx;
+          if (xx < 0 || xx >= int(gw)) continue;
+          float v = x0[ic * n + uint(yy) * gw + uint(xx)];
+          uint wi = fo + ic * 9u + uint(ky * 3 + kx);
+          for (int c = 0; c < 16; c++) h[c] += v * wt[wi + uint(c) * 16u * 9u];
+        }
+      }
+    }
+    uint q = uint(y / 2) * qw + uint(x / 2), sub = uint((y & 1) * 2 + (x & 1));
+    float v24[24];
+    for (uint k = 0u; k < 24u; k++) v24[k] = yb[k * qn + q];
+    for (int c = 0; c < 16; c++) {
+      uint uc = uint(c) * 4u + sub;
+      float u = wt[uo + 64u * 24u + uc];
+      for (uint k = 0u; k < 24u; k++) u += wt[uo + uc * 24u + k] * v24[k];
+      h[c] = max(h[c] + u, 0.0);
+    }
+    float o[3];
+    for (int j = 0; j < 3; j++) {
+      float s = wt[ho + 3u * 16u + uint(j)];
+      for (int c = 0; c < 16; c++) s += wt[ho + uint(j) * 16u + uint(c)] * h[c];
+      o[j] = s;
+    }
+    float s1 = 3.0 / (1.0 + exp(-o[0])) + 0.25, s2 = 3.0 / (1.0 + exp(-o[1])) + 0.25, rho = 0.98 * tanh(o[2]);
+    int gy = y + int(p[12]);
+    imageStore(cov_, ivec2(x, gy), vec4(s1 * s1, rho * s1 * s2, s2 * s2, 0.0));
+    if (p[11] != 0u) { uint N = gw * p[15], j = uint(gy) * gw + uint(x); dbg[j] = s1 * s1; dbg[N + j] = rho * s1 * s2; dbg[2u * N + j] = s2 * s2; }
+  }
+}
