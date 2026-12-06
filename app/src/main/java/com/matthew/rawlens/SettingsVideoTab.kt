@@ -12,9 +12,12 @@ import com.matthew.rawlens.MainActivity.Companion.KEY_VIDEO_AUDIO
 import com.matthew.rawlens.MainActivity.Companion.KEY_ENCODED_VIDEO_GAIN
 import com.matthew.rawlens.MainActivity.Companion.KEY_ENCODED_VIDEO_SATURATION
 import com.matthew.rawlens.MainActivity.Companion.KEY_ENCODED_VIDEO_VIBRANCE
+import com.matthew.rawlens.MainActivity.Companion.KEY_ENCODED_VIDEO_BRILLIANCE
 
 import com.matthew.rawlens.MainActivity.Companion.KEY_APV_QUALITY
 import com.matthew.rawlens.MainActivity.Companion.KEY_VIDEO_CODEC
+import com.matthew.rawlens.MainActivity.Companion.KEY_VIDEO_BIT_DEPTH
+import com.matthew.rawlens.MainActivity.Companion.KEY_HEVC_MASTER
 import com.matthew.rawlens.MainActivity.Companion.KEY_VIDEO_DEMOSAIC
 
 import com.matthew.rawlens.MainActivity.Companion.KEY_ENCODED_VIDEO
@@ -249,7 +252,8 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
         }
         gradeSlider("saturation", KEY_ENCODED_VIDEO_SATURATION, encodedVideoSaturationPref(), 0f, 2f) { r, v -> r.saturation = v }
         gradeSlider("vibrance", KEY_ENCODED_VIDEO_VIBRANCE, encodedVideoVibrancePref(), -1f, 1f) { r, v -> r.vibrance = v }
-        content.addView(sectionDesc("Saturation scales all color about luma (1.00 = neutral). Vibrance boosts muted colors more than already-saturated ones (0.00 = neutral). Different phones calibrate color differently; tune per device. Applies live, including mid-take."))
+        gradeSlider("brilliance", KEY_ENCODED_VIDEO_BRILLIANCE, encodedVideoBrilliancePref(), -1f, 1f) { r, v -> r.brilliance = v }
+        content.addView(sectionDesc("Saturation scales all color about luma (1.00 = neutral). Vibrance boosts muted colors more than already-saturated ones (0.00 = neutral). Brilliance lifts shadows, holds highlights and adds midtone contrast for a less flat look (0.00 = neutral). Different phones calibrate color differently; tune per device. Applies live, including mid-take."))
         content.addView(sectionTitle("Monitoring & LUTs"))
         content.addView(sectionDesc("ACES fitted is a baked filmic approximation in Rec.709 gamma 2.4, not ACES scene data. S-Log3 uses S-Gamut3.Cine primaries; interpret data levels as Video/limited."))
         content.addView(Button(this).apply {

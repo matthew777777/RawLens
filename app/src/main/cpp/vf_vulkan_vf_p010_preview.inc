@@ -122,11 +122,11 @@ Java_com_matthew_rawlens_VfVideoGrade_gradeYuvSubmitNative(
     foldGradeCcm(ff, params.ccm);
     params.misc[0] = ff[14];
     params.misc[1] = params.misc[2] = params.misc[3] = 0.0f;
-    // ff[15]/ff[16] (contrast/saturation) are reserved: the record path
+    // ff[15] = brilliance, ff[16] = vibrance; otherwise the record path
     // is direct-encode, no look.
     params.misc2[1] = (float)outMode;
     params.misc2[2] = ff[16];
-    params.misc2[3] = 0.0f;
+    params.misc2[3] = ff[15];  // brilliance (0 = neutral)
     if (params.dims[0] <= 0 || params.dims[1] <= 0 ||
         params.dims[0] > VFVK_MAX_EDGE * 2 || params.dims[1] > VFVK_MAX_EDGE * 2) {
         return -VFVK_BAD_ARGUMENT;
@@ -351,7 +351,7 @@ Java_com_matthew_rawlens_VfVideoGrade_gradeYuvBlockingNative(
     params.misc[1] = params.misc[2] = params.misc[3] = 0.0f;
     params.misc2[1] = (float)outMode;
     params.misc2[2] = ff[16];
-    params.misc2[3] = 0.0f;
+    params.misc2[3] = ff[15];  // brilliance (0 = neutral)
     if (params.dims[0] <= 0 || params.dims[1] <= 0 ||
         params.dims[0] > VFVK_MAX_EDGE * 2 || params.dims[1] > VFVK_MAX_EDGE * 2) {
         return VFVK_BAD_ARGUMENT;

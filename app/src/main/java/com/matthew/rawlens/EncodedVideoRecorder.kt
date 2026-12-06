@@ -188,6 +188,8 @@ class EncodedVideoRecorder internal constructor(
 
     /** User grade vibrance (0 = neutral), applied in the record shader; live. */
     @Volatile var vibrance: Float = VfVideoGrade.DEFAULT_VIBRANCE
+    /** User grade brilliance (0 = neutral), applied in the record shader; live. */
+    @Volatile var brilliance: Float = VfVideoGrade.DEFAULT_BRILLIANCE
 
     /**
      * Display rotation written to the MP4 (0/90/180/270, clockwise), frozen
@@ -2514,7 +2516,7 @@ class EncodedVideoRecorder internal constructor(
             return submitFused(f)
         }
         val (dims, parameters) = VfVideoGrade.packGrade(intArrayOf(width, height),
-            wbGains(f.result), ccmMatrix(f.result, staticCcm), exposureEv, false, saturation = saturation, profile = sessionProfile, vibrance = vibrance)
+            wbGains(f.result), ccmMatrix(f.result, staticCcm), exposureEv, false, saturation = saturation, profile = sessionProfile, vibrance = vibrance, brilliance = brilliance)
         photoRcdTrace?.record(6, image.timestamp, f.slotIndex.toLong(), SystemClock.elapsedRealtimeNanos() - renderStarted)
         if (photoRcdTrace != null) renderer.frameCosts().forEachIndexed { i, ms -> photoRcdTrace?.record(10+i,image.timestamp,value=(ms*1e6).toLong()) }
         val fd = VfVideoGrade.gradeYuvSubmitNative(rgb, f.p010Buf, dims,
@@ -2539,7 +2541,7 @@ class EncodedVideoRecorder internal constructor(
     /** Frame-global fused path: RCD + grade + P010 in one engine submit. Cube-LUT sessions never come here. */
     private fun submitPhotoRcdFused(renderer: PhotoRcdRenderer, image: Image, f: FrameSubmit, renderStarted: Long): Int? {
         val (_, parameters) = VfVideoGrade.packGrade(intArrayOf(width, height),
-            wbGains(f.result), ccmMatrix(f.result, staticCcm), exposureEv, false, saturation = saturation, profile = sessionProfile, vibrance = vibrance)
+            wbGains(f.result), ccmMatrix(f.result, staticCcm), exposureEv, false, saturation = saturation, profile = sessionProfile, vibrance = vibrance, brilliance = brilliance)
         val fd = try {
             renderer.renderP010(image, f.crop.left, f.crop.top, f.crop.width, f.crop.height,
                 channels, f.levels, f.white, wbGains(f.result).copyOf(3), f.shadeD, f.shadeG,
@@ -2597,7 +2599,7 @@ class EncodedVideoRecorder internal constructor(
         )
         val (gidims, gfparams) = VfVideoGrade.packGrade(
             intArrayOf(width, height), wbGains(result), ccmMatrix(result, staticCcm), exposureEv, false,
-            saturation = saturation, profile = sessionProfile, vibrance = vibrance
+            saturation = saturation, profile = sessionProfile, vibrance = vibrance, brilliance = brilliance
         )
         val fd = submitRaw(f) { input ->
             VfVideoGrade.fusedYuvSubmitNative(
@@ -2641,7 +2643,7 @@ class EncodedVideoRecorder internal constructor(
         }
         val (gidims, gfparams) = VfVideoGrade.packGrade(
             intArrayOf(width, height), wbGains(result), ccmMatrix(result, staticCcm), exposureEv, false,
-            saturation = saturation, profile = sessionProfile, vibrance = vibrance
+            saturation = saturation, profile = sessionProfile, vibrance = vibrance, brilliance = brilliance
         )
         val fd = VfVideoGrade.gradeYuvSubmitNative(
             expBuf, p010Buf, gidims, intArrayOf(expW, expH), gfparams, strides, slotIndex, 0

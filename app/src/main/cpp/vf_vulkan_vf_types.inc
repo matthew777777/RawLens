@@ -270,7 +270,7 @@ struct FusedParams {
     float cNormBias[4];
     float cInvRange[4];
     int32_t cPitch;
-    int32_t pad0;
+    float gBrill;  // brilliance (was pad)
     int32_t oDims[2];
     float gGains[4];
     float gCcm[3][4];  // folded rows (shader names them gCcmR/G/B)
