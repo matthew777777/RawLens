@@ -68,7 +68,6 @@ object VulkanPipeline {
      */
     internal val halfStorage: Boolean get() = (System.getenv("SRP_HALF") ?: System.getProperty("srpipeline.half")) != "0" &&
         System.getProperty("srpipeline.half") != "false"
-    /** fp16 RAW images as well (default off: they feed alignment; SRP_HALF_RAW=1 to enable). */
     /**
      * Device-address shaders even when every buffer fits a descriptor (SRP_BDA=1 / -Dsrpipeline.bda=true; the
      * native context reads SRP_BDA too): tests the Adreno path on desktop. Normally chosen by size.
@@ -120,7 +119,31 @@ object VulkanPipeline {
      */
     internal val fallbackRange: Pair<Float, Float>? get() = (System.getenv("SRP_FB") ?: System.getProperty("srpipeline.fb") ?: "1,3")
         .let { v -> if (v == "0" || v == "off") null else v.split(",").map { it.toFloat() }.let { it[0] to it[1] } }
-    internal val halfRaw: Boolean get() = (System.getenv("SRP_HALF_RAW") ?: System.getProperty("srpipeline.halfRaw")) == "1"
+    /** Zipper gate on the merged image (zip_gate.comp, 1x and 2x): edge floor K x single-frame noise; SRP_ZIP=K, 0 = off. */
+    /**
+     * AlignNet v2 (research/alignnet, alignnet_*.comp): passes of the learned 16 px tile flow refinement after the GPU
+     * aligner (test 0.75 -> 0.23 px mean). SRP_ALIGNNET=N / srpipeline.alignnet, 0 = off; SRP_AN_CHUNK tiles per batch.
+     */
+    /** AlignNet refinement passes. OFF by default (user 2026-12-06: the s1 student still cost ~190 s per 8-frame 12 MP merge on Mali-G615); SRP_ALIGNNET=N / srpipeline.alignnet=N. */
+    internal val alignNetPasses: Int get() = (System.getenv("SRP_ALIGNNET") ?: System.getProperty("srpipeline.alignnet"))?.toIntOrNull() ?: 0
+    /** KernelNet (research/kernelnet) kernels instead of Wronski's. Default ON; SRP_KERNELNET=0 / srpipeline.kernelnet=0 = Wronski. */
+    internal val kernelNet: Boolean get() = (System.getenv("SRP_KERNELNET") ?: System.getProperty("srpipeline.kernelnet")) != "0"
+    /** KernelNet convs with vec4-packed weights (kn_conv4.comp); SRP_KN_CONV4=0 = scalar kn_conv. */
+    internal val kernelNetConv4: Boolean get() = (System.getenv("SRP_KN_CONV4") ?: System.getProperty("srpipeline.knConv4")) != "0"
+    internal val framesDump: String? get() = System.getenv("SRP_FRAMES_DUMP")?.takeIf { it.isNotEmpty() }
+    internal val alignNetChunk: Int get() = System.getenv("SRP_AN_CHUNK")?.toIntOrNull() ?: 256
+    internal val zipGateK: Float get() = (System.getenv("SRP_ZIP") ?: System.getProperty("srpipeline.zip"))?.toFloatOrNull() ?: 2.5f
+    /**
+     * fp16 RAW images and upload buffers in MobileMerge (default on 2026-12-04: 8 B per sensor pixel less; fp16 keeps
+     * 11 significant bits, finer than a 10-bit RAW's DN step; 194618 night 1x 64 dB vs fp32, edge gradient -0.03 %,
+     * differences = rounding speckle + a few re-aligned tiles). SRP_HALF_RAW=0 / -Dsrpipeline.halfRaw=0 = fp32.
+     */
+    /**
+     * fp16 alignment pyramid, grey temp and colour difference in MobileMerge (default on 2026-12-04, ~7 B per sensor
+     * pixel less); SRP_HALF_PYR=0 / -Dsrpipeline.halfPyr=0 = fp32.
+     */
+    internal val halfPyramid: Boolean get() = (System.getenv("SRP_HALF_PYR") ?: System.getProperty("srpipeline.halfPyr")).let { it != "0" && it != "false" }
+    internal val halfRaw: Boolean get() = (System.getenv("SRP_HALF_RAW") ?: System.getProperty("srpipeline.halfRaw")).let { it != "0" && it != "false" }
     internal val dumpDir: String? get() = (System.getenv("SRP_R_DUMP") ?: System.getProperty("srpipeline.rDump"))?.takeIf { it.isNotEmpty() }
 
 
@@ -144,22 +167,25 @@ object VulkanPipeline {
         fun half(name: String): ByteArray? = halfModules[name]
         /** Every writer of the fp16 image set has its twin (all or nothing). */
         val hasHalf: Boolean get() = HALF_NAMES.all { it in halfModules }
+        /** fp16 twins of the alignment-pyramid / colour-difference writers ([PYR_HALF_NAMES], all or nothing). */
+        val hasPyrHalf: Boolean get() = PYR_HALF_NAMES.all { it in halfModules }
         companion object {
             /** Shaders writing MobileMerge's quarter-res maps and RAW images: compiled again with -DSRP_HALF. */
             val ACC_NAMES = listOf("merge_app", "merge_app_ref", "mfsr_divide")
             /** Shaders touching output-sized buffers: compiled again with -DSRP_BDA (srp:bda). */
-            val BDA_NAMES = listOf("merge_app", "merge_app_ref", "mfsr_divide", "mfsr_finish", "noise_even", "ca_warp", "rexture_fit")
+            val BDA_NAMES = listOf("merge_app", "merge_app_ref", "mfsr_divide", "mfsr_finish", "noise_even", "ca_warp", "rexture_fit", "zip_gate")
             val HALF_NAMES = listOf("raw_image", "rob_means", "kern_cov", "ref_stats", "ref_hf", "rob_test", "rob_window", "kern_pre")
+            val PYR_HALF_NAMES = listOf("colour_diff", "grey_fir_img", "pyr_img", "grey_half_img")
             private val NAMES = listOf("raw_image", "colour_diff", "kern_pre", "kern_cov", "ref_stats", "ref_hf", "motion_field",
                 "rob_means", "rob_test", "rob_window", "unblocker", "noise_acc_img", "grey_fir_img", "green_gather",
                 "merge_app", "merge_app_ref", "mfsr_finish", "mfsr_divide", "img_dump",
                 "pyr_img", "hess_img", "flow_up", "align_l2_img", "align_l2_tie", "align_l2_tie64", "align_l1_img", "align_l1_tie", "ica_img")
             /** From SPIR-V by shader name. */
             /** Optional modules: loaded when present (rexture_fit: Rexturation). */
-            private val OPTIONAL = listOf("flow_cand", "grey_half_img", "rexture_fit", "pyr_even", "pyr_even_cells", "pyr_even_down", "pyr_even_gain", "pyr_even_up", "ref_fallback", "ref_fallback_demosaic", "ref_fallback_blend")
+            private val OPTIONAL = listOf("flow_cand", "grey_half_img", "rexture_fit", "pyr_even", "pyr_even_cells", "pyr_even_down", "pyr_even_gain", "pyr_even_up", "ref_fallback", "ref_fallback_demosaic", "ref_fallback_blend", "zip_gate", "green_gather2x", "alignnet_in", "alignnet_conv", "alignnet_head", "kn_in", "kn_conv", "kn_conv4", "kn_out")
             fun load(asset: (String) -> ByteArray) = MobileSpirvs(NAMES.associateWith(asset) +
                 OPTIONAL.mapNotNull { n -> runCatching { asset(n) }.getOrNull()?.let { n to it } },
-                HALF_NAMES.mapNotNull { n -> runCatching { asset(n + "_h") }.getOrNull()?.let { n to it } }.toMap(),
+                (HALF_NAMES + PYR_HALF_NAMES).mapNotNull { n -> runCatching { asset(n + "_h") }.getOrNull()?.let { n to it } }.toMap(),
                 ACC_NAMES.mapNotNull { n -> runCatching { asset(n + "_a") }.getOrNull()?.let { n to it } }.toMap(),
                 (BDA_NAMES.mapNotNull { n -> runCatching { asset(n + "_b") }.getOrNull()?.let { n to it } } +
                     ACC_NAMES.mapNotNull { n -> runCatching { asset(n + "_ab") }.getOrNull()?.let { n + "_a" to it } }).toMap())

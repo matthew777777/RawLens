@@ -420,6 +420,7 @@ internal fun parseTune(spec: String): com.rawlens.srpipeline.stages.SrTuning {
         val (k, raw) = kv.split('=', limit = 2).let { if (it.size == 2) it[0].trim() to it[1].trim() else fail("--tune: \"$kv\" is not k=v") }
         val v = raw.toFloatOrNull()?.takeIf { it.isFinite() } ?: fail("--tune: $k needs a number (got \"$raw\")")
         t = when (k) {
+            "noiseAdaptive" -> t.copy(noiseAdaptive = v >= 0.5f)
             "kDetailScale" -> t.copy(kDetailScale = v)
             "kDenoiseScale" -> t.copy(kDenoiseScale = v)
             "dThScale" -> t.copy(dThScale = v)
@@ -606,16 +607,16 @@ private fun merge(plan: Plan) {
     val greenResidual = System.getenv("SRP_GREEN_RESIDUAL") == "1"
     val greenOnlineOverride = System.getenv("SRP_GREEN_ONLINE")
     val appGreenFit = greenOnlineOverride == null && useMobile && tuning != null &&
-        plan.backend == "vulkan" && plan.scale == 1f && colourDiff != null && !greenResidual &&
+        plan.backend == "vulkan" && (plan.scale == 1f || plan.scale == 2f) && colourDiff != null && !greenResidual &&
         !plan.tiledPolynomial && !plan.organicReconstruction && !plan.mobilePolynomial &&
-        !plan.twoBand && !plan.twoBandGpu
+        !plan.twoBand && !plan.twoBandGpu && (plan.scale == 1f || System.getenv("SRP_GREEN_2X") != "0")
     val greenOnline = greenOnlineOverride == "1" || appGreenFit
     val residentOnline = greenOnline && (System.getenv("SRP_GREEN_RESIDENT")?.let { it == "1" } ?: appGreenFit)
     require(!greenOnline || (plan.backend == "vulkan" && plan.kernel == "wronski" &&
-        plan.scale == 1f && colourDiff != null && !greenResidual &&
+        (plan.scale == 1f || (plan.scale == 2f && residentOnline)) && colourDiff != null && !greenResidual &&
         !plan.tiledPolynomial && !plan.organicReconstruction && !plan.mobilePolynomial &&
         !plan.twoBand && !plan.twoBandGpu)) {
-        "SRP_GREEN_ONLINE requires Vulkan Wronski, colour differences and 1x"
+        "SRP_GREEN_ONLINE requires Vulkan Wronski, colour differences and 1x (2x: resident only)"
     }
     require(!greenResidual || (plan.backend == "vulkan" && plan.kernel == "wronski" &&
         plan.scale in listOf(1f, 2f) && colourDiff != null && !plan.tiledPolynomial &&
@@ -642,7 +643,7 @@ private fun merge(plan: Plan) {
         greyMethod = plan.grey,
         icaIterations = tuning?.icaIterations ?: PipelineConfig().icaIterations,
         alignV2 = plan.alignV2,
-        kernelParams = tuning?.kernelParams(fin, plan.scale) ?: KernelParams(
+        kernelParams = tuning?.kernelParams(fin, plan.scale, 1 + comps.size) ?: KernelParams(
             kDetail = fin.kDetail.toFloat(),
             kDenoise = fin.kDenoise.toFloat(),
             dTh = fin.dTh.toFloat(),
@@ -716,7 +717,7 @@ private fun merge(plan: Plan) {
                 online = onlineShaders?.let { (gather, solve) ->
                     try {
                         com.rawlens.srpipeline.stages.GreenNormalTile(handle, gather, w, h,
-                            config.tileSizes.first(), comps.size + 1, solve.takeIf { residentOnline })
+                            config.tileSizes.first(), comps.size + 1, solve.takeIf { residentOnline }, plan.scale.toInt())
                     } catch (failure: Exception) {
                         if (!appGreenFit) throw failure
                         System.err.println("sr-pipeline: green fit unavailable: ${failure.message}")

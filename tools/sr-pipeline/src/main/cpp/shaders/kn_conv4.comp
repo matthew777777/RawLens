@@ -1,0 +1,46 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+// kn_conv with repacked weights (MobileMerge.knPack): per layer, bias [outC] then for each 8-output group g, input ch ic,
+// tap t: 8 weights as two vec4 -> 2 vector loads per (ic, tap) instead of 8 scalar loads (Mali G615 was LS-bound).
+// p0 in ch p1 out ch p2 inW p3 inH p4 outW p5 outH p6 stride p7 k p8 layer offset (vec4 units) p9 relu p10 residual; p30/p31 grid.
+layout(local_size_x = 256) in;
+layout(push_constant) uniform Push { uint p[32]; };
+layout(set = 0, binding = 0) readonly buffer In { float src[]; };
+layout(set = 0, binding = 1) writeonly buffer Out { float dst[]; };
+layout(set = 0, binding = 2) readonly buffer W { vec4 wt[]; };
+layout(set = 0, binding = 3) readonly buffer Res { float res[]; };
+void main() {
+  const uint inC = p[0], outC = p[1], inW = p[2], inH = p[3], outW = p[4], outH = p[5], st = p[6], k = p[7], lo = p[8];
+  const uint plane = outW * outH, inPlane = inW * inH, groups = outC / 8u, items = groups * plane, kk = k * k;
+  const int pad = int(k / 2u);
+  for (uint i = gl_GlobalInvocationID.x + gl_WorkGroupID.y * p[31]; i < items; i += p[30]) {
+    uint px = i % plane, g = i / plane;
+    int oy = int(px / outW), ox = int(px % outW);
+    vec4 a0 = wt[lo + 2u * g], a1 = wt[lo + 2u * g + 1u];
+    uint wb = lo + outC / 4u + g * inC * kk * 2u;
+    for (uint ic = 0u; ic < inC; ic++) {
+      uint cb = ic * inPlane;
+      for (int ky = 0; ky < int(k); ky++) {
+        int y = oy * int(st) - pad + ky;
+        if (y < 0 || y >= int(inH)) continue;
+        for (int kx = 0; kx < int(k); kx++) {
+          int x = ox * int(st) - pad + kx;
+          if (x < 0 || x >= int(inW)) continue;
+          float v = src[cb + uint(y) * inW + uint(x)];
+          uint wi = wb + (ic * kk + uint(ky) * k + uint(kx)) * 2u;
+          a0 += v * wt[wi]; a1 += v * wt[wi + 1u];
+        }
+      }
+    }
+    uint o = g * 8u * plane + px;
+    vec4 r0 = a0, r1 = a1;
+    if (p[10] != 0u) {
+      r0 += vec4(res[o], res[o + plane], res[o + 2u * plane], res[o + 3u * plane]);
+      r1 += vec4(res[o + 4u * plane], res[o + 5u * plane], res[o + 6u * plane], res[o + 7u * plane]);
+    }
+    if (p[9] != 0u) { r0 = max(r0, 0.0); r1 = max(r1, 0.0); }
+    dst[o] = r0.x; dst[o + plane] = r0.y; dst[o + 2u * plane] = r0.z; dst[o + 3u * plane] = r0.w;
+    dst[o + 4u * plane] = r1.x; dst[o + 5u * plane] = r1.y; dst[o + 6u * plane] = r1.z; dst[o + 7u * plane] = r1.w;
+  }
+}

@@ -1,0 +1,83 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+// srp:bda - <name>_b.spv (_ab for the halfacc twin too): buffers larger than maxStorageBufferRange
+// (Adreno: 128 MiB; MFSR's output is 144 MB at 12 MP 1x, 576 MB at 2x) are reached through
+// device addresses in push words 24..29 (slot k = pad[13 + 2k], pad[14 + 2k]): a descriptor
+// would only cover the first 128 MiB and the rest of the image would read back black.
+#ifdef SRP_BDA
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer SrpFloats { float v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer SrpUints { uint v[]; };
+#define SRP_ADDR(k) uvec2(p.pad[13 + 2 * (k)], p.pad[14 + 2 * (k)])
+#endif
+// Zipper gate on the merged image (1x and 2x), in the colour-difference domain (ch0 = wbR - G,
+// ch1 = G, ch2 = wbB - G). A zipper is a pixel-to-pixel alternation ALONG an edge: rows (or
+// columns) that straddle a near-horizontal (vertical) edge flip between the two sides with the
+// Bayer phase (Samsung Audi grille: 11 12 12 15 7 13 7 14 7 13 along a bar). Real detail along an
+// edge does not alternate at Nyquist, and noise does not come with a strong edge across.
+// Per axis a, on luma Y = G + (ch0 + ch2) / 3:
+//   alternation = |d1 - d2 + d3 - d4| / sum |dk| over the 4 differences of 5 taps along a (1 = pure),
+//   edge        = |Y(+1) - Y(-1)| across a, [1 2 1] along a,
+//   gate        = smoothstep(ALT_LO, ALT_HI, alternation) * smoothstep(1, 2, edge / nyquist amplitude)
+//                 * smoothstep(K, 2K, edge / sigma),  sigma^2 = alpha G + beta (single-frame noise)
+// and every channel takes gate * ([1 2 1] along a - value). The older gate in rexture_fit mode 2
+// only saw the Rexturation step, not the merge's own zipper, and never ran at 2x.
+// Push: width/height = output size, pixelCount, alpha/beta = green noise model, pad[0] = K bits.
+// Buffers: 0 = in (3 floats/px), 1 = out (3 floats/px).
+layout(local_size_x = 16, local_size_y = 16) in;
+
+struct HmsrPush {
+  uint width; uint height; uint pixelCount; uint tileCount;
+  uint level; uint tileSize; float scale;
+  float alpha; float beta; float robustness; uint mode;
+  uint pad[21];
+};
+layout(push_constant) uniform Push { HmsrPush p; };
+
+#ifndef SRP_BDA
+layout(set = 0, binding = 0) readonly buffer In { float in_[]; };
+layout(set = 0, binding = 1) writeonly buffer Out { float out_[]; };
+#else
+#define in_ (SrpFloats(SRP_ADDR(0)).v)
+#define out_ (SrpFloats(SRP_ADDR(1)).v)
+#endif
+
+const float ALT_LO = 0.45, ALT_HI = 0.75;
+
+ivec2 S;
+uint at(ivec2 q) { q = clamp(q, ivec2(0), S - 1); return uint(q.y * S.x + q.x) * 3u; }
+vec3 px(ivec2 q) { uint i = at(q); return vec3(in_[i], in_[i + 1u], in_[i + 2u]); }
+float luma(vec3 c) { return c.y + (c.x + c.z) * (1.0 / 3.0); }
+
+float axisGate(ivec2 q, ivec2 a, float y0, float sigma, float K) {
+  ivec2 c = ivec2(a.y, a.x);   // across
+  float ym2 = luma(px(q - 2 * a)), ym1 = luma(px(q - a)), yp1 = luma(px(q + a)), yp2 = luma(px(q + 2 * a));
+  float d1 = ym1 - ym2, d2 = y0 - ym1, d3 = yp1 - y0, d4 = yp2 - yp1;
+  float nyq = abs(d1 - d2 + d3 - d4);
+  float alt = nyq / (abs(d1) + abs(d2) + abs(d3) + abs(d4) + 1e-12);
+  float e0 = abs(luma(px(q + c)) - luma(px(q - c)));
+  float em = abs(luma(px(q - a + c)) - luma(px(q - a - c)));
+  float ep = abs(luma(px(q + a + c)) - luma(px(q + a - c)));
+  float edge = 0.25 * em + 0.5 * e0 + 0.25 * ep;
+  return smoothstep(ALT_LO, ALT_HI, alt) * smoothstep(1.0, 2.0, edge / (0.25 * nyq + 1e-12))
+       * smoothstep(K, 2.0 * K, edge / sigma);
+}
+
+void main() {
+  S = ivec2(p.width, p.height);
+  ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+  if (q.x >= S.x || q.y >= S.y) return;
+  vec3 v = px(q);
+  float y0 = luma(v);
+  float sigma = sqrt(max(p.alpha * max(v.y, 0.0) + p.beta, 1e-12));
+  float K = uintBitsToFloat(p.pad[0]);
+  float gx = axisGate(q, ivec2(1, 0), y0, sigma, K);
+  float gy = axisGate(q, ivec2(0, 1), y0, sigma, K);
+  vec3 sx = 0.25 * px(q - ivec2(1, 0)) + 0.5 * v + 0.25 * px(q + ivec2(1, 0));
+  vec3 sy = 0.25 * px(q - ivec2(0, 1)) + 0.5 * v + 0.25 * px(q + ivec2(0, 1));
+  vec3 o = v + gx * (sx - v) + gy * (sy - v);
+  uint i = at(q);
+  out_[i] = o.x; out_[i + 1u] = o.y; out_[i + 2u] = o.z;
+}

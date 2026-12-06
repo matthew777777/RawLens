@@ -62,9 +62,32 @@ internal class MobileMerge(
         try { return block() } finally { synchronized(clock) { clock[what] = (clock[what] ?: 0L) + System.nanoTime() - t0 } }
     }
     private fun ok(what: String, rc: Int) = require(rc == 0) { "MobileMerge: $what failed with status $rc" }
-    private fun own(r: Long): Long { require(r != 0L) { "MobileMerge: buffer allocation failed" }; owned.add(r); return r }
-    private fun res(n: Long) = own(SrpBridge.createResident(handle, n))
-    private fun host(n: Long) = own(SrpBridge.nativeCreateHostResident(handle, n))
+    private fun own(r: Long, bytes: Long = 0L): Long {
+        require(r != 0L) { "MobileMerge: buffer allocation failed" }; owned.add(r); track(r, bytes); return r }
+    private fun res(n: Long) = own(SrpBridge.createResident(handle, n), 4 * n)
+    private fun host(n: Long) = own(SrpBridge.nativeCreateHostResident(handle, n), 4 * n)
+
+    /** SRP_MEM_LOG=1: live / peak GPU bytes of this merge, and what is alive at the peak (by source line). */
+    private val memLog = System.getenv("SRP_MEM_LOG") == "1" || System.getProperty("srpipeline.memLog") == "1"
+    private val liveBytes = HashMap<Long, Pair<Int, Long>>()
+    private var live = 0L
+    private var peak = 0L
+    private var peakSet: List<Pair<Int, Long>> = emptyList()
+    private fun track(r: Long, bytes: Long) {
+        if (!memLog || bytes <= 0L) return
+        val line = Throwable().stackTrace.firstOrNull { it.className.startsWith(MobileMerge::class.java.name) &&
+            it.methodName !in setOf("track", "own", "res", "host", "image", "halfImage", "upload") && !it.methodName.startsWith("access") }?.lineNumber ?: -1
+        liveBytes[r]?.let { live -= it.second }
+        liveBytes[r] = line to bytes; live += bytes
+        if (live > peak) { peak = live; peakSet = liveBytes.values.toList() }
+    }
+    private fun untrack(r: Long) { if (memLog) liveBytes.remove(r)?.let { live -= it.second } }
+    private fun memReport(at: String) {
+        if (!memLog) return
+        println("sr-pipeline mem $at: live %.0f MB, peak %.0f MB (%.1f B/px)".format(live / 1048576.0, peak / 1048576.0, peak.toDouble() / px))
+        if (at == "end") for ((line, b) in peakSet.groupBy({ it.first }, { it.second }).mapValues { it.value.sum() }.entries.sortedByDescending { it.value })
+            println("  line %4d  %7.1f MB  %5.2f B/px".format(line, b / 1048576.0, b.toDouble() / px))
+    }
     private fun mapOf(r: Long, n: Long): ByteBuffer {
         val b = requireNotNull(SrpBridge.nativeMapResident(handle, r, n)) { "MobileMerge: map failed" }
         mapped.add(r)
@@ -85,10 +108,9 @@ internal class MobileMerge(
     private val wb = config.colourDiff!!
     private val rp = config.robustnessParams
 
-    private val frameRes = LongArray(2) { res(px) }
-    private val frameMap = Array(2) { mapOf(frameRes[it], px) }
     private fun image(iw: Int, ih: Int, channels: Int) = SrpBridge.nativeCreateImage(handle, iw, ih, channels).also {
-        require(it != 0L) { "MobileMerge: image allocation failed" }; images.add(it) }
+        require(it != 0L) { "MobileMerge: image allocation failed" }; images.add(it)
+        track(it, iw.toLong() * ih * (channels and 0xff) * (if (channels and 0x100 != 0) 2 else 4)) }
     /**
      * fp16 storage for the RAW images and the quarter-res maps: decided once, by allocating the
      * first such image. Needs every writer's twin and R16F/RGBA16F storage (native refuses otherwise).
@@ -101,7 +123,18 @@ internal class MobileMerge(
     }.also { if (!it && VulkanPipeline.halfStorage && mobile.hasHalf) println("sr-pipeline mobile: fp16 images unsupported, using fp32") }
     private fun halfImage(iw: Int, ih: Int, channels: Int): Long = image(iw, ih, if (half) channels or 0x100 else channels)
     /** RAW images in fp16 too (alignment reads them): separate switch, see [VulkanPipeline.halfRaw]. */
-    private val rawHalf = half && VulkanPipeline.halfRaw
+    private val rawHalf = half && VulkanPipeline.halfRaw && config.mobileCpuMatcher == null
+    /** Alignment pyramid, grey temp and colour difference (+ green) in fp16: their writers' _h twins. */
+    private val pyrHalf = half && VulkanPipeline.halfPyramid && mobile.hasPyrHalf
+    private fun pyrImage(iw: Int, ih: Int) = if (pyrHalf) halfImage(iw, ih, 1) else image(iw, ih, 1)
+    /**
+     * Frame upload buffers (two: the next frame packs while this one merges). With [rawHalf] they hold the
+     * frame as packed fp16 (rounded on the CPU, read by raw_image_h): 2 B per sensor pixel each instead of 4,
+     * the same values the fp16 RAW images would get anyway. The CPU matcher reads fp32 and keeps them fp32.
+     */
+    private val stageFloats = if (rawHalf) (px + 1) / 2 else px
+    private val frameRes = LongArray(2) { res(stageFloats) }
+    private val frameMap = Array(2) { mapOf(frameRes[it], stageFloats) }
     private fun padded(v: Int) = (v + loop.tileSize - 1) / loop.tileSize * loop.tileSize
     /** Alignment on the half-res Bayer-quad grey ([VulkanPipeline.halfAlign]): levels 4x smaller, flow x 2 on download. */
     private val halfAlign = VulkanPipeline.halfAlign && mobile.has("grey_half_img") && config.mobileCpuMatcher == null
@@ -112,9 +145,9 @@ internal class MobileMerge(
     /** Raw image of the frame being merged and of the next one, already aligning. */
     private val rawImg = LongArray(2) { if (rawHalf) halfImage(w, h, 1) else image(w, h, 1) }
     /** Colour differences; before that the FIR grey and pyramid temporary. */
-    private val cdImg = image(padded(w), padded(h), 1)
-    private val refLevels = shapes.map { (lh, lw) -> image(lw, lh, 1) }
-    private val movLevels = shapes.map { (lh, lw) -> image(lw, lh, 1) }
+    private val cdImg = pyrImage(padded(w), padded(h))
+    private val refLevels = shapes.map { (lh, lw) -> pyrImage(lw, lh) }
+    private val movLevels = shapes.map { (lh, lw) -> pyrImage(lw, lh) }
     /** Finest tile halves with [halfAlign]: the same tile grid in sensor pixels. */
     private fun tileOf(p: Int) = loop.tileSizes[levels - 1 - p] / (if (p == levels - 1) alignScale else 1)
     // At least one tile per level: small frames with large (low-SNR) tiles left coarse levels empty.
@@ -131,7 +164,7 @@ internal class MobileMerge(
     private val flowMap = Array(2) { mapOf(flowRes[it], flowN) }
     private val fieldImg = image(ftx, fty, 4)
     /** Green at every sensor site (directional fill); during alignment the finest moving level. */
-    private val greenImg = if (halfAlign) image(padded(w), padded(h), 1) else movLevels.last()
+    private val greenImg = if (halfAlign) pyrImage(padded(w), padded(h)) else movLevels.last()
     /** Kernel covariances; before that the frame's local means. */
     private val covImg = halfImage(gw, gh, 4)
     private val refImg = halfImage(gw, gh, 4)
@@ -241,19 +274,36 @@ internal class MobileMerge(
     private fun run(what: String, spirv: ByteArray, b: LongArray, sizes: LongArray, push: IntArray, items: Long) {
         timed("gpu.$what") { ok(what, SrpBridge.dispatchRes(handle, spirv, b, sizes, push, items)) }
     }
+    /**
+     * [run] for the output-sized passes (mfsr_divide, noise_even, ca_warp, mfsr_finish): a 2D grid of
+     * 256-wide groups that holds every item once, rows of `gx * 256` items in push word 31 and the grid
+     * size in word 30 (the shaders' SRP_FIRST / SRP_STRIDE). The 1D grid caps at 65535 groups and needs
+     * a second grid-stride pass past 16.7 M items (2x output); on the S26 Ultra (Adreno 840) only the
+     * first pass landed, so everything below it read back black.
+     */
+    private fun runGrid(what: String, spirv: ByteArray, b: LongArray, sizes: LongArray, push: IntArray, items: Long) {
+        val groups = (items + 255) / 256
+        val gx = minOf(65535L, groups)
+        val gy = (groups + gx - 1) / gx
+        require(gy < 32768 && gx * gy * 256 <= Int.MAX_VALUE) { "MobileMerge: $what grid too large ($items items)" }
+        push[31] = (gx * 256).toInt()
+        push[30] = (gx * gy * 256).toInt()
+        timed("gpu.$what") { ok(what, SrpBridge.nativeDispatchRes(handle, spirv, b, sizes, push, 256, (gx or (gy shl 16)).toInt())) }
+    }
     private fun begin(slot: Int) { if (!sync) ok("batch begin", SrpBridge.nativeBatchBegin(handle, slot)) }
     private fun submit() { if (!sync) ok("batch submit", SrpBridge.nativeBatchSubmit(handle)) }
     private fun waitFor(slot: Int) { if (!sync) ok("batch wait", SrpBridge.nativeBatchWait(handle, slot)) }
 
     private fun run2d(what: String, b: LongArray, sizes: LongArray, push: IntArray, gridW: Int, gridH: Int) {
         val spirv = (if (bda) mobile.bda(what, packedAcc) else null) ?: (if (packedAcc) mobile.acc(what) else null)
-            ?: (if (half && (what != "raw_image" || rawHalf)) mobile.half(what) else null) ?: mobile[what]
+            ?: (if (half && (what != "raw_image" || rawHalf) && (what !in VulkanPipeline.MobileSpirvs.PYR_HALF_NAMES || pyrHalf))
+                mobile.half(what) else null) ?: mobile[what]
         timed("gpu.$what") { ok(what, SrpBridge.dispatch2d(handle, spirv, b, sizes, push, gridW, gridH)) }
     }
 
     /** Raw image and finest grey level (with the aligner's circular padding) of frame [slot]. */
     private fun rawAndGrey(slot: Int, level0: Long) {
-        run2d("raw_image", longArrayOf(frameRes[slot], rawImg[slot]), longArrayOf(px, STORAGE), push(0 to w, 1 to h), w, h)
+        run2d("raw_image", longArrayOf(frameRes[slot], rawImg[slot]), longArrayOf(stageFloats, STORAGE), push(0 to w, 1 to h), w, h)
         if (halfAlign) {
             val (lh, lw) = shapes.last()
             run2d("grey_half_img", longArrayOf(rawImg[slot], level0), longArrayOf(SAMPLED, STORAGE),
@@ -341,6 +391,198 @@ internal class MobileMerge(
         }
     }
 
+    private var wronskiDumped = false
+    /** The reference's Wronski covariance (xx, xy, yy planes, gw x gh) -> dir/wronski_cov.f32 (self-supervised baseline). */
+    private fun dumpCov(dir: String) {
+        submit(); begin(0)
+        val r = res(3 * gw.toLong() * gh)
+        run2d("img_dump", longArrayOf(covImg, r), longArrayOf(SAMPLED, 3L * gw * gh), push(0 to gw, 1 to gh, 7 to 1f, 10 to 3), gw, gh)
+        submit(); waitFor(0); begin(0)
+        val b = SrpBridge.directFloats(3 * gw * gh)
+        ok("cov dump", SrpBridge.downloadResident(handle, r, b, 3L * gw * gh))
+        writeFloats(java.io.File(dir, "wronski_cov.f32"), FloatArray(3 * gw * gh).also { b.asFloatBuffer().get(it) })
+    }
+    /** Self-supervised KernelNet data (SRP_FRAMES_DUMP=dir): frame_NN.f32 = the merge's normalised rows (h x w), NN 00 = reference. */
+    private fun dumpFrame(dir: String, f: Int, rows: Array<FloatArray>) {
+        java.io.File(dir).mkdirs()
+        val out = FloatArray(w * h)
+        for (y in 0 until h) System.arraycopy(rows[y], 0, out, y * w, w)
+        writeFloats(java.io.File(dir, "frame_%02d.f32".format(f)), out)
+    }
+
+    /** KernelNet v1 (resources/kernelnet_v1.bin, research/kernelnet/export.py): one covariance from the reference. */
+    /** kernelnet_q.bin = PhotonCamera-v3 layout (first conv stride 2, map on the quarter-res grid, ~4x cheaper); else v1 (half-res). */
+    private val knRes = if (MobileMerge::class.java.getResource("/kernelnet_q.bin") != null) "/kernelnet_q.bin" else "/kernelnet_v1.bin"
+    private val knS0 = if (knRes == "/kernelnet_q.bin") 2 else 1
+    private val knOn = VulkanPipeline.kernelNet && listOf("kn_in", "kn_conv", "kn_out").all { mobile.has(it) } &&
+        MobileMerge::class.java.getResource(knRes) != null
+    private val knWeights: Long = if (!knOn) 0L else {
+        val bytes = requireNotNull(MobileMerge::class.java.getResourceAsStream(knRes)).use { it.readBytes() }
+        upload(FloatArray(bytes.size / 4).also { ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(it) })
+    }
+    /** Input planes: v1 (round 2) = 3, round 3 adds the output scale = 4; read from the weight count. */
+    private val knWeightCount = if (!knOn) 0L else
+        (MobileMerge::class.java.getResource(knRes)!!.openConnection().contentLengthLong / 4)
+    private val knCin = if (knWeightCount > 28731L) 4 else 3
+    /** Conv layers (in, out, flat weight offset) of the 6 kn_conv passes, for [knPack]. */
+    private val knLayers by lazy { val o = (knCin - 3) * 16 * 9
+        listOf(Triple(knCin, 16, 0), Triple(16, 24, 448 + o), Triple(24, 24, 3928 + o), Triple(24, 24, 9136 + o),
+            Triple(24, 24, 14344 + o), Triple(24, 24, 19552 + o)) }
+    /** kn_conv4 layout: per layer bias [out], then per 8-output group, input channel, tap: the 8 weights (2 vec4). */
+    private var knPackedFloats = 0L
+    private val knPacked: Pair<Long, IntArray> by lazy {
+        val bytes = requireNotNull(MobileMerge::class.java.getResourceAsStream(knRes)).use { it.readBytes() }
+        val f = FloatArray(bytes.size / 4).also { ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(it) }
+        val out = ArrayList<Float>(); val offs = IntArray(knLayers.size)
+        for ((l, t) in knLayers.withIndex()) {
+            val (ci, co, off) = t
+            offs[l] = out.size / 4
+            for (c in 0 until co) out.add(f[off + co * ci * 9 + c])
+            for (g in 0 until co / 8) for (ic in 0 until ci) for (tap in 0 until 9) for (j in 0 until 8)
+                out.add(f[off + ((g * 8 + j) * ci + ic) * 9 + tap])
+            while (out.size % 4 != 0) out.add(0f)
+        }
+        knPackedFloats = out.size.toLong()
+        upload(out.toFloatArray()) to offs
+    }
+    private val knConv4 = VulkanPipeline.kernelNetConv4 && mobile.has("kn_conv4")
+    private val knShift = (knCin - 3) * 16 * 9   // every offset after c0 moves by the extra c0 weights
+    private val knN = gw.toLong() * gh
+    /** Banded run: 64 written rows + 32-row halo each side (receptive field ~22 half-res rows) keeps the scratch at
+     *  ~42 floats x gw x 128 instead of x gh; band starts are even so the stride-2 grid matches the whole-image net. */
+    private val knBand = 64
+    private val knHalo = 32
+    private val knBh = minOf(gh, knBand + 2 * knHalo)
+    private val knBn = gw.toLong() * knBh
+    /** x0 grid (half-res, or quarter-res with knS0 = 2) and the context grid (half of x0). */
+    private val knXw = (gw + knS0 - 1) / knS0
+    private val knXh = (gh + knS0 - 1) / knS0
+    private val knXbn = knXw.toLong() * ((knBh + knS0 - 1) / knS0)
+    private val knQw = (knXw + 1) / 2
+    private val knQn = knQw.toLong() * (((knBh + knS0 - 1) / knS0 + 1) / 2)
+    private val knIn = if (knOn) res(4 * knBn) else 0L
+    private val knX0 = if (knOn) res(16 * knXbn) else 0L
+    private val knY = if (knOn) LongArray(3) { res(24 * knQn) } else LongArray(0)
+    private val knCov = if (knOn) image(knXw, knXh, 4) else 0L
+    private val knDbg = if (knOn && VulkanPipeline.dumpDir != null) res(3L * knXw * knXh) else 0L
+    /** Reference covariance from KernelNet into [knCov], band by band; rawImg[0] holds the reference. [sc] = its mean. */
+    private fun kernelNet(sc: Float) {
+        val a = config.kernelAlpha[1]; val b = config.kernelBeta[1]
+        val q24 = 24 * knQn
+        val o = knShift
+        var start = 0
+        val m = 2 * knS0   // band starts on the context grid
+        while (start < gh) {
+            val y0 = maxOf(0, start - knHalo) / m * m
+            val y1 = minOf(gh, start + knBand + knHalo)
+            val bh = y1 - y0
+            val bn = gw.toLong() * bh
+            val xh = (bh + knS0 - 1) / knS0
+            val xbn = knXw.toLong() * xh
+            val qh = (xh + 1) / 2
+            submit(); begin(0)   // a batch holds 64 descriptor sets; one band is 8 dispatches
+            runGrid("kn_in", mobile["kn_in"], longArrayOf(rawImg[0], knIn), longArrayOf(SAMPLED, 4 * knBn),
+                push(0 to gw, 1 to bh, 2 to maxOf(sc, 1e-3f), 3 to a, 4 to b, 5 to frames / 8f, 6 to knCin, 7 to (scale - 1f), 8 to y0), bn)
+            var layer = 0
+            fun conv(src: Long, srcN: Long, dst: Long, dstN: Long, ci: Int, co: Int, iw: Int, ih: Int, ow: Int, oh: Int, st: Int,
+                     off: Int, res: Long = 0L) {
+                val packed = if (knConv4) knPacked else null
+                runGrid(if (packed != null) "kn_conv4" else "kn_conv", mobile[if (packed != null) "kn_conv4" else "kn_conv"],
+                    longArrayOf(src, dst, packed?.first ?: knWeights, if (res != 0L) res else src),
+                    longArrayOf(srcN, dstN, if (packed != null) knPackedFloats else knWeightCount, if (res != 0L) dstN else srcN),
+                    push(0 to ci, 1 to co, 2 to iw, 3 to ih, 4 to ow, 5 to oh, 6 to st, 7 to 3, 8 to (packed?.second?.get(layer) ?: off), 9 to 1,
+                        10 to (if (res != 0L) 1 else 0)), (co / 8).toLong() * ow * oh)
+                layer++
+            }
+            conv(knIn, 4 * knBn, knX0, 16 * knXbn, knCin, 16, gw, bh, knXw, xh, knS0, 0)
+            conv(knX0, 16 * knXbn, knY[0], q24, 16, 24, knXw, xh, knQw, qh, 2, 448 + o)
+            conv(knY[0], q24, knY[1], q24, 24, 24, knQw, qh, knQw, qh, 1, 3928 + o)
+            conv(knY[1], q24, knY[2], q24, 24, 24, knQw, qh, knQw, qh, 1, 9136 + o, res = knY[0])
+            conv(knY[2], q24, knY[1], q24, 24, 24, knQw, qh, knQw, qh, 1, 14344 + o)
+            conv(knY[1], q24, knY[0], q24, 24, 24, knQw, qh, knQw, qh, 1, 19552 + o, res = knY[2])
+            val dbg = knDbg != 0L
+            runGrid("kn_out", mobile["kn_out"], longArrayOf(knX0, knY[0], knWeights, knCov, if (dbg) knDbg else knX0),
+                longArrayOf(16 * knXbn, q24, knWeightCount, STORAGE, if (dbg) 3L * knXw * knXh else 16 * knXbn),
+                push(0 to knXw, 1 to xh, 2 to knQw, 3 to qh, 8 to 26360 + o, 9 to 24760 + o, 10 to 28680 + o,
+                    11 to (if (dbg) 1 else 0), 12 to y0 / knS0, 13 to (start - y0) / knS0,
+                    14 to (minOf(gh, start + knBand) - y0 + knS0 - 1) / knS0, 15 to knXh), xbn)
+            start += knBand
+        }
+    }
+    /** Parity (SRP_R_DUMP + srpipeline.sync): kn_cov.f32 = (xx, xy, yy) planes, gw x gh, after the banded net. */
+    private fun knDump(name: String) {
+        if (knDbg == 0L || !sync) return
+        val n3 = 3L * knXw * knXh
+        val b = SrpBridge.directFloats(n3.toInt())
+        ok("kn dump", SrpBridge.downloadResident(handle, knDbg, b, n3))
+        writeFloats(java.io.File(VulkanPipeline.dumpDir!!, "${name}_${knXw}x${knXh}.f32"), FloatArray(n3.toInt()).also { b.asFloatBuffer().get(it) })
+    }
+
+    /** AlignNet weights (research/alignnet/export.py) and layer table: the student s1 (resources/alignnet_s1.bin,
+     *  1.2 M MAC per tile, 2026-12-05) when present, else v2 (19.6 M). Rows: in, out, input size, stride. */
+    private val anRes = if (MobileMerge::class.java.getResource("/alignnet_s1.bin") != null) "/alignnet_s1.bin" else "/alignnet_v2.bin"
+    private val anLayers = if (anRes == "/alignnet_s1.bin")
+        listOf(intArrayOf(2, 8, 40, 2), intArrayOf(8, 16, 20, 1), intArrayOf(16, 16, 20, 2), intArrayOf(16, 16, 10, 1),
+            intArrayOf(16, 24, 10, 2), intArrayOf(24, 24, 5, 1))
+    else listOf(intArrayOf(2, 24, 40, 1), intArrayOf(24, 24, 40, 1), intArrayOf(24, 32, 40, 2), intArrayOf(32, 32, 20, 1),
+        intArrayOf(32, 48, 20, 2), intArrayOf(48, 48, 10, 1), intArrayOf(48, 64, 10, 2))
+    private val anHeadN = anLayers.last()[1] * 25
+    private val anOn = VulkanPipeline.alignNetPasses > 0 && !halfAlign && tileOf(levels - 1) == 16 &&
+        listOf("alignnet_in", "alignnet_conv", "alignnet_head").all { mobile.has(it) } &&
+        MobileMerge::class.java.getResource(anRes) != null
+    private val anChunk = VulkanPipeline.alignNetChunk.coerceIn(16, 4096)
+    private val anWeights: Long = if (!anOn) 0L else {
+        val bytes = requireNotNull(MobileMerge::class.java.getResourceAsStream(anRes)).use { it.readBytes() }
+        upload(FloatArray(bytes.size / 4).also { ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(it) })
+    }
+    private val anWeightCount = anLayers.sumOf { (ci, co) -> co * ci * 9L + co } + 3L * anHeadN + 3
+    private val anAct = if (anOn) LongArray(2) { res(anChunk * 38400L) } else LongArray(0)
+    private val anDbg = if (anOn && VulkanPipeline.dumpDir != null) res(3L * ftx * fty) else 0L
+
+    /**
+     * AlignNet refinement of frame [slot]'s finest flow (after [align]) in batch [batch], which is open on entry and
+     * on return. Each chunk gets its own submission: a batch holds 64 descriptor sets, a frame needs thousands.
+     */
+    private fun alignNet(slot: Int, batch: Int) {
+        if (!anOn) return
+        val (lh, lw) = shapes.last()
+        val count = ftx * fty
+        val flow = flowRes[slot]
+        val act = anAct; val chunkF = anChunk * 38400L
+        repeat(VulkanPipeline.alignNetPasses) {
+            var start = 0
+            while (start < count) {
+                val n = minOf(anChunk, count - start)
+                submit(); begin(batch)
+                tiles("alignnet_in", longArrayOf(refLevels.last(), movLevels.last(), flow, act[0]),
+                    longArrayOf(SAMPLED, SAMPLED, flowN, chunkF), push(0 to lw, 1 to lh, 2 to ftx, 3 to start, 4 to n, 5 to count), n)
+                val parity = sync && anDbg != 0L && !anParityDone && start == 0
+                if (parity) anParity("an_in.f32", act[0], 64L * 38400)
+                var off = 0; var cur = 0
+                for (l in anLayers) {
+                    val (ci, co, si, st) = l.toList()
+                    val so = (si + 2 - 3) / st + 1
+                    run("alignnet_conv", mobile["alignnet_conv"], longArrayOf(act[cur], act[1 - cur], anWeights),
+                        longArrayOf(chunkF, chunkF, anWeightCount), push(0 to ci, 1 to co, 2 to si, 3 to so, 4 to st, 5 to off, 6 to n),
+                        n.toLong() * (co / 8) * so * so)
+                    off += co * ci * 9 + co; cur = 1 - cur
+                }
+                tiles("alignnet_head", longArrayOf(act[cur], flow, anWeights, if (anDbg != 0L) anDbg else act[1 - cur]),
+                    longArrayOf(chunkF, flowN, anWeightCount, if (anDbg != 0L) 3L * count else chunkF),
+                    push(3 to start, 4 to n, 5 to count, 6 to off, 7 to (if (anDbg != 0L) 1 else 0), 8 to 3f, 9 to anHeadN), n)
+                if (parity) { anParity("an_out.f32", anDbg, 3L * 64); anParityDone = true }
+                start += n
+            }
+        }
+    }
+    private var anParityDone = false
+    /** Parity dump (srpipeline.sync + SRP_R_DUMP): the first 64 tiles' network input / raw output, frame 1 pass 1. */
+    private fun anParity(name: String, r: Long, count: Long) {
+        val b = SrpBridge.directFloats(count.toInt())
+        ok("alignnet dump", SrpBridge.downloadResident(handle, r, b, count))
+        writeFloats(java.io.File(VulkanPipeline.dumpDir!!, name), FloatArray(count.toInt()).also { b.asFloatBuffer().get(it) })
+    }
+
     private fun window(src: Long, dst: Long, axis: Int, kind: Int, taps: Int, span: Int, ramp: Boolean = false, cap: Long = 0L, gain: Float = 1f, coverageMode: Int = 0) =
         run2d("rob_window", longArrayOf(src, dst, if (cap != 0L) cap else src, coverage),
             longArrayOf(SAMPLED, STORAGE, SAMPLED, n),
@@ -403,7 +645,7 @@ internal class MobileMerge(
         val isReference = index == 0
         val greenW = greenWeights[index]
         if (auxiliaryOnly || !isReference) {
-            greenFit?.let { timed("gpu.greenFit") { it.recordImages(mobile["green_gather"], cdImg, fieldImg, rImg) } }
+            greenFit?.let { timed("gpu.greenFit") { it.recordImages(mobile[if (it.scale == 2) "green_gather2x" else "green_gather"], cdImg, fieldImg, rImg) } }
             if (rexture) {
                 if (isReference) fit(0, greenImg, w, h)
                 else fit(3, cdImg, gw, gh)
@@ -417,12 +659,15 @@ internal class MobileMerge(
         }
         if (auxiliaryOnly) return
 
-        run2d("kern_pre", longArrayOf(raw, kernGrey, abRes), longArrayOf(SAMPLED, STORAGE, 8), push(0 to w, 1 to h), gw, gh)
-        run2d("kern_cov", longArrayOf(kernGrey, covImg, kpRes), longArrayOf(SAMPLED, STORAGE, 11), push(0 to gw, 1 to gh), gw, gh)
+        if (!knOn) {
+            run2d("kern_pre", longArrayOf(raw, kernGrey, abRes), longArrayOf(SAMPLED, STORAGE, 8), push(0 to w, 1 to h), gw, gh)
+            run2d("kern_cov", longArrayOf(kernGrey, covImg, kpRes), longArrayOf(SAMPLED, STORAGE, 11), push(0 to gw, 1 to gh), gw, gh)
+            if (isReference && VulkanPipeline.framesDump != null && !wronskiDumped) { wronskiDumped = true; dumpCov(VulkanPipeline.framesDump!!) }
+        }
         val narrow = isReference && greenW == 1f
         val num = if (packedAcc) accRes else numRes
         val den = if (packedAcc) accRes else denRes
-        val bindings = longArrayOf(cdImg, if (narrow) cdImg else fieldImg, covImg,
+        val bindings = longArrayOf(cdImg, if (narrow) cdImg else fieldImg, if (knOn) knCov else covImg,
             if (narrow) cdImg else rImg, num, den, greenImg)
         val sizes = longArrayOf(SAMPLED, SAMPLED, SAMPLED, SAMPLED, total, total, SAMPLED)
         // The reference never uses the rexturation weights. Reuse that binding for coverage.
@@ -438,13 +683,24 @@ internal class MobileMerge(
                 longArrayOf(fitPlaneSize, if (isReference) n else fitWeightSize, fitPlaneSize, fitPlaneSize, fitPlaneSize),
             push(0 to w, 1 to h, 5 to tile, 6 to scale, 7 to config.chromaScale, 8 to greenW, 10 to mode,
                 12 to ftx, 13 to outW, 14 to outH, 15 to (if (VulkanPipeline.greenKernelOverride ?: config.greenKernel) 1 else 0),
-                16 to (if (rexture && !isReference) 1 else 0)).addr(0, num).addr(1, den), outW, outH)
+                16 to (if (rexture && !isReference) 1 else 0), 17 to (if (knOn) knS0 else 0)).addr(0, num).addr(1, den), outW, outH)
     }
 
     private fun pack(rows: Array<FloatArray>, buf: ByteBuffer) {
         java.util.stream.IntStream.range(0, 4).parallel().forEach { part ->
-            val fb = buf.duplicate().order(ByteOrder.nativeOrder()).asFloatBuffer()
-            for (y in h * part / 4 until h * (part + 1) / 4) { fb.position(y * w); fb.put(rows[y]) }
+            if (rawHalf) {
+                // w is even (Bayer), so every row starts a whole fp16 pair: pixel i -> short i.
+                val sb = buf.duplicate().order(ByteOrder.nativeOrder()).asShortBuffer()
+                val line = ShortArray(w)
+                for (y in h * part / 4 until h * (part + 1) / 4) {
+                    val r = rows[y]
+                    for (x in 0 until w) line[x] = Fp16.fromFloat(r[x])
+                    sb.position(y * w); sb.put(line)
+                }
+            } else {
+                val fb = buf.duplicate().order(ByteOrder.nativeOrder()).asFloatBuffer()
+                for (y in h * part / 4 until h * (part + 1) / 4) { fb.position(y * w); fb.put(rows[y]) }
+            }
         }
     }
 
@@ -466,6 +722,11 @@ internal class MobileMerge(
         var result: ByteBuffer? = null
         var matcher: MobileCpuMatcher? = null
         try {
+            VulkanPipeline.framesDump?.let { dir ->
+                dumpFrame(dir, 0, reference)
+                java.io.File(dir, "meta.txt").writeText("w $w\nh $h\ntile $tile\nftx $ftx\nfty $fty\nframes $frames\n" +
+                    "alpha ${config.kernelAlpha.joinToString(" ")}\nbeta ${config.kernelBeta.joinToString(" ")}\n")
+            }
             val refFuture = reference.let { r ->
                 val ped = pool.submit(Callable { if (config.blackPedestal) timed("cpu.pedestal") { BlackPedestal.estimate(r, config.kernelAlpha, config.kernelBeta) } else null })
                 val energy = pool.submit(Callable { if (config.blurGamma > 0f) timed("cpu.sharpness") { FrameSharpness.energy(r, sharpA, sharpB) } else 0.0 })
@@ -479,6 +740,7 @@ internal class MobileMerge(
             // free again once the alignment of frame f - 2 is done.
             fun prepare(f: Int) = pool.submit(Callable {
                 val rows = timed("cpu.decode") { comparisons[f - 1](staging) }
+                VulkanPipeline.framesDump?.let { dir -> dumpFrame(dir, f, rows) }
                 // An exposure-scaled frame (gain g) has noise variance g a v + g^2 b: correct with its own model, not the reference's.
                 val g = config.exposureGains?.getOrNull(f - 1) ?: 1f
                 val energy = if (config.blurGamma > 0f) timed("cpu.sharpness") { FrameSharpness.energy(rows, sharpA * g, sharpB * g * g) } else 0.0
@@ -502,6 +764,12 @@ internal class MobileMerge(
             submit()
             begin(0)
             run2d("ref_stats", longArrayOf(rawImg[0], refImg), longArrayOf(SAMPLED, STORAGE), push(0 to gw, 1 to gh), gw, gh)
+            if (knOn) timed("gpu.kernelNet") {
+                val sc = reference.sumOf { r -> r.sum().toDouble() }.div(w.toDouble() * h).toFloat()
+                println("sr-pipeline KernelNet: reference mean %.5f, frames %d".format(sc, frames))
+                kernelNet(sc)
+                knDump("kn_cov")
+            }
             if (rp.s3) run2d("ref_hf", longArrayOf(refImg, hfImg), longArrayOf(SAMPLED, STORAGE),
                 push(0 to gw, 1 to gh, 15 to rp.s3Rho, 16 to rp.s3K,
                     17 to config.kernelAlpha[0], 18 to config.kernelAlpha[1], 19 to config.kernelAlpha[2],
@@ -520,6 +788,7 @@ internal class MobileMerge(
                 begin(2 + (f and 1))
                 pyramid(f and 1, movLevels)
                 align(f and 1)
+                alignNet(f and 1, 2 + (f and 1))
                 submit()
             }
             val last = comparisons.size
@@ -544,6 +813,7 @@ internal class MobileMerge(
                         begin(slot + 2)
                         pyramid(slot, movLevels)
                         align(slot)
+                        alignNet(slot, slot + 2)
                         submit()
                         waitFor(slot + 2)
                     } else {
@@ -555,7 +825,7 @@ internal class MobileMerge(
                             align(slot, levels - 1, cpuRadius, seedRes)
                         } else {
                             run2d("raw_image", longArrayOf(frameRes[slot], rawImg[slot]),
-                                longArrayOf(px, STORAGE), push(0 to w, 1 to h), w, h)
+                                longArrayOf(stageFloats, STORAGE), push(0 to w, 1 to h), w, h)
                         }
                         submit()
                         waitFor(slot + 2)
@@ -605,7 +875,7 @@ internal class MobileMerge(
                 timed("cpu.pack") { pack(reference, frameMap[0]) }
                 setFlow(0, FloatArray(flowN.toInt()))
                 begin(0)
-                run2d("raw_image", longArrayOf(frameRes[0], rawImg[0]), longArrayOf(px, STORAGE),
+                run2d("raw_image", longArrayOf(frameRes[0], rawImg[0]), longArrayOf(stageFloats, STORAGE),
                     push(0 to w, 1 to h), w, h)
                 motionField(0)
                 window(work, rImg, 0, 3, 0, 0)
@@ -616,7 +886,9 @@ internal class MobileMerge(
             val ped = refFuture.first.get()?.also {
                 println("sr-pipeline black pedestal %.5f (R %.5f G %.5f B %.5f, se %.6f, %d blocks, neutral %b)".format(
                     it.pedestal, it.r, it.g, it.b, it.sigma, it.blocks, it.neutral)) }?.pedestal ?: 0f
+            memReport("loop")
             result = finish(ped, output)
+            memReport("end")
         } finally {
             pool.shutdownNow()
             if (pool.awaitTermination(60, java.util.concurrent.TimeUnit.SECONDS)) matcher?.close()
@@ -637,9 +909,9 @@ internal class MobileMerge(
         for (s in 0..3) SrpBridge.nativeBatchWait(handle, s)
         for (r in mapped) if (r !in keep) SrpBridge.nativeUnmapResident(handle, r)
         mapped.retainAll { it in keep }
-        for (i in images) if (i !in keep) SrpBridge.nativeFreeImage(handle, i)
+        for (i in images) if (i !in keep) { SrpBridge.nativeFreeImage(handle, i); untrack(i) }
         images.retainAll { it in keep }
-        for (r in owned) if (r !in keep) SrpBridge.freeResident(handle, r)
+        for (r in owned) if (r !in keep) { SrpBridge.freeResident(handle, r); untrack(r) }
         owned.retainAll { it in keep }
     }
 
@@ -684,15 +956,15 @@ internal class MobileMerge(
             releaseAllBut(accRes, evenAcc, evenCellsRes, if (fallback) frameRes[0] else 0L, fitBg, fitCenter, fitAxial, fitDiagonal, fitW, cdImg, fieldImg)
             numRes = host(total)
             begin(0)
-            run("mfsr_divide", bdaOr("mfsr_divide", mobile.acc("mfsr_divide")!!), longArrayOf(accRes, numRes), longArrayOf(total, total),
-                push(2 to total.toInt()).addr(0, accRes).addr(1, numRes), total)
+            runGrid("mfsr_divide", bdaOr("mfsr_divide", mobile.acc("mfsr_divide")!!), longArrayOf(accRes, numRes), longArrayOf(total, total),
+                push(2 to total.toInt()).addr(0, accRes).addr(1, numRes), outPx)
             submit(); waitFor(0)
-            SrpBridge.freeResident(handle, accRes); owned.remove(accRes)
+            SrpBridge.freeResident(handle, accRes); owned.remove(accRes); untrack(accRes)
             denRes = host(total)
             begin(0)
         } else {
             begin(0)
-            run("mfsr_divide", bdaOr("mfsr_divide", mobile["mfsr_divide"]), longArrayOf(numRes, denRes), longArrayOf(total, total),
+            runGrid("mfsr_divide", bdaOr("mfsr_divide", mobile["mfsr_divide"]), longArrayOf(numRes, denRes), longArrayOf(total, total),
                 push(2 to total.toInt()).addr(0, numRes).addr(1, denRes), total)
         }
         var img = numRes
@@ -700,15 +972,15 @@ internal class MobileMerge(
             val (lo, hi) = VulkanPipeline.fallbackRange!!
             fun spirv(op: Int) = (if (op == 0) "ref_fallback_demosaic" else "ref_fallback_blend").let { if (mobile.has(it)) mobile[it] else mobile["ref_fallback"] }
             val bufs = longArrayOf(frameRes[0], numRes, evenAcc, denRes)
-            val sizes = longArrayOf(px, total, 4 * n, total)
+            val sizes = longArrayOf(stageFloats, total, 4 * n, total)
             for (op in 0..1) timed("gpu.fallback.$op") { ok("ref_fallback", SrpBridge.dispatch2d(handle, spirv(op), bufs, sizes,
                 push(0 to w, 1 to h, 6 to scale, 7 to wb[0], 8 to wb[1], 10 to op, 11 to gw, 12 to gh,
-                    13 to outW, 14 to outH, 15 to lo, 16 to hi), if (op == 0) w else outW, if (op == 0) h else outH)) }
+                    13 to outW, 14 to outH, 15 to lo, 16 to hi, 17 to (if (rawHalf) 1 else 0)), if (op == 0) w else outW, if (op == 0) h else outH)) }
         }
         if (pyrEven && frames > 1 && evenSumG2 > 0.0) {
             pyramidEven(numRes, denRes)
         } else if (evening && frames > 1 && evenSumG2 > 0.0) {
-            run("noiseEven", bdaOr("noise_even", spirvs.noiseEven!!), longArrayOf(numRes, denRes, evenAcc), longArrayOf(total, total, 4 * n),
+            runGrid("noiseEven", bdaOr("noise_even", spirvs.noiseEven!!), longArrayOf(numRes, denRes, evenAcc), longArrayOf(total, total, 4 * n),
                 push(0 to outW, 1 to outH, 2 to outPx.toInt(), 6 to scale, 11 to gw, 12 to gh,
                     13 to (evenSumG * evenSumG / evenSumG2).toFloat(), 14 to frames.toFloat(),
                     15 to (config.kernelAlpha[1] + config.kernelAlpha[3]) / 2f, 16 to (config.kernelBeta[1] + config.kernelBeta[3]) / 2f,
@@ -734,12 +1006,19 @@ internal class MobileMerge(
                 ca.kR, ca.kB, ca.nccR, ca.nccB, ca.points, shift))
             if (shift >= LateralCa.MIN_CORNER_SHIFT_PX) {
                 val dst = if (img == numRes) denRes else numRes
-                run("caWarp", bdaOr("ca_warp", spirvs.caWarp), longArrayOf(img, dst), longArrayOf(total, total),
+                runGrid("caWarp", bdaOr("ca_warp", spirvs.caWarp), longArrayOf(img, dst), longArrayOf(total, total),
                     push(0 to outW, 1 to outH, 2 to outPx.toInt(), 6 to scale, 7 to ca.kR, 8 to ca.kB, 11 to w, 12 to h).addr(0, img).addr(1, dst), outPx)
                 img = dst
             }
         }
-        run("finish", bdaOr("mfsr_finish", mobile["mfsr_finish"]), longArrayOf(img), longArrayOf(total),
+        if (VulkanPipeline.zipGateK > 0f && frames > 1 && mobile.has("zip_gate")) {
+            val dst = if (img == numRes) denRes else numRes
+            run2d("zip_gate", longArrayOf(img, dst), longArrayOf(total, total),
+                push(0 to outW, 1 to outH, 2 to outPx.toInt(), 7 to config.kernelAlpha[1], 8 to config.kernelBeta[1],
+                    11 to VulkanPipeline.zipGateK).addr(0, img).addr(1, dst), outW, outH)
+            img = dst
+        }
+        runGrid("finish", bdaOr("mfsr_finish", mobile["mfsr_finish"]), longArrayOf(img), longArrayOf(total),
             push(0 to outW, 1 to outH, 2 to outPx.toInt(), 7 to wb[0], 8 to wb[1], 9 to maxOf(0f, pedestal)).addr(0, img), outPx)
         submit()
         timed("cpu.finishWait") { waitFor(1) }

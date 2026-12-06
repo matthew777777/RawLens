@@ -73,7 +73,42 @@ internal fun MainActivity.showMergeSettings(p: SettingsPage) {
                 }
             }
         })
-        content.addView(sectionDesc("Uses the colour-difference merge at 1× with two-band reconstruction off."))
+        content.addView(settingsCheck("Green fit at 2×", mfsrSettings.greenFit2x).apply {
+            setOnCheckedChangeListener { _, checked ->
+                if (checked != mfsrSettings.greenFit2x) {
+                    if (applyMfsrSettings(mfsrSettings.copy(greenFit2x = checked))) {
+                        setStatus(if (checked) "MFSR 2× GREEN FIT • ON" else "MFSR 2× GREEN FIT • OFF")
+                    } else {
+                        isChecked = mfsrSettings.greenFit2x
+                    }
+                }
+            }
+        })
+        content.addView(sectionDesc("Uses the colour-difference merge at 1× (and at 2× when enabled; sharper fine detail, slower and more memory) with two-band reconstruction off."))
+        content.addView(settingsCheck("Learned merge kernels", mfsrSettings.kernelNet).apply {
+            setOnCheckedChangeListener { _, checked ->
+                if (checked != mfsrSettings.kernelNet) {
+                    if (applyMfsrSettings(mfsrSettings.copy(kernelNet = checked))) {
+                        setStatus(if (checked) "MFSR LEARNED KERNELS • ON" else "MFSR LEARNED KERNELS • OFF")
+                    } else {
+                        isChecked = mfsrSettings.kernelNet
+                    }
+                }
+            }
+        })
+        content.addView(sectionDesc("A small network picks each pixel's merge kernel (KernelNet) instead of the hand-made Wronski rule."))
+        content.addView(settingsCheck("Fast alignment (Halide CPU)", mfsrSettings.halideAlign).apply {
+            setOnCheckedChangeListener { _, checked ->
+                if (checked != mfsrSettings.halideAlign) {
+                    if (applyMfsrSettings(mfsrSettings.copy(halideAlign = checked))) {
+                        setStatus(if (checked) "MFSR FAST ALIGNMENT • ON" else "MFSR FAST ALIGNMENT • OFF")
+                    } else {
+                        isChecked = mfsrSettings.halideAlign
+                    }
+                }
+            }
+        })
+        content.addView(sectionDesc("Aligns frames on the CPU with the Halide aligner while the GPU merges. Faster on many phones, slightly softer edges on moving or hard scenes. 64-bit ARM only; other phones keep GPU alignment."))
         content.addView(settingsCheck("RT capture sharpening", mfsrSettings.rtSharpen).apply {
             setOnCheckedChangeListener { _, checked ->
                 if (checked != mfsrSettings.rtSharpen) {

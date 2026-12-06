@@ -495,7 +495,8 @@ internal object MfsrMerge {
             kept[0].metadata.neutralColorPoint?.toDoubleArray(),
             RawPreDemosaicPipeline.lensShadingModel(kept[0].metadata),
             kept.drop(1).take(2).map { liveVerifier(it, w, h) },
-            exposureGains(kept.map { it.metadata.exposureTimeNanos to it.metadata.sensitivityIso })
+            exposureGains(kept.map { it.metadata.exposureTimeNanos to it.metadata.sensitivityIso }),
+            shadingGeometry(kept[0].metadata, w, h)
         ) ?: return null
         return MfsrResult(engine.rgb, engine.width, engine.height, count,
             engine.mergeMs, kept[0].metadata, kept[0].frame.result)
@@ -527,7 +528,8 @@ internal object MfsrMerge {
                 val f: (Int, Int) -> Float = { y, x -> v[flipSrcIndex(y * w + x, w, h, codes)] }
                 f
             },
-            exposureGains(kept.map { it.source.exposureNanos to it.source.sensitivityIso })
+            exposureGains(kept.map { it.source.exposureNanos to it.source.sensitivityIso }),
+            shadingGeometry(kept[0].source.metadata, w, h)
         ) ?: return null
         return MfsrResult(engine.rgb, engine.width, engine.height, count,
             engine.mergeMs, kept[0].source.metadata, null)
@@ -749,13 +751,16 @@ internal object MfsrMerge {
                 scale = scale.toFloat(), bayer = true, factors = levels.factors, tileSizes = levels.tileSizes,
                 searchRadii = levels.searchRadii, alignV2 = alignV2,
                 // Halide CPU tile aligner when enabled (srpipeline.halide=1, arm64); GPU alignment otherwise.
-                mobileCpuMatcher = cpuMatcherForTest ?: com.rawlens.srpipeline.stages.HalideAligner.factoryOrNull(),
+                mobileCpuMatcher = cpuMatcherForTest ?: run {
+                    System.setProperty("srpipeline.halide", if (settings.halideAlign) "1" else "0")
+                    com.rawlens.srpipeline.stages.HalideAligner.factoryOrNull()
+                },
                 // Mobile grey for alignment (perf 2026-11-14): half-band FIR,
                 // known-truth flow error <= the IPOL FFT grey, ~8x cheaper on Mali.
                 greyMethod = "FIR7",
                 // SNR-tuned Wronski kernel params (update_snr_config) times the
                 // MFSR Lab multipliers; kMin 0.64 default = the C26 checker fix.
-                kernelParams = tuning.kernelParams(fin, scale.toFloat()),
+                kernelParams = tuning.kernelParams(fin, scale.toFloat(), decoders.size),
                 greenKernel = tuning.greenKernel(scale.toFloat()),
                 kernelPreprocessing = "gat",
                 kernelAlpha = FloatArray(4) { alpha[it].toFloat() },
@@ -821,7 +826,8 @@ internal object MfsrMerge {
             // Output in native memory (see VulkanPipeline.run): released by
             // MfsrResult.release(), or below if the engine fails. Created by the engine only after
             // the merge has freed its working set, so it does not add to the peak.
-            System.setProperty("srpipeline.rexture", if (settings.rexturation && scale == 1) "1" else "0")
+            System.setProperty("srpipeline.rexture", if (memoryPlan.rexturation) "1" else "0")
+            System.setProperty("srpipeline.kernelnet", if (settings.kernelNet) "1" else "0")
             val rgb = VulkanPipeline.run(
                 { first },
                 decoders.drop(1).map { decode ->

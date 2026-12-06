@@ -10,7 +10,7 @@ Small and hand-writable as a Vulkan compute shader: 5 convs (3x3) + one 2-output
 usage: train.py train TRAIN.npz TEST.npz OUT.pt [--epochs 40]
        train.py score TEST.npz OUT.pt
 """
-import argparse, sys, time
+import argparse, os, sys, time
 import numpy as np
 import torch
 import torch.nn as nn
@@ -62,20 +62,57 @@ class AlignNetV2(nn.Module):
         return self.head(self.f(x).flatten(1))
 
 
+class AlignNetS(nn.Module):
+    """Student (2026-12-05): v2's input / output (40 x 40, dx dy log b) at ~1/16 of its cost (1.2 M MAC per tile):
+    the first conv already strides 2, narrow channels, same 5 x 5 head."""
+    def __init__(self, c=(8, 16, 24)):
+        super().__init__()
+        a, b, d = c
+        self.f = nn.Sequential(
+            nn.Conv2d(2, a, 3, stride=2, padding=1), nn.ReLU(),  # 20
+            nn.Conv2d(a, b, 3, padding=1), nn.ReLU(),
+            nn.Conv2d(b, b, 3, stride=2, padding=1), nn.ReLU(),  # 10
+            nn.Conv2d(b, b, 3, padding=1), nn.ReLU(),
+            nn.Conv2d(b, d, 3, stride=2, padding=1), nn.ReLU(),  # 5
+            nn.Conv2d(d, d, 3, padding=1), nn.ReLU(),
+        )
+        self.head = nn.Linear(d * 25, 3)
+
+    def forward(self, x):
+        return self.head(self.f(x).flatten(1))
+
+
 def make(arch):
-    return AlignNetV2() if arch == 'v2' else AlignNet()
+    return AlignNetV2() if arch == 'v2' else AlignNetS() if arch == 's1' else AlignNet()
 
 
 def load_net(path):
     sd = torch.load(path, map_location=DEV)
-    arch = 'v2' if sd['head.weight'].shape[0] == 3 else 'v1'
+    arch = ('s1' if sd['f.0.weight'].shape[0] == 8 else 'v2') if sd['head.weight'].shape[0] == 3 else 'v1'
     net = make(arch).to(DEV); net.load_state_dict(sd); net.eval()
     return net
 
 
-def load(path):
-    d = np.load(path)
-    return normalise(d['x'].astype(np.float32)), d['y'], d['cat']
+def load(path, frac=1.0, seed=0):
+    """Low-memory load (8 GB Macs): x.npy is unpacked once next to the npz and memory-mapped, an optional random
+    subset is normalised in chunks and kept as float16 (the float32 copy of the whole set peaked ~9 GB)."""
+    import zipfile
+    d = np.load(path); y, cat = d['y'], d['cat']
+    xf = path[:-4] + '.x.npy'
+    if not os.path.exists(xf):
+        with zipfile.ZipFile(path) as z, z.open('x.npy') as src, open(xf + '.tmp', 'wb') as dst:
+            while True:
+                b = src.read(1 << 24)
+                if not b: break
+                dst.write(b)
+        os.replace(xf + '.tmp', xf)
+    xm = np.load(xf, mmap_mode='r')
+    idx = np.arange(len(xm))
+    if frac < 1.0: idx = np.sort(np.random.default_rng(seed).choice(len(xm), int(len(xm) * frac), replace=False))
+    out = np.empty((len(idx),) + xm.shape[1:], np.float16)
+    for i in range(0, len(idx), 8192):
+        j = idx[i:i + 8192]; out[i:i + len(j)] = normalise(np.asarray(xm[j], np.float32))
+    return out, y[idx], cat[idx]
 
 
 def epe(p, y):
@@ -93,7 +130,7 @@ def predict(net, x, bs=4096):
     net.eval(); out = []
     with torch.no_grad():
         for i in range(0, len(x), bs):
-            out.append(net(torch.from_numpy(x[i:i + bs]).to(DEV)).cpu().numpy())
+            out.append(net(torch.from_numpy(np.ascontiguousarray(x[i:i + bs])).to(DEV).float()).cpu().numpy())
     return np.concatenate(out)
 
 
@@ -121,8 +158,8 @@ def lk_baseline(x, iters=5):
 
 
 def train(a):
-    x, y, _ = load(a.train)
-    xt, yt, ct = load(a.test)
+    x, y, _ = load(a.train, a.frac)
+    xt, yt, ct = load(a.test, a.test_frac, 1)
     print(f'train {len(x)}  test {len(xt)}  device {DEV}', flush=True)
     report('test, no refinement', epe(np.zeros_like(yt), yt), ct)
     net = make(a.arch).to(DEV)
@@ -131,7 +168,7 @@ def train(a):
     steps = a.epochs * (len(x) // a.bs)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, 2e-3, total_steps=steps)
     N = len(x)
-    X = torch.from_numpy(x.astype(np.float16)).to(DEV); Y = torch.from_numpy(y).to(DEV)   # fp16 on device (MPS buffer cap)
+    X = torch.from_numpy(x.astype(np.float16, copy=False)).to(DEV); Y = torch.from_numpy(y).to(DEV)   # fp16 on device (MPS buffer cap)
     del x
     for ep in range(a.epochs):
         net.train(); t0 = time.time(); perm = torch.randperm(N, device=DEV); tot = 0.0
@@ -152,6 +189,7 @@ def train(a):
             opt.zero_grad(); loss.backward(); opt.step(); sched.step(); tot += loss.item()
         if ep % 5 == 4 or ep == a.epochs - 1:
             report(f'ep {ep + 1:3d} train {tot / (N // a.bs):.4f} {time.time() - t0:.0f}s  test', epe(predict(net, xt)[:, :2], yt), ct)
+            torch.save(net.state_dict(), a.out)   # survive restarts
     torch.save(net.state_dict(), a.out)
 
 
@@ -169,6 +207,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__); sp = ap.add_subparsers(dest='cmd', required=True)
     t = sp.add_parser('train'); t.add_argument('train'); t.add_argument('test'); t.add_argument('out')
     t.add_argument('--epochs', type=int, default=40); t.add_argument('--arch', default='v1'); t.add_argument('--bs', type=int, default=512)
+    t.add_argument('--frac', type=float, default=1.0); t.add_argument('--test-frac', type=float, default=1.0)
     s = sp.add_parser('score'); s.add_argument('test'); s.add_argument('net', nargs='?')
     a = ap.parse_args()
     train(a) if a.cmd == 'train' else score(a)

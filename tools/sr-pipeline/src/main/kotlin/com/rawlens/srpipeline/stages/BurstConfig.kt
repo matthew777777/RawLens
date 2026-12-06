@@ -86,6 +86,8 @@ object BurstConfig {
         val kDenoise: Double,
         val dTh: Double,
         val dTr: Double,
+        /** Unclipped single-frame SNR (dB): the noise-adaptive kernel widths use the full range. */
+        val rawSnr: Double = snr,
     )
 
     /**
@@ -98,6 +100,7 @@ object BurstConfig {
         val tileSize = tileSizeForSnr(clipped)
         return Final(
             snr = clipped,
+            rawSnr = snr,
             tileSize = tileSize,
             tileSizes = listOf(tileSize, tileSize, tileSize, (tileSize * 0.5).toInt()),
             kDetail = lerp(clipped, 0.33, 0.25),

@@ -1,0 +1,53 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+// AlignNet v2 input (research/alignnet): per finest tile, the 40 x 40 reference grey patch around the 16 px tile
+// (12 px context, edge-clamped) and the moving grey patch bilinear at the same positions + the tile flow, both
+// normalised by the reference patch's mean and std (population, + 1e-3). One group per tile of the chunk.
+// p[0] width p[1] height (grey level) p[2] tiles per row p[3] first tile p[4] tiles in chunk p[5] total tiles
+layout(local_size_x = 64) in;
+layout(push_constant) uniform Push { uint p[32]; };
+layout(set = 0, binding = 0) uniform highp sampler2D ref_;
+layout(set = 0, binding = 1) uniform highp sampler2D mov_;
+layout(set = 0, binding = 2) readonly buffer Flow { vec2 flow[]; };
+layout(set = 0, binding = 3) buffer Act { float act[]; };
+const int P = 40, M = 12, T = 16, STRIDE = 38400;
+shared float red[64];
+float reduce64(float v) {
+  uint l = gl_LocalInvocationIndex;
+  red[l] = v; barrier();
+  for (uint s = 32u; s > 0u; s >>= 1) { if (l < s) red[l] += red[l + s]; barrier(); }
+  float r = red[0]; barrier();
+  return r;
+}
+float movAt(vec2 c, ivec2 last) {
+  c = clamp(c, vec2(0.0), vec2(last));
+  ivec2 i0 = ivec2(floor(c)); ivec2 i1 = min(i0 + 1, last); vec2 f = c - vec2(i0);
+  float a = texelFetch(mov_, i0, 0).x, b = texelFetch(mov_, ivec2(i1.x, i0.y), 0).x;
+  float d = texelFetch(mov_, ivec2(i0.x, i1.y), 0).x, e = texelFetch(mov_, i1, 0).x;
+  return mix(mix(a, b, f.x), mix(d, e, f.x), f.y);
+}
+void main() {
+  const uint lid = gl_LocalInvocationIndex;
+  const ivec2 last = ivec2(int(p[0]) - 1, int(p[1]) - 1);
+  for (uint l = gl_WorkGroupID.x; l < p[4]; l += gl_NumWorkGroups.x) {
+    uint t = p[3] + l;
+    if (t >= p[5]) break;
+    ivec2 o = ivec2(int(t % p[2]), int(t / p[2])) * T - M;
+    vec2 d = flow[t];
+    uint base = l * uint(STRIDE);
+    float s = 0.0;
+    for (int q = int(lid); q < P * P; q += 64) {
+      ivec2 xy = o + ivec2(q % P, q / P);
+      float r = texelFetch(ref_, clamp(xy, ivec2(0), last), 0).x;
+      act[base + uint(q)] = r;
+      act[base + uint(P * P + q)] = movAt(vec2(xy) + d, last);
+      s += r;
+    }
+    float mean = reduce64(s) / float(P * P);
+    float v = 0.0;
+    for (int q = int(lid); q < P * P; q += 64) { float e = act[base + uint(q)] - mean; v += e * e; }
+    float inv = 1.0 / (sqrt(reduce64(v) / float(P * P)) + 1e-3);
+    for (int q = int(lid); q < 2 * P * P; q += 64) act[base + uint(q)] = (act[base + uint(q)] - mean) * inv;
+  }
+}
