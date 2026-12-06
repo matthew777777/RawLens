@@ -51,9 +51,10 @@ object NativeJpegEncoder {
 
 enum class JpegChromaSubsampling(val label: String, val nativeValue: Int) {
     YUV_422("4:2:2", 422),
-    YUV_444("4:4:4", 444);
+    YUV_444("4:4:4", 444),
+    YUV_420("4:2:0", 420);
 
-    fun next(): JpegChromaSubsampling = if (this == YUV_422) YUV_444 else YUV_422
+    fun next(): JpegChromaSubsampling = entries[(ordinal + 1) % entries.size]
 
     companion object {
         fun fromPreference(value: String?): JpegChromaSubsampling =

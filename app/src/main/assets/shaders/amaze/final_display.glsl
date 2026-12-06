@@ -66,12 +66,11 @@ void stage_rgb() {
 layout(binding = 0, rgba8) writeonly uniform highp image2D img_out;
 layout(binding = 1, rgba8) writeonly uniform highp image2D img_gainmap;
 
-void main() {
-    stage_rgb();
-    memoryBarrierShared();
-    barrier();
-    ivec2 o = ivec2(gl_GlobalInvocationID.xy);
-    if (o.x >= u_outsize.x || o.y >= u_outsize.y) return;
+// Per-pixel log2 gain (xyz) and weight (w) of the workgroup, box-averaged per 4x4 gain-map texel in main().
+shared highp vec4 s_gain[LW * LH];
+
+// Writes the SDR pixel; returns its gain-map log gain (w = 1), or 0 when no map is written.
+highp vec4 shade_pixel(ivec2 o) {
     ivec2 p = o + u_inner;
     ivec2 outputPixel = o + u_outoff;
     // Match RawTherapee's AMaZE output boundary before applying the camera matrix.
@@ -108,9 +107,7 @@ void main() {
 
     // Same highlight extension and gain-map encode as agx_srgb8.glsl.
     if (u_write_gainmap != 0) {
-        ivec2 gainPixel = outputPixel / 4;
-        ivec2 samplePixel = min(gainPixel * 4 + ivec2(2), u_output_size - ivec2(1));
-        if (all(equal(outputPixel, samplePixel))) {
+        {
             highp vec3 sdrLin = baseLinear;
             highp vec3 hdrLin = hdr_gainmap_target(sdrLin, balancedRec2020);
             highp float sdrMaxChan = max(sdrLin.x, max(sdrLin.y, sdrLin.z));
@@ -131,12 +128,38 @@ void main() {
             highp float mcOn = (u_multi_channel != 0) ? 1.0 : 0.0;
             highp float useLuma = max(1.0 - mcOn, hdrWhiteW * mcOn);
             highp vec3 logFinal = mix(logGain3 * toneScale, vec3(logGainLuma * toneScale), useLuma);
-            highp vec3 norm3 = clamp(
-                (logFinal - vec3(u_gainmap_min_log2)) / max(u_gainmap_max_log2 - u_gainmap_min_log2, 1e-6), 0.0, 1.0);
-            highp vec3 recovery3 = pow(norm3, vec3(u_gainmap_gamma));
-            highp vec3 dithered3 = recovery3 + (dither / 255.0);
-            highp vec3 stored3 = clamp(floor(dithered3 * 255.0 + 0.5) / 255.0, 0.0, 1.0);
-            imageStore(img_gainmap, gainPixel, vec4(stored3, 1.0));
+            return vec4(logFinal, 1.0);
         }
     }
+    return vec4(0.0);
+}
+
+void main() {
+    stage_rgb();
+    memoryBarrierShared();
+    barrier();
+    ivec2 o = ivec2(gl_GlobalInvocationID.xy);
+    highp vec4 g = vec4(0.0);
+    if (o.x < u_outsize.x && o.y < u_outsize.y) g = shade_pixel(o);
+    if (u_write_gainmap == 0) return;   // uniform: the barrier below stays in uniform control flow
+    // Gain-map texel = mean log gain of its 4 x 4 pixels (2026-12-06). It was ONE centre pixel of 16: noise and
+    // fine highlight detail aliased into 4 px blocks, the 'pixelated' Ultra HDR a tester saw. TILE (x64) and the
+    // 8 x 8 workgroup keep every 4 x 4 block inside one workgroup.
+    s_gain[gl_LocalInvocationIndex] = g;
+    memoryBarrierShared();
+    barrier();
+    uvec2 l = gl_LocalInvocationID.xy;
+    if ((l.x & 3u) != 0u || (l.y & 3u) != 0u) return;
+    highp vec4 acc = vec4(0.0);
+    for (uint dy = 0u; dy < 4u; ++dy)
+        for (uint dx = 0u; dx < 4u; ++dx) acc += s_gain[(l.y + dy) * uint(LW) + l.x + dx];
+    if (acc.w <= 0.0) return;
+    ivec2 gainPixel = (o + u_outoff) / 4;
+    highp vec3 logFinal = acc.xyz / acc.w;
+    highp vec3 norm3 = clamp(
+        (logFinal - vec3(u_gainmap_min_log2)) / max(u_gainmap_max_log2 - u_gainmap_min_log2, 1e-6), 0.0, 1.0);
+    highp vec3 recovery3 = pow(norm3, vec3(u_gainmap_gamma));
+    highp vec3 gainDither = vec3(hash01(gainPixel, 0u), hash01(gainPixel, 1u), hash01(gainPixel, 2u)) - 0.5;
+    highp vec3 stored3 = clamp(floor((recovery3 + gainDither / 255.0) * 255.0 + 0.5) / 255.0, 0.0, 1.0);
+    imageStore(img_gainmap, gainPixel, vec4(stored3, 1.0));
 }

@@ -13,7 +13,12 @@ data class GpuRawAmazeInput(
     val layout: RawPlaneLayout,
     val crop: RawCrop,
     val normalization: RawNormalization,
-    val lensShading: LensShadingModel?
+    val lensShading: LensShadingModel?,
+    /**
+     * Non-null: opposed highlight reconstruction runs on the GPU from the sensor codes
+     * (shaders/raw/opposed.glsl) with these per-channel neutral balances (1 / camera white).
+     */
+    val opposedBalance: FloatArray? = null
 ) {
     val width: Int get() = crop.width
     val height: Int get() = crop.height

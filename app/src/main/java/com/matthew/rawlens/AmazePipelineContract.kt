@@ -42,10 +42,23 @@ object AmazePipelineContract {
     const val LOCAL_SIZE_Y = 8
     const val PAD = 16
     const val BORDER = 32
-    const val TILE = 1024
-    const val WINDOW = TILE + 2 * BORDER + 2 * PAD
+    /** Tile interior; `setprop debug.rawlens.amazetile N` (512..4096, multiple of 64) for A/B. */
+    val TILE: Int = runCatching {
+        (Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
+            .invoke(null, "debug.rawlens.amazetile") as String).toInt()
+    }.getOrNull()?.takeIf { it in 512..4096 && it % 64 == 0 } ?: 1024
+    val WINDOW: Int = TILE + 2 * BORDER + 2 * PAD
     /** Live scratch per window pixel: cfa, 4 full vec4 slots, 3 half-width scalars, 2 half-width vec4. */
-    const val SCRATCH_BYTES_PER_PIXEL = 4 + 4 * 16 + 3 * 4 / 2 + 2 * 16 / 2
+    val SCRATCH_BYTES_PER_PIXEL: Int get() = 4 + 4 * vectorBytes + 3 * 4 / 2 + 2 * vectorBytes / 2
+    /**
+     * RGBA intermediates as RGBA16F (PhotonCamera vulkan branch): passes -25..35 % on G615,
+     * 50 MP JPEG max 13/255, mean 0.36. `setprop debug.rawlens.amazef16 0` restores RGBA32F.
+     */
+    val HALF_VECTORS: Boolean = runCatching {
+        Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
+            .invoke(null, "debug.rawlens.amazef16") as String
+    }.getOrNull() != "0"
+    private val vectorBytes get() = if (HALF_VECTORS) 8 else 16
 
     val passes = listOf(
         AmazePass("amaze/pad.glsl", listOf("input"), listOf("cfa"), uniforms(AmazeUniform.SIZE)),

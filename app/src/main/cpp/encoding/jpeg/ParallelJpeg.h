@@ -28,7 +28,8 @@ struct ParallelJpegInput {
     int width = 0, height = 0;
     size_t stride = 0;
     int quality = 95;
-    bool yuv444 = false;   // else 4:2:2
+    bool yuv444 = false;   // else 4:2:2 (or 4:2:0 with yuv420)
+    bool yuv420 = false;
     const unsigned char* icc = nullptr;
     size_t iccSize = 0;
 };
@@ -101,13 +102,13 @@ inline void encodeStrip(const ParallelJpegInput& in, int y0, int rows, bool firs
     if (in.quality >= 98) cinfo.dct_method = JDCT_ISLOW;
     for (int c = 0; c < 3; ++c) {
         cinfo.comp_info[c].h_samp_factor = (c == 0 && !in.yuv444) ? 2 : 1;
-        cinfo.comp_info[c].v_samp_factor = 1;
+        cinfo.comp_info[c].v_samp_factor = (c == 0 && in.yuv420 && !in.yuv444) ? 2 : 1;
     }
     jpeg_start_compress(&cinfo, TRUE);
     if (first) writeIcc(&cinfo, in.icc, in.iccSize);
     while (cinfo.next_scanline < cinfo.image_height) {
-        JSAMPROW r[8];
-        const int n = std::min<int>(8, rows - static_cast<int>(cinfo.next_scanline));
+        JSAMPROW r[16];
+        const int n = std::min<int>(16, rows - static_cast<int>(cinfo.next_scanline));
         for (int i = 0; i < n; ++i)
             r[i] = const_cast<JSAMPROW>(in.rgba + (static_cast<size_t>(y0) + cinfo.next_scanline + i) * in.stride);
         jpeg_write_scanlines(&cinfo, r, static_cast<JDIMENSION>(n));
@@ -138,7 +139,9 @@ inline bool findScan(const unsigned char* d, size_t n, size_t& sof, size_t& sos,
 inline bool encodeParallel(const ParallelJpegInput& in, ParallelJpegOutput& out, std::string& error, int maxThreads = 0) {
     if (!in.rgba || in.width <= 0 || in.height <= 0 || in.width > 65500 || in.height > 65500 ||
         in.stride < size_t(in.width) * 4) { error = "invalid JPEG input"; return false; }
-    const int mcuW = in.yuv444 ? 8 : 16, mcuRows = (in.height + 7) / 8, perRow = (in.width + mcuW - 1) / mcuW;
+    const bool tall = in.yuv420 && !in.yuv444;
+    const int mcuH = tall ? 16 : 8;
+    const int mcuW = in.yuv444 ? 8 : 16, mcuRows = (in.height + mcuH - 1) / mcuH, perRow = (in.width + mcuW - 1) / mcuW;
     int threads = maxThreads > 0 ? maxThreads : int(std::min(4u, std::max(1u, std::thread::hardware_concurrency())));
     // Two strips per thread keeps big and little cores busy; DRI is 16 bit.
     int rowsPer = std::max(1, (mcuRows + 2 * threads - 1) / (2 * threads));
@@ -149,8 +152,8 @@ inline bool encodeParallel(const ParallelJpegInput& in, ParallelJpegOutput& out,
     std::atomic<int> next{0};
     auto work = [&] {
         for (int k; (k = next.fetch_add(1)) < count;) {
-            const int y0 = k * rowsPer * 8;
-            detail::encodeStrip(in, y0, std::min(rowsPer * 8, in.height - y0), k == 0, strips[size_t(k)]);
+            const int y0 = k * rowsPer * mcuH;
+            detail::encodeStrip(in, y0, std::min(rowsPer * mcuH, in.height - y0), k == 0, strips[size_t(k)]);
         }
     };
     std::vector<std::thread> pool;
