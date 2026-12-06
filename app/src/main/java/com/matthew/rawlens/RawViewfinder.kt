@@ -772,6 +772,8 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         previewEvSeeded = false
         smoothColorSeeded = false
         lastSmoothMs = 0L
+        lastPairedResult = null
+        lastPairedChars = null
         lastPreviewEvMs = 0L
         lensCacheHash = 0L
         lensCacheSnapshot = null
@@ -982,7 +984,23 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
 
     private val packedPreview = RawPackedUnpacker.PreviewPlaneReader()
 
-    override fun offer(image: Image, c: CameraCharacteristics, result: CaptureResult?) {
+    /**
+     * Last paired result and the characteristics it belongs to. A frame offered
+     * before its result (session start, lens switch, request rebuild on tap)
+     * used to read as "HAL reported no white balance" and render that one
+     * frame with a gray-world guess, then snap back to HAL WB on the next:
+     * green flashes on realme GT 7 Pro. Such frames now reuse the last result
+     * of the same camera. Camera thread only; cleared per session.
+     */
+    private var lastPairedResult: CaptureResult? = null
+    private var lastPairedChars: CameraCharacteristics? = null
+
+    override fun offer(image: Image, c: CameraCharacteristics, offeredResult: CaptureResult?) {
+        val result = if (offeredResult != null) {
+            lastPairedResult = offeredResult
+            lastPairedChars = c
+            offeredResult
+        } else lastPairedResult.takeIf { lastPairedChars === c }
         val now = SystemClock.elapsedRealtime()
         if (!hasSurface || now < retryAfterMs) return
         synchronized(lock) {

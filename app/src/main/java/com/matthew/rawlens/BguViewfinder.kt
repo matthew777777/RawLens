@@ -370,8 +370,18 @@ class BguViewfinder @JvmOverloads constructor(
 
     private val packedPreview = RawPackedUnpacker.PreviewPlaneReader()
 
-    override fun offer(image: Image, c: CameraCharacteristics, result: CaptureResult?) {
+    /** Last paired result of [lastPairedChars]: result-less frames reuse it
+     * instead of flashing the gray-world WB fallback (see RawViewfinder). */
+    @Volatile private var lastPairedResult: CaptureResult? = null
+    @Volatile private var lastPairedChars: CameraCharacteristics? = null
+
+    override fun offer(image: Image, c: CameraCharacteristics, offeredResult: CaptureResult?) {
         if (disposed || fatal != null) return
+        val result = if (offeredResult != null) {
+            lastPairedResult = offeredResult
+            lastPairedChars = c
+            offeredResult
+        } else lastPairedResult.takeIf { lastPairedChars === c }
         val generation = gridExchange.generation
         val now = SystemClock.elapsedRealtime()
         val floorMs = when {
