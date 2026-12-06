@@ -259,10 +259,10 @@ class AdaptiveDevelopmentExposureTest {
     @Test
     fun brightContentMetersPostShoulderAndShoulderZeroIsPinnedFilament() {
         // Balanced frame (mids on target) with a 2% tail at 2.0x white: AgX
-        // receives the shouldered 1.498, so the p99 spike guard must darken
-        // by log2(1/1.498) ≈ -0.58 — not the pre-shoulder -1.0 a
-        // shoulder-blind meter would demand (which would develop visibly
-        // dark). Strength 0 keeps the pinned-Filament meter.
+        // receives the shouldered 1.498. Guards only cap the lift, they never
+        // darken past the midtone ask (log2(0.18/mid) ≈ -0.075), so the tail
+        // is left to the tone mapper instead of pulling the frame down -0.58
+        // (shouldered) or -1.0 (pinned Filament).
         val values = FloatArray(4096) { index ->
             when {
                 index < 3_809 -> 0.18f
@@ -271,13 +271,13 @@ class AdaptiveDevelopmentExposureTest {
             }
         }
         val bright = AdaptiveDevelopmentExposure.analyze(cfa(values))
-        assertEquals(-0.583, bright.correctionEv, 0.005)
+        assertEquals(-0.075, bright.correctionEv, 0.005)
         assertEquals(1.498, bright.highlight, 0.005)
         val pinned = AdaptiveDevelopmentExposure.analyze(
             cfa(values),
             tuning = AdaptiveExposureTuning(highlightShoulder = 0f)
         )
-        assertEquals(-1.0, pinned.correctionEv, 1e-9)
+        assertEquals(bright.correctionEv, pinned.correctionEv, 1e-9)
         // Shoulder bounds: negative clamps to 0 (pinned), above 1 clamps to
         // full on both tunings.
         assertEquals(0f, AdaptiveExposureTuning(highlightShoulder = -1f).bounded().highlightShoulder, 0f)
@@ -469,21 +469,23 @@ class AdaptiveDevelopmentExposureTest {
         // Same call the resolver must delegate to, bit-exactly.
         val hdr = AdaptiveDevelopmentExposure.analyzeHdr(cfa(values), 1.0)
         assertEquals(hdr.correctionEv, resolved.correctionEv, 1e-12)
-        // …and the LDR path would have pinned it dark instead.
+        // The LDR path no longer pins the frame dark for them either: clipped
+        // samples leave its guards, so it lifts to its own cap.
         val ldr = AdaptiveDevelopmentExposure.analyze(cfa(values))
-        assertTrue("LDR did not pin corners: $ldr", ldr.correctionEv < 0.0)
+        assertEquals(1.5, ldr.correctionEv, 1e-9)
     }
 
     @Test
     fun mergedAtWhiteStaysOnLdrPath() {
         // The routing boundary is strict: content peaking exactly at sensor
-        // saturation keeps single-frame placement (near-zero here); only
-        // above-white signal takes the HDR path.
+        // saturation keeps single-frame placement; only above-white signal
+        // takes the HDR path. A clipped 2% highlight no longer vetoes the lift
+        // of a dim merge (the "strong highlight -> dark photo" report).
         val values = FloatArray(4096) { index -> if (index < 4000) 0.02f else 1.0f }
         val settings = RawDevelopmentSettings(adaptiveExposureStrength = 1f)
         val resolved = resolveMergedAdaptive(cfa(values), settings)
         require(resolved != null)
-        assertTrue("at-white merge moved: $resolved", resolved.correctionEv in -0.05..0.1)
+        assertEquals(1.5, resolved.correctionEv, 1e-9)
         val singleFrame = AdaptiveDevelopmentExposure.analyze(cfa(values))
         assertEquals(singleFrame.correctionEv, resolved.correctionEv, 1e-12)
     }

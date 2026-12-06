@@ -36,11 +36,12 @@ class ToneLookTest {
     }
 
     @Test fun clippedPhotositesLeaveSingleFrameHighlightGuards() {
-        // Dim frame with 3 % clipped sun: merges keep protecting it, single frames do not.
+        // Dim frame with 3 % clipped sun: neither single frames nor merges let it veto the lift.
         val values = FloatArray(4096) { if (it < 3970) 0.02f else 1.0f }
         val cfa = UnpackedRawCfa(64, 64, BayerPattern.RGGB, values, RawCrop(0, 0, 64, 64))
         val merged = AdaptiveDevelopmentExposure.analyze(cfa)
         val single = AdaptiveDevelopmentExposure.analyze(cfa, singleFrame = true)
-        assertTrue("single ${single.correctionEv} merged ${merged.correctionEv}", single.correctionEv > merged.correctionEv + 1.0)
+        assertTrue("single ${single.correctionEv}", single.correctionEv > 1.0)
+        assertEquals(single.correctionEv, merged.correctionEv, 1e-9)
     }
 }

@@ -431,7 +431,8 @@ object AdaptiveDevelopmentExposure {
         val highlight = percentile(samples, count, 0.995).toDouble()
         val highlightBroad = percentile(samples, count, 0.95).toDouble()
         val bounded = tuning.bounded()
-        var correction = log2(TARGET_MIDDLE / midLevel)
+        val midCorrection = log2(TARGET_MIDDLE / midLevel)
+        var correction = midCorrection
         // Spikes ride to AgX's range top; broad mass keeps shoulder
         // gradation; the lift budget only exceeds the LDR budget by
         // measured excess dynamic range (spike-to-midtone stops past what
@@ -442,6 +443,8 @@ object AdaptiveDevelopmentExposure {
         val budget = bounded.ldrLiftBudgetEv +
             maxOf(0.0, dynamicRangeEv - bounded.ldrFitRangeEv)
         correction = min(correction, budget)
+        // As in analyzeSamples: guards cap the lift, never darken past the midtone ask.
+        correction = max(correction, min(midCorrection, 0.0))
 
         val median = percentile(samples, count, 0.50).toDouble()
         val upper = percentile(samples, count, 0.90).toDouble()
@@ -462,7 +465,7 @@ object AdaptiveDevelopmentExposure {
         count: Int,
         tuning: AdaptiveExposureTuning = AdaptiveExposureTuning(),
         weights: FloatArray? = null,
-        /** Single-frame sensor samples only: merged RGB may carry valid values above 1. */
+        /** Kept for callers; clipped samples now leave the guards for merges too. */
         excludeClipped: Boolean = false,
         /** The frame's own blind noise fit (never a vendor profile); null = histogram gates only. */
         noise: RawNoiseEstimate? = null
@@ -484,7 +487,11 @@ object AdaptiveDevelopmentExposure {
         while (guardCount > 0 && samples[guardCount - 1] >= CLIP_LEVEL) guardCount--
         // Already-clipped photosites cannot be recovered by exposure: protecting them only
         // greys them and darkens the frame. Highlight guards meter the unclipped tail.
-        if (!excludeClipped || guardCount < MIN_SAMPLES) guardCount = count
+        // Merges too (MFSR/LK-R same-exposure stacks clip where the sensor clipped):
+        // counting a lamp or blown window there vetoed every lift, so any strong
+        // highlight left the whole merge dark. Above-white HDR data meters through
+        // analyzeHdr instead, so it never reaches this path as "clipped".
+        if (guardCount < MIN_SAMPLES) guardCount = count
         applyShoulder(samples, count, tuning.bounded().highlightShoulder)
         val low = percentile(samples, count, 0.05)
         val highForAverage = percentile(samples, count, 0.95)
@@ -514,14 +521,8 @@ object AdaptiveDevelopmentExposure {
         // from flattening even when the p99 spike itself is still safe.
         val highlightBroad = percentile(samples, guardCount, 0.95).toDouble()
         val bounded = tuning.bounded()
-        var correction = log2(bounded.middleGreyTarget / exp2(logAverage))
-        // Do not move the measured upper tail past display-referred white before AgX rolls it off.
-        // Hard guard on the spike (p99 -> headroom, 1% clip budget) plus a soft shoulder on the broad
-        // highlight mass (p95 -> soft headroom) so skies keep gradation instead of flat white.
-        correction = min(correction, log2(bounded.highlightHeadroom / spikeGuardLevel.coerceAtLeast(1e-6)))
-        correction = min(correction, log2(bounded.highlightSoftHeadroom / highlightBroad.coerceAtLeast(1e-6)))
-
         val midLevel = exp2(logAverage)
+        val midCorrection = log2(bounded.middleGreyTarget / midLevel)
         // HDR-scene detector: spike-to-midtone range past what fits LDR
         // rendering, with broad mass clearly above night levels. A daytime
         // backlit interior fires it (dim mids, small bright tail); night
@@ -537,6 +538,17 @@ object AdaptiveDevelopmentExposure {
         val hdrScene = !noiseLimited &&
             dynamicRangeEv > HDR_SCENE_RANGE_EV && highlightBroad > LOW_KEY_UPPER
         val maxPositiveEv = if (hdrScene) HDR_SCENE_MAX_EV else MAX_CORRECTION_EV
+        // Do not move the measured upper tail past display-referred white before AgX rolls it off.
+        // Hard guard on the spike (p99 -> headroom, 1% clip budget) plus a soft shoulder on the broad
+        // highlight mass (p95 -> soft headroom) so skies keep gradation instead of flat white.
+        var correction = midCorrection
+        correction = min(correction, log2(bounded.highlightHeadroom / spikeGuardLevel.coerceAtLeast(1e-6)))
+        correction = min(correction, log2(bounded.highlightSoftHeadroom / highlightBroad.coerceAtLeast(1e-6)))
+        // Guards limit the lift; they never darken below what the midtones ask for.
+        // Bright content already inside the sensor range is rolled off by the tone
+        // mapper, so pulling the frame under capture exposure only to keep a window
+        // or lamp below 0.85 left every highlight scene underexposed.
+        correction = max(correction, min(midCorrection, 0.0))
 
         val median = percentile(samples, count, 0.50).toDouble()
         val upper = percentile(samples, count, 0.90).toDouble()

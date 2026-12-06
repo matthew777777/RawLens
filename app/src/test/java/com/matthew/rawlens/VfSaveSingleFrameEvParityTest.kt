@@ -56,8 +56,10 @@ class VfSaveSingleFrameEvParityTest {
         val buf = frame(mid = 0.05f, clipFraction = 0.03f, gain = 1e-4f, sigmaRead = 1e-3f)
         val photo = save(buf, tuning)
         val fixed = vf(buf, tuning)
+        // Clipped samples leave the guards on every path now, so even the
+        // merge-style meter matches the photo.
         val legacy = vf(buf, tuning, singleFrame = false)
-        assertTrue("legacy VF should show the bug: legacy=$legacy photo=$photo", photo - legacy > 0.3)
+        assertTrue("merge-style VF $legacy vs photo $photo", abs(legacy - photo) < 0.15)
         assertTrue("VF $fixed vs photo $photo", abs(fixed - photo) < 0.15)
     }
 
