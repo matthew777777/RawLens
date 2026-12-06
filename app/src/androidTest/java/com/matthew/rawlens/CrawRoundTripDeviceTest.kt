@@ -153,14 +153,23 @@ class CrawRoundTripDeviceTest {
         val bPos = arrayOf(intArrayOf(1, 1), intArrayOf(0, 1), intArrayOf(1, 0), intArrayOf(0, 0))[cfa]
         fun m(i: Int, n: Int) = if (i < 0) -i else if (i >= n) 2 * (n - 1) - i else i
         fun at(x: Int, y: Int) = src[m(y, h) * w + m(x, w)].toInt() and 0xffff
-        fun diff(x: Int, y: Int): Int {   // 8 x (C - edge-weighted green), float32 in the C++ order
+        // Integer edge-weighted green (C++ weightedGreen8): t = (dv+4)^2 / sum in
+        // Q15 from Arm's 9-bit URECPE reciprocal estimate.
+        fun urecpe(x: Long): Long =
+            if (x < 0x80000000L) 0xFFFFFFFFL else (((1L shl 19) / (((x ushr 23) and 0x1FF) * 2 + 1) + 1) / 2) shl 23
+        fun qdmulh(a: Long, b: Long): Long = (a * b * 2) shr 32
+        fun diff(x: Int, y: Int): Int {   // 8 x (C - edge-weighted green)
             val c = at(x, y); val l = at(x - 1, y); val r = at(x + 1, y); val u = at(x, y - 1); val d = at(x, y + 1)
             val dh = 2 * kotlin.math.abs(l - r) + kotlin.math.abs(2 * c - at(x - 2, y) - at(x + 2, y))
             val dv = 2 * kotlin.math.abs(u - d) + kotlin.math.abs(2 * c - at(x, y - 2) - at(x, y + 2))
-            val a = (dv + 4).toFloat(); val b = (dh + 4).toFloat()
-            val wa = a * a; val wb = b * b
-            val twoG = ((l + r).toFloat() * wa + (u + d).toFloat() * wb) / (wa + wb)
-            return 8 * c - kotlin.math.floor(twoG * 4.0f + 0.5f).toInt()
+            val aw = (dv + 4).toLong() * (dv + 4)
+            val s = aw + (dh + 4).toLong() * (dh + 4)
+            val n = Integer.numberOfLeadingZeros(s.toInt())
+            val sn = (s shl n) and 0xFFFFFFFFL
+            val rcp = urecpe(sn) shr 1
+            val tq = minOf(qdmulh(((aw shl n) and 0xFFFFFFFFL) shr 1, rcp) shr 15, 32767L)
+            val m = ((4L * ((l + r) - (u + d))) * tq * 2 + (1L shl 15)) shr 16
+            return 8 * c - (4 * (u + d) + m.toInt())
         }
         val white = 1023; val clip = white
         val out = IntArray(w * h)
