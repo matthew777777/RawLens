@@ -420,6 +420,7 @@ internal fun MainActivity.showManualControl(control: ManualControl, allowToggle:
     refreshRulerStateButton(manual = !range.automatic)
     showRulerActions(control)
     refreshRuleSliderAccessibility()
+    refreshWbTintRow()
     manualPanel.visibility = View.VISIBLE
     recordingTools.show()
     updateOverlayStack()
@@ -441,6 +442,7 @@ internal fun MainActivity.refreshRuleSliderAccessibility() {
         referenceAt(manualSlider.max / 4) to referenceAt(manualSlider.max * 3 / 4)
     }
     manualSlider.contentDescription = "${controlName(control)}, $valueText"
+    refreshWbTintRow()
 }
 
 internal fun MainActivity.scheduleManualPanelHide() {
@@ -695,4 +697,59 @@ internal fun MainActivity.refreshRulerStateButton(manual: Boolean? = null) {
         locked -> "Automatic value locked. Tap to release."
         else -> "Automatic. Move the ruler to override; hold to lock."
     }
+}
+
+private const val WB_TINT_STEPS = 200 // -100..+100 -> tint -1..+1 (positive = magenta)
+
+/**
+ * Tint ruler beside the WB ruler. Manual WB: the per-lens manual tint (same as Settings).
+ * Auto WB: the auto-WB taste tint. Viewfinder, JPEG and DNG all follow.
+ */
+internal fun MainActivity.setupWbTintSlider() {
+    val slider = findViewById<RuleSliderView>(R.id.wbTintSlider) ?: return
+    slider.max = WB_TINT_STEPS
+    fun apply(save: Boolean) {
+        val tint = ((slider.progress - WB_TINT_STEPS / 2) / 100f).coerceIn(-1f, 1f)
+        if (wbTintTargetsAuto()) {
+            AutoWbBias.tint = tint
+            if (save) lensPreferences().edit().putFloat(AutoWbBias.KEY_TINT, tint).apply()
+        } else {
+            controller.setManualWbTint(tint)
+            if (save) lensPreferences().edit().putFloat(ManualWhiteBalance.KEY_TINT, tint).apply()
+        }
+        refreshWbTintLabel()
+    }
+    slider.onProgressChanged = { apply(save = false) }
+    slider.onStartTracking = { cancelManualPanelHide() }
+    slider.onStopTracking = { _, changed -> if (changed) apply(save = true); scheduleManualPanelHide() }
+    findViewById<View>(R.id.wbTintReset)?.setOnClickListener {
+        slider.progress = WB_TINT_STEPS / 2
+        apply(save = true)
+        scheduleManualPanelHide()
+    }
+}
+
+private fun MainActivity.wbTintTargetsAuto(): Boolean =
+    manualRangeFor(ManualControl.WHITE_BALANCE)?.automatic != false
+
+internal fun MainActivity.refreshWbTintRow() {
+    val row = findViewById<View>(R.id.wbTintRow) ?: return
+    val show = activeProgramAxis == null && activeManualControl == ManualControl.WHITE_BALANCE
+    row.visibility = if (show) View.VISIBLE else View.GONE
+    if (!show) return
+    val tint = if (wbTintTargetsAuto()) {
+        AutoWbBias.load(lensPreferences()); AutoWbBias.tint
+    } else lensPreferences().getFloat(ManualWhiteBalance.KEY_TINT, 0f)
+    val slider = findViewById<RuleSliderView>(R.id.wbTintSlider)
+    if (!slider.isTracking) slider.progress = (kotlin.math.round(tint * 100f).toInt() + WB_TINT_STEPS / 2).coerceIn(0, WB_TINT_STEPS)
+    refreshWbTintLabel()
+}
+
+private fun MainActivity.refreshWbTintLabel() {
+    val slider = findViewById<RuleSliderView>(R.id.wbTintSlider) ?: return
+    val v = slider.progress - WB_TINT_STEPS / 2
+    val side = when { v > 0 -> "M +$v"; v < 0 -> "G ${-v}"; else -> "0" }
+    slider.valueLabel = "Tint $side${if (wbTintTargetsAuto()) " (auto)" else ""}"
+    slider.referenceLabels = "Green" to "Magenta"
+    slider.contentDescription = "White balance tint, $side"
 }
