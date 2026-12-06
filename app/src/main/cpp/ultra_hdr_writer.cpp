@@ -51,7 +51,7 @@ LockedBitmap lockRgba(JNIEnv* env, jobject bitmap) {
 // Memory encode of one RGBA_8888 image.
 bool encodeRgba(const unsigned char* pixels, int width, int height, size_t stride, int quality,
                 bool force444, const unsigned char* icc, size_t iccSize,
-                std::vector<unsigned char>& out, std::string& error) {
+                std::vector<unsigned char>& out, std::string& error, bool yuv420 = false) {
     rawlens::encoding::jpeg::ParallelJpegInput in;
     in.rgba = pixels;
     in.width = width;
@@ -59,6 +59,7 @@ bool encodeRgba(const unsigned char* pixels, int width, int height, size_t strid
     in.stride = stride;
     in.quality = quality;
     in.yuv444 = force444;
+    in.yuv420 = yuv420;
     in.icc = icc;
     in.iccSize = iccSize;
     rawlens::encoding::jpeg::ParallelJpegOutput jpeg;
@@ -170,7 +171,8 @@ Java_com_matthew_rawlens_NativeUltraHdrWriter_nativeEncodeUltraHdr(
     if (!encodeRgba(baseRgba, static_cast<int>(base.info.width),
                     static_cast<int>(base.info.height),
                     static_cast<size_t>(base.info.width) * 4, baseQuality,
-                    baseSubsampling == 444, iccProfile.data(), iccProfile.size(), baseJpeg, error))
+                    baseSubsampling == 444, iccProfile.data(), iccProfile.size(), baseJpeg, error,
+                    baseSubsampling == 420))
         return errorString(env, "Ultra HDR base encode failed: " + error);
     if (!encodeRgba(mapForEncode, static_cast<int>(map.info.width),
                     static_cast<int>(map.info.height),

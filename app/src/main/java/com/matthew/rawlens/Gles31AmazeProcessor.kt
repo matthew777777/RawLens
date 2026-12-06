@@ -278,6 +278,11 @@ class Gles31AmazeProcessor(
         // after close(); reusing it keeps one import alive and makes every
         // later photo a cache hit. Modes are waited below, so the previous
         // photo's GPU reads are done before the next blit overwrites it.
+        if (width > RCD_MAX_EDGE || height > RCD_MAX_EDGE) return processRcdTiled(
+            width, height, codes, byteCount, pitch, left, top, channels, levels, white,
+            cameraToAcescgColumnMajor, cameraWhiteNormalized, cameraLinear, luma, whiteWindow,
+            floatCfa, rgbLens, consume
+        )
         val cfa = rcdCfaFor(byteCount)
         try {
             val uploaded = if (floatCfa != null) VfEglImport.blitFloatsToBlob(cfa, floatCfa)
@@ -290,21 +295,7 @@ class Gles31AmazeProcessor(
             // 12 MP) stayed pinned for the session. One pair per size, reused.
             val (rgb, scratch) = rcdOutputsFor(width, height)
             try {
-                for (mode in 0..3) {
-                    val (ip, fp) = VfRcd.packRcd(
-                        width, height, left, top, channels, pitch, mode, levels, white
-                    )
-                    if (floatCfa != null) ip[9] = ip[9] or 16
-                    val fd = VfRcd.rcdSubmitNative(cfa, rgb, scratch, ip, fp, 0)
-                    if (fd < 0) throw UnsupportedOperationException("RCD mode $mode submit failed ($fd)")
-                    try {
-                        if (!waitSyncFd(fd, 30_000L)) {
-                            throw UnsupportedOperationException("RCD mode $mode GPU wedge")
-                        }
-                    } finally {
-                        try { VfEglImport.closeSyncFd(fd) } catch (_: Exception) {}
-                    }
-                }
+                runRcdModes(cfa, rgb, scratch, width, height, left, top, channels, pitch, levels, white, floatCfa != null)
                 return rcdTail(
                     rgb, width, height, cameraToAcescgColumnMajor, cameraWhiteNormalized,
                     cameraLinear, luma, whiteWindow, rgbLens, consume
@@ -314,6 +305,146 @@ class Gles31AmazeProcessor(
             }
         } finally {
             // cfa is reused across photos (rcdCfaFor) and released in close().
+        }
+    }
+
+    /**
+     * RCD past the Vulkan 4096 edge limit (50 MP = 8160x6120): equal-size tiles with a
+     * [RCD_HALO] overlap (4 modes x +-4 stencil = 16 px reach) run the unchanged Vulkan
+     * RCD on the shared CFA blob (origin = tile), each tile's halo-free core is copied
+     * into one full-frame RGB texture, and rcd_final then runs once on it, so chroma
+     * cleanup and the luma residual see no seams. Tile RGB buffers are ~1/4 of the frame.
+     */
+    private fun <T> processRcdTiled(
+        width: Int, height: Int, codes: ByteBuffer?, byteCount: Int, pitch: Int, left: Int, top: Int,
+        channels: IntArray, levels: FloatArray, white: Float,
+        cameraToAcescgColumnMajor: FloatArray, cameraWhiteNormalized: FloatArray, cameraLinear: Boolean,
+        luma: RawLumaResidual?, whiteWindow: FloatArray, floatCfa: FloatArray?, rgbLens: RgbLensShading?,
+        consume: (AmazeGpuOutput) -> T
+    ): T {
+        val started = System.nanoTime()
+        fun axis(size: Int): Triple<Int, Int, Int> {
+            if (size <= RCD_MAX_EDGE) return Triple(size, size, 1)
+            val core = RCD_MAX_EDGE - 2 * RCD_HALO
+            val count = (size + core - 1) / core
+            val step = (((size + count - 1) / count) + 1) and 1.inv()
+            val tile = minOf(size, step + 2 * RCD_HALO)
+            return Triple(tile, step, count)
+        }
+        val (tw, stepX, nx) = axis(width)
+        val (th, stepY, ny) = axis(height)
+        val cfa = rcdCfaFor(byteCount)
+        val uploaded = if (floatCfa != null) VfEglImport.blitFloatsToBlob(cfa, floatCfa)
+        else VfEglImport.blitBytesToBlob(cfa, requireNotNull(codes), byteCount)
+        if (uploaded != 0) throw UnsupportedOperationException("RCD CFA upload failed")
+        val uploadMs = (System.nanoTime() - started) / 1_000_000
+        val (rgb, scratch) = rcdOutputsFor(tw, th)
+        val session = processingSession()
+        return session.egl.run {
+            makeCurrent()
+            val assembled = session.textures.acquire(width, height, GLES30.GL_RGBA16F)
+            val eglImage = VfEglImport.createEGLImage(rgb)
+            require(eglImage != 0L) { "RCD RGB EGL import failed" }
+            val importId = IntArray(1).also { GLES31.glGenTextures(1, it, 0) }[0]
+            try {
+                check(importId != 0) { "RCD import texture alloc failed" }
+                GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, importId)
+                GLES31.glTexParameteri(GLES31.GL_TEXTURE_2D, GLES31.GL_TEXTURE_MIN_FILTER, GLES31.GL_NEAREST)
+                GLES31.glTexParameteri(GLES31.GL_TEXTURE_2D, GLES31.GL_TEXTURE_MAG_FILTER, GLES31.GL_NEAREST)
+                check(VfEglImport.bindEGLImageToTexture2D(eglImage, importId) == 0) { "RCD EGL bind failed" }
+                val copy = session.programs.get("rcd/rcd_copy.glsl")
+                val copyLens = RCD_COPY_LENS && rgbLens?.model?.alreadyApplied == false
+                fun loc(name: String) = GLES31.glGetUniformLocation(copy, name).also {
+                    check(it >= 0) { "rcd_copy uniform '$name' is missing" }
+                }
+                for (iy in 0 until ny) for (ix in 0 until nx) {
+                    // Core [i*step, min(size,(i+1)*step)); tile start clamped inside the frame.
+                    val cx = ix * stepX; val cy = iy * stepY
+                    val cw = minOf(width, cx + stepX) - cx; val ch = minOf(height, cy + stepY) - cy
+                    if (cw <= 0 || ch <= 0) continue
+                    val x0 = (cx - RCD_HALO).coerceIn(0, width - tw)
+                    val y0 = (cy - RCD_HALO).coerceIn(0, height - th)
+                    runRcdModes(cfa, rgb, scratch, tw, th, left + x0, top + y0, channels, pitch, levels, white, floatCfa != null)
+                    GLES31.glUseProgram(copy)
+                    GLES31.glActiveTexture(GLES31.GL_TEXTURE0)
+                    GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, importId)
+                    GLES31.glUniform1i(loc("u_rgb"), 0)
+                    GLES31.glUniform2i(loc("u_src"), cx - x0, cy - y0)
+                    GLES31.glUniform2i(loc("u_dst"), cx, cy)
+                    GLES31.glUniform2i(loc("u_size"), cw, ch)
+                    GLES31.glBindImageTexture(0, assembled.id, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16F)
+                    withLuma(session, copy, 1, 1, null, if (copyLens) rgbLens else null) {
+                        GLES31.glDispatchCompute((cw + 7) / 8, (ch + 7) / 8, 1)
+                        GLES31.glMemoryBarrier(GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT or GLES31.GL_TEXTURE_FETCH_BARRIER_BIT)
+                    }
+                    // The next tile's Vulkan RCD overwrites the shared tile buffer.
+                    GLES31.glFinish()
+                }
+                checkGl("RCD tiles")
+                val tilesAt = System.nanoTime()
+                runCatching { VfRcd.rcdTimingNative() }.getOrNull()?.let {
+                    Log.i(LOG_TAG, "RCD last tile GPU ms per mode: ${it.joinToString { v -> "%.1f".format(v) }}")
+                }
+                Log.i(LOG_TAG, "RCD tiled ${width}x$height: ${nx}x$ny tiles ${tw}x$th " +
+                    "upload=${uploadMs}ms total=${(tilesAt - started) / 1_000_000}ms")
+                rcdFinal(session, assembled.id, width, height, cameraToAcescgColumnMajor,
+                    cameraWhiteNormalized, cameraLinear, luma, whiteWindow, if (copyLens) null else rgbLens) { out ->
+                    if (AmazeProfiler.enabled) GLES31.glFinish()
+                    val finalAt = System.nanoTime()
+                    consume(out).also {
+                        Log.i(LOG_TAG, "RCD tail: final=${(finalAt - tilesAt) / 1_000_000}ms " +
+                            "output=${(System.nanoTime() - finalAt) / 1_000_000}ms")
+                    }
+                }
+            } finally {
+                GLES31.glDeleteTextures(1, intArrayOf(importId), 0)
+                VfEglImport.destroyEGLImage(eglImage)
+                session.textures.release(assembled)
+            }
+        }
+    }
+
+    /**
+     * The four RCD modes submitted back to back: each mode's command buffer opens with
+     * compute-to-compute barriers on its images (A8, as the Encoded Video path relies on),
+     * so only the last mode is waited on. Was one CPU round trip per mode.
+     */
+    private fun runRcdModes(
+        cfa: android.hardware.HardwareBuffer, rgb: android.hardware.HardwareBuffer,
+        scratch: android.hardware.HardwareBuffer, width: Int, height: Int, left: Int, top: Int,
+        channels: IntArray, pitch: Int, levels: FloatArray, white: Float, floatInput: Boolean
+    ) {
+        if (!RCD_PIPELINED) {
+            for (mode in 0..3) waitRcd(submitRcd(cfa, rgb, scratch, width, height, left, top, channels, pitch, levels, white, floatInput, mode), mode)
+            return
+        }
+        val fds = IntArray(4) { -1 }
+        try {
+            for (mode in 0..3) fds[mode] = submitRcd(cfa, rgb, scratch, width, height, left, top, channels, pitch, levels, white, floatInput, mode)
+            val last = fds[3]; fds[3] = -1
+            waitRcd(last, 3)
+        } finally {
+            fds.forEach { if (it >= 0) try { VfEglImport.closeSyncFd(it) } catch (_: Exception) {} }
+        }
+    }
+
+    private fun submitRcd(
+        cfa: android.hardware.HardwareBuffer, rgb: android.hardware.HardwareBuffer,
+        scratch: android.hardware.HardwareBuffer, width: Int, height: Int, left: Int, top: Int,
+        channels: IntArray, pitch: Int, levels: FloatArray, white: Float, floatInput: Boolean, mode: Int
+    ): Int {
+        val (ip, fp) = VfRcd.packRcd(width, height, left, top, channels, pitch, mode, levels, white)
+        if (floatInput) ip[9] = ip[9] or 16
+        val fd = VfRcd.rcdSubmitNative(cfa, rgb, scratch, ip, fp, 0)
+        if (fd < 0) throw UnsupportedOperationException("RCD mode $mode submit failed ($fd)")
+        return fd
+    }
+
+    private fun waitRcd(fd: Int, mode: Int) {
+        try {
+            if (!waitSyncFd(fd, 30_000L)) throw UnsupportedOperationException("RCD mode $mode GPU wedge")
+        } finally {
+            try { VfEglImport.closeSyncFd(fd) } catch (_: Exception) {}
         }
     }
 
@@ -338,22 +469,22 @@ class Gles31AmazeProcessor(
         val base = android.hardware.HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or
             android.hardware.HardwareBuffer.USAGE_GPU_COLOR_OUTPUT
         // Gralloc 4.0 (Adreno 610 class) refuses GPU_DATA_BUFFER on non-BLOB formats
-        // ("not supported prior to gralloc 4.1"). Vulkan imports these as storage images,
-        // so fall back to a linear (CPU_READ_RARELY defeats UBWC) colour buffer instead.
-        var usage = if (rcdDataBufferRefused) base or android.hardware.HardwareBuffer.USAGE_CPU_READ_RARELY
-        else base or android.hardware.HardwareBuffer.USAGE_GPU_DATA_BUFFER
+        // ("not supported prior to gralloc 4.1"). A linear colour-buffer stand-in was
+        // tried and imports, but on Adreno 610 the Vulkan storage-image writes land in
+        // a layout GL does not read back (black frame, green edges, 30 MB JXL). No safe
+        // RCD output exists there: refuse, and the caller falls back to AMaZE.
+        if (rcdDataBufferRefused) {
+            throw UnsupportedOperationException("RCD needs GPU_DATA_BUFFER (gralloc >= 4.1)")
+        }
+        val usage = base or android.hardware.HardwareBuffer.USAGE_GPU_DATA_BUFFER
         val freshRgb = try {
             android.hardware.HardwareBuffer.create(
                 width, height, android.hardware.HardwareBuffer.RGBA_FP16, 1, usage
             )
         } catch (e: IllegalArgumentException) {
-            if (rcdDataBufferRefused) throw e
             rcdDataBufferRefused = true
-            usage = base or android.hardware.HardwareBuffer.USAGE_CPU_READ_RARELY
-            Log.w(LOG_TAG, "RCD RGBA_FP16 GPU_DATA_BUFFER refused by gralloc; using linear colour buffer")
-            android.hardware.HardwareBuffer.create(
-                width, height, android.hardware.HardwareBuffer.RGBA_FP16, 1, usage
-            )
+            Log.w(LOG_TAG, "RCD RGBA_FP16 GPU_DATA_BUFFER refused by gralloc; RCD off, AMaZE used")
+            throw UnsupportedOperationException("RCD needs GPU_DATA_BUFFER (gralloc >= 4.1)", e)
         }
         val freshScratch = try {
             android.hardware.HardwareBuffer.create(
@@ -424,70 +555,82 @@ class Gles31AmazeProcessor(
                     GLES31.glTexParameteri(GLES31.GL_TEXTURE_2D, GLES31.GL_TEXTURE_MAG_FILTER, GLES31.GL_NEAREST)
                     val bindErr = VfEglImport.bindEGLImageToTexture2D(eglImage, importId)
                     check(bindErr == 0) { "RCD EGL bind failed ($bindErr)" }
-                    val program = session.programs.get("rcd/rcd_final.glsl")
-                    val output = session.textures.acquire(width, height, GLES30.GL_RGBA16F)
-                    try {
-                        GLES31.glUseProgram(program)
-                        GLES31.glActiveTexture(GLES31.GL_TEXTURE0)
-                        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, importId)
-                        GLES31.glUniform1i(
-                            GLES31.glGetUniformLocation(program, "u_rgb").also {
-                                check(it >= 0) { "rcd_final uniform 'u_rgb' is missing" }
-                            }, 0
-                        )
-                        GLES31.glUniform2i(
-                            GLES31.glGetUniformLocation(program, "u_outsize").also {
-                                check(it >= 0) { "rcd_final uniform 'u_outsize' is missing" }
-                            }, width, height
-                        )
-                        val matrix = session.uploads.floats(9)
-                        matrix.put(cameraToAcescgColumnMajor).flip()
-                        GLES31.glUniformMatrix3fv(
-                            GLES31.glGetUniformLocation(program, "u_camera_to_acescg").also {
-                                check(it >= 0) { "rcd_final uniform 'u_camera_to_acescg' is missing" }
-                            }, 1, false, matrix
-                        )
-                        GLES31.glUniform3f(
-                            GLES31.glGetUniformLocation(program, "u_camera_white_normalized").also {
-                                check(it >= 0) { "rcd_final uniform 'u_camera_white_normalized' is missing" }
-                            }, cameraWhiteNormalized[0], cameraWhiteNormalized[1], cameraWhiteNormalized[2]
-                        )
-                        GLES31.glUniform2f(GLES31.glGetUniformLocation(program, "u_white_window"), whiteWindow[0], whiteWindow[1])
-                        GLES31.glUniform1f(GLES31.glGetUniformLocation(program, "u_white_scale"), 1f)
-                        GLES31.glUniform1i(
-                            GLES31.glGetUniformLocation(program, "u_camera_linear").also {
-                                check(it >= 0) { "rcd_final uniform 'u_camera_linear' is missing" }
-                            }, if (cameraLinear) 1 else 0
-                        )
-                        bindChromaCleanup(program)
-                        withLuma(session, program, width, height, luma, rgbLens) {
-                        GLES31.glBindImageTexture(
-                            0, output.id, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16F
-                        )
-                        val gx = AmazePipelineContract.LOCAL_SIZE_X
-                        val gy = AmazePipelineContract.LOCAL_SIZE_Y
-                        GLES31.glDispatchCompute((width + gx - 1) / gx, (height + gy - 1) / gy, 1)
-                        GLES31.glMemoryBarrier(
-                            GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT or GLES31.GL_TEXTURE_FETCH_BARRIER_BIT
-                        )
-                        }
-                        checkGl("RCD tail dispatch")
-                        consume(
-                            AmazeGpuOutput(
-                                output.id, width, height, AmazeTextureFormat.RGBA16F,
-                                colorDomain = if (cameraLinear) AmazeColorDomain.CAMERA_LINEAR
-                                else AmazeColorDomain.ACESCG
-                            )
-                        )
-                    } finally {
-                        session.textures.release(output)
-                    }
+                    rcdFinal(session, importId, width, height, cameraToAcescgColumnMajor,
+                        cameraWhiteNormalized, cameraLinear, luma, whiteWindow, rgbLens, consume)
                 } finally {
                     GLES31.glDeleteTextures(1, intArrayOf(importId), 0)
                 }
             } finally {
                 VfEglImport.destroyEGLImage(eglImage)
             }
+        }
+    }
+
+
+    /** rcd_final on a camera-RGB texture [srcId] (EGL import, or the assembled tiles), then [consume]. */
+    private fun <T> rcdFinal(
+        session: ProcessingSession, srcId: Int, width: Int, height: Int,
+        cameraToAcescgColumnMajor: FloatArray, cameraWhiteNormalized: FloatArray, cameraLinear: Boolean,
+        luma: RawLumaResidual?, whiteWindow: FloatArray, rgbLens: RgbLensShading?,
+        consume: (AmazeGpuOutput) -> T
+    ): T {
+        val program = session.programs.get("rcd/rcd_final.glsl")
+        val output = session.textures.acquire(width, height, GLES30.GL_RGBA16F)
+        return try {
+            GLES31.glUseProgram(program)
+            GLES31.glActiveTexture(GLES31.GL_TEXTURE0)
+            GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, srcId)
+            GLES31.glUniform1i(
+                GLES31.glGetUniformLocation(program, "u_rgb").also {
+                    check(it >= 0) { "rcd_final uniform 'u_rgb' is missing" }
+                }, 0
+            )
+            GLES31.glUniform2i(
+                GLES31.glGetUniformLocation(program, "u_outsize").also {
+                    check(it >= 0) { "rcd_final uniform 'u_outsize' is missing" }
+                }, width, height
+            )
+            val matrix = session.uploads.floats(9)
+            matrix.put(cameraToAcescgColumnMajor).flip()
+            GLES31.glUniformMatrix3fv(
+                GLES31.glGetUniformLocation(program, "u_camera_to_acescg").also {
+                    check(it >= 0) { "rcd_final uniform 'u_camera_to_acescg' is missing" }
+                }, 1, false, matrix
+            )
+            GLES31.glUniform3f(
+                GLES31.glGetUniformLocation(program, "u_camera_white_normalized").also {
+                    check(it >= 0) { "rcd_final uniform 'u_camera_white_normalized' is missing" }
+                }, cameraWhiteNormalized[0], cameraWhiteNormalized[1], cameraWhiteNormalized[2]
+            )
+            GLES31.glUniform2f(GLES31.glGetUniformLocation(program, "u_white_window"), whiteWindow[0], whiteWindow[1])
+            GLES31.glUniform1f(GLES31.glGetUniformLocation(program, "u_white_scale"), 1f)
+            GLES31.glUniform1i(
+                GLES31.glGetUniformLocation(program, "u_camera_linear").also {
+                    check(it >= 0) { "rcd_final uniform 'u_camera_linear' is missing" }
+                }, if (cameraLinear) 1 else 0
+            )
+            bindChromaCleanup(program)
+            withLuma(session, program, width, height, luma, rgbLens) {
+            GLES31.glBindImageTexture(
+                0, output.id, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16F
+            )
+            val gx = AmazePipelineContract.LOCAL_SIZE_X
+            val gy = AmazePipelineContract.LOCAL_SIZE_Y
+            GLES31.glDispatchCompute((width + gx - 1) / gx, (height + gy - 1) / gy, 1)
+            GLES31.glMemoryBarrier(
+                GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT or GLES31.GL_TEXTURE_FETCH_BARRIER_BIT
+            )
+            }
+            checkGl("RCD tail dispatch")
+            consume(
+                AmazeGpuOutput(
+                    output.id, width, height, AmazeTextureFormat.RGBA16F,
+                    colorDomain = if (cameraLinear) AmazeColorDomain.CAMERA_LINEAR
+                    else AmazeColorDomain.ACESCG
+                )
+            )
+        } finally {
+            session.textures.release(output)
         }
     }
 
@@ -839,7 +982,11 @@ class Gles31AmazeProcessor(
         check(VfVulkan.initNative(spv) == VfVulkan.OK) { "RCD vulkan init failed" }
         val gradespv = appContext.assets.open("shaders/vf/vf_videograde.spv").use { it.readBytes() }
         check(VfVideoGrade.initGradeNative(gradespv) == VfVulkan.OK) { "RCD grade init failed" }
-        val rcdspv = appContext.assets.open("shaders/vf/vf_rcd.spv").use { it.readBytes() }
+        val rcdF16 = runCatching {
+            Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
+                .invoke(null, "debug.rawlens.rcdf16") as String
+        }.getOrNull() == "1"
+        val rcdspv = appContext.assets.open(VfRcd.rcdAsset(rcdF16)).use { it.readBytes() }
         check(VfRcd.initRcdNative(rcdspv) == VfVulkan.OK) { "RCD pipeline init failed" }
     }
 
@@ -1114,7 +1261,10 @@ class Gles31AmazeProcessor(
         private val hvwt3 get() = half0     // green -> final
         private fun preprocessRaw(raw: GpuRawAmazeInput, destination: GlTexture) {
             val codes = texture(raw.width, raw.height, GLES30.GL_R16UI)
+            val uploadStart = System.nanoTime()
             codes.uploadRaw16(raw.buffer, raw.layout, raw.crop)
+            android.util.Log.i("RawLensDevelop", "AMaZE raw upload ${raw.width}x${raw.height}: " +
+                "${(System.nanoTime() - uploadStart) / 1_000_000}ms")
             val model = raw.lensShading
             val gainRows = model?.rows ?: 1
             val gainColumns = model?.columns ?: 1
@@ -1143,8 +1293,79 @@ class Gles31AmazeProcessor(
                 image(0, destination, GLES30.GL_R32F)
                 dispatch(raw.width, raw.height)
             }
+            raw.opposedBalance?.let { opposedRaw(raw, codes, gains, localBlack, active, it, destination) }
             releaseTexture(codes)
             releaseTexture(gains)
+        }
+
+        /**
+         * Opposed highlights in place on the shaded CFA [destination], straight from the sensor
+         * [codes]: no CPU float plane (the CPU path ran a 50 MP frame out of Java heap).
+         */
+        private fun opposedRaw(
+            raw: GpuRawAmazeInput, codes: GlTexture, gains: GlTexture, black: FloatArray,
+            active: IntRectSnapshot, balance: FloatArray, destination: GlTexture
+        ) {
+            val started = System.nanoTime()
+            val w = raw.width; val h = raw.height
+            val mw = w / 3; val mh = h / 3
+            if (mw < 7 || mh < 7) return
+            val segs = (w + OPPOSED_SEGMENT - 1) / OPPOSED_SEGMENT
+            val mask = texture(mw, mh, GLES30.GL_R32UI)
+            val dilated = texture(mw, mh, GLES30.GL_R32UI)
+            val seg = texture(segs * 3, h, GLES30.GL_RGBA32F)
+            val ssbo = IntArray(1)
+            GLES31.glGenBuffers(1, ssbo, 0)
+            try {
+                GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, ssbo[0])
+                GLES31.glBufferData(GLES31.GL_SHADER_STORAGE_BUFFER, (h * 12 + 4) * 4, null, GLES31.GL_DYNAMIC_COPY)
+                GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, ssbo[0])
+                val model = raw.lensShading
+                fun pass(mode: Int, chroma: FloatArray, roi: IntArray, gx: Int, gy: Int) =
+                    BoundProgram(programs.get("raw/opposed.glsl")).apply {
+                        unsignedSampler("u_raw", codes)
+                        sampler("u_lens", gains)
+                        sampler("u_seg", seg)
+                        ivec2("u_size", w, h)
+                        ivec2("u_sensor_origin", raw.sensorCropLeft, raw.sensorCropTop)
+                        ivec4("u_fc", cfaUniform)
+                        vec4("u_black", black)
+                        float("u_white", raw.normalization.whiteLevel)
+                        ivec2("u_lens_size", model?.columns ?: 1, model?.rows ?: 1)
+                        ivec4("u_active", intArrayOf(active.left, active.top, active.right, active.bottom))
+                        integer("u_apply_lens", if (model != null && !model.alreadyApplied) 1 else 0)
+                        integer("u_mode", mode)
+                        vec3("u_balance", balance)
+                        vec3("u_chroma", chroma)
+                        ivec4("u_roi", roi)
+                        imageReadWrite(0, destination, GLES30.GL_R32F)
+                        imageReadWrite(1, mask, GLES30.GL_R32UI)
+                        imageReadWrite(2, dilated, GLES30.GL_R32UI)
+                        image(3, seg, GLES30.GL_RGBA32F)
+                        dispatch(gx, gy)
+                    }
+                val none = IntArray(4)
+                pass(0, FloatArray(3), none, mw, mh)
+                pass(1, FloatArray(3), none, mw, mh)
+                pass(2, FloatArray(3), none, segs, h)
+                pass(3, FloatArray(3), none, 1, h)
+                // Reduce + rebuild stay on the GPU: no readback stall, so the CPU queues AMaZE
+                // while these run (the map waited ~170-225 ms at 50 MP).
+                GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
+                pass(5, FloatArray(3), none, 1, 1)
+                GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
+                pass(6, FloatArray(3), intArrayOf(0, 0, w, h), w, h)
+                GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
+                if (AmazeProfiler.enabled) GLES31.glFinish()
+                android.util.Log.i("RawLensDevelop", "Opposed GPU ${w}x$h queued " +
+                    "${(System.nanoTime() - started) / 1_000_000}ms")
+            } finally {
+                GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, 0)
+                GLES31.glDeleteBuffers(1, ssbo, 0)
+                releaseTexture(seg)
+                releaseTexture(dilated)
+                releaseTexture(mask)
+            }
         }
 
         fun run() {
@@ -1228,15 +1449,15 @@ class Gles31AmazeProcessor(
             }
             pass("amaze/gradcd.glsl") {
                 sampler("u_cfa", cfa)
-                image(0, grad, GLES30.GL_RGBA32F)
-                image(1, cdA, GLES30.GL_RGBA32F)
-                image(2, cdB, GLES30.GL_RGBA32F)
+                image(0, grad, vecFormat)
+                image(1, cdA, vecFormat)
+                image(2, cdB, vecFormat)
                 dispatch(window, window)
             }
             val half = window / 2
             pass("amaze/bound.glsl") {
                 sampler("u_cda", cdA); sampler("u_cfa", cfa); sampler("u_cdb", cdB)
-                image(0, cd2, GLES30.GL_RGBA32F); dispatch(window, window)
+                image(0, cd2, vecFormat); dispatch(window, window)
             }
             pass("amaze/hvwt.glsl") {
                 sampler("u_cd2", cd2); sampler("u_grad", grad)
@@ -1253,29 +1474,29 @@ class Gles31AmazeProcessor(
             }
             pass("amaze/green.glsl") {
                 sampler("u_cfa", cfa); sampler("u_hvwt", hvwt2); sampler("u_cd2", cd2)
-                sampler("u_nyq2", nyq2); image(0, greenD, GLES30.GL_RGBA32F)
+                sampler("u_nyq2", nyq2); image(0, greenD, vecFormat)
                 image(1, hvwt3, GLES30.GL_R32F); dispatch(window, window)
             }
             pass("amaze/nyqref.glsl") {
                 sampler("u_cfa", cfa); sampler("u_gd", greenD); sampler("u_cd2", cd2)
-                sampler("u_nyq2", nyq2); image(0, greenD2, GLES30.GL_RGBA32F)
+                sampler("u_nyq2", nyq2); image(0, greenD2, vecFormat)
                 dispatch(window, window)
             }
             pass("amaze/rbpm.glsl") {
-                sampler("u_cfa", cfa); image(0, rbpm, GLES30.GL_RGBA32F)
+                sampler("u_cfa", cfa); image(0, rbpm, vecFormat)
                 dispatch(half, window)
             }
             pass("amaze/pmrbint.glsl") {
                 sampler("u_cfa", cfa); sampler("u_rbpm", rbpm)
-                image(0, pmrbint, GLES30.GL_RGBA32F); dispatch(half, window)
+                image(0, pmrbint, vecFormat); dispatch(half, window)
             }
             pass("amaze/gcorr.glsl") {
                 sampler("u_pmrbint", pmrbint); sampler("u_gd2", greenD2); sampler("u_hvwt", hvwt3)
                 sampler("u_grad", grad); sampler("u_cfa", cfa)
-                image(0, greenD3, GLES30.GL_RGBA32F); dispatch(window, window)
+                image(0, greenD3, vecFormat); dispatch(window, window)
             }
             pass("amaze/chroma.glsl") {
-                sampler("u_gd3", greenD3); image(0, dgrb01, GLES30.GL_RGBA32F)
+                sampler("u_gd3", greenD3); image(0, dgrb01, vecFormat)
                 dispatch(window, window)
             }
             val finalAsset = if (fusedSettings == null) "amaze/final.glsl" else "amaze/final_display.glsl"
@@ -1372,9 +1593,12 @@ class Gles31AmazeProcessor(
         }
 
         private fun scalar() = texture(window, window, GLES30.GL_R32F)
-        private fun vector() = texture(window, window, GLES30.GL_RGBA32F)
+        // PhotonCamera vulkan-branch idea: RGBA intermediates in half precision halve the
+        // bandwidth that bounds these passes (debug.rawlens.amazef16 1).
+        private val vecFormat = if (AMAZE_F16) GLES30.GL_RGBA16F else GLES30.GL_RGBA32F
+        private fun vector() = texture(window, window, vecFormat)
         private fun halfScalar() = texture(window / 2, window, GLES30.GL_R32F)
-        private fun halfVector() = texture(window / 2, window, GLES30.GL_RGBA32F)
+        private fun halfVector() = texture(window / 2, window, vecFormat)
         private fun texture(width: Int, height: Int, format: Int): GlTexture =
             texturePool.acquire(width, height, format).also(textures::add)
 
@@ -1485,7 +1709,8 @@ class Gles31AmazeProcessor(
                 .replace("#import agx_output", agxOutputCommon)
                 .replace("#import cleanup", cleanupCommon)
                 .replace("#import luma", lumaCommon)
-            val source = if (body.startsWith("#version")) body else "#version 310 es\n$body"
+            val sized = if (AMAZE_F16 && asset.startsWith("amaze/")) body.replace("rgba32f", "rgba16f") else body
+            val source = if (sized.startsWith("#version")) sized else "#version 310 es\n$sized"
             compile(if (slicedDispatch) GpuScheduling.shaderSource(source) else source, asset)
         }.also(GLES31::glUseProgram)
 
@@ -1819,3 +2044,29 @@ internal object AmazeProfiler {
 
 /** Lens-shading map applied to direct-RAW RCD output, with the crop's sensor origin. */
 internal class RgbLensShading(val model: LensShadingModel, val sensorLeft: Int, val sensorTop: Int)
+
+/** Row segment of shaders/raw/opposed.glsl mode 2 (keep in sync with SEG). */
+private const val OPPOSED_SEGMENT = 512
+
+/** Vulkan RCD edge limit (VFVK_MAX_EDGE) and tile overlap for [Gles31AmazeProcessor] tiled RCD. */
+private const val RCD_VULKAN_EDGE = 4096
+/** Test hook: `setprop debug.rawlens.rcdtile N` forces smaller tiles (seam checks). */
+private val RCD_MAX_EDGE: Int
+    get() = runCatching {
+        (Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
+            .invoke(null, "debug.rawlens.rcdtile") as String).toInt()
+    }.getOrNull()?.takeIf { it in 256..RCD_VULKAN_EDGE }?.and(1.inv()) ?: RCD_VULKAN_EDGE
+private const val RCD_HALO = 32
+/** A/B: `setprop debug.rawlens.rcdpipe 0` restores one CPU wait per RCD mode. */
+private val RCD_PIPELINED: Boolean
+    get() = runCatching {
+        Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
+            .invoke(null, "debug.rawlens.rcdpipe") as String
+    }.getOrNull() != "0"
+/** A/B: `setprop debug.rawlens.rcdcopylens 0` shades in rcd_final (per neighbour fetch) again. */
+private val RCD_COPY_LENS: Boolean
+    get() = runCatching {
+        Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
+            .invoke(null, "debug.rawlens.rcdcopylens") as String
+    }.getOrNull() != "0"
+private val AMAZE_F16: Boolean get() = AmazePipelineContract.HALF_VECTORS

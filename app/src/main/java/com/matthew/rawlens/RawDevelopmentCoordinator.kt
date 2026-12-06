@@ -190,6 +190,13 @@ class RawDevelopmentCoordinator(context: Context) {
     /** Called on the serial save worker before capture; no CFA or large staging allocation. */
     fun prewarmHighlights() { runCatching { opposedSession() } }
 
+    /** Opposed references are achromatic in the demosaic's neutral basis (see [reconstructBayer]). */
+    private fun opposedBalance(metadata: RawFrameMetadata): FloatArray {
+        val neutral = SceneLinearColorProcessor.resolve(SceneLinearColorMetadata.from(metadata), 0.0)
+            .glslCameraWhiteNormalized()
+        return FloatArray(3) { 1f / neutral[it] }
+    }
+
     private fun reconstructBayer(cfa: UnpackedRawCfa, enabled: Boolean, metadata: RawFrameMetadata, owned: Boolean = false): UnpackedRawCfa {
         if (!enabled) return cfa
         val clipping = OpposedHighlights.clipMaskOf(cfa)
@@ -300,8 +307,19 @@ class RawDevelopmentCoordinator(context: Context) {
         // Sparse metadata defects and the optional MAD detector still require the reference CPU
         // implementation. Normal captures take the zero-copy-to-JVM direct GPU path.
         val opposedEnabled = (fusedOutputSettings?.hlReconstruction ?: false) && !metadata.quadBayer
-        val directGpu = !opposedEnabled && pixelStride == Short.SIZE_BYTES && rowStride % Short.SIZE_BYTES == 0 &&
-            (denoised != null || metadata.hotPixels.isEmpty()) && !settings.preDemosaic.defectCorrection.autoDetect
+        // Opposed runs on the GPU from the sensor codes (AMaZE only): the CPU path holds the
+        // whole frame as Java floats and ran 50 MP out of heap. The denoised plane is smoothed,
+        // so its clip evidence still needs the CPU path; RCD has no GPU opposed yet.
+        // RCD reads clamped sensor codes, so RCD + opposed needs the CPU float CFA; past
+        // ~25 MP that plane no longer fits the Java heap: develop with AMaZE + GPU opposed.
+        val rcdRequested = fusedOutputSettings?.demosaic == JpegDemosaic.RCD
+        val useRcd = rcdRequested && !(opposedEnabled && denoised == null && GPU_OPPOSED &&
+            metadata.imageWidth.toLong() * metadata.imageHeight > RCD_OPPOSED_CPU_MAX_PIXELS)
+        if (rcdRequested && !useRcd) Log.i(LOG_TAG, "RCD + highlights at ${metadata.imageWidth}x${metadata.imageHeight}: AMaZE with GPU opposed")
+        val gpuOpposed = opposedEnabled && denoised == null && GPU_OPPOSED && !useRcd
+        val directGpu = (!opposedEnabled || gpuOpposed) && pixelStride == Short.SIZE_BYTES && rowStride % Short.SIZE_BYTES == 0 &&
+            (denoised != null || metadata.hotPixels.isEmpty()) &&
+            !settings.preDemosaic.defectCorrection.autoDetect
         val lensModel = RawPreDemosaicPipeline.lensShadingModel(metadata)
         val preparedAt: Long
         val preDemosaic: PreDemosaicResult
@@ -400,7 +418,8 @@ class RawDevelopmentCoordinator(context: Context) {
                 // have, so layout is non-null on exactly this branch.
                 amaze.processRaw(
                     GpuRawAmazeInput(
-                        rawPlane, requireNotNull(layout), geometry.processingCrop, normalization, lensModel
+                        rawPlane, requireNotNull(layout), geometry.processingCrop, normalization, lensModel,
+                        opposedBalance = if (gpuOpposed) opposedBalance(metadata) else null
                     ),
                     cameraToAcescgColumnMajor = transform.glslColumnMajorMatrix(),
                     cameraWhiteNormalized = transform.glslCameraWhiteNormalized(),
@@ -427,7 +446,7 @@ class RawDevelopmentCoordinator(context: Context) {
         // RCD failures fall back to AMaZE: the JPEG must never fail for
         // a demosaic choice.
         var demosaicUsed = "AMAZE"
-        val result = if (fusedOutputSettings?.demosaic == JpegDemosaic.RCD) {
+        val result = if (useRcd) {
             try {
                 demosaicUsed = "RCD"
                 if (directGpu) {
@@ -1393,7 +1412,14 @@ class RawDevelopmentCoordinator(context: Context) {
     }
 
     companion object {
+        /** A/B switch: `setprop debug.rawlens.gpuopposed 0` keeps the CPU opposed path. */
+        private val GPU_OPPOSED: Boolean
+            get() = runCatching {
+                Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
+                    .invoke(null, "debug.rawlens.gpuopposed") as String
+            }.getOrNull() != "0"
         private const val LOG_TAG = "RawLensDevelop"
+        private const val RCD_OPPOSED_CPU_MAX_PIXELS = 25_000_000L
         /**
          * HDR-merge highlight-shoulder ceiling: full strength flattens rescued
          * short-frame highlights on the 1.7 asymptote (outdoor trees go white);

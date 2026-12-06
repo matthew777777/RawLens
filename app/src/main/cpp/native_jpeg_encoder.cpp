@@ -46,6 +46,7 @@ Java_com_matthew_rawlens_NativeJpegEncoder_nativeEncode(
     in.stride = info.stride;
     in.quality = quality;
     in.yuv444 = subsampling == 444;
+    in.yuv420 = subsampling == 420;
     in.icc = iccProfile.data();
     in.iccSize = iccProfile.size();
     rawlens::encoding::jpeg::ParallelJpegOutput jpeg;
