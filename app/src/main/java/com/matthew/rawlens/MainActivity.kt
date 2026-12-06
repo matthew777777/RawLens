@@ -2658,13 +2658,18 @@ class MainActivity : Activity() {
             val res = encodedVideoResPref()
             width = res.width
             height = res.height
-            bitrate = EncodedVideoProbe.defaultBitrateFor(res.width, res.height)
+            masterBitrate = videoCodecPref() == VideoCodec.HEVC && videoBitDepthPref() == 10 &&
+                hevcMasterPref()
+            bitrate = EncodedVideoProbe.defaultBitrateFor(res.width, res.height).let {
+                if (masterBitrate) EncodedVideoProbe.masterBitrateFor(res.width, res.height) else it
+            }
             recordingProfile = profile
             recordLut = bakedLut
             recordLutIntensity = lutLibrary.intensity
             recordingCrop = encodedVideoCrop()
             videoDemosaic = videoDemosaic()
             videoCodec = videoCodecPref()
+            force8Bit = videoBitDepthPref() == 8
             apvQuality = apvQualityPref()
             configureVideoManual(videoSnapshot, meteredIso, meteredShutter, meteredFocus, recordLocks)
             focusPeakingEnabled = this@MainActivity.focusPeakingEnabled
@@ -2709,7 +2714,7 @@ class MainActivity : Activity() {
         rawBadge.text = encodedVideoBadgeLabel(recording = true)
         rawBadge.setTextColor(getColor(R.color.danger))
         refreshVideoAudioDescription()
-        setStatus("REC • ${profile.hudLabel} • ${if (videoCodecPref().isApv) "APV10" else "HEVC10"}")
+        setStatus("REC • ${profile.hudLabel} • ${if (videoCodecPref().isApv) "APV10" else videoCodecShort()}")
         scheduleVideoHud()
         window.decorView.postDelayed({
             if (videoRecording && encodedVideoRecorder === recorder &&
@@ -3082,10 +3087,12 @@ class MainActivity : Activity() {
                         recordingTools.updateHealth(snap)
                         renderVideoStatsBox(
                             videoTimecode(snap.elapsedMs),
+                            encodedVideoSpecLine(encoded.width, encoded.height),
+                            snap.outputFps, snap.framesDropped,
                             String.format(
-                                Locale.US, "%s %s %.1fFPS D%d %.0fMB\nMEM %d%% IO %d%% ENC %d%% WF%d FB%d P%d %.1fms",
-                                snap.profile, snap.demosaic, snap.outputFps, snap.framesDropped,
-                                snap.fileBytes / 1e6, snap.memPct, snap.ioBusyPct, snap.encBusyPct,
+                                Locale.US, "%s %s %.1fMB\nMEM %d%% IO %d%% ENC %d%% WF%d FB%d P%d %.1fms",
+                                snap.profile, snap.demosaic, snap.fileBytes / 1e6,
+                                snap.memPct, snap.ioBusyPct, snap.encBusyPct,
                                 snap.waitFreeFrames, snap.fallbackWaits, snap.previewFrames,
                                 snap.cpuChainMsAvg
                             )
@@ -3098,6 +3105,8 @@ class MainActivity : Activity() {
                         val vf = controller.vfSnapshot()
                         renderVideoStatsBox(
                             videoTimecode(snap.elapsedMs),
+                            rawVideoSpecLine(rec.frameSize.width, rec.frameSize.height, rec.fps),
+                            snap.fps, snap.framesDropped,
                             formatVideoDebug(snap, vf?.fps ?: 0f, vf?.gpu == true)
                         )
                     }
@@ -3117,55 +3126,90 @@ class MainActivity : Activity() {
      */
     private fun renderIdleVideoStats() {
         if (encodedVideoEnabled) {
-            renderVideoStatsBox(
-                videoTimecode(0),
-                String.format(
-                    Locale.US, "%s %s %dFPS D0 0MB\nMEM 0%% IO 0%% ENC 0%% WF0 FB0 P0 0.0ms",
-                    encodedVideoProfile().name, videoDemosaic().name, encodedVideoFpsPref()
-                )
-            )
+            val size = encodedVideoResPref()
+            renderVideoStatsBox(videoTimecode(0), encodedVideoSpecLine(size.width, size.height), 0f, 0, null)
             return
         }
         val vf = controller.vfSnapshot()
         renderVideoStatsBox(
-            videoTimecode(0),
-            formatVideoDebug(
-                RawVideoRecorder.VideoStats(
-                    recording = false, elapsedMs = 0L, fps = 0f, frameIntervalMs = 0f,
-                    encodeMsAvg = 0f, encodeMsMax = 0f, resultWaitMsAvg = 0f, resultWaitMsMax = 0f,
-                    closeMsAvg = 0f, closeMsMax = 0f, writeMsAvg = 0f, writeMsMax = 0f,
-                    framesAcquired = 0, framesEncoded = 0, framesDropped = 0,
-                    commitSkipped = 0, latePurged = 0, queueDepth = 0, reorderDepth = 0,
-                    fileBytes = 0L, audioChunks = 0, audioFrames = 0L,
-                    gyroSamples = 0L, accelSamples = 0L, cropLabel = videoCrop.label
-                ),
-                vf?.fps ?: 0f, vf?.gpu == true
-            )
+            videoTimecode(0), rawVideoSpecLine(0, 0, rawVideoFpsPref()), 0f, 0,
+            if (videoEngineeringStats()) "VF %.0fFPS %s".format(Locale.US, vf?.fps ?: 0f, if (vf?.gpu == true) "GPU" else "CPU") else null
         )
     }
+
+    /** Engineering counters (queues, busy %, ms) only with Settings → Debug overlay on. */
+    private fun videoEngineeringStats(): Boolean = lensPreferences().getBoolean(KEY_DEBUG_OVERLAY, false)
+
+    private fun resolutionLabel(w: Int, h: Int): String = when {
+        w >= 3840 -> "4K"
+        w >= 2560 -> "2.5K"
+        h >= 1080 || w >= 1920 -> "1080p"
+        w > 0 -> "${w}×$h"
+        else -> ""
+    }
+
+    /** "4K 30p · HEVC · S-LOG3 · 16:9": what lands in the file, nothing else. */
+    private fun encodedVideoSpecLine(w: Int, h: Int): String {
+        val codec = when (videoCodecPref()) {
+            VideoCodec.HEVC -> "HEVC 10-bit"
+            VideoCodec.H264 -> "H.264"
+            VideoCodec.APV -> "APV 4:2:2"
+            VideoCodec.APV_ANDROID -> "APV"
+        }
+        return listOf(resolutionLabel(w, h) + " ${encodedVideoFpsPref()}p", codec,
+            encodedVideoProfile().hudLabel, encodedVideoCrop().label).filter { it.isNotBlank() }.joinToString(" · ")
+    }
+
+    /** "RAW 4080×3060 · 30p · Open Gate". */
+    private fun rawVideoSpecLine(w: Int, h: Int, fps: Int): String =
+        listOf(if (w > 0) "RAW ${w}×$h" else "RAW", "${fps}p", videoCrop.label).joinToString(" · ")
 
     /**
      * Stats box content: the record timecode as the first line (red while
      * rolling, plain in idle), then the stats body. Both video paths share
      * this for takes and idle alike.
      */
-    private fun renderVideoStatsBox(timecode: String, body: String) {
+    private fun renderVideoStatsBox(timecode: String, spec: String, fps: Float, drops: Int, debug: String?) {
         val head = (if (videoRecording) "● " else "") + timecode
-        val health = recordingTools.healthLine.takeIf { videoRecording }
-        val full = listOfNotNull(head, health, body, audioMeterLine()).joinToString("\n")
-        val spanned = SpannableString(full)
+        val reason = recordingTools.healthReason
+        val status = if (!videoRecording) null else {
+            val word = when (reason) {
+                "OK" -> "OK"
+                "STARTING" -> "Starting"
+                "BUSY" -> "Phone busy"
+                "SLOW" -> "Low frame rate"
+                "FRAME DROPS" -> "Dropping frames"
+                "WARM" -> "Warm"
+                "HOT" -> "Too hot"
+                "NO OUTPUT" -> "Not writing!"
+                "LOW SPACE" -> "Storage low"
+                else -> reason
+            }
+            val parts = mutableListOf(word, String.format(Locale.US, "%.1f fps", fps),
+                if (drops == 0) "0 dropped" else "$drops dropped")
+            recordingTools.minutesLeft?.let { parts += if (it >= 120) "${it / 60} h left" else "$it min left" }
+                ?: recordingTools.freeSpaceBytes?.let { parts += String.format(Locale.US, "%.0f GB free", it / 1e9) }
+            parts.joinToString(" · ")
+        }
+        val lines = listOfNotNull(head, spec, status, audioMeterLine(),
+            debug?.takeIf { videoEngineeringStats() })
+        val spanned = SpannableString(lines.joinToString("\n"))
         spanned.setSpan(
             ForegroundColorSpan(getColor(if (videoRecording) R.color.danger else R.color.text_primary)),
             0, head.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
         )
-        if (health != null) {
-            val color = when {
-                listOf("LOW SPACE", "NO OUTPUT", "HOT", "FRAME DROPS").any(health::contains) -> R.color.danger
-                listOf("BUSY", "WARM", "SLOW").any(health::contains) -> R.color.accent
+        if (status != null) {
+            val color = when (reason) {
+                "LOW SPACE", "NO OUTPUT", "HOT", "FRAME DROPS" -> R.color.danger
+                "BUSY", "WARM", "SLOW" -> R.color.accent
                 else -> R.color.text_primary
             }
-            spanned.setSpan(ForegroundColorSpan(getColor(color)), head.length + 1,
-                head.length + 1 + health.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            val at = head.length + 1 + spec.length + 1
+            spanned.setSpan(ForegroundColorSpan(getColor(color)), at, at + status.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        debug?.takeIf { videoEngineeringStats() }?.let {
+            val at = spanned.length - it.length
+            spanned.setSpan(ForegroundColorSpan(getColor(R.color.text_secondary)), at, spanned.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         videoDebugOverlay.text = spanned
     }
@@ -3184,22 +3228,26 @@ class MainActivity : Activity() {
         if (!videoSoundOn()) {
             videoAudioPeak = 0f
             videoAudioPeakDb.fill(AudioPcmRecorder.METER_MIN_DB)
-            return "AUD MUTED"
+            return "♪ Muted · tap to record sound"
         }
         val db = videoRecorder?.audioLevelsDbfs() ?: encodedVideoRecorder?.audioLevelsDbfs()
             ?: floatArrayOf(AudioPcmRecorder.METER_MIN_DB, AudioPcmRecorder.METER_MIN_DB)
         // Peak hold in dB: falls 1.5 dB per HUD tick.
         videoAudioPeakDb[0] = maxOf(db[0], videoAudioPeakDb[0] - 1.5f)
         videoAudioPeakDb[1] = maxOf(db[1], videoAudioPeakDb[1] - 1.5f)
-        return "AUD L" + stereoMeterBar(videoAudioPeakDb[0]) + " R" + stereoMeterBar(videoAudioPeakDb[1])
+        val peak = maxOf(videoAudioPeakDb[0], videoAudioPeakDb[1])
+        val tail = when {
+            peak >= -1f -> "CLIP"
+            peak <= AudioPcmRecorder.METER_MIN_DB + 0.5f -> "  –∞"
+            else -> String.format(Locale.US, "%4.0f", peak)
+        }
+        return "♪ L" + stereoMeterBar(videoAudioPeakDb[0]) + " R" + stereoMeterBar(videoAudioPeakDb[1]) + " " + tail
     }
 
-    /** dBFS (-60..+12) as 12 segments of 6 dB; `!` marks segments above 0 dBFS. */
+    /** -48..0 dBFS as 8 segments of 6 dB (the useful range for dialogue and ambience). */
     private fun stereoMeterBar(db: Float): String {
-        val filled = ((db - AudioPcmRecorder.METER_MIN_DB) / 6f).toInt().coerceIn(0, 12)
-        val bar = StringBuilder("[")
-        for (i in 0 until 12) bar.append(if (i >= filled) '-' else if (i >= 10) '!' else '#')
-        return bar.append("] ").append(String.format(java.util.Locale.US, "%+3.0f", db)).toString()
+        val filled = ((db + 48f) / 6f).toInt().coerceIn(0, 8)
+        return "▮".repeat(filled) + "▯".repeat(8 - filled)
     }
 
     /** Persisted Encoded Video grade gain in EV stops, 0 (= ×1.0 neutral) out of
@@ -3267,6 +3315,20 @@ class MainActivity : Activity() {
         StabOutputMode.fromName(lensPreferences().getString(KEY_VIDEO_STAB_OUTPUT, null))
 
     /** Persisted Encoded Video demosaic backend: MHC out of the box. Applies to the next take. */
+    /** 10 (default) or 8; applies to HEVC only (H.264 is always 8, APV always 10). */
+    internal fun videoBitDepthPref(): Int =
+        if (lensPreferences().getInt(KEY_VIDEO_BIT_DEPTH, 10) == 8) 8 else 10
+
+    /** HEVC 10-bit "Master": 150 Mbps at 4K (2x the standard ladder). */
+    internal fun hevcMasterPref(): Boolean = lensPreferences().getBoolean(KEY_HEVC_MASTER, false)
+
+    internal fun videoCodecShort(): String = when (videoCodecPref()) {
+        VideoCodec.H264 -> "H264"
+        VideoCodec.HEVC -> "HEVC${videoBitDepthPref()}" +
+            if (videoBitDepthPref() == 10 && hevcMasterPref()) " MASTER" else ""
+        else -> "APV10"
+    }
+
     internal fun videoCodecPref(): VideoCodec =
         VideoCodec.fromPreference(lensPreferences().getString(KEY_VIDEO_CODEC, null))
 
@@ -3277,7 +3339,12 @@ class MainActivity : Activity() {
         VideoDemosaic.fromPreference(lensPreferences().getString(KEY_VIDEO_DEMOSAIC, null))
 
     internal fun encodedCodecShortLabel(): String =
-        if (videoCodecPref().isApv) "APV 10-bit" else "HEVC 10-bit"
+        when (videoCodecPref()) {
+            VideoCodec.H264 -> "H.264 8-bit"
+            VideoCodec.HEVC -> "HEVC ${videoBitDepthPref()}-bit" +
+                if (videoBitDepthPref() == 10 && hevcMasterPref()) " Master" else ""
+            else -> "APV 10-bit"
+        }
 
     private fun encodedVideoBadgeLabel(recording: Boolean = false): String =
         if (recording) "● ${encodedCodecShortLabel()}" else encodedCodecShortLabel()
@@ -4911,7 +4978,7 @@ class MainActivity : Activity() {
         const val KEY_VIDEO_CRAW_CODEC = "video_craw_codec"
         const val KEY_VIDEO_BINNING = "video_binning"
         /** RAW video bins 2x (RGB) unless the user turns it off. */
-        const val VIDEO_BINNING_DEFAULT = true
+        const val VIDEO_BINNING_DEFAULT = false
         /** RAW Video (.craw) temporal 4x4 DCT denoise on the GPU before encode. Default off. */
         const val KEY_VIDEO_RAW_DCT_DENOISE = "video_raw_dct_denoise"
         const val KEY_VIDEO_RAW_GCSV = "video_raw_gcsv"
@@ -4923,6 +4990,8 @@ class MainActivity : Activity() {
         const val KEY_VIDEO_STAB_OUTPUT = "video_stab_output"
         const val KEY_VIDEO_DEMOSAIC = "video_demosaic"
         const val KEY_VIDEO_CODEC = "video_codec"
+        const val KEY_VIDEO_BIT_DEPTH = "video_bit_depth"
+        const val KEY_HEVC_MASTER = "hevc_master"
         const val KEY_APV_QUALITY = "apv_quality"
         // v2: the v1 default (+1.5) compensated for the old lift-everything
         // chain; the corrected chain meters at 0, so stored v1 values are

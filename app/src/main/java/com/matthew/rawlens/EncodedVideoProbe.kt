@@ -556,6 +556,12 @@ object EncodedVideoProbe {
     fun clampedBitrate(requested: Int, maxMbps: Int): Int =
         requested.coerceIn(MIN_BITRATE, maxMbps * 1_000_000)
 
+    /** HEVC 10-bit Master bitrate: 2x [defaultBitrateFor] (4K 150, 1440p 90, 1080p 60 Mbps). */
+    fun masterBitrateFor(width: Int, height: Int): Int = defaultBitrateFor(width, height) * 2
+
+    /** Master takes go past the advertised cap (drivers under-report, e.g. MTK says 100). */
+    const val MASTER_MAX_MBPS = 200
+
     /**
      * Pure default bitrate for an encode size: high-quality fixed targets
      * per ladder rung (4K 75 Mbps, 1440p 45 Mbps, 1080p 30 Mbps CBR HEVC),
@@ -719,6 +725,15 @@ object EncodedVideoProbe {
             .firstOrNull {
                 it.isHardware && it.supportsMain && it.supportsSizeRate && it.supportsSurface
             }?.name
+    } catch (_: Exception) {
+        null
+    }
+
+    /** First HW H.264 (AVC) encoder with Surface input at the size/rate, or null. */
+    fun preferredAvcEncoderAt(width: Int, height: Int, fps: Int): String? = try {
+        val t = Target().copy(mime = MediaFormat.MIMETYPE_VIDEO_AVC, width = width, height = height,
+            fps = fps, profile = MediaCodecInfo.CodecProfileLevel.AVCProfileHigh)
+        queryHevcEncoders(t).firstOrNull { it.isHardware && it.supportsSizeRate && it.supportsSurface }?.name
     } catch (_: Exception) {
         null
     }

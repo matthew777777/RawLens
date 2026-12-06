@@ -32,7 +32,7 @@ internal class RecordingHealth {
             elapsedMs < 3_000 -> "STARTING"
             else -> "OK"
         }
-        return "HEALTH $reason · D$drops"
+        return reason
     }
 }
 

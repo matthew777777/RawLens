@@ -36,7 +36,13 @@ internal class RecordingTools(private val activity: MainActivity) : AutoCloseabl
     }
     @Volatile private var storagePending = false
     private var freeBytes: Long? = null
-    var healthLine: String = "HEALTH STARTING"
+    /** RecordingHealth reason (OK, STARTING, BUSY, SLOW, FRAME DROPS, WARM, HOT, NO OUTPUT, LOW SPACE). */
+    var healthReason: String = "STARTING"
+        private set
+    /** Free space at the destination, polled every 2 s while rolling (null until known). */
+    val freeSpaceBytes: Long? get() = freeBytes
+    /** Recording time left at the take's measured data rate (null until known). */
+    var minutesLeft: Long? = null
         private set
 
     private fun view(id: Int): View = activity.findViewById(id)
@@ -97,7 +103,8 @@ internal class RecordingTools(private val activity: MainActivity) : AutoCloseabl
         stop()
         health.reset()
         freeBytes = null
-        healthLine = "HEALTH STARTING"
+        healthReason = "STARTING"
+        minutesLeft = null
         lastInteractionMs = now()
         lastStoragePollMs = 0L
     }
@@ -153,8 +160,9 @@ internal class RecordingTools(private val activity: MainActivity) : AutoCloseabl
         val thermal = runCatching {
             activity.getSystemService(PowerManager::class.java).currentThermalStatus
         }.getOrDefault(0)
-        healthLine = health.update(elapsed, drops, bytes, fps, target, pressure, thermal, freeBytes)
-        freeBytes?.let { healthLine += String.format(Locale.US, " · %.1fGB free", it / 1e9) }
+        healthReason = health.update(elapsed, drops, bytes, fps, target, pressure, thermal, freeBytes)
+        val rate = if (elapsed >= 3_000) bytes * 1000.0 / elapsed else 0.0
+        minutesLeft = freeBytes?.takeIf { rate > 0 }?.let { (it / rate / 60).toLong() }
     }
 
     fun wakePreview() {
