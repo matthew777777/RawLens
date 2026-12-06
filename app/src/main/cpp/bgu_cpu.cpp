@@ -332,9 +332,16 @@ int look(const LookParams &p, float *guideOut, float *devOut) {
 
             float outR, outG, outB;
             if (!isJpeg) {
-                const float rawR = br * p.wb[0];
-                const float rawG = (bgr * p.wb[1] + bgb * p.wb[2]) * 0.5f;
-                const float rawB = bb * p.wb[3];
+                // Clipped highlights -> white, not pink: near sensor clip, converge on
+                // the WB'd neutral (min gain on every channel) before the CCM.
+                const float gG = (p.wb[1] + p.wb[2]) * 0.5f;
+                const float minG = std::min(p.wb[0], std::min(gG, p.wb[3]));
+                const float hBlend = std::max(smoothstepGlsl(0.70f, 0.99f, qr),
+                                     std::max(smoothstepGlsl(0.70f, 0.99f, (qgr + qgb) * 0.5f),
+                                              smoothstepGlsl(0.70f, 0.99f, qb)));
+                const float rawR = lerpf(br * p.wb[0], minG, hBlend);
+                const float rawG = lerpf((bgr * p.wb[1] + bgb * p.wb[2]) * 0.5f, minG, hBlend);
+                const float rawB = lerpf(bb * p.wb[3], minG, hBlend);
                 auto ch = [&](int row) {
                     const float v = std::max(
                         M(p.ccm, 0, row) * rawR + M(p.ccm, 1, row) * rawG + M(p.ccm, 2, row) * rawB,

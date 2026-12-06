@@ -176,11 +176,15 @@ public:
         Expr bb = qb * select(useLens, lgB, 1.0f);
 
         // RAW branch: WB gains, CCM on merged greens, +1 EV, Reinhard, gamma.
-        Expr rawR = br * wb_(0);
-        Expr rawGr = bgr * wb_(1);
-        Expr rawGb = bgb * wb_(2);
-        Expr rawB = bb * wb_(3);
-        Expr rawG = (rawGr + rawGb) * 0.5f;
+        // Clipped highlights -> white, not pink: near sensor clip, converge on the
+        // WB'd neutral (min gain on every channel) before the CCM.
+        Expr minWb = min(wb_(0), min((wb_(1) + wb_(2)) * 0.5f, wb_(3)));
+        Expr hBlend = max(smoothstepGlsl(0.70f, 0.99f, qr),
+                          max(smoothstepGlsl(0.70f, 0.99f, (qgr + qgb) * 0.5f),
+                              smoothstepGlsl(0.70f, 0.99f, qb)));
+        Expr rawR = lerp(br * wb_(0), minWb, hBlend);
+        Expr rawG = lerp((bgr * wb_(1) + bgb * wb_(2)) * 0.5f, minWb, hBlend);
+        Expr rawB = lerp(bb * wb_(3), minWb, hBlend);
         // Column-major mat3 * vec, out[row] = sum_col M[col][row] * v[col].
         auto ccmRow = [&](int row) {
             return ccm_(0, row) * rawR + ccm_(1, row) * rawG + ccm_(2, row) * rawB;
