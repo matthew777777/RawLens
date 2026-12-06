@@ -128,6 +128,12 @@ static void refLook(const float q[4], int x, int y, const Buffer<float> &lensMap
 
     if (!p.jpeg) {
         double v[3] = {br * p.wb[0], (bgr * p.wb[1] + bgb * p.wb[2]) * 0.5, bb * p.wb[3]};
+        double gG = (p.wb[1] + p.wb[2]) * 0.5;
+        double minWb = std::min(p.wb[0], std::min(gG, p.wb[3]));
+        double hb = std::max(smoothstepD(0.70, 0.99, qr),
+                             std::max(smoothstepD(0.70, 0.99, (qgr + qgb) * 0.5),
+                                      smoothstepD(0.70, 0.99, qb)));
+        for (double &c : v) c = c * (1 - hb) + minWb * hb;
         double rgb[3];
         matVecD(p.ccm, v, rgb);
         for (int i = 0; i < 3; i++) {

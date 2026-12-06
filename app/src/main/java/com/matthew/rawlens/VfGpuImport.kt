@@ -284,7 +284,15 @@ internal object VfGpuImport {
     private const val TONEMAP_TAIL_TEMPLATE =
         " VFHP vec3 enc;" +
             " if (u_jpeg == 0) { vec4 bg = b * gains;" +
-            "  vec3 rgb = max(color * vec3(bg.r, (bg.g + bg.b) * 0.5, bg.a), vec3(0.0));" +
+            // Clipped highlights -> white, not pink: near sensor clip, converge on the
+            // WB'd neutral (min gain on every channel) before the CCM. Pre-shade
+            // sensor value (bc): clip is sensor saturation, not shaded corners.
+            "  vec3 c3 = vec3(bc.r, (bc.g + bc.b) * 0.5, bc.a);" +
+            "  vec3 g3 = vec3(gains.r, (gains.g + gains.b) * 0.5, gains.a);" +
+            "  vec3 hB = smoothstep(vec3(0.70), vec3(0.99), c3);" +
+            "  vec3 wbc = mix(vec3(bg.r, (bg.g + bg.b) * 0.5, bg.a), vec3(min(g3.r, min(g3.g, g3.b)))," +
+            "   max(hB.r, max(hB.g, hB.b)));" +
+            "  vec3 rgb = max(color * wbc, vec3(0.0));" +
             "  rgb *= 2.0;" +
             "  rgb = rgb / (vec3(1.0) + rgb);" +
             "  enc = pow(rgb, vec3(1.0 / 2.2));" +
@@ -432,7 +440,7 @@ internal object VfGpuImport {
             AGX_UNIFORMS + LENS_UNIFORMS_COMMON + TONEMAP_HELPERS +
             "\n#define VF_TEX texture\n" + VfToneLut.glsl + "\n" + PhotoLutGl.glsl + "\n" +
             LENS_GAIN_ES3 +
-            "void main() { vec4 b = texture(raw, tex); b *= vfLensGain(tex);" +
+            "void main() { vec4 b = texture(raw, tex); vec4 bc = b; b *= vfLensGain(tex);" +
             TONEMAP_TAIL_TEMPLATE.replace("@OUT@", "fragColor")
     } else {
         "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n" +
@@ -442,7 +450,7 @@ internal object VfGpuImport {
             LENS_UNIFORMS_COMMON +
             TONEMAP_HELPERS + "\n#define VF_TEX texture2D\n" + VfToneLut.glsl + "\n" +
             "vec3 photoCube(vec3 encoded) { return encoded; }\n" + LENS_GAIN_ES1 +
-            "void main() { vec4 b = texture2D(raw, tex); b *= vfLensGain(tex);" +
+            "void main() { vec4 b = texture2D(raw, tex); vec4 bc = b; b *= vfLensGain(tex);" +
             TONEMAP_TAIL_TEMPLATE.replace("@OUT@", "gl_FragColor")
     }
 
@@ -491,7 +499,7 @@ internal object VfGpuImport {
             " highp vec4 n = vec4(vfFetchLinear(q, u_chans.x), vfFetchLinear(q, u_chans.y)," +
             " vfFetchLinear(q, u_chans.z), vfFetchLinear(q, u_chans.w));" +
             " highp vec4 bf = n;" +
-            " vec4 b = vec4(bf);" +
+            " vec4 b = vec4(bf); vec4 bc = b;" +
             " b *= vfLensGain(tex);" +
             TONEMAP_TAIL_TEMPLATE.replace("@OUT@", "fragColor")
 }
