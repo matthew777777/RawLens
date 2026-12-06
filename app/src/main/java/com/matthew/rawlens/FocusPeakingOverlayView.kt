@@ -131,7 +131,7 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
     private val pollPreview = object : Runnable {
         override fun run() {
             if (!isShown || windowVisibility != VISIBLE) return
-            if (!MergeGpuQuiet.active) update()
+            if (!MergeGpuQuiet.active && !MergeGpuQuiet.light) update()
             postDelayed(this, LiveScopes.FOCUS_PEAKING_INTERVAL_MS)
         }
     }
