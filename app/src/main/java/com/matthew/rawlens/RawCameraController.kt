@@ -702,6 +702,16 @@ class RawCameraController(
     private var vfGpuReaderTrialArmed = !vfGpuReaderStarvedPersisted()
     /** A disarmed trial awaits its control verdict (first delivered image persists it). */
     private var vfGpuTrialConvicted = false
+    /**
+     * Session preview exists only because "Always ISP viewfinder" asked for it
+     * (no other plan reason). A stillborn session of this kind is resolved per
+     * lens by [recoverForcedIspPreview] instead of the global GPU-reader verdict.
+     */
+    private var ispForcedPreviewSession = false
+    /** The session's RAW reader carries GPU_SAMPLED_IMAGE usage. */
+    private var sessionGpuReader = false
+    /** Lens being retried with a CPU-only reader under forced ISP preview. */
+    private var ispForcedCpuTrialCameraId: String? = null
     /** Combo/route fallback ladder, failed-open denylist and reopen budgets. */
     private val ladder = SessionLadder()
     /** Passive stream-probe record: real open outcomes, surfaced by lens discovery. */
@@ -1319,11 +1329,24 @@ class RawCameraController(
         // ISP preview-request verdict: cameras proven to stall at ~20 fps
         // raw-only jump straight to the first preview combo; everyone else
         // starts raw-only (the probe below renders the verdict once).
+        if (ispForcedCpuTrialCameraId != selectedCameraId) ispForcedCpuTrialCameraId = null
+        val ispForcedState = ispForcedPreviewState(selectedCameraId)
+        val previewNeededByPlan = pinnedPhysicalRoute || ispPreviewRequestNeeded(selectedCameraId) ||
+            threeAPreviewWanted(selectedCameraId) || rawStillOnlySession
+        // "Always ISP viewfinder" skips lenses whose HAL starves RAW + preview
+        // (realme RMX5011 camera 4: RAW16 + 1440x1080 never delivers a frame).
+        val ispForcedWanted = ispPreviewAlways && ispForcedState != ISP_FORCED_STILLBORN
+        ispForcedPreviewSession = false
         if (mode == RawStreamMode.AUTO && ladder.comboIndex == 0 && photoStream == null &&
-            (pinnedPhysicalRoute || ispPreviewRequestNeeded(selectedCameraId) ||
-                threeAPreviewWanted(selectedCameraId) || ispPreviewWanted())
+            (previewNeededByPlan || ispForcedWanted)
         ) {
-            SessionStreamSelection.firstPreviewComboIndex(combos).takeIf { it > 0 }?.let { ladder.comboIndex = it }
+            SessionStreamSelection.firstPreviewComboIndex(combos).takeIf { it > 0 }?.let {
+                ladder.comboIndex = it
+                ispForcedPreviewSession = !previewNeededByPlan
+            }
+        }
+        if (ispPreviewAlways && ispForcedState == ISP_FORCED_STILLBORN && ladder.comboIndex == 0) {
+            Log.i(LOG_TAG, "ISP viewfinder skipped on camera $selectedCameraId: RAW + preview stillborn here; RAW viewfinder")
         }
         sessionOffersPreview = combos.any { it.preview != null }
         val combo = combos[ladder.comboIndex]
@@ -1434,7 +1457,14 @@ class RawCameraController(
         } else {
             // Settings > Photo > RAW ImageReader usage. Auto adds PhotonCamera's
             // 0x100000 only when the map hides RAW_SENSOR (Samsung M35 trial size).
-            val gpuReader = vfGpuReaderTrialArmed && !packedSession
+            val ispCpuReader = ispForcedPreviewSession &&
+                (ispForcedPreviewState(selectedCameraId) == ISP_FORCED_CPU_READER ||
+                    ispForcedCpuTrialCameraId == selectedCameraId)
+            val gpuReader = vfGpuReaderTrialArmed && !packedSession && !ispCpuReader
+            if (ispCpuReader && vfGpuReaderTrialArmed && !packedSession) {
+                Log.i(LOG_TAG, "Forced ISP preview on camera $selectedCameraId; CPU-only reader")
+            }
+            sessionGpuReader = gpuReader
             val baseUsage = if (gpuReader)
                 HardwareBuffer.USAGE_CPU_READ_OFTEN or HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE
             else HardwareBuffer.USAGE_CPU_READ_OFTEN
@@ -1655,6 +1685,13 @@ class RawCameraController(
                         fpsProbeArmed = false
                         evaluateIspFpsProbe(image.timestamp)
                     }
+                }
+                if (ispForcedCpuTrialCameraId != null && ispForcedCpuTrialCameraId == selectedCameraId) {
+                    // The CPU-only retry streams where the GPU-usage reader starved:
+                    // remember it for this lens only (other lenses keep the GPU reader).
+                    persistIspForcedPreviewState(ispForcedCpuTrialCameraId, ISP_FORCED_CPU_READER)
+                    Log.w(LOG_TAG, "Forced ISP preview streams with CPU-only reader on camera $ispForcedCpuTrialCameraId; persisted")
+                    ispForcedCpuTrialCameraId = null
                 }
                 if (vfGpuTrialConvicted) {
                     // Control verdict: the trial delivered zero, the
@@ -2674,6 +2711,53 @@ class RawCameraController(
         }
     }
 
+    /**
+     * Stillborn session whose preview exists only for "Always ISP viewfinder":
+     * retry this lens with a CPU-only reader, then drop the forced preview for
+     * this lens (RAW viewfinder). Both outcomes persist per lens, so the next
+     * lens switch opens straight into a streaming session. Runs before the
+     * global GPU-reader / compat / ladder escalation, which would otherwise
+     * convict the GPU reader on every lens for one lens' combo refusal.
+     */
+    private fun recoverForcedIspPreview(): Boolean {
+        if (!ispForcedPreviewSession || rawStreamImages != 0 || vendorRawReaderActive || vivoUltraStream() != null) return false
+        val id = selectedCameraId ?: return false
+        // The plan re-derives the forced preview combo (and this flag) from index 0.
+        ladder.comboIndex = 0
+        if (sessionGpuReader && ispForcedCpuTrialCameraId != id) {
+            ispForcedCpuTrialCameraId = id
+            Log.w(LOG_TAG, "Forced ISP preview stillborn on camera $id (results=$rawStreamResults failures=$rawStreamFailures " +
+                "plan=$lastSessionPlanLabel); retrying with CPU-only reader")
+        } else {
+            ispForcedCpuTrialCameraId = null
+            persistIspForcedPreviewState(id, ISP_FORCED_STILLBORN)
+            Log.w(LOG_TAG, "Forced ISP preview stillborn on camera $id (results=$rawStreamResults failures=$rawStreamFailures " +
+                "plan=$lastSessionPlanLabel); RAW viewfinder on this lens, persisted")
+        }
+        onState("RECOVERING PREVIEW")
+        restartCameraForConfigurationChange()
+        return true
+    }
+
+    /** Persisted forced-ISP-preview verdict for this lens: 0 unknown/OK, CPU reader, or stillborn. */
+    private fun ispForcedPreviewState(cameraId: String?): Int = try {
+        if (cameraId == null) 0
+        else context.getSharedPreferences(ISP_PREVIEW_REQUEST_PREFS, Context.MODE_PRIVATE)
+            .getInt(ISP_FORCED_PREVIEW_KEY_PREFIX + cameraId, 0)
+    } catch (_: Exception) {
+        0
+    }
+
+    private fun persistIspForcedPreviewState(cameraId: String?, state: Int) {
+        if (cameraId == null) return
+        try {
+            context.getSharedPreferences(ISP_PREVIEW_REQUEST_PREFS, Context.MODE_PRIVATE)
+                .edit().putInt(ISP_FORCED_PREVIEW_KEY_PREFIX + cameraId, state).apply()
+        } catch (_: Exception) {
+            // Best effort: the recovery simply re-runs next launch.
+        }
+    }
+
     private fun rawPreviewStaleAfterMs(): Long =
         maxOf(3000L, (selectedExposureNanos ?: lastExposureNanos) / 1_000_000L + 2000L)
 
@@ -2702,6 +2786,7 @@ class RawCameraController(
     private fun recoverRawPreview(reason: String) {
         if (!running || camera == null || session == null || captureInProgress.get() ||
             rawPreviewUnavailable || SystemClock.elapsedRealtime() < rawPreviewRetryUntilMs) return
+        if (recoverForcedIspPreview()) return
         // A stillborn GPU-usage trial resolves first: the usage axis, not
         // the plan axis, starved this session. Disarm and rebuild with the
         // default reader; the first delivered image persists the verdict.
@@ -10345,6 +10430,10 @@ class RawCameraController(
          * count), then confirmed or refused.
          */
         private const val THREE_A_PREVIEW_KEY_PREFIX = "needs_preview_3a_v1_"
+        /** Per-lens forced ISP preview verdict (same private store, never backed up). */
+        private const val ISP_FORCED_PREVIEW_KEY_PREFIX = "forced_isp_preview_v1_"
+        private const val ISP_FORCED_CPU_READER = 1
+        private const val ISP_FORCED_STILLBORN = 2
         private const val THREE_A_MAX_TRIALS = 2
         private const val THREE_A_CONFIRMED = 10
         private const val THREE_A_REFUSED = 11
