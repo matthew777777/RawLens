@@ -1,0 +1,6 @@
+RawLens 2.4.67
+- LK-R: learned in-loop UNet denoiser + learned rejection, cleaner HDR lamps
+- SABRE 2.0 (MFSR): KernelNet learned kernels, zipper gate, 2x green fit, less memory
+- DualGreen video demosaic, true 4:2:2 APV, H.264 / 8-bit HEVC / Master, brilliance
+- 50 MP JPEG 3.6 -> 2.6 s, clipping protection, hot-pixel removal, tint ruler
+- Fixes: underexposed highlights, pixelated Ultra HDR, pink VF highlights, OPPO/realme colour
