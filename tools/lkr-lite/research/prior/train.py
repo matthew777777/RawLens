@@ -55,7 +55,7 @@ def load_pairs(d, clean=False):
         hf = f[:-4] + '.h.npy'   # hard-patch mining map (add_hardness.py / gen_pairs.hardness)
         h = np.load(hf) if os.path.exists(hf) else None
         nf = f[:-4] + '.ns.npy'   # per-pixel noise gain where the merge lost frames (gen_pairs v2), else 1
-        if not os.path.exists(nf) and os.path.exists(cn):   # cache made before the ns field existed
+        if not os.path.exists(nf) and os.path.exists(cn) and os.path.exists(f):   # cache made before the ns field existed (npz still there)
             zz = np.load(f)
             if 'ns' in zz.files: np.save(nf, zz['ns'])
         ns = np.load(nf, mmap_mode='r') if os.path.exists(nf) else None

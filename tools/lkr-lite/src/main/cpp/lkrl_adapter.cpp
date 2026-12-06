@@ -13,6 +13,7 @@
 #include <cstdlib>
 
 #include "lkrl_prior.h"
+#include "lkrl_unet.h"
 #include "lkrl_mhc.h"
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -330,7 +331,10 @@ bool Solver::solveBegin(const float* frames, int Kall, int h, int w, float* p, c
   //    mid-grey's relative grain, mid-tones / highlights untouched. Off = luma unchanged (DCT round trip, ~1e-7).
   //  --fallback 0 / LKRL_FB=0 = no DCT pass at all. LK-R's old full-image x-step is gone (no gain vs truth).
   const char* fb = std::getenv("LKRL_FB");
-  if (!prm.no_prior && !prior && (fb ? std::atoi(fb) != 0 : prm.dct_fallback && (denoise || !lp.direct_rgb || prm.dct_prior))) {
+  // In-loop UNet (UnetDefaultOn, 2026-12-05) replaces the DCT pass: no DCT unless LKRL_FB=1 asks for it.
+  const bool unet_on = UnetDefaultOn(prm.s);
+  if (unet_on) UnetReleaseOther(prm.s);   // one NPU model resident during the merge + develop
+  if (!prm.no_prior && !prior && (fb ? std::atoi(fb) != 0 : !unet_on && prm.dct_fallback && (denoise || !lp.direct_rgb || prm.dct_prior))) {
     lp.dct = true; lp.dct_fallback = true; lp.dct_chroma_all = true;
     lp.dct_sigma = prm.sigma_noise / std::sqrt(float(K));
   }
@@ -358,7 +362,7 @@ bool Solver::solveBegin(const float* frames, int Kall, int h, int w, float* p, c
   if (const char* v = std::getenv("LKRL_DSIG")) lp.dct_sigma *= float(std::atof(v));
   if (const char* v = std::getenv("LKRL_DLUMA")) lp.dct_luma = float(std::atof(v));
   if (const char* v = std::getenv("LKRL_DCHROMA")) lp.dct_chroma = float(std::atof(v));
-  if (denoise && PriorNpuAvailable(true)) {
+  if (denoise && !unet_on && PriorNpuAvailable(true)) {   // the old packed post-fit denoiser: not with the UNet
     std::string prewarm_error;
     T.npu_denoise = PriorPrewarm(prm.s * h, prm.s * w, &prewarm_error, true);
     if (T.npu_denoise) {
@@ -613,6 +617,140 @@ bool Solver::solveEnd(PendingPtr* pend, std::vector<float>* x_out, SolveStats* s
     LKRA_LOG("finish: CPU path (%s)", fin_cpu ? "LKRL_FIN_CPU" : "fallback chroma");
   }
   if (!fin_done) FinishLook(z.data(), x_out->data(), H, W, prm, T.nscale.empty() ? nullptr : T.nscale.data(), nullptr);
+  // HDR bracket (2026-12-06): the finish's Bayer-period notches (5 x 5 B3 demodulation, CPU and GPU twins) ring
+  // at a recovered lamp edge (~25x the reference clip): a 1 px black dotted outline round bulbs (Hdr.zip). Next to
+  // such an edge no channel goes below the darkest of the solved image's 3 x 3. Normal merges untouched.
+  // Normal merges (2026-12-06, synthetic dark bars on a bright wall, HDR off): the same notches ring at any very
+  // high-contrast edge (> 16:1 within 5 x 5): magenta / dark fringe. Same floor there. LKRL_DERING=0: off.
+  const bool hdr_br = std::any_of(prm.exposure.begin(), prm.exposure.end(), [](float v) { return std::fabs(v - 1.0f) > 1e-3f; });
+  if (!hdr_br && !(std::getenv("LKRL_DERING") && std::getenv("LKRL_DERING")[0] == '0')) {
+    const size_t HW = size_t(H) * W;
+    float* xo = x_out->data();
+    std::vector<float> zl(HW);
+    for (size_t q = 0; q < HW; ++q) zl[q] = std::min({z[q], z[HW + q], z[2 * HW + q]});
+    for (int Y = 0; Y < H; ++Y)
+      for (int X = 0; X < W; ++X) {
+        float zmax = 0.0f, zmin = 1e30f;
+        for (int dy = -2; dy <= 2; ++dy)
+          for (int dx = -2; dx <= 2; ++dx) {
+            const size_t r = size_t(std::clamp(Y + dy, 0, H - 1)) * W + std::clamp(X + dx, 0, W - 1);
+            zmax = std::max(zmax, z[HW + r]); zmin = std::min(zmin, zl[r]);
+          }
+        if (zmax < 0.05f * prm.clip || zmax <= 16.0f * std::max(zmin, 1e-4f * prm.clip)) continue;
+        const size_t q = size_t(Y) * W + X;
+        for (int c = 0; c < 3; ++c) {
+          float lo = z[c * HW + q];
+          for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx)
+              lo = std::min(lo, z[c * HW + size_t(std::clamp(Y + dy, 0, H - 1)) * W + std::clamp(X + dx, 0, W - 1)]);
+          xo[c * HW + q] = std::max(xo[c * HW + q], std::max(lo, 0.0f));
+        }
+      }
+  }
+  if (std::any_of(prm.exposure.begin(), prm.exposure.end(), [](float v) { return std::fabs(v - 1.0f) > 1e-3f; }) &&
+      !(std::getenv("LKRL_HDR_DERING") && std::getenv("LKRL_HDR_DERING")[0] == '0')) {
+    float emin = 1.0f;
+    for (float v : prm.exposure) emin = std::min(emin, std::max(v, 1e-3f));
+    const float edge = 4.0f * prm.clip * emin;   // prm.clip = the shortest frame's clip in reference units
+    const size_t HW = size_t(H) * W;
+    float* xo = x_out->data();
+    for (int Y = 0; Y < H; ++Y)
+      for (int X = 0; X < W; ++X) {
+        const size_t q = size_t(Y) * W + X;
+        float zmax = 0.0f;
+        for (int dy = -2; dy <= 2; ++dy)
+          for (int dx = -2; dx <= 2; ++dx) {
+            const size_t r = size_t(std::clamp(Y + dy, 0, H - 1)) * W + std::clamp(X + dx, 0, W - 1);
+            zmax = std::max({zmax, z[r], z[HW + r], z[2 * HW + r]});
+          }
+        if (zmax <= edge) continue;
+        for (int c = 0; c < 3; ++c) {
+          float lo = z[c * HW + q];
+          for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx)
+              lo = std::min(lo, z[c * HW + size_t(std::clamp(Y + dy, 0, H - 1)) * W + std::clamp(X + dx, 0, W - 1)]);
+          xo[c * HW + q] = std::max(xo[c * HW + q], std::max(lo, 0.0f));
+        }
+      }
+    // Anti-alias the HDR edge itself: the Bayer sites straddling a ~25x lamp outline resolve it only on the 2 px
+    // CFA grid, with false colour (stair-step teeth, green / yellow fringe; Hdr.zip 2026-12-06). Pixels whose
+    // 3 x 3 spans > 4x in luma next to such a level get the 3 x 3 binomial mean of all channels, in LOG space: a
+    // linear mean of 1.8 and 0.16 (x clip) is still blown white at any normal exposure, the log mean (~0.5) is the
+    // grey in-between pixel an anti-aliased outline needs.
+    // Default (user pick 2026-12-06, from full 1 / 2 px DNGs of Hdr.zip): a 1 px glow, a log-space Gaussian of sigma
+    // 1 blended in by a soft mask of the edge pixels. LKRL_HDR_GLOW=<sigma> overrides; 0 = the plain 3 x 3 below.
+    static const float glow = std::getenv("LKRL_HDR_GLOW") ? float(std::atof(std::getenv("LKRL_HDR_GLOW"))) : 1.0f;
+    if (glow > 0.0f) {
+      const int R = std::max(1, int(std::ceil(3.0f * glow)));
+      std::vector<float> k(size_t(2 * R + 1));
+      float ks = 0.0f;
+      for (int d = -R; d <= R; ++d) ks += k[size_t(d + R)] = std::exp(-0.5f * d * d / (glow * glow));
+      for (float& v : k) v /= ks;
+      auto blur = [&](std::vector<float>& p) {   // separable, clamped, in place on one H x W plane
+        std::vector<float> t(HW);
+        for (int Y = 0; Y < H; ++Y)
+          for (int X = 0; X < W; ++X) {
+            float a = 0.0f;
+            for (int d = -R; d <= R; ++d) a += k[size_t(d + R)] * p[size_t(Y) * W + std::clamp(X + d, 0, W - 1)];
+            t[size_t(Y) * W + X] = a;
+          }
+        for (int Y = 0; Y < H; ++Y)
+          for (int X = 0; X < W; ++X) {
+            float a = 0.0f;
+            for (int d = -R; d <= R; ++d) a += k[size_t(d + R)] * t[size_t(std::clamp(Y + d, 0, H - 1)) * W + X];
+            p[size_t(Y) * W + X] = a;
+          }
+      };
+      std::vector<float> lu(HW), m(HW, 0.0f);
+      for (size_t q = 0; q < HW; ++q) lu[q] = 0.25f * xo[q] + 0.5f * xo[HW + q] + 0.25f * xo[2 * HW + q];
+      for (int Y = 0; Y < H; ++Y)
+        for (int X = 0; X < W; ++X) {
+          float lmin = 1e30f, lmax = 0.0f, hmax = 0.0f;
+          for (int dy = -2; dy <= 2; ++dy)
+            for (int dx = -2; dx <= 2; ++dx) {
+              const float l = lu[size_t(std::clamp(Y + dy, 0, H - 1)) * W + std::clamp(X + dx, 0, W - 1)];
+              hmax = std::max(hmax, l);
+              if (std::abs(dy) <= 1 && std::abs(dx) <= 1) { lmin = std::min(lmin, l); lmax = std::max(lmax, l); }
+            }
+          if (hmax > edge && lmax > 4.0f * std::max(lmin, 1e-6f)) m[size_t(Y) * W + X] = 1.0f;
+        }
+      blur(m);
+      for (float& v : m) v = std::min(1.0f, 2.0f * v);
+      for (int c = 0; c < 3; ++c) {
+        std::vector<float> lg(HW);
+        for (size_t q = 0; q < HW; ++q) lg[q] = std::log(std::max(xo[c * HW + q], 1e-5f));
+        std::vector<float> bl = lg;
+        blur(bl);
+        for (size_t q = 0; q < HW; ++q)
+          if (m[q] > 0.0f) xo[c * HW + q] = std::exp(lg[q] + m[q] * (bl[q] - lg[q]));
+      }
+    }
+    const std::vector<float> xs(xo, xo + 3 * HW);
+    auto lum = [&](size_t r) { return 0.25f * xs[r] + 0.5f * xs[HW + r] + 0.25f * xs[2 * HW + r]; };
+    for (int Y = 1; Y + 1 < H; ++Y)
+      for (int X = 1; X + 1 < W; ++X) {
+        const size_t q = size_t(Y) * W + X;
+        float lmin = 1e30f, lmax = 0.0f;
+        for (int dy = -1; dy <= 1; ++dy)
+          for (int dx = -1; dx <= 1; ++dx) {
+            const float l = lum(q + size_t(dy * W) + dx);   // dy * W: int, q >= W + 1
+            lmin = std::min(lmin, l); lmax = std::max(lmax, l);
+          }
+        if (glow > 0.0f || lmax <= 4.0f * std::max(lmin, 1e-6f)) continue;
+        float hmax = 0.0f;   // an HDR level within 2 px: the outline pixel itself sits at ~1x clip
+        for (int dy = -2; dy <= 2; ++dy)
+          for (int dx = -2; dx <= 2; ++dx)
+            hmax = std::max(hmax, lum(size_t(std::clamp(Y + dy, 0, H - 1)) * W + std::clamp(X + dx, 0, W - 1)));
+        if (hmax <= edge) continue;
+        for (int c = 0; c < 3; ++c) {
+          float a = 0.0f;
+          for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx)
+              a += float((2 - std::abs(dy)) * (2 - std::abs(dx))) * std::log(std::max(xs[c * HW + size_t(int(q) + dy * W + dx)], 1e-5f));
+          xo[c * HW + q] = std::exp(a / 16.0f);
+        }
+      }
+  }
   if (!T.holdout_raw.empty()) {
     ScoreHoldout(x_out->data(), H / prm.s, W / prm.s, prm.s, prm.clip, T.holdout_raw,
                  T.holdout_affine, T.holdout_local, &T.S);

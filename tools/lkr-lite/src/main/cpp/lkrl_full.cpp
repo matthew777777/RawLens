@@ -1616,13 +1616,16 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
   // percentile of the values above the white: a lone ringing overshoot does not darken the whole file.
   static const bool hl_rec_env_off = std::getenv("LKRL_HL_REC") && std::getenv("LKRL_HL_REC")[0] == '0';
   if (prm.solve.highlight_desat && prm.solve.highlight_recovery && !hl_rec_env_off && !std::getenv("LKRL_HL_OLD")) {
+    // 99.99th percentile of ALL samples (2026-12-04): the old percentile of only the values above the white
+    // was their maximum when few exceed it, so 9 extrapolated samples in a night lamp (HDR bracket) set the
+    // white to 2357 vs 130 and the whole file was scaled near black (black blocks in the app).
+    const size_t n3 = size_t(*out_w) * *out_h * 3, k = std::max<size_t>(16, n3 / 10000);   // k-th largest
     std::vector<float> over;
-    for (size_t i = 0, n3 = size_t(*out_w) * *out_h * 3; i < n3; ++i)
+    for (size_t i = 0; i < n3; ++i)
       if (rgb_data[i] > S.hdr_white) over.push_back(rgb_data[i]);
-    if (over.size() >= 16) {
-      const size_t q = size_t(double(over.size() - 1) * 0.9999);
-      std::nth_element(over.begin(), over.begin() + q, over.end());
-      S.hdr_white = std::max(S.hdr_white, over[q]);
+    if (over.size() >= k) {
+      std::nth_element(over.begin(), over.begin() + (k - 1), over.end(), std::greater<float>());
+      S.hdr_white = std::max(S.hdr_white, over[k - 1]);
     }
   }
   S.ms_total = now_ms() - t0;

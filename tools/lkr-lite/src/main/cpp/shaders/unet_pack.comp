@@ -1,0 +1,32 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-License-Identifier: Apache-2.0
+// In-loop UNet2x input (lkrl_unet.cpp Pack, train_unet2x.forward): z planar 3 x H x W -> NHWC (H/2) x (W/2) x 13,
+// ch c*4 + dy*2 + dx = (sqrt(z) - 0.5) * 4 of the 2x2 block, ch 12 = 100 sigma (pc.scale). One thread per block.
+// Model grid pc.h x pc.w (>= the tile's H/2 x W/2; the extra rows / columns repeat the edge).
+// pc.LB = 1: fp16 channel-blocked output for the Vulkan network, else fp32 NHWC 13 (NPU / CPU).
+// pc.mode = 1: the image shifted by (1, 1) (z sampled at -1, edge-clamped): the second pass of the 2-way shift
+// ensemble, whose average cancels the network's 2x2 packing bias (row / column stripes on real bursts).
+#include "lite_common.glsl"
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer Z { float z[]; };
+layout(std430, binding = 1) writeonly buffer P { uint p[]; };
+
+void main() {
+  int pw = pc.w, n = pc.h * pw;
+  int i = int(gl_GlobalInvocationID.x);
+  if (i >= n) return;
+  int y = i / pw, x = i - y * pw, HW = pc.H * pc.W, o = pc.mode;
+  float v[16];
+  for (int c = 0; c < 3; ++c)
+    for (int dy = 0; dy < 2; ++dy)
+      for (int dx = 0; dx < 2; ++dx)
+        v[c * 4 + dy * 2 + dx] = (sqrt(max(z[c * HW + clamp(2 * y + dy - o, 0, pc.H - 1) * pc.W + clamp(2 * x + dx - o, 0, pc.W - 1)], 0.0)) - 0.5) * 4.0;
+  v[12] = pc.scale; v[13] = 0.0; v[14] = 0.0; v[15] = 0.0;
+  if (pc.LB == 1) {   // Vulkan network (unet_conv.comp): fp16, 2 blocks of 8 channels at ((b * n) + i) uvec4
+    for (int b = 0; b < 2; ++b)
+      for (int q = 0; q < 4; ++q) p[((b * n) + i) * 4 + q] = packHalf2x16(vec2(v[b * 8 + 2 * q], v[b * 8 + 2 * q + 1]));
+    return;
+  }
+  for (int c = 0; c < 13; ++c) p[i * 13 + c] = floatBitsToUint(v[c]);
+}

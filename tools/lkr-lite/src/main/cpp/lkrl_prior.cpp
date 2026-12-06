@@ -102,6 +102,11 @@ const std::vector<Layer>& FallbackLayers() {
   return L;
 }
 
+// Packed (dn2, 2026-12-04): first layer takes 13 channels = 2x2 space-to-depth of the sqrt image
+// (channel c * 4 + dy * 2 + dx, PyTorch pixel_unshuffle order) + 100 * sigma; the net runs at H/2 x W/2
+// and returns 12 channels (depth-to-space in WriteBack). Plain CONV_2D graph either way.
+bool Packed(const std::vector<Layer>& L) { return !L.empty() && L[0].cin == 13 && L.back().cout == 12; }
+
 // NHWC input: sqrt of the image (ch 0-2) + 100 * sigma (ch 3), sigma = sqrt(0.18 a) (training convention).
 // Rows split over hardware threads (the conversion was single-threaded: ~20-40 ms per 1024 px tile,
 // time each tile also held its NPU turn for).
@@ -113,9 +118,26 @@ template <class F> void ParallelRows(int H, int max_threads, F f) {
   for (auto& x : th) x.join();
 }
 
-void MakeInput(const float* z, int H, int W, float noise_a, std::vector<float>* in, bool denoise) {
+void MakeInput(const float* z, int H, int W, float noise_a, std::vector<float>* in, bool denoise, bool packed = false) {
   const size_t HW = size_t(H) * W;
   const float s100 = 100.0f * std::sqrt(std::max(noise_a, 1e-6f) * 0.18f);
+  if (packed) {
+    const int h = H / 2, w = W / 2;
+    in->resize(size_t(h) * w * 13);
+    float* o = in->data();
+    ParallelRows(h, 4, [&](int y0, int y1) {
+      for (int y = y0; y < y1; ++y)
+        for (int x = 0; x < w; ++x) {
+          float* p = o + (size_t(y) * w + x) * 13;
+          for (int c = 0; c < 3; ++c)
+            for (int dy = 0; dy < 2; ++dy)
+              for (int dx = 0; dx < 2; ++dx)
+                p[c * 4 + dy * 2 + dx] = std::sqrt(std::max(z[size_t(c) * HW + size_t(2 * y + dy) * W + 2 * x + dx], 0.0f));
+          p[12] = s100;
+        }
+    });
+    return;
+  }
   in->resize(HW * 4);
   float* o = in->data();
   ParallelRows(H, denoise ? 2 : 8, [&](int y0, int y1) {
@@ -137,8 +159,18 @@ bool FullCorrection() {
   return full;
 }
 
-void WriteBack(const std::vector<float>& out, int H, int W, float* z, float* delta, bool denoise) {
+void WriteBack(const std::vector<float>& out_in, int H, int W, float* z, float* delta, bool denoise, bool packed = false) {
   const size_t HW = size_t(H) * W;
+  std::vector<float> unpacked;
+  if (packed) {   // depth-to-space: 12 ch at H/2 x W/2 -> 3 ch at H x W
+    unpacked.resize(HW * 3);
+    const int w = W / 2;
+    for (int y = 0; y < H; ++y)
+      for (int x = 0; x < W; ++x)
+        for (int c = 0; c < 3; ++c)
+          unpacked[(size_t(y) * W + x) * 3 + c] = out_in[(size_t(y / 2) * w + x / 2) * 12 + c * 4 + (y & 1) * 2 + (x & 1)];
+  }
+  const std::vector<float>& out = packed ? unpacked : out_in;
   const bool full = denoise || FullCorrection();
   ParallelRows(H, denoise ? 2 : 8, [&](int y0, int y1) {
     for (size_t i = size_t(y0) * W; i < size_t(y1) * W; ++i) {
@@ -188,9 +220,10 @@ void RunCpu(const std::vector<Layer>& L, const std::vector<float>& in, int H, in
     for (auto& t : th) t.join();
     a.swap(b); C = int(l.cout);
   }
-  out->resize(size_t(H) * W * 3);
+  const size_t CO = L.back().cout, CI = L[0].cin;
+  out->resize(size_t(H) * W * CO);
   for (size_t i = 0; i < size_t(H) * W; ++i)
-    for (int c = 0; c < 3; ++c) (*out)[i * 3 + c] = a[i * 3 + c] + in[i * 4 + c];   // identity skip
+    for (size_t c = 0; c < CO; ++c) (*out)[i * CO + c] = a[i * CO + c] + in[i * CI + c];   // identity skip
 }
 #else
 // ---- NNAPI, one accelerator only ----
@@ -198,7 +231,6 @@ struct Compiled { ANeuralNetworksModel* model = nullptr; ANeuralNetworksCompilat
 std::mutex g_mu;
 std::map<std::tuple<int, int, bool>, Compiled> g_cache;
 std::vector<std::vector<uint32_t>> g_dims;   // operand dimension storage (kept alive)
-std::vector<float> g_idw, g_idb;             // identity skip weights (kept alive: >128 B values are referenced)
 
 // NPU choice through NNAPI only (Android system API: nothing proprietary is bundled; the vendor's own
 // driver on the phone runs it). Default order: MediaTek MDLA, then Qualcomm Hexagon (qti-htp / qti-dsp;
@@ -266,11 +298,14 @@ bool Build(int H, int W, Compiled* out, std::string* err, bool denoise) {
   const uint32_t input = tensor({1, uH, uW, CIN});
   uint32_t h = input;
   for (const Layer& l : L) h = conv(h, l.w.data(), l.b.data(), l.cin, l.cout, l.k, l.relu != 0);
-  if (g_idw.empty()) {
-    g_idw.assign(size_t(COUT) * CIN, 0.f); g_idb.assign(COUT, 0.f);
-    for (uint32_t o = 0; o < COUT; ++o) g_idw[size_t(o) * CIN + o] = 1.f;
+  // identity 1x1 weights per (CIN, COUT): referenced by the model, so they live for the process
+  static std::map<std::pair<uint32_t, uint32_t>, std::pair<std::vector<float>, std::vector<float>>> ids;
+  auto& id = ids[{CIN, COUT}];
+  if (id.first.empty()) {
+    id.first.assign(size_t(COUT) * CIN, 0.f); id.second.assign(COUT, 0.f);
+    for (uint32_t o = 0; o < COUT; ++o) id.first[size_t(o) * CIN + o] = 1.f;
   }
-  uint32_t skip = conv(input, g_idw.data(), g_idb.data(), CIN, COUT, 1, false);
+  uint32_t skip = conv(input, id.first.data(), id.second.data(), CIN, COUT, 1, false);
   uint32_t outp = tensor({1, uH, uW, COUT});
   { uint32_t in[3] = {h, skip, scalar(ANEURALNETWORKS_FUSED_NONE)};
     ok &= ANeuralNetworksModel_addOperation(m, ANEURALNETWORKS_ADD, 3, in, 1, &outp) == 0; ++nOps; }
@@ -369,6 +404,7 @@ bool PriorPacked(std::vector<float>* wb, std::vector<PriorLayerInfo>* info) {
 
 bool PriorPrewarm(int H, int W, std::string* err, bool denoise) {
 #ifdef __ANDROID__
+  if (Packed(denoise ? DenoiserLayers() : Layers())) { H /= 2; W /= 2; }
   return Get(H, W, err, denoise) != nullptr;
 #else
   (void)H; (void)W;
@@ -381,16 +417,19 @@ bool PriorApply(float* z, int H, int W, float noise_a, float* delta, PriorStats*
   const auto t0 = std::chrono::steady_clock::now();
   const auto& L = denoise ? DenoiserLayers() : Layers();
   if (L.empty()) { *err = "prior weights missing"; return false; }
-  std::vector<float> in, out(size_t(H) * W * 3);
+  const bool packed = Packed(L);
+  if (packed && ((H | W) & 1)) { *err = "packed network needs an even tile"; return false; }
+  const int NH = packed ? H / 2 : H, NW = packed ? W / 2 : W;
+  std::vector<float> in, out(size_t(NH) * NW * (packed ? 12 : 3));
   // Diagnostics: LKRL_PRIOR_DUMP_PREFIX saves the FIRST tile's input / output / meta (NPU vs host check).
   static std::atomic<bool> dumped{false};
   const char* dpre = std::getenv("LKRL_PRIOR_DUMP_PREFIX");
   const bool dump_now = dpre && *dpre && !dumped.exchange(true);
   std::vector<float> z_in;
   if (dump_now) z_in.assign(z, z + size_t(3) * H * W);
-  MakeInput(z, H, W, noise_a, &in, denoise);
+  MakeInput(z, H, W, noise_a, &in, denoise, packed);
 #ifdef __ANDROID__
-  const Compiled* c = Get(H, W, err, denoise);
+  const Compiled* c = Get(NH, NW, err, denoise);
   if (!c) { __android_log_print(ANDROID_LOG_WARN, "LkrPrior", "skipped: %s", err->c_str()); return false; }
   // One execution at a time: the MDLA shim failed concurrent executions on one compilation (2 workers),
   // and the NPU runs one job at a time anyway; the other worker keeps the GPU busy meanwhile.
@@ -413,14 +452,14 @@ bool PriorApply(float* z, int H, int W, float noise_a, float* delta, PriorStats*
   __android_log_print(ANDROID_LOG_INFO, "LkrPrior", "tile %dx%d on %s: %.1f ms (incl. host convert)", W, H, c->dev.c_str(),
                       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 #else
-  RunCpu(L, in, H, W, &out);
+  RunCpu(L, in, NH, NW, &out);
   if (st) st->device = "cpu-reference";
 #endif
   if (denoise && !std::all_of(out.begin(), out.end(), [](float value) { return std::isfinite(value); })) {
     *err = "nonfinite NPU output";
     return false;
   }
-  WriteBack(out, H, W, z, delta, denoise);
+  WriteBack(out, H, W, z, delta, denoise, packed);
   if (dump_now) {
     const std::string pre(dpre);
     if (FILE* f = std::fopen((pre + "-in.f32").c_str(), "wb")) { std::fwrite(z_in.data(), 4, z_in.size(), f); std::fclose(f); }

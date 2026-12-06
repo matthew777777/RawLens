@@ -311,7 +311,7 @@ if __name__ == '__main__':
     ap.add_argument('--seeds', type=int, nargs='+', default=[1])
     ap.add_argument('--categories', nargs='+', default=CATEGORIES)
     a = ap.parse_args()
-    srcs = [half_rgb(p) for p in a.sources]
+    srcs = [np.load(p).astype("f4") if p.endswith(".npy") else half_rgb(p) for p in a.sources]   # .npy: HR RGB texture
     for c in a.categories:
         for s in a.seeds:
             generate(c, s, srcs, f'{a.out}/{c}_{s}')

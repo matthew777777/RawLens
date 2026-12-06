@@ -16,6 +16,7 @@
 #include "lkrl_full.h"
 #include "lkrl_pack.h"
 #include "lkrl_tuning.h"
+#include "lkrl_unet.h"
 #include "srp_dng.h"
 
 #ifdef LKRL_TORCH_PRIOR
@@ -48,6 +49,17 @@ static double DngExposure(const std::string& path) {
 
 int main(int argc, char** argv) {
   if (const char* pc = std::getenv("LKRL_PCACHE")) lkrl::Gpu::SetPipelineCacheFile(pc);   // app-like warm pipelines
+#ifdef LKRL_APP_MODELS
+  // Same networks as the app (2026-12-05): models from app/src/main/assets/models unless LKRL_APP_MODELS=0;
+  // the LKRL_UNET*_BIN / LKRL_WNET environment variables still override.
+  if (!(std::getenv("LKRL_APP_MODELS") && std::atoi(std::getenv("LKRL_APP_MODELS")) == 0)) {
+    const std::string md = LKRL_APP_MODELS;
+    auto has = [](const std::string& f) { FILE* x = std::fopen(f.c_str(), "rb"); if (x) std::fclose(x); return x != nullptr; };
+    if (has(md + "/lkr_unet.bin")) lkrl::UnetConfigure(2, nullptr, (md + "/lkr_unet.bin").c_str());
+    if (has(md + "/lkr_unet1.bin")) lkrl::UnetConfigure(1, nullptr, (md + "/lkr_unet1.bin").c_str());
+    if (has(md + "/lkr_wnet.bin")) lkrl::WnetConfigure((md + "/lkr_wnet.bin").c_str());
+  }
+#endif
   if (argc < 3) return 2;
   std::string in = argv[1], outp = argv[2];
   lkrl::FullParams prm = lkrl::AppDefaults();

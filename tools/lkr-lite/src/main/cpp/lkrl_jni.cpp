@@ -25,6 +25,7 @@
 #include "lkrl_full.h"
 #include "lkrl_pack.h"
 #include "lkrl_prior.h"
+#include "lkrl_unet.h"
 #include "lkrl_tuning.h"
 #include "lkrl_resample.h"
 #include "lkrl_sharpness.h"
@@ -65,6 +66,24 @@ void LkrLog(const char* format, ...) {
   }
   va_end(args);
 }
+
+// debug.lkr.env / debug.lkr.env2 = "LKRL_X=1,LKRL_Y=0" (headless A/B; LKRL_* only), also at app prewarm.
+static void ApplyLkrEnvProps() {
+  char v[PROP_VALUE_MAX] = {0};
+  for (const char* key : {"debug.lkr.env", "debug.lkr.env2"}) {
+    if (__system_property_get(key, v) <= 0 || !v[0] || v[0] == '-') continue;
+    std::string all(v);
+    for (size_t pos = 0; pos < all.size();) {
+      size_t end = all.find(',', pos);
+      if (end == std::string::npos) end = all.size();
+      const std::string kv = all.substr(pos, end - pos);
+      const size_t eq = kv.find('=');
+      if (eq != std::string::npos && kv.compare(0, 5, "LKRL_") == 0) setenv(kv.substr(0, eq).c_str(), kv.substr(eq + 1).c_str(), 1);
+      pos = end + 1;
+    }
+  }
+}
+
 #define LKR_LOG(...) LkrLog(__VA_ARGS__)
 
 // Learned per-device noise model for the NEXT merge on this thread
@@ -175,18 +194,7 @@ jobject Merge(JNIEnv* env, jobjectArray frames, jint w, jint h, jint row_stride_
     // Speed A/B (2026-11-20): debug.lkr.coarsethr = coarse alignment threads ("-" = default).
     if (__system_property_get("debug.lkr.coarsethr", v) > 0 && v[0] && v[0] != '-') setenv("LKRL_COARSE_THR", v, 1);
     // Generic A/B (headless benchmarks): debug.lkr.env / debug.lkr.env2 = "LKRL_X=1,LKRL_Y=0" (overrides; LKRL_* only).
-    for (const char* key : {"debug.lkr.env", "debug.lkr.env2"}) {
-      if (__system_property_get(key, v) <= 0 || !v[0] || v[0] == '-') continue;
-      std::string all(v);
-      for (size_t pos = 0; pos < all.size();) {
-        size_t end = all.find(',', pos);
-        if (end == std::string::npos) end = all.size();
-        const std::string kv = all.substr(pos, end - pos);
-        const size_t eq = kv.find('=');
-        if (eq != std::string::npos && kv.compare(0, 5, "LKRL_") == 0) setenv(kv.substr(0, eq).c_str(), kv.substr(eq + 1).c_str(), 1);
-        pos = end + 1;
-      }
-    }
+    ApplyLkrEnvProps();
     // Blown-highlight neutralise A/B: debug.lkr.hlold=1 = the old all-channels-clipped rule (pink / yellow).
     if (__system_property_get("debug.lkr.hlold", v) > 0 && v[0] == '1') setenv("LKRL_HL_OLD", "1", 0);
     // A/B for GPU-specific output (Adreno 650 pink LK-R, 2026-11-27): 1 = CPU finish (FinishLook).
@@ -402,6 +410,26 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_matthew_rawlens_LkrBridge_nativeH
   return lkrl::PriorNpuAvailable() ? JNI_TRUE : JNI_FALSE;
 }
 
+// In-loop UNet model paths (LkrMerge copies the assets to files): tflite for LiteRT, .bin for the CPU network.
+extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_LkrBridge_nativeSetWnet(JNIEnv* env, jclass, jstring path) {
+  if (!path) { lkrl::WnetConfigure(nullptr); return; }
+  const char* c = env->GetStringUTFChars(path, nullptr);
+  lkrl::WnetConfigure(c);
+  if (c) env->ReleaseStringUTFChars(path, c);
+}
+
+extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_LkrBridge_nativeSetQnnDir(JNIEnv* env, jclass, jstring dir) {
+  if (!dir) return;
+  const char* c = env->GetStringUTFChars(dir, nullptr);
+  if (c) { lkrl::UnetSetQnnDir(c); env->ReleaseStringUTFChars(dir, c); }
+}
+
+extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_LkrBridge_nativeSetUnet(JNIEnv* env, jclass, jint scale, jstring tflite, jstring bin) {
+  auto str = [&](jstring j) { std::string r; if (j) { const char* c = env->GetStringUTFChars(j, nullptr); if (c) { r = c; env->ReleaseStringUTFChars(j, c); } } return r; };
+  const std::string t = str(tflite), b = str(bin);
+  lkrl::UnetConfigure(int(scale), t.empty() ? nullptr : t.c_str(), b.empty() ? nullptr : b.c_str());
+}
+
 extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_LkrBridge_nativeSetPrior(JNIEnv*, jclass, jboolean enabled) {
   const bool on = enabled == JNI_TRUE;
   const bool was = lkrl::PriorEnabled();
@@ -418,6 +446,10 @@ extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_LkrBridge_nativeSetNp
     JNIEnv*, jclass, jboolean enabled, jboolean no_prior) {
   g_npu_denoise = enabled == JNI_TRUE;
   g_no_prior = no_prior == JNI_TRUE;
+}
+
+extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_LkrBridge_nativeSetDenoiseStrength(JNIEnv*, jclass, jfloat mu) {
+  lkrl::SetUnetStrength(float(mu));
 }
 
 // Highlight recovery for the NEXT merge on the calling thread (see g_highlight_rec).
@@ -454,6 +486,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_LkrBridge_nativeSetCa
   const char* c = env->GetStringUTFChars(dir, nullptr);
   if (c) {
     lkrl::Gpu::SetPipelineCacheFile(std::string(c) + "/lkrl_pipelines.bin");
+    lkrl::UnetSetCacheDir(c);
     env->ReleaseStringUTFChars(dir, c);
   }
 }
@@ -530,6 +563,8 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_matthew_rawlens_LkrBridge_nativePrew
     lkrl::Solver solver(&gpu);   // creates all pipelines
     if (!solver.ok()) return -1;
   }
+  ApplyLkrEnvProps();
+  if (lkrl::UnetDefaultOn(2) || lkrl::UnetDefaultOn(1)) lkrl::UnetPrewarm();   // in-loop UNet: LiteRT compile + first run (~1.4 s) now
   {   // learned prior: compile for the NPU now (app tile 512 -> 512 px at 1x, 1024 px at 2x)
     char v[PROP_VALUE_MAX] = {0};
     if (__system_property_get("debug.lkr.network", v) > 0 && v[0]) setenv("LKRL_PRIOR", v, 0);

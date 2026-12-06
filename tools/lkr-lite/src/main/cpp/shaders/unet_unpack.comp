@@ -1,0 +1,32 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-License-Identifier: Apache-2.0
+// In-loop UNet2x output -> HQS target: x = (sqrt(z) + 0.1 r)^2, r = NHWC (H/2) x (W/2) x 12 residual
+// (depth-to-space, ch c*4 + dy*2 + dx). Writes xs[0 .. 3HW-1] (hqs.comp's x); xs[3HW] (mu) is the host's.
+// r is on the model grid pc.h x pc.w (row stride pc.w >= W/2).
+// pc.mode = 2: r alone is the shifted pass.
+// pc.mode = 1: average with r1, the pass on the (1, 1)-shifted image (pixel (y, x) is its (y + 1, x + 1)).
+#include "lite_common.glsl"
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer Z { float z[]; };
+layout(std430, binding = 1) readonly buffer R { float r[]; };
+layout(std430, binding = 2) writeonly buffer XS { float xs[]; };
+layout(std430, binding = 3) readonly buffer R1 { float r1[]; };
+
+void main() {
+  int HW = pc.H * pc.W;
+  int i = int(gl_GlobalInvocationID.x);
+  if (i >= 3 * HW) return;
+  int c = i / HW, j = i - c * HW, y = j / pc.W, x = j - y * pc.W;
+  float d;
+  if (pc.mode == 2) {   // single pass on the (1, 1)-shifted image (alternating ensemble)
+    int sy = min(y + 1, pc.H - 1), sx = min(x + 1, pc.W - 1);
+    d = r[((sy / 2) * pc.w + sx / 2) * 12 + c * 4 + (sy & 1) * 2 + (sx & 1)];
+  } else d = r[((y / 2) * pc.w + x / 2) * 12 + c * 4 + (y & 1) * 2 + (x & 1)];
+  if (pc.mode == 1 && y + 1 < pc.H && x + 1 < pc.W) {
+    int sy = y + 1, sx = x + 1;
+    d = 0.5 * (d + r1[((sy / 2) * pc.w + sx / 2) * 12 + c * 4 + (sy & 1) * 2 + (sx & 1)]);
+  }
+  float s = sqrt(max(z[i], 0.0)) + 0.1 * d;
+  xs[i] = s > 0.0 ? s * s : 0.0;
+}

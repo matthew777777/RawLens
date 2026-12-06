@@ -62,16 +62,19 @@ def run_bin(L, x, sigma):   # shipped folded graph: input [sqrt rgb, 100 sigma],
     return x + h
 
 
-def batch(pairs, rng, n, p, dev, grain):
+def batch(pairs, rng, n, p, dev, grain, w=None):
     xs, ys, ss = [], [], []
     for _ in range(n):
-        x, y, s, _, c, ns = pairs[rng.integers(len(pairs))]
+        x, y, s, _, c, ns = pairs[rng.choice(len(pairs), p=w) if w is not None else rng.integers(len(pairs))]
         H = x.shape[0]
         i = int(rng.integers(32, H - 32 - p) // 4 * 4); j = int(rng.integers(32, H - 32 - p) // 4 * 4)
         a = np.sqrt(np.clip(x[i:i + p, j:j + p].astype(np.float32), 0, None))
-        cl = c[i:i + p, j:j + p].astype(np.float32)
-        gr = y[i:i + p, j:j + p].astype(np.float32) - cl
-        b = np.sqrt(np.clip(cl + grain * gr.mean(-1, keepdims=True), 0, None))
+        if c is None:   # 2x pairs without a clean plane: target = truth + Lite's own grain (keeps twigs natural)
+            b = np.sqrt(np.clip(y[i:i + p, j:j + p].astype(np.float32), 0, None))
+        else:
+            cl = c[i:i + p, j:j + p].astype(np.float32)
+            gr = y[i:i + p, j:j + p].astype(np.float32) - cl
+            b = np.sqrt(np.clip(cl + grain * gr.mean(-1, keepdims=True), 0, None))
         sm = s * (np.asarray(ns[i:i + p, j:j + p], np.float32) if ns is not None else np.ones((p, p), np.float32))
         k = int(rng.integers(4)); a, b, sm = np.rot90(a, k), np.rot90(b, k), np.rot90(sm, k)
         if rng.random() < 0.5: a, b, sm = a[:, ::-1], b[:, ::-1], sm[:, ::-1]
@@ -103,12 +106,20 @@ def main():
     ap.add_argument('--lfc', type=float, default=20.0, help='weight of the low-frequency chroma loss')
     ap.add_argument('--val', type=int, default=40)
     ap.add_argument('--init', default=None)
+    ap.add_argument('--sat', type=float, default=0.0, help='penalty on lost chroma strength (pale sky)')
     ap.add_argument('--eval-only', action='store_true')
     a = ap.parse_args()
     dev = 'mps' if torch.backends.mps.is_available() else 'cpu'
-    pairs = load_pairs(a.pairs, clean=True)
-    pairs = [pairs[i] for i in np.random.default_rng(7).permutation(len(pairs))]
+    pairs = []
+    wts = []
+    for d in a.pairs.split(','):
+        name, _, boost = d.partition('=')
+        pp = load_pairs(name, clean=True) or load_pairs(name, clean=False)   # clean plane when the dir has one
+        pairs += pp; wts += [float(boost or 1)] * len(pp)
+    order = np.random.default_rng(7).permutation(len(pairs))
+    pairs = [pairs[i] for i in order]; wts = np.array(wts)[order]
     val, tr = pairs[:a.val], pairs[a.val:]
+    tw = wts[a.val:] / wts[a.val:].sum()
     print(f'{len(tr)} train / {len(val)} val pairs, device {dev}', flush=True)
     vrng = np.random.default_rng(123)
     vb = [batch(val, vrng, 16, 256, dev, a.grain) for _ in range(6)]
@@ -134,9 +145,12 @@ def main():
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=a.steps, pct_start=0.03)
     rng = np.random.default_rng(0); t0 = time.time(); best = -1e9
     for it in range(1, a.steps + 1):
-        x, y, s = batch(tr, rng, a.batch, a.patch, dev, a.grain)
+        x, y, s = batch(tr, rng, a.batch, a.patch, dev, a.grain, tw)
         o = m(x, s)
         loss = F.l1_loss(o, y) + 2.0 * F.l1_loss(highpass(o), highpass(y)) + a.lfc * F.l1_loss(lf_chroma(o), lf_chroma(y))
+        if a.sat > 0:   # mean chroma magnitude (box 8) must not drop below the target's: no washed-out sky
+            co, cy = lf_chroma(o).abs(), lf_chroma(y).abs()
+            loss = loss + a.sat * F.relu(cy - co).mean()
         opt.zero_grad(); loss.backward()
         gn = torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0)
         if not (torch.isfinite(loss) and torch.isfinite(gn)): opt.zero_grad(); sched.step(); continue

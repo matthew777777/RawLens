@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "lkrl_solver.h"
 #include "lkrl_prior.h"
+#include "lkrl_unet.h"
 
 #include <algorithm>
 #include <fstream>
 #include <chrono>
 #include <array>
+#include <atomic>
+#include <thread>
 #include <cmath>
 #include <cstring>
 #include <cstdio>
@@ -20,6 +23,9 @@
 #include "lkrl_mhc.h"
 
 namespace lkrl {
+static std::atomic<float> g_unet_mu{-1.0f};
+void SetUnetStrength(float mu) { g_unet_mu.store(mu); }
+
 namespace spv {
 static const uint32_t local_search[] = {
 #include "local_search.inc"
@@ -58,9 +64,59 @@ static const uint32_t adj_s1[] = {   // adj.comp built per scale (ADJ_SCALE): fe
 static const uint32_t adj_s2[] = {
 #include "adj_s2.inc"
 };
+static const uint32_t hqs[] = {
+#include "hqs.inc"
+};
+static const uint32_t unet_pack[] = {
+#include "unet_pack.inc"
+};
+static const uint32_t unet_unpack[] = {
+#include "unet_unpack.inc"
+};
+static const uint32_t unet_conv[] = {
+#include "unet_conv.inc"
+};
+static const uint32_t wnet_feat[] = {
+#include "wnet_feat.inc"
+};
 static const uint32_t zupd[] = {
 #include "zupd.inc"
 };
+
+// fp16 (round to nearest even) and the unet_conv.comp weight packing: w [co][tap][ci] -> [co / 8][tap][ci / 8][j] uvec4
+// (4 fp16 input pairs of output j), appended to wq (uint32).
+static uint32_t F2H(float f) {
+  uint32_t x; std::memcpy(&x, &f, 4);
+  const uint32_t sg = (x >> 16) & 0x8000u; int e = int((x >> 23) & 0xff) - 127 + 15; uint32_t m = x & 0x7fffffu;
+  if (e <= 0) { if (e < -10) return sg; m |= 0x800000u; const int sh = 14 - e; uint32_t h = m >> sh; if ((m >> (sh - 1)) & 1u) h += ((m & ((1u << (sh - 1)) - 1)) || (h & 1u)) ? 1u : 0u; return sg | h; }
+  if (e >= 31) return sg | 0x7c00u;
+  uint32_t h = sg | uint32_t(e) << 10 | (m >> 13);
+  if ((m & 0x1000u) && ((m & 0x2fffu) != 0)) ++h;
+  return h;
+}
+// UNet noise-map scale (LKRL_UNET_SIGMA overrides). 1x: 1.2 (unet_1x). 2x: 0.5 in daylight, up to 0.8 as the read-noise
+// floor rises (dark / high gain): 2026-12-05 synthetic 2x night +0.6 dB, night_motion +0.25 at 0.8, while shot-noise-only
+// aliasing scenes (fence) lose up to 4 dB when pushed: read noise b, not a, tells them apart.
+static float UnetSigmaScale(int scale, double noise_b) {
+  if (const char* e = std::getenv("LKRL_UNET_SIGMA")) return float(std::atof(e));
+  if (scale == 1) return 1.2f;
+  float t = std::min(std::max((float(noise_b) - 2e-6f) / 6e-6f, 0.0f), 1.0f);
+  t = t * t * (3.0f - 2.0f * t);
+  return 0.5f + 0.3f * t;
+}
+
+static void PackConvF16(const float* w, int ci, int co, int nt, std::vector<uint32_t>* wq) {
+  const int nbi = (ci + 7) / 8, ng = (co + 7) / 8;
+  for (int g = 0; g < ng; ++g)
+    for (int t = 0; t < nt; ++t)
+      for (int b = 0; b < nbi; ++b)
+        for (int j = 0; j < 8; ++j)
+          for (int pp = 0; pp < 4; ++pp) {
+            const int o = g * 8 + j, c = b * 8 + 2 * pp;
+            auto W = [&](int cc) { return o < co && cc < ci ? w[(size_t(o) * nt + t) * ci + cc] : 0.0f; };
+            wq->push_back(F2H(W(c)) | F2H(W(c + 1)) << 16);
+          }
+}
 static const uint32_t edgeshift[] = {
 #include "edgeshift.inc"
 };
@@ -264,7 +320,7 @@ uint16_t ToHalf(float f) {
 // keeps the reference's own samples.
 static std::vector<float> HdrFillReference(const float* frames, int K, int h, int w, const std::vector<float>& p,
                                            const std::vector<float>& e, float clip, float na, float nb,
-                                           std::vector<uint8_t>* unfilled) {
+                                           std::vector<uint8_t>* unfilled, std::vector<float>* lower = nullptr) {
   std::vector<float> out(frames, frames + size_t(h) * w);
   // Lower bound: the reference is clipped here, so the scene is at least the reference's clip level
   // (clip x the shortest exposure, reference units). A darker sample from another frame is not this
@@ -273,12 +329,26 @@ static std::vector<float> HdrFillReference(const float* frames, int K, int h, in
   float emin = 1.0f;
   for (float v : e) emin = std::min(emin, std::max(v, 1e-3f));
   const double ref_clip = double(clip) * emin;
+  std::vector<uint8_t> nodata(size_t(h) * w, 0);
+  // Full-resolution colour planes of each frame (MHC, lazily, only where the reference clipped): the fill samples
+  // its CFA colour there at the frame's exact position instead of the same-colour 2 px sub-grid, so a sharp
+  // lamp outline is not snapped to 2 px steps (stair-step teeth, Hdr.zip 2026-12-06). Clamped to the sub-grid
+  // taps' range: no MHC ringing. LKRL_HDR_MHCFILL=0: the old sub-grid value.
+  static const bool mhc_fill = !(std::getenv("LKRL_HDR_MHCFILL") && std::getenv("LKRL_HDR_MHCFILL")[0] == '0');
+  std::vector<std::vector<float>> dem(static_cast<size_t>(K));
+  auto demOf = [&](int k) -> const float* {
+    std::vector<float>& d = dem[size_t(k)];
+    if (d.empty()) { d.resize(size_t(3) * h * w); MhcCoherentRggb(frames + size_t(k) * h * w, h, w, d.data()); }
+    return d.data();
+  };
   for (int i = 0; i < h; ++i)
     for (int j = 0; j < w; ++j) {
       const size_t o = size_t(i) * w + j;
       if (out[o] < clip) continue;
       const bool self_clip = out[o] >= 1.015f * clip;   // clipped itself (not only the colour ring)
       double sw = 0.0, sv = 0.0;
+      double clip_bound = ref_clip;   // highest lower bound from frames that saw it clipped too
+      int short_seen = 0;             // SHORTEST-exposure frames that saw it CLIPPED (in the tile)
       for (int k = 1; k < K; ++k) {
         const float* A = p.data() + size_t(k) * 6;
         const double det = double(A[0]) * A[4] - double(A[1]) * A[3];
@@ -292,14 +362,43 @@ static std::vector<float> HdrFillReference(const float* frames, int K, int h, in
         const double ax = fx - x0, ay = fy - y0;
         const float* fk = frames + size_t(k) * h * w;
         double v = 0.0;
-        bool ok = true;
+        bool ok = true, invalid = false;
         for (int dy = 0; dy < 2 && ok; ++dy)
           for (int dx = 0; dx < 2; ++dx) {
             const float t = fk[size_t(2 * (y0 + dy) + (i & 1)) * w + 2 * (x0 + dx) + (j & 1)];
+            // 1.01 x clip = a bracket sample the flicker / motion pass dropped (frames_lb): no information, NOT
+            // clipped. Read as clipped it raised the bound to the -6 EV frame's clip (68x) and painted glints on a
+            // shaken chrome lamp rim HDR-white (Hdr.zip 2026-12-06).
+            if (t >= clip && t < 1.015f * clip) { invalid = true; ok = false; break; }
             if (!(t < clip)) { ok = false; break; }
             v += t * (dx ? ax : 1.0 - ax) * (dy ? ay : 1.0 - ay);
           }
-        if (!ok) continue;
+        if (invalid) continue;
+        if (!ok) {
+          // Clipped in frame k as well: the scene is at least frame k's clip (reference clip / its exposure).
+          // Without this, a lamp core clipped even at -6 EV fell to the reference's clip level, ~50x under its
+          // neighbours recovered from the short frame: black holes in lamps (flicker, 2026-12-04 synthetic h2/h3).
+          clip_bound = std::max(clip_bound, ref_clip / std::max(double(e[size_t(k)]), 1e-3));
+          if (e[size_t(k)] <= emin * 1.001f) ++short_seen;
+          continue;
+        }
+        if (mhc_fill) {
+          double tlo = 1e30, thi = -1e30;
+          for (int dy = 0; dy < 2; ++dy)
+            for (int dx = 0; dx < 2; ++dx) {
+              const double t = fk[size_t(2 * (y0 + dy) + (i & 1)) * w + 2 * (x0 + dx) + (j & 1)];
+              tlo = std::min(tlo, t); thi = std::max(thi, t);
+            }
+          const int c = (i & 1) == 0 ? ((j & 1) == 0 ? 0 : 1) : ((j & 1) == 0 ? 1 : 2);   // RGGB grid
+          const int X0 = int(std::floor(ux)), Y0 = int(std::floor(uy));
+          if (X0 >= 0 && Y0 >= 0 && X0 + 1 < w && Y0 + 1 < h) {
+            const float* P = demOf(k) + size_t(c) * h * w;
+            const double bx = ux - X0, by = uy - Y0;
+            const double m = (P[size_t(Y0) * w + X0] * (1 - bx) + P[size_t(Y0) * w + X0 + 1] * bx) * (1 - by) +
+                             (P[size_t(Y0 + 1) * w + X0] * (1 - bx) + P[size_t(Y0 + 1) * w + X0 + 1] * bx) * by;
+            if (std::isfinite(m)) v = std::clamp(m, tlo, thi);
+          }
+        }
         const double ek = std::max(double(e[size_t(k)]), 1e-3), yy = std::max(v, 0.0);
         // Flicker / motion rule for BRACKET frames only. A same-exposure frame darker than the reference's clip
         // is a normal burst sample (a glint only the reference caught on a moving car): skipping those left the
@@ -309,15 +408,51 @@ static std::vector<float> HdrFillReference(const float* frames, int K, int h, in
         const double wk = (na * yy + nb) / std::max(na * yy / ek + nb / (ek * ek), 1e-20);
         sw += wk; sv += wk * v;
       }
-      if (sw > 0.0) out[o] = float(sv / sw);
-      else if (self_clip) {
+      // Physical lower bound: the reference (and any frame that saw it clipped) proves the scene is at least
+      // clip_bound. Short frames at -6 EV carry ~64x noise in reference units, so the 3-sigma test above lets
+      // their low outliers through: holes in night lamps (2026-12-04 synthetic h5). Clamp, never darken.
+      if (sw > 0.0) out[o] = float(self_clip ? std::max(sv / sw, clip_bound) : sv / sw);
+      if (self_clip && lower) (*lower)[o] = float(clip_bound);
+      // (2026-12-06) This was an `else if` of the line above, so with a lower-bound map (always, since 2026-12-04)
+      // a sample no frame filled kept the clip MARK (~64x the recovered level at -6 EV). At tile borders the short
+      // frames are shifted out of the tile: a bright grid of lines along the seams in clipped areas (tester).
+      if (sw <= 0.0 && self_clip) {
         // No frame saw it unclipped: start from the lower bound (the reference's clip level), as a normal
         // burst would. The clipped mark (~4x that) made the RCD start ring next to it (R -0.8 beside a
         // lamp tube, red / blue edges). The solver marks these white after the solve (unfilled mask).
-        out[o] = float(ref_clip);
-        if (unfilled) (*unfilled)[o] = 1;
+        out[o] = float(clip_bound);
+        // Only when the SHORTEST frame had a sample here and it was clipped too (lamp core beyond the bracket). A
+        // darker shortest-frame sample rejected as motion / flicker is no proof either: a glint only the reference
+        // caught on a chrome lamp reflector was painted HDR-white (white dashes on the rim, Hdr.zip 2026-12-06).
+        // Frames merely shifted out of the tile (tile borders) prove nothing: marking those white drew a bright
+        // grid along the tile seams inside clipped areas (tester, moto Adreno HDR 2026-12-06); with only the -3 EV
+        // frame in view (clipped in a lamp, -6 EV shifted out) a 2-row white line crossed the bulbs (Hdr.zip).
+        if (short_seen > 0) { if (unfilled) (*unfilled)[o] = 1; }
+        else nodata[o] = 1;   // no evidence either way (tile border): filled from recovered neighbours below
       }
     }
+  // Border samples no shorter frame covered: mean of recovered same-colour neighbours (+-2 px steps), grown
+  // inward from the filled area a ring per pass; never under the lower bound already set. A few px wide.
+  for (int pass = 0; pass < 16; ++pass) {
+    std::vector<std::pair<size_t, float>> upd;
+    for (int i = 0; i < h; ++i)
+      for (int j = 0; j < w; ++j) {
+        const size_t o = size_t(i) * w + j;
+        if (!nodata[o]) continue;
+        double sum = 0.0; int n = 0;
+        for (int di = -2; di <= 2; di += 2)
+          for (int dj = -2; dj <= 2; dj += 2) {
+            const int ii = i + di, jj = j + dj;
+            if ((di == 0 && dj == 0) || ii < 0 || jj < 0 || ii >= h || jj >= w) continue;
+            const size_t q = size_t(ii) * w + jj;
+            if (nodata[q] || !(out[q] < 1.015f * clip)) continue;   // filled or never clipped, not a mark
+            sum += out[q]; ++n;
+          }
+        if (n > 0) upd.emplace_back(o, std::max(float(sum / n), out[o]));
+      }
+    if (upd.empty()) break;
+    for (auto& u : upd) { out[u.first] = u.second; nodata[u.first] = 0; }
+  }
   return out;
 }
 
@@ -363,7 +498,7 @@ bool solve6(double A[6][6], double b[6], double x[6]) {   // Gaussian eliminatio
 LiteSolver::LiteSolver(Gpu* gpu) : gpu_(gpu) {
   if (!gpu_ || !gpu_->ok()) return;
   LKRL_PIPE(resid, 6); LKRL_PIPE(werr, 3); LKRL_PIPE(wavg, 2); LKRL_PIPE(wminh, 3); LKRL_PIPE(wminv, 5);
-  LKRL_PIPE(adj, 7); LKRL_PIPE(adj_s1, 7); LKRL_PIPE(adj_s2, 7); LKRL_PIPE(edgeshift, 3); LKRL_PIPE(cdupd, 5); LKRL_PIPE(cdrow, 3); LKRL_PIPE(le_tensor, 2); LKRL_PIPE(le_blur, 2); LKRL_PIPE(le_apply, 3); LKRL_PIPE(dln_apply, 3); LKRL_PIPE(axn_apply, 3); LKRL_PIPE(gcf_apply, 3); LKRL_PIPE(canc_apply, 6); LKRL_PIPE(rcd_start, 4); LKRL_PIPE(prior_conv, 4); LKRL_PIPE(zupd, 4); LKRL_PIPE(jac, 6); LKRL_PIPE(jacblk, 6); LKRL_PIPE(solveblk, 3); LKRL_PIPE(gstats, 3); LKRL_PIPE(wguide, 5); LKRL_PIPE(wvalid, 5);
+  LKRL_PIPE(adj, 7); LKRL_PIPE(adj_s1, 7); LKRL_PIPE(adj_s2, 7); LKRL_PIPE(edgeshift, 3); LKRL_PIPE(cdupd, 5); LKRL_PIPE(cdrow, 3); LKRL_PIPE(le_tensor, 2); LKRL_PIPE(le_blur, 2); LKRL_PIPE(le_apply, 3); LKRL_PIPE(dln_apply, 3); LKRL_PIPE(axn_apply, 3); LKRL_PIPE(gcf_apply, 3); LKRL_PIPE(canc_apply, 6); LKRL_PIPE(rcd_start, 4); LKRL_PIPE(prior_conv, 4); LKRL_PIPE(zupd, 4); LKRL_PIPE(hqs, 3); LKRL_PIPE(unet_pack, 2); LKRL_PIPE(unet_unpack, 4); LKRL_PIPE(unet_conv, 5); LKRL_PIPE(wnet_feat, 5); LKRL_PIPE(jac, 6); LKRL_PIPE(jacblk, 6); LKRL_PIPE(solveblk, 3); LKRL_PIPE(gstats, 3); LKRL_PIPE(wguide, 5); LKRL_PIPE(wvalid, 5);
 #define LKRL_KPIPE(name, nb) name##_ = gpu_->pipeline(spv::name, sizeof(spv::name), nb, sizeof(KPush))
   LKRL_KPIPE(kresid, 6); LKRL_KPIPE(ktdet, 4); LKRL_KPIPE(kth, 5); LKRL_KPIPE(kt, 6); LKRL_KPIPE(ktv, 8);
   LKRL_KPIPE(ktd, 8); LKRL_KPIPE(kguide, 6); LKRL_KPIPE(kminh, 3); LKRL_KPIPE(kmin, 5);
@@ -392,7 +527,7 @@ std::string LiteSolver::profileNames() const {
       {&ktdet_, "lkr_weight_tdet"}, {&kth_, "lkr_weight_th"}, {&kt_, "lkr_weight_t"}, {&ktv_, "lkr_weight_tv"},
       {&ktd_, "lkr_weight_td"}, {&kguide_, "lkr_weight_guide"}, {&kminh_, "lkr_weight_minh"}, {&kmin_, "lkr_weight_min"},
       {&kdy_, "dct_y"}, {&kdu_, "dct_u"}, {&kdv_, "dct_v"}, {&kdyo_, "dct_y_old"}, {&kduo_, "dct_u_old"}, {&kdvo_, "dct_v_old"}, {&kdyuv_, "dct_yuv"},
-      {&hyb_, "hyb"}, {&adjwg_, "adj_wg"}, {&fin_, "fin"}, {&edgeshift_, "edgeshift"}, {&cdupd_, "cdupd"}, {&cdrow_, "cdrow"}, {&le_tensor_, "le_tensor"}, {&le_blur_, "le_blur"}, {&le_apply_, "le_apply"}, {&dln_apply_, "dln_apply"}, {&axn_apply_, "axn_apply"}, {&gcf_apply_, "gcf_apply"}, {&canc_apply_, "canc_apply"}, {&rcd_start_, "rcd_start"}, {&prior_conv_, "prior_conv"}, {&upfine_, "upfine"}, {&finelk_, "finelk"}, {&perpix_, "perpix"}, {&local_search_, "local_search"}, {&rescue_e_, "rescue_e"}, {&rescue_apply_, "rescue_apply"}};
+      {&hyb_, "hyb"}, {&adjwg_, "adj_wg"}, {&fin_, "fin"}, {&edgeshift_, "edgeshift"}, {&cdupd_, "cdupd"}, {&cdrow_, "cdrow"}, {&le_tensor_, "le_tensor"}, {&le_blur_, "le_blur"}, {&le_apply_, "le_apply"}, {&dln_apply_, "dln_apply"}, {&axn_apply_, "axn_apply"}, {&gcf_apply_, "gcf_apply"}, {&canc_apply_, "canc_apply"}, {&rcd_start_, "rcd_start"}, {&prior_conv_, "prior_conv"}, {&unet_conv_, "unet_conv"}, {&unet_pack_, "unet_pack"}, {&unet_unpack_, "unet_unpack"}, {&upfine_, "upfine"}, {&finelk_, "finelk"}, {&perpix_, "perpix"}, {&local_search_, "local_search"}, {&rescue_e_, "rescue_e"}, {&rescue_apply_, "rescue_apply"}};
   for (const auto& n : names) {
     std::snprintf(b, sizeof(b), "%s%s=%p", out.empty() ? "" : " ", n.second, static_cast<const void*>(n.first));
     out += b;
@@ -402,12 +537,16 @@ std::string LiteSolver::profileNames() const {
 
 LiteSolver::~LiteSolver() {
   if (!gpu_ || !gpu_->ok()) return;
+  for (int i = 0; i < 4; ++i) { gpu_->free(uz_buf_[i]); UnetFreeAhwb(uz_ahb_[i]); }
+  for (Buffer& b : ugw_) gpu_->free(b);
+  for (Buffer& b : ugq_) gpu_->free(b);
+  gpu_->free(wnw_); gpu_->free(wnq_);
   gpu_->destroy(local_search_);
   for (Pipeline* q : {&ne_zupd_, &upfine_, &finelk_, &perpix_, &rescue_e_, &rescue_apply_, &adj_cubic_, &jac_cubic_, &jacblk_cubic_, &kresid_cubic_}) if (q->pipe) gpu_->destroy(*q);
   for (Entry& e : cache_) gpu_->free(e.buf);
   for (Entry& e : dcache_) gpu_->free(e.buf);
   for (Entry& e : fcache_) gpu_->free(e.buf);
-  for (Pipeline* q : {&resid_, &werr_, &wavg_, &wminh_, &wminv_, &adj_, &adj_s1_, &adj_s2_, &nes_, &ne_apply_, &zupd_, &jac_, &jacblk_, &solveblk_, &gstats_, &wguide_, &wvalid_, &kresid_, &ktdet_, &kth_, &kt_, &ktv_, &ktd_, &kguide_, &kminh_, &kmin_, &kdy_, &kdu_, &kdv_, &kdyuv_, &kdyo_, &kduo_, &kdvo_, &hyb_, &adjwg_, &fin_, &edgeshift_, &cdupd_, &cdrow_, &le_tensor_, &le_blur_, &le_apply_, &dln_apply_, &axn_apply_, &gcf_apply_, &canc_apply_, &rcd_start_, &prior_conv_}) gpu_->destroy(*q);
+  for (Pipeline* q : {&resid_, &werr_, &wavg_, &wminh_, &wminv_, &adj_, &adj_s1_, &adj_s2_, &nes_, &ne_apply_, &zupd_, &jac_, &jacblk_, &solveblk_, &gstats_, &wguide_, &wvalid_, &kresid_, &ktdet_, &kth_, &kt_, &ktv_, &ktd_, &kguide_, &kminh_, &kmin_, &kdy_, &kdu_, &kdv_, &kdyuv_, &kdyo_, &kduo_, &kdvo_, &hyb_, &adjwg_, &fin_, &edgeshift_, &cdupd_, &cdrow_, &le_tensor_, &le_blur_, &le_apply_, &dln_apply_, &axn_apply_, &gcf_apply_, &canc_apply_, &rcd_start_, &prior_conv_, &hqs_, &unet_pack_, &unet_unpack_, &unet_conv_, &wnet_feat_}) gpu_->destroy(*q);
 }
 
 bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<float>& p, std::vector<float>& dloc,
@@ -549,6 +688,114 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
   Buffer &dpp = lkw && alias ? rwt2 : (alias ? dpp_own : buf(perpix_on ? nLR * 12 : 16));
   Buffer &blk = buf(size_t(std::max(K - 1, 1)) * nb * 5 * 4), &dtmp = buf(size_t(K) * nb * 8);
   Buffer& dvb = buf(nHR * 4);   // merge-step divisor, recomputed when the coverage changes
+  // HQS pull (research, hqs.comp): LKRL_X_FILE = planar 3 x HR float prior image x, LKRL_MU = pull strength.
+  const char* x_file = std::getenv("LKRL_X_FILE");
+  // In-loop learned prior. Default (UnetDefaultOn: 2x with a configured model, 2026-12-05 replaces DCT): UNet2x
+  // Noise scale (LKRL_UNET_SIGMA): 2x 0.5 (in-loop images are multi-frame averages); 1x 1.2 with the 1x model
+  // (unet_1x, 2026-12-05: night 40.65 -> 43.25 dB, fence 43.3 vs 2x net 39.5; beats the 2x net on all 4 scenes).
+  // before J steps 6 and 9 (GGGAJJJJJJJJ), pull mu 3, 2-way shift ensemble. User 2026-12-05 chose 6+9 on the real
+  // 133623 birch arcs (fewest beads, most continuous; 6 alone sharper but beads return). 6 alone beat 6+9 on 4 of 5 truth scenes
+  // (fence_902 36.24 -> 38.84 dB, DCT 36.88) at half the NPU work; 5 / 7 alone ~1 dB worse. 1x (GAJJJ): before step 2
+  // (the first J; 2x net at 1x already beat DCT: fence 38.78 -> 39.54, foliage 45.04 -> 46.01). LKRL_INLOOP / LKRL_MU override.
+  const bool unet_default = UnetDefaultOn(prm.s);
+  const std::string inloop_steps = std::getenv("LKRL_INLOOP") ? std::getenv("LKRL_INLOOP") : (unet_default ? (prm.s == 1 ? "2" : (prm.schedule.empty() ? "6+8" : "6+9")) : "");
+  const float inloop_mu = std::getenv("LKRL_MU") ? float(std::atof(std::getenv("LKRL_MU"))) : (unet_default ? (g_unet_mu.load() > 0.0f ? g_unet_mu.load() : 0.6f) : 0.0f);   // 0.6 (user pick 2026-12-06, night 194618 2x noise 10.2 -> 8.4 %, A/B 0.3/0.6/1/3). Was 0.3 (2026-12-06): real held-out frames, fine-tuned UNets: mu 3 -> 0.3 = 2x 0.970 -> 0.928, 1x 0.993 -> 0.917 (DCT 0.913 / 0.920); birch twigs unbeaded
+  const bool inloop_hqs = !inloop_steps.empty() && inloop_mu > 0.0f && !std::getenv("LKRL_INLOOP_REPLACE");
+  Buffer& xsb = buf(x_file || inloop_hqs ? (nHR + 1) * 4 : 16);
+  // In-loop UNet with GPU pack / unpack (unet_pack.comp, unet_unpack.comp): the host only moves the packed tensors
+  // to and from the network (LiteRT NPU, else CPU). LKRL_UNET_HOST=1: the older host pack path (lkrl_unet.cpp UnetApply).
+  const bool unet_gpu = inloop_hqs && unet_default && !std::getenv("LKRL_UNET_HOST") &&
+                        unet_pack_.pipe && unet_unpack_.pipe && !((H | W) & 1);
+  // Network grid: the NPU model's fixed input when the tile fits it (padded by edge repeat; the app's 2x tiles are
+  // <= 672 px, the shipped model 336 x 336 packed), else the tile rounded up to 4 (CPU network).
+  int unet_mh = (H / 2 + 3) / 4 * 4, unet_mw = (W / 2 + 3) / 4 * 4;
+  bool unet_model_fits = false;
+  if (unet_gpu) {
+    int mh = 0, mw = 0;
+    if (UnetNpuShape(prm.s, &mh, &mw) && mh >= H / 2 && mw >= W / 2) { unet_mh = mh; unet_mw = mw; unet_model_fits = true; }
+  }
+  const size_t npk = size_t(unet_mh) * unet_mw;
+  // 2-way shift ensemble (default; LKRL_UNET_ENS=1 = one pass): second pack / residual pair on the (1, 1)-shifted image.
+  // LKRL_UNET_ENS=3: alternating ensemble, one pass per call, plain / shifted in turn (cancels across the steps).
+  // 3 (default 2026-12-05): plain and (1, 1)-shifted passes alternate, one network call per pass; same quality as 2
+  // (both every pass) on the synthetic set (fence +0.5, others within 0.05 dB) at half the NPU calls (full 2x ~-4 s).
+  const int unet_ens_mode = std::getenv("LKRL_UNET_ENS") ? std::atoi(std::getenv("LKRL_UNET_ENS")) : (prm.s == 1 ? 2 : 3);   // 1x: one pass, keep both
+  const bool unet_ens = unet_gpu && unet_ens_mode == 2;
+  int unet_calls = 0;
+  Buffer& upin = buf(unet_gpu ? npk * 13 * 4 : 16, true);
+  Buffer& upout = buf(unet_gpu ? npk * 12 * 4 : 16);
+  Buffer& upin1 = buf(unet_ens ? npk * 13 * 4 : 16, true);
+  Buffer& upout1 = buf(unet_ens ? npk * 12 * 4 : 16);
+  // Vulkan network (unet_conv.comp, 2026-12-05): when the NPU model does not take this tile (no NPU / LiteRT:
+  // F-Droid, phones without one) and the CPU network's weights load. LKRL_UNET_VK=0 keeps the CPU network,
+  // =1 prefers Vulkan over the NPU.
+  const int uk = prm.s == 1 ? 0 : 1;
+  bool unet_vk = false;
+  if (unet_gpu && unet_conv_.pipe) {
+    const char* ve = std::getenv("LKRL_UNET_VK");
+    unet_vk = ve ? std::atoi(ve) != 0 : !unet_model_fits;
+    if (unet_vk && !ugw_[uk].buf && !ugw_failed_[uk]) {
+      std::vector<float> wv; std::string werr2;
+      if (UnetGpuWeights(prm.s, &wv, &ugl_[uk], &werr2) && ugl_[uk].size() == 12) {
+        // unet_conv.comp weights: per layer [co / 8][tap][input pair] x 8 outputs, fp16 pairs (2 uvec4); the
+        // layer's .off becomes its uvec4 offset in ugq_. Biases stay fp32 in ugw_ at .boff.
+        auto f2h = [](float f) -> uint32_t {   // round to nearest even fp16
+          uint32_t x; std::memcpy(&x, &f, 4);
+          const uint32_t sg = (x >> 16) & 0x8000u; int e = int((x >> 23) & 0xff) - 127 + 15; uint32_t m = x & 0x7fffffu;
+          if (e <= 0) { if (e < -10) return sg; m |= 0x800000u; const int sh = 14 - e; uint32_t h = m >> sh; if ((m >> (sh - 1)) & 1u) h += ((m & ((1u << (sh - 1)) - 1)) || (h & 1u)) ? 1u : 0u; return sg | h; }
+          if (e >= 31) return sg | 0x7c00u;
+          uint32_t h = sg | uint32_t(e) << 10 | (m >> 13);
+          if ((m & 0x1000u) && ((m & 0x2fffu) != 0)) ++h;
+          return h;
+        };
+        // [co block][tap][ci block][j] uvec4 = 4 fp16 input pairs of output j (unet_conv.comp)
+        std::vector<uint32_t> wq;
+        for (UnetGpuLayer& L : ugl_[uk]) {
+          const int nt = L.stride == 0 ? 4 : 9, nbi = (L.ci + 7) / 8, ng = (L.co + 7) / 8;
+          const int qoff = int(wq.size() / 4);
+          for (int g = 0; g < ng; ++g)
+            for (int t = 0; t < nt; ++t)
+              for (int b = 0; b < nbi; ++b)
+                for (int j = 0; j < 8; ++j)
+                  for (int pp = 0; pp < 4; ++pp) {
+                    const int co = g * 8 + j, c = b * 8 + 2 * pp;
+                    auto w = [&](int ci) { return co < L.co && ci < L.ci ? wv[size_t(L.off) + (size_t(co) * nt + t) * L.ci + ci] : 0.0f; };
+                    wq.push_back(f2h(w(c)) | f2h(w(c + 1)) << 16);
+                  }
+          L.off = qoff;
+        }
+        ugw_[uk] = gpu_->alloc(wv.size() * 4);
+        ugq_[uk] = gpu_->alloc(wq.size() * 4);
+        if (ugw_[uk].map && ugq_[uk].map) {
+          std::memcpy(ugw_[uk].map, wv.data(), wv.size() * 4);
+          std::memcpy(ugq_[uk].map, wq.data(), wq.size() * 4);
+        } else { gpu_->free(ugw_[uk]); gpu_->free(ugq_[uk]); }
+      }
+      if (!ugw_[uk].map) { ugw_failed_[uk] = true; std::fprintf(stderr, "lkr-lite: vulkan unet unavailable: %s\n", werr2.c_str()); }
+    }
+    unet_vk = unet_vk && ugw_[uk].map;
+  }
+  const int uc0 = unet_vk ? ugl_[uk][0].co : 2, uc1 = unet_vk ? ugl_[uk][2].co : 2, uc2 = unet_vk ? ugl_[uk][4].co : 2;
+  auto ublk = [](int c) { return size_t((c + 7) / 8) * 16; };   // bytes per pixel, channel-blocked fp16
+  const size_t ub0 = unet_vk ? npk * ublk(uc0) : 16, ub1 = unet_vk ? npk / 4 * ublk(uc1) : 16, ub2 = unet_vk ? npk / 16 * ublk(uc2) : 16;
+  Buffer* ua[7] = {&buf(ub0), &buf(ub0), &buf(ub0),   // A B F0 (fp16 NHWC)
+                   &buf(ub1), &buf(ub1),              // T1 F1
+                   &buf(ub2), &buf(ub2)};             // T2 T3
+  bool hqs_on = false;
+  if (inloop_hqs && !x_file) {   // x comes from the in-loop prior; mu stays 0 until its first run
+    std::memset(xsb.map, 0, (nHR + 1) * 4);
+    hqs_on = hqs_.pipe != VK_NULL_HANDLE;
+  }
+  if (x_file) {
+    float* xs = static_cast<float*>(xsb.map);
+    std::memset(xs, 0, (nHR + 1) * 4);
+    if (FILE* f = std::fopen(x_file, "rb")) {
+      const size_t got = std::fread(xs, sizeof(float), nHR, f); std::fclose(f);
+      xs[nHR] = std::getenv("LKRL_MU") ? float(std::atof(std::getenv("LKRL_MU"))) : 1.0f;
+      hqs_on = got == nHR && xs[nHR] > 0.0f && hqs_.pipe;
+      std::fprintf(stderr, "lkr-lite: HQS x %s (%zu of %zu), mu %.3g%s\n", x_file, got, size_t(nHR), xs[nHR], hqs_on ? "" : " OFF");
+    }
+  }
   Buffer& zstart = buf(cavg >= 2 ? nHR * 4 : 16);
   // GPU combine (mode 5, chroma from the average: the default); LKRL_HYB_CPU=1 / LKRL_CT keep the host path.
   const bool gpu_hyb = cavg == 5 && !std::getenv("LKRL_CT") && !std::getenv("LKRL_HYB_CPU");
@@ -673,10 +920,12 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
   // other frames (the data term still excludes them). frames stays the reference elsewhere.
   std::vector<float> ref_fused;
   std::vector<uint8_t> hdr_unfilled;   // reference samples clipped in every frame (white after the solve)
+  std::vector<float> hdr_lower;        // physical lower bound where the reference clipped (0 elsewhere)
   const float* ref_start = frames;
   if (int(prm.exposure.size()) == K && std::any_of(prm.exposure.begin(), prm.exposure.end(), [](float v) { return std::fabs(v - 1.0f) > 1e-3f; })) {
     hdr_unfilled.assign(size_t(h) * w, 0);
-    ref_fused = HdrFillReference(frames, K, h, w, p, prm.exposure, HalfRound(prm.clip), prm.noise_a, prm.noise_b, &hdr_unfilled);
+    hdr_lower.assign(size_t(h) * w, 0.0f);
+    ref_fused = HdrFillReference(frames, K, h, w, p, prm.exposure, HalfRound(prm.clip), prm.noise_a, prm.noise_b, &hdr_unfilled, &hdr_lower);
     ref_start = ref_fused.data();
     trace("hdr-reference.f32", ref_start, size_t(h) * w * 4);
   }
@@ -738,6 +987,14 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
     }
     if (rcd_mode != 2) {
     UpsampleBilinear(rgb.data(), 3, h, w, s, up.data());
+    // Research hook: start image from a file (planar 3 x HR float, Lite's scale). LKRL_Z_FILE_Z0=1 also as z0.
+    if (const char* zf = std::getenv("LKRL_Z_FILE")) {
+      if (FILE* f = std::fopen(zf, "rb")) {
+        const size_t got = std::fread(up.data(), sizeof(float), nHR, f); std::fclose(f);
+        std::fprintf(stderr, "lkr-lite: start image %s (%zu of %zu)\n", zf, got, size_t(nHR));
+        if (std::getenv("LKRL_Z_FILE_Z0")) std::memcpy(z0.map, up.data(), nHR * 4);
+      }
+    }
     std::memcpy(z.map, up.data(), nHR * 4);
     if (cavg >= 2) std::memcpy(zstart.map, up.data(), nHR * 4);
     if (!(z0_mhc && mhc_mix < 1.0f)) std::memcpy(z0.map, up.data(), nHR * 4);
@@ -759,6 +1016,78 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
 
   const uint32_t gx = uint32_t(K) * div_up(uint32_t(w), 16), gy = div_up(uint32_t(h), 16);
   VkDescriptorSet sResid0 = gpu_->set(resid_, {&z0, &y, &pb, &db, &r, &vm});
+  // Research hook (learned rejection, 2026-12-05): LKRL_ORACLE_Z = truth image (planar 3 x HR, Lite scale). At every
+  // LK-R weight refresh the weights become the oracle's: each sample's residual against the TRUTH under the solver's
+  // own geometry, e = r*^2 / (a y + b); w = exp(-max(e - 1, 0) / LKRL_ORACLE_K) (default 4), LKRL_ORACLE_BIN=t: 0/1 at e > t.
+  // LKRL_ORACLE_TRACE = path prefix: also writes the hand weights (.hand), oracle e (.e), residual (.r) and validity
+  // (.vm), K x h x w float each, for training.
+  const char* oracle_z = std::getenv("LKRL_ORACLE_Z");
+  // LKRL_WNET = learned rejection weights (research, CPU): "WNT1" c + 4 conv 3x3 layers (torch layouts), inputs as
+  // research trace_all.py feats (log1p r^2/var, hand w, log1p same-colour grad^2/var, valid, is-ref), sigmoid out.
+  // LKRL_WNET overrides the app's model (lkr_wnet.bin); LKRL_WNET=0 off. 2x only by default (2026-12-05): trained on 2x
+  // traces, free at 2x on the phone (rescue off pays for it), +0.85 s on the 1x crop; LKRL_WNET1=1 also at 1x.
+  static const bool wnet1 = std::getenv("LKRL_WNET1") && std::atoi(std::getenv("LKRL_WNET1")) != 0;
+  const char* wnet_file = (prm.s >= 2 || wnet1) ? WnetPath() : nullptr;
+  // Rescue stays on with the learned weights (default 2026-12-05; LKRL_WNET_RESCUE=0 = off): the net alone falsely
+  // rejected the aliasing perforated balcony of 133623 at 2x (yellow / cyan stripes, panel chroma 0.0163 old -> 0.0213);
+  // with rescue 0.0181 (= UNet alone), synthetic gains kept (foliage +0.6, fence +0.3 vs hand, rest even).
+  static const bool wnet_rescue = !(std::getenv("LKRL_WNET_RESCUE") && std::atoi(std::getenv("LKRL_WNET_RESCUE")) == 0);
+  // GPU path (wnet_feat.comp + unet_conv.comp, default with LKRL_WNET; LKRL_WNET_CPU=1 = the CPU reference).
+  const bool wnet_gpu = wnet_file && !std::getenv("LKRL_WNET_CPU") && wnet_feat_.pipe && unet_conv_.pipe;
+  if (wnet_gpu && wn_file_ != wnet_file) {   // weights: "WNT1" c, 4 conv 3x3 (5 -> c -> c -> c -> 1), torch layout
+    gpu_->free(wnw_); gpu_->free(wnq_); wn_file_.clear();
+    FILE* f = std::fopen(wnet_file, "rb"); char mg[4]; int32_t c = 0;
+    std::vector<float> bias; std::vector<uint32_t> wq; bool okw = false;
+    if (f && std::fread(mg, 1, 4, f) == 4 && std::fread(&c, 4, 1, f) == 1 && c > 0 && c <= 64) {
+      okw = true;
+      // "WNT2" (2026-12-05, phone cost): one 3x3 conv then 1x1 layers, ~3x fewer MACs than WNT1's four 3x3.
+      // "WNT3" (2026-12-05, 1x cost): stride-2 3x3, 1x1, 1x1 at half resolution, tconv 2x2 stride 2 back up.
+      const bool v2 = std::memcmp(mg, "WNT2", 4) == 0, v3 = std::memcmp(mg, "WNT3", 4) == 0;
+      wn_half_ = v3;
+      const int ci[4] = {5, c, c, c}, co[4] = {c, c, c, 1};
+      for (int l = 0; l < 4 && okw; ++l) {
+        const int nt = (v3 && l == 3) ? 4 : ((v2 || v3) && l > 0) ? 1 : 9;
+        wn_nt_[l] = nt;
+        std::vector<float> wt((size_t)co[l] * ci[l] * nt), wr(wt.size()), b(co[l]);
+        okw = std::fread(wt.data(), 4, wt.size(), f) == wt.size() && std::fread(b.data(), 4, b.size(), f) == b.size();
+        for (int o = 0; o < co[l]; ++o)   // torch conv [co][ci][k][k] / tconv [ci][co][2][2] -> [co][tap][ci]
+          for (int i2 = 0; i2 < ci[l]; ++i2)
+            for (int t = 0; t < nt; ++t)
+              wr[(size_t(o) * nt + t) * ci[l] + i2] = nt == 4 ? wt[(size_t(i2) * co[l] + o) * 4 + t]
+                                                              : wt[(size_t(o) * ci[l] + i2) * nt + t];
+        wn_off_[l] = int(wq.size() / 4); wn_boff_[l] = int(bias.size());
+        spv::PackConvF16(wr.data(), ci[l], co[l], nt, &wq);
+        bias.insert(bias.end(), b.begin(), b.end());
+      }
+    }
+    if (f) std::fclose(f);
+    if (okw) {
+      wnw_ = gpu_->alloc(bias.size() * 4); wnq_ = gpu_->alloc(wq.size() * 4);
+      if (wnw_.map && wnq_.map) {
+        std::memcpy(wnw_.map, bias.data(), bias.size() * 4); std::memcpy(wnq_.map, wq.data(), wq.size() * 4);
+        wn_file_ = wnet_file; wn_c_ = c;
+      }
+    }
+    if (wn_file_.empty()) return fail("LKRL_WNET: cannot load the weights");
+  }
+  const size_t wnb = wnet_gpu ? nLR * size_t((wn_c_ + 7) / 8) * 16 : 16;
+  Buffer& wnF = buf(wnet_gpu ? nLR * 16 : 16);
+  Buffer& wnA = buf(wnb);
+  Buffer& wnB = buf(wnb);
+  Buffer& ozt = buf(oracle_z ? nHR * 4 : 16);
+  Buffer& or2 = buf(oracle_z || wnet_file ? nLR * 4 : 16, true);
+  Buffer& ovm = buf(oracle_z || wnet_file ? nLR * 4 : 16, true);
+  VkDescriptorSet sResidO = VK_NULL_HANDLE;
+  if (oracle_z) {
+    std::vector<float> zt(nHR);
+    FILE* f = std::fopen(oracle_z, "rb");
+    const bool okz = f && std::fread(zt.data(), 4, nHR, f) == nHR;
+    if (f) std::fclose(f);
+    if (!okz) return fail("LKRL_ORACLE_Z: cannot read the truth image");
+    std::memcpy(ozt.map, zt.data(), nHR * 4);
+    sResidO = gpu_->set(resid_, {&ozt, &y, &pb, &db, &or2, &ovm});
+  }
+  int oracle_calls = 0;
   VkDescriptorSet sErr = gpu_->set(werr_, {&r, &y, &e});
   VkDescriptorSet sAvg = gpu_->set(wavg_, {&e, &r});      // r is dead after werr: holds pre-spread weights
   VkDescriptorSet sAvgRes = gpu_->set(wavg_, {&e, &wrawb});   // residual weights for the guide AND test
@@ -946,6 +1275,140 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
           }
         }
       }
+      if (wnet_gpu && !oracle_z && !(wn_half_ && ((h | w) & 1))) {   // LKRL_WNET on the GPU: features -> 4 convs (frames stacked) -> sigmoid into wl
+        if (std::getenv("LKRL_WNET_LOG")) std::fprintf(stderr, "wnet run K %d %dx%d\n", K, w, h);
+        gpu_->dispatch(resid_, gpu_->set(resid_, {&z, &y, &pb, &db, &or2, &ovm}), &q, gx, gy);
+        gpu_->dispatch(wnet_feat_, gpu_->set(wnet_feat_, {&or2, &ovm, &wl, &y, &wnF}), &q, div_up(uint32_t(nLR), 256));
+        Buffer* io[5] = {&wnF, &wnA, &wnB, &wnA, &wl};
+        const int ci[4] = {5, wn_c_, wn_c_, wn_c_}, co[4] = {wn_c_, wn_c_, wn_c_, 1};
+        for (int l = 0; l < 4; ++l) {
+          Push cp = q;
+          // WNT3: layer 0 stride 2 (full -> half), 1-2 at half, 3 tconv (half -> full); else all full resolution.
+          const bool hf = wn_half_;
+          const int ih = (hf && l > 0) ? h / 2 : h, iw = (hf && l > 0) ? w / 2 : w;
+          const int oh = (hf && l < 3) ? h / 2 : h, ow = (hf && l < 3) ? w / 2 : w;
+          cp.h = K * ih; cp.w = iw; cp.H = K * oh; cp.W = ow; cp.K = ci[l]; cp.LB = co[l];
+          cp.s = (hf && l == 0) ? 2 : (hf && l == 3) ? 0 : 1;
+          cp.mode = (l < 3 ? 1 : (4 | 16)) | (wn_nt_[l] == 1 ? 32 : 0);
+          cp.clip = float(wn_off_[l]); cp.robk = float(wn_boff_[l]); cp.dscale = float(ih);
+          gpu_->dispatch(unet_conv_, gpu_->set(unet_conv_, {io[l], io[l + 1], &wnw_, io[l], &wnq_}), &cp,
+                         div_up(uint32_t(ow), 16), div_up(uint32_t(K * oh), 16), div_up(uint32_t(co[l]), 8));
+        }
+      }
+      if (wnet_file && !wnet_gpu && !oracle_z) {   // LKRL_WNET_CPU=1: learned weights into wl (CPU reference)
+        gpu_->dispatch(resid_, gpu_->set(resid_, {&z, &y, &pb, &db, &or2, &ovm}), &q, gx, gy);
+        if (!gpu_->submit()) return;
+        gpu_->begin();
+        static std::vector<std::vector<float>> WW, WB; static int wc = 0;
+        if (WW.empty()) {
+          FILE* f = std::fopen(wnet_file, "rb"); char mg[4]; int32_t c = 0;
+          if (f && std::fread(mg, 1, 4, f) == 4 && std::fread(&c, 4, 1, f) == 1) {
+            wc = c; const int ci[4] = {5, c, c, c}, co[4] = {c, c, c, 1};
+            for (int l = 0; l < 4; ++l) {
+              WW.emplace_back(size_t(co[l]) * ci[l] * 9); WB.emplace_back(co[l]);
+              if (std::fread(WW.back().data(), 4, WW.back().size(), f) != WW.back().size() || std::fread(WB.back().data(), 4, co[l], f) != size_t(co[l])) { WW.clear(); break; }
+            }
+          }
+          if (f) std::fclose(f);
+          if (WW.empty()) { std::fprintf(stderr, "lkr-lite: LKRL_WNET: bad weights\n"); std::abort(); }
+        }
+        auto h2f = [](uint16_t hv) {
+          const uint32_t sg = uint32_t(hv & 0x8000u) << 16, ex = (hv >> 10) & 31u, mn = hv & 0x3ffu;
+          uint32_t bits;
+          if (ex == 0) { if (!mn) bits = sg; else { float v = std::ldexp(float(mn), -24); std::memcpy(&bits, &v, 4); bits |= sg; } }
+          else if (ex == 31) bits = sg | 0x7f800000u | (mn << 13);
+          else bits = sg | ((ex + 112) << 23) | (mn << 13);
+          float o; std::memcpy(&o, &bits, 4); return o;
+        };
+        const uint16_t* yh16 = static_cast<const uint16_t*>(y.map);
+        const float* rr = or2.as<float>(); const float* rv = ovm.as<float>();
+        float* Wl = wl.as<float>();
+        const size_t n1 = size_t(h) * w;
+        std::vector<std::thread> th;
+        for (int k0 = 0; k0 < K; ++k0) th.emplace_back([&, k0] {
+          const size_t o = size_t(k0) * n1;
+          std::vector<float> yy(n1), a(5 * n1), b, cbuf;
+          for (size_t i = 0; i < n1; ++i) yy[i] = h2f(yh16[o + i]);
+          for (int yy0 = 0; yy0 < h; ++yy0)
+            for (int xx = 0; xx < w; ++xx) {
+              const size_t i = size_t(yy0) * w + xx;
+              const float var = std::max(q.a * std::max(yy[i], 0.0f) + q.b, 1e-12f);
+              auto Y = [&](int yq, int xq) { return yy[size_t(std::min(std::max(yq, 0), h - 1)) * w + std::min(std::max(xq, 0), w - 1)]; };
+              const float gx2 = Y(yy0, xx + 2) - Y(yy0, xx - 2), gy2 = Y(yy0 + 2, xx) - Y(yy0 - 2, xx);
+              a[i] = rv[o + i] > 0.0f ? std::log1p(rr[o + i] * rr[o + i] / var) : 0.0f;
+              a[n1 + i] = Wl[o + i];
+              a[2 * n1 + i] = std::log1p(0.5f * (gx2 * gx2 + gy2 * gy2) / var);
+              a[3 * n1 + i] = rv[o + i];
+              a[4 * n1 + i] = k0 == 0 ? 1.0f : 0.0f;
+            }
+          const int ci[4] = {5, wc, wc, wc}, co[4] = {wc, wc, wc, 1};
+          for (int l = 0; l < 4; ++l) {
+            b.assign(size_t(co[l]) * n1, 0.0f);
+            for (int c2 = 0; c2 < co[l]; ++c2) {
+              float* bo = &b[size_t(c2) * n1];
+              std::fill(bo, bo + n1, WB[l][c2]);
+              for (int c1 = 0; c1 < ci[l]; ++c1) {
+                const float* ai = &a[size_t(c1) * n1];
+                const float* wk = &WW[l][(size_t(c2) * ci[l] + c1) * 9];
+                for (int t = 0; t < 9; ++t) {
+                  const int dy = t / 3 - 1, dx = t % 3 - 1; const float wv = wk[t];
+                  for (int yq = std::max(0, -dy); yq < std::min(h, h - dy); ++yq) {
+                    const float* src = ai + size_t(yq + dy) * w; float* dst = bo + size_t(yq) * w;
+                    for (int xq = std::max(0, -dx); xq < std::min(w, w - dx); ++xq) dst[xq] += wv * src[xq + dx];
+                  }
+                }
+              }
+              if (l < 3) for (size_t i = 0; i < n1; ++i) bo[i] = std::max(bo[i], 0.0f);
+            }
+            a.swap(b);
+          }
+          for (size_t i = 0; i < n1; ++i) Wl[o + i] = 1.0f / (1.0f + std::exp(-a[i]));
+        });
+        for (auto& t : th) t.join();
+      }
+      if (oracle_z) {   // LKRL_ORACLE_Z (see above): oracle weights into wl
+        gpu_->dispatch(resid_, sResidO, &q, gx, gy);
+        if (!gpu_->submit()) return;
+        gpu_->begin();
+        static const float ok_k = std::getenv("LKRL_ORACLE_K") ? float(std::atof(std::getenv("LKRL_ORACLE_K"))) : 4.0f;
+        static const float ok_bin = std::getenv("LKRL_ORACLE_BIN") ? float(std::atof(std::getenv("LKRL_ORACLE_BIN"))) : 0.0f;
+        const float* rr = or2.as<float>();
+        const float* rv = ovm.as<float>();
+        const uint16_t* yh16 = static_cast<const uint16_t*>(y.map);
+        auto h2f = [](uint16_t h) {
+          const uint32_t sg = uint32_t(h & 0x8000u) << 16, ex = (h >> 10) & 31u, mn = h & 0x3ffu;
+          uint32_t bits;
+          if (ex == 0) { if (!mn) bits = sg; else { float v = std::ldexp(float(mn), -24); std::memcpy(&bits, &v, 4); bits |= sg; } }
+          else if (ex == 31) bits = sg | 0x7f800000u | (mn << 13);
+          else bits = sg | ((ex + 112) << 23) | (mn << 13);
+          float o; std::memcpy(&o, &bits, 4); return o;
+        };
+        float* Wl = wl.as<float>();
+        static const bool okeep = std::getenv("LKRL_ORACLE_KEEP") != nullptr;   // trace only: keep the hand weights
+        std::vector<float> ev(nLR), hand, yv(nLR);
+        if (std::getenv("LKRL_ORACLE_TRACE")) hand.assign(Wl, Wl + nLR);
+        for (size_t i = 0; i < nLR; ++i) {
+          yv[i] = h2f(yh16[i]);
+          const float var = std::max(q.a * std::max(yv[i], 0.0f) + q.b, 1e-12f);
+          const float e1 = rr[i] * rr[i] / var;
+          ev[i] = rv[i] > 0.0f ? e1 : -1.0f;
+          if (!okeep) Wl[i] = ok_bin > 0.0f ? (e1 > ok_bin ? 0.0f : 1.0f) : std::exp(-std::max(e1 - 1.0f, 0.0f) / ok_k);
+        }
+        if (const char* tp = std::getenv("LKRL_ORACLE_TRACE")) {
+          const std::string base = std::string(tp) + "." + std::to_string(oracle_calls);
+          auto dump = [&](const char* ext, const float* d) {
+            if (FILE* g = std::fopen((base + ext).c_str(), "wb")) { std::fwrite(d, 4, nLR, g); std::fclose(g); }
+          };
+          dump(".hand", hand.data()); dump(".e", ev.data()); dump(".y", yv.data());
+          // the solver's own residual and validity (current z) for the network's inputs
+          gpu_->dispatch(resid_, gpu_->set(resid_, {&z, &y, &pb, &db, &or2, &ovm}), &q, gx, gy);
+          if (!gpu_->submit()) return;
+          gpu_->begin();
+          dump(".r", or2.as<float>()); dump(".vm", ovm.as<float>());
+          if (FILE* g = std::fopen((base + ".meta").c_str(), "w")) { std::fprintf(g, "%d %d %d %g %g\n", K, h, w, q.a, q.b); std::fclose(g); }
+        }
+        ++oracle_calls;
+      }
       if (!wvalid_skip) gpu_->dispatch(wvalid_, kV, &q, div_up(uint32_t(nLR), 256));
       need_cov = true;
       weights_stale = false;
@@ -986,7 +1449,10 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
   // 2026-11-14 (hybrid merge): 1x 5 -> 3 merge steps (real detail 0.99-1.01), 2x 10 -> 8 (finest band 0.94).
   // Finish geometry against the reference-only start before the average or
   // reconstruction can blur it. A late G fitted the intermediate merge instead.
-  std::string sched = !prm.schedule.empty() ? prm.schedule : (s == 1 ? "GJJJ" : "GGGJJJJJJJJ");
+  // G steps stay (2026-12-05): dropping them looked free on the synthetic set (>= -0.09 dB) but no-G / GJJ were
+  // rejected before on REAL hold-out bursts (car +5 %, b125 +3.5 % error); synthetic motion misjudges G. 2x with the UNet: 5 merge steps instead of 8 (same total LK-R steps, UNet before 6 and 8): within 0.05 dB
+  // on the synthetic set (fence +0.2), ~3 fewer adj_s2 + cdupd per tile. 4 steps was fragile (fence 27.8 dB at 5+7).
+  std::string sched = !prm.schedule.empty() ? prm.schedule : (s == 1 ? "GJJJ" : (unet_default ? "GGGJJJJJ" : "GGGJJJJJJJJ"));
   // Hybrid chroma: the shift-and-add average after the first motion steps (its chroma, the fit's luma).
   if (cavg && sched.find('A') == std::string::npos) {
     const size_t at = sched.find('J');
@@ -1021,8 +1487,178 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
   trace("affine-initial.f32",pb.map,size_t(K)*24);
   const size_t field_bytes = dense_path ? nLR * 2 * sizeof(float) : size_t(K) * nb * 8;
   trace("local-initial.f32",db.map,field_bytes);
+  bool local_add_done = false;
+  const VkDescriptorSet sHqs = hqs_on ? gpu_->set(hqs_, {&z, &cov, &xsb}) : VK_NULL_HANDLE;
+  bool hqs_after = false;   // the previous step was a data step: pull its result toward x
+  auto hqsPull = [&]() {
+    if (hqs_after) gpu_->dispatch(hqs_, sHqs, &q, div_up(uint32_t(nHR), 256));
+    hqs_after = false;
+  };
+  // In-loop UNet x-step (GPU pack -> network -> GPU unpack into the HQS target xsb, pull mu). false = GPU submit failed.
+  // Per-pass settings (paper: one strength per iteration). LKRL_MU_LIST / LKRL_SIG_LIST = ',' or ':' lists, entry k for the
+  // k-th UNet pass of this tile (missing entries = the scalar default); research knobs for the real held-out tuning.
+  int unet_xk = 0;
+  auto listAt = [](const char* env, int k, float dflt) {
+    const char* e = std::getenv(env); if (!e || !*e) return dflt;
+    for (int i = 0; *e; ++i) { if (i == k) return float(std::atof(e)); while (*e && *e != ',' && *e != ':') ++e; if (*e) ++e; }
+    return dflt;
+  };
+  auto unetX = [&](float mu0, size_t si) -> bool {
+    const int xk = unet_xk++;
+    const float mu = listAt("LKRL_MU_LIST", xk, mu0);
+    const float ss = spv::UnetSigmaScale(prm.s, prm.noise_b) * listAt("LKRL_SIG_LIST", xk, 1.0f);
+    const int np = unet_ens ? 2 : 1;   // passes: plain + (1, 1)-shifted
+    Push up = q;
+    up.scale = 100.0f * std::sqrt(std::max(prm.noise_a, 1e-9f) * 0.18f) * ss;
+    up.h = unet_mh; up.w = unet_mw;   // network grid (unet_pack / unet_unpack)
+    // Zero copy when the NPU model is exactly this tile (LKRL_UNET_ZC=0 turns it off): the pack shader writes
+    // the AHWB LiteRT reads, LiteRT writes the AHWB the unpack shader reads. uz_ [2p] = input, [2p + 1] = output.
+    int mh = 0, mw = 0;
+    bool zc = !uz_failed_ && !(std::getenv("LKRL_UNET_ZC") && std::atoi(std::getenv("LKRL_UNET_ZC")) == 0) &&
+              unet_model_fits && UnetNpuShape(prm.s, &mh, &mw);
+    if (zc && uz_npk_ != npk) {   // model grid changed (1x / 2x models differ): new AHWBs
+      for (int i = 0; i < 4; ++i) { gpu_->free(uz_buf_[i]); uz_buf_[i] = Buffer{}; UnetFreeAhwb(uz_ahb_[i]); uz_ahb_[i] = nullptr; }
+      uz_npk_ = npk;
+    }
+    for (int i = 0; zc && i < 2 * np; ++i) {
+      if (uz_buf_[i].buf) continue;
+      const size_t bytes = npk * ((i & 1) ? 12 : 13) * 4;
+      uz_ahb_[i] = UnetAllocAhwb(bytes);
+      uz_buf_[i] = gpu_->importAhwb(uz_ahb_[i], bytes);
+      if (!uz_buf_[i].buf) { zc = false; uz_failed_ = true; std::fprintf(stderr, "lkr-lite: unet zero copy unavailable\n"); }
+    }
+    if (unet_vk) zc = false;
+    Buffer* pin[2] = {zc ? &uz_buf_[0] : &upin, zc ? &uz_buf_[2] : &upin1};
+    Buffer* pout[2] = {zc ? &uz_buf_[1] : &upout, zc ? &uz_buf_[3] : &upout1};
+    const bool alt_shift = unet_ens_mode == 3 && (unet_calls++ & 1);
+    up.LB = unet_vk ? 1 : 0;   // pack layout: fp16 blocks for the Vulkan network, else fp32 NHWC
+    for (int p = 0; p < np; ++p) {
+      up.mode = alt_shift ? 1 : p;
+      gpu_->dispatch(unet_pack_, gpu_->set(unet_pack_, {&z, pin[p]}), &up, div_up(uint32_t(npk), 256));
+    }
+    if (unet_vk) {   // the 12 layers, as RunNet: e0 e0 d1 d1 d2 d2 d2 u2(+f1) m1 u1(+f0) m0 out
+      const std::vector<UnetGpuLayer>& Ls = ugl_[uk];
+      const int h0 = unet_mh, w0 = unet_mw;
+      for (int p = 0; p < np; ++p) {
+        Buffer *A = ua[0], *B = ua[1], *F0 = ua[2], *T1 = ua[3], *F1 = ua[4], *T2 = ua[5], *T3 = ua[6];
+        struct St { Buffer *in, *out, *skip; int h, w; };
+        const St st[12] = {{pin[p], A, nullptr, h0, w0}, {A, F0, nullptr, h0, w0}, {F0, T1, nullptr, h0, w0},
+                           {T1, F1, nullptr, h0 / 2, w0 / 2}, {F1, T2, nullptr, h0 / 2, w0 / 2}, {T2, T3, nullptr, h0 / 4, w0 / 4},
+                           {T3, T2, nullptr, h0 / 4, w0 / 4}, {T2, T1, F1, h0 / 4, w0 / 4}, {T1, F1, nullptr, h0 / 2, w0 / 2},
+                           {F1, A, F0, h0 / 2, w0 / 2}, {A, B, nullptr, h0, w0}, {B, pout[p], nullptr, h0, w0}};
+        for (int l = 0; l < 12; ++l) {
+          const UnetGpuLayer& L = Ls[size_t(l)];
+          Push cp = q;
+          cp.h = st[l].h; cp.w = st[l].w;
+          cp.H = L.stride == 0 ? st[l].h * 2 : (st[l].h + L.stride - 1) / L.stride;
+          cp.W = L.stride == 0 ? st[l].w * 2 : (st[l].w + L.stride - 1) / L.stride;
+          cp.s = L.stride; cp.K = L.ci; cp.LB = L.co;
+          cp.mode = L.relu | (l == 11 ? 4 : 0) | (st[l].skip ? 8 : 0);
+          cp.clip = float(L.off); cp.robk = float(L.boff); cp.dscale = 0.0f;
+          gpu_->dispatch(unet_conv_, gpu_->set(unet_conv_, {st[l].in, st[l].out, &ugw_[uk], st[l].skip ? st[l].skip : st[l].in, &ugq_[uk]}), &cp,
+                         div_up(uint32_t(cp.W), 16), div_up(uint32_t(cp.H), 16), div_up(uint32_t(L.co), 8));
+        }
+      }
+      up.LB = 0;
+    }
+    if (!submit()) return false;
+    gpu_->begin();
+    std::string dev = unet_vk ? "vulkan" : "", uerr;
+    bool ran = true;
+    for (int p = 0; p < np && ran && !unet_vk; ++p)
+      ran = zc ? UnetRunAhwb(prm.s, uz_ahb_[2 * p], uz_ahb_[2 * p + 1], &dev, &uerr)
+               : UnetRunPacked(prm.s, static_cast<const float*>(pin[p]->map), static_cast<float*>(pout[p]->map), unet_mh, unet_mw, &dev, &uerr);
+    if (zc && !ran) {   // AHWB path refused: host path from the next call on (this tile keeps z)
+      uz_failed_ = true;
+      std::fprintf(stderr, "lkr-lite: unet zero copy failed (%s)\n", uerr.c_str());
+    }
+    if (!ran) { std::fprintf(stderr, "lkr-lite: inloop unet failed: %s\n", uerr.c_str()); return true; }
+    static_cast<float*>(xsb.map)[nHR] = mu;
+    up.mode = alt_shift ? 2 : np - 1;
+    gpu_->dispatch(unet_unpack_, gpu_->set(unet_unpack_, {&z, pout[0], &xsb, pout[np - 1]}), &up, div_up(uint32_t(nHR), 256));
+    if (std::getenv("LKRL_INLOOP_LOG")) std::fprintf(stderr, "lkr-lite: unet x%d on %s at step %zu, mu %g\n", np, dev.c_str(), si, mu);
+    return true;
+  };
+#ifdef __ANDROID__
+  {
+    static std::atomic<int> logged{0};
+    if (logged.fetch_add(1) < 2)
+      __android_log_print(ANDROID_LOG_INFO, "LkrUnet", "solve %dx%d s=%d sched %s steps '%s' mu %.2g hqs %d unet_gpu %d default %d",
+                          W, H, prm.s, sched.c_str(), inloop_steps.c_str(), inloop_mu, int(hqs_on), int(unet_gpu), int(unet_default));
+  }
+#endif
   for (size_t si = 0; si < sched.size(); ++si) {
     const char c = sched[si];
+    if (hqs_on) { hqsPull(); hqs_after = c == 'J'; }
+    // Research hook (AlignNet test): add K x nb vec2 offsets from a file to the block field once the motion
+    // steps are done, before the image steps. Single-tile runs only (one file for one tile).
+    if (!local_add_done && c != 'G' && !dense_path) {
+      local_add_done = true;
+      if (const char* fp = std::getenv("LKRL_LOCAL_ADD")) {
+        const int lam = std::getenv("LKRL_LOCAL_ADD_MODE") ? std::atoi(std::getenv("LKRL_LOCAL_ADD_MODE")) : 0;
+        if (lam != 2) { if (!submit()) return fail("local add submit"); gpu_->begin(); }
+        std::vector<float> add(size_t(K) * nb * 2);
+        if (FILE* f = std::fopen(fp, "rb")) {
+          const size_t got = std::fread(add.data(), sizeof(float), add.size(), f); std::fclose(f);
+          if (got == add.size()) {
+            float* d = static_cast<float*>(db.map);
+            if (lam != 1) for (size_t i = 0; i < add.size(); ++i) d[i] += add[i];
+            std::fprintf(stderr, "lkr-lite: local add %s (%zu values)\n", fp, got);
+          } else std::fprintf(stderr, "lkr-lite: local add size %zu != %zu, ignored\n", got, add.size());
+        }
+      }
+    }
+    // Research hook (in-loop learned prior, paper-style PnP): LKRL_INLOOP = comma list of step indices;
+    // before each listed step z = Prior(z) (the denoiser .bin, LKRL_DENOISER_BIN). LKRL_INLOOP_ID=1: hook
+    // runs (submit + read/write z) but leaves z unchanged, to check the hook itself.
+    if (!inloop_steps.empty()) {
+      const char* il = inloop_steps.c_str();
+      bool hit = false;
+      for (const char* p = il; *p;) { if (std::atoi(p) == int(si)) hit = true; while (*p >= '0' && *p <= '9') ++p; if (*p) ++p; }   // '6,9' or '6+9' (phone props: ',' splits)
+      if (hit && c == 'J' && unet_gpu && !std::getenv("LKRL_INLOOP_ID")) {
+        if (!unetX(inloop_mu, si)) return fail("inloop unet submit");
+      } else if (hit && c == 'J') {
+        if (!submit()) return fail("inloop submit");
+        gpu_->begin();
+        float* zm = static_cast<float*>(z.map);
+        if (!std::getenv("LKRL_INLOOP_ID")) {
+          PriorStats pst; std::string perr;
+          float* tgt = zm;
+          if (inloop_hqs) {   // HQS: x = Prior(z) into the pull target, z untouched
+            float* xs = static_cast<float*>(xsb.map);
+            std::memcpy(xs, zm, nHR * 4); tgt = xs;
+          }
+          // LKRL_INLOOP_CMD (research, Mac): external prior. z goes to $LKRL_INLOOP_IO.z (planar 3 x H x W
+          // float) + .meta ("H W a"), the command writes $LKRL_INLOOP_IO.x (same layout), read back as Prior(z).
+          if (unet_default) {   // UNet2x prior (lkrl_unet.cpp): LiteRT NPU, else CPU network
+            std::string dev;
+            const float ss = spv::UnetSigmaScale(prm.s, prm.noise_b);
+            // LKRL_UNET_IN_DUMP=<prefix> (research, with LKRL_UNET_HOST=1): the UNet's in-loop input z (planar 3 x H x W)
+            // + meta "H W noise_a sigma_scale step", for real-burst self-supervised fine-tuning (held-out frame loss).
+            if (const char* dp = std::getenv("LKRL_UNET_IN_DUMP")) {
+              const std::string b = std::string(dp) + ".s" + std::to_string(si);
+              if (FILE* f = std::fopen((b + ".z").c_str(), "wb")) { std::fwrite(tgt, 4, nHR, f); std::fclose(f); }
+              if (FILE* f = std::fopen((b + ".meta").c_str(), "w")) { std::fprintf(f, "%d %d %.9g %.6g %zu\n", int(H), int(W), prm.noise_a, ss, si); std::fclose(f); }
+            }
+            if (!UnetApply(prm.s, tgt, H, W, prm.noise_a, ss, &dev, &perr)) std::fprintf(stderr, "lkr-lite: inloop unet failed: %s\n", perr.c_str());
+            else if (inloop_hqs) static_cast<float*>(xsb.map)[nHR] = inloop_mu;
+            if (std::getenv("LKRL_INLOOP_LOG")) std::fprintf(stderr, "lkr-lite: inloop unet on %s\n", dev.c_str());
+          } else if (const char* cmd = std::getenv("LKRL_INLOOP_CMD")) {
+            const std::string io = std::getenv("LKRL_INLOOP_IO") ? std::getenv("LKRL_INLOOP_IO") : "/tmp/lkrl_inloop";
+            bool ok = false;
+            if (FILE* f = std::fopen((io + ".z").c_str(), "wb")) { std::fwrite(tgt, 4, nHR, f); std::fclose(f); }
+            if (FILE* f = std::fopen((io + ".meta").c_str(), "w")) { std::fprintf(f, "%d %d %.9g\n", int(H), int(W), prm.noise_a); std::fclose(f); }
+            if (std::system(cmd) == 0)
+              if (FILE* f = std::fopen((io + ".x").c_str(), "rb")) { ok = std::fread(tgt, 4, nHR, f) == nHR; std::fclose(f); }
+            if (!ok) std::fprintf(stderr, "lkr-lite: inloop cmd failed\n");
+            else if (inloop_hqs) static_cast<float*>(xsb.map)[nHR] = inloop_mu;
+          } else if (!PriorApply(tgt, H, W, prm.noise_a, nullptr, &pst, &perr, true))
+            std::fprintf(stderr, "lkr-lite: inloop prior failed: %s\n", perr.c_str());
+          else if (inloop_hqs) static_cast<float*>(xsb.map)[nHR] = inloop_mu;
+        }
+        if (std::getenv("LKRL_INLOOP_LOG")) std::fprintf(stderr, "lkr-lite: inloop prior before step %zu\n", si);
+      }
+    }
     if (c == 'J' || c == 'A') {
       // 'A': restart from the weighted aligned average z = U^T W y / U^T W 1 (shift-and-add: one
       // undamped Jacobi step from z = 0) -- every frame averaged instead of the reference start.
@@ -1089,7 +1725,8 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
                                   1.1f * *std::min_element(prm.exposure.begin(), prm.exposure.end());
       static const bool rescue_ne = !(std::getenv("LKRL_RESCUE_NE") && std::atoi(std::getenv("LKRL_RESCUE_NE")) == 0);
       static const bool ne_inc = !(std::getenv("LKRL_NE_DELTA") && std::atoi(std::getenv("LKRL_NE_DELTA")) == 0);
-      const bool rescue_now = rescue && !rescued && lkw && !dense_path && !bracket && K >= 6;
+      // Learned rejection (LKRL_WNET) replaces the rescue: the oracle bound is best without it (2026-12-05).
+      const bool rescue_now = rescue && (!wnet_file || wnet_rescue) && !rescued && lkw && !dense_path && !bracket && K >= 6;
       const bool rne = ne && rescue_ne;
       // Without HDR the weight-1 merge's weights are the validity itself (wvalid of 1 = vm): the NE sums read vm,
       // LK-R's weights stay in wl (rescue_apply updates them in place), the delta scatter's old weights are vm.
@@ -1475,6 +2112,14 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
       return fail("schedule: only J, A and G");
     }
   }
+  if (hqs_on) hqsPull();   // after the last data step
+  // Final x (paper-style output = the prior's image): LKRL_UNET_FINAL=1, one more UNet pass, z replaced by x
+  // (mu 1e6 in hqs.comp). Off: 2026-12-05 foliage 36.57 -> 36.32 dB with it (z after the last pull is better).
+  if (unet_gpu && hqs_on && std::getenv("LKRL_UNET_FINAL") && std::getenv("LKRL_UNET_FINAL")[0] == '1') {
+    hqs_after = true;
+    if (!unetX(1e6f, sched.size())) return fail("final unet submit");
+    hqsPull();
+  }
   // Edge position correction after the fit (LKRL_ESHIFT = strength, LKRL_ESHT = contrast in
   // sigmas; prototype 2026-11-17): edgeshift.comp.
   static const float es_s = std::getenv("LKRL_ESHIFT") ? float(std::atof(std::getenv("LKRL_ESHIFT"))) : 0.0f;
@@ -1766,6 +2411,33 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
         for (int c = 0; c < 3; ++c) zo[c * HWp + q] = std::max(zo[c * HWp + q], st * v * prm.wb[1] / std::max(prm.wb[c], 1e-3f));
       }
   }
+  // HDR bracket, physical lower bound on the SOLVED image (2026-12-04): where the reference clipped, the
+  // scene is at least the bound (reference clip, or a clipped shorter frame's clip). The solve fits the
+  // -6 EV frame's samples there, whose noise is ~64x in reference units: night lamps came out with black
+  // holes. Lift a pixel whose brightest plane is under the bound of its nearest LR sample (min over the
+  // 2 x 2 LR neighbourhood: edges keep their own value), all planes scaled together (keeps lamp colour).
+  if (!hdr_lower.empty() && !hdr_fill_off) {
+    const size_t HWp = size_t(H) * W;
+    float* zo = z_out->data();
+    size_t lifted = 0, nb = 0;
+    for (float v : hdr_lower) nb += v > 0.0f;
+    if (std::getenv("LKRL_HDR_LB_LOG")) std::fprintf(stderr, "hdr lower bound: %zu LR samples bounded\n", nb);
+    for (int Y = 0; Y < H; ++Y)
+      for (int X = 0; X < W; ++X) {
+        const int y0 = std::clamp(int((Y + 0.5f) / s - 0.5f), 0, h - 1), x0 = std::clamp(int((X + 0.5f) / s - 0.5f), 0, w - 1);
+        const int y1 = std::min(y0 + 1, h - 1), x1 = std::min(x0 + 1, w - 1);
+        const float lb = std::min({hdr_lower[size_t(y0) * w + x0], hdr_lower[size_t(y0) * w + x1],
+                                   hdr_lower[size_t(y1) * w + x0], hdr_lower[size_t(y1) * w + x1]});
+        if (lb <= 0.0f) continue;
+        const size_t q = size_t(Y) * W + X;
+        const float zmax = std::max({zo[q], zo[HWp + q], zo[2 * HWp + q]});
+        if (zmax >= lb) continue;
+        const float g = zmax > 1e-6f ? lb / zmax : 0.0f;
+        for (int c = 0; c < 3; ++c) zo[c * HWp + q] = g > 0.0f ? zo[c * HWp + q] * g : lb;
+        ++lifted;
+      }
+    if (std::getenv("LKRL_HDR_LB_LOG")) std::fprintf(stderr, "hdr lower bound: lifted %zu px\n", lifted);
+  }
   if (!zavg.empty()) {   // luma of the fit (z), chroma (wb-space R-Y, B-Y) of the average
     const size_t HW = size_t(H) * W;
     const float* wb = prm.wb;
@@ -1942,6 +2614,51 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
         continue;
       }
       (*noise_scale)[i] = std::min(std::sqrt(std::max(0.8f / std::max(rho, 1e-3f), 1.0f)), std::sqrt(float(K)));
+    }
+  }
+  // HDR bracket deringing (2026-12-06): at a recovered lamp edge the step is ~25x the reference clip, and the fit
+  // undershoots one pixel outside it to ~0 (a black dotted outline round the bulbs in an editor, Hdr.zip). The
+  // shift-and-add average does not ring: next to such an edge (5 x 5 max of the average > 4 x the reference
+  // clip) no pixel goes below the darkest average pixel of its 3 x 3. Normal merges are unchanged.
+  static const bool hdr_dering_off = std::getenv("LKRL_HDR_DERING") && std::getenv("LKRL_HDR_DERING")[0] == '0';
+  if (z_out && !hdr_lower.empty() && !hdr_dering_off) {
+    const float* av = (gpu_hyb && hyb_done) ? zavgB.as<float>() : (zavg.size() == nHR ? zavg.data() : nullptr);
+    if (av) {
+      float emin = 1.0f;
+      for (float v : prm.exposure) emin = std::min(emin, std::max(v, 1e-3f));
+      const float edge = 4.0f * HalfRound(prm.clip) * emin;
+      const size_t HWp = size_t(H) * W;
+      std::vector<float> amax(HWp), tmp(HWp);
+      for (size_t q = 0; q < HWp; ++q) amax[q] = std::max({av[q], av[HWp + q], av[2 * HWp + q]});
+      for (int pass = 0; pass < 2; ++pass) {   // separable 5 x 5 max
+        for (int Y = 0; Y < H; ++Y)
+          for (int X = 0; X < W; ++X) {
+            float m = 0.0f;
+            for (int d = -2; d <= 2; ++d) {
+              const int YY = pass ? std::clamp(Y + d, 0, H - 1) : Y, XX = pass ? X : std::clamp(X + d, 0, W - 1);
+              m = std::max(m, amax[size_t(YY) * W + XX]);
+            }
+            tmp[size_t(Y) * W + X] = m;
+          }
+        amax.swap(tmp);
+      }
+      float* zo = z_out->data();
+      size_t fixed = 0;
+      for (int Y = 0; Y < H; ++Y)
+        for (int X = 0; X < W; ++X) {
+          const size_t q = size_t(Y) * W + X;
+          if (amax[q] <= edge) continue;
+          for (int c = 0; c < 3; ++c) {
+            const float* ac = av + c * HWp;
+            float lo = ac[q];
+            for (int dy = -1; dy <= 1; ++dy)
+              for (int dx = -1; dx <= 1; ++dx)
+                lo = std::min(lo, ac[size_t(std::clamp(Y + dy, 0, H - 1)) * W + std::clamp(X + dx, 0, W - 1)]);
+            lo = std::max(lo, 0.0f);
+            if (zo[c * HWp + q] < lo) { zo[c * HWp + q] = lo; ++fixed; }
+          }
+        }
+      if (std::getenv("LKRL_HDR_LB_LOG")) std::fprintf(stderr, "hdr dering: %zu samples raised\n", fixed);
     }
   }
   if (z_out) trace("final-z.f32", z_out->data(), nHR * 4);   // BM3D-lite prototype input

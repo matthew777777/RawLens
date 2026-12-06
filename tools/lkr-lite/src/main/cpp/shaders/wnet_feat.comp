@@ -1,0 +1,31 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-License-Identifier: Apache-2.0
+// Learned rejection (2026-12-05) input features per LR sample (frame k, K x h x w stacked), as research
+// trace_all.py: log1p(r^2 / var), LK-R's hand weight, log1p(same-colour gradient^2 / var), validity, is-reference;
+// var = a y + b. Output: one fp16 channel block (unet_conv.comp layout: 5 channels + 3 zero) per sample.
+#include "lite_common.glsl"
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer R { float r[]; };
+layout(std430, binding = 1) readonly buffer VM { float vm[]; };
+layout(std430, binding = 2) readonly buffer WL { float wl[]; };
+layout(std430, binding = 3) readonly buffer Y { uint yh[]; };
+layout(std430, binding = 4) writeonly buffer F { uint f[]; };
+
+float yv(int i) { uint u = yh[i >> 1]; return unpackHalf2x16(u)[i & 1]; }
+
+void main() {
+  int i = int(gl_GlobalInvocationID.x), n1 = pc.h * pc.w;
+  if (i >= pc.K * n1) return;
+  int k = i / n1, j = i - k * n1, y = j / pc.w, x = j - y * pc.w, o = k * n1;
+  float yy = yv(i), var = max(pc.a * max(yy, 0.0) + pc.b, 1e-12);
+  float gx = yv(o + y * pc.w + min(x + 2, pc.w - 1)) - yv(o + y * pc.w + max(x - 2, 0));
+  float gy = yv(o + min(y + 2, pc.h - 1) * pc.w + x) - yv(o + max(y - 2, 0) * pc.w + x);
+  float v = vm[i];
+  float f0 = v > 0.0 ? log(1.0 + r[i] * r[i] / var) : 0.0;
+  float f2 = log(1.0 + 0.5 * (gx * gx + gy * gy) / var);
+  f[i * 4 + 0] = packHalf2x16(vec2(f0, wl[i]));
+  f[i * 4 + 1] = packHalf2x16(vec2(f2, v));
+  f[i * 4 + 2] = packHalf2x16(vec2(k == 0 ? 1.0 : 0.0, 0.0));
+  f[i * 4 + 3] = 0u;
+}

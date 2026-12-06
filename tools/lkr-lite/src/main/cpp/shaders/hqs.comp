@@ -1,0 +1,22 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-License-Identifier: Apache-2.0
+// HQS coupling (research 2026-12-04, Lecouat 2021 x/z split): after a data step, pull z toward the prior image x.
+// For one Jacobi step with divisor c (coverage) the coupled step z - (g + mu (z - x)) / (c + mu) equals
+// (c * z_step + mu * x) / (c + mu), so the pull is a per-pixel blend after any update path (zupd or cdupd).
+// xs[0 .. 3HW-1] = x (planar RGB), xs[3HW] = mu (coverage units).
+#include "lite_common.glsl"
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) buffer Z { float z[]; };
+layout(std430, binding = 1) readonly buffer COV { int cov[]; };
+layout(std430, binding = 2) readonly buffer XS { float xs[]; };
+
+void main() {
+  int n = 3 * pc.H * pc.W;
+  int i = int(gl_GlobalInvocationID.x);
+  if (i >= n) return;
+  float mu = xs[n];
+  if (mu <= 0.0) return;
+  float c = max(float(cov[i]) / pc.dscale, 0.0);
+  z[i] = (c * z[i] + mu * xs[i]) / (c + mu);
+}

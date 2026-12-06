@@ -67,6 +67,9 @@ class Gpu {
   // HOST_CACHED memory type. Device-local host-visible memory is uncached for
   // the CPU on Mali, where CPU reads are an order of magnitude slower.
   Buffer alloc(size_t bytes, bool host_read = false);
+  // Android: a storage buffer on an AHardwareBuffer (BLOB) shared with another device (LiteRT NPU, zero copy).
+  // Empty Buffer when the device lacks VK_ANDROID_external_memory_android_hardware_buffer. free() releases it.
+  Buffer importAhwb(void* ahardware_buffer, size_t bytes);
   void free(Buffer& b);
 
   Pipeline pipeline(const uint32_t* spv, size_t spv_bytes, uint32_t nbind, uint32_t push_bytes);
