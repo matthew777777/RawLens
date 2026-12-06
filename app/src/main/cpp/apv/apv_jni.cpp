@@ -27,6 +27,11 @@
 
 namespace {
 
+// CPU-reference verification (start-up synthetic frame + every kCheckEvery
+// frames during recording). Off: it costs a full CPU encode per check, which
+// competes with the recorder. Set true to re-validate a new GPU or shader change.
+constexpr bool kSelfCheck = false;
+
 // Two encoder instances: the recorder's two copy workers encode in parallel
 // (upload, GPU and readback of one frame overlap the other) instead of
 // serialising on one encoder and its per-frame GPU wait.
@@ -40,6 +45,7 @@ struct Handle {
     int slots = 0;
     std::atomic<uint32_t> next{0};
     int width = 0, height = 0;
+    bool chroma422 = false;  // P210 staging: one UV row per luma row
     std::mutex statMu;
     double gpuMs = 0, wallMs = 0;
     // per-window stage sums/max (ms), reset by nativeTimes: slot wait,
@@ -63,15 +69,17 @@ void raise(JNIEnv* env, const std::string& msg) {
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_matthew_rawlens_ApvVideoEncoder_nativeCreate(JNIEnv* env, jclass, jobject assets, jint width,
-                                                      jint height) {
-    static const char* kNames[apv::kShaderCount] = {"dct_quant_p010", "entropy_count", "layout",
-                                                    "entropy_write", "entropy_zero"};
+                                                      jint height, jboolean chroma422) {
+    const bool c422 = chroma422 == JNI_TRUE;
+    const char* kNames[apv::kShaderCount] = {c422 ? "dct_quant_p210" : "dct_quant_p010", "entropy_count",
+                                             "layout", "entropy_write", "entropy_zero"};
     AAssetManager* mgr = AAssetManager_fromJava(env, assets);
     std::vector<uint32_t> code[apv::kShaderCount];
     apv::EncoderConfig cfg;
     cfg.width = width;
     cfg.height = height;
     cfg.p010 = true;
+    cfg.chroma422 = c422;
     for (int i = 0; i < apv::kShaderCount; ++i) {
         const std::string name = std::string("spirv/apv/") + kNames[i] + ".spv";
         AAsset* a = mgr ? AAssetManager_open(mgr, name.c_str(), AASSET_MODE_BUFFER) : nullptr;
@@ -98,8 +106,9 @@ Java_com_matthew_rawlens_ApvVideoEncoder_nativeCreate(JNIEnv* env, jclass, jobje
     // Start-up self-test: a synthetic P010 frame (gradients + noise, edges,
     // flat areas) must encode byte-identical to the CPU reference on this GPU,
     // else the take fails loudly instead of recording an undecodable file.
-    {
-        std::vector<uint16_t> syn(size_t(width) * height * 3 / 2);
+    if (kSelfCheck) {
+        const int uvRows = c422 ? height : height / 2;
+        std::vector<uint16_t> syn(size_t(width) * (height + uvRows));
         uint32_t rng = 0x12345678u;
         for (int y = 0; y < height; ++y)
             for (int x = 0; x < width; ++x) {
@@ -107,10 +116,10 @@ Java_com_matthew_rawlens_ApvVideoEncoder_nativeCreate(JNIEnv* env, jclass, jobje
                 int v = ((x * 3 + y * 2) & 1023) / 2 + int(rng >> 24) % 97 + ((x / 64 + y / 64) & 1) * 300;
                 syn[size_t(y) * width + x] = uint16_t(std::min(1023, std::max(0, v)) << 6);
             }
-        for (int y = 0; y < height / 2; ++y)
+        for (int y = 0; y < uvRows; ++y)
             for (int x = 0; x < width; ++x) {
                 rng = rng * 1664525u + 1013904223u;
-                int v = 512 + ((x & 1) ? (y - height / 4) : (x / 2 - width / 4)) / 4 + int(rng >> 25) % 31 - 15;
+                int v = 512 + ((x & 1) ? (y - uvRows / 2) : (x / 2 - width / 4)) / 4 + int(rng >> 25) % 31 - 15;
                 syn[size_t(width) * height + size_t(y) * width + x] = uint16_t(std::min(1023, std::max(0, v)) << 6);
             }
         const uint8_t* yb = reinterpret_cast<const uint8_t*>(syn.data());
@@ -118,7 +127,7 @@ Java_com_matthew_rawlens_ApvVideoEncoder_nativeCreate(JNIEnv* env, jclass, jobje
         std::vector<uint8_t> au;
         apv::EncodeTimes tt;
         bool ok = enc->encode(26, au, &tt, &err);
-        std::string line = ok ? apv::selfCheckP010(syn.data(), width, height, 26, au, &ok) : "encode failed: " + err;
+        std::string line = ok ? apv::selfCheckP010(syn.data(), width, height, 26, au, c422, &ok) : "encode failed: " + err;
         if (!ok) {
             LOGW("APV GPU self-test FAILED on %s: %s", enc->deviceName(), line.c_str());
             std::string dev = enc->deviceName();
@@ -140,7 +149,9 @@ Java_com_matthew_rawlens_ApvVideoEncoder_nativeCreate(JNIEnv* env, jclass, jobje
     }
     h->width = width;
     h->height = height;
-    LOGI("APV encoder %dx%d on %s, %d in flight", width, height, enc->deviceName(), h->slots);
+    h->chroma422 = c422;
+    LOGI("APV encoder %dx%d %s on %s, %d in flight", width, height, c422 ? "4:2:2 (P210)" : "4:2:0 (P010)",
+         enc->deviceName(), h->slots);
     return reinterpret_cast<jlong>(h);
 }
 
@@ -158,7 +169,8 @@ Java_com_matthew_rawlens_ApvVideoEncoder_nativeEncode(JNIEnv* env, jclass, jlong
     if (!src || !dst || yStrideB < h->width * 2 || uvStrideB < h->width * 2) return -1;
     AHardwareBuffer_Desc desc{};
     AHardwareBuffer_describe(src, &desc);
-    const uint64_t need = uint64_t(yStrideB) * h->height + uint64_t(uvStrideB) * ((h->height + 1) / 2);
+    const int uvRows = h->chroma422 ? h->height : (h->height + 1) / 2;
+    const uint64_t need = uint64_t(yStrideB) * h->height + uint64_t(uvStrideB) * uvRows;
     if (desc.format != AHARDWAREBUFFER_FORMAT_BLOB || desc.width < need) return -1;
     using clk = std::chrono::steady_clock;
     auto ms = [](clk::time_point a, clk::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
@@ -179,7 +191,7 @@ Java_com_matthew_rawlens_ApvVideoEncoder_nativeEncode(JNIEnv* env, jclass, jlong
     const auto tB = clk::now();
     constexpr uint32_t kCheckEvery = 300;
     const uint32_t fno = h->encoded.fetch_add(1);
-    bool doCheck = fno % kCheckEvery == 0 && !h->checking.exchange(true);
+    bool doCheck = kSelfCheck && fno % kCheckEvery == 0 && !h->checking.exchange(true);
     std::vector<uint16_t> checkIn;
     void* ptr = nullptr;
     if (AHardwareBuffer_lock(src, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, -1, nullptr, &ptr) != 0 || !ptr) {
@@ -190,10 +202,10 @@ Java_com_matthew_rawlens_ApvVideoEncoder_nativeEncode(JNIEnv* env, jclass, jlong
     sl->enc->uploadP010(y, size_t(yStrideB), y + size_t(yStrideB) * h->height, size_t(uvStrideB));
     if (doCheck) {
         const int W = h->width, H = h->height;
-        checkIn.resize(size_t(W) * H * 3 / 2);
+        checkIn.resize(size_t(W) * (H + uvRows));
         for (int r = 0; r < H; ++r) memcpy(&checkIn[size_t(r) * W], y + size_t(r) * yStrideB, size_t(W) * 2);
         const uint8_t* uv = y + size_t(yStrideB) * H;
-        for (int r = 0; r < H / 2; ++r)
+        for (int r = 0; r < uvRows; ++r)
             memcpy(&checkIn[size_t(W) * H + size_t(r) * W], uv + size_t(r) * uvStrideB, size_t(W) * 2);
     }
     AHardwareBuffer_unlock(src, nullptr);
@@ -211,9 +223,10 @@ Java_com_matthew_rawlens_ApvVideoEncoder_nativeEncode(JNIEnv* env, jclass, jlong
         const int W = h->width, H = h->height;
         Handle* hh = h;
         // Handle outlives takes in practice; checks use only copies + atomics.
-        std::thread([hh, W, H, qp, fno, in = std::move(checkIn), gpuAu = std::move(gpuAu)]() {
+        const bool c422 = h->chroma422;
+        std::thread([hh, W, H, qp, fno, c422, in = std::move(checkIn), gpuAu = std::move(gpuAu)]() {
             bool ok = false;
-            std::string line = apv::selfCheckP010(in.data(), W, H, qp, gpuAu, &ok);
+            std::string line = apv::selfCheckP010(in.data(), W, H, qp, gpuAu, c422, &ok);
             const int run = ++hh->checksRun, bad = ok ? hh->checksFailed.load() : ++hh->checksFailed;
             if (ok) LOGI("APV selfcheck frame %u (%d/%d bad): %s", fno, bad, run, line.c_str());
             else LOGW("APV selfcheck frame %u (%d/%d bad): %s", fno, bad, run, line.c_str());

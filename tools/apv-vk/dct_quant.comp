@@ -30,6 +30,8 @@ layout(push_constant) uniform PC {
     // -DINPUT_P010 only: camera P010 (Y rows + interleaved UV rows at half
     // height, 10 bits in the high bits). Rows past frameH replicate the last
     // row (MB padding); chroma rows are repeated (4:2:0 -> 4:2:2).
+    // -DINPUT_P210 (with INPUT_P010): one interleaved UV row per luma row
+    // (true 4:2:2 from the record shader); no repetition.
     uint yStride4, uvStride4, uvOff4, frameH;
 } pc;
 
@@ -64,7 +66,11 @@ void loadRow(uvec4 w, out int s[8]) {
 void fetchRow(uint ry, uint bx, out int s[8]) {
     uint y = min(ry, pc.frameH - 1u);
     if (pc.comp == 0u) { loadRow(src4[y * pc.yStride4 + bx], s); return; }
+#ifdef INPUT_P210
+    uint base = pc.uvOff4 + y * pc.uvStride4 + bx * 2u;
+#else
     uint base = pc.uvOff4 + (y >> 1) * pc.uvStride4 + bx * 2u;
+#endif
     uvec4 a = (src4[base] >> 6) & uvec4(0x03FF03FFu), b = (src4[base + 1u] >> 6) & uvec4(0x03FF03FFu);
     uint sh = pc.comp == 1u ? 0u : 16u;   // U low half, V high half
     s[0] = int((a.x >> sh) & 0x3FFu) - 512; s[1] = int((a.y >> sh) & 0x3FFu) - 512;

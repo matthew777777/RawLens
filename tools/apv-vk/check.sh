@@ -32,3 +32,12 @@ cmp "$out/vk_p010.apv" "$out/ref_p010.apv"
 ffmpeg -v error -y -i "$out/vk_p010.apv" -f rawvideo -pix_fmt yuv422p10le "$out/dec_p010.yuv"
 cmp "$out/dec_p010.yuv" "$out/rec_p010.yuv"
 echo "p010 input: GPU == CPU, ffmpeg decode bit-exact"
+# true 4:2:2 semi-planar input (APV takes: record shader writes one UV row per luma row)
+ffmpeg -v error -y -f lavfi -i "testsrc2=size=1920x${H}:rate=30" -frames:v 2 \
+  -pix_fmt p210le -f rawvideo "$out/in_p210.yuv"
+"$out/apv_ref" "$out/in_p210.yuv" 1920 $H 2 24 "$out/ref_p210.apv" "$out/rec_p210.yuv" p210
+"$out/apv_vk" "$out/in_p210.yuv" 1920 $H 2 24 "$out/vk_p210.apv" "$out" 1 p210
+cmp "$out/vk_p210.apv" "$out/ref_p210.apv"
+ffmpeg -v error -y -i "$out/vk_p210.apv" -f rawvideo -pix_fmt yuv422p10le "$out/dec_p210.yuv"
+cmp "$out/dec_p210.yuv" "$out/rec_p210.yuv"
+echo "p210 input: GPU == CPU, ffmpeg decode bit-exact"

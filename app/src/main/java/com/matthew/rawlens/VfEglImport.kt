@@ -114,6 +114,9 @@ internal object VfEglImport {
     /** Linear BLOB staging: strides width*2, UV offset width*height*2. */
     external fun createLinearP010(width: Int, height: Int): HardwareBuffer?
 
+    /** Linear BLOB P210 staging (true 4:2:2): Y then one interleaved UV row per luma row, width*height*4 bytes. */
+    external fun createLinearP210(width: Int, height: Int): HardwareBuffer?
+
     /** [yStrideBytes, uvStrideBytes, 0] from the allocator; null on failure. */
     external fun describeP010(buffer: HardwareBuffer): IntArray?
 
