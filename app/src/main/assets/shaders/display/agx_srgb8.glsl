@@ -223,12 +223,22 @@ void main() {
     highp ivec2 scenePixel = pixel;
     if (EFFECTIVE_GAINMAP_ONLY != 0) {
         if (any(greaterThanEqual(pixel, u_gainmap_size))) return;
-        // The platform permits smaller gainmaps. Center-sample each 4x4 source region.
+        // The platform permits smaller gainmaps: one texel per 4x4 source region (box mean below).
         scenePixel = min(pixel * 4 + ivec2(2), u_size - ivec2(1));
     } else if (any(greaterThanEqual(pixel, u_size))) {
         return;
     }
     highp vec4 sceneSample = imageLoad(img_scene, scenePixel);
+    if (EFFECTIVE_GAINMAP_ONLY != 0) {
+        // Gain-map texel from the 4 x 4 box mean of the scene (2026-12-06), one tone-map per texel as before.
+        // The single centre sample aliased noise and fine highlight detail into 4 px blocks: the 'pixelated'
+        // Ultra HDR a tester saw on LK-R merges.
+        highp vec3 sum = vec3(0.0);
+        for (int dy = 0; dy < 4; ++dy)
+            for (int dx = 0; dx < 4; ++dx)
+                sum += imageLoad(img_scene, min(pixel * 4 + ivec2(dx, dy), u_size - ivec2(1))).rgb;
+        sceneSample.rgb = sum * (1.0 / 16.0);
+    }
     highp vec3 sceneAcescg = sceneSample.rgb;
     ivec2 gainPixel = pixel;
     bool writeGain = EFFECTIVE_WRITE_GAINMAP != 0 && EFFECTIVE_GAINMAP_ONLY != 0;
