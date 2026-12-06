@@ -79,6 +79,9 @@ and "rawr Hexadeca" sections below. In addition:
   `5bb9cf47fa9313abb00f1eb594b647e0553fd866`), the RAW ZSL lifecycle (`capture/CaptureController.java`,
   `control/Gyro.java`), and the learned noise model idea (`cpp/noise/noise_model.h`, after
   NoiseModeler/DynamicNoise).
+- Quad Resolution RAW route (`QualcommQuadRes.kt`) follows PhotonCamera's Quad Res path at `dev`
+  commit `b2eff82` (`capture/CaptureController.java` size lookup and session type,
+  `api/VendorTagUtils.java` tunable keys); the OnePlus 13 values come from a user's settings.
 - The FlowNet-v2/NCNN bracket alignment that was once vendored from PhotonCamera has been removed.
 
 ## RawTherapee

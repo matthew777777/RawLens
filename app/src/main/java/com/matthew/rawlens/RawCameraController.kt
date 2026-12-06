@@ -1834,7 +1834,7 @@ class RawCameraController(
         val plan = chooseSessionPerformancePlan(device, preview, raw, callback)
         lastSessionPlanLabel = plan.label
         val lensMode = runCatching { vendorKeys(selectedCameraId).operatingMode }.getOrDefault(0)
-        val opmode = if (xiaomiRaw50Session) XiaomiUltraRaw50.sessionMode(lensMode) else lensMode
+        val opmode = fullSizeSessionMode(lensMode)
         val builtReport = lastVendorSessionReport ?: VendorKeyApplyReport(emptyList(), emptyList())
         val vivoStream = vivoUltraStream()
         if (vivoStream != null && (plan.configuration.sessionParameters == null ||
@@ -5820,6 +5820,7 @@ class RawCameraController(
         clampControlsToCamera()
         refreshCaptureExposureMode(
             restartCamera = XiaomiUltraRaw50.enabled(context) || OppoNativeFullRes.enabled(context) ||
+                QualcommQuadRes.enabled(context) ||
                 customRawReaderSize() != null || photoLens() != null
         )
     }
@@ -6025,7 +6026,7 @@ class RawCameraController(
             return false
         }
         if (VendorKeyApply.fingerprint(profile.sessionEntries()) != (vendorSessionFingerprint ?: "")) return true
-        val requestedMode = if (xiaomiRaw50Session) XiaomiUltraRaw50.sessionMode(profile.operatingMode) else profile.operatingMode
+        val requestedMode = fullSizeSessionMode(profile.operatingMode)
         return requestedMode != (vendorSessionOpmode ?: 0) || profile.rawPreviewFps != vendorSessionRawFps
     }
 
@@ -6090,10 +6091,34 @@ class RawCameraController(
             return
         }
         OppoNativeFullRes.setEnabled(context, enabled)
+        if (enabled) QualcommQuadRes.setEnabled(context, false)
         // The hidden telephotos are listed only to the whitelisted package; drive the spoof with it.
         PackageSpoof.setPackageName(context, if (enabled) OppoNativeFullRes.TELE_PACKAGE else "")
         ladder.reset()
         restartCameraForConfigurationChange()
+    }
+
+    /** PhotonCamera-style Quad Res; exclusive with the engineer-mode route (different HAL modes). */
+    internal fun setQualcommQuadResEnabled(enabled: Boolean) {
+        if (!isOnCameraThread()) {
+            cameraHandler.post { setQualcommQuadResEnabled(enabled) }
+            return
+        }
+        QualcommQuadRes.setEnabled(context, enabled)
+        if (enabled) {
+            OppoNativeFullRes.setEnabled(context, false)
+            // Drop the spoof the engineer-mode route set; a user's own package stays.
+            if (PackageSpoof.packageName(context) == OppoNativeFullRes.TELE_PACKAGE) PackageSpoof.setPackageName(context, "")
+        }
+        ladder.reset()
+        restartCameraForConfigurationChange()
+    }
+
+    /** Session mode of a full-size RAW session: Quad Res's 32777, the 14 Ultra's 36890, else the lens's. */
+    private fun fullSizeSessionMode(lensMode: Int): Int = when {
+        !xiaomiRaw50Session -> lensMode
+        QualcommQuadRes.enabled(context) -> QualcommQuadRes.sessionMode(lensMode)
+        else -> XiaomiUltraRaw50.sessionMode(lensMode)
     }
 
     internal fun customRawReaderSizeSetting(): String? =
@@ -9693,6 +9718,8 @@ class RawCameraController(
     /** [profile] plus the keys a full-size vivo route needs; the user's own keys win. */
     private fun fullSizeVendorKeys(profile: VendorKeyProfile): VendorKeyProfile {
         val photo = photoStream
+        // OPPO/OnePlus/realme Quad Res (PhotonCamera): Qualcomm IdealRAW/XCFA request keys.
+        if (QualcommQuadRes.enabled(context) && xiaomiRaw50Session) return profile.mergedWith(QualcommQuadRes.keys)
         // OPPO/OnePlus/realme: the engineer-camera NoRemosaic mode key (session + request scopes).
         if (OppoNativeFullRes.enabled(context) && rawStillOnlySession) {
             val oppo = OppoNativeFullRes.requestKeys(selectedCameraId, vendorKeyCharacteristics)
@@ -10021,6 +10048,7 @@ class RawCameraController(
     ): Size? = when {
         photoControlsBeforeVideo != null -> null
         XiaomiUltraRaw50.enabled(context) -> XiaomiUltraRaw50.size(characteristics, map)
+        QualcommQuadRes.enabled(context) -> QualcommQuadRes.size(characteristics, map)
         // OPPO/OnePlus/realme NoRemosaic full-size RAW reuses the Xiaomi full-size reader path.
         OppoNativeFullRes.enabled(context) &&
             OppoNativeFullRes.mode(selectedCameraId, characteristics) >= 0 ->
@@ -10065,7 +10093,7 @@ class RawCameraController(
         // 14 Ultra logcats: full-size RAW bound to a sensor of logical camera 0 kills the HAL on the
         // first preview frame; the lenses opened directly run.
         val fullSize = photoControlsBeforeVideo == null && (XiaomiUltraRaw50.enabled(context) ||
-            OppoNativeFullRes.enabled(context) || photoLens() != null ||
+            OppoNativeFullRes.enabled(context) || QualcommQuadRes.enabled(context) || photoLens() != null ||
             customRawReaderSize()?.let { it.width.toLong() * it.height >= 47_000_000L } == true)
         val composite = sensorId != route.identity
         if (composite && !(fullSize && (XiaomiUltraRaw50.supported() || OppoNativeFullRes.supported()))) return route
