@@ -95,12 +95,14 @@ class ApvVideoEncoder private constructor(
 
 /** Encoded-video codec (Settings → Video). HEVC stays the default. */
 enum class VideoCodec(val label: String) {
-    HEVC("HEVC"),
+    HEVC("HEVC (hardware)"),
+    /** Hardware H.264/AVC, always 8-bit (BT.709 SDR); widest compatibility. */
+    H264("H.264 8-bit (hardware)"),
     APV("APV 4:2:2 10-bit"),
     /** Android 16+ platform APV encoder (software c2.android.apv.encoder on most phones). */
     APV_ANDROID("APV 10-bit (Android encoder)");
 
-    val isApv get() = this != HEVC
+    val isApv get() = this == APV || this == APV_ANDROID
 
     companion object {
         fun fromPreference(value: String?): VideoCodec = entries.firstOrNull { it.name == value } ?: HEVC

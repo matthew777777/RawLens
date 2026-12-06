@@ -680,6 +680,18 @@ class EncodedVideoRecorder internal constructor(
         }
         resetTakeState(output)
         val geometry = resolveGeometry()
+        // Never encode wider than the sensor crop. A crop narrower than the
+        // request (8 MP ultrawide 3264x1836 vs 4K) has no detail to fill it
+        // and runs the generic per-pixel upscale shader: on the Mali-G615
+        // that took ~21 fps and kept the HIGH-priority record queue saturated,
+        // which starved the UI renderer and froze the app. Step down to the
+        // largest ladder rung that fits the crop instead.
+        EncodedVideoProbe.ENCODE_LADDER.firstOrNull { it.width <= geometry.crop.width }
+            ?.takeIf { geometry.crop.width < width && it.width < width }
+            ?.let {
+                Log.i(TAG, "encode ${width}w > crop ${geometry.crop.width}w; capped to ${it.width}w")
+                width = it.width
+            }
         VfVulkan.setRecordSessionNative(true)
         gpuSessionPinned = true
         initGpuStages(geometry.crop, geometry.preferMhc)
@@ -993,13 +1005,21 @@ class EncodedVideoRecorder internal constructor(
         // final gate.
         val gate = cropRect ?: error("geometry not resolved")
         height = EncodedVideoLadder.encodedVideoHeight(width, recordingCrop, gate.width, gate.height)
-        bitrate = EncodedVideoProbe.clampedBitrate(bitrate, EncodedVideoProbe.maxBitrateMbps)
+        bitrate = EncodedVideoProbe.clampedBitrate(bitrate,
+            if (masterBitrate) maxOf(EncodedVideoProbe.maxBitrateMbps, EncodedVideoProbe.MASTER_MAX_MBPS)
+            else EncodedVideoProbe.maxBitrateMbps)
+        if (masterBitrate) Log.i(TAG, "HEVC Master bitrate ${bitrate / 1_000_000} Mbps " +
+            "(advertised cap ${EncodedVideoProbe.maxBitrateMbps})")
         val writerAllowed = EncodedVideoProbe.writerPathAvailable()
         val tried = ArrayList<String>()
         var mc: MediaCodec? = null
         var codecName = ""
         var inputMode = EncodedVideoProbe.EncoderInputMode.DIRECT_P010
-        for (candidate in EncodedVideoProbe.encodeCandidates(width, height)) {
+        var encoderStarted = false
+        val avc = videoCodec == VideoCodec.H264
+        val want8 = avc || force8Bit
+        if (want8) tried += "user chose ${if (avc) "H.264" else "HEVC"} 8-bit"
+        for (candidate in if (want8) emptyList() else EncodedVideoProbe.encodeCandidates(width, height)) {
             val cw = candidate.width
             val ch = candidate.height
             val colors = outputProfile.targetColors()
@@ -1028,6 +1048,12 @@ class EncodedVideoRecorder internal constructor(
                         ),
                         null, null, MediaCodec.CONFIGURE_FLAG_ENCODE
                     )
+                    // Some Qualcomm drivers (ASUS AI2202, c2.qti.hevc) accept
+                    // the P010 configure but fail start() with NO_MEMORY
+                    // ("Converter init failed"): start here so that refusal
+                    // also falls through to the Surface/ImageWriter path.
+                    configured.start()
+                    encoderStarted = true
                     directOk = true
                 } catch (e: Exception) {
                     tried += "$directTry@${cw}x$ch direct-P010: ${e.message}"
@@ -1125,15 +1151,18 @@ class EncodedVideoRecorder internal constructor(
             for (candidate in EncodedVideoProbe.encodeCandidates(width, height)) {
                 val cw = candidate.width
                 val ch = candidate.height
-                val name = EncodedVideoProbe.preferredMain8EncoderAt(cw, ch, fps)
+                val name = if (avc) EncodedVideoProbe.preferredAvcEncoderAt(cw, ch, fps)
+                    else EncodedVideoProbe.preferredMain8EncoderAt(cw, ch, fps)
                 if (name == null) {
-                    tried += "${cw}x$ch@${fps}fps: no HW Main encoder"
+                    tried += "${cw}x$ch@${fps}fps: no HW ${if (avc) "H.264" else "Main"} encoder"
                     continue
                 }
                 val colors = outputProfile.targetColors()
                     .copy(
+                        mime = if (avc) MediaFormat.MIMETYPE_VIDEO_AVC else EncodedVideoProbe.MIME,
                         width = cw, height = ch, fps = fps, bitrate = bitrate,
-                        profile = MediaCodecInfo.CodecProfileLevel.HEVCProfileMain
+                        profile = if (avc) MediaCodecInfo.CodecProfileLevel.AVCProfileHigh
+                            else MediaCodecInfo.CodecProfileLevel.HEVCProfileMain
                     )
                 val configured = MediaCodec.createByCodecName(name)
                 var surface: Surface? = null
@@ -1185,8 +1214,12 @@ class EncodedVideoRecorder internal constructor(
                 break
             }
         }
+        if (mc == null && want8 && sessionProfile !in listOf(EncodedVideoProfile.BT709, EncodedVideoProfile.ACES)) {
+            error("8-bit ${if (avc) "H.264" else "HEVC"} records BT.709 only; " +
+                "${sessionProfile.name} needs 10-bit HEVC or APV")
+        }
         val encoder = mc ?: error(
-            "no HEVC Main10 encoder for ${width}x${height}@${fps}fps " +
+            "no ${if (want8) (if (avc) "H.264" else "HEVC Main") else "HEVC Main10"} encoder for ${width}x${height}@${fps}fps " +
                 "(tried ${tried.joinToString("; ")})" +
                 if (EncodedVideoProbe.supportsMain8At(width, height, fps))
                     "; 8-bit SDR encoder present but this take needs 10-bit (${sessionProfile.name})"
@@ -1206,7 +1239,7 @@ class EncodedVideoRecorder internal constructor(
         }
         Log.i(TAG, "output profile=${outputProfile.name} inputProfile=${sessionProfile.name} lutBaked=${sessionRecordLut != null} codec=$codecName input=$inputLabel " +
             "cs=${target.colorStandard} xfer=${target.colorTransfer} range=${target.colorRange}")
-        encoder.start()
+        if (!encoderStarted) encoder.start()
         if (validatePublicPhotoRcd && validatePhotoRcdGpuWriter && writerMode &&
             EncodedVideoProbe.gpuWriterStorageLayoutSupported(codecName)) {
             gpuWriterMode = try {

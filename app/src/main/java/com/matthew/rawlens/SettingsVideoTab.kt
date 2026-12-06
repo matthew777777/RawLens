@@ -164,6 +164,34 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
         })
         content.addView(Button(this).apply {
             fun refresh() {
+                text = "HEVC bit depth: ${videoBitDepthPref()}-bit"
+            }
+            refresh()
+            setOnClickListener {
+                p.kit.choose("HEVC bit depth", listOf("10-bit", "8-bit"),
+                    if (videoBitDepthPref() == 8) "8-bit" else "10-bit", { it }) { next ->
+                    lensPreferences().edit().putInt(KEY_VIDEO_BIT_DEPTH, if (next == "8-bit") 8 else 10).apply()
+                    refresh()
+                    setStatus("HEVC BIT DEPTH • $next — NEXT TAKE")
+                }
+            }
+        })
+        content.addView(Button(this).apply {
+            fun label(m: Boolean) = if (m) "Master (150 Mbps at 4K)" else "Standard (75 Mbps at 4K)"
+            fun refresh() {
+                text = "HEVC 10-bit bitrate: ${label(hevcMasterPref())}"
+            }
+            refresh()
+            setOnClickListener {
+                p.kit.choose("HEVC 10-bit bitrate", listOf(false, true), hevcMasterPref(), ::label) { next ->
+                    lensPreferences().edit().putBoolean(KEY_HEVC_MASTER, next).apply()
+                    refresh()
+                    setStatus("HEVC BITRATE • ${label(next)} — NEXT TAKE")
+                }
+            }
+        })
+        content.addView(Button(this).apply {
+            fun refresh() {
                 val q = apvQualityPref()
                 text = "APV quality: ${q.label} (QP ${q.qp})"
             }
@@ -176,7 +204,7 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
                 }
             }
         })
-        content.addView(sectionDesc("HEVC is the default: small files, plays everywhere. APV is intra-only 10-bit 4:2:2 for grading (every frame cuts cleanly), encoded on the GPU by RawLens itself, so it works on any Vulkan phone. Files are several times larger (about 300-600 Mbps at 4K30 on High) and need FFmpeg 8+ or a recent editor to play. Chroma is 4:2:0 from the camera pipeline, stored as 4:2:2."))
+        content.addView(sectionDesc("HEVC is the default: small files, plays everywhere; 10-bit keeps the most grading room, 8-bit SDR (BT.709 only) helps phones whose encoder refuses 10-bit. H.264 is always 8-bit and plays on anything. APV is intra-only 10-bit 4:2:2 for grading (every frame cuts cleanly), encoded on the GPU by RawLens itself, so it works on any Vulkan phone. Files are several times larger (about 300-600 Mbps at 4K30 on High) and need FFmpeg 8+ or a recent editor to play. Chroma is 4:2:0 from the camera pipeline, stored as 4:2:2."))
         content.addView(Button(this).apply {
             fun refresh() {
                 text = "Demosaic: ${videoDemosaic().label}"
