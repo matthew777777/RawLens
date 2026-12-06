@@ -53,9 +53,22 @@ internal class PhotoSettingsTab(
         }
         if (OppoNativeFullRes.supported()) {
             kit.content.addView(kit.sectionTitle("OPPO / OnePlus / realme"))
+            kit.content.addView(kit.settingsCheck("Quad Resolution RAW (PhotonCamera)", QualcommQuadRes.enabled(activity)).apply {
+                setOnCheckedChangeListener { _, checked ->
+                    // Saved here too so the re-shown rows read the new state; the routes exclude each other.
+                    QualcommQuadRes.setEnabled(activity, checked)
+                    if (checked) OppoNativeFullRes.setEnabled(activity, false)
+                    host.controller.setQualcommQuadResEnabled(checked)
+                    if (checked) host.reshow()
+                }
+            })
+            kit.content.addView(kit.sectionDesc("Experimental. PhotonCamera's Quad Res route (50 MP on the OnePlus 13): session type 32777 with the Qualcomm IdealRAW / XCFA keys and the largest RAW size, single photos only. The camera remosaics to a normal Bayer frame."))
             kit.content.addView(kit.settingsCheck("Full-resolution RAW (no remosaic)", OppoNativeFullRes.enabled(activity)).apply {
                 setOnCheckedChangeListener { _, checked ->
+                    OppoNativeFullRes.setEnabled(activity, checked)
+                    if (checked) QualcommQuadRes.setEnabled(activity, false)
                     host.controller.setOppoFullResEnabled(checked)
+                    if (checked) host.reshow()
                 }
             })
             kit.content.addView(kit.sectionDesc("Experimental. Captures the sensor's own full-size mosaic for single photos via the engineer-camera mode, and spoofs the camera package so hidden telephotos appear. Tuned/measured on the Find X7 Ultra; other models try the largest sensor mode. Turns off package spoofing when disabled."))
