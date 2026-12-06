@@ -88,11 +88,15 @@ internal object EncodedVideoColor {
      * needs row-major directly.)
      */
     fun readForwardPair(c: CameraCharacteristics): ForwardPair? {
-        val t1 = c.get(CameraCharacteristics.SENSOR_FORWARD_MATRIX1) ?: return null
-        val t2 = c.get(CameraCharacteristics.SENSOR_FORWARD_MATRIX2) ?: return null
-        val ill1 = c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1) ?: return null
-        val ill2 = c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2) ?: return null
-        return ForwardPair(ingest(t1), ingest(t2), ill1, ill2.toInt())
+        // Placeholder sRGB ForwardMatrix (OPPO Find X9 Ultra) repaired like stills.
+        val sc = CameraColorRepair.of(c)
+        val t1 = sc.forwardMatrix1?.toDoubleArray() ?: return null
+        val t2 = sc.forwardMatrix2?.toDoubleArray() ?: return null
+        val ill1 = sc.illuminant1 ?: return null
+        val ill2 = sc.illuminant2 ?: return null
+        // Frozen order is frozen[column * 3 + row].
+        return ForwardPair(ingestRowMajor { col, row -> t1[col * 3 + row] },
+            ingestRowMajor { col, row -> t2[col * 3 + row] }, ill1, ill2)
     }
 
     private fun ingest(t: ColorSpaceTransform) =

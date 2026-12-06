@@ -1676,15 +1676,15 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             if (c !== calibCharacteristics) {
                 calibCharacteristics = c
                 calibStaticMats = listOf(
-                    c.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM1)?.toImmutableDoubles()?.toDoubleArray(),
-                    c.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM2)?.toImmutableDoubles()?.toDoubleArray(),
-                    c.get(CameraCharacteristics.SENSOR_FORWARD_MATRIX1)?.toImmutableDoubles()?.toDoubleArray(),
-                    c.get(CameraCharacteristics.SENSOR_FORWARD_MATRIX2)?.toImmutableDoubles()?.toDoubleArray(),
-                    c.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1)?.toImmutableDoubles()?.toDoubleArray(),
-                    c.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM2)?.toImmutableDoubles()?.toDoubleArray()
+                    CameraColorRepair.of(c).calibration1?.toDoubleArray(),
+                    CameraColorRepair.of(c).calibration2?.toDoubleArray(),
+                    CameraColorRepair.of(c).forwardMatrix1?.toDoubleArray(),
+                    CameraColorRepair.of(c).forwardMatrix2?.toDoubleArray(),
+                    CameraColorRepair.of(c).colorMatrix1?.toDoubleArray(),
+                    CameraColorRepair.of(c).colorMatrix2?.toDoubleArray()
                 )
-                calibIlluminant1 = c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1)
-                calibIlluminant2 = c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2)?.toInt()
+                calibIlluminant1 = CameraColorRepair.of(c).illuminant1
+                calibIlluminant2 = CameraColorRepair.of(c).illuminant2
             }
             val neutralNow = overrideNeutral?.copyOf() ?: (fallbackNeutral?.copyOf()
                 ?: result?.get(CaptureResult.SENSOR_NEUTRAL_COLOR_POINT)?.let { rationals ->

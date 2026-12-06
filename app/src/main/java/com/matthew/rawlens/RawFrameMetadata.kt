@@ -203,6 +203,8 @@ object RawFrameMetadataFactory {
         wbGainsOverride: FloatArray? = null
     ): RawFrameMetadata {
         val cfaValue = cfaOverride ?: characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
+        // Placeholder sRGB ForwardMatrix (OPPO Find X9 Ultra) would render faded colour.
+        val staticColor = CameraColorRepair.of(characteristics)
         val cfaResult = runCatching { cfaValue?.let(BayerPattern::fromCamera2) }
         val cfa = cfaResult.getOrNull()
 
@@ -436,22 +438,14 @@ object RawFrameMetadataFactory {
             neutralColorPoint = neutral,
             colorCorrectionTransform = sensorKey(CaptureResult.COLOR_CORRECTION_TRANSFORM)
                 .toDoubleValues(),
-            colorMatrix1 = characteristics
-                .get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1).toDoubleValues(),
-            colorMatrix2 = characteristics
-                .get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM2).toDoubleValues(),
-            cameraCalibration1 = characteristics
-                .get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM1).toDoubleValues(),
-            cameraCalibration2 = characteristics
-                .get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM2).toDoubleValues(),
-            forwardMatrix1 = characteristics
-                .get(CameraCharacteristics.SENSOR_FORWARD_MATRIX1).toDoubleValues(),
-            forwardMatrix2 = characteristics
-                .get(CameraCharacteristics.SENSOR_FORWARD_MATRIX2).toDoubleValues(),
-            referenceIlluminant1 = characteristics
-                .get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1),
-            referenceIlluminant2 = characteristics
-                .get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2)?.toInt(),
+            colorMatrix1 = staticColor.colorMatrix1,
+            colorMatrix2 = staticColor.colorMatrix2,
+            cameraCalibration1 = staticColor.calibration1,
+            cameraCalibration2 = staticColor.calibration2,
+            forwardMatrix1 = staticColor.forwardMatrix1,
+            forwardMatrix2 = staticColor.forwardMatrix2,
+            referenceIlluminant1 = staticColor.illuminant1,
+            referenceIlluminant2 = staticColor.illuminant2,
             noiseProfile = noise,
             sensorPixelMode = pixelMode,
             rawBinningFactorUsed = rawBinning,

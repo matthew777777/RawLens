@@ -15,6 +15,8 @@ import android.app.Application
 class RawLensApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        CameraColorRepair.cameraManager =
+            getSystemService(android.hardware.camera2.CameraManager::class.java)
         try {
             LogcatFileWriter.installCrashHandler(this)
         } catch (_: Throwable) {

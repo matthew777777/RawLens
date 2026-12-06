@@ -1408,40 +1408,20 @@ class BguViewfinder @JvmOverloads constructor(
         neutral: DoubleArray?, gainsSensor: FloatArray?,
         canonicalGains: FloatArray, ccm: FloatArray
     ): VfCalibratedColor {
-        fun mat(key: CameraCharacteristics.Key<android.hardware.camera2.params.ColorSpaceTransform>): DoubleArray? {
-            val t = try {
-                c.get(key)
-            } catch (_: Exception) {
-                null
-            }
-            // Same converter as saves/legacy (column-major "Camera2 storage
-            // order"); the resolver un-transposes exactly once.
-            return t.toImmutableDoubles()?.toDoubleArray()
-        }
         val st = if (calibStaticsCam === c) {
             calibStatics
         } else {
             null
         } ?: run {
+            // Placeholder sRGB ForwardMatrix (OPPO Find X9 Ultra) repaired like saves.
+            val sc = CameraColorRepair.of(c)
             val fresh = CalibStatics(
                 listOf(
-                    mat(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM1),
-                    mat(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM2),
-                    mat(CameraCharacteristics.SENSOR_FORWARD_MATRIX1),
-                    mat(CameraCharacteristics.SENSOR_FORWARD_MATRIX2),
-                    mat(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1),
-                    mat(CameraCharacteristics.SENSOR_COLOR_TRANSFORM2)
+                    sc.calibration1?.toDoubleArray(), sc.calibration2?.toDoubleArray(),
+                    sc.forwardMatrix1?.toDoubleArray(), sc.forwardMatrix2?.toDoubleArray(),
+                    sc.colorMatrix1?.toDoubleArray(), sc.colorMatrix2?.toDoubleArray()
                 ),
-                try {
-                    c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1)
-                } catch (_: Exception) {
-                    null
-                },
-                try {
-                    c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2)?.toInt()
-                } catch (_: Exception) {
-                    null
-                }
+                sc.illuminant1, sc.illuminant2
             )
             calibStaticsCam = c
             calibStatics = fresh

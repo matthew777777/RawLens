@@ -594,12 +594,12 @@ internal object RawWhiteBalanceFallback {
         if (c === locusCacheKey) return locusCache
         val locus = runCatching {
             Locus.from(
-                c.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1).toImmutableDoubles(),
-                c.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM2).toImmutableDoubles(),
-                c.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM1).toImmutableDoubles(),
-                c.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM2).toImmutableDoubles(),
-                c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1),
-                c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2)?.toInt()
+                CameraColorRepair.of(c).colorMatrix1,
+                CameraColorRepair.of(c).colorMatrix2,
+                CameraColorRepair.of(c).calibration1,
+                CameraColorRepair.of(c).calibration2,
+                CameraColorRepair.of(c).illuminant1,
+                CameraColorRepair.of(c).illuminant2
             )
         }.getOrNull()
         locusCacheKey = c
