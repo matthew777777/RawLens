@@ -5353,6 +5353,17 @@ class RawCameraController(
         }.getOrDefault(emptyList())
 
     /** OIS is on and trusted (advertised, or hidden but confirmed): only then do blur limits relax. */
+    /**
+     * Hidden-OIS lenses (HAL lists only OFF; our probe turns OIS on) re-centre
+     * the OIS when a request switches from the PREVIEW intent to STILL_CAPTURE:
+     * tester report 2026-12-05 (Poco tele id 5), visible jump and softer non-ZSL
+     * stills while ZSL (repeating, preview-intent) frames stay sharp. Those
+     * lenses keep the repeating intent for stills; RAW output is unaffected.
+     */
+    private fun stillCaptureIntent(): Int =
+        if (oisEnabled && !oisAdvertised() && hiddenOis.confirmed) CaptureRequest.CONTROL_CAPTURE_INTENT_PREVIEW
+        else CaptureRequest.CONTROL_CAPTURE_INTENT_STILL_CAPTURE
+
     fun isOisEnabled(): Boolean = oisEnabled && (oisAdvertised() || hiddenOis.confirmed)
 
     fun toggleOis() {
@@ -7431,7 +7442,7 @@ class RawCameraController(
      */
     private fun applyStillFlash(builder: CaptureRequest.Builder) {
         lapisSessionSpec?.takeIf { it.dcg }?.let { it.applyRequest(builder);return }
-        builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT, CaptureRequest.CONTROL_CAPTURE_INTENT_STILL_CAPTURE)
+        builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT, stillCaptureIntent())
         if (!isFlashAvailable() || flashStillMode == FlashStillMode.OFF) {
             builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
             return
