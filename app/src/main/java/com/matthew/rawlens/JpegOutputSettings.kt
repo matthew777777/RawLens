@@ -45,6 +45,13 @@ data class JpegOutputSettings(
      */
     val localHighlightCompression: Boolean = true,
     /**
+     * Clipping protection for every RAW-developed JPEG (single frames, imported DNGs, all merges):
+     * runs [LocalHighlightCompression] on the final scene-linear frame, so only highlights that
+     * would blow out are darkened. Off by default: the default JPEG and the DNG are unchanged.
+     * Skipped with Ultra HDR.
+     */
+    val clippingProtection: Boolean = false,
+    /**
      * Highlight shoulder strength: 0..1. AgX: bypass to full strength.
      * AgX uses a per-channel exponential shoulder (knee 0.9, scale 0.8).
      * Basic Neutral varies the compression knee from 0.76 to 0.6 with a smooth

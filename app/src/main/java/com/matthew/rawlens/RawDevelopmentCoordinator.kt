@@ -630,13 +630,13 @@ class RawDevelopmentCoordinator(context: Context) {
             settings,
             fusedOutputSettings = outputSettings,
             // Portrait needs the scene-linear texture: no fused AgX/encode.
-            allowOutputFusion = !outputSettings.portrait.enabled
+            allowOutputFusion = !outputSettings.portrait.enabled && !clipProtectOn(outputSettings)
         ) { frame ->
             if (frame.texture.internalFormat == AmazeTextureFormat.RGBA8) {
                 jpegOutput.processEncoded(frame.texture, outputSettings)
             } else {
                 applyPortrait(frame.texture, outputSettings, metadata)
-                jpegOutput.process(frame.texture, outputSettings)
+                clipProtect(frame.texture, outputSettings) { jpegOutput.process(it, outputSettings) }
             }
         }
     }
@@ -683,7 +683,7 @@ class RawDevelopmentCoordinator(context: Context) {
                 clipPoint = reconstructedCfa.values.maxOrNull()?.coerceAtLeast(1f) ?: 1f,
                 cameraToAcescgColumnMajor = transform.glslColumnMajorMatrix(),
                 cameraWhiteNormalized = transform.glslCameraWhiteNormalized(),
-                fusedOutputSettings = if (cameraLinearPlan) null else outputSettings,
+                fusedOutputSettings = if (cameraLinearPlan || clipProtectOn(outputSettings)) null else outputSettings,
                 whiteWindow = tapWhiteWindow,
                 cameraLinear = cameraLinearPlan
             ) { output ->
@@ -818,10 +818,51 @@ class RawDevelopmentCoordinator(context: Context) {
         }.onFailure { Log.e(LOG_TAG, "Portrait failed; saving without blur", it) }
     }
 
+    private fun clipProtectOn(o: JpegOutputSettings) = o.clippingProtection && !o.ultraHdr
+
+    /**
+     * Clipping protection on a scene-linear ACEScg RGBA16F frame: readback, [LocalHighlightCompression]
+     * (only pixels that would blow out are darkened), re-upload. Passes [output] through unchanged
+     * when the option is off, the frame is not RGBA16F, or nothing exceeds white.
+     */
+    private fun <T> clipProtect(
+        output: AmazeGpuOutput, o: JpegOutputSettings, externalContext: Boolean = false,
+        consume: (AmazeGpuOutput) -> T
+    ): T {
+        if (!clipProtectOn(o) || output.internalFormat != AmazeTextureFormat.RGBA16F ||
+            output.colorDomain == AmazeColorDomain.CAMERA_LINEAR) return consume(output)
+        val t0 = SystemClock.elapsedRealtime()
+        val pixels = runCatching {
+            if (externalContext) amaze.readbackHalfFloatCurrentContext(output, nativeOwned = true)
+            else amaze.readbackHalfFloat(output, nativeOwned = true)
+        }.onFailure { if (!externalContext) Log.w(LOG_TAG, "Clipping protection skipped (readback)", it) }
+            .getOrElse { if (externalContext) throw it else return consume(output) }
+        try {
+            val r = runCatching {
+                LocalHighlightCompression.applyHalfRgba(pixels, output.width, output.height,
+                    o.highlightSoftHeadroom.toDouble().coerceIn(0.5, 1.0), o.highlightHeadroom.toDouble().coerceIn(0.5, 1.5))
+            }.onFailure { Log.w(LOG_TAG, "Clipping protection skipped", it) }.getOrNull()
+            if (r == null) {
+                Log.i(LOG_TAG, "Clipping protection: nothing over white (${SystemClock.elapsedRealtime() - t0} ms)")
+                // External (merged) context: the caller consumes on the AMaZE context, so still copy across.
+                if (!externalContext) return consume(output)
+            } else Log.i(LOG_TAG, "Clipping protection: excess %.2f EV, min gain %.2f EV, touched %.3f %% in %d ms".format(
+                r.excessEv, r.minGainEv, r.touched * 100, SystemClock.elapsedRealtime() - t0))
+            val identity = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
+            return if (externalContext) amaze.transformCameraLinearFromExternalContext(
+                pixels, output.width, output.height, identity, consume)
+            else amaze.transformCameraLinear(pixels, output.width, output.height, identity, null, consume)
+        } finally {
+            HdrPlusVulkan.freeBuffer(pixels)
+        }
+    }
+
     private fun finishJpeg(
         output: AmazeGpuOutput,
         outputSettings: JpegOutputSettings
     ): DevelopedJpeg {
+        if (output.internalFormat != AmazeTextureFormat.RGBA8 && clipProtectOn(outputSettings))
+            return clipProtect(output, outputSettings) { jpegOutput.process(it, outputSettings) }
         return if (output.internalFormat == AmazeTextureFormat.RGBA8) {
             jpegOutput.processEncoded(output, outputSettings)
         } else {
@@ -897,7 +938,7 @@ class RawDevelopmentCoordinator(context: Context) {
                 cameraToAcescgColumnMajor = transform.glslColumnMajorMatrix(),
                 cameraWhiteNormalized = transform.glslCameraWhiteNormalized(),
                 fusedOutputSettings = if ((settings.denoise.captureSharpening.enabled && !metadata.quadBayer) ||
-                    outputSettings.portrait.enabled) null else developOutput,
+                    outputSettings.portrait.enabled || clipProtectOn(developOutput)) null else developOutput,
                 whiteWindow = whiteWindow,
                 cameraLinear = settings.denoise.captureSharpening.enabled && !metadata.quadBayer
             ) { output ->
@@ -911,7 +952,7 @@ class RawDevelopmentCoordinator(context: Context) {
                     jpegOutput.processEncoded(output, developOutput)
                 } else {
                     applyPortrait(output, developOutput, metadata)
-                    jpegOutput.process(output, developOutput)
+                    finishJpeg(output, developOutput)
                 }
             }
         }
@@ -971,7 +1012,7 @@ class RawDevelopmentCoordinator(context: Context) {
         ) { output ->
             consumeCaptureSharpened(output, transform,
                 capturePattern(metadata),
-                settings.denoise.captureSharpening, metadata) { aces -> jpegOutput.process(aces, outputSettings) }
+                settings.denoise.captureSharpening, metadata) { aces -> finishJpeg(aces, outputSettings) }
         }
     }
 
@@ -1039,8 +1080,11 @@ class RawDevelopmentCoordinator(context: Context) {
                 val transform = SceneLinearColorProcessor.resolve(SceneLinearColorMetadata.from(metadata), settings.exposureEv)
                 val pattern = capturePattern(metadata).shifted(input.crop.left, input.crop.top)
                 consumeCaptureSharpened(scene, transform, pattern, settings.denoise.captureSharpening, metadata, externalContext = true) {
-                    aces -> jpegOutput.process(aces, outputSettings)
+                    aces -> clipProtect(aces, outputSettings, externalContext = true) { jpegOutput.process(it, outputSettings) }
                 }
+            } else if (clipProtectOn(outputSettings)) {
+                // The protected copy lives on the AMaZE session context, like the sharpened branch above.
+                clipProtect(scene, outputSettings, externalContext = true) { jpegOutput.process(it, outputSettings) }
             } else mergedJpegOutput.process(scene, outputSettings)
         }
     }

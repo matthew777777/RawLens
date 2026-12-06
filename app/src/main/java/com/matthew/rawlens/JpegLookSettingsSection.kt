@@ -63,6 +63,7 @@ internal class JpegLookSettingsSection(
                 .putString(ActiveDLighting.PREFERENCE_KEY, resolved.activeDLighting.name)
                 .putBoolean(MainActivity.KEY_JPEG_ULTRA_HDR, resolved.ultraHdr)
                 .putBoolean(MainActivity.KEY_JPEG_LOCAL_HIGHLIGHTS, resolved.localHighlightCompression)
+                .putBoolean(MainActivity.KEY_JPEG_CLIPPING_PROTECTION, resolved.clippingProtection)
                 .putBoolean(MainActivity.KEY_JPEG_DISPLAY_P3, resolved.displayP3)
                 .putInt(MainActivity.KEY_JPEG_QUALITY, resolved.jpegQuality)
                 .putString(MainActivity.KEY_JPEG_CHROMA_SUBSAMPLING, resolved.chromaSubsampling.name)
@@ -198,6 +199,23 @@ internal class JpegLookSettingsSection(
             "LK-R HDR merges: brings lamps, sun and other small very bright areas back into the JPEG " +
                 "(bulb shape and filament instead of a white blob). Only areas that would blow out are " +
                 "darkened; the rest of the picture is unchanged. Not applied with Ultra HDR."
+        ))
+        kit.content.addView(SettingsSwitch(activity).apply {
+            text = "Clipping protection (all photos)"
+            setTextColor(activity.getColor(R.color.text_primary))
+            isChecked = currentJpegSettings.clippingProtection
+            setOnCheckedChangeListener { button, enabled ->
+                if (enabled == currentJpegSettings.clippingProtection) return@setOnCheckedChangeListener
+                if (!applyJpegOutputSettings(currentJpegSettings.copy(clippingProtection = enabled))) {
+                    button.isChecked = currentJpegSettings.clippingProtection
+                }
+            }
+        })
+        kit.content.addView(kit.sectionDesc(
+            "Every JPEG developed from RAW (single shots, imported DNGs, merges): highlights the RAW still " +
+                "holds but the JPEG would turn solid white (string lights, lamps, bright sky) are gently " +
+                "darkened locally. Legitimate whites and the rest of the picture are unchanged; the DNG is " +
+                "never touched. Slower save. Not applied with Ultra HDR."
         ))
         kit.content.addView(SettingsSwitch(activity).apply {
             text = "Display P3 JPEG"
