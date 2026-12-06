@@ -71,3 +71,7 @@ output/
 /docs/refactor/results/**/*.jpg
 /docs/refactor/rcd-replacement/**/*.log
 /docs/refactor/rcd-replacement/recordings-*/
+
+# JVM crash logs and APK signature sidecars
+hs_err_pid*.log
+*.apk.idsig
