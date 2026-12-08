@@ -259,6 +259,14 @@ Java_com_matthew_rawlens_VfVideoGrade_setDualGreenNative(JNIEnv*, jobject, jbool
     return (ready && (gDualGreenProp >= 0 ? gDualGreenProp != 0 : gDualGreen)) ? 1 : 0;
 }
 
+// Encoded Video setting: DualGreen colour-moire guard on/off for following
+// fused submits (no effect while MHC runs).
+extern "C" JNIEXPORT void JNICALL
+Java_com_matthew_rawlens_VfVideoGrade_setDualGreenGuardNative(JNIEnv*, jobject, jboolean on) {
+    const std::lock_guard<std::mutex> vkGuard(vkMutex);
+    gDualGreenGuard = on == JNI_TRUE;
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_matthew_rawlens_VfVideoGrade_setChroma422Native(JNIEnv*, jobject, jboolean on) {
     const std::lock_guard<std::mutex> vkGuard(vkMutex);
@@ -425,7 +433,7 @@ Java_com_matthew_rawlens_VfVideoGrade_fusedYuvSubmitNative(
     const bool diffPlanes = params.cDims[0] != params.oDims[0] || params.cDims[1] != params.oDims[1];
     const bool dualGreen = g->dgReady && (gDualGreenProp >= 0 ? gDualGreenProp != 0 : gDualGreen);
     if (int(dualGreen) != g->dgLogged) {
-        LOGI("vf-vk: record demosaic %s", dualGreen ? "DualGreen" : "MHC (coherent green)");
+        LOGI("vf-vk: record demosaic %s", dualGreen ? (gDualGreenGuard ? "DualGreen" : "DualGreen (moire guard off)") : "MHC (coherent green)");
         g->dgLogged = int(dualGreen);
     }
     if(!ensureFusedGreen(g,slot,params.cDims[0],params.cDims[1],diffPlanes,dualGreen)) return -VFVK_DEVICE_FAILED;
@@ -593,16 +601,37 @@ Java_com_matthew_rawlens_VfVideoGrade_fusedYuvSubmitNative(
         // Colour-moire guard area pass on 8x8 px blocks (16x16 blocks per
         // group); vf_dualgreen wrote its per-block input.
         const uint32_t blocksX = uint32_t(cw + 7) / 8, blocksY = uint32_t(ch + 7) / 8;
-        VkBufferMemoryBarrier mb{};
-        mb.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-        mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-        mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-        mb.srcQueueFamilyIndex = mb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        mb.buffer = g->fusedGreenBufs[slot]; mb.offset = 0; mb.size = VK_WHOLE_SIZE;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                             0, 0, nullptr, 1, &mb, 0, nullptr);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g->dgMoirePipe);
-        vkCmdDispatch(cmd, (blocksX + 15) / 16, (blocksY + 15) / 16, 1);
+        if (!gDualGreenGuard) {
+            // Guard off (user setting): skip the area pass and fill the guard
+            // plane with half 1.0 words, i.e. k = 1 = colour untouched.
+            const VkDeviceSize qw = (VkDeviceSize(cw) + 1) / 2, qh = (VkDeviceSize(ch) + 1) / 2;
+            const VkDeviceSize blocks = VkDeviceSize(blocksX) * blocksY;
+            const VkDeviceSize at = (qw * VkDeviceSize(ch) + (diffPlanes ? 2 * qw * qh : 0) + 2 * blocks) * 4;
+            VkBufferMemoryBarrier fb{};
+            fb.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+            fb.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+            fb.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            fb.srcQueueFamilyIndex = fb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            fb.buffer = g->fusedGreenBufs[slot]; fb.offset = 0; fb.size = VK_WHOLE_SIZE;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 0, 0, nullptr, 1, &fb, 0, nullptr);
+            vkCmdFillBuffer(cmd, g->fusedGreenBufs[slot], at, 2 * blocks * 4, 0x00003C00u);
+            fb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            fb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 0, 0, nullptr, 1, &fb, 0, nullptr);
+        } else {
+            VkBufferMemoryBarrier mb{};
+            mb.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+            mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+            mb.srcQueueFamilyIndex = mb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            mb.buffer = g->fusedGreenBufs[slot]; mb.offset = 0; mb.size = VK_WHOLE_SIZE;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 0, 0, nullptr, 1, &mb, 0, nullptr);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g->dgMoirePipe);
+            vkCmdDispatch(cmd, (blocksX + 15) / 16, (blocksY + 15) / 16, 1);
+        }
     } else {
         vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,g->fusedGreenPipeline);
         // vf_mhc_green: 16x16 invocations, 2 pixels of one row each.

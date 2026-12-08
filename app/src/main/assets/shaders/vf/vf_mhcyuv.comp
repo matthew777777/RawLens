@@ -133,14 +133,11 @@ float normEdge(ivec2 s) {
 // green at each actual chroma sample, avoiding the old raw-side level ratios.
 layout(binding = 5) readonly buffer CoherentGreen { uint greenWords[]; };
 
-// DualGreen luma detail (vf_dualgreen): delta = ge - ga at R/B sites, packed per
-// 2x2 cell after the diff planes. Added to all three channels: luma gets
-// the ratio-corrected V/H green, colour differences stay on ga.
-// Spec constant 1: bit 2 = DualGreen colour-moire guard (with bit 0 or 1);
-// bit 0 = 1:1 paths: DualGreen green plane + bilinear colour differences
-// (dgRgb); bit 1 = downscale
-// take whose green plane holds the DualGreen luma green (scaledRgb then takes
-// colour from the diff planes on every path, as FUSED_PATH 2 always does).
+// DualGreen (vf_dualgreen) wrote the green plane: ge at R/B sites.
+// Spec constant 1: bit 0 = 1:1 paths, colour by local ratios on that plane
+// (dgRgb); bit 1 = downscale take, colour by local ratio of the packed
+// (cfa, ge) site planes vf_dualgreen writes after the green plane
+// (scaledRgb); bit 2 = colour-moire guard (with bit 0 or 1).
 // 0 = off (byte-identical to the vf_mhc_green pipeline).
 layout(constant_id = 1) const int DG_DELTA = 0;
 // DualGreen moire guard (bit 2): per 8x8 px block (mR, mB, k) from
@@ -177,23 +174,37 @@ float diffAt(int i, ivec2 b) {
     int qw = (u.cDims.x + 1) / 2, qh = (u.cDims.y + 1) / 2;
     return uintBitsToFloat(greenWords[qw * u.cDims.y + i * qw * qh + (m.y >> 1) * qw + (m.x >> 1)]);
 }
-// DualGreen colour (bit 0, 1:1 takes): bilinear colour differences on the
-// DualGreen plane (ge at R/B, raw G): R - g at R sites spread [.5 1 .5]
-// over the R lattice, likewise B. The guard (bit 2) cleans aliased colour,
-// so no edge weights or divisions are needed here.
-float dgDiff(ivec2 s) { return normEdge(s) - greenAt(s); }
+// DualGreen downscale takes: the same planes hold packHalf2x16(cfa, ge)
+// per R/B site instead (vf_dualgreen), for the ratio colour in scaledRgb.
+vec2 dgSiteAt(int i, ivec2 b) {
+    ivec2 m = ivec2(mir(b.x, u.cDims.x), mir(b.y, u.cDims.y));
+    int qw = (u.cDims.x + 1) / 2, qh = (u.cDims.y + 1) / 2;
+    return unpackHalf2x16(greenWords[qw * u.cDims.y + i * qw * qh + (m.y >> 1) * qw + (m.x >> 1)]);
+}
+// DualGreen colour (bit 0, 1:1 takes): local colour RATIOS on the DualGreen
+// plane (ge at R/B, raw G): R = (g + nf) * sum(R + nf) / sum(g + nf) over the
+// nearest R sites ([.5 1 .5] on the R lattice), likewise B; the site's own
+// channel is exact. Ratios, not differences: in this pre-WB domain a colour
+// difference jumps across every bright edge (clipped G beside unclipped R/B,
+// lamps, sky) and spreading it painted fringes and dots around highlights
+// (tester report 2026-12-08). Prototype bench, 5 real RAWs, clipped GT,
+// pre-WB: highlight zone +0.7..2 dB vs MHC (differences were -0.4..-2.6 dB);
+// whole frame Y +0.5, CbCr +1.2 dB, luma zipper 7.0 -> 2.5 % vs MHC.
+const float DG_NF = 0.002;
+vec2 dgPair(ivec2 s) { return vec2(normEdge(s), greenAt(s)); }
 vec3 dgRgb(ivec2 s) {
     int col = colorAt(s);
     float g = greenAt(s);
-    float dS = dgDiff(s);
-    float dH = 0.5 * (dgDiff(s + ivec2(-1, 0)) + dgDiff(s + ivec2(1, 0)));
-    float dV = 0.5 * (dgDiff(s + ivec2(0, -1)) + dgDiff(s + ivec2(0, 1)));
-    float dX = 0.25 * ((dgDiff(s + ivec2(-1, -1)) + dgDiff(s + ivec2(1, -1)))
-                     + (dgDiff(s + ivec2(-1, 1)) + dgDiff(s + ivec2(1, 1))));
+    vec2 pS = vec2(normEdge(s), g);
+    vec2 pH = dgPair(s + ivec2(-1, 0)) + dgPair(s + ivec2(1, 0));
+    vec2 pV = dgPair(s + ivec2(0, -1)) + dgPair(s + ivec2(0, 1));
+    vec2 pX = (dgPair(s + ivec2(-1, -1)) + dgPair(s + ivec2(1, -1)))
+            + (dgPair(s + ivec2(-1, 1)) + dgPair(s + ivec2(1, 1)));
     bool redEW = colorAt(s + ivec2(1, 0)) == 0;   // G site: R left/right?
-    float r = (col == 0) ? dS : (col == 2) ? dX : (redEW ? dH : dV);
-    float b = (col == 2) ? dS : (col == 0) ? dX : (redEW ? dV : dH);
-    return vec3(g + r, g, g + b);
+    vec2 pr = (col == 0) ? pS : (col == 2) ? 0.25 * pX : (redEW ? 0.5 * pH : 0.5 * pV);
+    vec2 pb = (col == 2) ? pS : (col == 0) ? 0.25 * pX : (redEW ? 0.5 * pV : 0.5 * pH);
+    float gn = g + DG_NF;
+    return vec3(gn * (pr.x + DG_NF) / (pr.y + DG_NF) - DG_NF, g, gn * (pb.x + DG_NF) / (pb.y + DG_NF) - DG_NF);
 }
 vec3 mhcRgb(ivec2 s) {
     float c=normEdge(s);
@@ -268,8 +279,17 @@ vec3 scaledRgb(ivec2 ij, vec2 r, out ivec2 s) {
         vec2 fq = floor(q);
         vec2 f = q - fq;
         ivec2 b = ivec2(fq) * 2 + ivec2(ph);
+        if ((DG_DELTA & 2) != 0) {
+            // DualGreen downscale take: green plane holds the luma green;
+            // colour by local ratio (see dgRgb) of the packed (cfa, ge)
+            // site planes vf_dualgreen writes, bilinear at the centre.
+            vec2 p = mix(mix(dgSiteAt(i, b), dgSiteAt(i, b + ivec2(2, 0)), f.x),
+                         mix(dgSiteAt(i, b + ivec2(0, 2)), dgSiteAt(i, b + ivec2(2, 2)), f.x), f.y);
+            d[i] = (g + DG_NF) * (p.x + DG_NF) / (p.y + DG_NF) - DG_NF - g;
+            continue;
+        }
         float d00, d10, d01, d11;
-        if (FUSED_PATH == 2 || (DG_DELTA & 2) != 0) {
+        if (FUSED_PATH == 2) {
             // Precomputed exact differences (vf_mhc_green planes).
             d00 = diffAt(i, b); d10 = diffAt(i, b + ivec2(2, 0));
             d01 = diffAt(i, b + ivec2(0, 2)); d11 = diffAt(i, b + ivec2(2, 2));
@@ -521,7 +541,7 @@ bool loadCellWindow(ivec2 cell) {
     return true;
 }
 // mhcRgb at fCell + (dx, dy), taps from the window (same expressions).
-float dgDiffW(int dx, int dy) { return C(dx, dy) - G(dx, dy); }
+vec2 dgPairW(int dx, int dy) { return vec2(C(dx, dy), G(dx, dy)); }
 vec3 mhcRgbW(int dx, int dy) {
     ivec2 s = fCell + ivec2(dx, dy);
     float c=C(dx,dy);
@@ -530,14 +550,17 @@ vec3 mhcRgbW(int dx, int dy) {
     float r; float b;
     if ((DG_DELTA & 1) != 0) {
         // DualGreen colour (see dgRgb), taps from the window.
-        float dS = c - g;
-        float dH = 0.5 * (dgDiffW(dx - 1, dy) + dgDiffW(dx + 1, dy));
-        float dV = 0.5 * (dgDiffW(dx, dy - 1) + dgDiffW(dx, dy + 1));
-        float dX = 0.25 * ((dgDiffW(dx - 1, dy - 1) + dgDiffW(dx + 1, dy - 1))
-                         + (dgDiffW(dx - 1, dy + 1) + dgDiffW(dx + 1, dy + 1)));
+        vec2 pS = vec2(c, g);
+        vec2 pH = dgPairW(dx - 1, dy) + dgPairW(dx + 1, dy);
+        vec2 pV = dgPairW(dx, dy - 1) + dgPairW(dx, dy + 1);
+        vec2 pX = (dgPairW(dx - 1, dy - 1) + dgPairW(dx + 1, dy - 1))
+                + (dgPairW(dx - 1, dy + 1) + dgPairW(dx + 1, dy + 1));
         bool redEW = colorAt(s + ivec2(1, 0)) == 0;
-        r = g + ((col == 0) ? dS : (col == 2) ? dX : (redEW ? dH : dV));
-        b = g + ((col == 2) ? dS : (col == 0) ? dX : (redEW ? dV : dH));
+        vec2 pr = (col == 0) ? pS : (col == 2) ? 0.25 * pX : (redEW ? 0.5 * pH : 0.5 * pV);
+        vec2 pb = (col == 2) ? pS : (col == 0) ? 0.25 * pX : (redEW ? 0.5 * pV : 0.5 * pH);
+        float gn = g + DG_NF;
+        r = gn * (pr.x + DG_NF) / (pr.y + DG_NF) - DG_NF;
+        b = gn * (pb.x + DG_NF) / (pb.y + DG_NF) - DG_NF;
     } else if (col==1) {
         float n=C(dx,dy-1); float so=C(dx,dy+1);
         float w=C(dx-1,dy); float e=C(dx+1,dy);

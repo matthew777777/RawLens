@@ -467,6 +467,12 @@ internal object VfVideoGrade {
     external fun setDualGreenNative(on: Boolean): Int
 
     /**
+     * DualGreen colour-moire guard on/off for following fused submits
+     * (Encoded Video setting, default on). Off skips the guard area pass.
+     */
+    external fun setDualGreenGuardNative(on: Boolean)
+
+    /**
      * Test-only A/B hook: the next [initFusedYuvNative] builds its green
      * prepass from [spv] dispatched at [pixelsPerInvocation] (2 or 8 pixels
      * per invocation). null restores the embedded one (2).

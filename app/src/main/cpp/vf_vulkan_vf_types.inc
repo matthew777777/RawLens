@@ -105,6 +105,10 @@ static uint32_t gFusedGreenPixels = 2;
 // from the Encoded Video demosaic setting). debug.rawlens.dualgreen=0/1
 // overrides it for field A/B (read at fused init).
 static bool gDualGreen = false;
+// DualGreen colour-moire guard (VfVideoGrade.setDualGreenGuardNative, Encoded
+// Video setting, default on). Off: the guard area pass is skipped and its
+// plane filled with k = 1 (the fused kernel then leaves colour untouched).
+static bool gDualGreenGuard = true;
 // 4:2:2 chroma for the fused record pass (APV takes, VfVideoGrade.setChroma422Native):
 // sets FusedParams sDims.w bit 4; HEVC takes keep 4:2:0.
 static bool gChroma422 = false;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // DualGreen colour-moire guard, area pass. DualGreen builds colour by
-// bilinear colour differences (vf_mhcyuv dgRgb); on fine repeating detail
+// local colour ratios (vf_mhcyuv dgRgb); on fine repeating detail
 // above the R/B sampling rate those alias into colour moire. The guard pulls
 // such areas to their neighbourhood colour ratio at unchanged luma;
 // everything else is untouched (k = 1). Works on 8x8 px blocks.
@@ -15,7 +15,7 @@
 //   mR, mB = ratio of means over the 3x3 blocks (a mean of ratios
 //            over-saturates; real colour keeps its ratio)
 //   -> 2 words: packHalf2x16(mR, mB), packHalf2x16(k, 0)
-// Planes (after the green plane, and after the diff planes on downscale
+// Planes (after the green plane, and after the site planes on downscale
 // takes): input (2 * bw * bh words) | guard (2 * bw * bh words),
 // bw = (cDims.x + 7) / 8, bh = (cDims.y + 7) / 8 blocks.
 // Prototype and numbers: tools/dualgreen-proto/guard.py (guard_blockN B 8,
