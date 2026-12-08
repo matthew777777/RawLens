@@ -248,8 +248,10 @@ internal class MobileMerge(
     private val abRes = upload(config.kernelAlpha + config.kernelBeta)
     private val kpRes = config.kernelParams.let { kp ->
         upload(floatArrayOf(kp.kDetail, kp.kDenoise, kp.dTh, kp.dTr, kp.kStretch, kp.kShrink,
-            Float.fromBits(if (kp.selection == SelectionLaw.HARD_THRESHOLD) 0 else 1),
-            Float.fromBits(if (kp.iso) 1 else 0), kp.kMin, kp.weakEdgeNoise, kp.flatSigma))
+            Float.fromBits(if ((System.getenv("SRP_KSEL") ?: "") == "linear" || kp.selection != SelectionLaw.HARD_THRESHOLD) 1 else 0),
+            Float.fromBits(if (kp.iso) 1 else 0),
+            // SRP_KMIN_AREA=1: kMin floors the kernel AREA (negative = area mode in kern_cov), keeps Wronski's edge shape
+            if (System.getenv("SRP_KMIN_AREA") == "1") -kp.kMin else kp.kMin, kp.weakEdgeNoise, kp.flatSigma))
     }
     private val firRadius = when (config.greyMethod) { "FIR", "FIR7" -> 7; "FIR11" -> 11; else -> 15 }
     private val firTaps = Grey.halfBandTaps(firRadius).let { t ->

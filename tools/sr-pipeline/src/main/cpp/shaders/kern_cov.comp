@@ -130,8 +130,15 @@ void main() {
     k1 = detail * k1s + flat_contribution;
     k2 = detail * k2s + flat_contribution;
   }
-  k1 = max(k1, k_min);
-  k2 = max(k2, k_min);
+  if (k_min < 0.0) { // area floor: sqrt(k1 k2) >= |k_min|, shape (anisotropy) kept
+    float g = sqrt(max(k1 * k2, 1e-12));
+    float s = max(-k_min / g, 1.0);
+    k1 *= s;
+    k2 *= s;
+  } else {
+    k1 = max(k1, k_min);
+    k2 = max(k2, k_min);
+  }
   float k1sq = k1 * k1;
   float k2sq = k2 * k2;
   imageStore(out_, ivec2(ix, iy), vec4(k1sq * e1.x * e1.x + k2sq * e2.x * e2.x,
