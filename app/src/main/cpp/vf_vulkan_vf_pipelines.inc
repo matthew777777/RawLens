@@ -1366,7 +1366,7 @@ bool ensureFusedGreen(Context* ctx,int slot,int width,int height,bool diffPlanes
     if(ctx->fusedGreenMems[slot]!=VK_NULL_HANDLE) vkFreeMemory(ctx->device,ctx->fusedGreenMems[slot],nullptr);
     ctx->fusedGreenBufs[slot]=VK_NULL_HANDLE;ctx->fusedGreenMems[slot]=VK_NULL_HANDLE;ctx->fusedGreenBytes[slot]=0;
     VkBufferCreateInfo info{};info.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    info.size=bytes;info.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;info.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
+    info.size=bytes;info.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT;info.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
     if(vkCreateBuffer(ctx->device,&info,nullptr,&ctx->fusedGreenBufs[slot])!=VK_SUCCESS) return false;
     VkMemoryRequirements req{};vkGetBufferMemoryRequirements(ctx->device,ctx->fusedGreenBufs[slot],&req);
     VkPhysicalDeviceMemoryProperties props{};vkGetPhysicalDeviceMemoryProperties(ctx->gpu,&props);

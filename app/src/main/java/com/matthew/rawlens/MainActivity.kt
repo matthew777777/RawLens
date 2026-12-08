@@ -2658,16 +2658,20 @@ class MainActivity : Activity() {
             val res = encodedVideoResPref()
             width = res.width
             height = res.height
-            masterBitrate = videoCodecPref() == VideoCodec.HEVC && videoBitDepthPref() == 10 &&
+            val customMbps = if (videoCodecPref() != VideoCodec.APV) videoCustomBitrateMbpsPref() else 0
+            customBitrate = customMbps > 0
+            masterBitrate = !customBitrate && videoCodecPref() == VideoCodec.HEVC && videoBitDepthPref() == 10 &&
                 hevcMasterPref()
             bitrate = EncodedVideoProbe.defaultBitrateFor(res.width, res.height).let {
-                if (masterBitrate) EncodedVideoProbe.masterBitrateFor(res.width, res.height) else it
+                if (customBitrate) customMbps * 1_000_000
+                else if (masterBitrate) EncodedVideoProbe.masterBitrateFor(res.width, res.height) else it
             }
             recordingProfile = profile
             recordLut = bakedLut
             recordLutIntensity = lutLibrary.intensity
             recordingCrop = encodedVideoCrop()
             videoDemosaic = videoDemosaic()
+            dualGreenGuard = videoDualGreenGuardPref()
             videoCodec = videoCodecPref()
             force8Bit = videoBitDepthPref() == 8
             apvQuality = apvQualityPref()
@@ -3322,10 +3326,23 @@ class MainActivity : Activity() {
     /** HEVC 10-bit "Master": 150 Mbps at 4K (2x the standard ladder). */
     internal fun hevcMasterPref(): Boolean = lensPreferences().getBoolean(KEY_HEVC_MASTER, false)
 
+    /** User bitrate in Mbps for HEVC / H.264 takes; 0 = automatic (Standard / Master). */
+    internal fun videoCustomBitrateMbpsPref(): Int =
+        lensPreferences().getInt(KEY_VIDEO_CUSTOM_BITRATE_MBPS, 0).let {
+            if (it <= 0) 0 else it.coerceIn(EncodedVideoProbe.CUSTOM_MIN_MBPS, EncodedVideoProbe.CUSTOM_MAX_MBPS)
+        }
+
+    private fun customBitrateTag(): String =
+        videoCustomBitrateMbpsPref().let { if (it > 0) " ${it}M" else "" }
+
+    /** DualGreen colour-moire guard (Encoded Video), default on. */
+    internal fun videoDualGreenGuardPref(): Boolean = lensPreferences().getBoolean(KEY_VIDEO_DG_GUARD, true)
+
     internal fun videoCodecShort(): String = when (videoCodecPref()) {
-        VideoCodec.H264 -> "H264"
+        VideoCodec.H264 -> "H264" + customBitrateTag()
         VideoCodec.HEVC -> "HEVC${videoBitDepthPref()}" +
-            if (videoBitDepthPref() == 10 && hevcMasterPref()) " MASTER" else ""
+            if (videoCustomBitrateMbpsPref() > 0) customBitrateTag()
+            else if (videoBitDepthPref() == 10 && hevcMasterPref()) " MASTER" else ""
         else -> "APV10"
     }
 
@@ -3340,9 +3357,10 @@ class MainActivity : Activity() {
 
     internal fun encodedCodecShortLabel(): String =
         when (videoCodecPref()) {
-            VideoCodec.H264 -> "H.264 8-bit"
+            VideoCodec.H264 -> "H.264 8-bit" + customBitrateTag()
             VideoCodec.HEVC -> "HEVC ${videoBitDepthPref()}-bit" +
-                if (videoBitDepthPref() == 10 && hevcMasterPref()) " Master" else ""
+                if (videoCustomBitrateMbpsPref() > 0) customBitrateTag()
+                else if (videoBitDepthPref() == 10 && hevcMasterPref()) " Master" else ""
             else -> "APV 10-bit"
         }
 
@@ -4992,6 +5010,8 @@ class MainActivity : Activity() {
         const val KEY_VIDEO_CODEC = "video_codec"
         const val KEY_VIDEO_BIT_DEPTH = "video_bit_depth"
         const val KEY_HEVC_MASTER = "hevc_master"
+        const val KEY_VIDEO_CUSTOM_BITRATE_MBPS = "video_custom_bitrate_mbps"
+        const val KEY_VIDEO_DG_GUARD = "video_dualgreen_moire_guard"
         const val KEY_APV_QUALITY = "apv_quality"
         // v2: the v1 default (+1.5) compensated for the old lift-everything
         // chain; the corrected chain meters at 0, so stored v1 values are

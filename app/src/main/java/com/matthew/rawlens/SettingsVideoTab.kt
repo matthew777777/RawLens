@@ -18,6 +18,8 @@ import com.matthew.rawlens.MainActivity.Companion.KEY_APV_QUALITY
 import com.matthew.rawlens.MainActivity.Companion.KEY_VIDEO_CODEC
 import com.matthew.rawlens.MainActivity.Companion.KEY_VIDEO_BIT_DEPTH
 import com.matthew.rawlens.MainActivity.Companion.KEY_HEVC_MASTER
+import com.matthew.rawlens.MainActivity.Companion.KEY_VIDEO_CUSTOM_BITRATE_MBPS
+import com.matthew.rawlens.MainActivity.Companion.KEY_VIDEO_DG_GUARD
 import com.matthew.rawlens.MainActivity.Companion.KEY_VIDEO_DEMOSAIC
 
 import com.matthew.rawlens.MainActivity.Companion.KEY_ENCODED_VIDEO
@@ -177,17 +179,63 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
             }
         })
         content.addView(Button(this).apply {
-            fun label(m: Boolean) = if (m) "Master (150 Mbps at 4K)" else "Standard (75 Mbps at 4K)"
+            // Standard / Master (HEVC 10-bit) / Custom Mbps (HEVC + H.264; APV uses its QP).
+            fun current(): String = when {
+                videoCustomBitrateMbpsPref() > 0 -> "Custom (${videoCustomBitrateMbpsPref()} Mbps)"
+                hevcMasterPref() -> "Master (150 Mbps at 4K, HEVC 10-bit)"
+                else -> "Standard (75 Mbps at 4K)"
+            }
             fun refresh() {
-                text = "HEVC 10-bit bitrate: ${label(hevcMasterPref())}"
+                text = "Video bitrate: ${current()}"
             }
             refresh()
             setOnClickListener {
-                p.kit.choose("HEVC 10-bit bitrate", listOf(false, true), hevcMasterPref(), ::label) { next ->
-                    lensPreferences().edit().putBoolean(KEY_HEVC_MASTER, next).apply()
-                    refresh()
-                    setStatus("HEVC BITRATE • ${label(next)} — NEXT TAKE")
+                val options = listOf("Standard (75 Mbps at 4K)", "Master (150 Mbps at 4K, HEVC 10-bit)", "Custom…")
+                val now = when {
+                    videoCustomBitrateMbpsPref() > 0 -> 2
+                    hevcMasterPref() -> 1
+                    else -> 0
                 }
+                RawLensDialogBuilder(this@showVideoSettings).setTitle("Video bitrate")
+                    .setSingleChoiceItems(options.toTypedArray(), now) { dialog, which ->
+                    dialog.dismiss()
+                    when (which) {
+                        0, 1 -> {
+                            lensPreferences().edit().putBoolean(KEY_HEVC_MASTER, which == 1)
+                                .putInt(KEY_VIDEO_CUSTOM_BITRATE_MBPS, 0).apply()
+                            refresh()
+                            setStatus("VIDEO BITRATE • ${current()} — NEXT TAKE")
+                        }
+                        else -> {
+                            val lo = EncodedVideoProbe.CUSTOM_MIN_MBPS
+                            val hi = EncodedVideoProbe.CUSTOM_MAX_MBPS
+                            val input = android.widget.EditText(this@showVideoSettings).apply {
+                                inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                                isSingleLine = true
+                                hint = "Mbps, $lo-$hi"
+                                val cur = videoCustomBitrateMbpsPref()
+                                setText(if (cur > 0) cur.toString() else "")
+                            }
+                            RawLensDialogBuilder(this@showVideoSettings)
+                                .setTitle("Custom bitrate (Mbps)")
+                                .setMessage("Used for every resolution with HEVC and H.264 (APV uses its quality setting). " +
+                                    "$lo-$hi Mbps. Rates above what the phone advertises may make the encoder refuse the take.")
+                                .setView(input)
+                                .setPositiveButton("Apply") { _, _ ->
+                                    val v = input.text.toString().trim().toIntOrNull()
+                                    if (v != null && v > 0) {
+                                        lensPreferences().edit()
+                                            .putInt(KEY_VIDEO_CUSTOM_BITRATE_MBPS, v.coerceIn(lo, hi)).apply()
+                                        refresh()
+                                        setStatus("VIDEO BITRATE • ${current()} — NEXT TAKE")
+                                    }
+                                }
+                                .setNegativeButton("Cancel", null)
+                                .show()
+                        }
+                    }
+                    }
+                    .setNegativeButton("Cancel", null).show()
             }
         })
         content.addView(Button(this).apply {
@@ -216,6 +264,12 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
                     refresh()
                     setStatus("ENCODED VIDEO DEMOSAIC • ${next.label} — NEXT TAKE")
                 }
+            }
+        })
+        content.addView(p.kit.settingsCheck("DualGreen colour-moire guard", videoDualGreenGuardPref()).apply {
+            setOnCheckedChangeListener { _, checked ->
+                lensPreferences().edit().putBoolean(KEY_VIDEO_DG_GUARD, checked).apply()
+                setStatus("DUALGREEN MOIRE GUARD • ${if (checked) "ON" else "OFF"} — NEXT TAKE")
             }
         })
         content.addView(sectionDesc("DualGreen is the default video demosaic: an edge-aware, ratio-corrected green gives crisper fine detail and far fewer zipper/maze edges than MHC, and a colour-moire guard calms false colour on fine repeating patterns. It runs at about MHC's GPU cost or less and falls back to MHC on GPUs that cannot run it. MHC is the previous demosaic. Super pixel bins each 2x2 Bayer quad into one pixel: faster processing with half the detail. The former video RCD backend has been removed; saved RCD choices use DualGreen."))

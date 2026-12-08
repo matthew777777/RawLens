@@ -6,8 +6,8 @@
 // ratio-corrected, V/H-discriminated green (RCD-family: RawTherapee-style
 // low-pass ratio estimates and a squared 5-tap high-pass V/H statistic, cut
 // to a 3 px reach; written from scratch). vf_mhcyuv then builds colour by
-// bilinear colour differences on this green (DG_DELTA bit 0; downscale takes
-// use the diff planes, cfa - half(ge), which this pass writes there) and the
+// local colour ratios on this green (DG_DELTA bit 0; downscale takes use the
+// site planes, packHalf2x16(cfa, ge), which this pass writes there) and the
 // colour-moire guard (bit 2, vf_dg_moire) cleans aliased colour.
 // Video metric vs the MHC path (Y full res, CbCr 4:2:0, 3 real RAWs,
 // clean/noisy): Y +1.1 dB, CbCr +0.16/+0.32 dB, luma zipper 10.1->3.0 % /
@@ -38,7 +38,7 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(constant_id = 0) const int DG_PATH = 0;
 
 layout(binding = 0) readonly buffer Bayer { uint codes[]; };
-// green plane (gw * cDims.y words) | diff planes (2 * qw * qh, downscale
+// green plane (gw * cDims.y words) | site planes (2 * qw * qh, downscale
 // takes only) | moire planes (vf_dg_moire).
 layout(binding = 5) writeonly buffer Green { uint greenWords[]; };
 struct FusedParams {
@@ -193,7 +193,7 @@ bool isRed(ivec2 s) {
     return (((p.y & 1) << 1) | (p.x & 1)) == u.cChans.x;
 }
 
-// One cell pixel: green (ge for R/B, raw for G), diff plane on downscale
+// One cell pixel: green (ge for R/B, raw for G), site plane on downscale
 // takes. Straight-line (no break/continue) so every window index folds.
 #define PIX_BODY(SUF) \
 float pix##SUF(int dx, int dy) { \
@@ -204,13 +204,12 @@ float pix##SUF(int dx, int dy) { \
         g = edgeGreen_##SUF(dx, dy); \
         if (any(notEqual(u.cDims, u.oDims)) && s.x < u.cDims.x && s.y < u.cDims.y) { \
             int qw = (u.cDims.x + 1) / 2, qh = (u.cDims.y + 1) / 2; \
-            float gh = unpackHalf2x16(packHalf2x16(vec2(g, 0.0))).x; \
-            greenWords[qw * u.cDims.y + (isRed(s) ? 0 : 1) * qw * qh + (s.y >> 1) * qw + (s.x >> 1)] = floatBitsToUint(c - gh); \
+            greenWords[qw * u.cDims.y + (isRed(s) ? 0 : 1) * qw * qh + (s.y >> 1) * qw + (s.x >> 1)] = packHalf2x16(vec2(c, g)); \
         } \
     } \
     return g; \
 }
-// Writes the green words (both rows) and, on downscale takes, the diff planes.
+// Writes the green words (both rows) and, on downscale takes, the site planes.
 #define CELL_BODY(SUF) \
 PIX_BODY(SUF) \
 vec4 cell##SUF() { \

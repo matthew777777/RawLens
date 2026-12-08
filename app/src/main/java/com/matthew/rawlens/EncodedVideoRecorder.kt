@@ -40,8 +40,8 @@ import java.util.concurrent.atomic.AtomicLong
 /** Encoded-video demosaic choices. Still-photo RCD is independent. */
 enum class VideoDemosaic(val label: String) {
     /**
-     * Default. Ratio-corrected V/H green (vf_dualgreen) + bilinear colour
-     * differences + colour-moire guard (vf_dg_moire); the native side runs
+     * Default. Ratio-corrected V/H green (vf_dualgreen) + local colour
+     * ratios + colour-moire guard (vf_dg_moire); the native side runs
      * MHC wherever its pipelines are unavailable.
      */
     DUALGREEN("DualGreen"),
@@ -253,11 +253,21 @@ class EncodedVideoRecorder internal constructor(
      */
     @Volatile var videoDemosaic: VideoDemosaic = VideoDemosaic.DUALGREEN
 
+    /** DualGreen colour-moire guard for the take (Video tab, default on). */
+    @Volatile var dualGreenGuard: Boolean = true
+
     /** Encoded-video codec for the take: HEVC (MediaCodec) or APV (our Vulkan encoder). */
     @Volatile var videoCodec: VideoCodec = VideoCodec.HEVC
 
     /** HEVC 10-bit Master take: [bitrate] is the Master rate, not clamped to the advertised cap. */
     @Volatile var masterBitrate: Boolean = false
+
+    /**
+     * User-chosen bitrate (Video tab "Custom", HEVC and H.264): [bitrate] is
+     * the user's rate, clamped only to [EncodedVideoProbe.CUSTOM_MAX_MBPS]
+     * (or the advertised cap if higher), like Master.
+     */
+    @Volatile var customBitrate: Boolean = false
 
     /** User picked 8-bit HEVC: skip the 10-bit rungs, go straight to the SDR/EGL encoder. */
     @Volatile var force8Bit: Boolean = false
@@ -905,6 +915,8 @@ class EncodedVideoRecorder internal constructor(
                     val wantDg = videoDemosaic == VideoDemosaic.DUALGREEN
                     val dg = try { VfVideoGrade.setDualGreenNative(wantDg) } catch (e: LinkageError) { 0 }
                     fusedDualGreen = dg == 1
+                    try { VfVideoGrade.setDualGreenGuardNative(dualGreenGuard) } catch (e: LinkageError) { }
+                    if (dg == 1 && !dualGreenGuard) Log.i(TAG, "DualGreen colour-moire guard off (user setting)")
                     Log.i(TAG, "record demosaic ${if (dg == 1) "DualGreen" else "MHC"} (requested ${videoDemosaic.label})")
                     if (wantDg && dg != 1) Log.w(TAG, "DualGreen requested but unavailable " +
                         "(pipelines not ready or debug.rawlens.dualgreen=0); recording MHC")
@@ -1006,9 +1018,12 @@ class EncodedVideoRecorder internal constructor(
         val gate = cropRect ?: error("geometry not resolved")
         height = EncodedVideoLadder.encodedVideoHeight(width, recordingCrop, gate.width, gate.height)
         bitrate = EncodedVideoProbe.clampedBitrate(bitrate,
-            if (masterBitrate) maxOf(EncodedVideoProbe.maxBitrateMbps, EncodedVideoProbe.MASTER_MAX_MBPS)
+            if (customBitrate) maxOf(EncodedVideoProbe.maxBitrateMbps, EncodedVideoProbe.CUSTOM_MAX_MBPS)
+            else if (masterBitrate) maxOf(EncodedVideoProbe.maxBitrateMbps, EncodedVideoProbe.MASTER_MAX_MBPS)
             else EncodedVideoProbe.maxBitrateMbps)
-        if (masterBitrate) Log.i(TAG, "HEVC Master bitrate ${bitrate / 1_000_000} Mbps " +
+        if (customBitrate) Log.i(TAG, "custom bitrate ${bitrate / 1_000_000} Mbps " +
+            "(advertised cap ${EncodedVideoProbe.maxBitrateMbps})")
+        else if (masterBitrate) Log.i(TAG, "HEVC Master bitrate ${bitrate / 1_000_000} Mbps " +
             "(advertised cap ${EncodedVideoProbe.maxBitrateMbps})")
         val writerAllowed = EncodedVideoProbe.writerPathAvailable()
         val tried = ArrayList<String>()

@@ -142,6 +142,8 @@ class EncodedVideoRecordDeviceTest {
             if (singleMode) {
                 // -e demosaic MHC|DUALGREEN (default MHC).
                 rec.videoDemosaic = VideoDemosaic.fromPreference(args.getString("demosaic") ?: VideoDemosaic.MHC.name)
+                // -e dgGuard false: DualGreen without the colour-moire guard (default on).
+                rec.dualGreenGuard = args.getString("dgGuard") != "false"
                 // -e crop OPEN_GATE|WIDE_16_9 (default 16:9).
                 args.getString("crop")?.let { c -> rec.recordingCrop = VideoCrop.entries.first { it.name == c } }
                 rec.recordingProfile = EncodedVideoProfile.fromName(args.getString("profile") ?: EncodedVideoProfile.ACES.name)

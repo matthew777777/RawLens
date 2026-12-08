@@ -562,6 +562,10 @@ object EncodedVideoProbe {
     /** Master takes go past the advertised cap (drivers under-report, e.g. MTK says 100). */
     const val MASTER_MAX_MBPS = 200
 
+    /** Video tab "Custom" bitrate range (Mbps); takes go past the advertised cap like Master. */
+    const val CUSTOM_MIN_MBPS = 5
+    const val CUSTOM_MAX_MBPS = 400
+
     /**
      * Pure default bitrate for an encode size: high-quality fixed targets
      * per ladder rung (4K 75 Mbps, 1440p 45 Mbps, 1080p 30 Mbps CBR HEVC),
