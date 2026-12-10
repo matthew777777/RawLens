@@ -73,7 +73,8 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
         colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
     }
-    private val maskPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+    // No bitmap filtering: a filtered upscale smears the 1 px mask into a faint glow.
+    private val maskPaint = Paint().apply {
         colorFilter = PorterDuffColorFilter(peakingColor.argb, PorterDuff.Mode.SRC_IN)
     }
     private val uiPaint = Paint(Paint.ANTI_ALIAS_FLAG)

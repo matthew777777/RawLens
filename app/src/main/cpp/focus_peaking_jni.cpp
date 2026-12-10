@@ -60,7 +60,11 @@ Java_com_matthew_rawlens_NativeFocusPeaking_displayMaskNative(
                     cpu_reference::focusScore3x3(neighborhood, params), params);
         }
     }
-    cpu_reference::dilateFocusAlpha(core.data(), mask.data(), width, height, 0.25f);
+    // rawr look: solid outline, not a faint glow. The core is lifted to full
+    // strength quickly and the ring around it fills in, so edges read as a
+    // continuous 2-3 px line once the mask is scaled up to the screen.
+    for (int i = 0; i < count; ++i) core[i] = std::min(1.0f, core[i] * 2.0f);
+    cpu_reference::dilateFocusAlpha(core.data(), mask.data(), width, height, 0.7f);
     for (int i = 0; i < count; ++i) {
         pixels[i] = static_cast<jint>(static_cast<uint32_t>(mask[i] * 255.0f + 0.5f) << 24);
     }
