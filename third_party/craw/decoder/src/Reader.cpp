@@ -148,7 +148,8 @@ void Reader::scan() {
         const uint8_t* body = d + pos + kChunkHeader;
         if (std::memcmp(d + pos, "FRAM", 4) == 0 && size >= kFramHeader)
             c.timestampNs = static_cast<int64_t>(rd64(body + 8));
-        else if ((std::memcmp(d + pos, "AUDI", 4) == 0 || std::memcmp(d + pos, "LSHD", 4) == 0) && size >= 8)
+        else if ((std::memcmp(d + pos, "AUDI", 4) == 0 || std::memcmp(d + pos, "LSHD", 4) == 0 ||
+                  std::memcmp(d + pos, "THMB", 4) == 0) && size >= 8)
             c.timestampNs = static_cast<int64_t>(rd64(body));
         pos += kChunkHeader + size + kChunkTail;
         if (std::memcmp(c.fourcc.data(), "INDX", 4) == 0) { sawIndex = true; break; }
@@ -217,6 +218,16 @@ bool Reader::scanIndex() {
 
 std::string_view Reader::payload(const ChunkRef& c) const {
     return {reinterpret_cast<const char*>(data_ + c.offset + kChunkHeader), static_cast<size_t>(c.size)};
+}
+
+std::string_view Reader::thumbnail() const {
+    for (const ChunkRef& c : chunks_) {
+        if (std::memcmp(c.fourcc.data(), "THMB", 4) != 0 || c.size < 8 + 4) continue;
+        if (rd64(data_ + c.offset + 8) != c.size || !crcOk(c)) continue;
+        const std::string_view jpeg = payload(c).substr(8);
+        if (jpeg[0] == '\xFF' && jpeg[1] == '\xD8') return jpeg;
+    }
+    return {};
 }
 
 FrameRecord Reader::frame(size_t i) const {

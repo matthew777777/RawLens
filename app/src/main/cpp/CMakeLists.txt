@@ -381,6 +381,7 @@ add_library(rawLensCraw SHARED
     ${CRAW_DIR}/encoder/src/Noise.cpp
     ${CRAW_DIR}/encoder/src/Dense.cpp
     ${CMAKE_CURRENT_BINARY_DIR}/craw-fd/src/Writer.cpp
+    craw_preview_jni.cpp
     craw_writer_jni.cpp)
 target_include_directories(rawLensCraw PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/craw-fd/include"
     "${CRAW_DIR}/encoder/include" "${CRAW_DIR}/encoder/src")
