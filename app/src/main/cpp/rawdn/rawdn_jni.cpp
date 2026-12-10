@@ -75,14 +75,15 @@ extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_RawDenoiser_nativeDes
 extern "C" JNIEXPORT jfloatArray JNICALL Java_com_matthew_rawlens_RawDenoiser_nativeEstimate(
     JNIEnv* env, jobject, jobject in, jint strideBytes, jint w, jint h, jint cfa, jfloatArray black, jfloat white) {
     const uint16_t* p = plane(env, in, strideBytes, w, h);
-    float bk[4], a = 0, b = 0;
+    float bk[4], a = 0, b = 0, bFit = 0, bSe = 0;
     if (p == nullptr || w < 64 || h < 64 || black == nullptr || env->GetArrayLength(black) != 4) return nullptr;
     env->GetFloatArrayRegion(black, 0, 4, bk);
-    const int bins = rawdn_estimate_noise(p, size_t(strideBytes) / 2, w, h, cfa, bk, white, &a, &b);
+    const int bins = rawdn_estimate_noise_se(p, size_t(strideBytes) / 2, w, h, cfa, bk, white, &a, &b, &bFit, &bSe);
     if (bins == 0) return nullptr;
-    const jfloat out[3] = {a, b, jfloat(bins)};
-    jfloatArray arr = env->NewFloatArray(3);
-    if (arr != nullptr) env->SetFloatArrayRegion(arr, 0, 3, out);
+    // {a, b, bins, b measured (1/0)}: b is measured when the intercept is positive and its standard error < half of it
+    const jfloat out[4] = {a, b, jfloat(bins), (bFit > 0.f && bSe < 0.5f * bFit) ? 1.f : 0.f};
+    jfloatArray arr = env->NewFloatArray(4);
+    if (arr != nullptr) env->SetFloatArrayRegion(arr, 0, 4, out);
     return arr;
 }
 

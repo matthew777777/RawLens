@@ -48,6 +48,7 @@ struct RawdnContext {
     VkPipeline pipe[RAWDN_SHADER_COUNT + 2]{};  // last two: DCT with STAGE = 1, 2
     VkShaderModule mod[RAWDN_SHADER_COUNT]{};
     Buf gains, io, sites;  // sites: denoised CFA, then the luma residual (host visible); residual rows reuse lv[0].p
+    uint32_t gainsTail = 0;  // uint offset of the DCT block weights in gains
     std::vector<Level> lv;
     VkDescriptorSet packSet{}, sitesSet{}, unpackSet{}, mixSet{};
     VkQueryPool qp{};
@@ -164,7 +165,10 @@ struct RawdnContext {
         try {
             io = mkBuf(VkDeviceSize(width) * height * 2, true);
             sites = mkBuf(VkDeviceSize(width) * height * 4, true, true);
-            gains = mkBuf(VkDeviceSize((q1w + 2) / 4 + 1) * ((q1h + 2) / 4 + 1) * 64 * 4, false);
+            // Wiener gains of one phase (64 B per block and plane), then the DCT block weights: one float per block,
+            // plane and phase (16 B per block and plane), see rawdn_dct.comp.
+            gainsTail = uint32_t((q1w + 2) / 4 + 1) * uint32_t((q1h + 2) / 4 + 1) * 64;
+            gains = mkBuf(VkDeviceSize(gainsTail) * 4 + VkDeviceSize(gainsTail), false);
             lv.resize(size_t(n));
             for (int l = 0; l < n; l++) {
                 Level& L = lv[size_t(l)];
@@ -190,7 +194,7 @@ struct RawdnContext {
             for (int l = 0; l < n; l++) {
                 Level& L = lv[size_t(l)];
                 Level& C = lv[size_t(std::min(l + 1, n - 1))];
-                L.pilot = mkSet(&L.z, &L.z, &L.p, &L.p);
+                L.pilot = mkSet(&L.z, &L.z, &L.p, &gains);
                 L.wiener = mkSet(&L.z, &L.p, &L.e, &gains);
                 L.down = mkSet(&L.z, &C.z, &C.z, &C.z);
                 L.resid = mkSet(&C.e, &L.e, &C.p, &C.p);   // coarse pilot is free too
@@ -223,6 +227,7 @@ struct PackPc {
 struct DctPc {
     int32_t qw, qh, plane0, phase;
     float var[4], hf[4], lf[4], lam2, range;
+    int32_t pad, tail;  // float offset of the DCT block weights in the gains buffer
 };
 struct FoldPc {
     int32_t fqw, fqh, cqw, cqh;
@@ -493,6 +498,7 @@ void runStrip(RawdnContext* c, const Strip& S, int w, int h, const RawdnParams* 
             dp.qh = L.qh;
             dp.lam2 = prm->lambda * prm->lambda;
             dp.range = pk.range;
+            dp.tail = int32_t(c->gainsTail);
             for (int ch = 0; ch < 4; ch++) {
                 dp.var[ch] = var1[ch] * lscale;
                 // Frozen v1 strengths: luma .8 (fine) .. 1, colour 1 .. 4, green difference .5 .. 4; coarser levels flat.
@@ -729,6 +735,12 @@ void destroyNow(RawdnContext* c) {
 
 extern "C" int rawdn_estimate_noise(const uint16_t* in, size_t stride, int w, int h, int cfa, const float black[4], float white,
                                     float* a, float* b) {
+    float bFit = 0, bSe = 0;
+    return rawdn_estimate_noise_se(in, stride, w, h, cfa, black, white, a, b, &bFit, &bSe);
+}
+
+extern "C" int rawdn_estimate_noise_se(const uint16_t* in, size_t stride, int w, int h, int cfa, const float black[4], float white,
+                                       float* a, float* b, float* bFit, float* bSe) {
     // Green pair of each 2x2 cell: difference cancels the signal, so its
     // variance over a 16x16 px block is twice the noise variance at the block mean.
     const bool diag = (cfa & 3) == 1 || (cfa & 3) == 2;
@@ -762,6 +774,7 @@ extern "C" int rawdn_estimate_noise(const uint16_t* in, size_t stride, int w, in
     const int bins = 24;
     double sxx = 0, sx = 0, s1 = 0, sxy = 0, sy = 0;
     int used = 0;
+    std::vector<double> fitX, fitY;   // bin (mean, variance) for the intercept's error
     std::vector<float> tmp;
     for (int k = 0; k < bins; k++) {
         size_t lo = s.size() * size_t(k) / bins, hi = s.size() * size_t(k + 1) / bins;
@@ -778,8 +791,9 @@ extern "C" int rawdn_estimate_noise(const uint16_t* in, size_t stride, int w, in
         std::nth_element(tmp.begin(), tmp.begin() + long(keep / 2), tmp.end());
         double x = mx / double(keep), y = double(tmp[keep / 2]) / 0.98;
         if (!(y > 0)) continue;
-        double wgt = 1.0 / (y * y);   // relative error
+            double wgt = 1.0 / (y * y);   // relative error
         sxx += wgt * x * x; sx += wgt * x; s1 += wgt; sxy += wgt * x * y; sy += wgt * y;
+        fitX.push_back(x); fitY.push_back(y);
         used++;
     }
     if (used < 3) return 0;
@@ -788,5 +802,13 @@ extern "C" int rawdn_estimate_noise(const uint16_t* in, size_t stride, int w, in
     double aa = (sxy * s1 - sx * sy) / det, bb = (sxx * sy - sx * sxy) / det;
     *a = float(std::max(aa, 1e-9));
     *b = float(std::max(bb, 0.0));
+    // Standard error of the intercept b: covariance = s2 * inv(M) with M the weighted normal matrix (weights 1/y^2,
+    // relative errors) and s2 the reduced chi-square of the fit. b is the read-noise floor: in bright scenes the bins
+    // all sit far from black, the intercept is an extrapolation and its error is larger than b itself (or b < 0).
+    double chi2 = 0;
+    for (size_t i = 0; i < fitX.size(); i++) { const double r = (fitY[i] - (aa * fitX[i] + bb)) / fitY[i]; chi2 += r * r; }
+    const double s2 = used > 2 ? chi2 / double(used - 2) : 1.0;
+    *bFit = float(bb);
+    *bSe = float(std::sqrt(std::max(s2 * sxx / det, 0.0)));
     return used;
 }

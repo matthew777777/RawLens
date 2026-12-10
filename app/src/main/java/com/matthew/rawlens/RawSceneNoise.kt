@@ -139,8 +139,11 @@ object RawSceneNoise {
      * rule, so both the bin count and the per-bin population grow with the
      * data); each bin's variance is its centered MAD, which ignores texture
      * as long as most of the bin is flat. Null when the burst cannot say.
+     * quantFloor (normalized variance, 1 / (12 range^2)): the lowest b the sensor's integer codes allow. A bright
+     * burst has no flat blocks near black, the relative fit then falls back to shot noise only (b = 0, an
+     * extrapolation, not a measurement); b is raised to this floor unless the learned prior supplied a measured b.
      */
-    fun fit(frames: List<Samples?>, prior: RawNoisePrior? = null): RawNoiseEstimate? {
+    fun fit(frames: List<Samples?>, prior: RawNoisePrior? = null, quantFloor: Double = 0.0): RawNoiseEstimate? {
         if (frames.isEmpty() || frames.any { it == null }) return null
         val total = frames.sumOf { it!!.level.size }
         val bins = cbrt(total.toDouble()).toInt()
@@ -176,12 +179,12 @@ object RawSceneNoise {
         // Quantized flat data (MAD 0) carries no variance information.
         if (variances.any { !(it > 0.0) }) return null
         val (a, b) = fitLine(levels, variances) ?: return null
-        val model = RawNoiseEstimate(a, b, bins, levels)
+        val model = RawNoiseEstimate(a, maxOf(b, quantFloor), bins, levels)
         val refined = prior?.refine(a, b, bins) ?: return model
         if (!refined.first.isFinite() || !refined.second.isFinite() ||
             refined.first < 0.0 || refined.second < 0.0 ||
             !(refined.first + refined.second > 0.0)) return model
-        return model.with(refined.first, refined.second)
+        return model.with(refined.first, maxOf(refined.second, quantFloor))
     }
 
     /** Relative least squares (every bin counts equally in log terms) with

@@ -4,8 +4,15 @@
 // Sliding 8x8 orthonormal DCT, stride 4, all planes of a level (gid.z = plane).
 // STAGE 0: hard-threshold pilot (z -> o). STAGE 1: Wiener gains of the pilot (-> g, 8 bit). STAGE 2: gains x z -> o.
 // 1 and 2 are separate passes so that two 8x8 blocks are never live together (Mali register limit).
-// Uniform weights and 4-fold coverage everywhere: the estimate is the plain mean of 4 blocks, so there is no
-// weight buffer. The blocks of one phase tile the plane, so phase 0 overwrites (no clear) and 1-3 accumulate.
+// 4-fold coverage everywhere. Aggregation weight = window x block weight (BM3D): a raised sin^2 window per axis (WP;
+// at stride 4 the windows of the 4 covering blocks sum to 1), the block weight 1 / (kept coefficients) in the
+// pilot and 1 / sum(G^2) in the Wiener pass (smooth blocks count more). Equal weights left a step at every block edge:
+// a 4 / 8 / 16 px grid over the pyramid wherever the shrink is strong. The window alone removed it but cost 0.6 dB at
+// night (less averaging); the block weights win that back.
+// The blocks of one phase tile the plane, so each phase updates a running weighted mean in place (phase 0 overwrites,
+// no clear, no weight buffer, full snorm precision). Block weights 1 / S (S = kept count or sum(G^2)): one float per
+// phase, plane and block in the tail of g, written once per block (STAGE 0 / 1), read by the later phases for the 4x4 px
+// cells of their blocks (2-8 loads; per-cell bytes cost 8-12 read-modify-writes per block on Mali).
 // fp16 (mediump): the block is centred on its own corner mean first. 1 thread = 1 block, 4x2 uvec4 loads.
 #include "rawdn_common.glsl"
 layout(local_size_x = 4, local_size_y = 4) in;
@@ -14,13 +21,20 @@ layout(std430, binding = 0) readonly buffer Z { uvec4 z[]; };
 layout(std430, binding = 1) readonly buffer PL { uvec4 pil[]; };
 layout(std430, binding = 2) buffer OUTB { uvec4 o[]; };
 layout(std430, binding = 3) buffer GA { uvec4 g[]; };
+layout(std430, binding = 3) buffer GW { float gw[]; };  // same buffer: the block weights (tail)
 layout(push_constant) uniform P {
   int qw, qh, plane0, phase;
   vec4 var;     // noise variance per plane
   vec4 hf, lf;  // Wiener strength at the highest / lowest frequency, per plane
   float lam2, range;
+  int pad, tail;  // float offset of the block weights in g
 } pc;
 
+// Aggregation window pairs (w(2k), w(2k+1)), w(n) = 1/2 + 3/4 (sin^2(pi (n + 0.5) / 8) - 1/2); w(n) + w(n + 4) = 1.
+// 3/4 of the full sin^2: real night pairs 34.89 dB (equal weights 34.90, full sin^2 34.58), grid gone (full sin^2 left more,
+// its block weights pile on single blocks).
+const vec2 WP[4] = vec2[4](vec2(0.15354518, 0.35649371), vec2(0.64350629, 0.84645482),
+                           vec2(0.84645482, 0.64350629), vec2(0.35649371, 0.15354518));
 const float C4 = 0.35355339, C1 = 0.98078528, C2 = 0.92387953, C3 = 0.83146961,
             C5 = 0.55557023, C6 = 0.38268343, C7 = 0.19509032;
 
@@ -78,6 +92,25 @@ void fwd(mediump mat4 a0, mediump mat4 a1, mediump mat4 b0, mediump mat4 b1, out
     A[K] = vec4(q0.xy, q1.xy); A[K + 1] = vec4(q0.zw, q1.zw);                                                  \
     B[K] = vec4(q2.xy, q3.xy); B[K + 1] = vec4(q2.zw, q3.zw); }
 
+// Block weight slot: phase q, plane pl, block (gx, gy) of that phase's grid (clamped: only cells outside the plane,
+// never stored, fall outside).
+int wslot(int q, int pl, int gx, int gy) {
+  int bw = (pc.qw + 2) / 4 + 1, bh = (pc.qh + 2) / 4 + 1;
+  return pc.tail + ((q * 4 + pl) * bh + clamp(gy, 0, bh - 1)) * bw + clamp(gx, 0, bw - 1);
+}
+// Weight of the block of phase phase ^ d at (gx, gy), 0 when that phase comes later (not aggregated yet).
+mediump float earlier(int d, int pl, int gx, int gy) {
+  int q = pc.phase ^ d;
+  return q < pc.phase ? gw[wslot(q, pl, gx, gy)] : 0.0;
+}
+// This block's share of the running weighted mean, per pixel of a quad: own / (own + earlier phases). The block of
+// phase phase ^ d is offset by 4 px on the axes of the bits of d, where the window is 1 - w (w(n+4) = 1 - w(n)).
+// s = weights of phase ^ 1 (other column), ^ 2 (other row), ^ 3 (both).
+mediump vec4 share(mediump vec4 wx, mediump vec4 wy, mediump vec3 s, mediump float wp) {
+  mediump vec4 own = wx * wy * wp, ox = 1.0 - wx, oy = 1.0 - wy;
+  return own / (own + s.x * ox * wy + s.y * wx * oy + s.z * ox * oy);
+}
+
 void main() {
   int by = int(gl_GlobalInvocationID.y) * 4 + (pc.phase >> 1) * 2 - 2;
   int bx = int(gl_GlobalInvocationID.x) * 4 + (pc.phase & 1) * 2 - 2;
@@ -94,9 +127,11 @@ void main() {
     LOADBLK(pil, a0, a1, b0, b1, mean)
     fwd(a0, a1, b0, b1, p0, q0, p1, q1);
     mediump float is = inversesqrt(var);
-#define GN(O, E, K, W) { mediump vec4 t = E[K] * is; t = min(t * t, vec4(16000.0)); O = packUnorm4x8(t / (t + hf + dl * W)); }
+    mediump float S = 1.0;   // Wiener block weight: sum of squared gains, DC counted as 1
+#define GN(O, E, K, W) { mediump vec4 t = E[K] * is; t = min(t * t, vec4(16000.0)); t /= t + hf + dl * W; S += dot(t, t); O = packUnorm4x8(t); }
     uvec4 w;
     GN(w.x, p0, 0, vec4(1.000000, 0.852371, 0.712819, 0.581844))
+    { mediump float d = unpackUnorm4x8(w.x).x; S -= d * d; }
     GN(w.y, p0, 1, vec4(0.852371, 0.793560, 0.681106, 0.561437))
     GN(w.z, p0, 2, vec4(0.712819, 0.681106, 0.603682, 0.506950))
     GN(w.w, p0, 3, vec4(0.581844, 0.561437, 0.506950, 0.431959))
@@ -116,6 +151,7 @@ void main() {
     GN(w.z, q1, 2, vec4(0.141521, 0.096954, 0.053995, 0.018001))
     GN(w.w, q1, 3, vec4(0.079952, 0.047432, 0.018001, 0.000000))
     g[gi + 3] = w;
+    gw[wslot(pc.phase, pl, int(gl_GlobalInvocationID.x), int(gl_GlobalInvocationID.y))] = 1.0 / S;   // for STAGE 2
     return;
   }
   LOADBLK(z, a0, a1, b0, b1, mean)
@@ -152,16 +188,38 @@ void main() {
     q1[3] *= unpackUnorm4x8(w.w);
   }
   p0[0].x = dc;
+  // Pilot block weight: S = kept coefficients, DC counted as 1.
+  if (STAGE == 0) {
+    mediump float S = 1.0 - float(dc != 0.0);
+#define CNT(M) S += dot(vec4(notEqual(M[0], vec4(0.0))) + vec4(notEqual(M[1], vec4(0.0))) + vec4(notEqual(M[2], vec4(0.0))) + vec4(notEqual(M[3], vec4(0.0))), vec4(1.0));
+    CNT(p0) CNT(p1) CNT(q0) CNT(q1)
+    gw[wslot(pc.phase, pl, int(gl_GlobalInvocationID.x), int(gl_GlobalInvocationID.y))] = 1.0 / S;
+  }
   idct(p0[0], p0[1], p0[2], p0[3], p1[0], p1[1], p1[2], p1[3]);
   idct(q0[0], q0[1], q0[2], q0[3], q1[0], q1[1], q1[2], q1[3]);
   a0 = transpose(p0); a1 = transpose(q0); b0 = transpose(p1); b1 = transpose(q1);
   idct(a0[0], a0[1], a0[2], a0[3], a1[0], a1[1], a1[2], a1[3]);
   idct(b0[0], b0[1], b0[2], b0[3], b1[0], b1[1], b1[2], b1[3]);
-  float k = 0.25 / pc.range, km = 0.25 * mean / pc.range;
-#define STORE(X, V, U) if (bx + X >= 0 && bx + X < pc.qw) { int i = r + (bx + X) / 2; vec4 v = vec4(V) * k + km, u = vec4(U) * k + km; \
-    if (pc.phase != 0) { uvec4 p = o[i]; v += unq(p.xy); u += unq(p.zw); } o[i] = uvec4(pkq(v), pkq(u)); }
+  float ir = 1.0 / pc.range;
+  // Own weight and the earlier phases' blocks over this block's 2x2 cells: the block of phase ^ 1 (other column
+  // phase) differs per cell column, ^ 2 per cell row, ^ 3 per cell.
+  int gx = int(gl_GlobalInvocationID.x), gy = int(gl_GlobalInvocationID.y), px = pc.phase & 1, py = pc.phase >> 1;
+  int xl = gx - 1 + px, xr = gx + px, yt = gy - 1 + py, yb = gy + py;
+  mediump float wp = gw[wslot(pc.phase, pl, gx, gy)];
+  mediump float sx0 = earlier(1, pl, xl, gy), sx1 = earlier(1, pl, xr, gy), sy, sd0, sd1;   // sy, sd: per cell row
+  // X = 0 / 2: quads at block columns 0-1 / 2-3 (v, u) = one cell; J: quad row, cell row J / 2. WR = window of the two rows.
+#define STORE(X, V, U, WR, J) if (bx + X >= 0 && bx + X < pc.qw) { int i = r + (bx + X) / 2;                    \
+    mediump vec3 sw = vec3(X == 0 ? sx0 : sx1, sy, X == 0 ? sd0 : sd1);                                         \
+    vec4 v = (vec4(V) + mean) * ir, u = (vec4(U) + mean) * ir;                                                  \
+    if (pc.phase != 0) { uvec4 p = o[i]; vec4 ov = unq(p.xy), ou = unq(p.zw);                                    \
+      v = ov + (v - ov) * share(WP[X].xyxy, WR, sw, wp); u = ou + (u - ou) * share(WP[X + 1].xyxy, WR, sw, wp); } \
+    o[i] = uvec4(pkq(v), pkq(u)); }
 #define STOREROW(J, A, K, B) if (by + J >= 0 && by + J < pc.qh) { int r = base + (by + J) * hw;                 \
-    STORE(0, vec4(A[K].xy, A[K + 1].xy), vec4(A[K].zw, A[K + 1].zw))                                           \
-    STORE(2, vec4(B[K].xy, B[K + 1].xy), vec4(B[K].zw, B[K + 1].zw)) }
-  STOREROW(0, a0, 0, b0) STOREROW(1, a0, 2, b0) STOREROW(2, a1, 0, b1) STOREROW(3, a1, 2, b1)
+    vec4 wr = vec4(WP[J].xx, WP[J].yy);                                                                        \
+    STORE(0, vec4(A[K].xy, A[K + 1].xy), vec4(A[K].zw, A[K + 1].zw), wr, J)                                    \
+    STORE(2, vec4(B[K].xy, B[K + 1].xy), vec4(B[K].zw, B[K + 1].zw), wr, J) }
+  sy = earlier(2, pl, gx, yt); sd0 = earlier(3, pl, xl, yt); sd1 = earlier(3, pl, xr, yt);
+  STOREROW(0, a0, 0, b0) STOREROW(1, a0, 2, b0)
+  sy = earlier(2, pl, gx, yb); sd0 = earlier(3, pl, xl, yb); sd1 = earlier(3, pl, xr, yb);
+  STOREROW(2, a1, 0, b1) STOREROW(3, a1, 2, b1)
 }
