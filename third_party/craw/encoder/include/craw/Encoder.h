@@ -38,10 +38,11 @@ struct FrameDesc {
     Cfa cfa = Cfa::RGGB;
     uint16_t tile = 128;     // tile edge in plane samples
     uint16_t riceInit = 0;   // 0 = default noise class for bitDepth (codecs 1 and 5)
-    // 1 = CRAW Balanced (legacy CRAW-Fast; block-adaptive Rice),
+    // Use 3, 5 or 6 for new recordings; 1, 2 and 4 are deprecated (craw/CodecNames.h).
+    // 1 = CRAW Balanced — Legacy (CRAW-Fast; block-adaptive Rice),
     // 2 = CRAW Live v1 — Legacy (left prediction, fixed-width block packing),
     // 3 = CRAW Live (legacy Live v2; 4-neighbour prediction, fixed packing),
-    // 4 = CRAW Compact — Offline (tile predictor search + explicit Rice; desktop only),
+    // 4 = CRAW Compact — Legacy (tile predictor search + explicit Rice; desktop only),
     // 5 = CRAW Dense (cross-plane least-squares prediction, contextual Rice; the smallest
     //     files, at about the encode cost of codec 1),
     // 6 = CRAW Live VL (visually lossless: noise-scaled rounding, block-adaptive Rice).
