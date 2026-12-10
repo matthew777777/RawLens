@@ -92,10 +92,10 @@ A user guide lives in [docs/user-guide/user-guide.md](../docs/user-guide/user-gu
 
 | ID | Display name | Historical names / aliases |
 |---:|---|---|
-| 1 | **CRAW Balanced** | CRAW-Fast, Fast |
-| 2 | **CRAW Live v1 — Legacy** | CRAW-Live, CRAW-Live v1, Live v1 |
+| 1 | **CRAW Balanced — Legacy** (deprecated) | CRAW Balanced, CRAW-Fast, Fast |
+| 2 | **CRAW Live v1 — Legacy** (deprecated) | CRAW-Live, CRAW-Live v1, Live v1 |
 | 3 | **CRAW Live** | CRAW-Live v2, Live v2 |
-| 4 | **CRAW Compact — Offline** | CRAW-Compact, Desktop Compact |
+| 4 | **CRAW Compact — Legacy** (deprecated) | CRAW-Compact, Compact — Offline, Desktop Compact |
 | 5 | **CRAW Dense** | — |
 | 6 | **CRAW Live VL — Visually Lossless** (lossy) | — |
 
@@ -106,6 +106,6 @@ out codec 4.
 These are display names. Codec IDs, encoded bytes, saved numeric preferences
 and legacy metadata strings retain their existing meanings. Existing recordings
 are not rewritten. Historical benchmark reports keep their original labels;
-use the IDs to match them to this table. Balanced describes the intended
-size/CPU tradeoff, not a guarantee of the smallest files. Live is the current
-recording choice; Live v1 is retained for compatibility and Compact is offline.
+use the IDs to match them to this table. New recordings use Live, Dense or Live VL.
+Deprecated codecs stay readable for good; another codec beats each of them (see
+the Spec's BENCHMARKS.md).

@@ -377,6 +377,7 @@ add_subdirectory("../../../../tools/lkr-lite/src/main/cpp" lkrlite)
 set(CRAW_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/craw")
 include("${CMAKE_CURRENT_SOURCE_DIR}/craw_fd_writer.cmake")
 add_library(rawLensCraw SHARED
+    ${CRAW_DIR}/encoder/src/AutoCodec.cpp
     ${CRAW_DIR}/encoder/src/Encoder.cpp
     ${CRAW_DIR}/encoder/src/Noise.cpp
     ${CRAW_DIR}/encoder/src/Dense.cpp

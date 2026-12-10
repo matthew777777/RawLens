@@ -408,14 +408,16 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
             refresh()
             setOnClickListener {
                 val current = CrawWriter.normalizeCodec(lensPreferences().getInt(MainActivity.KEY_VIDEO_CRAW_CODEC, CrawWriter.CODEC_LIVE))
-                p.kit.choose("Compression", CrawWriter.recordingCodecs,
+                p.kit.choose("Compression", CrawWriter.menuCodecs,
                     current, { CrawWriter.codecDisplayName(it) }) { next ->
                     lensPreferences().edit().putInt(MainActivity.KEY_VIDEO_CRAW_CODEC, next).apply()
+                    if (next == CrawWriter.CODEC_AUTO) measureCrawAuto(0L)
                     refresh()
                 }
             }
         })
-        content.addView(sectionDesc("CRAW Live is the default recording mode. CRAW Balanced trades more CPU for potentially smaller files. CRAW Dense makes the smallest files and needs about twice the CPU of CRAW Live; opening them needs a reader with codec 5. These keep every RAW sample exactly. CRAW Live VL is visually lossless: it rounds away part of the sensor noise it measures while recording, so files shrink most at high ISO; opening them needs a reader with codec 6. CRAW Live v1 — Legacy is retained for compatibility. Speed and size depend on the scene and device. Applies to the next take."))
+        content.addView(sectionDesc("CRAW Live is the fastest. CRAW Dense makes smaller files and needs about twice the CPU; opening them needs a reader with codec 5. Both keep every RAW sample exactly. CRAW Live VL is visually lossless: it rounds away part of the sensor noise it measures while recording, so files shrink most at high ISO; opening them needs a reader with codec 6. CRAW Auto measures this phone and uses the smallest lossless files it can record in time for the size and frame rate. Applies to the next take." +
+            (CrawAuto.describe()?.let { " Measured here: $it." } ?: "")))
         content.addView(rawCropRow)
         content.addView(sectionDesc("Turn off encoded video to change the RAW video crop."))
         content.addView(SettingsSwitch(this).apply {

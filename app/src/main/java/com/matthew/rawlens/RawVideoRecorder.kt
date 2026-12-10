@@ -140,9 +140,12 @@ internal class RawVideoRecorder(
     private var lastPreviewOfferNs=Long.MIN_VALUE
     private var workerHealth=RawVideoWorkerHealth(MAX_WORKERS)
 
-    /** Selected before start; frozen for the entire take. */
+    /** Selected before start; [CrawWriter.CODEC_AUTO] picks one at the start of the take. */
     var compressionCodec: Int = CrawWriter.CODEC_LIVE
     private var takeCodec: Int = CrawWriter.CODEC_LIVE
+    /** CRAW Auto only: single frames fall back to CRAW Live while the encode queue backs up. */
+    private var autoGuard: CrawAuto.QueueGuard? = null
+    private var autoLiveFrames = 0
 
     /** Switchable any time, including mid-recording; no session reconfig. */
     @Volatile var crop: VideoCrop = VideoCrop.OPEN_GATE
@@ -324,6 +327,7 @@ internal class RawVideoRecorder(
         val timestampNs: Long,
         val frameJson: String,
         val shading: CrawLensShading.Grid?,
+        val codec: Int,
         /** [RawDct] slot holding the denoised crop rows, or -1 (encode [src] as is). */
         val dctSlot: Int = -1,
     )
@@ -452,8 +456,18 @@ internal class RawVideoRecorder(
         val workers = encodeWorkers.coerceIn(1, MAX_WORKERS)
         encodeWorkers = workers
         workerHealth=RawVideoWorkerHealth(MAX_WORKERS,SKIP_TIMEOUT_MS)
-        require(compressionCodec in CrawWriter.recordingCodecs) { "Codec $compressionCodec cannot record" }
-        takeCodec = compressionCodec
+        autoLiveFrames = 0
+        if (compressionCodec == CrawWriter.CODEC_AUTO) {
+            // Cropped sensor samples, not the binned ones: binning costs time too.
+            val height = crop.resolve(frameSize.width, frameSize.height, false).height
+            takeCodec = CrawAuto.choose(frameSize.width, height, fps)
+            autoGuard = if (takeCodec == CrawWriter.CODEC_LIVE) null else CrawAuto.QueueGuard(QUEUE_CAP / 2)
+            Log.i(TAG, "CRAW Auto: ${CrawWriter.codecDisplayName(takeCodec)} for " +
+                "${frameSize.width}x$height at $fps fps (${CrawAuto.describe() ?: "not measured yet"})")
+        } else {
+            takeCodec = compressionCodec
+            autoGuard = null
+        }
         outputFile = output
         acquired.set(0)
         previewFramesOffered = 0
@@ -742,6 +756,10 @@ internal class RawVideoRecorder(
                         else if (slot < 0) d.resetHistory()
                     }
                 }
+                val frameCodec = autoGuard?.codec(takeCodec, CrawWriter.CODEC_LIVE, encodeQueue.size) ?: takeCodec
+                if (frameCodec != takeCodec && autoLiveFrames++ == 0) {
+                    Log.w(TAG, "CRAW Auto: encoder behind, using CRAW Live until the queue drains")
+                }
                 val task = EncodeTask(
                     seq = nextSeq++,
                     image = img,
@@ -755,10 +773,11 @@ internal class RawVideoRecorder(
                     timestampNs = ts,
                     frameJson = "{\"width\":$encW," +
                         "\"height\":$encH," +
-                        "\"codec\":\"${CrawWriter.codecName(takeCodec)}\",\"timestamp\":$ts," +
+                        "\"codec\":\"${CrawWriter.codecName(frameCodec)}\",\"timestamp\":$ts," +
                         "\"crop\":\"${crop.name}\"" +
                         "}",
                     shading = shadingGrid,
+                    codec = frameCodec,
                     dctSlot = dctSlot,
                 )
                 if (!encodeQueue.offer(task)) {
@@ -914,7 +933,7 @@ internal class RawVideoRecorder(
         // stop() runs on the VideoStop thread, so a synchronous PSS sample is safe here.
         MemoryLeakDiagnostics.sample(
             "rawvideo-stop",
-            extra = "acq=${acquired.get()} enc=$encodedCount drop=${dropped.get()}"
+            extra = "acq=${acquired.get()} enc=$encodedCount drop=${dropped.get()} autoLive=$autoLiveFrames"
         )
         return Stats(
             framesAcquired = acquired.get(),
@@ -1167,7 +1186,7 @@ internal class RawVideoRecorder(
                 val bytes = CrawWriter.encodeFrame(
                     encSrc, encSize, task.width, encHeight, encStride,
                     encTop, task.cropHeight, buf, binActive, binCfa, crawBitDepth,
-                    takeCodec, binRgbActive, noise
+                    task.codec, binRgbActive, noise
                 )
                 val elapsedNs=SystemClock.elapsedRealtimeNanos()-t0
                 cpuHint.report(elapsedNs)

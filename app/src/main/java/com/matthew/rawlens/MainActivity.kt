@@ -249,6 +249,7 @@ class MainActivity : Activity() {
         // The corner status line is retired: every message goes to the centred pill.
         status.visibility = View.INVISIBLE
         statusPill = findViewById(R.id.statusPill)
+        measureCrawAuto()
         bindTopInfoStack()
         isoControl = findViewById<RotatingTextView>(R.id.isoControl).apply { exposureReadout = true }
         shutterControl = findViewById<RotatingTextView>(R.id.shutterControl).apply { exposureReadout = true }
@@ -2367,6 +2368,12 @@ class MainActivity : Activity() {
     // and the photo switcher exits back to photo. Video temporarily suspends
     // the photo exposure mode; returning restores its saved controls.
     // ------------------------------------------------------------------
+
+    /** CRAW Auto needs this phone's encode speed; only measured while Auto is selected. */
+    internal fun measureCrawAuto(delayMs: Long = 4_000L) {
+        val stored = lensPreferences().getInt(KEY_VIDEO_CRAW_CODEC, CrawWriter.CODEC_LIVE)
+        if (stored == CrawWriter.CODEC_AUTO) CrawAuto.measure(this, delayMs) { videoRecording }
+    }
 
     internal fun enterVideoMode() {
         lastPhotoExposureMode = captureExposureMode

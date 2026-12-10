@@ -31,7 +31,7 @@ import org.junit.runner.RunWith
  * Opt-in: `-e rawlensVideoUi true`. Requires completed lens setup on the
  * device (first-run dialog) and grants CAMERA + RECORD_AUDIO via shell.
  * Leaves the app in photo mode with the clip in DCIM/RawLens.
- * `-e rawlensCrawCodec live|fast -e rawlensVideoSeconds 30` selects the take.
+ * `-e rawlensCrawCodec live|dense|auto -e rawlensVideoSeconds 30` selects the take.
  * Cadence requires >=29.5 fps and no sensor timestamp gap over 50 ms;
  * `-e rawlensRequire30Fps false` runs only the UI/container smoke checks.
  */
@@ -55,17 +55,19 @@ class VideoModeUiTest {
         // Keys mirror MainActivity.PREFS_NAME / KEY_LENS_SETUP_COMPLETE
         // (private companion): update here if they move.
         context.getSharedPreferences("rawlens_settings", android.content.Context.MODE_PRIVATE)
-            .edit().putBoolean("lens_setup_complete", true).apply()
+            .edit().putBoolean("lens_setup_complete", true)
+            .putBoolean(MainActivity.KEY_ENCODED_VIDEO, false).commit()
 
         val activity = instrumentation.startActivitySync(
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         ) as MainActivity
         val prefs = activity.lensPreferences()
-        val previousCodec = prefs.getInt(MainActivity.KEY_VIDEO_CODEC, CrawWriter.CODEC_LIVE)
+        val previousCodec = prefs.getInt(MainActivity.KEY_VIDEO_CRAW_CODEC, CrawWriter.CODEC_LIVE)
         val codec = when (args.getString("rawlensCrawCodec", "live")) {
             "live" -> CrawWriter.CODEC_LIVE
-            "fast" -> CrawWriter.CODEC_FAST
-            else -> error("rawlensCrawCodec must be live or fast")
+            "dense" -> CrawWriter.CODEC_DENSE
+            "auto" -> CrawWriter.CODEC_AUTO
+            else -> error("rawlensCrawCodec must be live, dense or auto")
         }
         val seconds = args.getString("rawlensVideoSeconds")?.toLongOrNull()?.coerceIn(5, 300) ?: 30L
         // Optional: -e rawlensVideoBinning true|false (default: leave as set).
@@ -74,7 +76,7 @@ class VideoModeUiTest {
         // Optional: -e rawlensVideoBinningMode rgb|cfa.
         val previousMode = prefs.getString(MainActivity.KEY_VIDEO_BINNING_MODE, MainActivity.BINNING_RGB)
         val mode = args.getString("rawlensVideoBinningMode") ?: previousMode
-        prefs.edit().putInt(MainActivity.KEY_VIDEO_CODEC, codec)
+        prefs.edit().putInt(MainActivity.KEY_VIDEO_CRAW_CODEC, codec)
             .putBoolean(MainActivity.KEY_VIDEO_BINNING, binning)
             .putString(MainActivity.KEY_VIDEO_BINNING_MODE, mode).commit()
         try {
@@ -92,6 +94,13 @@ class VideoModeUiTest {
             }
             assertTrue("Stills preview never became live", view(R.id.shutter).isEnabled)
             SystemClock.sleep(2000)
+            if (codec == CrawWriter.CODEC_AUTO) {
+                activity.measureCrawAuto(0L)
+                val measured = SystemClock.elapsedRealtime() + 10_000
+                while (CrawAuto.describe() == null && SystemClock.elapsedRealtime() < measured) SystemClock.sleep(100)
+                android.util.Log.i(TAG, "CRAW Auto measured ${CrawAuto.describe()}")
+                assertTrue("CRAW Auto never measured", CrawAuto.describe() != null)
+            }
 
             // 1. Dedicated red button enters video (mode button untouched).
             click(view(R.id.videoRecordButton))
@@ -183,7 +192,7 @@ class VideoModeUiTest {
             }
             assertEquals("DNG", badge)
         } finally {
-            prefs.edit().putInt(MainActivity.KEY_VIDEO_CODEC, previousCodec).commit()
+            prefs.edit().putInt(MainActivity.KEY_VIDEO_CRAW_CODEC, previousCodec).commit()
             prefs.edit().putBoolean(MainActivity.KEY_VIDEO_BINNING, previousBinning)
                 .putString(MainActivity.KEY_VIDEO_BINNING_MODE, previousMode).commit()
             instrumentation.runOnMainSync { activity.finish() }
@@ -218,6 +227,7 @@ class VideoModeUiTest {
         var first = -1L
         var last = -1L
         var maxGap = 0L
+        val used = sortedMapOf<Int, Int>()
         RandomAccessFile(file, "r").use { raf ->
             fun u32(): Long = Integer.reverseBytes(raf.readInt()).toLong() and 0xffffffffL
             fun i64(): Long = java.lang.Long.reverseBytes(raf.readLong())
@@ -235,7 +245,10 @@ class VideoModeUiTest {
                     val jsonBytes = u32()
                     assertTrue("Invalid frame metadata length", jsonBytes <= bytes - 44)
                     raf.seek(offset + 16 + 20 + jsonBytes)
-                    assertEquals("Wrong recorded codec", codec, raf.readUnsignedByte())
+                    val id = raf.readUnsignedByte()
+                    used[id] = (used[id] ?: 0) + 1
+                    if (codec == CrawWriter.CODEC_AUTO) assertTrue("Auto used codec $id", id == 3 || id == 5)
+                    else assertEquals("Wrong recorded codec", codec, id)
                     if (first < 0) first = ts
                     if (last >= 0) {
                         assertTrue("Non-monotonic timestamps", ts > last)
@@ -251,7 +264,7 @@ class VideoModeUiTest {
         assertEquals("Footer frame count", count, requireNotNull(CrawFormat.closedFrameCount(file)).toLong())
         assertTrue("Too few recorded frames", count >= 2 && last > first)
         val fps = (count - 1) * 1e9 / (last - first)
-        android.util.Log.i(TAG, "CRAW cadence codec=$codec frames=$count fps=$fps maxGapMs=${maxGap / 1e6}")
+        android.util.Log.i(TAG, "CRAW cadence codec=$codec used=$used bytes=${file.length()} frames=$count fps=$fps maxGapMs=${maxGap / 1e6}")
         if (require30) {
             assertTrue("Recording below 30fps: $fps", fps >= 29.5)
             assertTrue("Recording dropped a frame: gap=${maxGap / 1e6}ms", maxGap <= 50_000_000L)

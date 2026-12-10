@@ -160,13 +160,13 @@ internal object BurstCrawStore {
                     val shading = shadingArea?.let { frameShading(frame, boundPhysicalId, cfa, it) }
                     val shadingJson = shading?.let { ",${CrawLensShading.toFrameJson(it)}" }.orEmpty()
                     val baseJson = "{\"width\":$width,\"height\":$height," +
-                        "\"codec\":\"CRAW-Fast\",\"timestamp\":$absTs,\"crop\":\"FULL\"$shadingJson}"
+                        "\"codec\":\"${CrawWriter.codecName(CrawWriter.CODEC_DENSE)}\",\"timestamp\":$absTs,\"crop\":\"FULL\"$shadingJson}"
                     val frameJson = CrawMetadata.frame(baseJson, frame.result, originNs)
                     dst.clear()
                     val src = plane.buffer
                     val bytes = CrawWriter.encodeFrame(
                         src, src.remaining(), width, height, plane.rowStride,
-                        0, height, dst, false, cfa, bitDepth
+                        0, height, dst, false, cfa, bitDepth, CrawWriter.CODEC_DENSE
                     )
                     dst.flip()
                     if (written == 0) CrawWriter.previewJpeg(
