@@ -56,6 +56,12 @@ class JxlSaver(private val context: Context) {
     ): String {
         val startedAt = SystemClock.elapsedRealtime()
         val settings = developed.settings.resolved()
+        val frame = FrameBorder.prefs(context)
+        val frameInfo = if (frame.active) FrameBorder.info(context, metadata, gps, captureTimeMillis, sourceCamera, frame) else null
+        val storedOrientation = metadata.exifOrientation
+        // A framed file is written upright, so its tags say orientation 1.
+        @Suppress("NAME_SHADOWING")
+        val metadata = if (frameInfo != null) metadata.copy(exifOrientation = 1) else metadata
         val displayName = CaptureFileNames.fileName(captureTimeMillis, typeSuffix, EXTENSION)
         if (subfolder != null) BurstSidecar.requireSubfolder(subfolder)
         val relativePath = if (subfolder != null) "DCIM/RawLens/$subfolder" else "DCIM/RawLens"
@@ -73,10 +79,26 @@ class JxlSaver(private val context: Context) {
         val uri = insertPendingOutput(values, subfolder)
         val insertedAt = SystemClock.elapsedRealtime()
         var rgb: java.nio.ByteBuffer? = null
+        var outW = developed.width
+        var outH = developed.height
         try {
-            rgb = JxlPixelPack.packRgb(
-                developed.halfRgba, developed.width, developed.height, settings
+            val framed = FrameBorder.applyHalfRgba(
+                developed.halfRgba, developed.width, developed.height, storedOrientation,
+                settings.hdrTransfer == JxlHdrTransfer.PQ, frame,
+                frameInfo
             ) { HdrPlusVulkan.allocBuffer(it.toLong()) }
+            outW = framed?.second ?: developed.width
+            outH = framed?.third ?: developed.height
+            try {
+                rgb = JxlPixelPack.packRgb(
+                    framed?.first ?: developed.halfRgba, outW, outH, settings
+                ) { HdrPlusVulkan.allocBuffer(it.toLong()) }
+            } finally {
+                framed?.first?.let(HdrPlusVulkan::freeBuffer)
+            }
+            // Gallery seat thumbnail: Android cannot decode JPEG XL itself.
+            CaptureThumbCache.saveFromHalfRgba(context, uri, developed.halfRgba, developed.width,
+                developed.height, exifOrientationDegrees(storedOrientation))
             // Free before libjxl makes its own copies.
             developed.close()
             val packedAt = SystemClock.elapsedRealtime()
@@ -91,12 +113,12 @@ class JxlSaver(private val context: Context) {
                 make = if (sourceCamera == null) Build.MANUFACTURER else sourceCamera.first.orEmpty(),
                 model = if (sourceCamera == null) Build.MODEL else sourceCamera.second.orEmpty(),
                 hdrPq = settings.hdrTransfer == JxlHdrTransfer.PQ,
-                outputWidth = developed.width,
-                outputHeight = developed.height
+                outputWidth = outW,
+                outputHeight = outH
             )
             resolver.openFileDescriptor(uri, "rw")?.use { descriptor ->
                 NativeJxlEncoder.encode(
-                    rgb, developed.width, developed.height,
+                    rgb, outW, outH,
                     descriptor, settings,
                     iccProfile = ByteArray(0),
                     exif = boxes.exif,
@@ -114,7 +136,7 @@ class JxlSaver(private val context: Context) {
             val publishedAt = SystemClock.elapsedRealtime()
             Log.i(
                 LOG_TAG,
-                "JXL save ${developed.width}x${developed.height} " +
+                "JXL save ${outW}x${outH} " +
                     "${settings.bitDepth.label} ${settings.pixelType.label} " +
                     "${settings.hdrTransfer.label} q=${settings.quality} " +
                     "effort=${settings.effort} tier=${settings.decodingSpeed}: " +

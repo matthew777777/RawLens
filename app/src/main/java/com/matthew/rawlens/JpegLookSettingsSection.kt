@@ -231,6 +231,77 @@ internal class JpegLookSettingsSection(
             }
         })
         }
+        kit.content.addView(kit.sectionTitle("Frame"))
+        run {
+            val prefs = activity.getSharedPreferences(MainActivity.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+            fun current() = FrameBorder.prefs(activity)
+            kit.content.addView(Button(activity).apply {
+                fun refresh() { text = "Frame style: ${current().style.label}" }
+                refresh()
+                setOnClickListener {
+                    kit.chooseEnum("Frame style", current().style, { it.label }) { next ->
+                        prefs.edit().putString(FrameBorder.KEY_STYLE, next.name).apply()
+                        refresh()
+                        host.setStatus("FRAME • ${next.label.uppercase()}")
+                    }
+                }
+            })
+            fun label(p: Float) = if (p <= 0f) "Border size: auto" else "Border size: ${"%.1f".format(p)}%"
+            val frameLabel = TextView(activity).apply {
+                text = label(current().percent)
+                setTextColor(activity.getColor(R.color.text_primary))
+                textSize = 14f
+                setPadding(kit.dp(12), kit.dp(8), kit.dp(12), 0)
+            }
+            kit.content.addView(frameLabel)
+            kit.content.addView(SettingsSlider(activity).apply {
+                max = (FrameBorder.MAX_PERCENT * 2).toInt() // 0.5 % steps
+                progress = (current().percent * 2).toInt()
+                setOnSettingsSliderChangeListener(object : SettingsSlider.OnSettingsSliderChangeListener {
+                    override fun onProgressChanged(seekBar: SettingsSlider, progress: Int, fromUser: Boolean) {
+                        frameLabel.text = label(progress / 2f)
+                    }
+                    override fun onStartTrackingTouch(seekBar: SettingsSlider) = Unit
+                    override fun onStopTrackingTouch(seekBar: SettingsSlider) {
+                        val p = seekBar.progress / 2f
+                        prefs.edit().putFloat(FrameBorder.KEY_PERCENT, p).apply()
+                        host.setStatus(label(p).uppercase())
+                    }
+                })
+            })
+            fun toggle(title: String, key: String, default: Boolean) =
+                kit.content.addView(SettingsSwitch(activity).apply {
+                    text = title
+                    setTextColor(activity.getColor(R.color.text_primary))
+                    isChecked = prefs.getBoolean(key, default)
+                    setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean(key, on).apply() }
+                })
+            toggle("Dark frame", FrameBorder.KEY_DARK, false)
+            toggle("Show date and time", FrameBorder.KEY_SHOW_DATE, true)
+            toggle("Show location (GPS)", FrameBorder.KEY_SHOW_GPS, false)
+            kit.content.addView(android.widget.EditText(activity).apply {
+                hint = "Title (empty = phone name)"
+                setText(current().title)
+                setSingleLine()
+                setTextColor(activity.getColor(R.color.text_primary))
+                setHintTextColor(activity.getColor(R.color.text_secondary))
+                addTextChangedListener(object : android.text.TextWatcher {
+                    override fun beforeTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) = Unit
+                    override fun onTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) = Unit
+                    override fun afterTextChanged(e: android.text.Editable?) {
+                        prefs.edit().putString(FrameBorder.KEY_TITLE, e?.toString().orEmpty()).apply()
+                    }
+                })
+            })
+            kit.content.addView(kit.sectionDesc(
+                "Border or info card on the saved JPEG / JXL. Plain border is darktable's framing " +
+                    "(size = % of the longer side, every edge). Info strip, Gallery and Postcard add the " +
+                    "phone name, focal length (35 mm equiv.), aperture, shutter and ISO, plus date and " +
+                    "location if on; Text on photo prints them over the picture. Border size auto = a " +
+                    "slim default for the card styles. Framed files are saved upright. The DNG is never " +
+                    "framed. Not applied with Ultra HDR."
+            ))
+        }
         kit.content.addView(kit.sectionTitle("Processing"))
         kit.content.addView(SettingsSwitch(activity).apply {
             text = "Highlight reconstruction (inpaint opposed)"
