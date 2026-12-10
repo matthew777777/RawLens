@@ -30,6 +30,13 @@ internal object DngLevelRepair {
     /** Standard sensor saturation ceilings, ascending. */
     private val WHITE_CEILINGS = intArrayOf(1023, 4095, 16383, 65535)
 
+    /**
+     * Black / white ratio above which a reported black is taken as already in the deeper payload's
+     * units. Sensor pedestals are ~1/16 of the range (64/1023, 256/4095, 1024/16383; vivo DCG
+     * 1024/8712 = 0.12); a black of 1/4 (256/1023) is the 12-bit black beside a 10-bit white.
+     */
+    private const val BLACK_ALREADY_DEEP = 0.15f
+
     /** True when [black]/[white] cannot normalize and must be repaired. */
     fun needsRepair(black: FloatArray?, white: Float?): Boolean {
         if (black == null || white == null) return true
@@ -135,6 +142,12 @@ internal object DngLevelRepair {
         fun scaled(s: Int) = if (pow2Form) ((reported + 1) * s - 1).toFloat() else white * s
         while (scaled(scale) < peak && scale < 65536) scale *= 2
         val target = scaled(scale).coerceAtMost(65535f)
+        // Mixed units (S26 Ultra 3x tele, camera 0/6): dynamic black 256.6 already in the 12-bit
+        // payload's units next to a 10-bit white 1023. Scaling it to 1026 put the dark half of the
+        // frame below black and the merge rendered it green. A black past BLACK_ALREADY_DEEP of the
+        // reported white is no sensor pedestal (real ones sit near 1/16): only the white scales.
+        val blackMax = black.maxOrNull() ?: 0f
+        if (blackMax > BLACK_ALREADY_DEEP * white) return black.copyOf() to target
         return FloatArray(4) { black[it] * scale } to target
     }
 

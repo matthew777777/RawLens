@@ -93,7 +93,12 @@ class HiddenOisProbe internal constructor(private val prefs: SharedPreferences) 
     fun onFailure(requestedOn: Boolean, reason: Int): Boolean {
         if (verdict != Verdict.TRIAL || !requestedOn) return false
         failures++
-        return if (failures >= MAX_FAILURES) refuse("$failures failed frames (last reason $reason)") else false
+        // A failure before any ON result: the HAL may have no OIS driver and
+        // fail (then stall) the whole pipeline (Redmi 15 5G camx: frame 0
+        // result+buffer error, recovery reopened before 3 failures, so the
+        // trial ran 3 sessions). Refuse at once, persisted.
+        return if (failures >= MAX_FAILURES || onResults == 0)
+            refuse("$failures failed frames (last reason $reason, on=$onResults)") else false
     }
 
     /** The HAL rejected the repeating request outright while the trial was on. */

@@ -1529,7 +1529,9 @@ class Gles31AmazeProcessor(
                 finalProgram.image(0, requireNotNull(rawOutput), GLES30.GL_RGBA16F)
             } else {
                 val settings = requireNotNull(fusedSettings)
-                finalProgram.ivec2("u_output_size", input.width, input.height)
+                // Declared but unused in final_display.glsl: Adreno strips it
+                // (OnePlus 13 2.4.67 every save failed), Mali keeps it.
+                finalProgram.ivec2Optional("u_output_size", input.width, input.height)
                 finalProgram.integer("u_display_p3", if (settings.displayP3) 1 else 0)
                 finalProgram.integer("u_basic", settings.toneMapper.shaderMode)
                 finalProgram.toneLook = ToneLook.values(settings)
@@ -1642,6 +1644,11 @@ class Gles31AmazeProcessor(
             }
 
             fun ivec2(name: String, x: Int, y: Int) = GLES31.glUniform2i(location(name), x, y)
+            /** For uniforms a driver may optimise away: a missing location is a no-op. */
+            fun ivec2Optional(name: String, x: Int, y: Int) {
+                val loc = GLES31.glGetUniformLocation(id, name)
+                if (loc >= 0) GLES31.glUniform2i(loc, x, y)
+            }
             fun ivec4(name: String, values: IntArray) =
                 GLES31.glUniform4i(location(name), values[0], values[1], values[2], values[3])
             fun float(name: String, value: Float) = GLES31.glUniform1f(location(name), value)

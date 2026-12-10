@@ -48,10 +48,15 @@ class HiddenOisProbeTest {
     }
 
     @Test fun failedFramesAndRejectedRequestRefuse() {
+        // Failure before any ON result refuses at once.
         val p = HiddenOisProbe(FakePrefs()).apply { bind("4", true) }
-        repeat(HiddenOisProbe.MAX_FAILURES - 1) { assertFalse(p.onFailure(true, 0)) }
         assertTrue(p.onFailure(true, 0))
         assertEquals(HiddenOisProbe.Verdict.REFUSED, p.verdict)
+        // After ON results, the 3-failure budget applies.
+        val r = HiddenOisProbe(FakePrefs()).apply { bind("4", true) }
+        assertFalse(r.onResult(true, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON))
+        repeat(HiddenOisProbe.MAX_FAILURES - 1) { assertFalse(r.onFailure(true, 0)) }
+        assertTrue(r.onFailure(true, 0))
 
         val q = HiddenOisProbe(FakePrefs()).apply { bind("4", true) }
         assertTrue(q.onRequestRejected("bad value"))

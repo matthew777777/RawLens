@@ -59,6 +59,7 @@ enum class CaptureExposureMode(val dialMark: String) {
      */
     NIGHT("N");
 
+    /** The RAW Program AE loop drives the sensor. */
     internal val usesProgramAe: Boolean
         get() = this == PROGRAM || this == SHUTTER_PRIORITY || this == NIGHT
 
@@ -83,7 +84,6 @@ internal fun adaptivePreviewStrength(mode: CaptureExposureMode, settings: JpegOu
         CaptureExposureMode.AUTO, CaptureExposureMode.ZSL,
         CaptureExposureMode.PROGRAM, CaptureExposureMode.SHUTTER_PRIORITY, CaptureExposureMode.NIGHT ->
             if (settings.adaptiveExposureAuto) 1f else 0f
-        CaptureExposureMode.PROGRAM, CaptureExposureMode.SHUTTER_PRIORITY -> settings.adaptiveExposureProgramStrength
         CaptureExposureMode.MANUAL -> 0f
     }
 
@@ -435,6 +435,16 @@ class RawCameraController(
     internal fun rawStreamMode(): RawStreamMode =
         RawStreamMode.fromPreference(rawStreamPreferences.getString(RawStreamMode.KEY, null))
 
+    /**
+     * Xiaomi 14T Pro (rothko, MT6989): outputs bound to a physical member of
+     * logical camera 0 plus a preview stream crash the kernel 0.6 s into the
+     * session (field kmsg 2026-12-06: Oops in __vmap_pages_range_noflush on
+     * the camera HAL's thread while both sensors stream; whole phone freezes).
+     * RAW-only physical sessions and logical sessions are not implicated.
+     */
+    private fun physicalPreviewOopses(): Boolean =
+        activePhysicalCameraId != null && Build.DEVICE.equals("rothko", ignoreCase = true)
+
     internal fun physicalCameraCompatibilityEnabled(): Boolean =
         rawStreamPreferences.getBoolean(
             PHYSICAL_CAMERA_COMPATIBILITY_KEY, Build.DEVICE.equals("ishtar", ignoreCase = true)
@@ -452,6 +462,15 @@ class RawCameraController(
             restartCameraForConfigurationChange()
         }
     }
+
+    /**
+     * The camera ID the photo session really opened for [cameraId] when the
+     * logical route was refused and the ladder fell back to the direct
+     * physical sensor (Poco F7 3/0: logical 3 fails endConfigure -38, 0 works).
+     * Video routes reuse it instead of retrying the refused logical open.
+     */
+    internal fun directPhysicalOpenIdFor(cameraId: String): String? =
+        if (ladder.altRouteActive && selectedCameraId == cameraId) sessionAltRoute?.openCameraId else null
 
     private var sessionStreamMode = rawStreamMode()
 
@@ -701,6 +720,7 @@ class RawCameraController(
     private var threeAProbeArmed = false
     private var threeAProbeFirstMs = 0L
     private var threeAProbeAfFrames = 0
+    private var threeAProbeFocus: Float? = null
     /** Camera whose preview trial this process just requested (single use). */
     private var threeATrialCameraId: String? = null
     /**
@@ -1206,6 +1226,19 @@ class RawCameraController(
     }
 
     /** Called with cameraStateLock held. */
+    /**
+     * close() on a session whose camera was taken away (app backgrounded, camera disabled: error 6, root
+     * worker HAL restart) throws SecurityException "different process than original client"; uncaught on
+     * the camera thread that killed the app and any merge still running (Redmi 200 MP log 2026-12-08).
+     */
+    /** [DeviceLensProfiles.Profile.previewIntent]: fixed per model. */
+    private val profilePreviewIntent by lazy { DeviceLensProfiles.previewIntent() }
+
+    private fun closeSessionQuietly(target: CameraCaptureSession) {
+        try { target.stopRepeating() } catch (failure: Exception) { Log.w(LOG_TAG, "session stopRepeating on close: $failure") }
+        try { target.close() } catch (failure: Exception) { Log.w(LOG_TAG, "session close: $failure") }
+    }
+
     private fun closeCameraDevice(device: CameraDevice) {
         if (closingDevices.add(device)) device.close()
     }
@@ -1231,7 +1264,19 @@ class RawCameraController(
                 Log.w(LOG_TAG, "$reason; preview combo streamed no RAW, clearing ISP preview verdict for $failed")
                 persistIspPreviewVerdict(failed, false)
             }
-            val next = if (retryUnpacked || retryRawOnly) failed else deviceFaultRecovery.next(failed, rawCameraIds.filter { id ->
+            // A hinted session that streamed and then killed the HAL (OnePlus 13
+            // CPH2653 cams 3/4 on a fresh install: error 4 a few seconds after
+            // start or after a still; the persisted compat flag made them work).
+            // Escalate to the compat session (no use-case hints, no fixed AE range).
+            val retryCompat = !retryUnpacked && !retryRawOnly && retryUnpackedOnStarvation &&
+                session != null && rawStreamImages > 0 && !rawStreamCompatMode && !pinnedPhysicalRoute
+            if (retryCompat) {
+                Log.w(LOG_TAG, "$reason; hinted session faulted after streaming, rebuilding compat session")
+                rawStreamCompatMode = true
+                ladder.comboIndex = 0
+                onRawStreamCompatMode()
+            }
+            val next = if (retryUnpacked || retryRawOnly || retryCompat) failed else deviceFaultRecovery.next(failed, rawCameraIds.filter { id ->
                 id in verified && resolveAvailableOpenCameraId(id) != null
             })
             // Invalidate callbacks and release the dead session before waiting for the HAL.
@@ -1345,7 +1390,13 @@ class RawCameraController(
         // covers HALs that expose no preview stream at all.
         val previewChoices = map.getOutputSizes(android.view.SurfaceHolder::class.java)?.toList().orEmpty()
         val mode = sessionStreamMode
-        val combos = sessionStreamCombos(rawSizes, previewChoices, rawStillOnlySession)
+        val combos = sessionStreamCombos(rawSizes, previewChoices, rawStillOnlySession).let { all ->
+            if (!physicalPreviewOopses()) all
+            else all.filter { it.preview == null }.ifEmpty { all }.also {
+                if (it.size != all.size) Log.w(LOG_TAG, "Physical route $activePhysicalCameraId: RAW + preview " +
+                    "oopses the MT6989 camsys kernel; RAW-only (use the logical lens for AF)")
+            }
+        }
         if (combos.isEmpty()) {
             val reason = "No advertised stream combination for ${mode.label}"
             if (advanceSessionLadder(reason)) return
@@ -1359,7 +1410,7 @@ class RawCameraController(
         // starts raw-only (the probe below renders the verdict once).
         if (ispForcedCpuTrialCameraId != selectedCameraId) ispForcedCpuTrialCameraId = null
         val ispForcedState = ispForcedPreviewState(selectedCameraId)
-        val previewNeededByPlan = pinnedPhysicalRoute || ispPreviewRequestNeeded(selectedCameraId) ||
+        val previewNeededByPlan = (pinnedPhysicalRoute && !physicalPreviewOopses()) || ispPreviewRequestNeeded(selectedCameraId) ||
             threeAPreviewWanted(selectedCameraId) || rawStillOnlySession
         // "Always ISP viewfinder" skips lenses whose HAL starves RAW + preview
         // (realme RMX5011 camera 4: RAW16 + 1440x1080 never delivers a frame).
@@ -1379,7 +1430,8 @@ class RawCameraController(
         sessionOffersPreview = combos.any { it.preview != null }
         val combo = combos[ladder.comboIndex]
         if (mode == RawStreamMode.AUTO && ladder.comboIndex > 0 && combo.preview == null &&
-            threeAPreviewState(selectedCameraId) in 1..THREE_A_CONFIRMED
+            (threeAPreviewState(selectedCameraId) in 1..THREE_A_CONFIRMED ||
+                (threeAPreviewState(selectedCameraId) == 0 && frontAfNeedsPreview(selectedCameraId)))
         ) {
             // Same terminal state for the 3A remedy: every preview step was
             // refused, so this camera stays raw-only with RawLens' own
@@ -1567,6 +1619,7 @@ class RawCameraController(
             previewSurface = surface
             try {
                 openPhotoOutputs(c, rawSize, generation)
+                if (surface == null) openCompanionStream()
             } catch (failure: RuntimeException) {
                 Log.w(LOG_TAG, "Full-size photo output rejected", failure)
                 discardSessionOutputs(reader, surface)
@@ -1850,7 +1903,7 @@ class RawCameraController(
                 captureSequence.incrementAndGet()
                 try {
                     session?.abortCaptures()
-                } catch (_: CameraAccessException) {
+                } catch (_: Exception) {   // also SecurityException once the camera was taken away
                     // The normal capture error path below restores preview/ZSL if possible.
                 }
                 // Release HAL-queued frames too, so the next press does
@@ -2159,7 +2212,7 @@ class RawCameraController(
             if (rawStillOnlySession) refreshIspDisplay()
             republishInfo()
             photoStream?.let { Log.i(LOG_TAG, "Full-size photo route ${it.width}x${it.height} separate=${it.separateSession} gate=$vivoGateHeld") }
-            Log.i(LOG_TAG, "Session ready (zsl=$rawZslStreaming vf=$rawViewfinderStreaming) camera=$selectedCameraId " +
+            Log.i(LOG_TAG, "Session ready (zsl=$rawZslStreaming vf=$rawViewfinderStreaming) plan=$lastSessionPlanLabel camera=$selectedCameraId " +
                 "oisModes=${characteristics?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)?.contentToString()} oisWanted=$oisEnabled " +
                 "physical=$activePhysicalCameraId logicalOisModes=${vendorKeyCharacteristics?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)?.contentToString()} " +
                 "physicalOisRoute=$physicalOisRoute oisPhysicalKey=${runCatching { vendorKeyCharacteristics?.availablePhysicalCameraRequestKeys?.contains(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE) }.getOrNull()} " +
@@ -2613,6 +2666,7 @@ class RawCameraController(
     private fun threeAPreviewWanted(cameraId: String?): Boolean {
         val state = threeAPreviewState(cameraId)
         if (state == THREE_A_CONFIRMED) return true
+        if (state != THREE_A_REFUSED && frontAfNeedsPreview(cameraId)) return true
         if (state !in 1..THREE_A_MAX_TRIALS) return false
         if (threeATrialCameraId == cameraId) {
             threeATrialCameraId = null
@@ -2623,6 +2677,23 @@ class RawCameraController(
             Log.w(LOG_TAG, "3A preview remedy never streamed on $cameraId; raw-only verdict persisted")
         }
         return false
+    }
+
+    /**
+     * Front lens with real AF whose raw-only shape is already a known no-HAL-AE
+     * route: the HAL 3A has no statistics without a processed stream, so AF
+     * reports states but never moves the lens (ASUS AI2202 camera 1, focus
+     * pinned at 0.43 D, 2026-12-06). Open it with the preview stream from the
+     * first session (no restart). Refusal persists THREE_A_REFUSED as usual.
+     */
+    private fun frontAfNeedsPreview(cameraId: String?): Boolean {
+        if (cameraId == null) return false
+        val c = runCatching { cameraManager.getCameraCharacteristics(cameraId) }.getOrNull() ?: return false
+        if (c.get(CameraCharacteristics.LENS_FACING) != CameraCharacteristics.LENS_FACING_FRONT) return false
+        if ((c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f) <= 0f) return false
+        val rawOnlyNoAe = lensVerdicts.noHalAeKeys().any { it.startsWith("$cameraId|") && "preview=none" in it }
+        if (rawOnlyNoAe) Log.i(LOG_TAG, "Route $cameraId: front AF needs HAL 3A stats; opening with preview stream")
+        return rawOnlyNoAe
     }
 
     /** Probe AF independently: working AE/AWB does not prove the lens is focusing. */
@@ -2636,8 +2707,15 @@ class RawCameraController(
         val now = SystemClock.elapsedRealtime()
         if (threeAProbeFirstMs == 0L) threeAProbeFirstMs = now
         threeAProbeAfFrames++
-        val afAlive = (result.get(CaptureResult.CONTROL_AF_STATE)
-            ?: CaptureResult.CONTROL_AF_STATE_INACTIVE) != CaptureResult.CONTROL_AF_STATE_INACTIVE
+        // PASSIVE_UNFOCUSED alone is not life: MT6989 rothko raw-only reports it
+        // from frame 0 with the lens parked (LENS_STATE stationary, distance fixed).
+        val afState = result.get(CaptureResult.CONTROL_AF_STATE) ?: CaptureResult.CONTROL_AF_STATE_INACTIVE
+        val focus = result.get(CaptureResult.LENS_FOCUS_DISTANCE)
+        if (threeAProbeAfFrames == 1) threeAProbeFocus = focus
+        val lensMoved = result.get(CaptureResult.LENS_STATE) == CaptureResult.LENS_STATE_MOVING ||
+            (focus != null && threeAProbeFocus != null && kotlin.math.abs(focus - threeAProbeFocus!!) > 0.02f)
+        val afAlive = lensMoved || (afState != CaptureResult.CONTROL_AF_STATE_INACTIVE &&
+            afState != CaptureResult.CONTROL_AF_STATE_PASSIVE_UNFOCUSED)
         if (afAlive) {
             threeAProbeArmed = false
             return
@@ -5892,7 +5970,7 @@ class RawCameraController(
                 // ETTR needs full-density tails; PROGRAM alone is served by the
                 // sparse region-cropped path, which shares one sample when both
                 // loops are due.
-                val sample = sampleSafely("metering") {
+                val sample = if (!programDue && !ettrDue) null else sampleSafely("metering") {
                     if (ettrDue) RawEttrSampler.sample(image, cameraCharacteristics, frameResult, meteringLevels)
                     else RawEttrSampler.sampleProgram(
                         image, cameraCharacteristics, meteringMode, frameResult, meteringLevels
@@ -7452,7 +7530,22 @@ class RawCameraController(
                 if (isCurrent(generation) && requestEpoch == rawZslRequestEpoch && hiddenOis.onFailure(
                         request.get(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE) == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON,
                         failure.reason)) {
-                    cameraHandler.post { if (isCurrent(generation)) controlsChanged() }
+                    if (rawStreamImages == 0) {
+                        // Trial failed before any frame: the HAL pipeline may be
+                        // stalled (Redmi 15 5G: frame 0 error, then nothing), so a
+                        // new request cannot help. Reopen with the same combo and
+                        // OIS off, before the stillborn recovery blames the GPU
+                        // reader / compat plan / combo ladder for the OIS fault.
+                        Log.w(LOG_TAG, "OIS_PROBE trial failed before the first frame; reopening camera with OIS off")
+                        cameraHandler.post {
+                            if (isCurrent(generation)) {
+                                onState("RECOVERING PREVIEW")
+                                restartCameraForConfigurationChange()
+                            }
+                        }
+                    } else {
+                        cameraHandler.post { if (isCurrent(generation)) controlsChanged() }
+                    }
                 }
                 val includesRaw = rawSurface != null && request.tag == true
                 if (isCurrent(generation) && includesRaw &&
@@ -9857,7 +9950,7 @@ class RawCameraController(
         try {
             currentSession.stopRepeating()
             currentSession.abortCaptures()
-        } catch (failure: CameraAccessException) {
+        } catch (failure: Exception) {   // also SecurityException once the camera was taken away
             Log.w(LOG_TAG, "Could not fully flush repeating RAW before capture", failure)
         } catch (failure: IllegalStateException) {
             Log.w(LOG_TAG, "Session closed while flushing repeating RAW", failure)
@@ -9979,7 +10072,7 @@ class RawCameraController(
             meteringResults.clear()
             pairing.clearForTeardown(ignoreReleaseFailures = true)
             rawReader?.setOnImageAvailableListener(null, null)
-            session?.close()
+            session?.let(::closeSessionQuietly)
             camera?.let(::closeCameraDevice)
             vivoGate?.release()
             vivoGateHeld = false
@@ -10711,8 +10804,7 @@ class RawCameraController(
             params?.let(configuration::setSessionParameters)
         }
         photoSessionOpen = true
-        session?.stopRepeating()
-        session?.close()
+        session?.let(::closeSessionQuietly)
         session = null
         refreshCaptureAvailability()
         device.createCaptureSession(configuration)
@@ -10731,7 +10823,7 @@ class RawCameraController(
             cameraHandler.post { if (isCurrent(generation)) updateRepeatingRequest() }
             return
         }
-        session?.close()
+        session?.let(::closeSessionQuietly)
         session = null
         cameraHandler.post {
             val device = camera
