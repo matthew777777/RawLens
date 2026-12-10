@@ -44,6 +44,10 @@ public:
     // `gains`: 4 * mapW * mapH floats, Camera2 lens shading map layout.
     void addShading(int64_t timestampNs, uint32_t id, uint16_t mapW, uint16_t mapH,
                     const float* gains);
+    // Preview picture (THMB, SPEC.md section 1.5): an upright sRGB baseline
+    // JPEG, e.g. encodeJpeg(renderPreview(...)) from <craw/Preview.h>. Call it
+    // before the first frame so that galleries find it at the file's start.
+    void addThumbnail(int64_t timestampNs, const uint8_t* jpeg, size_t size);
     void close();
 
     uint64_t frameCount() const { return frames_; }
