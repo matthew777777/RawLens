@@ -4124,6 +4124,7 @@ class RawCameraController(
                 }
                 Runtime.getRuntime().gc()
                 Log.i(LOG_TAG, "Released develop caches before merge")
+                releaseIdleCameraBuffersIfShort()
             }
         }
     }
@@ -9509,6 +9510,36 @@ class RawCameraController(
         onState("HISTO RAW WAIT")
     }
 
+    /**
+     * The expanded RAW reader keeps every gralloc buffer it ever filled (maxImages 24 x 26 MB on a 13 MP
+     * Redmi 9 = ~630 MB) although a merge holds only its own frames. When measured headroom is below the
+     * merge working set, drop the idle ZSL pre-roll and hand the free buffers back (logcat 2026-12-08: MFSR
+     * 700 MB vs 541 MB, HDR+ 771 MB vs 428 MB). The ring refills once the merge finishes. Merge thread.
+     */
+    private fun releaseIdleCameraBuffersIfShort() {
+        val reader = rawReader ?: return
+        val headroom = MergeMemoryBudget.mergeRunHeadroomBytes(context) ?: return
+        val px = reader.width.toLong() * reader.height
+        val need = MergeMemoryBudget.mergeWorkingSetBytes(px, rawZslCapacity.coerceAtLeast(2))
+        if (headroom >= need) return
+        val done = java.util.concurrent.CountDownLatch(1)
+        val posted = cameraHandler.post {
+            try {
+                clearRawZslBuffer()
+                rawReader?.discardFreeBuffers()
+            } catch (failure: RuntimeException) {
+                Log.w(LOG_TAG, "Could not discard idle RAW buffers before merge", failure)
+            } finally {
+                done.countDown()
+            }
+        }
+        if (posted) done.await(2, java.util.concurrent.TimeUnit.SECONDS)
+        Log.i(LOG_TAG, "Idle RAW buffers discarded before merge: headroom " +
+            "${MergeMemoryBudget.mb(headroom.toDouble())} -> " +
+            "${MergeMemoryBudget.mergeRunHeadroomBytes(context)?.let { MergeMemoryBudget.mb(it.toDouble()) }}MB, need " +
+            "${MergeMemoryBudget.mb(need.toDouble())}MB")
+    }
+
     private fun clearRawZslBuffer() {
         rawZslBuffer?.clear()
         zslHealth.filled = false
@@ -9626,6 +9657,20 @@ class RawCameraController(
     }
 
     fun stopAfterPause(onStopped: () -> Unit) {
+        // Leaving the app (gallery, share sheet) must not keep the develop engine's GPU pool: after a 50 MP save it
+        // holds ~1.8 GB on Adreno (S26 Ultra 2026-12-09) and the gallery stalled decoding the new files. Queued behind
+        // any accepted saves on the serial writer, the thread that owns its EGL context; recreated on the next save.
+        try {
+            writer.execute {
+                val developer = rawDeveloper ?: return@execute
+                rawDeveloper = null
+                try { developer.close() } catch (failure: RuntimeException) {
+                    Log.w(LOG_TAG, "Could not release develop caches on pause", failure)
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            // Full queue: the last save's job still runs; its merge tail releases a merged developer itself.
+        }
         cameraHandler.post {
             try {
                 stop()

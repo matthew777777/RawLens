@@ -60,6 +60,44 @@ internal object BurstSharpness {
     }
 
     /**
+     * [measure] on whole rows: same samples, same float arithmetic and summation order (identical
+     * score), without the per-pixel boxed lambdas (6 M boxed calls per 12 MP frame, ~0.6 s each
+     * plus GC on the OnePlus 13 RAW10 burst, 2026-12-09). [green] and [black] are indexed by
+     * ((y & 1) shl 1) or (x & 1); [readRow] fills native codes of one row.
+     */
+    fun measureRows(
+        width: Int, height: Int, green: BooleanArray, black: FloatArray, readRow: (Int, ShortArray) -> Unit
+    ): Double {
+        val x0 = width / 4
+        val x1 = width - width / 4 - 1
+        val y0 = height / 4
+        val y1 = height - height / 4 - 1
+        var cur = ShortArray(width)
+        var next = ShortArray(width)
+        if (y0 < y1) readRow(y0, cur)
+        var grad = 0.0
+        var level = 0.0
+        var n = 0L
+        for (y in y0 until y1) {
+            readRow(y + 1, next)
+            val p = (y and 1) shl 1
+            val q = ((y + 1) and 1) shl 1
+            for (x in x0 until x1) {
+                if (!green[p or (x and 1)]) continue
+                val c = (cur[x].toInt() and 0xffff) - black[p or (x and 1)]
+                val a = (next[x + 1].toInt() and 0xffff) - black[q or ((x + 1) and 1)]
+                val b = (next[x - 1].toInt() and 0xffff) - black[q or ((x - 1) and 1)]
+                grad += abs(a - c) + abs(b - c)
+                level += c
+                n++
+            }
+            val t = cur; cur = next; next = t
+        }
+        if (n == 0L || level <= 0.0) return 0.0
+        return grad / level
+    }
+
+    /**
      * Merge plan over frames in capture order with their [sharpness]:
      * reference = sharpest of the newest [REFERENCE_CANDIDATES]; then the
      * remaining frames sharpest first; frames under [REJECT_BELOW] of the

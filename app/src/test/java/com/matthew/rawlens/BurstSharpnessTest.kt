@@ -54,4 +54,21 @@ class BurstSharpnessTest {
         assertEquals(listOf(2, 1), plan.order)
         assertEquals(listOf(0), plan.rejected)
     }
+
+    /** Row version == per-pixel version exactly, every Bayer phase, odd sizes, uneven blacks. */
+    @Test fun measureRowsMatchesMeasure() {
+        val rng = java.util.Random(11)
+        for (phase in 0 until 4) {
+            val w = 203; val h = 157
+            val codes = Array(h) { ShortArray(w) { (64 + rng.nextInt(1000)).toShort() } }
+            val black = floatArrayOf(64f, 63.5f, 65f, 64.25f)
+            val green = BooleanArray(4) { ((it and 1) xor (it shr 1) xor (phase and 1)) == 1 }
+            val idx = { x: Int, y: Int -> ((y and 1) shl 1) or (x and 1) }
+            val expected = BurstSharpness.measure(w, h, { x, y -> green[idx(x, y)] }) { x, y ->
+                (codes[y][x].toInt() and 0xffff) - black[idx(x, y)]
+            }
+            val got = BurstSharpness.measureRows(w, h, green, black) { y, out -> codes[y].copyInto(out) }
+            org.junit.Assert.assertEquals("phase $phase", expected, got, 0.0)
+        }
+    }
 }

@@ -180,6 +180,43 @@ object RawPackedUnpacker {
             }
             return codes[x].toInt() and 0xffff
         }
+
+        /** Native codes of row [y] into [out] (width samples). */
+        fun readRow(y: Int, out: ShortArray) {
+            require(y in 0 until height && out.size >= width)
+            decodeRow(input, origin + y * rowStrideBytes, out, 0, width, format)
+        }
+
+        /**
+         * One sample decoded on its own: no row cache, so scattered reads (hot-pixel checks
+         * read rows y-2..y+2 of scattered points) cost a few byte loads instead of a whole-row
+         * unpack per cache miss, and concurrent readers are safe (absolute gets only).
+         */
+        fun pointCodeAt(x: Int, y: Int): Int {
+            val row = origin + y * rowStrideBytes
+            return when (format) {
+                PackedRawFormat.RAW10 -> {
+                    val base = row + (x ushr 2) * 5
+                    val i = x and 3
+                    ((input.get(base + i).toInt() and 0xff) shl 2) or
+                        (((input.get(base + 4).toInt() and 0xff) ushr (2 * i)) and 0x03)
+                }
+                PackedRawFormat.RAW12 -> {
+                    val base = row + (x ushr 1) * 3
+                    val i = x and 1
+                    ((input.get(base + i).toInt() and 0xff) shl 4) or
+                        (((input.get(base + 2).toInt() and 0xff) ushr (4 * i)) and 0x0f)
+                }
+                PackedRawFormat.RAW14 -> {
+                    val base = row + (x ushr 2) * 7
+                    val i = x and 3
+                    val low = (input.get(base + 4).toInt() and 0xff) or
+                        ((input.get(base + 5).toInt() and 0xff) shl 8) or
+                        ((input.get(base + 6).toInt() and 0xff) shl 16)
+                    ((input.get(base + i).toInt() and 0xff) shl 6) or ((low ushr (6 * i)) and 0x3f)
+                }
+            }
+        }
     }
 
     private fun decodeRow(
