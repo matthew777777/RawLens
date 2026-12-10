@@ -6,9 +6,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ToneLookTest {
-    @Test fun defaultSigmoidEqualsDarktableDefaults() {
-        // darktable 5.6 defaults: contrast 1.5, skew 0, white 100 %, black 0.0152 %.
-        val p = SigmoidDisplayTransform.Params.of(ToneLookSettings())
+    @Test fun sigmoidAtContrast15EqualsDarktableDefaults() {
+        // darktable 5.6: contrast 1.5, skew 0, white 100 %, black 0.0152 %. Ours differs only in contrast (1.6).
+        assertEquals(1.6f, ToneLookSettings().sigmoidContrast, 0f)
+        val p = SigmoidDisplayTransform.Params.of(ToneLookSettings(sigmoidContrast = 1.5f))
         assertEquals(1f, p.magnitude, 0f)
         assertEquals(1.5f, p.filmPower, 1e-4f)
         assertEquals(1f, p.paperPower, 1e-6f)
