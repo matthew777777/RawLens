@@ -1,0 +1,22 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-License-Identifier: Apache-2.0
+// Learned rejection (2026-12-10): weight floor for samples that cannot belong to the surface. The network's sigmoid
+// keeps w 0.05-0.07 on samples 14 sigma off, so a bright background that moved away leaked into near-black hair
+// (33TJ: red 3x the raw mean = purple hair). z = y - r is the prediction; |r| beyond 3 sigma of the noise expected
+// at z and beyond z itself: w = max(w - f, 0) / (1 - f), f = pc.tau, ramped in over |r| = 0.5 .. 1 z. Aliasing of
+// static detail stays below z and keeps the network's weight.
+#include "lite_common.glsl"
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer R { float r[]; };
+layout(std430, binding = 1) readonly buffer Y { uint yh[]; };
+layout(std430, binding = 2) buffer WL { float wl[]; };
+
+void main() {
+  int i = int(gl_GlobalInvocationID.x);
+  if (i >= pc.K * pc.h * pc.w) return;
+  float y = unpackHalf2x16(yh[i >> 1])[i & 1], z = max(y - r[i], 0.0);
+  float sg = sqrt(max(pc.a * z + pc.b, 1e-12));
+  float f = pc.tau * clamp(2.0 * max(abs(r[i]) - 3.0 * sg, 0.0) / max(z, sg) - 1.0, 0.0, 1.0);
+  wl[i] = max(wl[i] - f, 0.0) / (1.0 - f);
+}

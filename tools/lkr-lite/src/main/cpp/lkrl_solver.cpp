@@ -79,6 +79,9 @@ static const uint32_t unet_conv[] = {
 static const uint32_t unet_conv_safe[] = {
 #include "unet_conv_safe.inc"
 };
+static const uint32_t wnet_floor[] = {
+#include "wnet_floor.inc"
+};
 static const uint32_t wnet_feat[] = {
 #include "wnet_feat.inc"
 };
@@ -508,7 +511,7 @@ LiteSolver::LiteSolver(Gpu* gpu) : gpu_(gpu) {
   if (unet_safe_) __android_log_print(ANDROID_LOG_WARN, "LkrUnet", "UNet / learned rejection convs: safe build (old Adreno driver or a recorded hang)");
 #endif
   LKRL_PIPE(resid, 6); LKRL_PIPE(werr, 3); LKRL_PIPE(wavg, 2); LKRL_PIPE(wminh, 3); LKRL_PIPE(wminv, 5);
-  LKRL_PIPE(adj, 7); LKRL_PIPE(adj_s1, 7); LKRL_PIPE(adj_s2, 7); LKRL_PIPE(edgeshift, 3); LKRL_PIPE(cdupd, 5); LKRL_PIPE(cdrow, 3); LKRL_PIPE(le_tensor, 2); LKRL_PIPE(le_blur, 2); LKRL_PIPE(le_apply, 3); LKRL_PIPE(dln_apply, 3); LKRL_PIPE(axn_apply, 3); LKRL_PIPE(gcf_apply, 3); LKRL_PIPE(canc_apply, 6); LKRL_PIPE(rcd_start, 4); LKRL_PIPE(prior_conv, 4); LKRL_PIPE(zupd, 4); LKRL_PIPE(hqs, 3); LKRL_PIPE(unet_pack, 4); LKRL_PIPE(unet_unpack, 4); LKRL_PIPE(unet_conv, 5); LKRL_PIPE(wnet_feat, 5);
+  LKRL_PIPE(adj, 7); LKRL_PIPE(adj_s1, 7); LKRL_PIPE(adj_s2, 7); LKRL_PIPE(edgeshift, 3); LKRL_PIPE(cdupd, 5); LKRL_PIPE(cdrow, 3); LKRL_PIPE(le_tensor, 2); LKRL_PIPE(le_blur, 2); LKRL_PIPE(le_apply, 3); LKRL_PIPE(dln_apply, 3); LKRL_PIPE(axn_apply, 3); LKRL_PIPE(gcf_apply, 3); LKRL_PIPE(canc_apply, 6); LKRL_PIPE(rcd_start, 4); LKRL_PIPE(prior_conv, 4); LKRL_PIPE(zupd, 4); LKRL_PIPE(hqs, 3); LKRL_PIPE(unet_pack, 4); LKRL_PIPE(unet_unpack, 4); LKRL_PIPE(unet_conv, 5); LKRL_PIPE(wnet_feat, 5); LKRL_PIPE(wnet_floor, 3);
   if (unet_safe_) { gpu_->destroy(unet_conv_); unet_conv_ = gpu_->pipeline(spv::unet_conv_safe, sizeof(spv::unet_conv_safe), 5, sizeof(Push)); }
   LKRL_PIPE(jac, 6); LKRL_PIPE(jacblk, 6); LKRL_PIPE(solveblk, 3); LKRL_PIPE(gstats, 3); LKRL_PIPE(wguide, 5); LKRL_PIPE(wvalid, 5);
 #define LKRL_KPIPE(name, nb) name##_ = gpu_->pipeline(spv::name, sizeof(spv::name), nb, sizeof(KPush))
@@ -558,7 +561,7 @@ LiteSolver::~LiteSolver() {
   for (Entry& e : cache_) gpu_->free(e.buf);
   for (Entry& e : dcache_) gpu_->free(e.buf);
   for (Entry& e : fcache_) gpu_->free(e.buf);
-  for (Pipeline* q : {&resid_, &werr_, &wavg_, &wminh_, &wminv_, &adj_, &adj_s1_, &adj_s2_, &nes_, &ne_apply_, &zupd_, &jac_, &jacblk_, &solveblk_, &gstats_, &wguide_, &wvalid_, &kresid_, &ktdet_, &kth_, &kt_, &ktv_, &ktd_, &kguide_, &kminh_, &kmin_, &kdy_, &kdu_, &kdv_, &kdyuv_, &kdyo_, &kduo_, &kdvo_, &hyb_, &adjwg_, &fin_, &edgeshift_, &cdupd_, &cdrow_, &le_tensor_, &le_blur_, &le_apply_, &dln_apply_, &axn_apply_, &gcf_apply_, &canc_apply_, &rcd_start_, &prior_conv_, &hqs_, &unet_pack_, &unet_unpack_, &unet_conv_, &wnet_feat_}) gpu_->destroy(*q);
+  for (Pipeline* q : {&resid_, &werr_, &wavg_, &wminh_, &wminv_, &adj_, &adj_s1_, &adj_s2_, &nes_, &ne_apply_, &zupd_, &jac_, &jacblk_, &solveblk_, &gstats_, &wguide_, &wvalid_, &kresid_, &ktdet_, &kth_, &kt_, &ktv_, &ktd_, &kguide_, &kminh_, &kmin_, &kdy_, &kdu_, &kdv_, &kdyuv_, &kdyo_, &kduo_, &kdvo_, &hyb_, &adjwg_, &fin_, &edgeshift_, &cdupd_, &cdrow_, &le_tensor_, &le_blur_, &le_apply_, &dln_apply_, &axn_apply_, &gcf_apply_, &canc_apply_, &rcd_start_, &prior_conv_, &hqs_, &unet_pack_, &unet_unpack_, &unet_conv_, &wnet_feat_, &wnet_floor_}) gpu_->destroy(*q);
 }
 
 bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<float>& p, std::vector<float>& dloc,
@@ -1050,6 +1053,9 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
   // with rescue 0.0181 (= UNet alone), synthetic gains kept (foliage +0.6, fence +0.3 vs hand, rest even).
   static const bool wnet_rescue = !(std::getenv("LKRL_WNET_RESCUE") && std::atoi(std::getenv("LKRL_WNET_RESCUE")) == 0);
   // GPU path (wnet_feat.comp + unet_conv.comp, default with LKRL_WNET; LKRL_WNET_CPU=1 = the CPU reference).
+  // Weight floor for samples far brighter / darker than the prediction (wnet_floor.comp): the sigmoid never reaches 0,
+  // moved background leaked into dark hair (33TJ purple hair, 2026-12-10). LKRL_WNET_FLOOR=0 = the raw network.
+  static const float wnet_floor_f = std::getenv("LKRL_WNET_FLOOR") ? std::clamp(float(std::atof(std::getenv("LKRL_WNET_FLOOR"))), 0.0f, 0.9f) : 0.15f;
   const bool wnet_gpu = wnet_file && !std::getenv("LKRL_WNET_CPU") && wnet_feat_.pipe && unet_conv_.pipe;
   if (wnet_gpu && wn_file_ != wnet_file) {   // weights: "WNT1" c, 4 conv 3x3 (5 -> c -> c -> c -> 1), torch layout
     gpu_->free(wnw_); gpu_->free(wnq_); wn_file_.clear();
@@ -1310,6 +1316,19 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
           cp.clip = float(wn_off_[l]); cp.robk = float(wn_boff_[l]); cp.dscale = float(ih);
           gpu_->dispatch(unet_conv_, gpu_->set(unet_conv_, {io[l], io[l + 1], &wnw_, io[l], &wnq_}), &cp,
                          div_up(uint32_t(ow), unet_safe_ ? 8 : 16), div_up(uint32_t(K * oh), unet_safe_ ? 8 : 16), div_up(uint32_t(co[l]), 8));
+        }
+        if (wnet_floor_f > 0.0f && wnet_floor_.pipe) {
+          Push fp = q; fp.tau = wnet_floor_f;
+          gpu_->dispatch(wnet_floor_, gpu_->set(wnet_floor_, {&or2, &y, &wl}), &fp, div_up(uint32_t(nLR), 256));
+        }
+        if (const char* dp = std::getenv("LKRL_WNET_DUMP")) {   // research: last refresh's weights + residuals (K x h x w each)
+          if (!gpu_->submit()) return;
+          gpu_->begin();
+          if (FILE* f = std::fopen(dp, "wb")) {
+            const int32_t hd[3] = {K, h, w}; const float nm[2] = {q.a, q.b};
+            std::fwrite(hd, 4, 3, f); std::fwrite(nm, 4, 2, f);
+            std::fwrite(wl.map, 4, nLR, f); std::fwrite(or2.map, 4, nLR, f); std::fwrite(ovm.map, 4, nLR, f); std::fclose(f);
+          }
         }
       }
       if (wnet_file && !wnet_gpu && !oracle_z) {   // LKRL_WNET_CPU=1: learned weights into wl (CPU reference)
