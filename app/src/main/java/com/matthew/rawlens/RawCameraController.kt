@@ -1423,7 +1423,10 @@ class RawCameraController(
         if (ispForcedCpuTrialCameraId != selectedCameraId) ispForcedCpuTrialCameraId = null
         val ispForcedState = ispForcedPreviewState(selectedCameraId)
         val previewNeededByPlan = (pinnedPhysicalRoute && !physicalPreviewOopses()) || ispPreviewRequestNeeded(selectedCameraId) ||
-            threeAPreviewWanted(selectedCameraId) || rawStillOnlySession
+            threeAPreviewWanted(selectedCameraId) || rawStillOnlySession ||
+            // 13 Ultra: RAW-only sessions run without HAL 3A (2026-11-12). Directly opened lenses lost this
+            // stream when the 3A probe was turned off; pinned ones always have it.
+            XiaomiUltraRaw50.is13Ultra()
         // "Always ISP viewfinder" skips lenses whose HAL starves RAW + preview
         // (realme RMX5011 camera 4: RAW16 + 1440x1080 never delivers a frame).
         val ispForcedWanted = ispPreviewAlways && ispForcedState != ISP_FORCED_STILLBORN
@@ -2086,6 +2089,9 @@ class RawCameraController(
             // still failed at once (reason 0) on cams 0/3/4; the same session untagged (compat) captured fine.
             return SessionPerformancePlan(configuration(null, null), "DEFAULT (full-size vendor)")
         }
+
+        // Directly opened lenses run like the pinned ones, which work on this phone.
+        if (XiaomiUltraRaw50.is13Ultra()) return SessionPerformancePlan(configuration(null, null), "DEFAULT (13 Ultra)")
 
         if (rawStreamCompatMode) {
             // Stillborn-stream fallback (Samsung): no stream-use-case hints at
@@ -7197,10 +7203,12 @@ class RawCameraController(
             val template = if (surface == null && rawOnlyStillTemplate) CameraDevice.TEMPLATE_STILL_CAPTURE
                 else CameraDevice.TEMPLATE_PREVIEW
             val explicitFps = runCatching { vendorKeys(selectedCameraId).rawPreviewFps }.getOrDefault(0)
+            // 13 Ultra: the HAL's own frame rate on every lens, as on its pinned route.
+            val ultra13Photo = photoControlsBeforeVideo == null && XiaomiUltraRaw50.is13Ultra()
             // Rawr Device AE lets the HAL trade preview cadence for exposure time.
             val photoDeviceAe = photoControlsBeforeVideo == null &&
                 (captureExposureMode == CaptureExposureMode.AUTO || captureExposureMode == CaptureExposureMode.ZSL)
-            val deviceAeRange = if (photoDeviceAe && !rawStreamCompatMode && !pinnedPhysicalRoute && !xiaomiRaw50Session && explicitFps == 0 &&
+            val deviceAeRange = if (photoDeviceAe && !rawStreamCompatMode && !pinnedPhysicalRoute && !ultra13Photo && !xiaomiRaw50Session && explicitFps == 0 &&
                 lapisSessionSpec == null && flashRepeatingAeModeOverride == null
             ) {
                 characteristics?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
@@ -7243,7 +7251,7 @@ class RawCameraController(
                     get(CaptureRequest.CONTROL_AE_MODE) == CaptureRequest.CONTROL_AE_MODE_ON
                 // Retain the existing RAW cadence when flexible device AE is unavailable.
                 if (!useDeviceAeRange && !xiaomiRaw50Session && (includeRaw || useRawZsl) &&
-                    ((!rawStreamCompatMode && !pinnedPhysicalRoute) || explicitFps != 0)
+                    ((!rawStreamCompatMode && !pinnedPhysicalRoute && !ultra13Photo) || explicitFps != 0)
                 ) {
                     rawZslTargetFpsRange?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
                 }
@@ -7898,6 +7906,7 @@ class RawCameraController(
 
     private fun applyXiaomiRawReaderKeys(builder: CaptureRequest.Builder, still: Boolean) {
         if (!xiaomiFullResRawActive || photoStream != null || photoControlsBeforeVideo != null) return
+        if (!XiaomiUltraRaw50.cameraAppKeysAllowed(rawStillOnlySession)) return
         val chars = vendorKeyCharacteristics ?: return
         val profile = when {
             VivoCameraGate.supported() -> if (still) VivoCameraGate.uiModule else return
