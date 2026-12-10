@@ -341,6 +341,9 @@ internal class RawVideoRecorder(
     // Workers make a gallery preview until the first frame is committed with one.
     @Volatile private var previewStored = false
 
+    /** CRAW Live VL only: this take's noise model, shared by the workers. */
+    private var noiseTracker: CrawNoiseTracker? = null
+
     // Committer thread only: the LSHD chunk the next frames refer to.
     private var lastShading: CrawLensShading.Grid? = null
     private var lastShadingId = 0
@@ -518,6 +521,13 @@ internal class RawVideoRecorder(
                 (workers + 2).coerceAtMost(5))
             Log.i(TAG, "dct denoise ${if (dct != null) "on" else "UNAVAILABLE"} " +
                 "${frameSize.width}x${dctCrop.height}@${dctCrop.top}")
+        }
+        noiseTracker = LapisRootSession.storageWhite(chars)?.takeIf { takeCodec == CrawWriter.CODEC_LIVE_VL }?.let {
+            CrawNoiseTracker(
+                (0 until 4).map { i -> LapisRootSession.storageBlack(chars, i) }.average(), it,
+                binning = if (!binActive) CrawNoiseTracker.FULL
+                    else if (binRgbActive) CrawNoiseTracker.BINNED_RGB else CrawNoiseTracker.BINNED_BAYER,
+                denoised = dct != null)
         }
         if (binning && !binActive) {
             Log.w(
@@ -1081,6 +1091,17 @@ internal class RawVideoRecorder(
         if (!audioQueue.offer(chunk)) audioDropped.incrementAndGet()
     }
 
+    /** The capture result of this exact exposure; images and results arrive in either order. */
+    private fun awaitResult(timestampNs: Long): CaptureResult = synchronized(resultLock) {
+        val deadline = SystemClock.elapsedRealtime() + 100
+        while (!captureResults.containsKey(timestampNs)) {
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            if (remaining <= 0) break
+            resultLock.wait(remaining)
+        }
+        captureResults.remove(timestampNs)
+    } ?: error("Missing capture result for $timestampNs")
+
     private fun workerLoop(index: Int) {
         // Urgent-display priority: sustained 30fps pipeline work must stay
         // on big/mid cores. Under thermal pressure the scheduler exiles
@@ -1133,11 +1154,20 @@ internal class RawVideoRecorder(
                 val encStride = if (denoised != null) task.width * 2 else task.stride
                 val encTop = if (denoised != null) 0 else task.cropTop
                 val encHeight = if (denoised != null) task.cropHeight else task.height
+                // CRAW Live VL rounds by this frame's ISO, so it pairs before encoding.
+                var early: CaptureResult? = null
+                val noise = noiseTracker?.let { tracker ->
+                    stage = "capture-result pairing"
+                    val meta = awaitResult(task.timestampNs).also { early = it }
+                    tracker.next(SystemClock.elapsedRealtimeNanos(), meta.get(CaptureResult.SENSOR_SENSITIVITY),
+                        meta.get(CaptureResult.SENSOR_NOISE_PROFILE)
+                            ?.flatMap { listOf(it.first, it.second) }?.toDoubleArray())
+                }
                 stage = "RAW encoding"
                 val bytes = CrawWriter.encodeFrame(
                     encSrc, encSize, task.width, encHeight, encStride,
                     encTop, task.cropHeight, buf, binActive, binCfa, crawBitDepth,
-                    takeCodec, binRgbActive
+                    takeCodec, binRgbActive, noise
                 )
                 val elapsedNs=SystemClock.elapsedRealtimeNanos()-t0
                 cpuHint.report(elapsedNs)
@@ -1151,15 +1181,7 @@ internal class RawVideoRecorder(
                 // calibration from this exact exposure, never a stale AWB result.
                 val wait0 = SystemClock.elapsedRealtimeNanos()
                 stage = "capture-result pairing"
-                val result = synchronized(resultLock) {
-                    val deadline = SystemClock.elapsedRealtime() + 100
-                    while (!captureResults.containsKey(task.timestampNs)) {
-                        val remaining = deadline - SystemClock.elapsedRealtime()
-                        if (remaining <= 0) break
-                        resultLock.wait(remaining)
-                    }
-                    captureResults.remove(task.timestampNs)
-                } ?: error("Missing capture result for ${task.timestampNs}")
+                val result = early ?: awaitResult(task.timestampNs)
                 val waitMs = (SystemClock.elapsedRealtimeNanos() - wait0) / 1e6f
                 resultWaitMsAvg =
                     if (resultWaitMsAvg == 0f) waitMs else resultWaitMsAvg * 0.95f + waitMs * 0.05f

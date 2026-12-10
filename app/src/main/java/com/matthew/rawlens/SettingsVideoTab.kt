@@ -415,7 +415,7 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
                 }
             }
         })
-        content.addView(sectionDesc("All modes preserve every RAW sample. CRAW Live is the default recording mode. CRAW Balanced trades more CPU for potentially smaller files. CRAW Dense makes the smallest files and needs about twice the CPU of CRAW Live; opening them needs a reader with codec 5. CRAW Live v1 — Legacy is retained for compatibility. Speed and size depend on the scene and device. Applies to the next take."))
+        content.addView(sectionDesc("CRAW Live is the default recording mode. CRAW Balanced trades more CPU for potentially smaller files. CRAW Dense makes the smallest files and needs about twice the CPU of CRAW Live; opening them needs a reader with codec 5. These keep every RAW sample exactly. CRAW Live VL is visually lossless: it rounds away part of the sensor noise it measures while recording, so files shrink most at high ISO; opening them needs a reader with codec 6. CRAW Live v1 — Legacy is retained for compatibility. Speed and size depend on the scene and device. Applies to the next take."))
         content.addView(rawCropRow)
         content.addView(sectionDesc("Turn off encoded video to change the RAW video crop."))
         content.addView(SettingsSwitch(this).apply {
