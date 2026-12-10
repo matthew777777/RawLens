@@ -546,6 +546,9 @@ void binRemosaic(const uint8_t* src, int stride, int width, int rows, int cfa, i
 // Off by default: in a live take the fast cores also run the viewfinder and
 // camera service, and leaving the efficiency cores available measured faster.
 bool pinWorkers = false;
+// CRAW Dense always pins: one frame on an efficiency core takes about 300 ms
+// instead of 50 and stalls the in-order committer.
+constexpr jint kDenseCodec = 5;
 
 // Pins the calling encode worker to the fastest CPU cluster (highest
 // cpuinfo_max_freq) once per thread: little cores would hold the in-order
@@ -686,7 +689,7 @@ Java_com_matthew_rawlens_CrawWriter_containerEncodeFrame(
     if (!s || !d || size < 0 || stride % 2 || stride < w * 2) return -2;
     if (static_cast<int64_t>(cropTop + cropHeight - 1) * stride + int64_t{w} * 2 > size) return -4;
     (void)h;
-    if (pinWorkers) pinToFastCores();
+    if (pinWorkers || codec == kDenseCodec) pinToFastCores();
     try {
         thread_local std::vector<uint16_t> binned;
         const uint8_t* base = s + srcOffset + static_cast<size_t>(cropTop) * stride;
