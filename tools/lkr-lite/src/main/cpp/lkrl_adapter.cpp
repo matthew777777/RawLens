@@ -30,6 +30,92 @@ double now_ms() {
   return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+// Lost-frame colour cleanup for the learned path (2026-12-08). Where motion rejection left few frames
+// (walkers' hair and faces in 33TJ), the noise is up to sqrt(K) x the merge's and the UNet, told one noise
+// level per tile, removes the fine colour noise but leaves 8-12 px red / blue blotches. The DCT path had a
+// lost-frame chroma pass; the UNet path had none. Here: chroma (R - Y, B - Y) refitted on luma by a guided
+// filter (box radius 8 s, double sums), blended in by w = 1 - 1 / ns^2 (ns = the solve's per-pixel noise
+// scale = sqrt(0.8 / kept fraction), >= 1): the share of the noise variance that the lost frames added.
+// Fully merged areas (ns 1) are unchanged; luma is never changed. LKRL_LOSTC=0 off.
+void LostFrameChroma(std::vector<float>& z, const std::vector<float>& ns, int H, int W, int s, float na, float nb, int K) {
+  const size_t n = size_t(H) * W;
+  if (z.size() != 3 * n || ns.size() != n) return;
+  if (std::getenv("LKRL_LOSTC_LOG")) {
+    std::vector<float> v(ns); std::sort(v.begin(), v.end());
+    std::fprintf(stderr, "lostc ns p50 %.2f p90 %.2f p99 %.2f max %.2f\n", v[n / 2], v[n * 9 / 10], v[n * 99 / 100], v.back());
+  }
+  const int r = 8 * std::max(s, 1);
+  auto box = [&](const std::vector<double>& in, std::vector<double>& out) {
+    std::vector<double> t(n);
+    const double inv = 1.0 / (2 * r + 1);
+    for (int y = 0; y < H; ++y) {
+      const double* row = &in[size_t(y) * W];
+      double acc = 0;
+      for (int k = -r; k <= r; ++k) acc += row[std::clamp(k, 0, W - 1)];
+      for (int x = 0; x < W; ++x) {
+        t[size_t(y) * W + x] = acc * inv;
+        acc += row[std::min(x + r + 1, W - 1)] - row[std::max(x - r, 0)];
+      }
+    }
+    out.assign(n, 0.0);
+    for (int x = 0; x < W; ++x) {
+      double acc = 0;
+      for (int k = -r; k <= r; ++k) acc += t[size_t(std::clamp(k, 0, H - 1)) * W + x];
+      for (int y = 0; y < H; ++y) {
+        out[size_t(y) * W + x] = acc * inv;
+        acc += t[size_t(std::min(y + r + 1, H - 1)) * W + x] - t[size_t(std::max(y - r, 0)) * W + x];
+      }
+    }
+  };
+  float* R = z.data(); float* G = R + n; float* B = G + n;
+  std::vector<double> Y(n), U(n), V(n), YY(n), UY(n), VY(n), w(n);
+  for (size_t i = 0; i < n; ++i) {
+    Y[i] = 0.25 * R[i] + 0.5 * G[i] + 0.25 * B[i];
+    U[i] = R[i] - Y[i]; V[i] = B[i] - Y[i];
+    YY[i] = Y[i] * Y[i]; UY[i] = U[i] * Y[i]; VY[i] = V[i] * Y[i];
+    const double q = std::max(double(ns[i]), 1.0);
+    w[i] = 1.0 - 1.0 / (q * q);
+  }
+  std::vector<double> mY, mU, mV, mYY, mUY, mVY, mw;
+  box(Y, mY); box(U, mU); box(V, mV); box(YY, mYY); box(UY, mUY); box(VY, mVY); box(w, mw);
+  std::vector<double> aU(n), bU(n), aV(n), bV(n);
+  for (size_t i = 0; i < n; ++i) {
+    const double vy = std::max(mYY[i] - mY[i] * mY[i], 0.0);
+    const double eps = std::max(double(na) * std::max(mY[i], 0.0) + double(nb), 1e-12);   // single-frame luma noise
+    aU[i] = (mUY[i] - mY[i] * mU[i]) / (vy + eps); bU[i] = mU[i] - aU[i] * mY[i];
+    aV[i] = (mVY[i] - mY[i] * mV[i]) / (vy + eps); bV[i] = mV[i] - aV[i] * mY[i];
+  }
+  std::vector<double> AU, BU, AV, BV;
+  box(aU, AU); box(bU, BU); box(aV, AV); box(bV, BV);
+  // Wiener on the part the refit removes (d = C - fit): signal energy = local d^2 minus the expected merged
+  // noise there, (a Y + b) ns^2 / (0.8 K) (ns^2 = 0.8 / kept fraction). Colour variation at noise level goes,
+  // real colour texture well above it stays. Dark / lost areas get the most; clean merged daylight ~nothing.
+  std::vector<double> dU2(n), dV2(n), EU, EV;
+  for (size_t i = 0; i < n; ++i) {
+    const double du = U[i] - (AU[i] * Y[i] + BU[i]), dv = V[i] - (AV[i] * Y[i] + BV[i]);
+    dU2[i] = du * du; dV2[i] = dv * dv;
+  }
+  box(dU2, EU); box(dV2, EV);
+  static const double kc = std::getenv("LKRL_LOSTC_K") ? std::atof(std::getenv("LKRL_LOSTC_K")) : 1.0;
+  static const double kg = std::getenv("LKRL_LOSTC_G") ? std::atof(std::getenv("LKRL_LOSTC_G")) : 1.0;
+  for (size_t i = 0; i < n; ++i) {
+    const double q = std::max(double(ns[i]), 1.0);
+    const double nv = kc * std::max(double(na) * std::max(mY[i], 0.0) + double(nb), 0.0) * q * q / (0.8 * std::max(K, 1));
+    const double su = std::max(EU[i] - nv, 0.0), sv = std::max(EV[i] - nv, 0.0);
+    // Edge guard: next to real luma structure (plate letters, grille: local luma variance far above one
+    // frame's noise) the local linear colour model breaks (3 colours in a window -> invented cyan / green
+    // fringes); keep the original colour there. Blotchy dark hair / skin is flat in luma and is not guarded.
+    const double vy = std::max(mYY[i] - mY[i] * mY[i], 0.0);
+    const double e1 = std::max(double(na) * std::max(mY[i], 0.0) + double(nb), 1e-12);
+    const double ke = vy / (vy + kg * e1);
+    const double ku = std::max(su / (su + nv + 1e-20), ke), kv = std::max(sv / (sv + nv + 1e-20), ke);   // kept share of d
+    const double fu = AU[i] * Y[i] + BU[i], fv = AV[i] * Y[i] + BV[i];
+    const double u = fu + ku * (U[i] - fu), v = fv + kv * (V[i] - fv);
+    const double r2 = Y[i] + u, b2 = Y[i] + v, g2 = 2.0 * (Y[i] - 0.25 * r2 - 0.25 * b2);
+    R[i] = float(r2); G[i] = float(g2); B[i] = float(b2);
+  }
+}
+
 // Same half-pixel, block-centred interpolation and CFA tap rules as resid.comp.
 void ScoreHoldout(const float* image, int h, int w, int scale, float clip,
                   const std::vector<float>& raw, const std::array<float, 6>& affine,
@@ -286,6 +372,7 @@ bool Solver::solveBegin(const float* frames, int Kall, int h, int w, float* p, c
   LiteParams lp;
   lp.s = prm.s;
   lp.direct_rgb = prm.direct_rgb;
+  lp.start_ref = prm.start_ref;
   if (lp.direct_rgb) lp.chroma_from_avg = 0;
   lp.debug_prefix = prm.debug_prefix;
   lp.dense_field_path = prm.dense_field_path;
@@ -435,6 +522,10 @@ bool Solver::solveBegin(const float* frames, int Kall, int h, int w, float* p, c
       double raw[3]{}, sol[3]{};
       size_t nraw[3]{}, nsol = 0;
       const float cl = 0.95f * prm.clip;
+      // Block CFA (Quad / 4x4): the frames hold the sensor's own samples, whose 2x2 cells are one colour;
+      // RGGB means from them come out equal and flagged real blue as "lost" (X9U crop lenses, purple
+      // tiles, 2026-12-09). The Bayer view (start_ref) has the RGGB layout this check reads.
+      const float* const gref = prm.start_ref ? prm.start_ref : frames;
       for (int i = 0; i + 1 < h; i += 2)
         for (int j = 0; j + 1 < w; j += 2) {
           const float* r0 = frames + size_t(i) * w + j;

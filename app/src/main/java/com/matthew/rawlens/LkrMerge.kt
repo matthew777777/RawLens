@@ -104,7 +104,9 @@ internal object LkrMerge {
         val noPrior: Boolean = false,
         /** Rebuild clipped highlights from the unclipped neighbours' local colour (Settings -> Merge). */
         val highlightRecovery: Boolean = true,
-        val denoiseStrength: Float = 0.6f
+        val denoiseStrength: Float = 0.6f,
+        /** Quad / 4x4 frames carrying their originals ([RawImageView.original]): fit those (Settings -> Merge). */
+        val blockCfa: Boolean = true
     )
 
     fun mergeDecoded(
@@ -121,6 +123,43 @@ internal object LkrMerge {
         }
         return mergeBuffers(context, frames.map { it.pixels.duplicate().also { b -> b.rewind() } },
             ref.width, ref.height, ref.rowStride, ref.normalization, ref.metadata, null, settings, stats)
+    }
+
+    /**
+     * Block-CFA burst (reference first): [views] are tight RAW16 Bayer views of [originals], the sensor's own
+     * [block] x [block] same-colour samples (2 Quad, 4 = 4x4), same size and layout. LK-R fits the originals;
+     * alignment, noise and the start image use the views. Used by the Redmi 200 MP burst (LapisBlockMerge).
+     */
+    fun mergeBlockFrames(
+        context: Context,
+        views: List<java.nio.ByteBuffer>,
+        originals: List<java.nio.ByteBuffer>,
+        block: Int,
+        w: Int, h: Int,
+        norm: RawNormalization,
+        metadata: RawFrameMetadata,
+        settings: Settings = Settings(),
+        stats: FloatArray = FloatArray(LkrBridge.STATS_SIZE)
+    ): MfsrMerge.MfsrResult? {
+        require(views.size >= 2 && views.size == originals.size && block in intArrayOf(2, 4))
+        return mergeBuffers(context, views.map { it.duplicate().also { b -> b.rewind() } }, w, h, w * 2, norm, metadata,
+            null, settings, stats, block = if (settings.blockCfa) block else 1,
+            originals = originals.map { it.duplicate().also { b -> b.rewind() } })
+    }
+
+    /** Bayer burst already in app-owned RAW16 buffers (reference first), e.g. full-size stills. */
+    fun mergeBayerFrames(
+        context: Context,
+        frames: List<java.nio.ByteBuffer>,
+        w: Int, h: Int, rowStrideBytes: Int,
+        norm: RawNormalization,
+        metadata: RawFrameMetadata,
+        settings: Settings = Settings(),
+        stats: FloatArray = FloatArray(LkrBridge.STATS_SIZE)
+    ): MfsrMerge.MfsrResult? {
+        require(frames.size >= 2)
+        return mergeBuffers(context, frames.map { it.duplicate().also { b -> b.rewind() } }, w, h, rowStrideBytes,
+            norm, metadata, null, settings, stats)
     }
 
     /**
@@ -172,8 +211,13 @@ internal object LkrMerge {
         // Already staged at the shutter (tight RAW16 native copies): merge them
         // directly; the caller frees them after this returns.
         if (ordered.all { it.frame.staged != null }) {
+            val views = ordered.map { it.frame.staged!! }
+            val block = views[0].cfaBlock
+            val originals = if (settings.blockCfa && block > 1 && views.all { it.cfaBlock == block && it.original != null })
+                views.map { it.original!!.duplicate().also { b -> b.rewind() } } else null
             return mergeBuffers(context, sources, w, h, w * 2, ref.norm, ref.metadata,
-                ref.frame.result, settings, stats, packedBits = 0, exposures = exposures)
+                ref.frame.result, settings, stats, packedBits = 0, exposures = exposures,
+                block = if (originals != null) block else 1, originals = originals)
         }
         if (releaseInputs != null) {
             val t0 = SystemClock.elapsedRealtime()
@@ -258,7 +302,10 @@ internal object LkrMerge {
         requested: Settings,
         stats: FloatArray,
         packedBits: Int = -1,
-        exposures: FloatArray? = null
+        exposures: FloatArray? = null,
+        /** Block-CFA merge: [buffers] are Bayer views of [originals] (block 2 / 4); 1 = off. */
+        block: Int = 1,
+        originals: List<java.nio.ByteBuffer>? = null
     ): MfsrMerge.MfsrResult? {
         // Zoom: centre crop solved at x2; the native side area-resamples the
         // solve to the sensor size (1.5x), 2x already lands on it.
@@ -289,6 +336,8 @@ internal object LkrMerge {
         LkrBridge.nativeSetHighlightRecovery(settings.highlightRecovery)
         LkrBridge.nativeSetDenoiseStrength(settings.denoiseStrength)
         LkrBridge.nativeSetExposures(exposures)
+        LkrBridge.nativeSetCfaBlock(block, originals?.takeIf { block > 1 }?.toTypedArray())
+        if (block > 1 && originals != null) Log.i(LOG_TAG, "lkr block CFA $block: merging the sensor's own samples")
         if (exposures != null) Log.i(LOG_TAG, "lkr HDR bracket exposures (ref first): ${exposures.joinToString { "%.4g".format(it) }}")
         val t0 = SystemClock.elapsedRealtime()
         // packedBits >= 0: frames from LkrBridge.nativeStage (tight rows, packed when > 0).
@@ -345,6 +394,7 @@ internal object LkrMerge {
                 append("- Tile size: ${if (settings.tile > 0) settings.tile.toString() else "auto"}, overlap: ${settings.overlap}\n")
                 append("- Tiles: ${stats[LkrBridge.STAT_TILES].toInt()}\n")
                 append("- Denoise: learned (in-loop UNet)\n")
+                if (block > 1 && originals != null) append("- Sensor samples: ${if (block == 2) "Quad" else "4x4"} originals (no remosaic in the fit)\n")
                 append("- Crop (x, y, width, height): ${region.joinToString()}\n")
                 append("- Noise sigma: ${stats[LkrBridge.STAT_SIGMA]}\n")
                 append("- Coarse alignment: ${stats[LkrBridge.STAT_MS_COARSE]} ms\n")

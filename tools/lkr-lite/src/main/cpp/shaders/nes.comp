@@ -42,7 +42,7 @@ void main() {
   if (wk == 0.0 && wq == 0.0) return;
   ivec2 x0; vec2 f;
   if (!taps(warpQ(k, subPos(i, j, 0, 0)), x0, f)) return;
-  int t = bayerChannel(i, j) * pc.H * pc.W + x0.y * pc.W + x0.x;
+  int t = dataChannel(i, j) * pc.H * pc.W + x0.y * pc.W + x0.x;
   vec2 g = 1.0 - f;
   float w00 = g.x * g.y, w01 = f.x * g.y, w10 = g.x * f.y, w11 = f.x * f.y;
   float wy = wk * y * pc.scale;

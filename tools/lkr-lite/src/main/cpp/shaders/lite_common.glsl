@@ -17,6 +17,15 @@ int bayerChannel(int i, int j) {
   return (ei && ej) ? 0 : ((!ei && !ej) ? 2 : 1);
 }
 
+// Block-CFA add-on (Quad / 4x4 sensors, original samples): colour of a data sample from its block.
+// Spec constants default to Bayer; the start image (rcd_start) keeps bayerChannel on its Bayer view.
+layout(constant_id = 900) const int LITE_CFA_SHIFT = 0;
+layout(constant_id = 901) const int LITE_CFA_DX = 0;
+layout(constant_id = 902) const int LITE_CFA_DY = 0;
+int dataChannel(int i, int j) {
+  return bayerChannel((i + LITE_CFA_DY) >> LITE_CFA_SHIFT, (j + LITE_CFA_DX) >> LITE_CFA_SHIFT);
+}
+
 bool taps(vec2 q, out ivec2 x0, out vec2 f) {
   vec2 g = q - 0.5;
   vec2 fl = floor(g);

@@ -29,7 +29,15 @@ internal object LapisRootCapture {
         require(settings.gains.size == 4 && settings.gains.all { it.isFinite() && it > 0 })
         val job = File(context.noBackupFilesDir, "lapis-captures/${UUID.randomUUID()}").apply { check(mkdirs()) }
         try {
-            if (mode == LapisRootProfile.Mode.HEXADECA_200 && outputFormat.includesJpeg)
+            // Setting "200 MP original DNG" (0 = off: the 200->50 MP path below is unchanged).
+            val originals = if (mode == LapisRootProfile.Mode.HEXADECA_200)
+                LapisRootProfile.preferences(context).getInt(ORIGINAL_FRAMES_KEY, 0).coerceIn(0, 16) else 0
+            if (originals > 0) {
+                File(job, "original200-request").writeText(originals.toString())
+                File(job, "original200-output").writeText(
+                    LapisRootProfile.preferences(context).getInt(ORIGINAL_OUTPUT_KEY, 0).coerceIn(0, 2).toString())
+            }
+            else if (mode == LapisRootProfile.Mode.HEXADECA_200 && outputFormat.includesJpeg)
                 File(job, "develop-request").writeText("bayer16-sum-detail-v1")
             if (mode == LapisRootProfile.Mode.HEXADECA_200 &&
                 LapisRootProfile.preferences(context).getBoolean("hexa_phase_fit", false))
@@ -60,6 +68,7 @@ internal object LapisRootCapture {
                     ?: "Root access unavailable. Restore temporary root with GhostLock and grant RawLens access in KernelSU."
                 throw IOException(error)
             }
+            if (originals > 0) return publishOriginals(context, job, report, outputFormat, jpegSettings, denoise)
             val fifty = mode == LapisRootProfile.Mode.FULL || mode == LapisRootProfile.Mode.HEXADECA_200
             val width = if (fifty) 8160 else 4080
             val height = if (fifty) 6120 else 3060
@@ -109,6 +118,60 @@ internal object LapisRootCapture {
             }
             // Worker removes the vendor-labelled temporary file while still root.
             job.deleteRecursively()
+        }
+    }
+
+    const val ORIGINAL_FRAMES_KEY = "hexa_original_frames"
+    /** With 2+ original frames: 0 = original DNGs, 1 = one LK-R 50 MP merge (LapisBlockMerge), 2 = both. */
+    const val ORIGINAL_OUTPUT_KEY = "hexa_original_output"
+
+    /** Original 200 MP frames (8x8-CFA DNGs written by the worker) into DCIM/RawLens. */
+    private fun publishOriginals(context: Context, job: File, report: JSONObject, outputFormat: CaptureFormat,
+                                 jpeg: JpegOutputSettings, denoise: DenoiseSettings): String {
+        val count = report.optInt("originals", 0)
+        val quads = report.optInt("quad50", 0)
+        require((count > 0 || quads >= 2) && report.getInt("width") == 16320 && report.getInt("height") == 12240) { "No original 200 MP frames" }
+        val captureTime = System.currentTimeMillis()
+        val saved = ArrayList<String>()
+        var mergeError: String? = null
+        if (quads >= 2) {
+            try {
+                saved += LapisBlockMerge.save(context, job, quads, captureTime, outputFormat, jpeg, denoise)
+            } catch (failure: Throwable) {
+                // The original DNGs (when chosen) still save; a merge-only capture reports the failure.
+                mergeError = failure.message ?: failure.javaClass.simpleName
+                android.util.Log.w("RawLensCamera", "200 MP LK-R merge failed", failure)
+                if (count == 0) throw java.io.IOException("200 MP merge failed: $mergeError", failure)
+            }
+        }
+        val resolver = context.contentResolver
+        for (k in 0 until count) {
+            val dng = File(job, String.format(java.util.Locale.ROOT, "original200_%02d.dng", k))
+            require(dng.length() > 16320L * 12240 * 2) { "Original 200 MP DNG ${k + 1} incomplete" }
+            val name = CaptureFileNames.fileName(captureTime, if (count == 1) "200MP" else "200MP_${k + 1}of$count", "dng")
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/x-adobe-dng")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "DCIM/RawLens")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: error("Cannot create DNG media entry")
+            try {
+                resolver.openOutputStream(uri, "w")!!.use { output -> dng.inputStream().use { it.copyTo(output) } }
+                values.clear(); values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                check(resolver.update(uri, values, null, null) == 1)
+            } catch (failure: Throwable) { resolver.delete(uri, null, null); throw failure }
+            dng.delete()
+            saved += name
+        }
+        File(context.noBackupFilesDir, "lapis-last-capture.json").writeText(report.put("fileName", saved.joinToString(" + "))
+            .apply { mergeError?.let { put("mergeError", it) } }.toString(2))
+        val dngs = if (count == 1) saved.last() else "$count × 200 MP DNG"
+        return when {
+            quads >= 2 && count == 0 -> saved.joinToString(" + ")
+            quads >= 2 && mergeError == null -> saved.first() + " + " + dngs
+            mergeError != null -> "$dngs • merge failed"
+            else -> if (count == 1) saved.single() else dngs
         }
     }
 

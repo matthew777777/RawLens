@@ -100,6 +100,10 @@ thread_local bool g_npu_denoise = false;
 thread_local bool g_no_prior = false;
 // Local-colour highlight recovery (Settings -> Merge -> LK-R). Default on; debug.lkr.hlrec=0 still forces it off.
 thread_local bool g_highlight_rec = true;
+// Block-CFA add-on for the NEXT merge on this thread (nativeSetCfaBlock): the sensor's own Quad (2) /
+// 4x4 (4) samples per frame, same layout / packing as the merge's frames (which are then Bayer views).
+thread_local int g_cfa_block = 1;
+thread_local std::vector<std::pair<const uint16_t*, jlong>> g_originals;
 
 // stats layout (float[16]): tiles, sigma, a, b, ms_noise, ms_coarse, ms_tiles,
 // ms_gpu, ms_prior, ms_total, prior_calls, out_w, out_h, backend (0 none,
@@ -112,8 +116,10 @@ jobject Merge(JNIEnv* env, jobjectArray frames, jint w, jint h, jint row_stride_
   const bool npu_denoise = std::exchange(g_npu_denoise, false);
   const bool no_prior = std::exchange(g_no_prior, false);
   const bool highlight_rec = std::exchange(g_highlight_rec, true);
+  const int cfa_block = std::exchange(g_cfa_block, 1);
+  const auto originals = std::exchange(g_originals, {});
   const jsize K = env->GetArrayLength(frames);
-  std::vector<lkrl::RawFrame> fr;
+  std::vector<lkrl::RawFrame> fr, orig;
   for (jsize k = 0; k < K; ++k) {
     jobject b = env->GetObjectArrayElement(frames, k);
     void* p = b ? env->GetDirectBufferAddress(b) : nullptr;
@@ -126,6 +132,18 @@ jobject Merge(JNIEnv* env, jobjectArray frames, jint w, jint h, jint row_stride_
     }
     fr.push_back({static_cast<const uint16_t*>(p), row_stride_px, packed_bits});
     env->DeleteLocalRef(b);
+  }
+  bool block_on = cfa_block > 1 && originals.size() == size_t(K);
+  if (cfa_block > 1 && !block_on) LKR_LOG("block CFA %d: %d originals for %d frames, merging the Bayer views", cfa_block, int(originals.size()), int(K));
+  if (block_on) {
+    const jlong need = packed_bits > 0 ? jlong(lkrl::PackedBytes(row_stride_px, h, packed_bits)) : jlong(row_stride_px) * h * 2;
+    orig.reserve(size_t(K));   // fr[k].original points into it: no reallocation after this
+    for (jsize k = 0; k < K && block_on; ++k) {
+      if (!originals[size_t(k)].first || originals[size_t(k)].second < need) block_on = false;
+      else orig.push_back({originals[size_t(k)].first, row_stride_px, packed_bits});
+    }
+    if (block_on) for (jsize k = 0; k < K; ++k) fr[size_t(k)].original = &orig[size_t(k)];
+    else LKR_LOG("block CFA %d: an original buffer is too small, merging the Bayer views", cfa_block);
   }
   int cfa[4], crop[4] = {-1, -1, 0, 0};
   float black[4], wbv[3];
@@ -228,6 +246,10 @@ jobject Merge(JNIEnv* env, jobjectArray frames, jint w, jint h, jint row_stride_
     };
   }
   prm.s = s;
+  if (block_on) {
+    prm.cfa_block = cfa_block;
+    LKR_LOG("block CFA %d: fitting the sensor's own samples (%d frames)", cfa_block, int(K));
+  }
   prm.exposure.swap(g_exposure);
   g_exposure.clear();
   if (!prm.exposure.empty() && prm.exposure.size() != size_t(K)) {
@@ -456,6 +478,24 @@ extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_LkrBridge_nativeSetDe
 extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_LkrBridge_nativeSetHighlightRecovery(
     JNIEnv*, jclass, jboolean enabled) {
   g_highlight_rec = enabled == JNI_TRUE;
+}
+
+// Block-CFA add-on for the next merge on the calling thread: block 2 (Quad) / 4 (4x4) and one direct
+// buffer per frame (in merge order) with the sensor's own samples, laid out and packed like the frames
+// the merge is given (those are then Bayer views of them). block 1 / null = off. The buffers must stay
+// alive until that merge returns.
+extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_LkrBridge_nativeSetCfaBlock(JNIEnv* env, jclass, jint block,
+                                                                                     jobjectArray originals) {
+  g_cfa_block = 1;
+  g_originals.clear();
+  if (block <= 1 || !originals) return;
+  for (jsize k = 0, n = env->GetArrayLength(originals); k < n; ++k) {
+    jobject b = env->GetObjectArrayElement(originals, k);
+    g_originals.emplace_back(b ? static_cast<const uint16_t*>(env->GetDirectBufferAddress(b)) : nullptr,
+                             b ? env->GetDirectBufferCapacity(b) : 0);
+    if (b) env->DeleteLocalRef(b);
+  }
+  g_cfa_block = block;
 }
 
 // HDR bracket exposures (ExposureTime x ISO, any common unit) for the next merge on the calling thread,

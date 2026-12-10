@@ -47,6 +47,10 @@ static double DngExposure(const std::string& path) {
   return t > 0 ? t * (iso > 0 ? iso : 1.0) : 0.0;
 }
 
+#ifdef LKRL_BLOCK_CFA
+void BlockBayerView(uint16_t* px, int w, int h, int block, int order);   // host/block_view.cpp (GPL, rawr)
+#endif
+
 int main(int argc, char** argv) {
   if (const char* pc = std::getenv("LKRL_PCACHE")) lkrl::Gpu::SetPipelineCacheFile(pc);   // app-like warm pipelines
 #ifdef LKRL_APP_MODELS
@@ -55,8 +59,16 @@ int main(int argc, char** argv) {
   if (!(std::getenv("LKRL_APP_MODELS") && std::atoi(std::getenv("LKRL_APP_MODELS")) == 0)) {
     const std::string md = LKRL_APP_MODELS;
     auto has = [](const std::string& f) { FILE* x = std::fopen(f.c_str(), "rb"); if (x) std::fclose(x); return x != nullptr; };
-    if (has(md + "/lkr_unet.bin")) lkrl::UnetConfigure(2, nullptr, (md + "/lkr_unet.bin").c_str());
-    if (has(md + "/lkr_unet1.bin")) lkrl::UnetConfigure(1, nullptr, (md + "/lkr_unet1.bin").c_str());
+#ifdef __ANDROID__
+    // Phone CLI: the NPU models too (as LkrMerge.configureUnet), unless LKRL_CLI_NPU=0.
+    const bool npu = !(std::getenv("LKRL_CLI_NPU") && std::getenv("LKRL_CLI_NPU")[0] == '0');
+    auto tf = [&](const char* b) { const std::string f = md + "/" + b + ".tflite"; return npu && has(f) ? f : std::string(); };
+    const std::string t2 = tf("lkr_unet"), t1 = tf("lkr_unet1");
+#else
+    const std::string t2, t1;
+#endif
+    if (has(md + "/lkr_unet.bin")) lkrl::UnetConfigure(2, t2.empty() ? nullptr : t2.c_str(), (md + "/lkr_unet.bin").c_str());
+    if (has(md + "/lkr_unet1.bin")) lkrl::UnetConfigure(1, t1.empty() ? nullptr : t1.c_str(), (md + "/lkr_unet1.bin").c_str());
     if (has(md + "/lkr_wnet.bin")) lkrl::WnetConfigure((md + "/lkr_wnet.bin").c_str());
   }
 #endif
@@ -71,6 +83,8 @@ int main(int argc, char** argv) {
   bool profile = false;
   int hdr_mode = 1;
   std::string model_error_path, learned_prior;
+  int block_cfa = 0, block_src_w = 0, block_src_h = 0;   // --block-raw10: original block-CFA frames (MIPI RAW10)
+  bool bin_quad = false;
   if (const char* v = std::getenv("LKRL_PHASE_SEED")) prm.phase_seed = std::atoi(v) != 0;
   for (int i = 3; i < argc; ++i) {
     std::string k = argv[i];
@@ -78,6 +92,9 @@ int main(int argc, char** argv) {
     if (k == "--s") prm.s = nx(); else if (k == "--tile") prm.tile = nx();
     else if (k == "--overlap") prm.overlap = nx();
     else if (k == "--frames") frames_max = nx();
+    else if (k == "--out-div") prm.out_div = nx();   // 2: half-size output (200 MP fit -> 50 MP)
+    else if (k == "--block-raw10") { block_cfa = nx(); block_src_w = nx(); block_src_h = nx(); }
+    else if (k == "--bin-quad") bin_quad = true;   // 4x4 input: 2x2 sums inside each block -> half-size Quad (block 2)
     else if (k == "--crop") { prm.crop_w = nx(); prm.crop_h = nx(); }
     else if (k == "--at") { prm.crop_x = nx(); prm.crop_y = nx(); }
     else if (k == "--pgain") { prm.solve.prior_gain = float(std::atof(argv[++i])); prm.auto_look = false; }
@@ -187,10 +204,11 @@ int main(int argc, char** argv) {
 #endif
   }
   std::vector<std::string> paths;
+  const std::string ext = block_cfa ? ".raw10" : ".dng";
   if (DIR* d = opendir(in.c_str())) {
     while (dirent* e = readdir(d)) {
       std::string n = e->d_name;
-      if (n.size() > 4 && n.substr(n.size() - 4) == ".dng") paths.push_back(in + "/" + n);
+      if (n.size() > ext.size() && n.substr(n.size() - ext.size()) == ext) paths.push_back(in + "/" + n);
     }
     closedir(d);
   }
@@ -201,12 +219,72 @@ int main(int argc, char** argv) {
   if (repeat_reference && !paths.empty()) std::fill(paths.begin(), paths.end(), paths.front());
   auto t0 = std::chrono::steady_clock::now();
   srp::SrpDngMeta m;
+  std::vector<std::vector<uint16_t>> px, orig;
+  std::vector<lkrl::RawFrame> fr, orig_fr;
+  if (block_cfa) {
+#ifdef LKRL_BLOCK_CFA
+    // Lapis 200 MP burst (LapisRootCameraWorker burst200-request, packed to MIPI RAW10): 4x4 GBRG, black 64,
+    // white 1023. Load the --crop/--at region (block-period aligned), keep it as the original, view = remosaic.
+    if (paths.empty() || prm.crop_w <= 0 || prm.crop_h <= 0 || (block_cfa != 2 && block_cfa != 4)) {
+      std::fprintf(stderr, "--block-raw10 needs .raw10 frames, --crop and block 2 or 4\n"); return 2;
+    }
+    const int P = 2 * block_cfa;
+    const int cw = std::min(prm.crop_w, block_src_w) / P * P, ch = std::min(prm.crop_h, block_src_h) / P * P;
+    const int cx = (prm.crop_x < 0 ? (block_src_w - cw) / 2 : std::min(prm.crop_x, block_src_w - cw)) / P * P;
+    const int cy = (prm.crop_y < 0 ? (block_src_h - ch) / 2 : std::min(prm.crop_y, block_src_h - ch)) / P * P;
+    const size_t row_bytes = size_t(block_src_w) / 4 * 5;
+    px.assign(paths.size(), std::vector<uint16_t>(size_t(cw) * ch));
+    orig.assign(paths.size(), std::vector<uint16_t>(size_t(cw) * ch));
+    std::vector<uint8_t> row(size_t(cw) / 4 * 5);
+    for (size_t k = 0; k < paths.size(); ++k) {
+      FILE* f = std::fopen(paths[k].c_str(), "rb");
+      if (!f) return 1;
+      for (int y = 0; y < ch; ++y) {
+        std::fseek(f, long((size_t(cy) + y) * row_bytes + size_t(cx) / 4 * 5), SEEK_SET);
+        if (std::fread(row.data(), 1, row.size(), f) != row.size()) { std::fclose(f); return 1; }
+        uint16_t* o = orig[k].data() + size_t(y) * cw;
+        for (int x = 0; x < cw; x += 4) {
+          const uint8_t* b = row.data() + size_t(x) / 4 * 5;
+          for (int i = 0; i < 4; ++i) o[x + i] = uint16_t(b[i] << 2 | ((b[4] >> (2 * i)) & 3));
+        }
+      }
+      std::fclose(f);
+      if (bin_quad && block_cfa == 4) {   // same-colour 2x2 sums: a 4x4 block becomes a 2x2 Quad block
+        std::vector<uint16_t> q(size_t(cw / 2) * (ch / 2));
+        for (int y = 0; y < ch / 2; ++y)
+          for (int x = 0; x < cw / 2; ++x) {
+            const uint16_t* a = orig[k].data() + size_t(2 * y) * cw + 2 * x;
+            q[size_t(y) * (cw / 2) + x] = uint16_t(a[0] + a[1] + a[cw] + a[cw + 1]);
+          }
+        orig[k].swap(q);
+      }
+      px[k] = orig[k];
+      const int vb = bin_quad ? 2 : block_cfa, vw = bin_quad ? cw / 2 : cw, vh = bin_quad ? ch / 2 : ch;
+      BlockBayerView(px[k].data(), vw, vh, vb, 2);   // order 2 = GBRG, output GBRG Bayer
+    }
+    const int fw = bin_quad ? cw / 2 : cw, fh = bin_quad ? ch / 2 : ch;
+    orig_fr.resize(paths.size());
+    for (size_t k = 0; k < paths.size(); ++k) orig_fr[k] = {orig[k].data(), fw};
+    for (size_t k = 0; k < paths.size(); ++k) fr.push_back({px[k].data(), fw, 0, &orig_fr[k]});
+    m.width = uint32_t(fw); m.height = uint32_t(fh);
+    const uint8_t gbrg[4] = {1, 2, 0, 1};
+    for (int c = 0; c < 4; ++c) { m.cfa[c] = gbrg[c]; m.black_level_precise[c] = bin_quad ? 256.0 : 64.0; }
+    m.white_level = bin_quad ? 4092 : 1023;
+    prm.cfa_block = bin_quad ? 2 : block_cfa;
+    prm.crop_w = prm.crop_h = 0; prm.crop_x = prm.crop_y = -1;
+    hdr_mode = 0;
+    std::printf("block-CFA %d: %zu frames, crop %dx%d at %d,%d of %dx%d\n", block_cfa, paths.size(), cw, ch, cx, cy,
+                block_src_w, block_src_h);
+#else
+    std::fprintf(stderr, "rebuild the host tools with the block-CFA research view (LKRL_BLOCK_CFA)\n"); return 2;
+#endif
+  } else {
   if (paths.empty() || srp::SrpReadDngMeta(paths[0].c_str(), &m) != srp::DngReadStatus::kOk) return 1;
-  std::vector<std::vector<uint16_t>> px(paths.size(), std::vector<uint16_t>(size_t(m.width) * m.height));
-  std::vector<lkrl::RawFrame> fr;
+  px.assign(paths.size(), std::vector<uint16_t>(size_t(m.width) * m.height));
   for (size_t k = 0; k < paths.size(); ++k) {
     if (srp::SrpReadDngPixels(paths[k].c_str(), px[k].data(), 0, 0, 0, 0) != srp::DngReadStatus::kOk) return 1;
     fr.push_back({px[k].data(), int(m.width)});
+  }
   }
   std::vector<std::vector<uint8_t>> packed;
   if (pack_bits > 0 && pack_bits < 16) {
@@ -287,7 +365,7 @@ int main(int argc, char** argv) {
   // Keep the source's EXIF orientation (tag 274), as sr-pipeline's writer does,
   // plus Make/Model for raw converters.
   int orient = 0;
-  srp::SrpReadDngOrientation(paths[0].c_str(), &orient);
+  if (!block_cfa) srp::SrpReadDngOrientation(paths[0].c_str(), &orient);
   const uint16_t o16 = uint16_t(orient > 0 ? orient : 1);
   std::vector<srp::DngField> fields;
   srp::DngField fo;
@@ -313,6 +391,7 @@ int main(int argc, char** argv) {
   FILE* f = std::fopen((outp + ".f32").c_str(), "wb");
   std::fwrite(rgb.data(), 4, rgb.size(), f);
   std::fclose(f);
+  std::printf("snr_median %.1f\n", st.snr_median);
   std::printf("%zu frames %ux%u -> %dx%d s=%d tiles %d  sigma %.5f a %.3g b %.3g  prior %s%s\n", fr.size(), m.width,
               m.height, ow, oh, prm.s, st.tiles, st.sigma, st.a, st.b, prm.solve.no_prior ? "none" : make ? "learned" : dct_prior ? "dct" : "none", "");
   std::printf("reference frame %d (sharpest)\n", st.ref_index);

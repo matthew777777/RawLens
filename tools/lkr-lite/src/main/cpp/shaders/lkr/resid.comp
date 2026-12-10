@@ -42,7 +42,7 @@ void main() {
     invalid(o);
     return;
   }
-  int c = bayerChannel(i, j);
+  int c = dataChannel(i, j);
   int base = c * pc.H * pc.W;
   float a0 = p[k * 6 + 0], a1 = p[k * 6 + 1], a2 = p[k * 6 + 2];
   float a3 = p[k * 6 + 3], a4 = p[k * 6 + 4], a5 = p[k * 6 + 5];

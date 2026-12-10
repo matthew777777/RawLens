@@ -929,8 +929,10 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
     ref_start = ref_fused.data();
     trace("hdr-reference.f32", ref_start, size_t(h) * w * 4);
   }
-  Buffer& yref = buf(ref_fused.empty() ? 16 : (size_t(h) * w + 1) / 2 * 4, true);
-  if (!ref_fused.empty()) PackHalf(ref_start, size_t(h) * w, yref.as<uint32_t>());
+  if (ref_fused.empty() && prm.start_ref) ref_start = prm.start_ref;   // block-CFA: Bayer view starts
+  const bool own_ref = !ref_fused.empty() || prm.start_ref;
+  Buffer& yref = buf(!own_ref ? 16 : (size_t(h) * w + 1) / 2 * 4, true);
+  if (own_ref) PackHalf(ref_start, size_t(h) * w, yref.as<uint32_t>());
   {
     std::vector<float> rgb(size_t(3) * h * w), up(nHR);
     // Edge-directed start at 2x (RcdRggb, 2026-11-19): with the luma-guided chroma it removes the blue

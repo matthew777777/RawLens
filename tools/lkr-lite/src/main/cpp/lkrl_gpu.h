@@ -104,7 +104,13 @@ class Gpu {
   VkCommandBuffer cmd_ = VK_NULL_HANDLE;
   VkFence fence_ = VK_NULL_HANDLE;
   VkDescriptorPool dpool_ = VK_NULL_HANDLE;
-  VkPipelineCache pcache_ = VK_NULL_HANDLE;   // seeded from / saved to a process-wide blob
+  VkPipelineCache pcache_ = VK_NULL_HANDLE;
+  int cfa_spec_[3] = {0, 0, 0};   // block-CFA add-on: shift, dx, dy (specialization constants 900-902)
+ public:
+  // Block-CFA data (Quad: shift 1, 4x4: shift 2): pipelines created after this read each sample's colour
+  // from its block (lite_common.glsl dataChannel). 0, 0, 0 = Bayer (no specialization, as before).
+  void setCfaBlock(int shift, int dx, int dy) { cfa_spec_[0] = shift; cfa_spec_[1] = dx; cfa_spec_[2] = dy; }
+ private:   // seeded from / saved to a process-wide blob
   VkPhysicalDeviceMemoryProperties memprops_{};
   bool recording_ = false;
   double record_start_ms_ = 0;

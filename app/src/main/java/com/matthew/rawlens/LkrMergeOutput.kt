@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package com.matthew.rawlens
+
+import android.content.Context
+
+/** DNG / JPEG tail for LK-R merges outside the ZSL and offline-take paths (200 MP and full-size bursts). */
+internal object LkrMergeOutput {
+    fun save(context: Context, merged: MfsrMerge.MfsrResult, mfsr: MfsrSettings, frames: List<RawFrameMetadata>,
+             referenceSelection: String, outputFormat: CaptureFormat, jpeg: JpegOutputSettings,
+             denoise: DenoiseSettings, captureTime: Long, typeSuffix: String): List<String> {
+        val provenance = sharpMergeProvenance(merged, mfsr.copy(engine = MfsrEngine.LKR), frames.size, frames, referenceSelection)
+        val out = ArrayList<String>()
+        if (outputFormat.includesDng) {
+            merged.rgb.rewind()
+            out += LinearRgbDngSaver(context).saveLinearRgbStriped(merged.width, merged.height,
+                merged.rgb.asFloatBuffer(), merged.refMetadata, provenance, captureId = captureTime,
+                gps = null, white = merged.hdrWhite)
+        }
+        if (outputFormat.includesJpeg || !outputFormat.includesDng) {
+            val developer = RawDevelopmentCoordinator(context)
+            try {
+                merged.rgb.rewind()
+                val developed = developer.developMfsrJpeg(merged.rgb, merged.width, merged.height,
+                    merged.refMetadata, RawDevelopmentSettings(denoise = denoise), jpeg)
+                try {
+                    out += JpegSaver(context).save(developed, merged.refMetadata, null,
+                        captureTimeMillis = captureTime, typeSuffix = typeSuffix, gps = null,
+                        description = LinearRgbDngWriter.provenanceBlock(provenance))
+                } finally { developed.bitmap.recycle(); developed.gainmap?.recycle() }
+            } finally { developer.close() }
+        }
+        return out
+    }
+}

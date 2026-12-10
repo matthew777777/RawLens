@@ -15,6 +15,9 @@
 namespace lkrl {
 
 struct LiteParams {
+  // Block-CFA add-on: the reference tile as Bayer (remosaiced) for the start image only; the frames
+  // passed to the solve keep their original block-CFA samples. nullptr = start from frame 0 (Bayer).
+  const float* start_ref = nullptr;
   bool direct_rgb = false;  // Enough distinct Bayer shifts to fit the three planes independently.
   int s = 2;
   // Empty = by scale: 1x GGGJJJ; 2x GGGJJJJJJJJ (8 merge steps: grain / detail of LK-R's 24 data
