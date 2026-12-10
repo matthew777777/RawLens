@@ -145,6 +145,16 @@ internal fun MainActivity.showExposureSettings(p: SettingsPage) {
             kotlin.math.round(AutoWbBias.keepWarm * 100f).toInt(),
             { AutoWbBias.keepWarm = it / 100f }, { wbPrefs.edit().putFloat(AutoWbBias.KEY_KEEP_WARM, it / 100f).apply() })
         content.addView(sectionDesc("A fixed shift applied after auto white balance, for when the auto result is always a bit too cold or too warm for your taste. Warmth is in mireds, so one step looks the same in daylight and indoors. Keep warm light leaves part of the warmth of indoor bulbs (below 4000 K) in the picture instead of turning it neutral. The viewfinder, JPEG and DNG all use the shifted white; manual Kelvin is not affected."))
+        content.addView(SettingsSwitch(this).apply {
+            text = "Learned white balance"
+            setTextColor(getColor(R.color.text_primary))
+            isChecked = wbPrefs.getBoolean(AwbNet.KEY_ENABLED, true)
+            setOnCheckedChangeListener { _, on ->
+                AwbNet.enabled = on
+                wbPrefs.edit().putBoolean(AwbNet.KEY_ENABLED, on).apply()
+            }
+        })
+        content.addView(sectionDesc("When the camera reports no white balance of its own (some extra lenses, a still that never settled, the RAW viewfinder), a small network trained on your darktable white balance estimates it from the RAW, the time of day and the light level. About twice as close to your edits as the older estimator. When the camera does report one, the camera's is kept: it already matches your edits best."))
         content.addView(sectionTitle("Program AE"))
         content.addView(sectionDesc(FlashStillPolicy.AUTO_UNAVAILABLE_NOTE))
         var dynamicSettings = dynamicExposureSettings()

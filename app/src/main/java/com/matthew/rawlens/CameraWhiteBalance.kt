@@ -17,10 +17,26 @@ internal object CameraWhiteBalance {
         c.get(key)?.let { t -> Matrix3(DoubleArray(9) { t.getElement(it % 3, it / 3).toDouble() }) }
             ?.takeIf { it.isUsable() }
 
+    /**
+     * Kelvin white the HAL can be told to use (manual colour gains). Null when the HAL lacks
+     * MANUAL_POST_PROCESSING / AWB OFF: then only our own pipeline applies the white ([pipelineSetting]).
+     */
     fun setting(c: CameraCharacteristics, kelvin: Int): Setting? {
-        val caps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: return null
-        if (!caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING) ||
-            c.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES)?.contains(0) != true) return null
+        if (!halAcceptsGains(c)) return null
+        return pipelineSetting(c, kelvin)
+    }
+
+    fun halAcceptsGains(c: CameraCharacteristics): Boolean {
+        val caps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: return false
+        return caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING) &&
+            c.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES)?.contains(0) == true
+    }
+
+    /**
+     * Kelvin white from the colour matrices alone. RAW VF, JPEG/JXL develop and the DNG
+     * neutral all use this, so manual WB works on phones whose HAL refuses manual gains.
+     */
+    fun pipelineSetting(c: CameraCharacteristics, kelvin: Int): Setting? {
         return calculate(
             matrix(c, CameraCharacteristics.SENSOR_COLOR_TRANSFORM1)?.values() ?: return null,
             matrix(c, CameraCharacteristics.SENSOR_COLOR_TRANSFORM2)?.values(),

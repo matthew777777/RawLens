@@ -6540,7 +6540,7 @@ class RawCameraController(
         }
         ManualControl.WHITE_BALANCE -> {
             if (wbPresetsEnabled) return ManualControlRange(0, 0, 0, selectedWbPreset == CaptureRequest.CONTROL_AWB_MODE_AUTO)
-            if (characteristics?.let { CameraWhiteBalance.setting(it, 5500) } == null) return null
+            if (characteristics?.let { CameraWhiteBalance.pipelineSetting(it, 5500) } == null) return null
             ManualControlRange(
                 MIN_WB_KELVIN.toLong(), MAX_WB_KELVIN.toLong(),
                 (selectedWbKelvin ?: 5500).toLong(), selectedWbKelvin == null
@@ -9542,7 +9542,7 @@ class RawCameraController(
         if (c.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES)?.contains(selectedWbPreset) != true) {
             selectedWbPreset = CaptureRequest.CONTROL_AWB_MODE_AUTO
         }
-        if (selectedWbKelvin != null && CameraWhiteBalance.setting(c, selectedWbKelvin!!) == null) selectedWbKelvin = null
+        if (selectedWbKelvin != null && CameraWhiteBalance.pipelineSetting(c, selectedWbKelvin!!) == null) selectedWbKelvin = null
         c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.let { range ->
             selectedIso = selectedIso?.coerceIn(range.lower, range.upper * DigitalGain.MAX_FACTOR)
         } ?: run { selectedIso = null }
@@ -9684,7 +9684,7 @@ class RawCameraController(
             bguViewfinder?.setWbOverride(null, null)
             return
         }
-        val setting = CameraWhiteBalance.setting(c, kelvin)
+        val setting = CameraWhiteBalance.pipelineSetting(c, kelvin)
         if (setting == null) {
             wbNeutralOverride = null
             wbGainsOverride = null

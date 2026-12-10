@@ -22,6 +22,10 @@ import kotlin.random.Random
  * goes through the same [angularError].
  */
 class RawWhiteBalanceBenchmarkTest {
+    // These cases test the hand-tuned posterior; the learned path (AwbNet) has its own tests.
+    @org.junit.Before fun posteriorOnly() { AwbNet.enabled = false }
+    @org.junit.After fun restoreNet() { AwbNet.enabled = true }
+
     private val identity = ImmutableDoubleValues(doubleArrayOf(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0))
     private val locus = requireNotNull(RawWhiteBalanceFallback.Locus.from(identity, identity, null, null, 21, 17))
     private val black = FloatArray(4) { 64f }
