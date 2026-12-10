@@ -71,7 +71,12 @@ internal fun MainActivity.pauseCameraInSettings(): Boolean =
 /** Closes the camera behind Settings when the switch is on; a recording keeps it (recorder owns it). */
 internal fun MainActivity.pauseCameraForSettings() {
     if (pauseCameraInSettings() && !videoRecording && videoRecorder == null && encodedVideoRecorder == null) {
-        controller.stop()
+        // Off the UI thread: a full-size session takes ~0.5 s to close (OnePlus 13 50 MP, 2026-12-10).
+        pendingPauseStops++
+        controller.stopAsync {
+            pendingPauseStops--
+            startCameraWhenReady()
+        }
     }
 }
 

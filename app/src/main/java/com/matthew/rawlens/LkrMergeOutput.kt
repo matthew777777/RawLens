@@ -27,6 +27,10 @@ internal object LkrMergeOutput {
                         captureTimeMillis = captureTime, typeSuffix = typeSuffix, gps = null,
                         description = LinearRgbDngWriter.provenanceBlock(provenance))
                 } finally { developed.bitmap.recycle(); developed.gainmap?.recycle() }
+            } catch (failure: Throwable) {
+                // The merged DNG is already in the gallery: the caller sees one output fewer, not a failed merge.
+                if (out.isEmpty()) throw failure
+                android.util.Log.e("RawLensCamera", "LK-R merge: DNG saved, JPEG failed", failure)
             } finally { developer.close() }
         }
         return out
