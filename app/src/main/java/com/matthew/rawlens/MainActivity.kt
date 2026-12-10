@@ -5179,7 +5179,8 @@ class MainActivity : Activity() {
         const val UPDATE_INSTALL_SOURCES = 47
         const val AUDIO_PERMISSION = 45
         const val KEY_VIDEO_CROP = "video_crop"
-        const val KEY_VIDEO_CRAW_CODEC = "video_craw_codec"
+        /** Renamed from "video_craw_codec" so that every install starts on CRAW Auto once, also after restoring an old backup. */
+        const val KEY_VIDEO_CRAW_CODEC = "video_craw_codec_v2"
         const val KEY_VIDEO_BINNING = "video_binning"
         /** RAW video bins 2x (RGB) unless the user turns it off. */
         const val VIDEO_BINNING_DEFAULT = false
