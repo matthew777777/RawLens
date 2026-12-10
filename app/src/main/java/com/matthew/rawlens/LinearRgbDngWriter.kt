@@ -344,8 +344,7 @@ object LinearRgbDngWriter {
         val mergedProfile = noiseProfileOverride
             ?.takeIf { it.size == 6 && it.all(Double::isFinite) }
         val profile = mergedProfile ?: metadata.cfaPattern?.let { pattern ->
-            DngNoiseProfile.toRgb(metadata.noiseProfile?.toDoubleArray(), pattern,
-                metadata.blackLevels?.toFloatArray(), metadata.whiteLevel)
+            DngNoiseProfile.toRgb(metadata.noiseProfile?.toDoubleArray(), pattern)
         }
         val offsets = profile?.filterIndexed { i, _ -> i % 2 == 1 }?.toDoubleArray()
         val float32 = floatHdr
