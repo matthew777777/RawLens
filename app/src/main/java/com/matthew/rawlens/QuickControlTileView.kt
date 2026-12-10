@@ -73,13 +73,7 @@ class QuickControlTileView @JvmOverloads constructor(
                     "RAW HDR TEST" -> "HDR TEST"
                     else -> state
                 }
-                if (quarterTurn && lines[0] == "LK-R") {
-                    if (lines[1].startsWith("AUTO HDR ")) {
-                        lines[1] = lines[1].removePrefix("AUTO ")
-                        lines.add(1, "AUTO")
-                    }
-                    if (detail.isNotEmpty()) lines.add(detail)
-                } else if (detail.isNotEmpty()) {
+                if (detail.isNotEmpty()) {
                     lines[1] += " · $detail"
                 }
             }

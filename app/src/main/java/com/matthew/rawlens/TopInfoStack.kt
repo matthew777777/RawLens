@@ -31,6 +31,7 @@ internal fun MainActivity.bindTopInfoStack() {
     }
     // Tapping the pill does what tapping the old badge did: switch capture format.
     pill.setOnClickListener { findViewById<View>(R.id.rawStatusGroup)?.performClick() }
+    pill.setOnLongClickListener { toggleDevelopedFormat(it); true }
     val relayout = View.OnLayoutChangeListener { _, l, t, r, b, ol, ot, or_, ob ->
         if (l != ol || t != ot || r != or_ || b != ob) stack.post { placeTopInfoStack() }
     }
@@ -61,7 +62,7 @@ internal fun MainActivity.refreshInfoPill() {
         .filter { it.isNotEmpty() }.joinToString("\n")
     findViewById<TextView>(R.id.topInfoText)?.let { if (it.text.toString() != barLines) it.text = barLines }
     placeTopInfoStack()
-    pill.contentDescription = "$shown. Tap to change capture format"
+    pill.contentDescription = "$shown. Tap to change capture format, hold to switch JPEG and JXL"
 }
 
 /**
