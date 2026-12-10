@@ -132,6 +132,7 @@ object RawPackedUnpacker {
                 ?: ByteBuffer.allocateDirect(bytes.toInt()).also { storage = it }
             if (row.size < width) row = ShortArray(width)
             unpackNativeCodes(source, width, height, rowStride, format, output, scratchRow = row)
+            QuadCrop.swapIfActive(output, width, height)
             return output
         }
     }

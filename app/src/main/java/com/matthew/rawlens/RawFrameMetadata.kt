@@ -381,7 +381,7 @@ object RawFrameMetadataFactory {
             pixelMode,
             groupSize?.width, groupSize?.height
         )
-        val quadBayer = groupedBayer && groupSize?.width == 2 && groupSize.height == 2
+        val quadBayer = image.quadBayer || (groupedBayer && groupSize?.width == 2 && groupSize.height == 2)
         // Known packed formats carry stride 0 by design; geometry is
         // validated again at decode time, so the gate only refuses packed
         // frames it cannot name. Anything else keeps the 16-bit rules.

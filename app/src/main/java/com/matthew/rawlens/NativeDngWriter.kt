@@ -75,7 +75,7 @@ internal object NativeDngWriter {
                 "black=${black.joinToString(",")} white=$white")
         }
         val tags = TinyDngMetadata.create(metadata, overrides, outputPattern,
-            black, white, active, dng17 = jxl)
+            black, white, active, dng17 = jxl, quad = image.quadBayer)
         metadata.focalLengthMm?.takeIf { it.isFinite() && it > 0f }?.let {
             tags.reals(37386, doubleArrayOf(it.toDouble()), 5)
         }

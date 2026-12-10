@@ -39,6 +39,9 @@ and "rawr Hexadeca" sections below. In addition:
 - `tools/sr-pipeline/src/main/cpp/shaders/rexture_fit.comp` ports rawr's `rx_fit.comp`
   (Rexturation), and `merge_app.comp` carries rawr's Rexture-style green kernel regression
   and frame normalisation. Both files are GPL-3.0-only inside the otherwise Apache-2.0 module.
+- `DeviceLensProfiles.kt` carries camera IDs, stream sizes and vendor keys from rawr's device
+  profiles. The Galaxy S26 Ultra profile and its 50 MP photo session (`RawCameraController.kt`)
+  follow the rawr fork patch `rawr-s26-ultra-on-debug-88d77f5b`.
 - Ideas only, no code copied: the packed fp16 accumulators (`MobileMerge.kt`), digital gain
   past the maximum ISO and the residual clamp (`DigitalGain.kt`), and grain evening
   (`tools/lkr-lite/.../lkrl_solver.cpp`, after `rx_even`).

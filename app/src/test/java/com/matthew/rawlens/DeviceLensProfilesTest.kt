@@ -57,6 +57,25 @@ class DeviceLensProfilesTest {
         }
     }
 
+    @Test fun s26UltraFullSizeLensesUseTheirOwnPhotoSession() {
+        val model = "SM-S948B"
+        val prefix = "virtual:dp_samsung_s26_ultra_"
+        assertEquals("H0.6", DeviceLensProfiles.photoLens("20/58", "${prefix}H0.6", null, model)?.name)
+        assertEquals("H5x", DeviceLensProfiles.photoLens("20/54", "20/54", null, model)?.name)
+        assertNull(DeviceLensProfiles.photoLens("20/58", "20/58", null, model))
+        val main = DeviceLensProfiles.photoLens("0", "${prefix}H1x", null, model)!!.photo!!
+        assertTrue(main.separateSession && main.preview != null)
+        // streamType is a request key only; the viewfinder session gets none of them.
+        assertEquals(3, main.scoped(VendorKeyScope.SESSION).entries.size)
+        assertEquals(4, main.scoped(VendorKeyScope.REQUEST).entries.size)
+        assertTrue(main.profile().entries.isEmpty())
+        assertEquals(1920, DeviceLensProfiles.companion("20/58", model)?.width)
+        assertNull(DeviceLensProfiles.companion("0", model))
+        assertNull(DeviceLensProfiles.companion("20/58", "Pixel 9"))
+        // A quarter-full buffer is checked on the copy: the size must survive the crop.
+        assertEquals(8160 to 6120, FullSizeRaw.cropSize(8160, 6120, 4080, 3060))
+    }
+
     @Test fun fullSizeCropDropsTheBuffersPadding() {
         assertEquals(8160 to 6144, FullSizeRaw.cropSize(8192, 6144, 4080, 3072))
         assertEquals(16320 to 12256, FullSizeRaw.cropSize(16320, 12256, 4080, 3064))

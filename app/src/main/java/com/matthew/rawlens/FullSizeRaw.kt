@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.matthew.rawlens
 
+import android.graphics.ImageFormat
 import android.graphics.Rect
 import android.media.Image
 import android.os.Build
@@ -24,13 +25,22 @@ internal object FullSizeRaw {
         }
         library
         val (width, height) = cropSize(image.width, image.height, pixelWidth, pixelHeight)
+        if (image.format == ImageFormat.RAW10) {
+            val plane = image.planes[0]
+            val bytes = nativeCopyRaw10(plane.buffer, plane.rowStride, width and 3.inv(), height, block, order)
+                ?: throw IOException("RAW10 copy failed")
+            val w = width and 3.inv()
+            return RawImageView(w, height, ImageFormat.RAW_SENSOR, image.timestamp, Rect(0, 0, w, height), bytes, w * 2, 2, 1)
+        }
+        // Quad (block 2) stays quad: the Quad-Bayer demosaic and a 4x4-CFA DNG take it as is.
         val bytes = (image.hardwareBuffer ?: throw IOException("RAW image has no hardware buffer")).use {
-            nativeCopy(it, width, height, block, order)
+            nativeCopy(it, width, height, if (block == 2) 1 else block, order)
         } ?: throw IOException("RAW copy failed")
         val divisor = if (block == 4) 2 else 1
         val w = width / divisor
         val h = height / divisor
-        return RawImageView(w, h, image.format, image.timestamp, Rect(0, 0, w, h), bytes, w * 2, 2, 1)
+        return RawImageView(w, h, image.format, image.timestamp, Rect(0, 0, w, h), bytes, w * 2, 2, 1,
+            quadBayer = block == 2)
     }
 
     fun free(view: RawImageView) {
@@ -45,5 +55,6 @@ internal object FullSizeRaw {
     }
 
     @JvmStatic private external fun nativeCopy(buffer: android.hardware.HardwareBuffer, width: Int, height: Int, block: Int, order: Int): ByteBuffer?
+    @JvmStatic private external fun nativeCopyRaw10(plane: ByteBuffer, rowStride: Int, width: Int, height: Int, block: Int, order: Int): ByteBuffer?
     @JvmStatic private external fun nativeFree(buffer: ByteBuffer)
 }

@@ -34,6 +34,18 @@ internal data class RawImageView(
     val planeCount: Int,
     /** Photo-binned copy ([PhotoBinning]): this frame is the whole (half-size) sensor array. */
     val binned: Boolean = false,
+    /**
+     * Quad-Bayer still ([FullSizeRaw], block 2): [buffer] is the sensor's own 2x2-block mosaic, not
+     * remosaiced. Develops on the Quad-Bayer demosaic and saves a 4x4-CFA DNG, one interpolation
+     * only (remosaic + demosaic was soft, X200 Ultra 85 mm).
+     */
+    val quadBayer: Boolean = false,
+    /**
+     * LK-R block-CFA merge: tight RAW16 copy of the sensor's own block samples ([cfaBlock] 2 Quad,
+     * 4 = 4x4) of which [buffer] is the Bayer view; app-owned, freed with this view. Null = none.
+     */
+    val original: ByteBuffer? = null,
+    val cfaBlock: Int = 1,
 ) {
     fun sampleReader(): (Int, Int) -> Int {
         val pixels = requireNotNull(buffer)
@@ -270,7 +282,12 @@ internal class MergeInputs(
         if (!released.compareAndSet(false, true)) return
         frames().forEach { frame ->
             val staged = frame.staged ?: return@forEach
-            if (staged.binned) PhotoBinning.free(staged) else staged.buffer?.let(SrpBridge::nativeFreeDirect)
+            if (staged.binned) PhotoBinning.free(staged) else {
+                staged.buffer?.let(SrpBridge::nativeFreeDirect)
+                // QuadCrop frames keep binned = false (metadata) but carry their Quad samples for the LK-R
+                // block merge: ~25 MB per frame stayed allocated after every crop-lens shot (X9U, 2026-12-09).
+                staged.original?.let(PhotoBinning::freeBuffer)
+            }
         }
         returnCameraBuffers()
     }
