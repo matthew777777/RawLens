@@ -43,10 +43,22 @@ object PhotoViewfinderBox {
         // when larger controls make the available space slightly too short.
         // Keep 3:4 (rounded up to a pixel) and tuck excess height behind the
         // opaque top island instead of narrowing or stretching the image.
-        val boxW = if (wide) minOf(rootW, (availH.toLong() * 9 / 16).toInt()) else rootW
-        val boxH = if (wide) ((boxW.toLong() * 16 + 8) / 9).toInt()
+        // rawr rule: controls keep their size and the picture takes the height left.
+        // When full width would hide more than [MAX_HIDDEN_FRACTION] of the frame under
+        // the top island (short / 16:9 / square screens), fit to the height instead and
+        // centre it: a smaller but complete picture beats a cropped one.
+        val fullW = if (wide) minOf(rootW, (availH.toLong() * 9 / 16).toInt()) else rootW
+        val fullH = if (wide) ((fullW.toLong() * 16 + 8) / 9).toInt()
             else ((rootW.toLong() * 4 + 2) / 3).toInt()
+        val fitHeight = fullH - availH > fullH * MAX_HIDDEN_FRACTION
+        val boxH = if (fitHeight) availH else fullH
+        val boxW = if (fitHeight) {
+            if (wide) (availH.toLong() * 9 / 16).toInt() else (availH.toLong() * 3 / 4).toInt()
+        } else fullW
         val spare = (availH - boxH).coerceAtLeast(0)
         return Box(boxW, boxH, (rootH - panelH + sealOverlap - boxH).coerceAtLeast(0), spare)
     }
+
+    /** Share of the frame that may tuck behind the top island before the box fits the height. */
+    const val MAX_HIDDEN_FRACTION = 0.08
 }

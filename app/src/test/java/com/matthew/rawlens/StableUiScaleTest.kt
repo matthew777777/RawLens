@@ -33,4 +33,13 @@ class StableUiScaleTest {
         // Shrink is capped at 0.7.
         assertEquals(800, StableUiScale.fitDensityDpi(dpi = 560, longSidePx = 1440))
     }
+
+    @Test fun narrowScreenShrinksUi() {
+        // 1080 px at 480 dpi = 360 dp wide: fits, unchanged.
+        assertEquals(480, StableUiScale.fitDensityDpi(dpi = 480, longSidePx = 2400, shortSidePx = 1080))
+        // 1080 px at 540 dpi = 320 dp wide -> 0.889 scale -> 608 dpi.
+        assertEquals(608, StableUiScale.fitDensityDpi(dpi = 540, longSidePx = 2400, shortSidePx = 1080))
+        // Tablet: wide and tall, unchanged.
+        assertEquals(320, StableUiScale.fitDensityDpi(dpi = 320, longSidePx = 2560, shortSidePx = 1600))
+    }
 }

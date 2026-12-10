@@ -21,7 +21,7 @@ import android.widget.TextView
  */
 internal class SettingsCardColumn(context: Context) : LinearLayout(context) {
     private val density = resources.displayMetrics.density
-    private val radius = 20f * density
+    private val radius = 12f * density
     private val dividerInset = 16f * density
     private val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = context.getColor(R.color.surface_container)

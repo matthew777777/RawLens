@@ -95,6 +95,8 @@ internal fun MainActivity.showProgramAxisSlider(isIso: Boolean) {
     activeManualControl = null
     activeProgramAxis = axis
     findViewById<android.view.View>(R.id.wbTintRow)?.visibility = android.view.View.GONE
+    findViewById<android.view.View>(R.id.wbTintSlider)?.visibility = android.view.View.GONE
+    findViewById<android.view.View>(R.id.wbPresetRow)?.visibility = android.view.View.GONE
     // LIMITS opens the full PROGRAM editor.
     manualLimits.visibility = if (shutterPriority) View.GONE else View.VISIBLE
     manualLimits.contentDescription = if (isIso) {

@@ -341,6 +341,8 @@ internal class SettingsKit(
             } else if (!child.isClickable && child.paddingLeft == 0 && child.paddingRight == 0) {
                 // Chip rows keep their look but sit inside the card's edge.
                 child.setPadding(dp(12), child.paddingTop + dp(4), dp(12), child.paddingBottom + dp(8))
+                child.minimumHeight = dp(56)
+                child.gravity = android.view.Gravity.CENTER_VERTICAL
             }
         }
     }

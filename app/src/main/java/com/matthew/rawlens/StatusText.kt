@@ -12,6 +12,8 @@ package com.matthew.rawlens
  * by stripping file names and truncating to [MAX_LEN]. */
 object StatusText {
     const val MAX_LEN = 28
+    /** The centred pill has room for longer lines than the old corner slot. */
+    const val PILL_MAX_LEN = 40
 
     private val fileStem = Regex("""IMG_[A-Za-z0-9_.\-]*""")
     private val fileExtension = Regex("""\S*?\.(dng|jpg|jpeg|jxl)\b""", RegexOption.IGNORE_CASE)

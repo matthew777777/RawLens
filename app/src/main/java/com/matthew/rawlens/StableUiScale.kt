@@ -24,6 +24,8 @@ internal object StableUiScale {
      * the viewfinder keeps a usable share of the screen.
      */
     private const val DESIGN_LONG_SIDE_DP = 640f
+    /** Portrait width, in dp, the capture row is laid out for (see [fitDensityDpi]). */
+    private const val DESIGN_SHORT_SIDE_DP = 360f
     /** Never shrink the UI below this fraction, so touch targets stay usable. */
     private const val MIN_FIT_SCALE = 0.7f
 
@@ -31,11 +33,17 @@ internal object StableUiScale {
      * Density that fits [DESIGN_LONG_SIDE_DP] into the screen's long side, starting from
      * [dpi]. Returns [dpi] unchanged when the screen is already tall enough.
      */
-    fun fitDensityDpi(dpi: Int, longSidePx: Int): Int {
+    fun fitDensityDpi(dpi: Int, longSidePx: Int, shortSidePx: Int = 0): Int {
         if (dpi <= 0 || longSidePx <= 0) return dpi
         val longSideDp = longSidePx * DisplayMetrics.DENSITY_DEFAULT.toFloat() / dpi
-        if (longSideDp >= DESIGN_LONG_SIDE_DP) return dpi
-        val scale = (longSideDp / DESIGN_LONG_SIDE_DP).coerceAtLeast(MIN_FIT_SCALE)
+        val shortSideDp = shortSidePx * DisplayMetrics.DENSITY_DEFAULT.toFloat() / dpi
+        val longFit = longSideDp / DESIGN_LONG_SIDE_DP
+        // Narrow phones (or a large "display size"): the capture row (gallery, record,
+        // shutter, LK-R chip, mode wheel) needs DESIGN_SHORT_SIDE_DP across.
+        val shortFit = if (shortSidePx > 0) shortSideDp / DESIGN_SHORT_SIDE_DP else 1f
+        val fit = minOf(longFit, shortFit)
+        if (fit >= 1f) return dpi
+        val scale = fit.coerceAtLeast(MIN_FIT_SCALE)
         return (dpi / scale).roundToInt()
     }
 
@@ -60,7 +68,8 @@ internal object StableUiScale {
         val metrics = base.resources.displayMetrics
         val dpi = fitDensityDpi(
             unfittedDensityDpi(current.densityDpi, metrics),
-            maxOf(metrics.widthPixels, metrics.heightPixels))
+            maxOf(metrics.widthPixels, metrics.heightPixels),
+            minOf(metrics.widthPixels, metrics.heightPixels))
         if (dpi == current.densityDpi && current.fontScale == 1f) return base
         val config = Configuration(current)
         if (dpi != current.densityDpi) {

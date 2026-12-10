@@ -166,7 +166,9 @@ class RuleSliderView @JvmOverloads constructor(
             val x = startX + span * index / divisions
             val isMajor = max <= 20 || index % 5 == 0
             val half = if (isMajor) majorHalf else minorHalf
-            canvas.drawLine(x, tickCenterY - half, x, tickCenterY + half,
+            // Leica M11 scale: ticks hang from one top line, majors reach further down.
+            val top = tickCenterY - majorHalf
+            canvas.drawLine(x, top, x, top + 2f * half,
                 if (isMajor) majorTickPaint else minorTickPaint)
         }
 
@@ -195,7 +197,9 @@ class RuleSliderView @JvmOverloads constructor(
         canvas.restoreToCount(checkpoint)
 
         val needleX = startX + span * progress / max
-        canvas.drawLine(needleX, tickCenterY - needleHalf, needleX, tickCenterY + needleHalf, needlePaint)
+        // Gold index stands a little above the scale line, as on the M11.
+        canvas.drawLine(needleX, tickCenterY - majorHalf - 3f * density, needleX,
+            tickCenterY + needleHalf, needlePaint)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
