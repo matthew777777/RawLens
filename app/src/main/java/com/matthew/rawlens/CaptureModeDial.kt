@@ -70,6 +70,7 @@ class CaptureModeDial(context: Context, attrs: AttributeSet) : TextView(context,
         contentDescription = when {
             video -> "Return to photo mode"
             value == CaptureExposureMode.SHUTTER_PRIORITY -> "Shutter priority. Tap to cycle modes."
+            value == CaptureExposureMode.NIGHT -> "Night mode. Tap to return to your photo mode."
             else -> "Exposure mode: $modeName. Tap to cycle modes."
         }
         invalidate()
@@ -77,6 +78,8 @@ class CaptureModeDial(context: Context, attrs: AttributeSet) : TextView(context,
 
     private fun settleWheel() {
         animation?.cancel()
+        // Night is not a wheel position (the dial is its exit button): keep the last angle.
+        if (mode !in CaptureExposureMode.dialOrder) return
         val target = wheelAngle + shortestTurn(-CaptureExposureMode.dialOrder.indexOf(mode) * MODE_STEP_DEGREES - wheelAngle)
         if (!isShown || abs(target - wheelAngle) < 0.1f) {
             wheelAngle = target
@@ -101,7 +104,9 @@ class CaptureModeDial(context: Context, attrs: AttributeSet) : TextView(context,
 
     override fun onDetachedFromWindow() {
         animation?.cancel()
-        wheelAngle = -CaptureExposureMode.dialOrder.indexOf(mode) * MODE_STEP_DEGREES
+        CaptureExposureMode.dialOrder.indexOf(mode).takeIf { it >= 0 }?.let {
+            wheelAngle = -it * MODE_STEP_DEGREES
+        }
         dragging = false
         super.onDetachedFromWindow()
     }
@@ -155,16 +160,18 @@ class CaptureModeDial(context: Context, attrs: AttributeSet) : TextView(context,
         dialPaint.style = Paint.Style.FILL
         dialPaint.textSize = 10f * density * scale
         val markRadius = radius * 0.76f
+        val onWheel = mode in CaptureExposureMode.dialOrder
         val baseline = -(dialPaint.ascent() + dialPaint.descent()) / 2
         CaptureExposureMode.dialOrder.forEachIndexed { position, option ->
             val degrees = position * MODE_STEP_DEGREES + wheelAngle
             val angle = Math.toRadians(degrees.toDouble())
-            dialPaint.color = if (abs(shortestTurn(degrees)) < MODE_STEP_DEGREES / 2f) gold else muted
+            // Night selects no wheel letter: all marks stay muted.
+            dialPaint.color = if (onWheel && abs(shortestTurn(degrees)) < MODE_STEP_DEGREES / 2f) gold else muted
             canvas.drawText(option.dialMark,
                 cx + markRadius * sin(angle).toFloat(),
                 cy - markRadius * cos(angle).toFloat() + baseline, dialPaint)
         }
-        dialPaint.color = ivory
+        dialPaint.color = if (onWheel) ivory else gold
         dialPaint.textSize = 8f * density * scale
         val name = modeName
         val nameWidth = dialPaint.measureText(name)
@@ -175,7 +182,8 @@ class CaptureModeDial(context: Context, attrs: AttributeSet) : TextView(context,
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (!isEnabled || videoMode) return super.onTouchEvent(event)
+        // Video and night: the dial is a plain exit button (tap / click), no wheel drag.
+        if (!isEnabled || videoMode || mode !in CaptureExposureMode.dialOrder) return super.onTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 startX = event.x

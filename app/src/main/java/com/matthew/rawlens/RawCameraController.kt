@@ -50,9 +50,20 @@ enum class ManualControl { ISO, SHUTTER, WHITE_BALANCE, FOCUS_DISTANCE, EXPOSURE
 internal const val DEFAULT_SHUTTER_PRIORITY_NANOS = 1_000_000L
 
 enum class CaptureExposureMode(val dialMark: String) {
-    AUTO("A"), PROGRAM("P"), ZSL("Z"), MANUAL("M"), SHUTTER_PRIORITY("S");
+    AUTO("A"), PROGRAM("P"), ZSL("Z"), MANUAL("M"), SHUTTER_PRIORITY("S"),
+    /**
+     * Night (PHOTO / VIDEO / NIGHT switcher, not on the A/P/S/Z/M wheel): the
+     * RAW Program AE engine meters the preview with a neutral profile of its
+     * own, and stills re-split that exposure on the Night Sight schedule
+     * ([NightExposure]). Appended last so saved ordinals stay valid.
+     */
+    NIGHT("N");
 
     internal val usesProgramAe: Boolean
+        get() = this == PROGRAM || this == SHUTTER_PRIORITY || this == NIGHT
+
+    /** The user's PROGRAM profile (locks, bias, metering, limits) applies. Night has its own. */
+    internal val editsProgramProfile: Boolean
         get() = this == PROGRAM || this == SHUTTER_PRIORITY
 
     companion object {
@@ -66,7 +77,11 @@ enum class CaptureExposureMode(val dialMark: String) {
  */
 internal fun adaptivePreviewStrength(mode: CaptureExposureMode, settings: JpegOutputSettings): Float =
     when (mode) {
-        CaptureExposureMode.AUTO, CaptureExposureMode.ZSL ->
+        // Capture AE (HAL, PROGRAM loop, ETTR) only picks shutter/ISO for noise and
+        // clipping; the scene meter sets brightness in full in every auto mode, and
+        // the user's compensation rides on top ([developBiasEv]). MANUAL = as shot.
+        CaptureExposureMode.AUTO, CaptureExposureMode.ZSL,
+        CaptureExposureMode.PROGRAM, CaptureExposureMode.SHUTTER_PRIORITY, CaptureExposureMode.NIGHT ->
             if (settings.adaptiveExposureAuto) 1f else 0f
         CaptureExposureMode.PROGRAM, CaptureExposureMode.SHUTTER_PRIORITY -> settings.adaptiveExposureProgramStrength
         CaptureExposureMode.MANUAL -> 0f
@@ -2425,13 +2440,14 @@ class RawCameraController(
 
     /** AUTO/PROGRAM on a route with no HAL AE: the RAW PROGRAM loop owns exposure. */
     private fun autoRawAeActive(): Boolean = halAeMissing &&
-        (captureExposureMode == CaptureExposureMode.AUTO || captureExposureMode == CaptureExposureMode.PROGRAM)
+        (captureExposureMode == CaptureExposureMode.AUTO || captureExposureMode == CaptureExposureMode.PROGRAM ||
+            captureExposureMode == CaptureExposureMode.NIGHT)
 
     /** PROGRAM custom by user choice, or forced by [autoRawAeActive]. */
     private fun programAeEngaged(): Boolean =
         when (captureExposureMode) {
             CaptureExposureMode.SHUTTER_PRIORITY -> shutterPriorityRange() != null
-            CaptureExposureMode.PROGRAM -> dynamicExposureSettings.enabled || autoRawAeActive()
+            CaptureExposureMode.PROGRAM, CaptureExposureMode.NIGHT -> dynamicExposureSettings.enabled || autoRawAeActive()
             else -> autoRawAeActive()
         }
 
@@ -3619,7 +3635,7 @@ class RawCameraController(
         } else {
             if (!beginCapture(outputFormat, requiredSaveSlots = 1, orientationSnapshot = orientationSnapshot)) return
             if (!fullSizeStills && (activeHdrPlusSettings.enabled || activeMfsrSettings.enabled)) {
-                val count = zslSelectedFrameCount(outputFormat)
+                val count = nightBurstFrames(zslSelectedFrameCount(outputFormat))
                 if (!photoMergeFitsReader(count)) {
                     finishCapture("MERGE UNAVAILABLE: RAW buffer capacity")
                     return
@@ -3837,7 +3853,7 @@ class RawCameraController(
         activeCaptureExposureMode = captureExposureMode
         activeAdaptiveExposure = SharedAdaptiveExposure()
         synchronized(photoModeLock) {
-            activeJpegOutputSettings = jpegOutputSettings
+            activeJpegOutputSettings = modeOutputSettings(jpegOutputSettings)
             activeMfsrSettings = mfsrSettings
         }
         activeJxlOutputSettings = jxlOutputSettings
@@ -5646,20 +5662,30 @@ class RawCameraController(
                 now, ettr.lastUpdateMs,
                 meteringInterval(if (ettr.converged) ETTR_CONVERGED_INTERVAL_MS else ETTR_UPDATE_INTERVAL_MS)
             )
-        if ((!programDue && !ettrDue) || !meteringInFlight.compareAndSet(false, true)) {
+        // Night Sight flow runs on viewfinder frames (~15 Hz), not at the meter's rate.
+        val nightMotionDue = wantProgram && captureExposureMode == CaptureExposureMode.NIGHT &&
+            SystemClock.elapsedRealtimeNanos() - nightMotionSampledNanos >= NightMotionMeter.INTERVAL_NANOS
+        if ((!programDue && !ettrDue && !nightMotionDue) || !meteringInFlight.compareAndSet(false, true)) {
             RawImageOwnership.release(image)
             return
         }
         if (programDue) program.lastUpdateMs = now
         if (ettrDue) ettr.lastUpdateMs = now
+        if (nightMotionDue) nightMotionSampledNanos = SystemClock.elapsedRealtimeNanos()
+        val nightFaces = if (nightMotionDue) nightMotionFaces(frameResult) else emptyList()
         val generation = lifecycleGeneration
         val sampleTimestamp = image.timestamp
-        val meteringMode = programAeProfile.metering
+        // Read now: the image is released when the sample ends, before the posted update runs.
+        val imageWidth = image.width
+        val imageHeight = image.height
+        val meteringMode = effectiveProgramProfile().metering
         val meteringLevels = dngMetadataOverrides(selectedCameraId)
         try {
         meteringExecutor.execute {
             try {
                 val sampleStartMs = SystemClock.elapsedRealtime()
+                // Night motion metering: a green grid for preview flow (NightMotionMeter).
+                val motionGrid = if (nightMotionDue) sampleSafely("night motion") { nightMotionGrid(image) } else null
                 // ETTR needs full-density tails; PROGRAM alone is served by the
                 // sparse region-cropped path, which shares one sample when both
                 // loops are due.
@@ -5672,10 +5698,15 @@ class RawCameraController(
                     val sampleMs = SystemClock.elapsedRealtime() - sampleStartMs
                     lastMeteringSampleMs = sampleMs
                     if (sampleMs > SICK_SAMPLE_LOG_MS) {
-                        Log.w(LOG_TAG, "Slow RAW metering sample: ${sampleMs}ms (image ${image.width}x${image.height})")
+                        Log.w(LOG_TAG, "Slow RAW metering sample: ${sampleMs}ms (image ${imageWidth}x${imageHeight})")
                     } else if (Log.isLoggable(LOG_TAG, Log.DEBUG)) {
-                        Log.d(LOG_TAG, "Metering sample ${sampleMs}ms ${image.width}x${image.height} " +
+                        Log.d(LOG_TAG, "Metering sample ${sampleMs}ms ${imageWidth}x${imageHeight} " +
                             (if (ettrDue) "full" else "sparse"))
+                    }
+                    if (nightMotionDue) cameraHandler.post {
+                        if (generation == lifecycleGeneration && running && !destroyed) {
+                            onNightMotionFrame(motionGrid, imageWidth, nightFaces)
+                        }
                     }
                     if (sample != null) {
                         cameraHandler.post {
@@ -5732,15 +5763,18 @@ class RawCameraController(
             activeProfile.copy(evBias = activeProfile.evBias + exposureCompensation * evStep)
         else activeProfile
         val limits = ProgramAeSolver.resolveLimits(
-            profile, isoRange.lower, isoRange.upper, shutterRange.lower, shutterRange.upper
-        ) { resolveDynamicShutterLimit(DynamicExposureSettings(enabled = true), shutterRange.upper) } ?: return
+            profile, isoRange.lower, isoRange.upper, shutterRange.lower, shutterRange.upper,
+            autoSafeShutterNanos = { resolveDynamicShutterLimit(DynamicExposureSettings(enabled = true), shutterRange.upper) },
+            autoSafeStartNanos = { photonCapStartNanos(shutterRange.upper) }
+        ) ?: return
         // The sampled frame's timestamp-matched exposure, as libcamera's
         // AGC measures against the device status of the frame it meters.
         val step = program.onSample(
             sample, profile, limits, baselineIso, baselineShutter, sceneFlickerPeriodNanos(frameResult),
             lighting = jpegOutputSettings.activeDLighting,
-            analogIsoMax = if (captureExposureMode == CaptureExposureMode.SHUTTER_PRIORITY) isoRange.upper
-                else c.get(CameraCharacteristics.SENSOR_MAX_ANALOG_SENSITIVITY) ?: 0
+            // Requests stop at the analog max in every mode (PhotonCamera snaps
+            // shutter-limited ISO down to clean analog gain); the rest is float digital gain.
+            analogIsoMax = c.get(CameraCharacteristics.SENSOR_MAX_ANALOG_SENSITIVITY) ?: 0
         ) ?: return
         if (step == ProgramAeLoop.Step.START) {
             programRampTick()
@@ -5969,10 +6003,17 @@ class RawCameraController(
         if (shutterNanos != null) shutterPriorityNanos = shutterNanos
         applyCaptureExposureMode(mode)
         refreshCaptureExposureMode()
+        // Night carries its own night-look depth into the VF meter.
+        previewAgxLive(jpegOutputSettings)
     }
 
     private fun applyCaptureExposureMode(mode: CaptureExposureMode) {
         clearExposureHold()
+        if (captureExposureMode != mode) {
+            nightTripod.reset()
+            nightMotion.reset()
+            nightMotionLastNanos = 0L
+        }
         captureExposureMode = mode
         enforceAutoFlashAvailability()
         val wasRawZslRequested = rawZslRequested
@@ -6445,31 +6486,98 @@ class RawCameraController(
         updateRepeatingRequest()
     }
 
-    // ---- Night mode (PROGRAM only): preview stays on the normal PROGRAM pair; stills
-    // (single and merge burst) re-split the same energy to a long shutter (NightExposure).
-    @Volatile var nightModeEnabled = false
-        private set
+    // ---- Night mode ([CaptureExposureMode.NIGHT]): preview runs the Program AE loop on a
+    // neutral profile; stills (single and merge burst) re-split the same energy (NightExposure).
     private val nightTripod = NightExposure.TripodDetector()
+    private val nightMotion = NightMotionMeter()
+    private var nightMotionLastNanos = 0L
+    @Volatile private var nightMotionSampledNanos = 0L
 
-    fun setNightMode(enabled: Boolean) {
-        if (!isOnCameraThread()) { cameraHandler.post { setNightMode(enabled) }; return }
-        if (nightModeEnabled == enabled) return
-        nightModeEnabled = enabled
-        nightTripod.reset()
-        controlsChanged()
+    /** HAL faces of [result] as frame fractions, for the night flow weighting (paper: faces weigh more). */
+    private fun nightMotionFaces(result: CaptureResult): List<NightMotionMeter.Face> {
+        val active = meteringActiveArray(result)?.rect() ?: return emptyList()
+        if (active.width() <= 0 || active.height() <= 0) return emptyList()
+        return result.get(CaptureResult.STATISTICS_FACES)?.mapNotNull { f ->
+            val b = f.bounds ?: return@mapNotNull null
+            NightMotionMeter.Face(
+                ((b.left - active.left).toDouble() / active.width()).coerceIn(0.0, 1.0),
+                ((b.top - active.top).toDouble() / active.height()).coerceIn(0.0, 1.0),
+                ((b.right - active.left).toDouble() / active.width()).coerceIn(0.0, 1.0),
+                ((b.bottom - active.top).toDouble() / active.height()).coerceIn(0.0, 1.0))
+        }?.filter { it.right > it.left && it.bottom > it.top } ?: emptyList()
     }
 
-    /** Night re-split is live: PROGRAM custom AE drives the sensor. */
+    /** Green grid of a metered RAW16 frame for night flow; null on packed RAW (gyro only). */
+    private fun nightMotionGrid(image: Image): NightMotionMeter.Grid? {
+        val plane = image.planes.singleOrNull() ?: return null
+        val c = characteristics ?: return null
+        val cfa = c.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT) ?: return null
+        val black = c.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)?.let { p ->
+            (0..3).sumOf { p.getOffsetForIndex(it and 1, it shr 1) } / 4f
+        } ?: 0f
+        return NightMotionMeter.grid(plane.buffer.duplicate().order(java.nio.ByteOrder.nativeOrder()),
+            plane.rowStride, plane.pixelStride, image.width, image.height, cfa, black, image.timestamp)
+    }
+
+    /** Camera thread: one night motion measurement (gyro since the last one + grid flow). */
+    private fun onNightMotionFrame(grid: NightMotionMeter.Grid?, imageWidth: Int, faces: List<NightMotionMeter.Face>) {
+        val now = SystemClock.elapsedRealtimeNanos()
+        val from = if (nightMotionLastNanos > 0L && now - nightMotionLastNanos < NightMotionMeter.MAX_PAIR_NANOS)
+            nightMotionLastNanos else now - NightMotionMeter.INTERVAL_NANOS
+        nightMotionLastNanos = now
+        val gyro = motionTracker.meanMotion(from, now) ?: motionTracker.currentMotion()
+        nightMotion.onFrame(now, grid, gyro, lensHasOis(), nightFocalPx(imageWidth), faces)
+    }
+
+    /** Focal length in pixels of a frame [imageWidth] wide (sensor active width). */
+    private fun nightFocalPx(imageWidth: Int): Double {
+        val c = characteristics ?: return 0.0
+        val focal = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: return 0.0
+        val width = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)?.width ?: return 0.0
+        return if (width > 0f) focal / width.toDouble() * imageWidth else 0.0
+    }
+
+    /** Lens blur scale for the motion budget (24 mm basis, as RawEttrMeter.safeShutterNanos). */
+    private fun nightMotionFocalScale(): Double {
+        val c = characteristics ?: return 1.0
+        val focal = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: 4.75f
+        val width = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)?.width ?: 7.1f
+        return 24.0 / ((36f / width.coerceAtLeast(0.1f)) * focal).coerceIn(10f, 200f)
+    }
+
+    /** Night Sight t = B / v from the motion history before the press, or null. */
+    private fun nightMotionCapNanos(): Long? =
+        nightMotion.capNanos(SystemClock.elapsedRealtimeNanos(), nightMotionFocalScale())
+
+    /** Night re-split is live: the Program AE loop drives the sensor. */
     internal fun nightModeActive(): Boolean =
-        nightModeEnabled && captureExposureMode == CaptureExposureMode.PROGRAM && programAeEngaged() &&
+        captureExposureMode == CaptureExposureMode.NIGHT && programAeEngaged() &&
             selectedIso == null && selectedExposureNanos == null
+
+    /**
+     * The pair a night still gets right now (PROGRAM digital gain folded into
+     * the split, as at the shutter), for the readout and the countdown.
+     */
+    private fun nightStillPair(): SensorExposure? {
+        if (!nightModeActive()) return null
+        val iso = program.iso ?: return null
+        val shutter = program.shutterNanos ?: return null
+        val total = iso.toDouble() * shutter * program.digitalGain.coerceAtLeast(1f)
+        return nightStillExposure(SensorExposure(Math.ceil(total / shutter).toInt(), shutter))
+    }
 
     fun nightTripodDetected(): Boolean = nightTripod.isTripod(SystemClock.elapsedRealtimeNanos())
 
     /** Gyro rate for the night "hold still" level indicator (rad/s). */
     fun currentShakeRadPerSec(): Float = motionTracker.currentMotion()
 
+    /** rawr: an OIS lens holds 1/15 s (and night 1/3 s) handheld at any focal length. */
+    private fun lensHasOis(): Boolean =
+        characteristics?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+            ?.any { it == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON } == true
+
     private fun nightFocalScale(): Double {
+        if (lensHasOis()) return 1.0
         val c = characteristics ?: return 1.0
         val focal = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: 4.75f
         val width = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)?.width ?: 7.1f
@@ -6481,10 +6589,15 @@ class RawCameraController(
         val isoRange = c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) ?: return base
         val timeRange = c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return base
         val frameMax = c.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION)?.takeIf { it > 0L } ?: timeRange.upper
+        // Night requests stop at the analog max too; DigitalGain carries the rest.
+        val analogMax = c.get(CameraCharacteristics.SENSOR_MAX_ANALOG_SENSITIVITY)
+            ?.takeIf { it > 0 }?.coerceIn(isoRange.lower, isoRange.upper) ?: isoRange.upper
         val pair = NightExposure.split(
-            base.iso, base.exposureNanos, isoRange.lower, isoRange.upper,
+            base.iso, base.exposureNanos, isoRange.lower, analogMax,
             timeRange.lower, minOf(timeRange.upper, frameMax),
-            tripod = nightTripodDetected(), focalScale = nightFocalScale()
+            tripod = nightTripodDetected(), focalScale = nightFocalScale(),
+            fNumber = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)?.firstOrNull()?.toDouble() ?: 1.8,
+            motionCapNanos = nightMotionCapNanos()
         )
         return SensorExposure(pair.iso, pair.exposureNanos).also {
             it.programDriven = base.programDriven
@@ -6497,15 +6610,37 @@ class RawCameraController(
      * (merge burst count or 1) and the night shutter each one gets.
      */
     fun nightCapturePlan(): kotlin.Pair<Int, Long>? {
-        if (!nightModeActive()) return null
-        val iso = program.iso ?: return null
-        val shutter = program.shutterNanos ?: return null
-        val frames = if (!fullSizeStills && (hdrPlusSettings.enabled || mfsrSettings.enabled))
-            zslSelectedFrameCount(captureFormat) else 1
-        return frames to nightStillExposure(SensorExposure(iso, shutter)).exposureNanos
+        val merge = !fullSizeStills && (hdrPlusSettings.enabled || mfsrSettings.enabled)
+        val nightShutter = nightStillPair()?.exposureNanos ?: return null
+        val frames = if (merge) NightExposure.burstFrames(nightMemoryFrames(zslSelectedFrameCount(captureFormat)), nightShutter) else 1
+        return frames to nightShutter
+    }
+
+    /**
+     * Night Sight frame budget: "6 seconds divided by the exposure time, limited to a
+     * maximum number of frames set by the device's memory constraints" (Liba Sec. 2).
+     * Memory here = what the RAW reader can hold for a merge right now; never below
+     * the user's own count.
+     */
+    private fun nightMemoryFrames(userCount: Int): Int {
+        var n = userCount
+        while (n < MAX_ZSL_FRAMES && photoMergeFitsReader(n + 1)) n++
+        return n
+    }
+
+    /** Night Sight: 6 s / exposure frames, up to the memory limit ([nightMemoryFrames]). */
+    private fun nightBurstFrames(count: Int): Int {
+        if (!nightModeActive()) return count
+        return nightCapturePlan()?.let { (frames, shutter) ->
+            frames.also {
+                if (it != count) Log.i(LOG_TAG, "NIGHT burst $count->$it frames at ${formatExposure(shutter)} (6 s / exposure, memory cap)")
+            }
+        } ?: count
     }
 
     private fun effectiveProgramProfile(): ProgramAeProfile {
+        // Night has its own neutral profile: no P locks, bias, limits or metering choice.
+        if (captureExposureMode == CaptureExposureMode.NIGHT) return NIGHT_PROFILE
         val profile = programAeProfile
         val shutter = if (captureExposureMode == CaptureExposureMode.SHUTTER_PRIORITY)
             shutterPriorityRange()?.current else null
@@ -7091,8 +7226,12 @@ class RawCameraController(
                         shutterPriorityRange()?.current ?: shutter else program.shutterNanos ?: shutter
                     else -> shutter
                 }
-                publishPreviewMetadata(displayIso, displayShutter, wb)
-                if (nightModeEnabled) nightTripod.onMotion(SystemClock.elapsedRealtimeNanos(), motionTracker.currentMotion())
+                val night = if (captureExposureMode == CaptureExposureMode.NIGHT) {
+                    nightTripod.onMotion(SystemClock.elapsedRealtimeNanos(), motionTracker.currentMotion())
+                    if (showDynamic) nightStillPair() else null
+                } else null
+                // Night shows what the still gets (long shutter, low ISO), not the preview pair.
+                publishPreviewMetadata(night?.iso ?: displayIso, night?.exposureNanos ?: displayShutter, wb)
                 if (touchFocus.active) idleAfTrace.reset() else idleAfTrace.onResult(physical ?: result)
                 publishDebugState(request, physical ?: result)
                 touchFocus.onResult(result.frameNumber, sensor(CaptureResult.CONTROL_AF_MODE),
@@ -7294,15 +7433,50 @@ class RawCameraController(
         }
         val nightStill = applyDynamicCurve && sensorExposure?.programDriven == true &&
             heldProgramExposure == null && nightModeActive()
-        val stillExposure = if (nightStill && sensorExposure != null) nightStillExposure(sensorExposure).also {
-            Log.i(LOG_TAG, "NIGHT still ISO ${sensorExposure.iso}->${it.iso} EXP " +
-                "${formatExposure(sensorExposure.exposureNanos)}->${formatExposure(it.exposureNanos)} tripod=${nightTripodDetected()}")
+        // Night: PROGRAM's digital gain is light the longer night shutter can
+        // collect instead; split the full total, keep only the leftover as gain.
+        val nightBase = if (nightStill && sensorExposure != null && program.digitalGain > 1f) {
+            val total = sensorExposure.iso.toDouble() * sensorExposure.exposureNanos * program.digitalGain
+            SensorExposure(Math.ceil(total / sensorExposure.exposureNanos).toInt(), sensorExposure.exposureNanos).also {
+                it.programDriven = sensorExposure.programDriven
+                it.ettrDriven = sensorExposure.ettrDriven
+            }
+        } else sensorExposure
+        // PhotonCamera ReduceIso for a PROGRAM still at the end of the curve: past
+        // 12700/3000 x the analog max, double the shutter and halve the gain.
+        val photonStill = applyDynamicCurve && !nightStill && heldProgramExposure == null &&
+            sensorExposure?.programDriven == true && captureExposureMode == CaptureExposureMode.PROGRAM &&
+            programAeProfile.lockMode == ProgramLockMode.NONE && program.shutterLimited
+        val photonReduced = if (photonStill && sensorExposure != null) {
+            val c = characteristics
+            val frameMax = c?.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION)?.takeIf { it > 0L } ?: Long.MAX_VALUE
+            val shutterMax = minOf(exposureRange?.upper ?: 0L, frameMax)
+            val analog = c?.get(CameraCharacteristics.SENSOR_MAX_ANALOG_SENSITIVITY) ?: 0
+            PhotonExposureRules.reduceIso(sensorExposure.iso, sensorExposure.exposureNanos, program.digitalGain,
+                analog, isoRange?.lower ?: 1, shutterMax, PhotonExposureRules.PHOTO_REDUCE_ISO_RATIO)
+                .takeIf { it.exposureNanos != sensorExposure.exposureNanos }
+        } else null
+        val stillExposure = if (photonReduced != null && sensorExposure != null) {
+            DigitalGain.autoGain = photonReduced.digitalGain
+            Log.i(LOG_TAG, "PROGRAM still ReduceIso ISO ${sensorExposure.iso} x${program.digitalGain} " +
+                "${formatExposure(sensorExposure.exposureNanos)} -> ISO ${photonReduced.iso} x${photonReduced.digitalGain} " +
+                formatExposure(photonReduced.exposureNanos))
+            SensorExposure(photonReduced.iso, photonReduced.exposureNanos).also {
+                it.programDriven = sensorExposure.programDriven
+                it.ettrDriven = sensorExposure.ettrDriven
+            }
+        } else if (nightStill && nightBase != null) nightStillExposure(nightBase).also {
+            val total = nightBase.iso.toDouble() * nightBase.exposureNanos
+            DigitalGain.autoGain = (total / (it.iso.toDouble() * it.exposureNanos)).toFloat().coerceAtLeast(1f)
+            Log.i(LOG_TAG, "NIGHT still ISO ${nightBase.iso}->${it.iso} gain ${DigitalGain.autoGain} EXP " +
+                "${formatExposure(nightBase.exposureNanos)}->${formatExposure(it.exposureNanos)} tripod=${nightTripodDetected()} " +
+                "motion flow=%.3f gyro=%.3f rad/s cap=%s".format(nightMotion.lastFlowRad, nightMotion.lastGyroRad, nightMotionCapNanos()?.let { c -> if (c == Long.MAX_VALUE) "none" else formatExposure(c) }))
         } else sensorExposure
         if (stillExposure != null) {
             builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
             builder.set(CaptureRequest.SENSOR_SENSITIVITY, stillExposure.iso)
             builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, stillExposure.exposureNanos)
-            if (nightStill) builder.set(CaptureRequest.SENSOR_FRAME_DURATION, stillExposure.exposureNanos)
+            if (nightStill || photonReduced != null) builder.set(CaptureRequest.SENSOR_FRAME_DURATION, stillExposure.exposureNanos)
             if (shutterPriority != null || (selectedExposureNanos != null && extendedManualShutterEnabled() &&
                     photoControlsBeforeVideo == null && lapisSessionSpec == null)) {
                 builder.set(CaptureRequest.SENSOR_FRAME_DURATION, stillExposure.exposureNanos)
@@ -7806,8 +7980,10 @@ class RawCameraController(
         val shutterRange = characteristics?.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return
         val profile = effectiveProgramProfile()
         val limits = ProgramAeSolver.resolveLimits(
-            profile, isoRange.lower, isoRange.upper, shutterRange.lower, shutterRange.upper
-        ) { resolveDynamicShutterLimit(DynamicExposureSettings(enabled = true), shutterRange.upper) }
+            profile, isoRange.lower, isoRange.upper, shutterRange.lower, shutterRange.upper,
+            autoSafeShutterNanos = { resolveDynamicShutterLimit(DynamicExposureSettings(enabled = true), shutterRange.upper) },
+            autoSafeStartNanos = { photonCapStartNanos(shutterRange.upper) }
+        )
             ?: ExposureBalanceLimits(
                 isoRange.lower,
                 settings.isoLimit.takeIf { it > 0 }?.coerceIn(isoRange.lower, isoRange.upper) ?: isoRange.upper,
@@ -7844,15 +8020,23 @@ class RawCameraController(
     private fun resolveDynamicShutterLimit(settings: DynamicExposureSettings, sensorMax: Long): Long {
         if (settings.shutterLimitNanos > 0L) return settings.shutterLimitNanos.coerceAtMost(sensorMax)
         if (!settings.useAutoSafeShutter) return sensorMax
+        // PhotonCamera photo handheld curve: 1/30 -> 1/15 s scaled by focal x
+        // stability, end held at 1/15 s (PhotonExposureRules).
+        return PhotonExposureRules.photoCaps(photonDynamicFactor()).second.coerceIn(1L, sensorMax)
+    }
+
+    /** Start of the PhotonCamera photo ramp (scaled like the end). */
+    private fun photonCapStartNanos(sensorMax: Long): Long =
+        PhotonExposureRules.photoCaps(photonDynamicFactor()).first.coerceIn(1L, sensorMax)
+
+    /** PhotonCamera getDynamicScalingFactor for the current lens and hand (no digital zoom here). */
+    private fun photonDynamicFactor(): Double {
         val focalLength = characteristics?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
             ?.firstOrNull() ?: 4.75f
         val sensorWidth = characteristics?.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)?.width ?: 7.1f
         val equivalentFocalLength = (36f / sensorWidth.coerceAtLeast(0.1f)) * focalLength
-        // PhotonCamera Photo mode's default endpoint is 1/15 s, scaled shorter for longer lenses.
-        val focalScale = (24.0 / equivalentFocalLength.coerceAtLeast(10f)).coerceIn(0.2, 2.5)
-        return (PROGRAM_SHUTTER_END_NANOS * focalScale).toLong()
-            .coerceAtLeast(1L)
-            .coerceAtMost(sensorMax)
+        val shakiness = motionTracker.filteredShakiness().takeIf { it >= 0f && motionTracker.isRunning() }
+        return PhotonExposureRules.dynamicFactor(equivalentFocalLength.toDouble(), 1.0, lensHasOis(), shakiness?.toDouble())
     }
 
     private fun standardAeMeteringRegions(): Array<MeteringRectangle>? {
@@ -9200,13 +9384,33 @@ class RawCameraController(
      * mode switch is a uniform flip on the next sampled frame — no session rebuild, no
      * buffer drop, no flicker. Must be called on the camera thread.
      */
-    private fun photoPreviewOutput(settings: JpegOutputSettings): JpegOutputSettings = when {
+    /** Night develops with its own night-look depth (Settings > Night mode). */
+    private fun modeOutputSettings(settings: JpegOutputSettings): JpegOutputSettings =
+        if (captureExposureMode == CaptureExposureMode.NIGHT && photoControlsBeforeVideo == null) {
+            // Night Sight tone mapping: darkness comes from the tone mapping, not the meter.
+            val toneMap = settings.nightModeToneMapping
+            settings.copy(
+                sceneMeterNightLook = if (toneMap) 0f else settings.nightModeNightLook,
+                nightToneMapping = toneMap,
+                nightToneMapLux = if (toneMap) nightSceneLux().toFloat() else Float.NaN
+            )
+        } else settings.copy(nightToneMapping = false)
+
+    /** Scene illuminance of the metered night exposure (lux; NaN unknown), for [NightSightToneMap]. */
+    private fun nightSceneLux(): Double {
+        val total = program.stillTotal
+        if (total <= 0.0) return Double.NaN
+        val f = characteristics?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)?.firstOrNull()?.toDouble() ?: 1.8
+        return NightExposure.sceneLux(total / 1e9, f)
+    }
+
+    private fun photoPreviewOutput(settings: JpegOutputSettings): JpegOutputSettings = modeOutputSettings(when {
         settings.photoLut == null -> settings
         photoControlsBeforeVideo != null -> settings.copy(photoLut = null)
         captureFormat.includesJpeg && developedFormat == DevelopedFormat.JXL ->
             settings.copy(displayP3 = jxlOutputSettings.displayP3)
         else -> settings
-    }
+    })
 
     private fun pushVfRenderState() {
         refreshWbOverride()
@@ -10385,6 +10589,8 @@ class RawCameraController(
     )
 
     companion object {
+        /** Night's own Program profile: neutral (no locks, bias or limits), centre-weighted. */
+        private val NIGHT_PROFILE = ProgramAeProfile()
         private const val CAPTURE_TIMEOUT_MS = 8_000L
         /** Exposures a chained still may wait: own + in-flight repeating frames (5x measured). */
         private const val CHAINED_STILL_QUEUE_EXPOSURES = 7L
@@ -10551,7 +10757,6 @@ class RawCameraController(
         private const val PROGRAM_UPDATE_INTERVAL_MS = 250L
         /** Relaxed metering once ETTR has converged; any correction snaps back. */
         private const val ETTR_CONVERGED_INTERVAL_MS = 1000L
-        private const val PROGRAM_SHUTTER_END_NANOS = 1_000_000_000L / 15
         private const val MIN_WB_KELVIN = 2000
         private const val MAX_WB_KELVIN = 10000
         private const val FOCUS_DISTANCE_SCALE = 1_000f

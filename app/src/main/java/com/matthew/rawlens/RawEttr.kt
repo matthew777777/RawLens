@@ -166,8 +166,8 @@ internal object RawEttrMeter {
 
     /** Gyro readings at or below this are bias/drift, not hands. */
     const val MOTION_DEADBAND_RPS = 0.01f
-    private const val BASE_BLUR_ALLOWANCE_RADIANS = 0.006f
-    private const val OIS_BLUR_RELAXATION = 2f
+    internal const val BASE_BLUR_ALLOWANCE_RADIANS = 0.006f
+    internal const val OIS_BLUR_RELAXATION = 2f
 }
 
 /** One ETTR metering sample: per-channel percentiles plus the raw material for the

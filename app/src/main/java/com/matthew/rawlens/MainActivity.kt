@@ -317,6 +317,7 @@ class MainActivity : Activity() {
         captureExposureMode = CaptureExposureMode.entries.getOrElse(
             lensPreferences().getInt(KEY_CAPTURE_EXPOSURE_MODE, CaptureExposureMode.AUTO.ordinal)
         ) { CaptureExposureMode.AUTO }
+        captureExposureMode = migrateLegacyNightFlag(captureExposureMode)
         // Older builds exposed ZSL as a separate setting.  Treat that saved switch as the
         // capture intent during migration instead of allowing the saved mode to immediately
         // turn it back off when the controller starts.
@@ -536,7 +537,7 @@ class MainActivity : Activity() {
             { iso, shutterSpeed, wb ->
                 runOnUiThread {
                     val lock = if (::controller.isInitialized &&
-                        captureExposureMode.usesProgramAe
+                        captureExposureMode.editsProgramProfile
                     ) {
                         runCatching { controller.getProgramAeProfile().lockMode }
                             .getOrDefault(ProgramLockMode.NONE)
@@ -3840,6 +3841,11 @@ class MainActivity : Activity() {
             exitVideoMode()
             return
         }
+        // Night is not on the wheel: the dial is its exit, like video's.
+        if (captureExposureMode == CaptureExposureMode.NIGHT) {
+            exitNightMode()
+            return
+        }
         val modes = CaptureExposureMode.dialOrder
         val index = modes.indexOf(captureExposureMode)
         val next = (index + step).mod(modes.size)
@@ -4042,7 +4048,6 @@ class MainActivity : Activity() {
             refreshScopeContentDescription()
         }
         captureExposureMode = mode
-        onExposureModeChosenForNight(mode)
         val dynamic = dynamicExposureSettings().copy(enabled = mode.usesProgramAe)
         lensPreferences().edit()
             .putInt(KEY_CAPTURE_EXPOSURE_MODE, mode.ordinal)
@@ -4051,7 +4056,7 @@ class MainActivity : Activity() {
             .apply()
         closeFloatingPanels()
         controller.setCaptureExposureMode(mode, shutterPriorityNanos)
-        if (mode.usesProgramAe) controller.setProgramAeProfile(programProfile())
+        if (mode.editsProgramProfile) controller.setProgramAeProfile(programProfile())
         if (mode == CaptureExposureMode.PROGRAM) {
             isoControl.postDelayed({
                 if (captureExposureMode == CaptureExposureMode.PROGRAM && !isVideoMode) showProgramPanelHintOnce()
@@ -4065,6 +4070,7 @@ class MainActivity : Activity() {
             CaptureExposureMode.SHUTTER_PRIORITY -> "SHUTTER PRIORITY • TAP SS TO SET SPEED"
             CaptureExposureMode.ZSL -> "ZSL"
             CaptureExposureMode.MANUAL -> "MANUAL"
+            CaptureExposureMode.NIGHT -> "NIGHT • HOLD STILL WHILE CAPTURING"
         })
         updateQuickControls()
         updateProgramChipStates()
@@ -4081,6 +4087,10 @@ class MainActivity : Activity() {
             setStatus("SHUTTER PRIORITY • ISO AUTO")
             return
         }
+        if (captureExposureMode == CaptureExposureMode.NIGHT) {
+            setStatus(NIGHT_AUTO_STATUS)
+            return
+        }
         if (captureExposureMode == CaptureExposureMode.PROGRAM) {
             showProgramShift(isIso = true)
             return
@@ -4092,6 +4102,10 @@ class MainActivity : Activity() {
         // While rolling the recorder owns the sensor: same tile, live take request.
         if (isVideoMode) {
             showManualControl(ManualControl.SHUTTER)
+            return
+        }
+        if (captureExposureMode == CaptureExposureMode.NIGHT) {
+            setStatus(NIGHT_AUTO_STATUS)
             return
         }
         if (captureExposureMode.usesProgramAe) {
@@ -4119,6 +4133,10 @@ class MainActivity : Activity() {
         }
         if (captureExposureMode == CaptureExposureMode.SHUTTER_PRIORITY) {
             if (isIso) setStatus("SHUTTER PRIORITY • ISO AUTO") else showProgramShift(isIso = false)
+            return
+        }
+        if (captureExposureMode == CaptureExposureMode.NIGHT) {
+            setStatus(NIGHT_AUTO_STATUS)
             return
         }
         if (captureExposureMode != CaptureExposureMode.PROGRAM) {
@@ -4817,7 +4835,14 @@ class MainActivity : Activity() {
         level.contentDescription =
             "Virtual horizon ${if (levelEnabled) "on" else "off"}. Tap to turn ${if (levelEnabled) "off" else "on"}."
         aeMeteringMode = controller.getAeMeteringMode()
-        if (captureExposureMode.usesProgramAe) {
+        if (captureExposureMode == CaptureExposureMode.NIGHT && !isVideoMode) {
+            // Night's own profile meters centre-weighted; nothing to choose.
+            aeMetering.text = "AE METER\n${programMeteringLabel(ProgramMetering.CENTER_WEIGHTED)}"
+            aeMetering.isEnabled = false
+            aeMetering.alpha = 0.4f
+            aeMetering.contentDescription = "Night mode meters centre-weighted."
+            setQuickTileState(aeMetering, false)
+        } else if (captureExposureMode.editsProgramProfile) {
             val rawMetering = runCatching { controller.getProgramAeProfile().metering }
                 .getOrDefault(ProgramMetering.CENTER_WEIGHTED)
             aeMetering.text = "AE METER\n${programMeteringLabel(rawMetering)}"
@@ -5100,6 +5125,12 @@ class MainActivity : Activity() {
         const val KEY_JPEG_AGX_GAMUT = "jpeg_agx_gamut"
         const val KEY_JPEG_ADAPTIVE_EXPOSURE = "jpeg_adaptive_exposure"
         const val KEY_JPEG_SKY_PROTECTION = "jpeg_sky_protection"
+        const val KEY_SCENE_METER_NETWORK = "scene_meter_network"
+        const val KEY_SCENE_METER_NIGHT_LOOK = "scene_meter_night_look"
+        const val KEY_NIGHT_MODE_NIGHT_LOOK = "night_mode_night_look"
+        const val KEY_NIGHT_MODE_TONE_MAPPING = "night_mode_tone_mapping"
+        /** Night owns ISO and shutter (Night Sight schedule); taps only explain that. */
+        const val NIGHT_AUTO_STATUS = "NIGHT • ISO + SHUTTER AUTO (NIGHT SCHEDULE)"
         const val KEY_JPEG_HIGHLIGHT_SHOULDER = "jpeg_highlight_shoulder"
         const val KEY_JPEG_HL_RECONSTRUCTION = "jpeg_hl_reconstruction"
         const val KEY_JXL_BIT_DEPTH = "jxl_bit_depth"

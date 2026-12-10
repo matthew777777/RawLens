@@ -638,7 +638,7 @@ class RawDevelopmentCoordinator(context: Context) {
             settings,
             fusedOutputSettings = outputSettings,
             // Portrait needs the scene-linear texture: no fused AgX/encode.
-            allowOutputFusion = !outputSettings.portrait.enabled && !clipProtectOn(outputSettings)
+            allowOutputFusion = !outputSettings.portrait.enabled && !cpuTailOn(outputSettings)
         ) { frame ->
             if (frame.texture.internalFormat == AmazeTextureFormat.RGBA8) {
                 jpegOutput.processEncoded(frame.texture, outputSettings)
@@ -692,7 +692,7 @@ class RawDevelopmentCoordinator(context: Context) {
                 clipPoint = reconstructedCfa.values.maxOrNull()?.coerceAtLeast(1f) ?: 1f,
                 cameraToAcescgColumnMajor = transform.glslColumnMajorMatrix(),
                 cameraWhiteNormalized = transform.glslCameraWhiteNormalized(),
-                fusedOutputSettings = if (cameraLinearPlan || clipProtectOn(outputSettings)) null else outputSettings,
+                fusedOutputSettings = if (cameraLinearPlan || cpuTailOn(outputSettings)) null else outputSettings,
                 whiteWindow = tapWhiteWindow,
                 cameraLinear = cameraLinearPlan
             ) { output ->
@@ -828,6 +828,15 @@ class RawDevelopmentCoordinator(context: Context) {
     }
 
     private fun clipProtectOn(o: JpegOutputSettings) = o.clippingProtection && !o.ultraHdr
+    /** NIGHT capture with Night Sight tone mapping on ([NightSightToneMap]). */
+    private fun logNightToneMap(r: NightSightToneMap.Result, o: JpegOutputSettings, ms: Long) {
+        Log.i(LOG_TAG, "Night Sight tone mapping: %.2f lux A_s %.2f A_h %.2f D %.2f sat %.2f vignette %.2f mean gain %.2f EV in %d ms".format(
+            java.util.Locale.US, o.nightToneMapLux, r.params.shadowGain, r.params.highlightGain, r.params.dynamicRange,
+            r.params.saturation, r.params.vignette, r.meanGainEv, ms))
+    }
+    private fun nightToneMapOn(o: JpegOutputSettings) = o.nightToneMapping && o.nightToneMapLux.isFinite() && o.nightToneMapLux > 0f
+    /** Any CPU pass on the scene-linear frame before encoding: the output must not be fused. */
+    private fun cpuTailOn(o: JpegOutputSettings) = clipProtectOn(o) || nightToneMapOn(o)
 
     /**
      * Clipping protection on a scene-linear ACEScg RGBA16F frame: readback, [LocalHighlightCompression]
@@ -838,7 +847,7 @@ class RawDevelopmentCoordinator(context: Context) {
         output: AmazeGpuOutput, o: JpegOutputSettings, externalContext: Boolean = false,
         consume: (AmazeGpuOutput) -> T
     ): T {
-        if (!clipProtectOn(o) || output.internalFormat != AmazeTextureFormat.RGBA16F ||
+        if (!cpuTailOn(o) || output.internalFormat != AmazeTextureFormat.RGBA16F ||
             output.colorDomain == AmazeColorDomain.CAMERA_LINEAR) return consume(output)
         val t0 = SystemClock.elapsedRealtime()
         val pixels = runCatching {
@@ -847,7 +856,12 @@ class RawDevelopmentCoordinator(context: Context) {
         }.onFailure { if (!externalContext) Log.w(LOG_TAG, "Clipping protection skipped (readback)", it) }
             .getOrElse { if (externalContext) throw it else return consume(output) }
         try {
-            val r = runCatching {
+            // Night Sight tone mapping first (it brightens), then clipping protection.
+            val night = if (!nightToneMapOn(o)) null else runCatching {
+                NightSightToneMap.applyHalfRgba(pixels, output.width, output.height, o.nightToneMapLux.toDouble())
+            }.onFailure { Log.w(LOG_TAG, "Night Sight tone mapping skipped", it) }.getOrNull()
+            night?.let { logNightToneMap(it, o, SystemClock.elapsedRealtime() - t0) }
+            val r = if (!clipProtectOn(o)) null else runCatching {
                 LocalHighlightCompression.applyHalfRgba(pixels, output.width, output.height,
                     o.highlightSoftHeadroom.toDouble().coerceIn(0.5, 1.0), 1.0)
             }.onFailure { Log.w(LOG_TAG, "Clipping protection skipped", it) }.getOrNull()
@@ -870,7 +884,7 @@ class RawDevelopmentCoordinator(context: Context) {
         output: AmazeGpuOutput,
         outputSettings: JpegOutputSettings
     ): DevelopedJpeg {
-        if (output.internalFormat != AmazeTextureFormat.RGBA8 && clipProtectOn(outputSettings))
+        if (output.internalFormat != AmazeTextureFormat.RGBA8 && cpuTailOn(outputSettings))
             return clipProtect(output, outputSettings) { jpegOutput.process(it, outputSettings) }
         return if (output.internalFormat == AmazeTextureFormat.RGBA8) {
             jpegOutput.processEncoded(output, outputSettings)
@@ -947,7 +961,7 @@ class RawDevelopmentCoordinator(context: Context) {
                 cameraToAcescgColumnMajor = transform.glslColumnMajorMatrix(),
                 cameraWhiteNormalized = transform.glslCameraWhiteNormalized(),
                 fusedOutputSettings = if ((settings.denoise.captureSharpening.enabled && !metadata.quadBayer) ||
-                    outputSettings.portrait.enabled || clipProtectOn(developOutput)) null else developOutput,
+                    outputSettings.portrait.enabled || cpuTailOn(developOutput)) null else developOutput,
                 whiteWindow = whiteWindow,
                 cameraLinear = settings.denoise.captureSharpening.enabled && !metadata.quadBayer
             ) { output ->
@@ -997,6 +1011,16 @@ class RawDevelopmentCoordinator(context: Context) {
         // white is compressed (local highlight compression, then the tone mapper's shoulder).
         val mergedHdr = hdrWhite > 1.02f
         val guardedExposure = resolveMfsrExposure(rgb, width, height, settings, metadata, outputSettings)
+        if (nightToneMapOn(outputSettings)) {
+            // In place, after the DNG tail: Night Sight tone mapping on the merged frame.
+            val t0 = android.os.SystemClock.elapsedRealtime()
+            runCatching {
+                NightSightToneMap.apply(rgb, width, height,
+                    SceneLinearColorProcessor.resolve(sceneMetadata).cameraToAcescg.toDoubleArray(),
+                    guardedExposure, outputSettings.nightToneMapLux.toDouble())
+            }.onSuccess { r -> r?.let { logNightToneMap(it, outputSettings, android.os.SystemClock.elapsedRealtime() - t0) } }
+                .onFailure { Log.w(LOG_TAG, "Night Sight tone mapping skipped", it) }
+        }
         if (mergedHdr && outputSettings.localHighlightCompression && !outputSettings.ultraHdr) {
             // In place: the DNG tail has already written these samples.
             val t0 = android.os.SystemClock.elapsedRealtime()
@@ -1091,7 +1115,7 @@ class RawDevelopmentCoordinator(context: Context) {
                 consumeCaptureSharpened(scene, transform, pattern, settings.denoise.captureSharpening, metadata, externalContext = true) {
                     aces -> clipProtect(aces, outputSettings, externalContext = true) { jpegOutput.process(it, outputSettings) }
                 }
-            } else if (clipProtectOn(outputSettings)) {
+            } else if (cpuTailOn(outputSettings)) {
                 // The protected copy lives on the AMaZE session context, like the sharpened branch above.
                 clipProtect(scene, outputSettings, externalContext = true) { jpegOutput.process(it, outputSettings) }
             } else mergedJpegOutput.process(scene, outputSettings)
