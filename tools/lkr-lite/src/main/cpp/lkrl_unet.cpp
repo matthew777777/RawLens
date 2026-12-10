@@ -34,11 +34,15 @@ inline int Slot(int scale) { return scale == 1 ? 0 : 1; }
 template <class F> void Par(int n, F f);
 // ---- packing (train_unet2x.UNet2x.forward) ----
 // in : 12 ch = 2x2 space-to-depth of (sqrt(z) - 0.5) * 4, channel c * 4 + dy * 2 + dx, + 100 sigma (13th)
+//      v2 ('UNT2', bias-free, train_unet_bf.py): sqrt(z) * 4 (no offset), 13th = 100 sigma x the block's mean
+//      per-pixel noise scale ns (lost frames). No biases and no offset: x -> a x, sigma -> a sigma gives
+//      out -> a out, the same denoising at every brightness / gain.
 // out: 12 ch residual r; sqrt(x) = sqrt(z) + 0.1 * depth-to-space(r)
 constexpr int kIn = 13, kOut = 12;
 
 // Packed NHWC input of the window [y0, y0 + h) x [x0, x0 + w) of the packed grid (edge-replicated).
-void Pack(const float* z, int H, int W, float s100, int y0, int x0, int h, int w, float* o) {
+struct PackIn { float s100; const float* ns; float off; };   // ns: per HR pixel (H x W) or null; off 0.5 (v1) / 0 (v2)
+void Pack(const float* z, int H, int W, const PackIn& pi, int y0, int x0, int h, int w, float* o) {
   const size_t HW = size_t(H) * W;
   const int ph = H / 2, pw = W / 2;
   Par(h, [&](int ya, int yb) {
@@ -49,8 +53,13 @@ void Pack(const float* z, int H, int W, float s100, int y0, int x0, int h, int w
       for (int c = 0; c < 3; ++c)
         for (int dy = 0; dy < 2; ++dy)
           for (int dx = 0; dx < 2; ++dx)
-            p[c * 4 + dy * 2 + dx] = (std::sqrt(std::max(z[c * HW + size_t(2 * py + dy) * W + 2 * px + dx], 0.0f)) - 0.5f) * 4.0f;
-      p[12] = s100;
+            p[c * 4 + dy * 2 + dx] = (std::sqrt(std::max(z[c * HW + size_t(2 * py + dy) * W + 2 * px + dx], 0.0f)) - pi.off) * 4.0f;
+      float g = 1.0f;
+      if (pi.ns) {
+        const float* q = pi.ns + size_t(2 * py) * W + 2 * px;
+        g = 0.25f * (q[0] + q[1] + q[W] + q[W + 1]);
+      }
+      p[12] = pi.s100 * g;
     }
   });
 }
@@ -83,7 +92,7 @@ bool LoadNet(const char* path, Net* n, std::string* err) {
   FILE* f = path ? std::fopen(path, "rb") : nullptr;
   if (!f) { *err = std::string("unet weights missing: ") + (path ? path : "(LKRL_UNET_BIN unset)"); return false; }
   char magic[4]; int32_t c[3];
-  bool ok = std::fread(magic, 1, 4, f) == 4 && std::memcmp(magic, "UNT1", 4) == 0 && std::fread(c, 4, 3, f) == 3;
+  bool ok = std::fread(magic, 1, 4, f) == 4 && (std::memcmp(magic, "UNT1", 4) == 0 || std::memcmp(magic, "UNT2", 4) == 0) && std::fread(c, 4, 3, f) == 3;
   if (ok) {
     n->c0 = c[0]; n->c1 = c[1]; n->c2 = c[2];
     const int c0 = c[0], c1 = c[1], c2 = c[2];
@@ -203,7 +212,7 @@ const Net* CpuNet(int scale, std::string* err) {
   return &net[k];
 }
 
-bool CpuApply(int scale, const float* z, int H, int W, float s100, float* xo, std::string* err) {
+bool CpuApply(int scale, const float* z, int H, int W, const PackIn& s100, float* xo, std::string* err) {
   const Net* np = CpuNet(scale, err);
   if (!np) return false;
   const Net& net = *np;
@@ -301,10 +310,19 @@ Npu* MakeNpu(const char* model) {
     }
     // Qualcomm: LiteRT's dispatch loads libQnn*.so from this folder and points ADSP_LIBRARY_PATH (the Hexagon
     // Skel) at it, so the downloaded QNN files are linked in too. None = no NPU here (Vulkan network).
+    std::string qnn;   // the downloaded QNN folder in use (Qualcomm), for the failure marker below
     if (!vdir.empty() && std::string(vendor) == "Qualcomm") {
       const char* qd = std::getenv("LKRL_QNN_DIR");
-      const std::string qnn = qd && *qd ? qd : g_qnn_dir;
+      qnn = qd && *qd ? qd : g_qnn_dir;
       int linked = 0;
+      // Drop old libQnn* links first: QnnRuntime's version ladder deletes a failed Hexagon generation's files, and a
+      // dangling libQnnHtpV<N>Stub.so link would still be found by name.
+      if (DIR* d = opendir(vdir.c_str())) {
+        std::vector<std::string> old;
+        while (dirent* e = readdir(d)) if (std::string(e->d_name).rfind("libQnn", 0) == 0) old.push_back(vdir + "/" + e->d_name);
+        closedir(d);
+        for (const auto& f : old) unlink(f.c_str());
+      }
       if (DIR* d = qnn.empty() ? nullptr : opendir(qnn.c_str())) {
         while (dirent* e = readdir(d)) {
           const std::string nm = e->d_name;
@@ -346,6 +364,11 @@ Npu* MakeNpu(const char* model) {
         s = A.CreateCompiledModel(n->env, m, o, &n->cm);
         tried += (tried.empty() ? "" : ", ") + a + (s ? " failed" : " ok");
         if (!s) n->acc = a; else n->cm = nullptr;
+      }
+      // Hexagon compile failed with the downloaded runtime: leave a marker for QnnRuntime, which (after a second
+      // app start with the same result) moves to the next Hexagon generation instead of trusting a SoC table.
+      if (!qnn.empty() && tried.find("npu failed") != std::string::npos) {
+        if (FILE* f = std::fopen((qnn + "/npu_failed").c_str(), "a")) { std::fprintf(f, "%s\n", tried.c_str()); std::fclose(f); }
       }
       if (!n->cm) { n->error = "LiteRT compile: " + tried; return n; }
       (void)opt;
@@ -393,13 +416,17 @@ void ReleaseNpuSlot(int k) {
 Npu* GetNpu(int scale) {
   std::lock_guard<std::mutex> lk(g_npu_mu);
   const int k = Slot(scale);
-  if (!g_npu[k]) g_npu[k] = MakeNpu(UnetTflitePath(scale));
+  if (!g_npu[k]) {
+    g_npu[k] = MakeNpu(UnetTflitePath(scale));
+    if (g_npu[k] && !g_npu[k]->cm)   // a silent fallback cost 2x time on the phone (2026-12-08): say why
+      __android_log_print(ANDROID_LOG_WARN, "LkrUnet", "NPU model %dx unavailable (Vulkan network instead): %s", scale, g_npu[k]->error.c_str());
+  }
   return g_npu[k];
 }
 #undef LKRL_SYM
 
 // Model-sized windows over the packed grid; each keeps its centre (margin m) so seams see full context.
-bool NpuApply(int scale, const float* z, int H, int W, float s100, float* xo, std::string* err) {
+bool NpuApply(int scale, const float* z, int H, int W, const PackIn& s100, float* xo, std::string* err) {
   Npu* n = GetNpu(scale);
   if (!n->cm) { *err = n->error; return false; }
   static std::mutex mu;
@@ -453,6 +480,49 @@ const char* UnetBinPath(int scale) {
   return g.empty() ? nullptr : g.c_str();
 }
 
+
+namespace { std::mutex g_hang_mu; }
+static std::string HangFile() { return g_cache_dir.empty() ? std::string() : g_cache_dir + "/lkr_vknet_hang.txt"; }
+bool VulkanNetHangRecorded(unsigned vendor, unsigned driver) {
+  std::lock_guard<std::mutex> lk(g_hang_mu);
+  const std::string f = HangFile();
+  if (f.empty()) return false;
+  bool hit = false;
+  if (FILE* fp = std::fopen(f.c_str(), "r")) {
+    unsigned v = 0, d = 0;
+    while (!hit && std::fscanf(fp, "%x %x", &v, &d) == 2) hit = v == vendor && d == driver;
+    std::fclose(fp);
+  }
+  return hit;
+}
+void RecordVulkanNetHang(unsigned vendor, unsigned driver) {
+  if (VulkanNetHangRecorded(vendor, driver)) return;
+  std::lock_guard<std::mutex> lk(g_hang_mu);
+  const std::string f = HangFile();
+  if (f.empty()) return;
+  if (FILE* fp = std::fopen(f.c_str(), "a")) { std::fprintf(fp, "%x %x\n", vendor, driver); std::fclose(fp); }
+#ifdef __ANDROID__
+  __android_log_print(ANDROID_LOG_WARN, "LkrUnet", "GPU hang recorded for vendor %x driver %x: UNet / learned rejection convs use the safe build from now on", vendor, driver);
+#endif
+}
+
+int UnetModelVersion(int scale) {
+  static std::mutex mu; static std::string path[2]; static int ver[2] = {0, 0};
+  const char* b = UnetBinPath(scale);
+  if (!b) return 1;
+  std::lock_guard<std::mutex> lk(mu);
+  const int k = Slot(scale);
+  if (path[k] != b) {
+    path[k] = b; ver[k] = 1;
+    if (FILE* f = std::fopen(b, "rb")) {
+      char m[4];
+      if (std::fread(m, 1, 4, f) == 4 && std::memcmp(m, "UNT2", 4) == 0) ver[k] = 2;
+      std::fclose(f);
+    }
+  }
+  return ver[k];
+}
+
 bool UnetDefaultOn(int scale) {
   if (scale != 1 && scale != 2) return false;
   if (const char* v = std::getenv("LKRL_UNET")) return std::atoi(v) != 0 && (UnetTflitePath(scale) || UnetBinPath(scale));
@@ -480,11 +550,24 @@ bool UnetGpuWeights(int scale, std::vector<float>* wb, std::vector<UnetGpuLayer>
   return true;
 }
 
-void UnetSetCacheDir(const char* dir) { if (dir) g_cache_dir = dir; }
+void UnetSetCacheDir(const char* dir) {
+  if (!dir) return;
+#ifdef __ANDROID__
+  std::lock_guard<std::mutex> lk(g_npu_mu);
+  g_cache_dir = dir;
+  // A model that failed only for want of this folder retries on next use (2026-12-08: the prewarm ran first and
+  // the cached failure kept the whole session on the Vulkan UNet).
+  for (Npu*& n : g_npu)
+    if (n && !n->cm && n->error.rfind("no LiteRT dispatch folder", 0) == 0) { delete n; n = nullptr; }
+#else
+  g_cache_dir = dir;
+#endif
+}
 void UnetSetQnnDir(const char* dir) { if (dir) g_qnn_dir = dir; }
 void WnetConfigure(const char* path) { g_wnet = path ? path : ""; }
 const char* WnetPath() {
   if (const char* e = std::getenv("LKRL_WNET")) return (*e && std::strcmp(e, "0") != 0) ? e : nullptr;
+
   return g_wnet.empty() ? nullptr : g_wnet.c_str();
 }
 
@@ -619,10 +702,12 @@ void UnetReleaseOther(int scale) {
 #endif
 }
 
-bool UnetApply(int scale, float* z, int H, int W, float noise_a, float sigma_scale, std::string* device, std::string* err) {
+bool UnetApply(int scale, float* z, int H, int W, float noise_a, float sigma_scale, std::string* device, std::string* err,
+               const float* ns) {
   if ((H | W) & 1) { *err = "unet needs an even tile"; return false; }
   const auto t0 = std::chrono::steady_clock::now();
-  const float s100 = 100.0f * std::sqrt(std::max(noise_a, 1e-9f) * 0.18f) * sigma_scale;
+  const PackIn s100{100.0f * std::sqrt(std::max(noise_a, 1e-9f) * 0.18f) * sigma_scale, ns,
+                    UnetModelVersion(scale) >= 2 ? 0.0f : 0.5f};
   std::vector<float> x(size_t(3) * H * W);
   std::string e;
   bool ok = false;

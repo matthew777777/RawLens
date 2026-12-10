@@ -28,7 +28,10 @@ void UnetReleaseOther(int scale);
 // Backends, first that works: LiteRT CompiledModel on the NPU (Android, LKRL_UNET_TFLITE, libLiteRt.so via
 // dlopen, dispatch libraries in LKRL_UNET_DISPATCH_DIR), else the portable CPU network (LKRL_UNET_BIN).
 // *device names the backend that ran.
-bool UnetApply(int scale, float* z, int H, int W, float noise_a, float sigma_scale, std::string* device, std::string* err);
+bool UnetApply(int scale, float* z, int H, int W, float noise_a, float sigma_scale, std::string* device, std::string* err,
+               const float* ns = nullptr);   // ns: per-pixel noise scale (H x W, lost frames) or null = 1
+// 1: UNT1 model (input (sqrt z - 0.5) * 4, constant sigma); 2: UNT2 bias-free model (sqrt z * 4, sigma x per-pixel ns).
+int UnetModelVersion(int scale);
 
 // Packed form (GPU pack/unpack, unet_pack.comp / unet_unpack.comp): in NHWC ph x pw x 13, out NHWC ph x pw x 12.
 // NPU when the model is exactly ph x pw, else the CPU network.
@@ -50,5 +53,11 @@ bool UnetGpuWeights(int scale, std::vector<float>* wb, std::vector<UnetGpuLayer>
 // (LkrBridge.nativeSetWnet, asset lkr_wnet.bin) or env LKRL_WNET (a path; "0" = off). nullptr = hand rules + rescue.
 void WnetConfigure(const char* path);
 const char* WnetPath();
+
+// GPU hang record: a hang during a merge (Gpu::submit timed out / device lost) stores this GPU's vendor + driver
+// version in the cache dir (lkr_vknet_hang.txt); later Gpus on that driver run unet_conv's UNET_SAFE build
+// (Gpu::vkNetUnsafe; the UNet and learned rejection always run, never DCT).
+void RecordVulkanNetHang(unsigned vendor, unsigned driver);
+bool VulkanNetHangRecorded(unsigned vendor, unsigned driver);
 
 }  // namespace lkrl

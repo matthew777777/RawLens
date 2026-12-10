@@ -2,20 +2,27 @@
 #include "lkrl_gpu.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <chrono>
 #include <cstring>
 #include <mutex>
 #include <string>
 #include <vector>
 
+#include "lkrl_unet.h"
 #include "srp_context.h"
 #ifdef __ANDROID__
 #include <android/hardware_buffer.h>
+#include <android/log.h>
 #include <vulkan/vulkan_android.h>
 #endif
 
 namespace lkrl {
+
+namespace { std::atomic<int> g_hangs{0}; }
+int Gpu::HangCount() { return g_hangs.load(); }
 
 namespace {
 double NowMs() {
@@ -73,6 +80,14 @@ Gpu::Gpu() {
   if (dev_ == VK_NULL_HANDLE) return;
   vkGetDeviceQueue(dev_, srp::ComputeQueueFamily(ctx_), 0, &queue_);
   vkGetPhysicalDeviceMemoryProperties(phys_, &memprops_);
+  {
+    // Old Adreno drivers (Qualcomm reports 512.<minor>.x; Zenfone 9 AI2202 Adreno 730 0615 hung in the Vulkan UNet /
+    // learned-rejection convs, 2026-12-09; 0800 and 0842 run them fine).
+    VkPhysicalDeviceProperties pr;
+    vkGetPhysicalDeviceProperties(phys_, &pr);
+    vendor_ = pr.vendorID; driver_ = pr.driverVersion;
+    vk_net_unsafe_ = (pr.vendorID == 0x5143 && VK_VERSION_MINOR(pr.driverVersion) < 700) || VulkanNetHangRecorded(vendor_, driver_);
+  }
 
   VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
   pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -229,6 +244,7 @@ Buffer Gpu::importAhwb(void* ahb, size_t bytes) {
 
 void Gpu::free(Buffer& b) {
   if (b.buf == VK_NULL_HANDLE) return;
+  if (hung_) { b = Buffer{}; return; }   // may still be in use by the hung submission: leak
   stats_.live_bytes -= b.bytes;
   for (size_t i = 0; i < noncoherent_.size(); ++i)
     if (noncoherent_[i].buf == b.buf) { noncoherent_.erase(noncoherent_.begin() + long(i)); break; }
@@ -275,6 +291,7 @@ Pipeline Gpu::pipeline(const uint32_t* spv, size_t spv_bytes, uint32_t nbind, ui
 }
 
 void Gpu::destroy(Pipeline& p) {
+  if (hung_) { p = Pipeline{}; return; }
   if (p.pipe) vkDestroyPipeline(dev_, p.pipe, nullptr);
   if (p.layout) vkDestroyPipelineLayout(dev_, p.layout, nullptr);
   if (p.dsl) vkDestroyDescriptorSetLayout(dev_, p.dsl, nullptr);
@@ -312,7 +329,7 @@ VkDescriptorSet Gpu::set(const Pipeline& p, std::initializer_list<const Buffer*>
   return s;
 }
 
-void Gpu::resetSets() { vkResetDescriptorPool(dev_, dpool_, 0); }
+void Gpu::resetSets() { if (!hung_) vkResetDescriptorPool(dev_, dpool_, 0); }
 
 void Gpu::profile(bool on) {
   if (!on || qpool_) return;
@@ -388,6 +405,7 @@ void Gpu::fill(const Buffer& dst, uint32_t value) {
 }
 
 bool Gpu::submit() {
+  if (hung_) { if (recording_) { vkEndCommandBuffer(cmd_); recording_ = false; } last_error = 1000 + int(VK_TIMEOUT); return false; }
   if (!recording_) return true;
   // Host writes before submit are visible (coherent memory + submit is a
   // host->device domain operation); add the device->host barrier for reads.
@@ -415,8 +433,23 @@ bool Gpu::submit() {
   stats_.queue_ms += NowMs() - t_queue;
   if (rs != VK_SUCCESS) { last_error = int(rs); return false; }
   const double t_wait = NowMs();
-  const VkResult rw = vkWaitForFences(dev_, 1, &fence_, VK_TRUE, UINT64_MAX);
+  // Bounded wait (2026-12-09, Zenfone 9 AI2202 Adreno 730 driver 0615): a GPU hang there left this wait blocked
+  // forever (LK-R 160 s+ with no progress, every later merge queued behind it). One submission normally takes
+  // milliseconds; past kHangMs the device counts as hung: submit fails, the merge errors out, and nothing waits on
+  // or frees this device again (free / destroy / ~Gpu leak instead of blocking in the driver).
+  static const double kHangMs = std::getenv("LKRL_HANG_MS") ? std::atof(std::getenv("LKRL_HANG_MS")) : 20000.0;
+  VkResult rw = VK_TIMEOUT;
+  while (rw == VK_TIMEOUT && NowMs() - t_wait < kHangMs) rw = vkWaitForFences(dev_, 1, &fence_, VK_TRUE, 1000000000ULL);
   stats_.wait_ms += NowMs() - t_wait;
+  if (rw == VK_TIMEOUT || rw == VK_ERROR_DEVICE_LOST) {
+    hung_ = true;
+    g_hangs.fetch_add(1);
+    RecordVulkanNetHang(vendor_, driver_);
+#ifdef __ANDROID__
+    __android_log_print(ANDROID_LOG_ERROR, "RawLensLkr", "gpu: submission %s after %.0f ms; device abandoned",
+                        rw == VK_TIMEOUT ? "hung" : "lost", NowMs() - t_wait);
+#endif
+  }
   if (rw != VK_SUCCESS) last_error = 1000 + int(rw);
   const bool ok = rw == VK_SUCCESS;
   const double t_invalidate = NowMs();

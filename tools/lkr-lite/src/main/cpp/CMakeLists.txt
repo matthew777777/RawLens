@@ -34,6 +34,14 @@ foreach(sh ${LKRL_SHADERS})
       VERBATIM)
   list(APPEND LKRL_INCS "${LKRL_GEN}/${sh}.inc")
 endforeach()
+# unet_conv.comp, one output pixel per thread (UNET_SAFE): drivers where the 2 x 2 form hung (Gpu::vkNetUnsafe).
+add_custom_command(
+    OUTPUT "${LKRL_GEN}/unet_conv_safe.inc"
+    COMMAND "${LKRL_GLSLC}" --target-env=vulkan1.1 -fshader-stage=compute -O -mfmt=num -DUNET_SAFE
+            -I "${LKRL_DIR}/shaders" -o "${LKRL_GEN}/unet_conv_safe.inc" "${LKRL_DIR}/shaders/unet_conv.comp"
+    DEPENDS "${LKRL_DIR}/shaders/unet_conv.comp" "${LKRL_DIR}/shaders/lite_common.glsl"
+    VERBATIM)
+list(APPEND LKRL_INCS "${LKRL_GEN}/unet_conv_safe.inc")
 # adj.comp per output scale (ADJ_SCALE): the 1x build needs half the registers of the generic one.
 foreach(sc 1 2)
   add_custom_command(
@@ -129,6 +137,9 @@ if(NOT ANDROID)
   target_link_libraries(lkrl_run PRIVATE lkrl_core)
   add_executable(lkrl_full_run "${LKRL_DIR}/../../../host/lkrl_full_run.cpp")
   target_link_libraries(lkrl_full_run PRIVATE lkrl_core)
+  # Block-CFA research input (--block-raw10): rawr's remosaic for the Bayer view; makes this research binary GPL-3.0.
+  target_sources(lkrl_full_run PRIVATE "${LKRL_DIR}/../../../host/block_view.cpp")
+  target_compile_definitions(lkrl_full_run PRIVATE LKRL_BLOCK_CFA)
   # CLI = app default path: the app's shipped networks (UNet 1x / 2x Vulkan weights, learned rejection). LKRL_APP_MODELS=0 off.
   target_compile_definitions(lkrl_full_run PRIVATE LKRL_APP_MODELS="${LKRL_DIR}/../../../../../app/src/main/assets/models")
   option(LKRL_TORCH_PRIOR "Enable TorchScript prior experiments in the Lite CLI" OFF)
@@ -143,6 +154,17 @@ endif()
 # ---- Android JNI (replaces tools/lkr-pipeline in the app, 2026-11-14) -----------------------
 # Same library name and JNI symbols as LK-R's lkr_jni.cpp, so com.matthew.rawlens.LkrBridge loads
 # LK-R Lite unchanged (System.loadLibrary("lkrpipeline")).
+# Android CLI (2026-12-08): the host lkrl_full_run on the phone (adb push, no app install), for headless timing.
+option(LKRL_ANDROID_CLI "Build lkrl_full_run for Android" OFF)
+if(ANDROID AND LKRL_ANDROID_CLI)
+  add_executable(lkrl_full_run "${LKRL_DIR}/../../../host/lkrl_full_run.cpp")
+  find_library(LKRL_LOG_LIB2 log REQUIRED)
+  target_link_libraries(lkrl_full_run PRIVATE lkrl_core android ${LKRL_LOG_LIB2})
+  target_sources(lkrl_full_run PRIVATE "${LKRL_DIR}/../../../host/block_view.cpp")
+  target_compile_definitions(lkrl_full_run PRIVATE LKRL_BLOCK_CFA)
+  target_compile_definitions(lkrl_full_run PRIVATE LKRL_APP_MODELS="/data/local/tmp/lkrbin/models")
+  set_target_properties(lkrl_full_run PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+endif()
 if(ANDROID)
   add_library(lkrpipeline SHARED lkrl_jni.cpp)
   # Learned per-device noise model (header-only, shared with the wavelet stage and HDR+).

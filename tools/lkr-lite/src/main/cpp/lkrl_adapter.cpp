@@ -377,6 +377,7 @@ bool Solver::solveBegin(const float* frames, int Kall, int h, int w, float* p, c
   lp.debug_prefix = prm.debug_prefix;
   lp.dense_field_path = prm.dense_field_path;
   lp.noise_a = prm.noise_a;
+  lp.unet_gain = prm.unet_gain;
   lp.noise_b = prm.noise_b;
   lp.clip = prm.clip;
   if (!prm.holdout && int(prm.exposure.size()) == K) lp.exposure = prm.exposure;
@@ -528,7 +529,7 @@ bool Solver::solveBegin(const float* frames, int Kall, int h, int w, float* p, c
       const float* const gref = prm.start_ref ? prm.start_ref : frames;
       for (int i = 0; i + 1 < h; i += 2)
         for (int j = 0; j + 1 < w; j += 2) {
-          const float* r0 = frames + size_t(i) * w + j;
+          const float* r0 = gref + size_t(i) * w + j;
           const float* r1 = r0 + w;
           if (!(r0[0] < cl && r0[1] < cl && r1[0] < cl && r1[1] < cl)) continue;
           const size_t q = size_t(i) * prm.s * Ws + size_t(j) * prm.s;
@@ -565,6 +566,11 @@ bool Solver::solveBegin(const float* frames, int Kall, int h, int w, float* p, c
               }
       }
     }
+  }
+  {
+    static const bool lostc = !(std::getenv("LKRL_LOSTC") && std::getenv("LKRL_LOSTC")[0] == '0');
+    if (lostc && unet_on && !lp.dct)
+      LostFrameChroma(z, nscale, prm.s * h, prm.s * w, prm.s, lp.noise_a, lp.noise_b, K);
   }
   if (prm.holdout) {
     const size_t pixels = size_t(h) * w;

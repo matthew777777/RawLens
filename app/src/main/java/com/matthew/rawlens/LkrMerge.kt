@@ -32,6 +32,7 @@ internal object LkrMerge {
         Thread({
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
             try {
+                LkrBridge.nativeSetCacheDir(dir)   // before any NPU compile: the dispatch-link folder (2026-12-08 fix)
                 configureUnet(context)
                 val ms = LkrBridge.nativePrewarm(dir)
                 Log.i(LOG_TAG, "LK-R prewarm: pipelines cached in $ms ms")
@@ -66,7 +67,8 @@ internal object LkrMerge {
             val q = Class.forName("com.matthew.rawlens.QnnRuntime")
             val dir = q.getMethod("readyDir", Context::class.java).invoke(null, context) as String?
             if (dir != null) LkrBridge.nativeSetQnnDir(dir) else q.getMethod("ensureAsync", Context::class.java).invoke(null, context)
-            Log.i(LOG_TAG, "LK-R Hexagon runtime: ${dir ?: "absent"}")
+            val soc = if (android.os.Build.VERSION.SDK_INT >= 31) "${android.os.Build.SOC_MANUFACTURER} ${android.os.Build.SOC_MODEL}" else "?"
+            Log.i(LOG_TAG, "LK-R Hexagon runtime: ${dir ?: "absent"} soc=$soc")
         } catch (_: ClassNotFoundException) {
         } catch (e: ReflectiveOperationException) { Log.w(LOG_TAG, "QnnRuntime: $e") }
         // 2x model lkr_unet.*, 1x model lkr_unet1.* (each scale stays DCT without its model)

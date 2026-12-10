@@ -7,10 +7,27 @@
 // pc.LB = 1: fp16 channel-blocked output for the Vulkan network, else fp32 NHWC 13 (NPU / CPU).
 // pc.mode = 1: the image shifted by (1, 1) (z sampled at -1, edge-clamped): the second pass of the 2-way shift
 // ensemble, whose average cancels the network's 2x2 packing bias (row / column stripes on real bursts).
+// pc.clip = input offset (0.5: UNT1; 0: UNT2 bias-free). pc.tau = 1 / 2: ch 12 x the block's mean per-pixel noise
+// scale ns from the weighted (cov) / plain (cov1) coverage, as the solver's final noise_scale (2: HDR, pc.rpow =
+// hdr_fmax; pc.K frames, pc.dscale coverage scale); 0: constant.
 #include "lite_common.glsl"
 layout(local_size_x = 256) in;
 layout(std430, binding = 0) readonly buffer Z { float z[]; };
 layout(std430, binding = 1) writeonly buffer P { uint p[]; };
+layout(std430, binding = 2) readonly buffer CW { int cw[]; };
+layout(std430, binding = 3) readonly buffer C1 { int c1[]; };
+
+float nsAt(int j, int HW) {
+  float a = float(c1[j]) + float(c1[HW + j]) + float(c1[2 * HW + j]);
+  float b = float(cw[j]) + float(cw[HW + j]) + float(cw[2 * HW + j]);
+  float sk = sqrt(float(pc.K));
+  if (pc.tau > 1.5) {
+    float inf = a > 0.0 ? b * pc.rpow / a : 1.0;
+    return clamp(sqrt(0.8 / max(inf, 1e-3)), 0.3, 2.0 * sk);
+  }
+  float rho = a > 0.0 ? min(b / a, 1.0) : 1.0;
+  return min(sqrt(max(0.8 / max(rho, 1e-3), 1.0)), sk);
+}
 
 void main() {
   int pw = pc.w, n = pc.h * pw;
@@ -21,8 +38,15 @@ void main() {
   for (int c = 0; c < 3; ++c)
     for (int dy = 0; dy < 2; ++dy)
       for (int dx = 0; dx < 2; ++dx)
-        v[c * 4 + dy * 2 + dx] = (sqrt(max(z[c * HW + clamp(2 * y + dy - o, 0, pc.H - 1) * pc.W + clamp(2 * x + dx - o, 0, pc.W - 1)], 0.0)) - 0.5) * 4.0;
-  v[12] = pc.scale; v[13] = 0.0; v[14] = 0.0; v[15] = 0.0;
+        v[c * 4 + dy * 2 + dx] = (sqrt(max(z[c * HW + clamp(2 * y + dy - o, 0, pc.H - 1) * pc.W + clamp(2 * x + dx - o, 0, pc.W - 1)], 0.0)) - pc.clip) * 4.0;
+  float g = 1.0;
+  if (pc.tau > 0.5) {
+    g = 0.0;
+    for (int dy = 0; dy < 2; ++dy)
+      for (int dx = 0; dx < 2; ++dx) g += nsAt(clamp(2 * y + dy - o, 0, pc.H - 1) * pc.W + clamp(2 * x + dx - o, 0, pc.W - 1), HW);
+    g *= 0.25;
+  }
+  v[12] = pc.scale * g; v[13] = 0.0; v[14] = 0.0; v[15] = 0.0;
   if (pc.LB == 1) {   // Vulkan network (unet_conv.comp): fp16, 2 blocks of 8 channels at ((b * n) + i) uvec4
     for (int b = 0; b < 2; ++b)
       for (int q = 0; q < 4; ++q) p[((b * n) + i) * 4 + q] = packHalf2x16(vec2(v[b * 8 + 2 * q], v[b * 8 + 2 * q + 1]));

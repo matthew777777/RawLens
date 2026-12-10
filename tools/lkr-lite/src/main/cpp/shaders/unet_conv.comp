@@ -17,6 +17,18 @@
 // (Y & 1) * 2 + (X & 1)).
 #include "lite_common.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
+// UNET_SAFE (unet_conv_safe.inc, 2026-12-09): one output pixel per thread (8 accumulators, not 2 x 2 x 8), same math
+// and weights; dispatched over W / 8 x H / 8 groups. For GPU drivers where the 2 x 2 form hung (Zenfone 9 Adreno 730
+// driver 0615) or any driver with a recorded hang (Gpu::vkNetUnsafe).
+#ifdef UNET_SAFE
+#define NK 1
+#define STEP 1
+#define OFS(k) ivec2(0)
+#else
+#define NK 4
+#define STEP 2
+#define OFS(k) ivec2((k) & 1, (k) >> 1)
+#endif
 layout(std430, binding = 0) readonly buffer AI { uvec4 ai[]; };
 layout(std430, binding = 1) writeonly buffer AO { uint ao[]; };
 layout(std430, binding = 2) readonly buffer WB { float wb[]; };
@@ -31,19 +43,20 @@ float dot8(uvec4 w, uvec4 v) {
 void main() {
   int cout = pc.LB, g = int(gl_WorkGroupID.z), co0 = g * 8;
   int nbi = (pc.K + 7) / 8, wo = int(pc.clip), bo = int(pc.robk), hw = pc.h * pc.w, fh = int(pc.dscale);
-  ivec2 P0 = ivec2(gl_GlobalInvocationID.xy) * 2;
+  ivec2 P0 = ivec2(gl_GlobalInvocationID.xy) * STEP;
   if (P0.x >= pc.W || P0.y >= pc.H) return;
-  float acc[4][8];
+  float acc[NK][8];
   [[unroll]] for (int j = 0; j < 8; ++j) {
     float b = (co0 + j < cout) ? wb[bo + co0 + j] : 0.0;
-    [[unroll]] for (int k = 0; k < 4; ++k) acc[k][j] = b;
+    [[unroll]] for (int k = 0; k < NK; ++k) acc[k][j] = b;
   }
   if (pc.s == 0) {   // tconv: the 2 x 2 outputs all come from input pixel P0 / 2, tap = output k
     int ip = (P0.y >> 1) * pc.w + (P0.x >> 1);
     for (int b = 0; b < nbi; ++b) {
       uvec4 v = ai[b * hw + ip];
-      [[unroll]] for (int k = 0; k < 4; ++k) {
-        int wi = wo + ((g * 4 + k) * nbi + b) * 8;
+      [[unroll]] for (int k = 0; k < NK; ++k) {
+        int tp = NK == 4 ? k : (P0.y & 1) * 2 + (P0.x & 1);
+        int wi = wo + ((g * 4 + tp) * nbi + b) * 8;
         [[unroll]] for (int j = 0; j < 8; ++j) acc[k][j] += dot8(wq[wi + j], v);
       }
     }
@@ -52,27 +65,27 @@ void main() {
     for (int ti = 0; ti < nt; ++ti) {
       int t = nt == 1 ? 4 : ti;
       int ty = t / 3 - 1, tx = t - (t / 3) * 3 - 1;
-      int ip[4];
-      [[unroll]] for (int k = 0; k < 4; ++k) {
-        int oy = (P0.y + (k >> 1)) * pc.s, iy = oy + ty, ix = (P0.x + (k & 1)) * pc.s + tx;
+      int ip[NK];
+      [[unroll]] for (int k = 0; k < NK; ++k) {
+        int oy = (P0.y + OFS(k).y) * pc.s, iy = oy + ty, ix = (P0.x + OFS(k).x) * pc.s + tx;
         bool out_frame = fh > 0 && (iy / fh) != (oy / fh);   // stacked frames: no taps across a frame border
         ip[k] = (iy < 0 || ix < 0 || iy >= pc.h || ix >= pc.w || out_frame) ? -1 : iy * pc.w + ix;
       }
       int wt = wo + (g * nt + ti) * nbi * 8;
       for (int b = 0; b < nbi; ++b) {
-        uvec4 v[4];
-        [[unroll]] for (int k = 0; k < 4; ++k) v[k] = ip[k] < 0 ? uvec4(0u) : ai[b * hw + ip[k]];
+        uvec4 v[NK];
+        [[unroll]] for (int k = 0; k < NK; ++k) v[k] = ip[k] < 0 ? uvec4(0u) : ai[b * hw + ip[k]];
         [[unroll]] for (int j = 0; j < 8; ++j) {
           uvec4 w = wq[wt + b * 8 + j];
-          [[unroll]] for (int k = 0; k < 4; ++k) acc[k][j] += dot8(w, v[k]);
+          [[unroll]] for (int k = 0; k < NK; ++k) acc[k][j] += dot8(w, v[k]);
         }
       }
     }
   }
   bool out32 = (pc.mode & 4) != 0;
   int HWo = pc.H * pc.W;
-  [[unroll]] for (int k = 0; k < 4; ++k) {
-    int Y = P0.y + (k >> 1), X = P0.x + (k & 1);
+  [[unroll]] for (int k = 0; k < NK; ++k) {
+    int Y = P0.y + OFS(k).y, X = P0.x + OFS(k).x;
     if (Y >= pc.H || X >= pc.W) continue;
     int o = Y * pc.W + X;
     if (out32) {   // fp32 NHWC cout (12 for unet_unpack); mode 16: sigmoid (rejection weights)

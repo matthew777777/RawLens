@@ -57,7 +57,13 @@ class Gpu {
  public:
   Gpu();
   ~Gpu();
-  bool ok() const { return dev_ != VK_NULL_HANDLE; }
+  bool ok() const { return dev_ != VK_NULL_HANDLE && !hung_; }
+  bool hung() const { return hung_; }
+  // unet_conv's 2 x 2 form unsafe here (the solver uses UNET_SAFE): Qualcomm driver < 0700 (Zenfone 9 0615 hung), or a
+  // hang this driver had before (RecordVulkanNetHang).
+  bool vkNetUnsafe() const { return vk_net_unsafe_ || HangCount() > 0; }
+  // GPU hangs seen in this process (any Gpu; the JNI merge retries once on a fresh device after one).
+  static int HangCount();   // a submission timed out or the device was lost (submit)
   // Compiled pipelines are shared by every Gpu of the process; with a file they also survive it
   // (the app passes one in its code cache directory). Call before creating a Gpu.
   static void SetPipelineCacheFile(const std::string& path);
@@ -97,6 +103,9 @@ class Gpu {
  private:
   void barrier();
   srp::Context* ctx_ = nullptr;
+  bool hung_ = false;
+  bool vk_net_unsafe_ = false;
+  uint32_t vendor_ = 0, driver_ = 0;
   VkDevice dev_ = VK_NULL_HANDLE;
   VkPhysicalDevice phys_ = VK_NULL_HANDLE;
   VkQueue queue_ = VK_NULL_HANDLE;
