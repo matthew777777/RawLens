@@ -45,25 +45,72 @@ internal fun MainActivity.wireVideoQuickControls() {
     }
 }
 
-/** Seat the shared profile/crop control beside format; restore its photo position. */
+/** Seats the tiles photo and video share in the current mode's rows. */
 internal fun MainActivity.arrangeQuickControlRows() {
-    val photoRow = findViewById<android.widget.LinearLayout>(R.id.photoCaptureQuickRow)
-    val videoRow = findViewById<android.widget.LinearLayout>(R.id.videoModeQuickRow)
-    val destination = if (isVideoMode) videoRow else photoRow
-    if (releaseQuick.parent !== destination) {
-        (releaseQuick.parent as? android.view.ViewGroup)?.removeView(releaseQuick)
-        destination.addView(releaseQuick, if (isVideoMode) destination.childCount else 1)
+    fun row(id: Int) = findViewById<android.widget.LinearLayout>(id)
+    fun seat(tile: View, row: android.widget.LinearLayout, index: Int) {
+        if (tile.parent === row) return
+        (tile.parent as? android.view.ViewGroup)?.removeView(tile)
+        row.addView(tile, index)
     }
-    (releaseQuick.layoutParams as android.widget.LinearLayout.LayoutParams).apply {
-        marginStart = dp(8)
-        releaseQuick.layoutParams = this
+    if (isVideoMode) {
+        seat(releaseQuick, row(R.id.videoModeQuickRow), 0)
+        seat(findViewById(R.id.lightQuick), row(R.id.videoModeQuickRow), 2)
+        seat(ettrQuick, row(R.id.assistQuickRow), 1)
+    } else {
+        seat(releaseQuick, row(R.id.photoCaptureQuickRow), 2)
+        seat(findViewById(R.id.lightQuick), row(R.id.photoCaptureQuickRow), 3)
+        seat(ettrQuick, row(R.id.photoLookQuickRow), 0)
+    }
+}
+
+/** Quick panel tabs. Each shows exactly two rows per mode, so switching never resizes the panel. */
+internal enum class QuickTab(val tab: Int, val photoRows: List<Int>, val videoRows: List<Int>) {
+    MERGE(R.id.mergeQuickTab, listOf(R.id.photoMergeQuickRow, R.id.photoToneQuickRow), emptyList()),
+    CAPTURE(R.id.captureQuickTab, listOf(R.id.photoCaptureQuickRow, R.id.photoLookQuickRow),
+        listOf(R.id.videoFormatQuickRow, R.id.videoModeQuickRow)),
+    MONITOR(R.id.monitorQuickTab, listOf(R.id.monitorQuickRow, R.id.assistQuickRow),
+        listOf(R.id.monitorQuickRow, R.id.assistQuickRow));
+
+    fun rows(video: Boolean) = if (video) videoRows else photoRows
+}
+
+internal fun MainActivity.wireQuickTabs() {
+    for (tab in QuickTab.entries) findViewById<View>(tab.tab).setOnClickListener {
+        if (isVideoMode) videoQuickTab = tab else photoQuickTab = tab
+        layoutQuickControlRows()
+    }
+}
+
+/** Shows the selected tab's rows; the first visible tile of a row carries no leading gap. */
+internal fun MainActivity.layoutQuickControlRows() {
+    val selected = if (isVideoMode) videoQuickTab else photoQuickTab
+    val shown = selected.rows(isVideoMode)
+    for (tab in QuickTab.entries) findViewById<TextView>(tab.tab).apply {
+        visibility = if (tab.rows(isVideoMode).isEmpty()) View.GONE else View.VISIBLE
+        isSelected = tab == selected
+        setTextColor(getColor(if (isSelected) R.color.accent_dark else R.color.text_primary))
+        if (tab == QuickTab.CAPTURE) setTextIfChanged(if (isVideoMode) "Record" else "Capture")
+    }
+    for (id in QuickTab.entries.flatMap { it.photoRows + it.videoRows }.distinct()) {
+        val row = findViewById<android.view.ViewGroup>(id)
+        row.visibility = if (id in shown) View.VISIBLE else View.GONE
+        var first = true
+        for (i in 0 until row.childCount) {
+            val tile = row.getChildAt(i)
+            if (tile.visibility != View.VISIBLE) continue
+            val params = tile.layoutParams as android.widget.LinearLayout.LayoutParams
+            val start = if (first) 0 else dp(8)
+            if (params.marginStart != start) {
+                params.marginStart = start
+                tile.layoutParams = params
+            }
+            first = false
+        }
     }
 }
 
 internal fun MainActivity.updateVideoQuickControls() {
-    findViewById<View>(R.id.videoModeQuickRow).visibility = if (isVideoMode) View.VISIBLE else View.GONE
-    findViewById<View>(R.id.videoFormatQuickRow).visibility =
-        if (isVideoMode) View.VISIBLE else View.GONE
     val idle = !videoRecording && videoRecorder == null && encodedVideoRecorder == null
     findViewById<View>(R.id.recordingPreviewSleep).visibility = if (isVideoMode) View.VISIBLE else View.GONE
     findViewById<View>(R.id.videoQuickHeading).visibility =

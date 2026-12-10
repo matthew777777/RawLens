@@ -18,7 +18,7 @@ Microphone permission is requested for video sound. Denying it allows silent rec
 
 Use the mode control to select AUTO, PROGRAM, ZSL or MANUAL. Lens buttons switch cameras; only selected lenses appear. The capture-format control chooses which files to save. The preview control chooses how the screen displays the image. Changing the preview does not change the saved file format.
 
-Tap the ISO, shutter, white-balance or focus chip to open its controls. The quick panel provides shortcuts for capture, merge and monitoring options. Some controls are unavailable during a save, a recording or on cameras without the required hardware capability.
+Tap the ISO, shutter, white-balance or focus chip to open its controls. The quick panel has three tabs: Merge (multi-frame and HDR), Capture and Monitor. Tap the format label or FORMAT tile to change what is saved; hold it to switch between JPEG and JXL. Some controls are unavailable during a save, a recording or on cameras without the required hardware capability.
 
 Tap the subject to focus. Move the exposure target to meter another part of the scene. Face-priority AF/AE can follow a face when enabled; an explicit tap target takes priority. Fixed-focus lenses do not offer a focus-distance slider.
 

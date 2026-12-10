@@ -102,14 +102,8 @@ class MainActivity : Activity() {
     internal lateinit var rawExposureOverlay: RawExposureOverlayView
     internal var rawExposureSettings = RawExposureAssistSettings()
     internal lateinit var quickPanel: android.widget.ScrollView
-    private enum class QuickSection(val tab: Int, val panel: Int) {
-        CAPTURE(R.id.captureQuickTab, R.id.photoCaptureQuickRow),
-        MERGE(R.id.mergeQuickTab, R.id.mergeQuickSection),
-        MONITOR(R.id.monitorQuickTab, R.id.monitorQuickSection),
-        TOOLS(R.id.toolsQuickTab, R.id.toolsQuickSection)
-    }
-    private var photoQuickSection = QuickSection.MONITOR
-    private var videoQuickSection = QuickSection.MONITOR
+    internal var photoQuickTab = QuickTab.MERGE
+    internal var videoQuickTab = QuickTab.CAPTURE
 
     internal lateinit var gridQuick: TextView
     internal lateinit var histogramQuick: TextView
@@ -434,20 +428,14 @@ class MainActivity : Activity() {
         histogramView = findViewById(R.id.histogramView)
         waveformView = findViewById(R.id.waveformView)
         quickPanel = findViewById(R.id.quickSettingsPanel)
-        for (section in QuickSection.entries) {
-            findViewById<View>(section.tab).setOnClickListener {
-                if (isVideoMode) videoQuickSection = section else photoQuickSection = section
-                refreshQuickSection()
-                quickPanel.scrollTo(0, 0)
-            }
-        }
+        wireQuickTabs()
         quickPanel.setOnScrollChangeListener { _, _, _, _, _ ->
             if (quickPanel.visibility == View.VISIBLE) armQuickAutoHide()
         }
         for (id in intArrayOf(R.id.gridQuick, R.id.histogramQuick, R.id.aeMeteringQuick,
             R.id.timerQuick, R.id.releaseQuick, R.id.lightQuick, R.id.monoQuick, R.id.portraitQuick,
             R.id.dLightingQuick, R.id.encodedVideoCropQuick, R.id.videoResolutionQuick,
-            R.id.videoFpsQuick, R.id.videoModeQuick)) {
+            R.id.videoFpsQuick, R.id.videoModeQuick, R.id.formatQuick)) {
             findViewById<QuickControlTileView>(id).showsChoice = true
         }
         quickPanel.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
@@ -890,6 +878,11 @@ class MainActivity : Activity() {
         }
         featureTags.setOnClickListener { toggleQuickControls() }
         rawStatusGroup.setOnClickListener { cycleCaptureFormat() }
+        rawStatusGroup.setOnLongClickListener { toggleDevelopedFormat(it); true }
+        findViewById<View>(R.id.formatQuick).apply {
+            setOnClickListener { cycleCaptureFormat() }
+            setOnLongClickListener { toggleDevelopedFormat(it); true }
+        }
         modeButton.setOnClickListener { cycleCaptureExposureMode() }
         modeButton.onStep = ::cycleCaptureExposureMode
     }
@@ -4008,6 +4001,37 @@ class MainActivity : Activity() {
         setStatus(captureStatusLabel())
     }
 
+    /** Hold on the format label, pill or tile: JPEG <-> JXL, keeping the DNG pairing. */
+    internal fun toggleDevelopedFormat(source: View) {
+        if (isVideoMode) return
+        if (!captureFormat.includesJpeg) {
+            setStatus("DNG ONLY • TAP TO ADD ${developedFormat.label}")
+            return
+        }
+        val next = developedFormat.next()
+        if (!controller.setDevelopedFormat(next)) {
+            setStatus("LOCKED • SAVING")
+            return
+        }
+        source.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        developedFormat = next
+        lensPreferences().edit().putString(KEY_DEVELOPED_FORMAT, next.name).apply()
+        refreshCaptureFormatControl()
+        setStatus(captureStatusLabel())
+    }
+
+    private fun refreshFormatTile() {
+        findViewById<TextView>(R.id.formatQuick).apply {
+            setTextIfChanged("FORMAT\n" + when {
+                !captureFormat.includesJpeg -> "DNG"
+                captureFormat.includesDng -> "${developedFormat.token}+DNG"
+                else -> developedFormat.label
+            })
+            contentDescription = "Capture format ${captureBadgeLabel()}. " +
+                "Tap to change format, hold to switch JPEG and JXL."
+        }
+    }
+
     /** Badge-style pairing label: developed container plus DNG when paired. */
     private fun captureBadgeLabel(): String =
         when (redmiRootMode()) {
@@ -4121,6 +4145,7 @@ class MainActivity : Activity() {
     }
 
     internal fun refreshCaptureFormatControl() {
+        refreshFormatTile()
         // Same authority rule as the info labels: in VIDEO mode the badge
         // follows the video format regardless of stills state updates.
         if (isVideoMode) {
@@ -4140,7 +4165,7 @@ class MainActivity : Activity() {
             RawZslState.FALLBACK -> "ZSL unavailable"
         }
         val description =
-            "Capture format ${captureBadgeLabel()}. $zslLabel. Tap to change format. ${rawZslStatus.detail}"
+            "Capture format ${captureBadgeLabel()}. $zslLabel. Tap to change format, hold to switch JPEG and JXL. ${rawZslStatus.detail}"
         rawBadge.contentDescription = description
         rawStatusGroup.contentDescription = description
     }
@@ -4953,23 +4978,6 @@ class MainActivity : Activity() {
         updateQuickControls()
     }
 
-    private fun refreshQuickSection() {
-        val selected = if (isVideoMode) videoQuickSection else photoQuickSection
-        for (section in QuickSection.entries) {
-            val available = section != QuickSection.MERGE || !isVideoMode
-            findViewById<TextView>(section.tab).apply {
-                visibility = if (available) View.VISIBLE else View.GONE
-                isSelected = section == selected
-                setTextColor(getColor(if (isSelected) R.color.accent_dark else R.color.text_primary))
-                if (section == QuickSection.CAPTURE) setTextIfChanged(if (isVideoMode) "Record" else "Capture")
-            }
-            val show = available && section == selected && !(isVideoMode && section == QuickSection.CAPTURE)
-            findViewById<View>(section.panel).visibility = if (show) View.VISIBLE else View.GONE
-        }
-        findViewById<View>(R.id.recordingQuickSection).visibility =
-            if (isVideoMode && selected == QuickSection.CAPTURE) View.VISIBLE else View.GONE
-    }
-
     internal fun updateQuickControls() {
         refreshZslPill()
         if (!::gridQuick.isInitialized || !::levelQuick.isInitialized) return
@@ -5035,10 +5043,6 @@ class MainActivity : Activity() {
             rawZslStatus.bufferedFrames, sharpAvailable, rawZslStatus.mfsrBusy, zsl = zslMode)
         lkrQuick.text = mfsrSettings.quickText(MfsrEngine.LKR, mergeCount,
             rawZslStatus.bufferedFrames, sharpAvailable, rawZslStatus.mfsrBusy, zsl = zslMode)
-        if (mfsrSettings.isOn(MfsrEngine.LKR) && captureRawPixels > 0L) {
-            val resolution = lkrMegapixelLabel(mfsrSettings.lkrFullRes, mfsrSettings.lkrZoom)
-            lkrQuick.append(" · $resolution")
-        }
         lkrQuick.isEnabled = !dualRawEnabled || mfsrSettings.isOn(MfsrEngine.LKR)
         lkrQuick.alpha = if (lkrQuick.isEnabled) 1f else 0.4f
         // FALLBACK describes the current ZSL session, not permanent capability.
@@ -5055,12 +5059,14 @@ class MainActivity : Activity() {
         ettr.isEnabled = ettrAvailable
         ettr.alpha = if (ettrAvailable) 1f else 0.4f
         findViewById<TextView>(R.id.dLightingQuick).apply {
-            visibility = if (!isVideoMode &&
-                (captureExposureMode.usesProgramAe || ettrEnabled)) View.VISIBLE else View.GONE
+            // Dimmed, not hidden, where it does nothing: tiles never change place.
+            val available = captureExposureMode.usesProgramAe || ettrEnabled
+            isEnabled = available
+            alpha = if (available) 1f else 0.4f
             val lighting = jpegOutputSettings().activeDLighting
             text = "D-LIGHTING\n${lighting.label.uppercase(Locale.US)}"
             contentDescription = "Active D-Lighting ${lighting.label}. Tap to cycle Off, Low, Normal, High, Extra High."
-            setQuickTileState(this, lighting != ActiveDLighting.OFF)
+            setQuickTileState(this, available && lighting != ActiveDLighting.OFF)
         }
         findViewById<TextView>(R.id.monoQuick).apply {
             val mono = jpegOutputSettings().mono.mode
@@ -5078,6 +5084,7 @@ class MainActivity : Activity() {
                 ". Tap to cycle Off, f/1.4, f/1.8, f/2.8, f/4."
             setQuickTileState(this, portrait.enabled)
         }
+        refreshFormatTile()
         applyMonoPreview()
         setQuickTileState(grid, gridEnabled)
         setQuickTileState(histogram, histogramEnabled)
@@ -5121,23 +5128,8 @@ class MainActivity : Activity() {
                 "Still flash ${controller.flashStillMode().name.lowercase(Locale.US)}. Tap to cycle Off, On, Auto."
             else "Still flash ${controller.flashStillMode().name.lowercase(Locale.US)}. Tap to cycle Off, On. ${FlashStillPolicy.AUTO_UNAVAILABLE_NOTE}"
         }
-        (stillOnly + listOf(ettr, lightQuick)).map { it.parent as ViewGroup }.distinct().forEach { row ->
-            row.visibility = if ((0 until row.childCount).any { row.getChildAt(it).visibility == View.VISIBLE })
-                View.VISIBLE else View.GONE
-            // First visible tile in a row carries no leading gap.
-            var first = true
-            for (i in 0 until row.childCount) {
-                val tile = row.getChildAt(i)
-                if (tile.visibility != View.VISIBLE) continue
-                (tile.layoutParams as? ViewGroup.MarginLayoutParams)?.let {
-                    val start = if (first) 0 else dp(8)
-                    if (it.marginStart != start) { it.marginStart = start; tile.layoutParams = it }
-                }
-                first = false
-            }
-        }
         updateVideoQuickControls()
-        refreshQuickSection()
+        layoutQuickControlRows()
         refreshFeatureTags(ettrEnabled)
         // Video crop lives on the RELEASE tile in VIDEO mode only; the mode
         // button itself stays photo-only (video is a separate red button).
