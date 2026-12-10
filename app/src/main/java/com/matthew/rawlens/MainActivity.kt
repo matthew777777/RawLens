@@ -834,7 +834,8 @@ class MainActivity : Activity() {
         videoCrop = runCatching {
             VideoCrop.valueOf(lensPreferences().getString(KEY_VIDEO_CROP, null) ?: "")
         }.getOrDefault(VideoCrop.OPEN_GATE)
-        encodedVideoEnabled = lensPreferences().getBoolean(KEY_ENCODED_VIDEO, false)
+        // Encoded Video (MP4) out of the box: plays everywhere; RAW .craw is opt-in.
+        encodedVideoEnabled = lensPreferences().getBoolean(KEY_ENCODED_VIDEO, true)
         // The audio line lives inside the stats box now: tap the box to mute.
         videoDebugOverlay.isClickable = true
         videoDebugOverlay.isFocusable = true
@@ -2647,6 +2648,18 @@ class MainActivity : Activity() {
      * viewfinder while the camera thread records. Safe because the shared
      * native Vulkan context is mutex-serialized across the two threads.
      */
+    /** Restart an Encoded Video take after the previous one finished stopping (200 ms polls). */
+    private fun restartEncodedVideoWhenIdle(withAudio: Boolean, attemptsLeft: Int) {
+        window.decorView.postDelayed({
+            when {
+                isFinishing || isDestroyed -> Unit
+                videoRecording || encodedVideoRecorder != null ->
+                    if (attemptsLeft > 0) restartEncodedVideoWhenIdle(withAudio, attemptsLeft - 1)
+                else -> doStartEncodedVideo(withAudio)
+            }
+        }, 200L)
+    }
+
     private fun doStartEncodedVideo(withAudio: Boolean) {
         val manager = getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
         val cameraId = videoCameraInfo(manager)?.first ?: run {
@@ -2693,13 +2706,16 @@ class MainActivity : Activity() {
             vibrance = encodedVideoVibrancePref()
             brilliance = encodedVideoBrilliancePref()
             orientationHintDegrees = runCatching {
-                val chars = manager.getCameraCharacteristics(cameraId)
+                // Lens rows can be "logical/physical" identities that Camera2 itself cannot look up.
+                val chars = requireNotNull(resolveVideoCameraRoute(manager, cameraId)) {
+                    "Video camera route $cameraId is unavailable"
+                }.characteristics
                 CaptureOrientation.degrees(
                     chars.get(android.hardware.camera2.CameraCharacteristics.SENSOR_ORIENTATION) ?: 0,
                     deviceOrientationDegrees,
                     chars.get(android.hardware.camera2.CameraCharacteristics.LENS_FACING) == android.hardware.camera2.CameraCharacteristics.LENS_FACING_FRONT
                 )
-            }.getOrDefault(0)
+            }.onFailure { Log.w(LOG_TAG, "Video rotation unknown for camera $cameraId", it) }.getOrDefault(0)
             fps = encodedVideoFpsPref()
             val res = encodedVideoResPref()
             width = res.width
@@ -2733,7 +2749,15 @@ class MainActivity : Activity() {
         recorder.onRecordingError = { message -> runOnUiThread {
             if (videoRecording && encodedVideoRecorder === recorder) {
                 stopVideoRecording()
-                setStatus("RECORDING STOPPED • $message")
+                if (recorder.hevc10FellBack) {
+                    // 10-bit HEVC died before its first frame (ASUS AI2202
+                    // c2.qti.hevc): the quirk is stored, so a restart records
+                    // 8-bit. Restart once the stop has fully finished.
+                    setStatus("HEVC 10-BIT FAILED • RESTARTING IN 8-BIT")
+                    restartEncodedVideoWhenIdle(withAudio, attemptsLeft = 25)
+                } else {
+                    setStatus("RECORDING STOPPED • $message")
+                }
             }
         } }
         // Take monitor: overlay the encode pixels (aspect-fit)
@@ -3318,28 +3342,62 @@ class MainActivity : Activity() {
     internal fun encodedVideoBrilliancePref(): Float =
         lensPreferences().getFloat(KEY_ENCODED_VIDEO_BRILLIANCE, 0f).coerceIn(-1f, 1f)
 
-    /** Persisted Encoded Video frame rate: 24, 30 or 60, 30 out of the box. Any
-     * other stored value heals to 30. Applies to the next take (encoder
-     * format + AE range are fixed at take start). */
-    internal fun encodedVideoFpsPref(): Int =
-        lensPreferences().getInt(KEY_ENCODED_VIDEO_FPS, EncodedVideoProbe.FPS).takeIf { it in listOf(24,30,60) } ?: 30
+    /** True when the active lens can run a fixed 60,60 AE range (or the Lapis 60 fps mode). */
+    internal fun lensSupports60Fps(): Boolean =
+        redmiRootMode() == LapisRootProfile.Mode.VIDEO60 ||
+            controller.vendorRawPreviewFpsRanges().any { it.first == 60 && it.last == 60 }
+
+    /** Frame rates the video FPS choice offers on this lens: 60 only with AE 60,60. */
+    internal fun videoFpsChoices(): List<Int> = if (lensSupports60Fps()) listOf(24, 30, 60) else listOf(24, 30)
+
+    /**
+     * One frame rate for RAW and Encoded Video: the active lens's AE rate (the same
+     * per-lens value RAW video uses). 24/30/60 only; 60 heals to 30 on a lens without
+     * AE 60,60, and "Default" reads as 30.
+     */
+    internal fun encodedVideoFpsPref(): Int {
+        val fps = rawVideoFpsPref()
+        return if (fps in videoFpsChoices()) fps else EncodedVideoProbe.FPS
+    }
+
+    private val reopenForFps = Runnable { if (::controller.isInitialized) controller.reopenCamera() }
 
     /** Steps the shared video frame rate and sets the lens AE range to match. */
     internal fun cycleEncodedVideoFps() {
-        if (videoRecording) return
-        val rates=listOf(24,30,60)
-        val next = rates[(rates.indexOf(encodedVideoFpsPref())+1)%rates.size]
-        lensPreferences().edit().putInt(KEY_ENCODED_VIDEO_FPS, next).apply()
+        if (videoRecording || videoRecorder != null || encodedVideoRecorder != null) return
+        val cameraId = controller.activeSettingsKey() ?: return
+        val rates = videoFpsChoices()
+        val next = rates[(rates.indexOf(encodedVideoFpsPref()) + 1) % rates.size]
+        try {
+            vendorKeyStore.update(cameraId) { it.copy(rawPreviewFps = next) }
+            if (redmiRootMode() == LapisRootProfile.Mode.VIDEO60)
+                LapisRootProfile.preferences(this).edit().putInt("video_fps", next).apply()
+        } catch (failure: Exception) {
+            setStatus("FRAME RATE NOT SAVED: ${failure.message.orEmpty()}")
+            return
+        }
         refreshVideoAudioDescription()
         refreshVideoSensorInfo()
         updateQuickControls()
-        setStatus("ENCODED VIDEO ${next}FPS — NEXT TAKE")
+        // The AE range is a session setting: reopen once after the last step.
+        window.decorView.removeCallbacks(reopenForFps)
+        window.decorView.postDelayed(reopenForFps, 250L)
+        setStatus(if (lensSupports60Fps()) "VIDEO ${next}FPS" else "VIDEO ${next}FPS • THIS LENS MAX 30FPS")
     }
 
     /** Persisted Encoded Video encode size: 1080p out of the box (RAWR parity:
      * the widest-supported rung), 1440p/4K opt-in. Applies to the next take. */
-    internal fun encodedVideoResPref(): EncodedVideoProbe.EncodeSize =
-        EncodedVideoProbe.encodeSizeForRes(lensPreferences().getString(KEY_ENCODED_VIDEO_RES, null))
+    internal fun encodedVideoResPref(): EncodedVideoProbe.EncodeSize {
+        val saved = lensPreferences().getString(KEY_ENCODED_VIDEO_RES, null)
+        if (saved != null) return EncodedVideoProbe.encodeSizeForRes(saved)
+        // Out of the box: 4K when the phone's encoder handles 4K at this frame rate,
+        // else 1080p. The recorder still steps down the ladder if a take can't start.
+        val fps = encodedVideoFpsPref()
+        val uhd = runCatching {
+            EncodedVideoProbe.supportsMain10At(3840, 2160, fps) || EncodedVideoProbe.supportsMain8At(3840, 2160, fps)
+        }.getOrDefault(false)
+        return EncodedVideoProbe.encodeSizeForRes(if (uhd) "UHD4K" else null)
+    }
 
     internal fun cycleEncodedVideoRes() {
         if (videoRecording) return
@@ -3593,7 +3651,10 @@ class MainActivity : Activity() {
         // shows); fall back to the first RAW-capable back camera.
         val selected = runCatching { controller.lensOptions().firstOrNull { it.selected }?.cameraId }
             .getOrNull()
-        val ids = (listOfNotNull(selected) + runCatching { manager.cameraIdList.toList() }
+        // Same open ID as the photo session: a refused logical route already fell
+        // back to its direct physical sensor there (Poco F7 RAW video -38).
+        val direct = selected?.let { runCatching { controller.directPhysicalOpenIdFor(it) }.getOrNull() }
+        val ids = (listOfNotNull(direct, selected) + runCatching { manager.cameraIdList.toList() }
             .getOrDefault(emptyList())).distinct()
         for (id in ids) {
             val chars = resolveVideoCameraRoute(manager, id)?.characteristics ?: continue

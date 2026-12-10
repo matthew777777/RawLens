@@ -134,7 +134,7 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
             }
             refresh()
             setOnClickListener {
-                p.kit.pickByStepping("Frame rate", listOf("24FPS", "30FPS", "60FPS"),
+                p.kit.pickByStepping("Frame rate", videoFpsChoices().map { "${it}FPS" },
                     { "${encodedVideoFpsPref()}FPS" }, { cycleEncodedVideoFps() }) { refresh() }
             }
         })
@@ -166,13 +166,17 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
         })
         content.addView(Button(this).apply {
             fun refresh() {
-                text = "HEVC bit depth: ${videoBitDepthPref()}-bit"
+                text = "HEVC bit depth: ${videoBitDepthPref()}-bit" +
+                    if (videoBitDepthPref() == 10 && EncodedVideoRecorder.Hevc10Quirk.hevc10Broken(this@apply.context))
+                        " (8-bit used: 10-bit failed on this phone)" else ""
             }
             refresh()
             setOnClickListener {
                 p.kit.choose("HEVC bit depth", listOf("10-bit", "8-bit"),
                     if (videoBitDepthPref() == 8) "8-bit" else "10-bit", { it }) { next ->
                     lensPreferences().edit().putInt(KEY_VIDEO_BIT_DEPTH, if (next == "8-bit") 8 else 10).apply()
+                    // Picking 10-bit again = try it again (forget the learned failure).
+                    if (next == "10-bit") EncodedVideoRecorder.Hevc10Quirk.clearHevc10Broken(this@apply.context)
                     refresh()
                     setStatus("HEVC BIT DEPTH • $next — NEXT TAKE")
                 }

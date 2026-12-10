@@ -593,6 +593,11 @@ class EncodedVideoRecorder internal constructor(
     private val queuedPtsLock = Any()
     @Volatile private var true10Bit = false
     private val outBufs = AtomicInteger(0)
+    /** MediaCodec name of the current HEVC take (quirk memory key). */
+    @Volatile private var activeCodecName = ""
+    /** Set when this take failed as 10-bit HEVC and marked the device: the caller restarts in 8-bit. */
+    @Volatile var hevc10FellBack = false
+        private set
     private val outBytes = AtomicLong(0)
     /**
      * First muxed video sample time (elapsedRealtimeNanos): the output-fps
@@ -611,6 +616,24 @@ class EncodedVideoRecorder internal constructor(
     private fun recordingBytes(): Long = runCatching {
         directOutput?.bytes() ?: outputFile?.length() ?: 0L
     }.getOrDefault(0L)
+
+    /** Per-device memory of an HEVC encoder that cannot take 10-bit input. */
+    object Hevc10Quirk {
+        private const val QUIRK_PREFS = "encoded_video_quirks"
+        private const val KEY_HEVC10_BROKEN = "hevc10_broken_codec"
+        fun hevc10BrokenCodec(ctx: android.content.Context): String? =
+            ctx.getSharedPreferences(QUIRK_PREFS, android.content.Context.MODE_PRIVATE)
+                .getString(KEY_HEVC10_BROKEN, null)
+        fun hevc10Broken(ctx: android.content.Context): Boolean = hevc10BrokenCodec(ctx) != null
+        fun markHevc10Broken(ctx: android.content.Context, codec: String) {
+            ctx.getSharedPreferences(QUIRK_PREFS, android.content.Context.MODE_PRIVATE)
+                .edit().putString(KEY_HEVC10_BROKEN, codec.ifBlank { "unknown" }).apply()
+        }
+        fun clearHevc10Broken(ctx: android.content.Context) {
+            ctx.getSharedPreferences(QUIRK_PREFS, android.content.Context.MODE_PRIVATE)
+                .edit().remove(KEY_HEVC10_BROKEN).apply()
+        }
+    }
 
     private fun failRecording(error: Exception) {
         if (!recordingErrorSent.compareAndSet(false, true)) return
@@ -1035,8 +1058,11 @@ class EncodedVideoRecorder internal constructor(
         var inputMode = EncodedVideoProbe.EncoderInputMode.DIRECT_P010
         var encoderStarted = false
         val avc = videoCodec == VideoCodec.H264
-        val want8 = avc || force8Bit
-        if (want8) tried += "user chose ${if (avc) "H.264" else "HEVC"} 8-bit"
+        val sdrProfile = sessionProfile in listOf(EncodedVideoProfile.BT709, EncodedVideoProfile.ACES)
+        val learned8 = !avc && !force8Bit && sdrProfile && Hevc10Quirk.hevc10Broken(appContext)
+        val want8 = avc || force8Bit || learned8
+        if (learned8) Log.w(TAG, "HEVC 10-bit failed on this device before (${Hevc10Quirk.hevc10BrokenCodec(appContext)}); recording 8-bit")
+        if (want8) tried += if (learned8) "HEVC 10-bit known broken" else "user chose ${if (avc) "H.264" else "HEVC"} 8-bit"
         for (candidate in if (want8) emptyList() else EncodedVideoProbe.encodeCandidates(width, height)) {
             val cw = candidate.width
             val ch = candidate.height
@@ -1200,7 +1226,7 @@ class EncodedVideoRecorder internal constructor(
                     sdrQuad = GlBlit.encoderQuadBuffer()
                     pusher.unbind()
                     for (s in slots) {
-                        s.rgb8 = HardwareBufferRef.createRgba8(cw, ch)
+                        s.rgb8 = HardwareBufferRef.createRgba8Any(cw, ch)
                     }
                     val rgb8spv = appContext.assets.open("shaders/vf/vf_p010torgb8.spv")
                         .use { it.readBytes() }
@@ -1239,7 +1265,7 @@ class EncodedVideoRecorder internal constructor(
         val encoder = mc ?: error(
             "no ${if (want8) (if (avc) "H.264" else "HEVC Main") else "HEVC Main10"} encoder for ${width}x${height}@${fps}fps " +
                 "(tried ${tried.joinToString("; ")})" +
-                if (EncodedVideoProbe.supportsMain8At(width, height, fps))
+                if (!want8 && EncodedVideoProbe.supportsMain8At(width, height, fps))
                     "; 8-bit SDR encoder present but this take needs 10-bit (${sessionProfile.name})"
                 else ""
         )
@@ -1249,6 +1275,7 @@ class EncodedVideoRecorder internal constructor(
             "delivery=${if (gpuWriterMode) "gpu-storage" else if (eightBitMode) "egl" else "plane-copy"} " +
             "nativeLayoutAllowed=${EncodedVideoProbe.gpuWriterStorageLayoutSupported(codecName)}")
         codec = encoder
+        activeCodecName = codecName
         val target = outputProfile.targetColors()
             .copy(width = width, height = height, fps = fps, bitrate = bitrate)
         val inputLabel = when {
@@ -2666,7 +2693,7 @@ class EncodedVideoRecorder internal constructor(
             submit(staging.buffer)
         }
 
-    /** Existing independent MHC fallback. */
+    /** processFrame branch: fused MHC+grade, one dispatch (the record path). Returns the final sync fd, or null on a counted drop. */
     private fun submitFused(f: FrameSubmit): Int? {
         val hb = f.hb; val p010Buf = f.p010Buf; val crop = f.crop; val pitch = f.pitch
         val levels = f.levels; val white = f.white; val result = f.result; val strides = f.strides
@@ -3645,6 +3672,15 @@ class EncodedVideoRecorder internal constructor(
                 mc.dequeueOutputBuffer(info, 10_000)
             } catch (e: Exception) {
                 Log.w(TAG, "drain dequeue failed: ${e.message}")
+                // 10-bit HEVC that dies before any output (ASUS AI2202
+                // c2.qti.hevc: P010 refused at start, ImageWriter P010 crashes
+                // on the first frame): remember it so later takes go 8-bit.
+                if (!eightBitMode && outBufs.get() == 0) {
+                    Hevc10Quirk.markHevc10Broken(appContext, activeCodecName)
+                    hevc10FellBack = true
+                    failRecording(IllegalStateException(
+                        "This phone's HEVC encoder failed on 10-bit; next take records 8-bit HEVC"))
+                }
                 break
             }
             when {
@@ -4195,6 +4231,18 @@ internal class HardwareBufferRef(val buffer: android.hardware.HardwareBuffer) {
         private val RGBA8_DISPLAY_USAGE =
             android.hardware.HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or
                 android.hardware.HardwareBuffer.USAGE_GPU_COLOR_OUTPUT
+
+        /**
+         * RGBA8 buffer, retrying without USAGE_GPU_DATA_BUFFER when gralloc
+         * refuses it (pre-4.1 gralloc, ASUS AI2202: 8-bit HEVC never started).
+         * The rgb8 convert imports it as a storage image, so plain display usage works.
+         */
+        fun createRgba8Any(w: Int, h: Int): HardwareBufferRef = try {
+            createRgba8(w, h)
+        } catch (e: IllegalArgumentException) {
+            Log.i("EncodedVideo", "RGBA8 ${w}x$h without GPU_DATA_BUFFER (${e.message})")
+            createRgba8(w, h, directStorage = false)
+        }
 
         fun createRgba8(w: Int, h: Int, directStorage: Boolean = true): HardwareBufferRef {
             val usage = if (directStorage) {
