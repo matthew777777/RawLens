@@ -139,6 +139,47 @@ internal object EncodedVideoColor {
         return FloatArray(9) { i -> values[i].toFloat() }
     }
 
+    /** Largest allowed max/min channel ratio of a developed white (1.25 = a third of a stop). */
+    private const val MAX_WHITE_SPREAD = 1.25f
+
+    private fun isGrey(r: Float, g: Float, b: Float): Boolean {
+        val lo = minOf(r, g, b)
+        val hi = maxOf(r, g, b)
+        return lo.isFinite() && hi.isFinite() && lo > 0f && hi / lo <= MAX_WHITE_SPREAD
+    }
+
+    /**
+     * False when a live HAL transform (row-major [ccm]) already contains white
+     * balance, so applying [gains] as well would balance the frame twice.
+     *
+     * Camera2 applies the gains first and the transform second: a correct
+     * transform keeps white white, so every row sums to about 1. Poco F7 clips
+     * 2026-12-09 (main sensor opened by its physical ID): white came out at
+     * R:G:B 1.4:1:3.8 in midtones and at RAW clip alike, i.e. the row sums.
+     *
+     * A HAL that reports unity gains and balances in the transform is valid, as
+     * is any pair that still renders its own [neutral] grey: both are kept.
+     */
+    fun liveCcmUsable(ccm: FloatArray, gains: FloatArray, neutral: FloatArray?): Boolean {
+        if (ccm.size != 9 || ccm.any { !it.isFinite() }) return false
+        fun grey(w: FloatArray): Boolean {
+            val o = FloatArray(3) { ccm[it * 3] * w[0] + ccm[it * 3 + 1] * w[1] + ccm[it * 3 + 2] * w[2] }
+            return isGrey(o[0], o[1], o[2])
+        }
+        if (grey(floatArrayOf(1f, 1f, 1f))) return true
+        if ((0..2).all { kotlin.math.abs(gains[it] - 1f) < 1e-3f }) return true
+        return neutral != null && neutral.size == 3 && neutral.all { it.isFinite() && it > 0f } &&
+            grey(FloatArray(3) { gains[it] * neutral[it] })
+    }
+
+    /** Scales each row of [ccm] to sum to 1 (white stays white); null when a row cannot be scaled. */
+    fun whitePreserving(ccm: FloatArray): FloatArray? {
+        if (ccm.size != 9) return null
+        val sums = FloatArray(3) { ccm[it * 3] + ccm[it * 3 + 1] + ccm[it * 3 + 2] }
+        if (sums.any { !it.isFinite() || it < 1e-3f }) return null
+        return FloatArray(9) { ccm[it] / sums[it / 3] }
+    }
+
     /**
      * DNG inverse-CCT blend factor: 1.0 at temp1, 0.0 at temp2, clamped to
      * [0, 1] so out-of-span CCTs pin to the nearest anchor instead of
