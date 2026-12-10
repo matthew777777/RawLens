@@ -1,0 +1,9 @@
+RawLens 2.4.69
+- Night mode with motion-based shutter times
+- Learned exposure and learned white balance
+- CRAW Dense: smaller lossless RAW video
+- LK-R merges original Quad samples; KernelNet for 2x
+- New Photo / Video / Night switcher, info pills, WB presets
+- Photo frames, Galaxy S26 Ultra and Find X9 Ultra lenses
+- Less memory for HDR+ and MFSR, smaller 50 MP DNGs
+- Fixes: OnePlus 13, Zenfone 9, Xiaomi 14T Pro, upside-down 8-bit video
