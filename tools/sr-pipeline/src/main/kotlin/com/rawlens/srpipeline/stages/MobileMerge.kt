@@ -599,7 +599,18 @@ internal class MobileMerge(
     private fun holeAdd(flow: FloatArray?) {
         val t = ftx * fty
         for (i in 0 until t) {
-            val fx = flow?.get(2 * i) ?: 0f; val fy = flow?.get(2 * i + 1) ?: 0f
+            var fx = 0f; var fy = 0f
+            // The motion the merge samples with at the tile centre (its cubic B-spline over the tiles), not the tile's own.
+            if (flow != null) {
+                if (VulkanPipeline.blendFloorSmooth) {
+                    val tx = i % ftx; val ty = i / ftx
+                    for (dy in -1..1) for (dx in -1..1) {
+                        val k = 2 * ((ty + dy).coerceIn(0, fty - 1) * ftx + (tx + dx).coerceIn(0, ftx - 1))
+                        val g = (if (dx == 0) 4f else 1f) * (if (dy == 0) 4f else 1f) / 36f
+                        fx += g * flow[k]; fy += g * flow[k + 1]
+                    }
+                } else { fx = flow[2 * i]; fy = flow[2 * i + 1] }
+            }
             for (q in 0 until HOLE_PROBES) {
                 val dx = ((q % 16) + 0.5f) / 8f - fx; val dy = ((q / 16) + 0.5f) / 8f - fy
                 val u = (dx + dy) / 2f; val v = (dx - dy) / 2f
@@ -621,8 +632,16 @@ internal class MobileMerge(
             out[i] = x * x * (3f - 2f * x)
         }
         floorMap[slot].duplicate().order(ByteOrder.nativeOrder()).asFloatBuffer().put(out)
-        run2d("blend_floor", longArrayOf(knCov, blendCopy, floorRes[slot], coverage), longArrayOf(STORAGE, STORAGE, ftx.toLong() * fty, n),
-            push(0 to knXw, 1 to knXh, 2 to ftx, 3 to fty, 4 to tile, 5 to 2 * knS0, 6 to mode, 7 to gw, 8 to gh), knXw, knXh)
+        blendFloorPass(slot, mode)
+    }
+    /** blend_floor.comp: [mode] 0 saves the learned blend + structure gate, 1 / 2 apply the floor. */
+    private fun blendFloorPass(slot: Int, mode: Int) {
+        val gate = VulkanPipeline.blendFloorGate
+        run2d("blend_floor", longArrayOf(knCov, blendCopy, floorRes[slot], coverage, refImg, lutRes),
+            longArrayOf(STORAGE, STORAGE, ftx.toLong() * fty, n, SAMPLED, 2L * lutN),
+            push(0 to knXw, 1 to knXh, 2 to ftx, 3 to fty, 4 to tile, 5 to 2 * knS0, 6 to mode, 7 to gw, 8 to gh,
+                9 to (if (gate != null && rp.noiseCorrection) lutN else 0), 10 to (gate?.get(0) ?: 0f), 11 to (gate?.get(1) ?: 0f),
+                12 to (if (VulkanPipeline.blendFloorSmooth) 1 else 0)), knXw, knXh)
     }
     private val knN = gw.toLong() * gh
     /** Banded run: 384 written rows + 32-row halo each side (receptive field ~22 half-res rows); scratch ~12.5 floats x gw x
@@ -976,8 +995,7 @@ internal class MobileMerge(
                 knDump("kn_cov")
                 if (blendFloor) {
                     holeAdd(null)
-                    run2d("blend_floor", longArrayOf(knCov, blendCopy, floorRes[0], coverage), longArrayOf(STORAGE, STORAGE, ftx.toLong() * fty, n),
-                        push(0 to knXw, 1 to knXh, 2 to ftx, 3 to fty, 4 to tile, 5 to 2 * knS0, 6 to 0, 7 to gw, 8 to gh), knXw, knXh)
+                    blendFloorPass(0, 0)
                 }
             }
             if (rp.s3) run2d("ref_hf", longArrayOf(refImg, hfImg), longArrayOf(SAMPLED, STORAGE),
