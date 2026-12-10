@@ -36,7 +36,7 @@ See the [README](../README.md) for a quick start and [current repository state](
 
 ### Video
 
-- **RAW Video** in the `.craw` (Cinematic RAW Studio) container: lossless predictive codecs (CRAW Live default: codec 3; CRAW Live v1 — Legacy: codec 2; CRAW Balanced/Rice: codec 1), mandatory chunk CRC32C with optional RAW-frame CRC, crash-recoverable streaming, PCM16 audio, gyro/accelerometer in Android axes, rolling-shutter skew, lens-shading maps (LSHD chunk) and a seek index. Float audio is supported by the format, not current capture. See the [CRAW evidence and reproducible JPEG XL comparison](https://github.com/matthew777777/CinematicRAWStudio-Spec/blob/main/BENCHMARKS.md); isolated codec throughput is separate from sustained camera recording.
+- **RAW Video** in the `.craw` (Cinematic RAW Studio) container: lossless predictive codecs (CRAW Live default: codec 3; CRAW Live v1 — Legacy: codec 2; CRAW Balanced/Rice: codec 1; CRAW Dense, smallest files: codec 5), mandatory chunk CRC32C with optional RAW-frame CRC, crash-recoverable streaming, PCM16 audio, gyro/accelerometer in Android axes, rolling-shutter skew, lens-shading maps (LSHD chunk) and a seek index. Float audio is supported by the format, not current capture. See the [CRAW evidence and reproducible JPEG XL comparison](https://github.com/matthew777777/CinematicRAWStudio-Spec/blob/main/BENCHMARKS.md); isolated codec throughput is separate from sustained camera recording.
 - Optional half-resolution binning recorded as demosaiced RGB (best) or CFA (cheap)
 - **Encoded Video** with Rec.709, Sony-exact **S-Gamut3.Cine / S-Log3**, HLG and ACES (BakingLab fit) profiles; MHC (default) or super-pixel demosaic; the former video RCD backend has been removed
 - User `.cube` LUT library (up to 16 imports, `LUT_3D_SIZE` 16–65) for S-Log3 monitoring during a take, optionally baked into the recording as SDR Rec.709 (`_LUT709`)
@@ -96,6 +96,12 @@ A user guide lives in [docs/user-guide/user-guide.md](../docs/user-guide/user-gu
 | 2 | **CRAW Live v1 — Legacy** | CRAW-Live, CRAW-Live v1, Live v1 |
 | 3 | **CRAW Live** | CRAW-Live v2, Live v2 |
 | 4 | **CRAW Compact — Offline** | CRAW-Compact, Desktop Compact |
+| 5 | **CRAW Dense** | — |
+| 6 | **CRAW Live VL — Visually Lossless** (lossy; not offered for recording) | — |
+
+The app reads this list from the vendored library (`craw::kCodecs`), so the
+recording menu follows `tools/sync_craw.sh`; `CrawWriter.recordingCodecs` leaves
+out codecs 4 and 6.
 
 These are display names. Codec IDs, encoded bytes, saved numeric preferences
 and legacy metadata strings retain their existing meanings. Existing recordings

@@ -379,15 +379,20 @@ set(CRAW_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/craw")
 include("${CMAKE_CURRENT_SOURCE_DIR}/craw_fd_writer.cmake")
 add_library(rawLensCraw SHARED
     ${CRAW_DIR}/encoder/src/Encoder.cpp
+    ${CRAW_DIR}/encoder/src/Noise.cpp
+    ${CRAW_DIR}/encoder/src/Dense.cpp
     ${CMAKE_CURRENT_BINARY_DIR}/craw-fd/src/Writer.cpp
     craw_writer_jni.cpp)
 target_include_directories(rawLensCraw PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/craw-fd/include"
     "${CRAW_DIR}/encoder/include" "${CRAW_DIR}/encoder/src")
 add_library(rawLensCrawReader SHARED
     ${CRAW_DIR}/decoder/src/Decoder.cpp
+    ${CRAW_DIR}/decoder/src/Dense.cpp
     ${CRAW_DIR}/decoder/src/Reader.cpp
     craw_reader_jni.cpp)
 target_include_directories(rawLensCrawReader PRIVATE "${CRAW_DIR}/decoder/include")
+# As upstream: no fused multiply-add in the weight fit, so every build writes the same bytes.
+set_source_files_properties(${CRAW_DIR}/encoder/src/Dense.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 foreach(craw_lib rawLensCraw rawLensCrawReader)
     set_target_properties(${craw_lib} PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
     target_compile_options(${craw_lib} PRIVATE -O3)

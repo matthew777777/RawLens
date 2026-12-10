@@ -53,6 +53,7 @@ class CrawRoundTripDeviceTest {
         val frames = args.getString("crawFrames")?.toInt() ?: 60
         val workers = args.getString("crawWorkers")?.toInt() ?: 4
         val minMpix = args.getString("crawMinMpix")?.toDouble() ?: 374.0
+        val codec = args.getString("crawCodec")?.toInt() ?: CrawWriter.CODEC_FAST
         val sources = List(4) { syntheticFrame(width, height, bits, it) }
         val file = File(context.cacheDir, "craw-roundtrip.craw").apply { delete() }
 
@@ -73,7 +74,7 @@ class CrawRoundTripDeviceTest {
                     val src = sources[i % sources.size].duplicate()
                     val dst = buffers.take().apply { clear() }
                     val n = CrawWriter.encodeFrame(src, src.capacity(), width, height, width * 2,
-                        0, height, dst, false, 0, bits)
+                        0, height, dst, false, 0, bits, codec)
                     dst.flip()
                     check(dst.remaining() == n)
                     dst
@@ -210,11 +211,11 @@ class CrawRoundTripDeviceTest {
         }
     }
 
-    private fun encodeDecodeBinned(src: ByteBuffer, width: Int, height: Int, cfa: Int, rgb: Boolean = true): IntArray {
+    private fun encodeDecodeBinned(src: ByteBuffer, width: Int, height: Int, cfa: Int, rgb: Boolean = true, codec: Int = CrawWriter.CODEC_LIVE): IntArray {
         val file = File(context.cacheDir, "craw-binned.craw").apply { delete() }
         val handle = CrawWriter.open(file.absolutePath, "{}")
         val dst = ByteBuffer.allocateDirect(CrawFormat.payloadBound(width, height))
-        val n = CrawWriter.encodeFrame(src, src.capacity(), width, height, width * 2, 0, height, dst, true, cfa, 10, CrawWriter.CODEC_LIVE, rgb)
+        val n = CrawWriter.encodeFrame(src, src.capacity(), width, height, width * 2, 0, height, dst, true, cfa, 10, codec, rgb)
         dst.flip()
         CrawWriter.writeFrame(handle, dst, n, 1L, "{}")
         CrawWriter.close(handle)
@@ -228,6 +229,40 @@ class CrawRoundTripDeviceTest {
         } finally {
             CrawReader.closeReader(reader)
             file.delete()
+        }
+    }
+
+    @Test fun everyRecordingCodecIsListedAndLossless() {
+        assumeTrue("craw libraries unavailable", CrawWriter.available && CrawReader.available)
+        assertEquals(listOf(3, 1, 2, 5), CrawWriter.recordingCodecs)
+        assertEquals("CRAW Dense", CrawWriter.codecDisplayName(5))
+        assertEquals(CrawWriter.CODEC_LIVE, CrawWriter.normalizeCodec(4))
+        val width = 1024
+        val height = 768
+        val src = syntheticFrame(width, height, 10, 3)
+        val shorts = ShortArray(width * height).also { src.duplicate().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(it) }
+        for (codec in CrawWriter.recordingCodecs) {
+            val file = File(context.cacheDir, "craw-codec.craw").apply { delete() }
+            val handle = CrawWriter.open(file.absolutePath, "{}")
+            val dst = ByteBuffer.allocateDirect(CrawFormat.payloadBound(width, height))
+            val n = CrawWriter.encodeFrame(src, src.capacity(), width, height, width * 2, 0, height, dst, false, 0, 10, codec)
+            assertEquals("payload codec ID", codec, dst.get(0).toInt())
+            dst.flip()
+            CrawWriter.writeFrame(handle, dst, n, 1L, "{}")
+            CrawWriter.close(handle)
+            val reader = CrawReader.open(file.absolutePath)
+            try {
+                val out = ByteBuffer.allocateDirect(width * height * 2).order(ByteOrder.LITTLE_ENDIAN)
+                CrawReader.decodeFrame(reader, CrawReader.frameTimestamps(reader)!!.single(), out)
+                assertArrayEquals("codec $codec", shorts, ShortArray(width * height) { out.getShort(it * 2) })
+            } finally {
+                CrawReader.closeReader(reader)
+                file.delete()
+            }
+            for (cfa in 0..3) {
+                assertArrayEquals("codec $codec RGB cfa $cfa", binReference(shorts, width, height, cfa),
+                    encodeDecodeBinned(src, width, height, cfa, codec = codec))
+            }
         }
     }
 

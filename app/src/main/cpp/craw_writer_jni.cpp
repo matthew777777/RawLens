@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <iterator>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -568,9 +569,41 @@ void pinToFastCores() {
     if (count > 0 && count < n) sched_setaffinity(0, sizeof set, &set);
 }
 
+bool listedCodec(jint id) {
+    for (const craw::CodecInfo& c : craw::kCodecs)
+        if (c.id == id) return true;
+    return false;
+}
+
 }  // namespace
 
 extern "C" {
+
+// The vendored library's codec list; codecIds and codecNames share one order.
+JNIEXPORT jintArray JNICALL
+Java_com_matthew_rawlens_CrawWriter_codecIds(JNIEnv* env, jobject) {
+    std::vector<jint> ids;
+    for (const craw::CodecInfo& c : craw::kCodecs) ids.push_back(c.id);
+    const auto n = static_cast<jsize>(ids.size());
+    jintArray out = env->NewIntArray(n);
+    if (out) env->SetIntArrayRegion(out, 0, n, ids.data());
+    return out;
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_com_matthew_rawlens_CrawWriter_codecNames(JNIEnv* env, jobject) {
+    jclass type = env->FindClass("java/lang/String");
+    if (!type) return nullptr;
+    jobjectArray out = env->NewObjectArray(static_cast<jsize>(std::size(craw::kCodecs)), type, nullptr);
+    jsize i = 0;
+    for (const craw::CodecInfo& c : craw::kCodecs) {
+        jstring name = out ? env->NewStringUTF(c.name) : nullptr;
+        if (!name) return nullptr;
+        env->SetObjectArrayElement(out, i++, name);
+        env->DeleteLocalRef(name);
+    }
+    return out;
+}
 
 JNIEXPORT jlong JNICALL
 Java_com_matthew_rawlens_CrawWriter_containerOpen(JNIEnv* env, jobject, jstring path, jstring metadata) {
@@ -610,9 +643,10 @@ Java_com_matthew_rawlens_CrawWriter_containerEncodeFrame(
         const bool rgb = bin && binRgbMode;
         desc.cfa = rgb ? craw::Cfa::RGB : static_cast<craw::Cfa>(cfa & 3);
         desc.bitDepth = static_cast<uint8_t>(std::clamp<jint>(bitDepth, 1, 16));
-        // Both live recording codecs are protected by the container chunk CRC.
-        // Avoid an additional full RAW-frame checksum pass in either mode.
-        desc.codec = (codec == 2 || codec == 3) ? static_cast<uint8_t>(codec) : 1;
+        if (!listedCodec(codec)) return -4;
+        desc.codec = static_cast<uint8_t>(codec);
+        // The container chunk CRC protects the payload; skip the extra
+        // full-frame checksum pass.
         desc.frameCrc = false;
         const uint16_t* raw;
         size_t rawStride;
@@ -624,7 +658,7 @@ Java_com_matthew_rawlens_CrawWriter_containerEncodeFrame(
             raw = binned.data();
             rawStride = desc.width;
         } else if (rgb) {
-            // RGB frames need a cell codec (2 or 3); the cell frame is w x cropHeight.
+            // RGB frames cannot use codec 1; the cell frame is w x cropHeight.
             if (desc.codec == 1) desc.codec = 3;
             binRgb(base, stride, w & ~1, cropHeight & ~1, cfa & 3, desc.bitDepth, binned);
             desc.width = static_cast<uint32_t>(w & ~1);

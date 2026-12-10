@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Decoder for .CRAW frame payloads: 1 Balanced, 2 Live v1 — Legacy, 3 Live v2,
-// 4 Compact (SPEC.md section 3).
+// 4 Compact, 6 Live VL (SPEC.md section 3).
 // Treats input as untrusted: every length and offset is bounds-checked.
 #pragma once
 
@@ -25,7 +25,7 @@ struct FrameInfo {
     Cfa cfa = Cfa::RGGB;
     uint16_t tile = 0, riceInit = 0;
     uint32_t crc = 0;
-    uint8_t codec = 1;    // 1 Fast, 2 Live, 3 Live, 4 Compact — Offline
+    uint8_t codec = 1;    // 1 Fast, 2 Live, 3 Live, 4 Compact — Offline, 6 Live VL (lossy)
     bool hasCrc = true;   // frame CRC present (header flags bit 0 clear)
 };
 
@@ -37,7 +37,8 @@ struct DecodeError : std::runtime_error {
 FrameInfo probeFrame(const uint8_t* payload, size_t size);
 
 // Decodes into `out` (width * height samples, row-major) and verifies the
-// frame CRC. Throws DecodeError on malformed or corrupt input.
+// frame CRC (codec 6: CRC of the decoded samples, which differ from the
+// sensor samples by design). Throws DecodeError on malformed or corrupt input.
 FrameInfo decodeFrame(const uint8_t* payload, size_t size, std::vector<uint16_t>& out,
                       unsigned threads = 1);
 

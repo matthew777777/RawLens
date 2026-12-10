@@ -1,6 +1,6 @@
 # Current repository state
 
-This overview describes the source on `refactor/2.0` reviewed on 2026-11-18.
+This overview describes the source on `main` (named `refactor/2.0` until 2026-12-10) reviewed on 2026-11-18.
 The generated app version belongs in `app/version.properties`, release metadata
 and tags. It is intentionally not repeated in the README.
 
