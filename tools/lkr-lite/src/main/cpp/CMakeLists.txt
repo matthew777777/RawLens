@@ -23,7 +23,7 @@ else()
 endif()
 set(LKRL_GEN "${CMAKE_CURRENT_BINARY_DIR}/lkrl_gen")
 file(MAKE_DIRECTORY "${LKRL_GEN}")
-set(LKRL_SHADERS resid werr wavg wminh wminv adj nes ne_apply ne_zupd zupd jac jacblk upfine finelk perpix rescue_e rescue_apply solveblk local_search gstats wguide wvalid lkfit hyb adj_wg fin edgeshift cdupd cdrow le_tensor le_blur le_apply dln_apply axn_apply gcf_apply canc_apply rcd_start prior_conv phase_fft phase_cross hqs unet_pack unet_unpack unet_conv wnet_feat)
+set(LKRL_SHADERS resid werr wavg wminh wminv adj nes ne_apply ne_zupd zupd jac jacblk upfine finelk perpix rescue_e rescue_apply solveblk local_search gstats wguide wvalid lkfit hyb adj_wg fin edgeshift cdupd cdrow le_tensor le_blur le_apply dln_apply axn_apply gcf_apply canc_apply rcd_start prior_conv phase_fft phase_cross hqs unet_pack unet_unpack unet_conv wnet_feat wnet_floor)
 set(LKRL_INCS "")
 foreach(sh ${LKRL_SHADERS})
   add_custom_command(
