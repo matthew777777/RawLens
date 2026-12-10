@@ -30,7 +30,14 @@ class JpegSaver(private val context: Context) {
              onPublished: ((android.net.Uri) -> Unit)? = null,
              monochromeMode: MonoMode? = null): String {
         val startedAt = SystemClock.elapsedRealtime()
-        val bitmap = developed.bitmap
+        val frame = FrameBorder.prefs(context)
+        val framed = frame.active && !developed.settings.ultraHdr
+        val bitmap = if (!framed) developed.bitmap else FrameBorder.apply(
+            developed.bitmap, metadata.exifOrientation, frame,
+            FrameBorder.info(context, metadata, gps, captureTimeMillis, sourceCamera, frame))
+        // A framed file is written upright, so its tags say orientation 1.
+        @Suppress("NAME_SHADOWING")
+        val metadata = if (framed) metadata.copy(exifOrientation = 1) else metadata
         val displayName = CaptureFileNames.withLutName(
             CaptureFileNames.fileName(captureTimeMillis, typeSuffix, "jpg"), developed.settings.photoLut?.name)
         if (subfolder != null) BurstSidecar.requireSubfolder(subfolder)
