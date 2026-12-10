@@ -147,7 +147,9 @@ enum class RawZslState { OFF, WARMING_UP, ACTIVE, FALLBACK }
 data class RawZslStatus(val state: RawZslState, val detail: String,
                        val bufferedFrames: Int = 0,
                        val hdrPlusBusy: Boolean = false,
-                       val mfsrBusy: Boolean = false)
+                       val mfsrBusy: Boolean = false,
+                       /** Merge jobs queued or running; 0 = none, whatever status messages were lost. */
+                       val mergesInFlight: Int = 0)
 
 data class DynamicExposureSettings(
     val enabled: Boolean = false,
@@ -235,6 +237,40 @@ class RawCameraController(
     fun activeSettingsKey(): String? = settingsKey(selectedCameraId)
 
     fun activeVirtualLens(): VirtualLens? = virtualLensStore.activeOn(selectedCameraId)
+
+    /** Equivalent focal length of the open lens for crop mode; null = no crop mode here (front, in-sensor crops). */
+    private fun cropNativeMm(): Float? {
+        val id = selectedCameraId ?: return null
+        if (isFrontCamera(id)) return null
+        if (DeviceLensProfiles.quadLens(id, activeSettingsKey()) != null) return null
+        if (id == "0" && LapisRootProfile.mode(context) in setOf(LapisRootProfile.Mode.CROP_2X,
+                LapisRootProfile.Mode.CROP_4X, LapisRootProfile.Mode.CROP_2X_DSG)) return null
+        return opticalMetric(id).takeIf(LensZoom::isKnown)?.times(36f)
+    }
+
+    /** Crop-mode focal lengths for the open lens (empty = not offered here). */
+    fun outputCropChoices(): List<Int> = cropNativeMm()?.let(OutputCrop::choices).orEmpty()
+
+    /** Crop mode of the open lens in mm, 0 = off. */
+    fun outputCropMm(): Int = OutputCrop.savedMm(context, activeSettingsKey()).takeIf { it in outputCropChoices() } ?: 0
+
+    fun setOutputCropMm(mm: Int) {
+        val key = activeSettingsKey() ?: return
+        OutputCrop.save(context, key, mm)
+        outputCropCache = null
+    }
+
+    /** Viewfinder and output crop factor of the open lens (1 = none); cached per lens settings key. */
+    fun outputCropFactor(): Float {
+        val key = activeSettingsKey()
+        outputCropCache?.takeIf { it.first == key }?.let { return it.second }
+        val factor = cropNativeMm()?.let { OutputCrop.factorFor(outputCropMm(), it) } ?: 1f
+        outputCropCache = key to factor
+        return factor
+    }
+    @Volatile private var outputCropCache: Pair<String?, Float>? = null
+    private var outputCropRecorded: Pair<String?, Float>? = null
+    private var shadingLensRecorded: Pair<String?, String?>? = null
 
     private fun vendorKeys(cameraId: String?): VendorKeyProfile = vendorKeysByKey(settingsKey(cameraId))
 
@@ -1085,7 +1121,9 @@ class RawCameraController(
             }
             try {
                 val callback = deviceCallback(generation)
-                LensShadingAuto.currentCamera = openCameraId
+                val shadingLens = settingsKey(id) ?: id
+                LensShadingAuto.currentLens = shadingLens
+                Log.i(LOG_TAG, "Lens shading $shadingLens: ${LensShadingAuto.describe(shadingLens)}")
                 PackageSpoof.cameraManager(context, cameraManager).openCamera(openCameraId, callback, cameraHandler)
                 pendingDeviceOpen = callback
             } catch (failure: IllegalArgumentException) {
@@ -3639,6 +3677,12 @@ class RawCameraController(
 
     fun setMfsrSettings(settings: MfsrSettings): Boolean {
         synchronized(photoModeLock) {
+            // Every full-size burst froze its settings at the press: this one may change while they merge.
+            if (settings != mfsrSettings &&
+                settings == mfsrSettings.copy(lkrFullSizeMerge = settings.lkrFullSizeMerge)) {
+                mfsrSettings = settings
+                return true
+            }
             if (captureInProgress.get() || pendingSaveCount.get() > 0) {
                 onState("${activeMfsrSettings.label} LOCKED • SAVING")
                 return false
@@ -3695,13 +3739,24 @@ class RawCameraController(
             }
             abortFullSizeBurst(burst, null)
         }
-        val fullSizeFrames = fullSizeBurstFrames(outputFormat)
-        if (fullSizeFrames >= 2) {
+        val photo = photoStream
+        val merging = fullSizeMerges.get()
+        val queued = if (photo != null && merging > 0) {
+            fullSizeQueuePlan(photo, outputFormat, merging) ?: run {
+                onState("QUEUE FULL • $merging MERGING")
+                return
+            }
+        } else null
+        val fullSizeFrames = queued?.frames ?: fullSizeBurstFrames(outputFormat)
+        if (photo != null && fullSizeFrames >= 2) {
             if (!beginCapture(outputFormat, requiredSaveSlots = 1, orientationSnapshot = orientationSnapshot)) return
-            fullSizeBurst = FullSizeBurst(requireNotNull(photoStream), fullSizeFrames, outputFormat, orientationSnapshot,
+            if (merging == 0) fullSizeIdleBytes = FullSizeBurstQueue.residentBytes()
+            fullSizeBurst = FullSizeBurst(photo, fullSizeFrames, outputFormat, orientationSnapshot,
                 activeOutputOrientation,
-                mfsrSettings, activeJpegOutputSettings, activeDenoiseSettings, lifecycleGeneration)
-            Log.i(LOG_TAG, "Full-size LK-R burst: $fullSizeFrames stills")
+                mfsrSettings, activeJpegOutputSettings, activeDenoiseSettings, lifecycleGeneration,
+                residentFrames = queued?.residentFrames ?: 0)
+            Log.i(LOG_TAG, "Full-size LK-R burst: $fullSizeFrames stills" +
+                (queued?.let { " (queued behind $merging, ${it.residentFrames} in memory)" } ?: ""))
             captureFrames(1, captureAlreadyStarted = true)
             return
         }
@@ -3817,28 +3872,61 @@ class RawCameraController(
         /** Device degrees at the press (for the next still's request) and the EXIF code the DNG / JPEG need. */
         val orientation: Int, val exifOrientation: Int,
         val mfsr: MfsrSettings, val jpeg: JpegOutputSettings, val denoise: DenoiseSettings, val generation: Int,
+        /** > 0: taken while earlier bursts merge; stills go to storage, at most this many copies in memory. */
+        val residentFrames: Int,
     ) {
-        val views = ArrayList<RawImageView>()
+        val views = ArrayList<FullSizeFrame>()
         val metadata = ArrayList<RawFrameMetadata>()
         val captureTime = System.currentTimeMillis()
         var lastProgressMs = SystemClock.elapsedRealtime()
     }
     private var fullSizeBurst: FullSizeBurst? = null
+    /** Full-size bursts merging or waiting for it; they hold no camera buffers. */
+    private val fullSizeMerges = AtomicInteger(0)
+    /** Camera thread: process memory before the first of the running bursts, and the largest merge among them. */
+    private var fullSizeIdleBytes = 0L
+    private var fullSizeMergeBytes = 0L
+
+    private fun fullSizeMergeWanted(): Boolean = mfsrSettings.enabled && mfsrSettings.engine == MfsrEngine.LKR &&
+        mfsrSettings.lkrFullSizeMerge && !hdrPlusSettings.enabled
+
+    private fun fullSizePixels(photo: DeviceLensProfiles.Photo): Long =
+        photo.width.toLong() * photo.height / (if (photo.block == 4) 4 else 1)
+
+    /** A press while [merging] bursts merge: frames 0 = single still, null = not enough memory or storage now. */
+    private fun fullSizeQueuePlan(
+        photo: DeviceLensProfiles.Photo, outputFormat: CaptureFormat, merging: Int
+    ): FullSizeBurstQueue.Plan? {
+        val headroom = MergeMemoryBudget.systemHeadroomBytes(context) ?: return null
+        val runHeadroom = MergeMemoryBudget.mergeRunHeadroomBytes(context) ?: return null
+        val px = fullSizePixels(photo)
+        val resident = FullSizeBurstQueue.residentBytes()
+        val footprint = if (resident > 0 && fullSizeIdleBytes > 0) (resident - fullSizeIdleBytes).coerceAtLeast(0) else 0L
+        val plan = if (!fullSizeMergeWanted()) {
+            val free = FullSizeBurstQueue.freeBeside(runHeadroom, fullSizeMergeBytes, footprint)
+            FullSizeBurstQueue.Plan(0, 0).takeIf { free >= FullSizeBurstQueue.copyBytes(px) }
+        } else FullSizeBurstQueue.plan(merging, headroom, runHeadroom, fullSizeMergeBytes, footprint, px,
+            photo.block == 2, zslSelectedFrameCount(outputFormat).coerceIn(2, FULL_SIZE_BURST_MAX))
+            ?.takeIf { context.cacheDir.usableSpace >=
+                FullSizeBurstQueue.copyBytes(px) * it.frames + FullSizeBurstQueue.MIN_FREE_STORAGE }
+        Log.i(LOG_TAG, "Full-size queue: merging=$merging headroom=${headroom shr 20}MB run=${runHeadroom shr 20}MB " +
+            "merge=${fullSizeMergeBytes shr 20}MB allocated=${footprint shr 20}MB " +
+            "storage=${context.cacheDir.usableSpace shr 20}MB -> ${plan ?: "full"}")
+        return plan
+    }
 
     /** Stills for a full-size LK-R burst at this press, 0 = single still. Bounded by free memory. */
     private fun fullSizeBurstFrames(outputFormat: CaptureFormat): Int {
         val photo = photoStream ?: return 0
-        if (!mfsrSettings.enabled || mfsrSettings.engine != MfsrEngine.LKR || hdrPlusSettings.enabled) {
+        if (!fullSizeMergeWanted()) {
             Log.i(LOG_TAG, "Full-size LK-R burst off: merge=${mfsrSettings.enabled} engine=${mfsrSettings.engine} " +
+                "fullSize=${mfsrSettings.lkrFullSizeMerge} " +
                 "hdrPlus=${hdrPlusSettings.enabled} -> single still")
             return 0
         }
         val wanted = zslSelectedFrameCount(outputFormat).coerceIn(2, FULL_SIZE_BURST_MAX)
-        val px = photo.width.toLong() * photo.height / (if (photo.block == 4) 4 else 1)
-        // Per frame: the copy, plus a Bayer view for Quad stills; then the 12 B/px output and LK-R's own budget.
-        val perFrame = px * 2 * (if (photo.block == 2) 2 else 1)
         val headroom = MergeMemoryBudget.systemHeadroomBytes(context) ?: return wanted
-        val fits = ((headroom - px * 12 - (768L shl 20)) / perFrame).toInt()
+        val fits = FullSizeBurstQueue.frames(headroom, fullSizePixels(photo), photo.block == 2)
         if (fits < 2) Log.w(LOG_TAG, "Full-size LK-R burst: memory for $fits frames; single still")
         return if (fits < 2) 0 else minOf(wanted, fits)
     }
@@ -3862,7 +3950,7 @@ class RawCameraController(
             abortFullSizeBurst(burst, "FULL-SIZE BURST ERROR")
             return
         }
-        burst.views += view
+        burst.views += FullSizeFrame(view).also { if (burst.residentFrames > 0) it.spill(context.cacheDir) }
         burst.metadata += meta
         burst.lastProgressMs = SystemClock.elapsedRealtime()
         val n = burst.views.size
@@ -3881,6 +3969,9 @@ class RawCameraController(
                 abortFullSizeBurst(burst, "FULL-SIZE BURST STALLED"); return
             }
             if (captureInProgress.get() || photoBusy) { cameraHandler.postDelayed(::next, 30); return }
+            if (burst.residentFrames > 0 && burst.views.count { it.spilling } >= burst.residentFrames) {
+                cameraHandler.postDelayed(::next, 10); return
+            }
             captureFullSizePhoto(burst.photo, false, burst.outputFormat, burst.orientation)
             if (!captureInProgress.get()) cameraHandler.postDelayed(::next, 200)   // not admitted yet: retry
         }
@@ -3895,7 +3986,7 @@ class RawCameraController(
             mergeFullSizeBurst(burst)
             return
         }
-        burst.views.forEach(FullSizeRaw::free)
+        burst.views.forEach(FullSizeFrame::free)
         burst.views.clear()
         if (message != null) onState(message)
     }
@@ -3903,18 +3994,42 @@ class RawCameraController(
     /** LK-R over the collected stills (Quad: the sensor's own samples + a Quad remosaic as view), then DNG / JPEG. */
     private fun mergeFullSizeBurst(burst: FullSizeBurst) {
         beginPendingSave()
-        pendingFrameSaveCount.incrementAndGet()
+        // The stills are app-owned copies: no reader slot, so the shutter opens again while this waits and merges.
+        pendingMergeCount.incrementAndGet()
+        val waiting = fullSizeMerges.getAndIncrement()
+        fullSizeMergeBytes = maxOf(if (waiting > 0) fullSizeMergeBytes else 0L, FullSizeBurstQueue.mergeBytes(
+            fullSizePixels(burst.photo), burst.photo.block == 2, burst.views.size))
         if (burst.outputFormat.includesJpeg) beginJpegProcessing()
         val saveGeneration = lifecycleGeneration
         fun report(message: String) = cameraHandler.post { if (isCurrent(saveGeneration)) onState(message) }
-        report("LK-R MERGING ${burst.views.size} FULL-SIZE")
-        Thread({
-            val views = ArrayList<RawImageView>()
+        val views = ArrayList<RawImageView>()
+        // Runs once after the merge, or when the queue refuses it.
+        val owner = AutoCloseable {
+            views.forEach(PhotoBinning::free)
+            burst.views.forEach(FullSizeFrame::free)
+            if (burst.outputFormat.includesJpeg) endJpegProcessing()
+            endPendingSave()
+            fullSizeMerges.decrementAndGet()
+            cameraHandler.post {
+                pendingMergeCount.decrementAndGet()
+                closeRetiredRawReaders()
+                if (running && !destroyed) {
+                    refreshCaptureAvailability()
+                    resumeRawZslIfIdle()
+                    publishRawZslStatus()
+                }
+            }
+        }
+        if (waiting > 0) report("LK-R QUEUED • $waiting AHEAD")
+        // The serial writer, as ring merges: LK-R keeps its settings in native globals, so merges must not overlap.
+        val job = OwnedCaptureJob(owner) {
+            report("LK-R MERGING ${burst.views.size} FULL-SIZE")
             try {
-                val first = burst.views[0]
+                val stills = burst.views.map { it.load() }
+                val first = stills[0]
                 val quad = first.quadBayer
                 val order = burst.photo.colourOrder ?: burst.metadata[0].cfaPattern?.ordinal ?: 0
-                if (quad) for (v in burst.views) views += QuadCrop.remosaic(v, order) ?: error("Quad remosaic failed")
+                if (quad) for (v in stills) views += QuadCrop.remosaic(v, order) ?: error("Quad remosaic failed")
                 // The merge is linear RGB: no Quad mosaic left for the develop / DNG tail.
                 val meta = burst.metadata[0].withoutQuadMosaic()
                 val norm = OfflineBurstMetadata.normalizationFor(meta)
@@ -3923,32 +4038,30 @@ class RawCameraController(
                     highlightRecovery = m.lkrHighlightRecovery, denoiseStrength = m.lkrDenoiseStrength,
                     dctPrior = m.lkrDctPrior, tuning = LkrTuning.overrides(context), blockCfa = m.lkrBlockCfa)
                 val merged = AdpfHint.boosted(context) {
-                    if (quad) LkrMerge.mergeBlockFrames(context, views.map { it.buffer!! }, burst.views.map { it.buffer!! },
+                    if (quad) LkrMerge.mergeBlockFrames(context, views.map { it.buffer!! }, stills.map { it.buffer!! },
                         2, first.width, first.height, norm, meta, settings)
-                    else LkrMerge.mergeBayerFrames(context, burst.views.map { it.buffer!! }, first.width, first.height,
+                    else LkrMerge.mergeBayerFrames(context, stills.map { it.buffer!! }, first.width, first.height,
                         first.rowStride, norm, meta, settings)
                 } ?: error("LK-R merge failed")
                 views.forEach(PhotoBinning::free); views.clear()
-                burst.views.forEach(FullSizeRaw::free); burst.views.clear()
+                burst.views.forEach(FullSizeFrame::free)
                 try {
                     val out = LkrMergeOutput.save(context, merged, m, burst.metadata, "first full-size still",
                         burst.outputFormat, burst.jpeg, burst.denoise, burst.captureTime, CaptureFileNames.TYPE_LKR)
                     Log.i(LOG_TAG, "Full-size LK-R burst saved: ${out.joinToString()} (${merged.width}x${merged.height}, merge ${merged.mergeMs} ms)")
                     val wanted = (if (burst.outputFormat.includesDng) 1 else 0) + (if (burst.outputFormat.includesJpeg) 1 else 0)
                     report(if (out.size < wanted) "LK-R DNG SAVED, JPEG FAILED"
-                        else "SAVED LK-R ${merged.width * merged.height / 1_000_000} MP")
+                        else "LK-R MERGED • ${merged.width * merged.height / 1_000_000} MP")
                 } finally { merged.release() }
             } catch (failure: Throwable) {
                 Log.e(LOG_TAG, "Full-size LK-R burst merge failed", failure)
-                report("LK-R FULL-SIZE MERGE FAILED")
-            } finally {
-                views.forEach(PhotoBinning::free)
-                burst.views.forEach(FullSizeRaw::free)
-                if (burst.outputFormat.includesJpeg) endJpegProcessing()
-                endPendingSave()
-                releaseFrameSlot()
+                report("LK-R ERROR • FULL-SIZE MERGE")
             }
-        }, "RawLensFullSizeLkr").start()
+        }
+        try { writer.execute(job) } catch (_: RejectedExecutionException) {
+            job.cancelBeforeRun()
+            report("QUEUE FULL")
+        }
     }
 
     private fun hasMergeCapacity(outputFormat: CaptureFormat): Boolean =
@@ -7437,7 +7550,20 @@ class RawCameraController(
                 val shutter = sensor(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
                 rawViewfinder?.expectFrameInterval(maxOf(shutter, sensor(CaptureResult.SENSOR_FRAME_DURATION) ?: 0L))
                 bguViewfinder?.expectFrameInterval(maxOf(shutter, sensor(CaptureResult.SENSOR_FRAME_DURATION) ?: 0L))
-                result.get(CaptureResult.SENSOR_TIMESTAMP)?.let { lastPreviewSensorTimestamp = it }
+                result.get(CaptureResult.SENSOR_TIMESTAMP)?.let { ts ->
+                    lastPreviewSensorTimestamp = ts
+                    val shadingLens = selectedCameraId to activeSettingsKey()
+                    if (shadingLens != shadingLensRecorded) {
+                        shadingLensRecorded = shadingLens
+                        shadingLens.first?.let { LensShadingAuto.record(it, ts, shadingLens.second ?: it) }
+                    }
+                    // Crop mode: frames from here on are saved as framed now.
+                    val crop = selectedCameraId to (if (photoControlsBeforeVideo == null) outputCropFactor() else 1f)
+                    if (crop != outputCropRecorded) {
+                        outputCropRecorded = crop
+                        crop.first?.let { OutputCrop.record(it, ts, crop.second) }
+                    }
+                }
                 if (iso > 0) lastIso = iso
                 if (shutter > 0) lastExposureNanos = shutter
                 // Explicit calibration wins over mode-mismatched HAL metadata, like the VF/DNG.
@@ -10039,7 +10165,8 @@ class RawCameraController(
         )
         val enriched = status.copy(bufferedFrames = rawZslBuffer?.size ?: 0,
             hdrPlusBusy = activeHdrPlusSettings.enabled && pendingSaveCount.get() > 0,
-            mfsrBusy = activeMfsrSettings.enabled && pendingSaveCount.get() > 0)
+            mfsrBusy = activeMfsrSettings.enabled && pendingSaveCount.get() > 0,
+            mergesInFlight = pendingMergeCount.get())
         if (enriched != lastRawZslStatus) {
             lastRawZslStatus = enriched
             onRawZslStatus(enriched)

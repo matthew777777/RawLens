@@ -18,31 +18,66 @@ import kotlin.math.sqrt
  * Per capture: green-channel medians of the RAW centre and four corner boxes give the RAW's own falloff R
  * (corner / centre); the map's green gains at the same places give the falloff a still-vignetted RAW would
  * show, 1 / Gc. s = -ln R / ln Gc is ~1 when the RAW carries the vignetting the map undoes and ~0 when the
- * RAW is already flat. One scene's content dominates a single s, so each camera keeps a running mean; after
- * [MIN_SAMPLES] captures with mean s below [FLAT_S] that camera's map is dropped ([apply]). Natural scenes
+ * RAW is already flat. One scene's content dominates a single s, so each lens keeps a running mean; after
+ * [MIN_SAMPLES] captures with mean s below [FLAT_S] that lens's map is dropped ([apply]). Natural scenes
  * tend to be darker toward the corners, which pushes s UP, i.e. towards keeping the map (the safe side).
  */
 internal object LensShadingAuto {
     private const val TAG = "LensShadingAuto"
     private const val PREFS = "lens_shading_auto"
+    private const val KEY_PER_LENS = "per_lens"
     private const val MIN_SAMPLES = 8
     private const val FLAT_S = 0.35
     private const val MIN_MAP_FALLOFF = 1.3f   // weaker maps cannot tell the two cases apart
 
     @Volatile private var prefs: SharedPreferences? = null
-    /** Camera being opened (RawCameraController): [LensShadingStrength.apply] drops its map when pre-shaded. */
-    @Volatile var currentCamera: String? = null
+    /**
+     * Settings key of the lens being opened (RawCameraController): [LensShadingStrength.apply] drops its map
+     * when pre-shaded. Lenses sharing a camera ID (an in-sensor crop next to the full lens) read out different
+     * parts of the image circle, so evidence is kept per lens: a crop looks flat and must not clear the map of
+     * the full lens.
+     */
+    @Volatile var currentLens: String? = null
 
-    fun init(context: Context) {
-        prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private data class Entry(val cameraId: String, val sinceNs: Long, val lens: String)
+    private val entries = ArrayDeque<Entry>()
+
+    /** Frames of [cameraId] from sensor time [sinceNs] on come from [lens] (saves can outlive a lens switch). */
+    @Synchronized fun record(cameraId: String, sinceNs: Long, lens: String) {
+        entries.addLast(Entry(cameraId, sinceNs, lens))
+        while (entries.size > 64) entries.removeFirst()
     }
 
-    /** True once [cameraId] is known to deliver pre-shaded RAW. */
-    fun preShaded(cameraId: String): Boolean = prefs?.getBoolean("$cameraId.flat", false) == true
+    /** Lens a frame was shot with; the camera ID itself when unknown. */
+    @Synchronized fun lensOf(cameraId: String, timestampNs: Long?): String =
+        entries.lastOrNull { it.cameraId == cameraId && timestampNs != null && it.sinceNs <= timestampNs }?.lens ?: cameraId
 
-    /** Identity gains for a pre-shaded camera (in place), else unchanged. */
-    fun apply(cameraId: String, gains: FloatArray): FloatArray {
-        if (preShaded(cameraId)) gains.fill(1f)
+    fun init(context: Context) {
+        val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!p.getBoolean(KEY_PER_LENS, false)) {
+            // Evidence used to be per camera ID: forget it where several lenses were mixed.
+            p.edit().apply {
+                VirtualLensStore(context).all().map { it.baseCameraId }.distinct().forEach { id ->
+                    listOf("n", "sum", "sum2", "flat").forEach { remove("$id.$it") }
+                }
+            }.putBoolean(KEY_PER_LENS, true).apply()
+        }
+        prefs = p
+    }
+
+    /** True once [lens] (settings key) is known to deliver pre-shaded RAW. */
+    fun preShaded(lens: String): Boolean = prefs?.getBoolean("$lens.flat", false) == true
+
+    /** For logs: what is known about [lens]. */
+    fun describe(lens: String): String {
+        val p = prefs ?: return "unknown"
+        val n = p.getInt("$lens.n", 0)
+        return "preShaded=${preShaded(lens)} samples=$n mean=${if (n > 0) p.getFloat("$lens.sum", 0f) / n else 0f}"
+    }
+
+    /** Identity gains for a pre-shaded lens (in place), else unchanged. */
+    fun apply(lens: String, gains: FloatArray): FloatArray {
+        if (preShaded(lens)) gains.fill(1f)
         return gains
     }
 
@@ -51,16 +86,16 @@ internal object LensShadingAuto {
      * 16-bit RAW (pixelStride 2), [cfa] = SENSOR_INFO_COLOR_FILTER_ARRANGEMENT.
      */
     fun observe(
-        cameraId: String, gains: FloatArray, rows: Int, cols: Int,
+        lens: String, gains: FloatArray, rows: Int, cols: Int,
         plane: ByteBuffer, rowStride: Int, pixelStride: Int, width: Int, height: Int,
         cfa: Int, black: Float, white: Float
     ) {
         val p = prefs ?: return
         if (pixelStride != 2 || rows < 2 || cols < 2 || gains.size < rows * cols * 4 || width < 64 || height < 64 || cfa !in 0..3) return
         // settled either way: no more sampling (flat, or 20 captures clearly using the map)
-        if (p.getBoolean("$cameraId.flat", false)) return
-        val done = p.getInt("$cameraId.n", 0)
-        if (done >= 20 && p.getFloat("$cameraId.sum", 0f) / done > 0.6f) return
+        if (p.getBoolean("$lens.flat", false)) return
+        val done = p.getInt("$lens.n", 0)
+        if (done >= 20 && p.getFloat("$lens.sum", 0f) / done > 0.6f) return
         fun mapG(nx: Float, ny: Float): Float {
             val x = nx * (cols - 1); val y = ny * (rows - 1)
             val x0 = x.toInt().coerceIn(0, cols - 1); val y0 = y.toInt().coerceIn(0, rows - 1)
@@ -105,15 +140,15 @@ internal object LensShadingAuto {
         }
         if (n < 2) return
         val s = (-sumLogR / sumLogG).coerceIn(-1.0, 2.0)
-        val k = p.getInt("$cameraId.n", 0) + 1
-        val sum = p.getFloat("$cameraId.sum", 0f) + s.toFloat()
-        val sum2 = p.getFloat("$cameraId.sum2", 0f) + (s * s).toFloat()
+        val k = p.getInt("$lens.n", 0) + 1
+        val sum = p.getFloat("$lens.sum", 0f) + s.toFloat()
+        val sum2 = p.getFloat("$lens.sum2", 0f) + (s * s).toFloat()
         val mean = sum / k
         val se = sqrt(maxOf(sum2 / k - mean * mean, 0f) / k)
         val flat = k >= MIN_SAMPLES && mean < FLAT_S && mean + 2 * se < 0.6f
-        p.edit().putInt("$cameraId.n", k).putFloat("$cameraId.sum", sum).putFloat("$cameraId.sum2", sum2)
-            .putBoolean("$cameraId.flat", flat).apply()
-        Log.i(TAG, "camera $cameraId: s %.2f (corners %d) -> mean %.2f +- %.2f over %d%s".format(
+        p.edit().putInt("$lens.n", k).putFloat("$lens.sum", sum).putFloat("$lens.sum2", sum2)
+            .putBoolean("$lens.flat", flat).apply()
+        Log.i(TAG, "lens $lens: s %.2f (corners %d) -> mean %.2f +- %.2f over %d%s".format(
             s, n, mean, se, k, if (flat) ": RAW already shaded, HAL map dropped" else ""))
     }
 }

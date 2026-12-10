@@ -171,6 +171,9 @@ data class ProgramAeProfile(
             }.getOrNull() ?: ProgramAeProfile()
         }
 
+        /** What a lens without its own profile starts with: balanced, sensor limits, automatic safe shutter. */
+        val NEW_LENS = ProgramAeProfile(balance = 0.5f)
+
         /** Seed a per-lens profile from legacy global DynamicExposureSettings. */
         fun fromLegacy(balanceMultiplier: Float, isoLimit: Int, shutterLimitNanos: Long,
                        useAutoSafeShutter: Boolean): ProgramAeProfile =
@@ -197,6 +200,9 @@ class ProgramAeProfileStore(context: Context) {
     fun hasProfile(cameraId: String?): Boolean =
         cameraId != null && preferences.contains(key(cameraId))
 
+    /** True before any lens has a profile: the only time the old app-wide limits may seed one. */
+    fun isEmpty(): Boolean = preferences.all.keys.none { it.startsWith(KEY_PREFIX) }
+
     fun save(cameraId: String, profile: ProgramAeProfile) {
         profile.validated()
         preferences.edit().putString(key(cameraId), profile.toJson()).apply()
@@ -204,9 +210,10 @@ class ProgramAeProfileStore(context: Context) {
 
     fun clear(cameraId: String) = preferences.edit().remove(key(cameraId)).apply()
 
-    private fun key(cameraId: String) = "profile_$cameraId"
+    private fun key(cameraId: String) = "$KEY_PREFIX$cameraId"
 
     companion object {
         const val PREFS_NAME = "rawlens_program_ae_v2"
+        private const val KEY_PREFIX = "profile_"
     }
 }

@@ -221,6 +221,7 @@ object LinearRgbDngWriter {
             fields.fields.longs(50719, 0, 0)
             fields.fields.longs(50720, width, height)
         }
+        OutputCrop.tagDng(fields.fields, metadata, width, height)
         val stripCount = (height + stripRows - 1) / stripRows
         val band = FloatArray(Math.multiplyExact(Math.multiplyExact(width, stripRows), 3))
         TinyDngImageWriter.write(output, storedWidth, height,

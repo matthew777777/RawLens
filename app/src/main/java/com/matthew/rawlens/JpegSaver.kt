@@ -29,6 +29,25 @@ class JpegSaver(private val context: Context) {
              sourceCamera: Pair<String?, String?>? = null,
              onPublished: ((android.net.Uri) -> Unit)? = null,
              monochromeMode: MonoMode? = null): String {
+        // Crop mode: the frame as it was framed when exposed. The crop copies are freed here.
+        val whole = developed
+        @Suppress("NAME_SHADOWING")
+        val developed = OutputCrop.crop(whole, OutputCrop.factor(metadata))
+        try {
+            return saveFramed(developed, metadata, captureTimeMillis, typeSuffix, gps, subfolder,
+                description, sourceCamera, onPublished, monochromeMode)
+        } finally {
+            if (developed !== whole) {
+                developed.bitmap.recycle()
+                if (developed.gainmap !== whole.gainmap) developed.gainmap?.recycle()
+            }
+        }
+    }
+
+    private fun saveFramed(developed: DevelopedJpeg, metadata: RawFrameMetadata,
+             captureTimeMillis: Long, typeSuffix: String?, gps: GpsLocation?, subfolder: String?,
+             description: String?, sourceCamera: Pair<String?, String?>?,
+             onPublished: ((android.net.Uri) -> Unit)?, monochromeMode: MonoMode?): String {
         val startedAt = SystemClock.elapsedRealtime()
         val frame = FrameBorder.prefs(context)
         val framed = frame.active && !developed.settings.ultraHdr

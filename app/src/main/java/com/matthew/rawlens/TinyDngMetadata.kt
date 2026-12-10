@@ -80,8 +80,11 @@ internal class TinyDngMetadata {
             }
             longs(50717, white)
             longs(50829, active.top, active.left, active.top + active.height, active.left + active.width)
-            longs(50719, 0, 0)
-            longs(50720, active.width, active.height)
+            // Crop mode: the framed part of the active area; the rest of the sensor stays in the file.
+            val crop = OutputCrop.rect(active.width, active.height, OutputCrop.factor(metadata))
+                ?: intArrayOf(0, 0, active.width, active.height)
+            longs(50719, crop[0], crop[1])
+            longs(50720, crop[2], crop[3])
             reals(50728, metadata.neutralColorPoint?.toDoubleArray() ?: doubleArrayOf(1.0, 1.0, 1.0), 5)
             fun matrix(id: Int, custom: List<Double>?, captured: ImmutableDoubleValues?) {
                 val values = custom?.toDoubleArray() ?: captured?.toRowMajorList()?.toDoubleArray()

@@ -78,6 +78,8 @@ data class MfsrSettings(
     val lkrHighlightRecovery: Boolean = true,
     /** LK-R on Quad / 4x4 sensors (in-sensor crop lenses): fit the sensor's own samples instead of a remosaic. */
     val lkrBlockCfa: Boolean = true,
+    /** LK-R on full-size (50 MP) lenses: several stills, merged in the background. Off = one still, saved at once. */
+    val lkrFullSizeMerge: Boolean = true,
     val lkrDenoiseStrength: Float = 0.6f,
     /**
      * LK-R: reference = sharpest of the middle three frames instead of the
@@ -147,6 +149,7 @@ data class MfsrSettings(
         "lkr_no_prior" to lkrNoPrior,
         "lkr_highlight_rec" to lkrHighlightRecovery,
         "lkr_block_cfa" to lkrBlockCfa,
+        "lkr_full_size_merge" to lkrFullSizeMerge,
         "lkr_denoise_strength" to lkrDenoiseStrength,
         "lkr_middle_reference" to lkrMiddleReference,
         "lkr_zoom" to lkrZoom.name,
@@ -197,6 +200,7 @@ data class MfsrSettings(
             lkrNoPrior = false,
             lkrHighlightRecovery = values["lkr_highlight_rec"] as? Boolean ?: true,
             lkrBlockCfa = values["lkr_block_cfa"] as? Boolean ?: true,
+            lkrFullSizeMerge = values["lkr_full_size_merge"] as? Boolean ?: true,
             lkrDenoiseStrength = ((values["lkr_denoise_strength"] as? Number)?.toFloat() ?: 0.6f).coerceIn(0.1f, 3f),
             lkrMiddleReference = values["lkr_middle_reference"] as? Boolean ?: true,
             // Legacy FULL_2X (zoom and resolution in one value) splits into 1x + full res.

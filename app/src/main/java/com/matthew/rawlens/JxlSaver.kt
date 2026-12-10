@@ -39,7 +39,7 @@ class JxlSaver(private val context: Context) {
         subfolder: String? = null,
         sourceCamera: Pair<String?, String?>? = null,
         onPublished: ((Uri) -> Unit)? = null
-    ): String = developed.use {
+    ): String = OutputCrop.crop(developed, OutputCrop.factor(metadata)).use { developed ->
         saveOwned(developed, metadata, result, captureTimeMillis, typeSuffix, gps, subfolder, sourceCamera, onPublished)
     }
 

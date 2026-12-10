@@ -68,7 +68,7 @@ class CaptureStatusPill @JvmOverloads constructor(
         val up = text.uppercase()
         val label = MERGE_LABELS.firstOrNull { up.startsWith("$it ") }
         when {
-            label != null && up == "$label MERGING" -> {
+            label != null && (up == "$label MERGING" || up.startsWith("$label MERGING ")) -> {
                 merges[label] = (merges[label] ?: 0) + 1
                 refresh(); return
             }

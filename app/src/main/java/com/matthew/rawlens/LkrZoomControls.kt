@@ -96,7 +96,9 @@ internal fun MainActivity.updateLkrZoomChip() {
         res.setTextColor(getColor(if (fullRes) R.color.accent_dark else R.color.text_primary))
     }
     if (shown || kbShown) seatScopeSlot()
-    applyLkrPreviewZoom(zoom.factor)
+    // Crop mode (per lens) scales the view on top of the LK-R zoom, as the saved photo is cropped on top of it.
+    val crop = if (isVideoMode) 1f else controllerIfReady?.outputCropFactor() ?: 1f
+    applyLkrPreviewZoom(zoom.factor * crop)
 }
 
 /** Centre-scales every viewfinder surface (the parent frame clips to the screen). */

@@ -217,10 +217,12 @@ object HdrPlusDngWriter {
             fields.longs(50829, 0, 0, cfa.height, cfa.width)
             fields.longs(50719, 0, 0)
             fields.longs(50720, cfa.width, cfa.height)
+            OutputCrop.tagDng(fields, metadata, cfa.width, cfa.height)
             TinyDngImageWriter.writeLosslessCfa(output, cfa.width, cfa.height,
                 java.nio.ByteBuffer.wrap(mosaic), fields, exif, gpsFields)
             return
         }
+        OutputCrop.tagDng(fields, metadata, cfa.width, cfa.height)
         if (compression == DngCompression.JXL) {
             TinyDngImageWriter.writeCompressed(output, cfa.width, cfa.height, mosaic,
                 fields = fields, exif = exif, gps = gpsFields)

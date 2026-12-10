@@ -78,6 +78,7 @@ object FloatCfaDngWriter {
                         )
                         longs(50719, 0, 0)
                         longs(50720, active.width, active.height)
+                        OutputCrop.tagDng(this, metadata, active.width, active.height)
                     }
                 }
             srationals(50721, matrix)

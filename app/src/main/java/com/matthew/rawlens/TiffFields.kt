@@ -97,6 +97,17 @@ class TiffFields {
         payloads.add(bytes)
     }
 
+    /** Removes field [id] if present (to replace a value written earlier). */
+    fun drop(id: Int) {
+        var i = 0
+        while (i < payloads.size) {
+            if (descriptors[i * 3] == id) {
+                repeat(3) { descriptors.removeAt(i * 3) }
+                payloads.removeAt(i)
+            } else i++
+        }
+    }
+
     fun bytes(id: Int, values: ByteArray) = tag(id, BYTE, values.copyOf())
 
     fun undefined(id: Int, values: ByteArray) = tag(id, UNDEFINED, values.copyOf())
