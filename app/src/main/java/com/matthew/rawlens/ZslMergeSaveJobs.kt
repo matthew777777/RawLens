@@ -18,6 +18,10 @@ internal data class ZslMergeSaveSettings(
     val developedFormat: DevelopedFormat,
     val jxl: JxlOutputSettings,
     val exposureMode: CaptureExposureMode,
+    /** User compensation on top of the scene meter (RawCameraController.developBiasEv). */
+    val exposureBiasEv: Double = 0.0,
+    /** Meter lift cap (RawCameraController.developMaxLiftEv; shutter priority). */
+    val exposureMaxLiftEv: Double = SceneExposureModel.EV_MAX,
     val focusView: Pair<Float, Float>?,
     val boundPhysicalId: String?,
 )
@@ -255,7 +259,8 @@ internal class HdrPlusZslSaveJob(private val context: Context, private val host:
                             saveSettings.exposureMode, outputSettings
                         ),
                         adaptiveExposureTuning = AdaptiveExposureTuning.fromOutputSettings(
-                            outputSettings, saveSettings.focusView
+                            outputSettings, saveSettings.focusView, saveSettings.exposureBiasEv,
+                            saveSettings.exposureMaxLiftEv
                         )
                     ), look = outputSettings, jxl = jxlSettings)
                 host.publishDevelopedJxlScope(developed)
@@ -272,7 +277,8 @@ internal class HdrPlusZslSaveJob(private val context: Context, private val host:
                             saveSettings.exposureMode, outputSettings
                         ),
                         adaptiveExposureTuning = AdaptiveExposureTuning.fromOutputSettings(
-                            outputSettings, saveSettings.focusView
+                            outputSettings, saveSettings.focusView, saveSettings.exposureBiasEv,
+                            saveSettings.exposureMaxLiftEv
                         )
                     ), outputSettings)
                 try {
@@ -429,7 +435,8 @@ internal class MfsrZslSaveJob(private val context: Context, private val host: Hd
                     denoise = denoise,
                     adaptiveExposureStrength = adaptivePreviewStrength(saveSettings.exposureMode, outputSettings),
                     adaptiveExposureTuning = AdaptiveExposureTuning.fromOutputSettings(
-                        outputSettings, saveSettings.focusView
+                        outputSettings, saveSettings.focusView, saveSettings.exposureBiasEv,
+                            saveSettings.exposureMaxLiftEv
                     )
                 )
                 val developer = host.developer()

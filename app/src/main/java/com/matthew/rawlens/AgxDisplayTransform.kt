@@ -60,7 +60,7 @@ object AgxDisplayTransform {
         val aces = settings.toneMapper == PhotoToneMapper.ACES_2
         val sigmoidLook = settings.toneLook.bounded()
         val sigmoidParams = SigmoidDisplayTransform.Params.of(sigmoidLook)
-        val whiteLog2 = (ln(settings.highlightHeadroom.toDouble()) / LN_2).toFloat()
+        val whiteLog2 = 0f // white at scene-linear 1.0 (the removed "highlight headroom" default)
 
         fun outputLinear(acescg: FloatArray): FloatArray = acescgToOutputLinear(acescg, outputMatrix, settings, this)
 
@@ -177,9 +177,9 @@ object AgxDisplayTransform {
         val resolved = p.settings
         if (!inputLinear.isFinite()) return 0f
         val linear = inputLinear * CameraToneBalance.gain(inputLinear, resolved.shadowLift, resolved.highlightRecovery)
-        if (resolved.toneMapper == PhotoToneMapper.ACES_2) return srgbOetf(Aces2DisplayTransform.map(ToneLook.pre(floatArrayOf(linear,linear,linear), p.look, true))[0])
-        if (resolved.toneMapper == PhotoToneMapper.OPENDRT) return srgbOetf(OpenDrt.map(floatArrayOf(linear, linear, linear), p.look, false)[0])
-        if (resolved.toneMapper == PhotoToneMapper.SIGMOID) return srgbOetf(SigmoidDisplayTransform.curve(linear, p.sigmoidParams))
+        if (resolved.toneMapper == PhotoToneMapper.ACES_2) return scopeOetf(Aces2DisplayTransform.map(ToneLook.pre(floatArrayOf(linear,linear,linear), p.look, true))[0])
+        if (resolved.toneMapper == PhotoToneMapper.OPENDRT) return scopeOetf(OpenDrt.map(floatArrayOf(linear, linear, linear), p.look, false)[0])
+        if (resolved.toneMapper == PhotoToneMapper.SIGMOID) return scopeOetf(SigmoidDisplayTransform.curve(linear, p.sigmoidParams))
         val positive = max(0f, linear)
         val shoulder = resolved.highlightShoulder.coerceIn(0f, 1f)
         val soft = when {
@@ -260,6 +260,9 @@ object AgxDisplayTransform {
         require(linearSrgb.size == 3 && linearSrgb.all(Float::isFinite))
         return FloatArray(3) { linearSrgb[it].coerceIn(0f, 1f) }
     }
+
+    /** [srgbOetf] for scope curves: non-AgX mappers may overshoot 1 or go NaN; never throw on the camera thread. */
+    private fun scopeOetf(v: Float): Float = srgbOetf(if (v.isFinite()) v.coerceIn(0f, 1f) else 0f)
 
     fun srgbOetf(linear: Float): Float {
         require(linear.isFinite() && linear in 0f..1f)

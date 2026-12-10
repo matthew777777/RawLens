@@ -22,6 +22,10 @@ internal data class RawFrameSaveInput(
     val outputSettings: JpegOutputSettings,
     val denoise: DenoiseSettings,
     val adaptiveExposureStrength: Float,
+    /** User compensation on top of the scene meter (RawCameraController.developBiasEv). */
+    val exposureBiasEv: Double = 0.0,
+    /** Meter lift cap (RawCameraController.developMaxLiftEv; shutter priority). */
+    val exposureMaxLiftEv: Double = SceneExposureModel.EV_MAX,
     val sharedAdaptiveExposure: SharedAdaptiveExposure,
     val developedFormat: DevelopedFormat,
     val jxl: JxlOutputSettings,
@@ -84,7 +88,7 @@ internal class RawFrameSaveJob(
                     adaptiveExposureStrength = input.adaptiveExposureStrength,
                     sharedAdaptiveExposure = input.sharedAdaptiveExposure,
                     adaptiveExposureTuning = AdaptiveExposureTuning.fromOutputSettings(
-                        input.outputSettings, input.focusView
+                        input.outputSettings, input.focusView, input.exposureBiasEv, input.exposureMaxLiftEv
                     )
                 )
                 // B&W photosite mode: one Vulkan pass feeds the mono DNG and the

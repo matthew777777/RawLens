@@ -87,11 +87,11 @@ class VfCpuSynthetic50MpTest {
         val ev = VfGpuImport.estimatePreviewCorrectionEv(
             source, ROW_STRIDE, 2, geo.left, geo.top,
             geo.width, geo.height, geo.step,
-            BLACK, WHITE, FloatArray(VfGpuImport.MAX_PREVIEW_SAMPLES)
+            BLACK, WHITE, AdaptiveDevelopmentExposure.workspace()
         )
         val costMs = (System.nanoTime() - started) / 1_000_000.0
         println("50mp preview-ev: %.2f ms over %dx%d step %d".format(costMs, geo.width, geo.height, geo.step))
-        assertEquals(1.5, ev, 1e-9)
+        assertEquals(smallOracle(100), ev, 1e-6)
         // Generous non-flaky bound: the 32x32 coarse grid keeps this in the
         // low milliseconds; seconds would mean the stride cap regressed.
         assertTrue("preview-ev took %.1f ms at 50 MP".format(costMs), costMs < 2000.0)
@@ -104,12 +104,21 @@ class VfCpuSynthetic50MpTest {
         val ev = VfGpuImport.estimatePreviewCorrectionEv(
             source, ROW_STRIDE, 2, geo.left, geo.top,
             geo.width, geo.height, geo.step,
-            BLACK, WHITE, FloatArray(VfGpuImport.MAX_PREVIEW_SAMPLES)
+            BLACK, WHITE, AdaptiveDevelopmentExposure.workspace()
         )
         val costMs = (System.nanoTime() - started) / 1_000_000.0
         println("50mp cpu-geo preview-ev: %.2f ms over %dx%d step %d".format(costMs, geo.width, geo.height, geo.step))
-        assertEquals(-1.5, ev, 1e-9)
+        assertEquals(smallOracle(900), ev, 1e-6)
         assertTrue("preview-ev took %.1f ms at 50 MP cpu-geo".format(costMs), costMs < 2000.0)
+    }
+
+    /** The same uniform code on a small buffer: any 50 MP gather bug moves the EV away. */
+    private fun smallOracle(code: Int): Double {
+        val buf = java.nio.ByteBuffer.allocate(128 * 64).order(java.nio.ByteOrder.nativeOrder())
+        for (i in 0 until 64 * 64) buf.putShort(i * 2, code.toShort())
+        return VfGpuImport.estimatePreviewCorrectionEv(
+            buf, 128, 2, 0, 0, 32, 32, 2, BLACK, WHITE, AdaptiveDevelopmentExposure.workspace()
+        )
     }
 
     /** 100 MiB packed plane of one repeated code, filled in 1M-short chunks. */

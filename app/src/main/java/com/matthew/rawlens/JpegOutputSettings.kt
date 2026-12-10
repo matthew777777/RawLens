@@ -25,25 +25,37 @@ data class JpegOutputSettings(
     val agxHighlightEv: Float = 6.5f,
     val agxGamutCompression: Float = 0f,
     val adaptiveExposureAuto: Boolean = true,
-    val adaptiveExposureProgramStrength: Float = 0.5f,
     /**
-     * Hard white guard for the p99.5 RAW spike: exposure is capped so the tail
-     * lands at this level before AgX. 1.0 = never push past white (sky-safe).
-     * Range 0.5..1.5; higher lifts mids but risks flat skies.
-     */
-    val highlightHeadroom: Float = 1f,
-    /**
-     * Soft shoulder for broad highlights (p95 sky/wall mass): exposure is capped
-     * so large bright areas land at this level. Range 0.6..1.0; lower protects
-     * skies, higher keeps foliage bright. Default 0.85.
+     * Sky protection: a bias input of the learned scene meter
+     * ([AdaptiveExposureTuning.skyProtection]) and the broad-highlight target
+     * of local highlight compression. Range 0.6..1.0; lower holds skies and
+     * windows further below white. Default 0.85.
      */
     val highlightSoftHeadroom: Float = 0.85f,
     /**
+     * Learned scene meter ([SceneExposureModel]). Off = its built-in baseline
+     * only: plain average metering (frame geometric mean to middle grey) plus
+     * the night look below.
+     */
+    val sceneMeterNetwork: Boolean = true,
+    /**
+     * How dark night scenes stay: 0 = no night darkening, 1 = trained default
+     * (-0.75 EV at full night, EV100 <= -2), 2 = -1.5 EV.
+     */
+    val sceneMeterNightLook: Float = 1f,
+    /** Night look in NIGHT mode only (same scale); 0 = Night Sight brightness (normal AE). */
+    val nightModeNightLook: Float = 1f,
+    /** Settings: Night Sight tone mapping in NIGHT mode ([NightSightToneMap]); off by default. */
+    val nightModeToneMapping: Boolean = false,
+    /** Runtime, set per NIGHT capture: apply [NightSightToneMap] at [nightToneMapLux] scene lux. */
+    val nightToneMapping: Boolean = false,
+    val nightToneMapLux: Float = Float.NaN,
+    /**
      * Merged HDR JPEGs (LK-R HDR bracket / highlight reconstruction): locally compress small, very
      * bright areas (lamps, sun) that the global curve would blow out ([LocalHighlightCompression]).
-     * Skipped with Ultra HDR, whose gain map needs the uncompressed highlights.
+     * Off by default. Skipped with Ultra HDR, whose gain map needs the uncompressed highlights.
      */
-    val localHighlightCompression: Boolean = true,
+    val localHighlightCompression: Boolean = false,
     /**
      * Clipping protection for every RAW-developed JPEG (single frames, imported DNGs, all merges):
      * runs [LocalHighlightCompression] on the final scene-linear frame, so only highlights that
@@ -153,9 +165,9 @@ data class JpegOutputSettings(
             agxShadowEv = bounded(agxShadowEv, 4f, 14f, 10f),
             agxHighlightEv = bounded(agxHighlightEv, 3f, 10f, 6.5f),
             agxGamutCompression = bounded(agxGamutCompression, 0f, 1f, 0f),
-            adaptiveExposureProgramStrength = bounded(adaptiveExposureProgramStrength, 0f, 1f, 0.5f),
-            highlightHeadroom = bounded(highlightHeadroom, 0.5f, 1.5f, 1f),
             highlightSoftHeadroom = bounded(highlightSoftHeadroom, 0.6f, 1f, 0.85f),
+            sceneMeterNightLook = bounded(sceneMeterNightLook, 0f, 2f, 1f),
+            nightModeNightLook = bounded(nightModeNightLook, 0f, 2f, 1f),
             highlightShoulder = bounded(highlightShoulder, 0f, 1f, 1f),
             shadowLift = bounded(shadowLift, 0f, 1f, CameraToneBalance.DEFAULT_SHADOW_LIFT),
             highlightRecovery = bounded(highlightRecovery, 0f, 1f, 0f),

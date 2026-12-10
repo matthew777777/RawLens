@@ -35,13 +35,17 @@ class ToneLookTest {
         }
     }
 
-    @Test fun clippedPhotositesLeaveSingleFrameHighlightGuards() {
-        // Dim frame with 3 % clipped sun: neither single frames nor merges let it veto the lift.
-        val values = FloatArray(4096) { if (it < 3970) 0.02f else 1.0f }
-        val cfa = UnpackedRawCfa(64, 64, BayerPattern.RGGB, values, RawCrop(0, 0, 64, 64))
-        val merged = AdaptiveDevelopmentExposure.analyze(cfa)
-        val single = AdaptiveDevelopmentExposure.analyze(cfa, singleFrame = true)
-        assertTrue("single ${single.correctionEv}", single.correctionEv > 1.0)
-        assertEquals(single.correctionEv, merged.correctionEv, 1e-9)
+    @Test fun smallClippedSunDoesNotVetoTheLift() {
+        // Dim daylight frame with 3 % clipped sun: the clipped tail must not hold the frame dark.
+        val capture = CaptureExposure(50.0, 1.0 / 2000, 1.8)
+        fun ev(sun: Boolean) = AdaptiveDevelopmentExposure.analyze(
+            UnpackedRawCfa(64, 64, BayerPattern.RGGB,
+                FloatArray(4096) { if (sun && it >= 3970) 1.0f else 0.02f + 0.01f * ((it * 7) % 13) / 13f },
+                RawCrop(0, 0, 64, 64)),
+            capture = capture
+        ).correctionEv
+        val withSun = ev(true)
+        val without = ev(false)
+        assertTrue("sun $withSun vs none $without", withSun > without - 0.5)
     }
 }

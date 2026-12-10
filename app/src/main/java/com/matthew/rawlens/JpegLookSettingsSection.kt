@@ -80,9 +80,11 @@ internal class JpegLookSettingsSection(
                 .putFloat(MainActivity.KEY_JPEG_AGX_HIGHLIGHT_EV, resolved.agxHighlightEv)
                 .putFloat(MainActivity.KEY_JPEG_AGX_GAMUT, resolved.agxGamutCompression)
                 .putBoolean(MainActivity.KEY_JPEG_ADAPTIVE_EXPOSURE, resolved.adaptiveExposureAuto)
-                .putFloat(MainActivity.KEY_JPEG_ADAPTIVE_PROGRAM, resolved.adaptiveExposureProgramStrength)
-                .putFloat(MainActivity.KEY_JPEG_HIGHLIGHT_HEADROOM, resolved.highlightHeadroom)
                 .putFloat(MainActivity.KEY_JPEG_SKY_PROTECTION, resolved.highlightSoftHeadroom)
+                .putBoolean(MainActivity.KEY_SCENE_METER_NETWORK, resolved.sceneMeterNetwork)
+                .putFloat(MainActivity.KEY_SCENE_METER_NIGHT_LOOK, resolved.sceneMeterNightLook)
+                .putFloat(MainActivity.KEY_NIGHT_MODE_NIGHT_LOOK, resolved.nightModeNightLook)
+                .putBoolean(MainActivity.KEY_NIGHT_MODE_TONE_MAPPING, resolved.nightModeToneMapping)
                 .putFloat(MainActivity.KEY_JPEG_HIGHLIGHT_SHOULDER, resolved.highlightShoulder)
                 .putFloat(CameraToneBalance.KEY_SHADOW_LIFT, resolved.shadowLift)
                 .putFloat(CameraToneBalance.KEY_HIGHLIGHT_RECOVERY, resolved.highlightRecovery)
@@ -654,7 +656,7 @@ internal class JpegLookSettingsSection(
             })
         }
         kit.content.addView(SettingsSwitch(activity).apply {
-            text = "Adaptive development exposure (AUTO and ZSL)"
+            text = "Adaptive development exposure (all auto modes)"
             setTextColor(activity.getColor(R.color.text_primary))
             isChecked = currentJpegSettings.adaptiveExposureAuto
             setOnCheckedChangeListener { button, enabled ->
@@ -663,19 +665,6 @@ internal class JpegLookSettingsSection(
                     currentJpegSettings.copy(adaptiveExposureAuto = enabled)
                 )) button.isChecked = currentJpegSettings.adaptiveExposureAuto
             }
-        })
-        addAgxSlider(
-            "PROGRAM adaptive exposure", 100,
-            { s -> (s.adaptiveExposureProgramStrength * 100f).toInt() },
-            { "$it%" },
-            { settings, value -> settings.copy(adaptiveExposureProgramStrength = value / 100f) }
-        )
-        kit.content.addView(TextView(activity).apply {
-            tag = "settings-description"
-            text = "Highlights: headroom protects the brightest pixels; sky protection protects broad bright areas."
-            setTextColor(activity.getColor(R.color.text_secondary))
-            textSize = 12f
-            setPadding(kit.dp(12), kit.dp(8), kit.dp(12), 0)
         })
         addAgxSlider(
             "Shadow lift", 100,
@@ -703,18 +692,40 @@ internal class JpegLookSettingsSection(
                     shadowLift = CameraToneBalance.DEFAULT_SHADOW_LIFT, highlightRecovery = 0f))) host.reshow()
             }
         })
-        addAgxSlider(
-            "Highlight headroom", 100,
-            { s -> ((s.highlightHeadroom - 0.5f) * 100f).toInt() },
-            { String.format(Locale.US, "%.2f", 0.5f + it / 100f) },
-            { settings, value -> settings.copy(highlightHeadroom = 0.5f + value / 100f) }
-        )
+        kit.content.addView(SettingsSwitch(activity).apply {
+            text = "Learned scene meter"
+            isChecked = currentJpegSettings.sceneMeterNetwork
+            setOnCheckedChangeListener { _, checked ->
+                if (!applyJpegOutputSettings(currentJpegSettings.copy(sceneMeterNetwork = checked))) isChecked = !checked
+            }
+        })
+        kit.content.addView(kit.sectionDesc("Auto exposure uses a small neural network trained on synthetic scenes and your edits (sun in frame, snow, windows, night). Off: plain average metering (frame average to middle grey) plus the night look. Sky protection holds skies and windows below white; night look sets how dark night scenes stay. Both tune either meter."))
         addAgxSlider(
             "Sky protection", 40,
             { s -> ((s.highlightSoftHeadroom - 0.6f) * 100f).toInt() },
             { String.format(Locale.US, "%.2f", 0.6f + it / 100f) },
             { settings, value -> settings.copy(highlightSoftHeadroom = 0.6f + value / 100f) }
         )
+        addAgxSlider(
+            "Night look", 200,
+            { s -> (s.sceneMeterNightLook * 100f).toInt() },
+            { String.format(Locale.US, "%.2f EV at full night", -SceneExposureModel.NIGHT_DEPTH * it / 100.0) },
+            { settings, value -> settings.copy(sceneMeterNightLook = value / 100f) }
+        )
+        addAgxSlider(
+            "Night look in NIGHT mode", 200,
+            { s -> (s.nightModeNightLook * 100f).toInt() },
+            { String.format(Locale.US, "%.2f EV at full night", -SceneExposureModel.NIGHT_DEPTH * it / 100.0) },
+            { settings, value -> settings.copy(nightModeNightLook = value / 100f) }
+        )
+        kit.content.addView(SettingsSwitch(activity).apply {
+            text = "Night Sight tone mapping"
+            isChecked = currentJpegSettings.nightModeToneMapping
+            setOnCheckedChangeListener { _, checked ->
+                if (!applyJpegOutputSettings(currentJpegSettings.copy(nightModeToneMapping = checked))) isChecked = !checked
+            }
+        })
+        kit.content.addView(kit.sectionDesc("NIGHT mode JPEGs only. Google Night Sight's look (Liba et al. 2019): shadows lifted up to 2.2x and highlights a little as the scene gets darker (below 200 lux), colours up to 20 % more saturated, and darker corners below 5 lux. With it on, the meter does not darken night scenes (the night look above is not used): the tone mapping decides how night looks, as in Night Sight."))
         addAgxSlider(
             "Highlight shoulder", 100,
             { s -> (s.highlightShoulder * 100f).toInt() },
@@ -729,9 +740,11 @@ internal class JpegLookSettingsSection(
                     ultraHdr = currentJpegSettings.ultraHdr,
                     displayP3 = currentJpegSettings.displayP3,
                     adaptiveExposureAuto = currentJpegSettings.adaptiveExposureAuto,
-                    adaptiveExposureProgramStrength = currentJpegSettings.adaptiveExposureProgramStrength,
-                    highlightHeadroom = currentJpegSettings.highlightHeadroom,
                     highlightSoftHeadroom = currentJpegSettings.highlightSoftHeadroom,
+                    sceneMeterNetwork = currentJpegSettings.sceneMeterNetwork,
+                    sceneMeterNightLook = currentJpegSettings.sceneMeterNightLook,
+                    nightModeNightLook = currentJpegSettings.nightModeNightLook,
+                    nightModeToneMapping = currentJpegSettings.nightModeToneMapping,
                     highlightShoulder = currentJpegSettings.highlightShoulder,
                     shadowLift = currentJpegSettings.shadowLift,
                     highlightRecovery = currentJpegSettings.highlightRecovery,

@@ -3744,6 +3744,7 @@ class MainActivity : Activity() {
                     is Boolean -> putBoolean(key, value)
                     is String -> putString(key, value)
                     is Int -> putInt(key, value)
+                    is Float -> putFloat(key, value)
                 }
             }
         }.apply()
@@ -4257,16 +4258,12 @@ class MainActivity : Activity() {
         agxHighlightEv = lensPreferences().getFloat(KEY_JPEG_AGX_HIGHLIGHT_EV, 6.5f),
         agxGamutCompression = lensPreferences().getFloat(KEY_JPEG_AGX_GAMUT, 0f),
         adaptiveExposureAuto = lensPreferences().getBoolean(KEY_JPEG_ADAPTIVE_EXPOSURE, true),
-        adaptiveExposureProgramStrength = lensPreferences().let { preferences ->
-            if (preferences.contains(KEY_JPEG_ADAPTIVE_PROGRAM)) {
-                preferences.getFloat(KEY_JPEG_ADAPTIVE_PROGRAM, 0.5f)
-            } else {
-                preferences.getFloat(LEGACY_KEY_JPEG_ADAPTIVE_PHOTO, 0.5f)
-            }
-        },
-        highlightHeadroom = lensPreferences().getFloat(KEY_JPEG_HIGHLIGHT_HEADROOM, 1f),
         highlightSoftHeadroom = lensPreferences().getFloat(KEY_JPEG_SKY_PROTECTION, 0.85f),
-        localHighlightCompression = lensPreferences().getBoolean(KEY_JPEG_LOCAL_HIGHLIGHTS, true),
+        sceneMeterNetwork = lensPreferences().getBoolean(KEY_SCENE_METER_NETWORK, true),
+        sceneMeterNightLook = lensPreferences().getFloat(KEY_SCENE_METER_NIGHT_LOOK, 1f),
+        nightModeNightLook = lensPreferences().getFloat(KEY_NIGHT_MODE_NIGHT_LOOK, 1f),
+        nightModeToneMapping = lensPreferences().getBoolean(KEY_NIGHT_MODE_TONE_MAPPING, false),
+        localHighlightCompression = lensPreferences().getBoolean(KEY_JPEG_LOCAL_HIGHLIGHTS, false),
         clippingProtection = lensPreferences().getBoolean(KEY_JPEG_CLIPPING_PROTECTION, false),
         shadowLift = lensPreferences().getFloat(CameraToneBalance.KEY_SHADOW_LIFT, CameraToneBalance.DEFAULT_SHADOW_LIFT),
         highlightRecovery = lensPreferences().getFloat(CameraToneBalance.KEY_HIGHLIGHT_RECOVERY, 0f),
@@ -5101,8 +5098,6 @@ class MainActivity : Activity() {
         const val KEY_JPEG_AGX_HIGHLIGHT_EV = "jpeg_agx_highlight_ev"
         const val KEY_JPEG_AGX_GAMUT = "jpeg_agx_gamut"
         const val KEY_JPEG_ADAPTIVE_EXPOSURE = "jpeg_adaptive_exposure"
-        const val KEY_JPEG_ADAPTIVE_PROGRAM = "jpeg_adaptive_program"
-        const val KEY_JPEG_HIGHLIGHT_HEADROOM = "jpeg_highlight_headroom"
         const val KEY_JPEG_SKY_PROTECTION = "jpeg_sky_protection"
         const val KEY_JPEG_HIGHLIGHT_SHOULDER = "jpeg_highlight_shoulder"
         const val KEY_JPEG_HL_RECONSTRUCTION = "jpeg_hl_reconstruction"
@@ -5114,7 +5109,6 @@ class MainActivity : Activity() {
         const val KEY_JXL_DISPLAY_P3 = "jxl_display_p3"
         const val KEY_JXL_HDR_TRANSFER = "jxl_hdr_transfer"
         const val KEY_DEVELOPED_FORMAT = "developed_format"
-        const val LEGACY_KEY_JPEG_ADAPTIVE_PHOTO = "jpeg_adaptive_photo"
         const val KEY_AE_METERING_MODE = "ae_metering_mode"
         const val SLIDER_STEPS = 10_000
         const val SLIDER_UPDATE_INTERVAL_MS = 32L
