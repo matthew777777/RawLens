@@ -263,7 +263,7 @@ Java_com_matthew_rawlens_TinyDngImageWriter_nativeOpen(
     jint sampleFormat, jint photometric, jint rowsPerStrip,
     jintArray descriptors, jobjectArray payloads,
     jintArray exifDescriptors, jobjectArray exifPayloads,
-    jintArray gpsDescriptors, jobjectArray gpsPayloads, jobject output, jobject channel) {
+    jintArray gpsDescriptors, jobjectArray gpsPayloads, jobject output, jobject channel, jint reserveHead) {
     std::unique_ptr<ImageHandle> handle(new (std::nothrow) ImageHandle());
     try {
         if (!handle) throw std::runtime_error("Out of memory");
@@ -313,6 +313,8 @@ Java_com_matthew_rawlens_TinyDngImageWriter_nativeOpen(
         options.as_dng = 1;
         options.compression = channel ? TINYDNG_COMPRESSION_NEW_JPEG : TINYDNG_COMPRESSION_NONE;
         options.header_first = channel ? 0 : 1;
+        // Seekable (lossless JPEG): directory at the front, in a gap after the header (see reserve_head).
+        options.reserve_head = reserveHead > 0 ? static_cast<uint32_t>(reserveHead) : 0u;
         tinydng_tiling tiling{};
         handle->height = static_cast<uint32_t>(height);
         handle->rowsPerBand = static_cast<uint32_t>(rowsPerStrip);

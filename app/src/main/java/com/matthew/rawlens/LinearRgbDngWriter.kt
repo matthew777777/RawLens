@@ -204,6 +204,8 @@ object LinearRgbDngWriter {
         losslessJpeg: Boolean = false,
         /** Exposure-bracket merge: 32-bit float samples (full HDR range); an integer file otherwise. */
         floatHdr: Boolean = false,
+        /** Free bytes kept after the directory at the front of the file (embedded preview, [DngPreview]). */
+        extraHead: Int = 0,
         fillRgbStrip: (startY: Int, rows: Int, rgb: FloatArray) -> Unit
     ) {
         require(stripRows > 0) { "Strip height must be positive" }
@@ -226,7 +228,8 @@ object LinearRgbDngWriter {
             photometric = 34892, rowsPerStrip = stripRows,
             fields = fields.fields, exif = fields.exif,
             gps = gps?.let { GpsTiffDirectory.fields(it) }, stripCount = stripCount,
-            losslessJpeg = ljpeg) { strip ->
+            losslessJpeg = ljpeg,
+            extraHead = (if (ljpeg) TinyDngImageWriter.DIRECTORY_GAP else 0) + extraHead) { strip ->
             val startY = strip * stripRows
             val rows = minOf(stripRows, height - startY)
             fillRgbStrip(startY, rows, band)

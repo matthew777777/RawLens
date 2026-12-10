@@ -8892,7 +8892,12 @@ class RawCameraController(
         val captureJxlSettings = activeJxlOutputSettings
         val captureFocusView = developFocusView
         val captureDngBackend = dngWriterBackend()
-        val captureDngCompression = dngCompression()
+        // Large DNGs (full-size lenses) the user left uncompressed get lossless JPEG (LargeDngCompression).
+        val captureDngCompression = dngCompression().let { chosen ->
+            val px = if (raw != null) raw.width.toLong() * raw.height else image.width.toLong() * image.height
+            if (chosen == DngCompression.UNCOMPRESSED && outputFormat.includesDng &&
+                LargeDngCompression.applies(context, px, false)) DngCompression.LOSSLESS_JPEG else chosen
+        }
         val sharedAdaptiveExposure = activeAdaptiveExposure
         // Burst callers pass one timestamp for every output of the capture
         // so DNGs, JPEGs, and sidecars share the IMG_YYYYMMDD_HHMMSS_mmm

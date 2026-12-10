@@ -715,6 +715,7 @@ struct tinydng_writer {
   int finished;
   /* header-first streaming + sub-IFDs (all context-owned). */
   int header_first;
+  uint64_t head_reserve; /* free bytes after the header (reserve_head) */
   uint32_t next_seg;
   tinydng_field *sub_exif;
   size_t sub_exif_count;
@@ -1475,8 +1476,13 @@ static tinydng_status tdw_emit_head(tinydng_writer *w, tinydng_error *err) {
   extras_base = 8u + ifd_size;
   st = tdw_serialize_subs(w, extras_base, err);
   if (st != TINYDNG_OK) return st;
-  /* Precompute strip offsets exactly as td_writer_put_segment advances. */
+  /* Precompute strip offsets exactly as td_writer_put_segment advances.
+     reserve_head: zero gap after the extras, before the first strip. */
   pos = extras_base + (uint64_t)w->w.extras_len;
+  if (w->head_reserve > 0u) {   /* without a reserve: the original layout */
+    if (pos & 1u) pos++;
+    pos += w->head_reserve;
+  }
   for (k = 0; k < w->seg_count; k++) {
     uint64_t y = (uint64_t)k * (uint64_t)w->rows_per_strip;
     uint32_t rows = w->rows_per_strip;
@@ -1511,6 +1517,20 @@ static tinydng_status tdw_emit_head(tinydng_writer *w, tinydng_error *err) {
     if (w->sink.write(&w->sink, extras_base, w->w.extras, w->w.extras_len) !=
         w->w.extras_len) {
       return td_wio_err(&w->sink, extras_base, err);
+    }
+  }
+  {
+    /* Zero fill up to the first strip (alignment byte + reserve_head):
+       the sink is sequential. */
+    static const uint8_t zeros[4096] = {0};
+    uint64_t at = extras_base + (uint64_t)w->w.extras_len;
+    while (at < w->segs[0].offset) {
+      uint64_t n = w->segs[0].offset - at;
+      if (n > sizeof zeros) n = sizeof zeros;
+      if (w->sink.write(&w->sink, at, zeros, (size_t)n) != (size_t)n) {
+        return td_wio_err(&w->sink, at, err);
+      }
+      at += n;
     }
   }
   w->data_pos = w->segs[0].offset;
@@ -1621,6 +1641,7 @@ tinydng_status tinydng_writer_create(tinydng_context *ctx,
   w->photo = photo;
   w->compression = comp;
   w->header_first = opts && opts->header_first;
+  w->head_reserve = opts ? ((uint64_t)opts->reserve_head + 1u) & ~(uint64_t)1u : 0u;
   w->precompressed = opts && opts->precompressed;
   if (w->precompressed && comp != TINYDNG_COMPRESSION_JPEG_XL) {
     td_set_error(err, TINYDNG_E_INVALID_ARG, TINYDNG_STAGE_WRITE, 0, 0, 0,
@@ -2024,6 +2045,7 @@ tinydng_status tinydng_writer_create(tinydng_context *ctx,
     }
   }
   w->data_pos = w->bigtiff ? 16u : 8u;
+  if (!w->bigtiff) w->data_pos += w->head_reserve;
   *out = w;
   return TINYDNG_OK;
 }
@@ -2375,6 +2397,11 @@ tinydng_status tinydng_writer_finish(tinydng_writer *w, tinydng_error *err) {
   }
 
   extras_base = w->data_pos; /* already even-aligned */
+  /* reserve_head: extras + IFD0 in the gap after the header when they fit. */
+  if (!w->bigtiff && w->head_reserve > 0u &&
+      (uint64_t)w->w.extras_len + 2u + 12u * (uint64_t)w->w.entry_count + 4u <= w->head_reserve) {
+    extras_base = 8u;
+  }
   st = tdw_serialize_subs(w, extras_base, err);
   if (st != TINYDNG_OK) {
     goto cleanup;

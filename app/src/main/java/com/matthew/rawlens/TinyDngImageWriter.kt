@@ -93,7 +93,12 @@ object TinyDngImageWriter {
         fields: TiffFields,
         exif: TiffFields?,
         gps: TiffFields?,
-        losslessJpeg: Boolean = false
+        losslessJpeg: Boolean = false,
+        /**
+         * Free zero bytes kept before the pixel data (TinyDNG reserve_head): room for the directory of a lossless
+         * file ([DIRECTORY_GAP]) and an embedded preview. 0 (default) = the old layout, byte for byte.
+         */
+        extraHead: Int = 0
     ): Long {
         val channel = if (losslessJpeg) {
             require(output is FileOutputStream) { "Lossless JPEG DNG requires a seekable file stream" }
@@ -107,8 +112,19 @@ object TinyDngImageWriter {
             exif?.takeUnless { it.isEmpty }?.payloads?.toTypedArray(),
             gps?.takeUnless { it.isEmpty }?.descriptors?.toIntArray(),
             gps?.takeUnless { it.isEmpty }?.payloads?.toTypedArray(),
-            output, channel)
+            output, channel, extraHead)
     }
+
+    /**
+     * Lossless JPEG files are finalized after the tiles; without a gap their directory lands at the end of the
+     * file, where readers that buffer only the start of a stream never see it (Android Skia RAW codec: 100 MB;
+     * S26 Ultra 2026-12-09: 180 MB 2x LK-R DNGs shown sideways and slowly in the gallery). The directory
+     * (a few KB) goes into this gap after the header instead; it falls back to the end if it does not fit.
+     * Opt-in ([open] extraHead): only the merged Linear DNG writer uses it (files past 100 MB). Single-frame
+     * CFA DNGs keep the old layout (OnePlus 13 Photon / Quad Res 50 MP saves turned unreadable with the gap
+     * on every lossless file, 2026-12-09; cause not reproduced on the Mac).
+     */
+    const val DIRECTORY_GAP = 64 * 1024
 
     /** Appends one band (`width*rows*samples*bits/8` bytes, LE). */
     fun append(handle: Long, stripIndex: Int, strip: ByteArray) {
@@ -196,10 +212,11 @@ object TinyDngImageWriter {
         gps: TiffFields?,
         stripCount: Int,
         losslessJpeg: Boolean = false,
+        extraHead: Int = 0,
         fillStrip: (stripIndex: Int) -> ByteArray
     ) {
         val handle = open(output, width, height, samplesPerPixel, bitsPerSample,
-            sampleFormat, photometric, rowsPerStrip, fields, exif, gps, losslessJpeg)
+            sampleFormat, photometric, rowsPerStrip, fields, exif, gps, losslessJpeg, extraHead)
         // A failing fill (e.g. non-finite samples rejected by the caller's
         // quantizer) must surface its own exception: the close of an
         // incomplete image would otherwise mask it with an IOException.
@@ -219,7 +236,7 @@ object TinyDngImageWriter {
         descriptors: IntArray, payloads: Array<ByteArray>,
         exifDescriptors: IntArray?, exifPayloads: Array<ByteArray>?,
         gpsDescriptors: IntArray?, gpsPayloads: Array<ByteArray>?,
-        output: OutputStream, channel: FileChannel?
+        output: OutputStream, channel: FileChannel?, reserveHead: Int
     ): Long
 
     private external fun nativeAppend(handle: Long, stripIndex: Int, strip: ByteArray)

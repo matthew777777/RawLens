@@ -188,6 +188,17 @@ internal fun MainActivity.showGeneralSettings(p: SettingsPage) {
         content.addView(sectionDesc(
             "Uses lossless JPEG for MFSR and LK-R Lite DNGs. Leave off for the widest RAW editor compatibility."
         ))
+        content.addView(SettingsSwitch(this).apply {
+            text = "Compress large DNGs automatically"
+            isChecked = LargeDngCompression.enabled(this@showGeneralSettings)
+            setOnCheckedChangeListener { _, checked ->
+                lensPreferences().edit().putBoolean(LargeDngCompression.KEY, checked).apply()
+            }
+        })
+        content.addView(sectionDesc(
+            "DNGs of 40 MP and more (full-size lenses, 50 MP merges) that would be saved uncompressed get lossless JPEG " +
+                "instead, about half the size, same pixels. A message says when it happens. Off keeps them uncompressed."
+        ))
 
         content.addView(sectionTitle("Viewfinder"))
         content.addView(Button(this).apply {
