@@ -46,7 +46,9 @@ internal class TinyDngMetadata {
         fun create(metadata: RawFrameMetadata, overrides: DngMetadataOverrides,
                    pattern: BayerPattern, black: DoubleArray, white: Int,
                    active: RawCrop, dng17: Boolean = false,
-                   shadingBaked: Boolean = false): TinyDngMetadata = TinyDngMetadata().apply {
+                   shadingBaked: Boolean = false,
+                   /** 2x2-block quad mosaic: 4x4 CFA, levels and no 2x2 shading map. */
+                   quad: Boolean = false): TinyDngMetadata = TinyDngMetadata().apply {
             longs(254, 0)
             shorts(274, metadata.exifOrientation)
             ascii(271, Build.MANUFACTURER ?: "Unknown")
@@ -60,12 +62,22 @@ internal class TinyDngMetadata {
                 tag(50706, 1, byteArrayOf(1, 4, 0, 0))
                 tag(50707, 1, byteArrayOf(1, 3, 0, 0))
             }
-            shorts(33421, 2, 2)
-            tag(33422, 1, ByteArray(4) { pattern.colorAt(it and 1, it shr 1).ordinal.toByte() })
+            if (quad) {
+                shorts(33421, 4, 4)
+                tag(33422, 1, ByteArray(16) { pattern.colorAt((it and 3) shr 1, (it shr 2) shr 1).ordinal.toByte() })
+            } else {
+                shorts(33421, 2, 2)
+                tag(33422, 1, ByteArray(4) { pattern.colorAt(it and 1, it shr 1).ordinal.toByte() })
+            }
             tag(50710, 1, byteArrayOf(0, 1, 2))
             shorts(50711, 1)
-            shorts(50713, 2, 2)
-            reals(50714, black, 5)
+            if (quad) {
+                shorts(50713, 4, 4)
+                reals(50714, DoubleArray(16) { black[((it shr 3) shl 1) or ((it and 3) shr 1)] }, 5)
+            } else {
+                shorts(50713, 2, 2)
+                reals(50714, black, 5)
+            }
             longs(50717, white)
             longs(50829, active.top, active.left, active.top + active.height, active.left + active.width)
             longs(50719, 0, 0)
@@ -100,7 +112,7 @@ internal class TinyDngMetadata {
             metadata.sensitivityIso?.let { shorts(34855, it.coerceIn(0, 65535)) }
             metadata.exposureTimeNanos?.let { reals(33434, doubleArrayOf(it / 1e9), 5) }
             DngLensCorrection.opcodeList(metadata, active)?.let { tag(51022, 7, it) }
-            metadata.lensShadingMap?.takeUnless { shadingBaked || metadata.lensShadingAlreadyApplied }?.let {
+            metadata.lensShadingMap?.takeUnless { quad || shadingBaked || metadata.lensShadingAlreadyApplied }?.let {
                 tag(51009, 7, gainMap(it, pattern, active,
                     (metadata.bufferGeometry as? RawBufferGeometry.Supported)?.sensorOriginY ?: 0))
             }

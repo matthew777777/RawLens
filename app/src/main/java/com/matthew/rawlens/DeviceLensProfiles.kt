@@ -10,7 +10,8 @@ import android.os.Build
  * (github.com/adityawarmanfw/rawr, GPL-3.0, app/src/main/cpp/camera/profiles,
  * revision b6c05a0). Only lenses RawLens can run today are included: plain
  * routes and session sensor-mode keys with fixed levels. vivo's
- * full-size H/F lenses are from revision e01fb01; OPPO's are left out.
+ * full-size H/F lenses are from revision e01fb01; OPPO X9U's H lenses from 77ad87e. Galaxy S26 Ultra
+ * is from the rawr fork patch "s26-ultra-on-debug" (base 88d77f5b, profile version 14).
  *
  * Applying a profile writes the same per-lens stores the Lenses page edits;
  * a second lens on one camera ID becomes a virtual lens on that route.
@@ -32,7 +33,14 @@ internal object DeviceLensProfiles {
         val photo: Photo? = null,
         /** Request-scope Int32 vendor keys (OPPO agingtest sensor modes). */
         val requestKeys: List<Pair<String, Int>> = emptyList(),
+        /** Every frame is a 2x2 Quad mosaic (in-sensor crop): [QuadCrop] remosaics it. */
+        val quad: Boolean = false,
+        /** Drained stream beside the RAW-only viewfinder (S26 Ultra ultra-wide, routed through camera 20). */
+        val companion: PrivateStream? = null,
     )
+
+    /** GPU-only stream nobody reads; [useCase] is a Camera2 (vendor) stream use case. */
+    data class PrivateStream(val width: Int, val height: Int, val useCase: Long)
 
     /** rawr's full-size photo stream: the viewfinder stays binned, stills fill a second RAW16 output. */
     data class Photo(
@@ -49,17 +57,34 @@ internal object DeviceLensProfiles {
         val block: Int = 1,
         /** Camera2 CFA code when the photo's order must be stated. */
         val colourOrder: Int? = null,
+        /** ImageFormat of the photo reader (OPPO: RAW10 with CPU usage, rawr usage 0x3). */
+        val format: Int = android.graphics.ImageFormat.RAW_SENSOR,
+        /** Typed keys on the session parameters only (rawr scope "session"). */
+        val sessionEntries: List<VendorKeyEntry> = emptyList(),
+        /** vivo's companion decision frame and per-still ids; OPPO takes the still directly. */
+        val vivoStill: Boolean = true,
+        /** Typed keys for the photo session (SESSION scope) and its requests (REQUEST scope). */
+        val stillEntries: List<VendorKeyEntry> = emptyList(),
+        /** Vendor stream use case of the photo output; 0 = none. */
+        val useCase: Long = 0L,
+        /** Separate session only: stream that repeats beside the photo output, [settleMs] before the still. */
+        val preview: PrivateStream? = null,
+        val settleMs: Long = 0L,
     ) {
+        val cpuReadable: Boolean get() = format == android.graphics.ImageFormat.RAW10
         val megapixels: Int get() = Math.round(width.toLong() * height / 1e6 / 10).toInt() * 10
         /** 2x2 sums multiply the levels. */
         val levelScale: Double get() = if (block == 4) 4.0 else 1.0
 
         fun profile(): VendorKeyProfile = VendorKeyProfile(keys.flatMap { (name, value) ->
             VendorKeyScope.entries.map { VendorKeyEntry(name, VendorKeyType.INT, it, value.toString()) }
-        })
+        } + sessionEntries)
+
+        /** Names the session must accept. */
+        val sessionKeyNames: List<String> get() = keys.map { it.first } + sessionEntries.map { it.name }
         fun scoped(scope: VendorKeyScope): VendorKeyProfile = VendorKeyProfile(stillKeys.map { (name, value) ->
             VendorKeyEntry(name, VendorKeyType.INT, scope, value.toString())
-        })
+        } + stillEntries.filter { it.scope == scope })
     }
 
     private fun x300Photo(width: Int, height: Int) = Photo(width, height, separateSession = false,
@@ -75,12 +100,51 @@ internal object DeviceLensProfiles {
         Photo(width, height, separateSession = true, stillKeys = listOf(FORCE_MODE to mode),
             buffers = if (width > 10000) 2 else 4, block = block, colourOrder = order)
 
+    /**
+     * rawr oppo_x9u_50mp_native_raw (77ad87e): 50 MP native Quad RAW10 still in the viewfinder
+     * session, no preview/companion, engineer-camera mode on the still, remosaiced by us.
+     */
+    private fun oppoPhoto(width: Int, height: Int, mode: Int) = Photo(width, height, separateSession = false,
+        stillKeys = listOf(OPPO_MODE to mode), buffers = 2, block = 2,
+        format = android.graphics.ImageFormat.RAW10, vivoStill = false,
+        sessionEntries = listOf(
+            VendorKeyEntry("com.oplus.is.sdk.camera.package", VendorKeyType.BYTE, VendorKeyScope.SESSION, "1"),
+            VendorKeyEntry("com.oplus.is.from.extension", VendorKeyType.INT, VendorKeyScope.SESSION, "1"),
+        ))
+
+    private const val SAMSUNG_RAW_USE_CASE = 131072L
+    private const val SAMSUNG_PREVIEW_USE_CASE = 65536L
+    private val SAMSUNG_COMPANION = PrivateStream(1920, 1440, SAMSUNG_PREVIEW_USE_CASE)
+
+    /** S26 Ultra 50 MP through a physical camera of logical 20: without the preview the buffer stays a quarter full. */
+    private fun samsungPhoto() = Photo(8160, 6120, separateSession = true, vivoStill = false, buffers = 2,
+        stillKeys = listOf(
+            "samsung.android.control.shootingMode" to 39,
+            "samsung.android.control.adaptivePixelMode" to 0),
+        useCase = SAMSUNG_RAW_USE_CASE, preview = SAMSUNG_COMPANION, settleMs = 100L)
+
+    /** Main camera: rawr streams this session live; here the same streams and keys run for the photo only. */
+    private fun samsungMainPhoto() = Photo(8160, 6120, separateSession = true, vivoStill = false, buffers = 2,
+        stillKeys = listOf(
+            "samsung.android.control.shootingMode" to 39,
+            "samsung.android.lens.opticalStabilizationOperationMode" to 0),
+        stillEntries = listOf(
+            VendorKeyEntry("samsung.android.sensor.pixelMode", VendorKeyType.BYTE, VendorKeyScope.SESSION, "0"),
+            VendorKeyEntry("samsung.android.sensor.pixelMode", VendorKeyType.BYTE, VendorKeyScope.REQUEST, "0"),
+            VendorKeyEntry("samsung.android.sensor.streamType", VendorKeyType.INT, VendorKeyScope.REQUEST, "0")),
+        useCase = SAMSUNG_RAW_USE_CASE, preview = PrivateStream(1440, 1080, SAMSUNG_PREVIEW_USE_CASE), settleMs = 800L)
+
     data class Profile(
         val id: String,
         val name: String,
         val description: String,
         val models: Set<String>,
         val lenses: List<Lens>,
+        /**
+         * Live RAW requests say PREVIEW, not ZERO_SHUTTER_LAG (rawr "minimal" request defaults). OPPO's HAL holds
+         * OIS more centred for capture intents; the X9U tele shook more than in rawr (tester 2026-12-09).
+         */
+        val previewIntent: Boolean = false,
     )
 
     /** Virtual lenses created by a profile carry this id prefix, so reloading replaces them. */
@@ -142,15 +206,25 @@ internal object DeviceLensProfiles {
         Profile(
             id = "oppo_x9u_standard",
             name = "OPPO Find X9 Ultra",
-            description = "Standard lenses, RAW10. No root needed. rawr's 50/200 MP H and F lenses " +
-                "are not included yet.",
+            description = "Standard lenses, 2x / 6x / 20x in-sensor crops and H = 50 MP native Quad RAW " +
+                "single photos, remosaiced by RawLens. RAW10, no root needed.",
             models = setOf("CPH2841", "PMA110", "PMA120"),
             lenses = listOf(
                 Lens("0.6x", "3", "RAW10", "4096x3072"),
                 Lens("1x", "2", "RAW10", "4080x3064"),
                 Lens("3x", "4", "RAW10", "4096x3072"),
                 Lens("10x", "5", "RAW10", "4096x3072"),
+                Lens("H0.6", "3", "RAW10", "4096x3072", photo = oppoPhoto(8192, 6144, 5)),
+                Lens("H1x", "2", "RAW10", "4080x3064", photo = oppoPhoto(8160, 6128, 13)),
+                Lens("H3x", "4", "RAW10", "4096x3072", photo = oppoPhoto(8192, 6144, 8)),
+                Lens("H10x", "5", "RAW10", "4096x3072", photo = oppoPhoto(8192, 6144, 25)),
+                // rawr in-sensor crops: Quad frames, remosaiced by QuadCrop. RAW10 (rawr RAW16) so
+                // the viewfinder remosaics its own unpacked copy.
+                Lens("2x", "2", "RAW10", "4080x3064", requestKeys = listOf(OPPO_MODE to 15), quad = true),
+                Lens("6x", "4", "RAW10", "4096x3072", requestKeys = listOf(OPPO_MODE to 45), quad = true),
+                Lens("20x", "5", "RAW10", "4096x3072", requestKeys = listOf(OPPO_MODE to 9), quad = true),
             ),
+            previewIntent = true,
         ),
         // rawr oppo_x8u (26e9ff1). F1x (needs mirror) and H1x (50 MP photo stream) left out.
         Profile(
@@ -168,7 +242,27 @@ internal object DeviceLensProfiles {
                 Lens("12x", "5", "RAW10", "4096x3072", requestKeys = listOf(OPPO_MODE to 5)),
             ),
         ),
+        Profile(
+            id = "samsung_s26_ultra",
+            name = "Galaxy S26 Ultra",
+            description = "Ultra-wide, main, 3x and 5x lenses, and H = 50 MP single photos on the ultra-wide, " +
+                "main and 5x.",
+            models = setOf("SM-S948B", "SM-S948U", "SM-S948U1", "SM-S948N", "SM-S948W", "SM-S9480", "SM-S948E"),
+            lenses = listOf(
+                Lens("0.6x", "20/58", rawSize = "4080x3060", companion = SAMSUNG_COMPANION),
+                Lens("1x", "0", rawSize = "4080x3060"),
+                Lens("3x", "52", rawSize = "3648x2736"),
+                Lens("5x", "54", rawSize = "4080x3060"),
+                Lens("H0.6", "20/58", rawSize = "4080x3060", photo = samsungPhoto(), companion = SAMSUNG_COMPANION),
+                Lens("H1x", "0", rawSize = "4080x3060", photo = samsungMainPhoto()),
+                Lens("H5x", "20/54", rawSize = "4080x3060", photo = samsungPhoto(), companion = SAMSUNG_COMPANION),
+            ),
+        ),
     )
+
+    /** Companion stream of the profile's lenses on this route, full-size or not. */
+    fun companion(cameraId: String?, model: String = Build.MODEL): PrivateStream? =
+        matching(model).flatMap { it.lenses }.firstOrNull { it.cameraId == cameraId && it.companion != null }?.companion
 
     private const val OPPO_MODE = "com.oplus.engineercamera.agingtest.mode.select"
 
@@ -202,6 +296,13 @@ internal object DeviceLensProfiles {
             w * h in pixels * 9 / 10..pixels * 11 / 10
         }
     }
+
+    /** A matching profile asks for the PREVIEW capture intent on live RAW requests ([Profile.previewIntent]). */
+    fun previewIntent(model: String = Build.MODEL): Boolean = matching(model).any { it.previewIntent }
+
+    /** The profile's Quad crop lens on this route, if any. */
+    fun quadLens(cameraId: String?, key: String?, model: String = Build.MODEL): Lens? =
+        matching(model).flatMap(::plan).firstOrNull { (lens, k) -> lens.quad && lens.cameraId == cameraId && k == key }?.first
 
     /**
      * Settings key per lens: the first lens on a camera ID uses the route

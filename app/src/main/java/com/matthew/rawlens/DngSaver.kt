@@ -150,7 +150,10 @@ class DngSaver(private val context: Context) {
         val platformGeometryMatches = PlatformDngCompatibility.matches(
             view.width, view.height, preCorrection?.width(), preCorrection?.height(),
             pixelArray?.width, pixelArray?.height)
-        val effectiveBackend = if (backend == DngWriterBackend.SHADED_FLOAT) {
+        val effectiveBackend = if (view.quadBayer) {
+            // Quad-Bayer still: only TinyDNG writes the 4x4 CFA.
+            DngWriterBackend.TINY_DNG
+        } else if (backend == DngWriterBackend.SHADED_FLOAT) {
             backend
         } else if (metadata.sensorReadoutProfile != null) {
             // The source frame carries verified mode geometry; Camera2's maximum-resolution

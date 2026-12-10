@@ -90,6 +90,120 @@ extern "C" JNIEXPORT jobject JNICALL Java_com_matthew_rawlens_FullSizeRaw_native
     return result;
 }
 
+// OPPO full-size stills: RAW10 (MIPI packed, 4 px in 5 bytes) on a CPU-readable reader (rawr usage
+// 0x3), unpacked to 16-bit and remosaiced like the RAW16 path. block 1 or 2 only.
+extern "C" JNIEXPORT jobject JNICALL Java_com_matthew_rawlens_FullSizeRaw_nativeCopyRaw10(
+    JNIEnv* env, jclass, jobject plane, jint rowStride, jint width, jint height, jint block, jint order) {
+    const auto* source = plane ? static_cast<const uint8_t*>(env->GetDirectBufferAddress(plane)) : nullptr;
+    const jlong capacity = plane ? env->GetDirectBufferCapacity(plane) : 0;
+    if (!source || width <= 0 || height <= 0 || (width & 3) || (block != 1 && block != 2) ||
+        rowStride < width / 4 * 5 || capacity < jlong(rowStride) * (height - 1) + width / 4 * 5) {
+        fail(env, "Full-size RAW10: invalid input");
+        return nullptr;
+    }
+    const uint32_t w = uint32_t(width), h = uint32_t(height);
+    const size_t bytes = size_t(w) * h * 2;
+    auto* out = static_cast<uint16_t*>(std::malloc(bytes));
+    if (!out) {
+        fail(env, "Full-size RAW10: not enough memory");
+        return nullptr;
+    }
+    for (uint32_t y = 0; y < h; ++y) {
+        const uint8_t* in = source + size_t(y) * uint32_t(rowStride);
+        uint16_t* row = out + size_t(y) * w;
+        for (uint32_t x = 0; x < w; x += 4, in += 5) {
+            const uint8_t low = in[4];
+            row[x] = uint16_t(in[0] << 2 | (low & 3));
+            row[x + 1] = uint16_t(in[1] << 2 | (low >> 2 & 3));
+            row[x + 2] = uint16_t(in[2] << 2 | (low >> 4 & 3));
+            row[x + 3] = uint16_t(in[3] << 2 | (low >> 6));
+        }
+    }
+    if (block > 1) {
+        try {
+            const uint32_t threads = std::clamp(std::thread::hardware_concurrency(), 1u, 8u);
+            rawrcam::imaging::remosaicBlockCfa(out, w, h, 2, uint32_t(order), threads,
+                                               rawrcam::imaging::CfaRemosaicQuality::Detail, 1.0f);
+        } catch (const std::exception&) {
+            std::free(out);
+            fail(env, "Full-size RAW10: remosaic failed");
+            return nullptr;
+        }
+    }
+    jobject result = env->NewDirectByteBuffer(out, jlong(bytes));
+    if (!result) std::free(out);
+    return result;
+}
+
 extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_FullSizeRaw_nativeFree(JNIEnv* env, jclass, jobject buffer) {
     if (buffer) std::free(env->GetDirectBufferAddress(buffer));
+}
+
+// --- Quad in-sensor crop lenses (OPPO X9U 2x/6x/20x, rawr sensorLayout block 2) ---
+
+// Viewfinder: Quad -> Bayer by swapping columns 1<->2 and rows 1<->2 in every 4x4 block
+// (pixels move at most one place). In place on an app-owned RAW16 buffer, never a camera one.
+extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_QuadCrop_nativeSwap(
+    JNIEnv* env, jclass, jobject buffer, jint width, jint height) {
+    auto* p = buffer ? static_cast<uint16_t*>(env->GetDirectBufferAddress(buffer)) : nullptr;
+    if (!p || width < 4 || height < 4 || env->GetDirectBufferCapacity(buffer) < jlong(width) * height * 2) return;
+    const uint32_t w = uint32_t(width) & ~3u, h = uint32_t(height) & ~3u, stride = uint32_t(width);
+    for (uint32_t y = 0; y < h; ++y) {
+        uint16_t* row = p + size_t(y) * stride;
+        for (uint32_t x = 0; x < w; x += 4) std::swap(row[x + 1], row[x + 2]);
+    }
+    for (uint32_t y = 0; y < h; y += 4) {
+        uint16_t* a = p + size_t(y + 1) * stride;
+        uint16_t* b = p + size_t(y + 2) * stride;
+        std::swap_ranges(a, a + stride, b);
+    }
+}
+
+// Photos and merges: copy (RAW16 or MIPI RAW10) to a new RAW16 buffer, then rawr's Standard
+// block-CFA remosaic. Freed with free() (PhotoBinning.free / SrpBridge.nativeFreeDirect).
+extern "C" JNIEXPORT jobject JNICALL Java_com_matthew_rawlens_QuadCrop_nativeRemosaic(
+    JNIEnv* env, jclass, jobject plane, jint rowStride, jint width, jint height, jboolean packed10, jint order) {
+    const auto* source = plane ? static_cast<const uint8_t*>(env->GetDirectBufferAddress(plane)) : nullptr;
+    const jlong capacity = plane ? env->GetDirectBufferCapacity(plane) : 0;
+    const jlong rowBytes = packed10 ? jlong(width) / 4 * 5 : jlong(width) * 2;
+    if (!source || width < 4 || height < 4 || (width & 3) || rowStride < rowBytes ||
+        capacity < jlong(rowStride) * (height - 1) + rowBytes) {
+        fail(env, "Quad remosaic: invalid input");
+        return nullptr;
+    }
+    const uint32_t w = uint32_t(width), h = uint32_t(height);
+    const size_t bytes = size_t(w) * h * 2;
+    auto* out = static_cast<uint16_t*>(std::malloc(bytes));
+    if (!out) {
+        fail(env, "Quad remosaic: not enough memory");
+        return nullptr;
+    }
+    for (uint32_t y = 0; y < h; ++y) {
+        const uint8_t* in = source + size_t(y) * uint32_t(rowStride);
+        uint16_t* row = out + size_t(y) * w;
+        if (!packed10) {
+            std::memcpy(row, in, size_t(w) * 2);
+            continue;
+        }
+        for (uint32_t x = 0; x < w; x += 4, in += 5) {
+            const uint8_t low = in[4];
+            row[x] = uint16_t(in[0] << 2 | (low & 3));
+            row[x + 1] = uint16_t(in[1] << 2 | (low >> 2 & 3));
+            row[x + 2] = uint16_t(in[2] << 2 | (low >> 4 & 3));
+            row[x + 3] = uint16_t(in[3] << 2 | (low >> 6));
+        }
+    }
+    if (order < 0) return env->NewDirectByteBuffer(out, jlong(bytes));   // order -1: tight RAW16 copy, not remosaiced
+    try {
+        const uint32_t threads = std::clamp(std::thread::hardware_concurrency(), 1u, 8u);
+        rawrcam::imaging::remosaicBlockCfa(out, w, h, 2, uint32_t(order) & 3u, threads,
+                                           rawrcam::imaging::CfaRemosaicQuality::Standard, 1.0f);
+    } catch (const std::exception&) {
+        std::free(out);
+        fail(env, "Quad remosaic failed");
+        return nullptr;
+    }
+    jobject result = env->NewDirectByteBuffer(out, jlong(bytes));
+    if (!result) std::free(out);
+    return result;
 }

@@ -51,8 +51,13 @@ internal object PhotoBinning {
     }
 
     fun free(view: RawImageView) {
+        library
         view.buffer?.let(::nativeFree)
+        view.original?.let(::nativeFree)
     }
+
+    /** One malloc'd direct buffer of this library family (free()). */
+    fun freeBuffer(buffer: ByteBuffer) { library; nativeFree(buffer) }
 
     @JvmStatic private external fun nativeBinBayer(src: ByteBuffer, w: Int, h: Int, stride: Int, cfa: Int, bitDepth: Int): ByteBuffer?
     @JvmStatic private external fun nativeFree(buffer: ByteBuffer)

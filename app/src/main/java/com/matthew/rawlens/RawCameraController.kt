@@ -749,6 +749,10 @@ class RawCameraController(
     /** Small YUV output vivo's HAL wants in the session; nothing reads its frames. */
     private var companionReader: ImageReader? = null
     private var companionTargeted = false
+    /** Stream use case and physical binding of a profile's PRIVATE companion (S26 Ultra); null = vivo's YUV one. */
+    private var companionSpec: DeviceLensProfiles.PrivateStream? = null
+    /** Repeats beside the photo output in the photo session (DeviceLensProfiles.Photo.preview). */
+    private var photoPreviewReader: ImageReader? = null
     /** A full-size still owns the session: no repeating request until it ends. */
     private var photoBusy = false
     /** The separate photo session replaced the viewfinder's. */
@@ -1299,6 +1303,9 @@ class RawCameraController(
         xiaomiRaw50Session = xiaomiRaw50Size != null || XiaomiUltraRaw50.stillOnly(vendorReaderSize)
         val photoLens = photoLens()
         photoStream = photoLens?.photo
+        QuadCrop.activeOrder = if (photoControlsBeforeVideo == null &&
+            DeviceLensProfiles.quadLens(selectedCameraId, activeSettingsKey()) != null
+        ) c.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)?.takeIf { it in 0..3 } ?: 0 else -1
         vendorRawReaderActive = vendorReaderSize != null
         rawStillOnlySession = rawStillOnly(vendorReaderSize)
         maxResolutionPixelMode = rawStillOnlySession && maxResolutionListed(c, vendorReaderSize)
@@ -1900,9 +1907,9 @@ class RawCameraController(
             return
         }
         val photo = photoStream
-        val photoKeys = photo?.keys.orEmpty()
+        val photoKeys = photo?.sessionKeyNames.orEmpty()
         if (photoKeys.isNotEmpty() && (plan.configuration.sessionParameters == null ||
-                photoKeys.any { it.first !in builtReport.applied })) {
+                photoKeys.any { it !in builtReport.applied })) {
             rawReader?.let { discardSessionOutputs(it, previewSurface) }
             handleSessionSetupFailed(generation, "full-size session keys rejected")
             return
@@ -1980,7 +1987,9 @@ class RawCameraController(
                 rawOutput.addSensorPixelModeUsed(CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION)
             }
             outputs += rawOutput
-            companionReader?.let { outputs += OutputConfiguration(it.surface) }
+            companionReader?.let { reader ->
+                outputs += companionSpec?.let { boundOutput(reader.surface, it.useCase) } ?: OutputConfiguration(reader.surface)
+            }
             photoReader?.takeIf { photoStream?.separateSession == false }?.let { outputs += OutputConfiguration(it.surface) }
             val sessionConfig = SessionConfiguration(
                 SessionConfiguration.SESSION_REGULAR,
@@ -5556,7 +5565,7 @@ class RawCameraController(
         ?.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON) == true
 
     /** OIS ON may be requested: advertised by the HAL, or hidden and on trial / confirmed ([HiddenOisProbe]). */
-    fun isOisSupported(): Boolean = oisAdvertised() || hiddenOis.requestable
+    fun isOisSupported(): Boolean = oisAdvertised() || (hiddenOis.requestable && !profilePreviewIntent)
 
     /** Vendor request keys that look OIS-related, for logs (finds the vendor switch if the standard key is ignored). */
     private fun vendorOisRequestKeyNames(chars: CameraCharacteristics?): List<String> =
@@ -7118,7 +7127,7 @@ class RawCameraController(
                     // a zero-shutter-lag capture pipeline.
                     set(
                         CaptureRequest.CONTROL_CAPTURE_INTENT,
-                        if (includeRaw) CaptureRequest.CONTROL_CAPTURE_INTENT_ZERO_SHUTTER_LAG
+                        if (includeRaw && !profilePreviewIntent) CaptureRequest.CONTROL_CAPTURE_INTENT_ZERO_SHUTTER_LAG
                         else CaptureRequest.CONTROL_CAPTURE_INTENT_PREVIEW
                     )
                 }
@@ -7697,7 +7706,11 @@ class RawCameraController(
             CaptureRequest.FLASH_MODE,
             if (torchEnabled) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF
         )
-        if (isOisSupported()) {
+        if (profilePreviewIntent && !oisAdvertised()) {
+            // rawr's request on lenses that list no OIS (every X9U lens): OIS key OFF, the HAL's own
+            // stabilisation left alone. Forcing ON there (hidden-OIS trial) shook the 10x more than rawr.
+            builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF)
+        } else if (isOisSupported()) {
             builder.set(
                 CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
                 if (oisEnabled) CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
@@ -8426,7 +8439,10 @@ class RawCameraController(
                 onForwardFrameLost(result.frameNumber, "RAW buffer lost")
                 return
             }
-            val timestamp = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: run {
+            // A full-size still bound to a physical camera carries that camera's own timestamp.
+            val timestamp = (if (photoStream == null) null
+                else physicalCaptureResult(result, activePhysicalCameraId)?.get(CaptureResult.SENSOR_TIMESTAMP))
+                ?: result.get(CaptureResult.SENSOR_TIMESTAMP) ?: run {
                 if (activeFramesRemaining.decrementAndGet() <= 0) {
                     finishCapture("CAPTURE ERROR: sensor timestamp missing")
                     resumeRawZslIfIdle()
@@ -10328,9 +10344,17 @@ class RawCameraController(
     /** Photo and companion readers of a [photoStream] session (rawr CameraDeviceSession). */
     private fun openPhotoOutputs(c: CameraCharacteristics, rawSize: Size, generation: Int) {
         val photo = photoStream ?: return
-        photoReader = ImageReader.newInstance(photo.width, photo.height, android.graphics.ImageFormat.RAW_SENSOR,
-            photo.buffers, HardwareBuffer.USAGE_GPU_DATA_BUFFER).also { reader ->
+        photoReader = ImageReader.newInstance(photo.width, photo.height, photo.format, photo.buffers,
+            if (photo.cpuReadable) HardwareBuffer.USAGE_CPU_READ_OFTEN else HardwareBuffer.USAGE_GPU_DATA_BUFFER
+        ).also { reader ->
             reader.setOnImageAvailableListener({ onPhotoImage(it, generation) }, cameraHandler)
+        }
+        if (!photo.vivoStill) {
+            // rawr companion "off": OPPO's still comes straight from the viewfinder session.
+            companionReader = null
+            companionTargeted = false
+            Log.i(LOG_TAG, "Full-size photo outputs photo=${photo.width}x${photo.height}x${photo.buffers} format=${photo.format}")
+            return
         }
         val sizes = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             ?.getOutputSizes(android.graphics.ImageFormat.YUV_420_888).orEmpty().filter { it.width >= 320 && it.height >= 240 }
@@ -10352,7 +10376,45 @@ class RawCameraController(
         Log.i(LOG_TAG, "Full-size photo outputs photo=${photo.width}x${photo.height}x${photo.buffers} companion=$size")
     }
 
+    /** GPU-only reader whose images are dropped as they arrive. */
+    private fun drainedReader(spec: DeviceLensProfiles.PrivateStream): ImageReader =
+        ImageReader.newInstance(spec.width, spec.height, android.graphics.ImageFormat.PRIVATE, 4,
+            HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE).also { reader ->
+            reader.setOnImageAvailableListener({ source ->
+                try {
+                    while (true) (source.acquireNextImage() ?: break).close()
+                } catch (_: IllegalStateException) {
+                    // Closed underneath.
+                }
+            }, cameraHandler)
+        }
+
+    /** Output on this route's physical camera with a (vendor) stream use case. */
+    private fun boundOutput(surface: Surface, useCase: Long): OutputConfiguration = OutputConfiguration(surface).apply {
+        activePhysicalCameraId?.let(::setPhysicalCameraId)
+        if (useCase != 0L && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            try {
+                setStreamUseCase(useCase)
+            } catch (failure: IllegalArgumentException) {
+                Log.w(LOG_TAG, "Stream use case $useCase refused", failure)
+            }
+        }
+    }
+
+    /** The device profile's companion stream for a RAW-only viewfinder session, full-size lens or not. */
+    private fun openCompanionStream() {
+        if (photoControlsBeforeVideo != null || companionReader != null) return
+        val spec = DeviceLensProfiles.companion(selectedCameraId) ?: return
+        companionReader = drainedReader(spec)
+        companionSpec = spec
+        companionTargeted = true
+        Log.i(LOG_TAG, "Companion stream ${spec.width}x${spec.height} useCase=${spec.useCase} physical=$activePhysicalCameraId")
+    }
+
     private fun closePhotoOutputs() {
+        photoPreviewReader?.let { it.setOnImageAvailableListener(null, null); it.close() }
+        photoPreviewReader = null
+        companionSpec = null
         photoReader?.let { it.setOnImageAvailableListener(null, null); retiredRawReaders.add(it) }
         photoReader = null
         companionReader?.let { it.setOnImageAvailableListener(null, null); it.close() }
@@ -10446,7 +10508,7 @@ class RawCameraController(
                 return
             }
             val companion = companionReader
-            if (companion == null) {
+            if (companion == null || !photo.vivoStill) {
                 submit(currentSession, "no companion")
                 return
             }
@@ -10467,7 +10529,9 @@ class RawCameraController(
 
     private fun applyFullSizeKeys(builder: CaptureRequest.Builder, profile: VendorKeyProfile, label: String) {
         val chars = vendorKeyCharacteristics ?: return
-        val report = VendorKeyApply.applyRequestKeys(builder, profile, chars, activePhysicalCameraId) { Log.i(LOG_TAG, it) }
+        // Samsung's keys go on the logical request, as in rawr.
+        val physicalId = activePhysicalCameraId.takeIf { photoStream?.preview == null }
+        val report = VendorKeyApply.applyRequestKeys(builder, profile, chars, physicalId) { Log.i(LOG_TAG, it) }
         Log.i(LOG_TAG, "Full-size $label keys applied=${report.applied} skipped=${report.skipped}")
     }
 
@@ -10494,9 +10558,10 @@ class RawCameraController(
     private fun fullSizeStill(
         device: CameraDevice, photo: DeviceLensProfiles.Photo, seed: CaptureRequest.Builder,
         iso: Int, exposureNs: Long, captureId: Int
-    ): CaptureRequest = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+    ): CaptureRequest = createSensorRequest(device, CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
         addTarget(checkNotNull(photoReader).surface)
-        if (!photo.separateSession) addTarget(checkNotNull(rawReader).surface)
+        // rawr includePreview=false on OPPO: the still fills the photo stream only.
+        if (!photo.separateSession && photo.vivoStill) addTarget(checkNotNull(rawReader).surface)
         setTag(CaptureTag(captureId, 1, 1))
         val minimumFrame = if (photo.separateSession && photo.width.toLong() * photo.height > 100_000_000L) 142_857_143L
             else 33_333_333L
@@ -10505,16 +10570,15 @@ class RawCameraController(
         set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposureNs)
         set(CaptureRequest.SENSOR_SENSITIVITY, iso)
         set(CaptureRequest.SENSOR_FRAME_DURATION, maxOf(exposureNs, minimumFrame))
-        seed.get(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE)?.let { set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, it) }
+        seed.get(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE)?.let { mode ->
+            set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, mode)
+            activePhysicalCameraId?.takeIf { physicalOisRoute }?.let { id ->
+                runCatching { setPhysicalCameraKey(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, mode, id) }
+            }
+        }
         val manualFocus = selectedFocusDistanceDiopters
         if (photo.separateSession) {
-            // A fresh session has no AF history: keep the lens where the viewfinder had it.
-            (manualFocus ?: latestPreviewResult?.get(CaptureResult.LENS_FOCUS_DISTANCE))
-                ?.takeIf { it.isFinite() && manualSensorUsable() }
-                ?.let {
-                    set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
-                    set(CaptureRequest.LENS_FOCUS_DISTANCE, it)
-                }
+            holdViewfinderFocus(this)
         } else {
             seed.get(CaptureRequest.CONTROL_AF_MODE)?.let { set(CaptureRequest.CONTROL_AF_MODE, it) }
             (afRegion ?: heldAfRegion)?.let { set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it)) }
@@ -10522,16 +10586,34 @@ class RawCameraController(
         }
         val keys = fullSizeVendorKeys(vendorKeys(selectedCameraId)).mergedWith(photo.scoped(VendorKeyScope.REQUEST))
         // Only the in-session route is vivo's own still pipeline and needs its per-still ids.
-        applyFullSizeKeys(this, if (photo.separateSession) keys
+        applyFullSizeKeys(this, if (photo.separateSession || !photo.vivoStill) keys
             else keys.mergedWith(VivoCameraGate.stillKeys(System.currentTimeMillis())), "still")
     }.build()
+
+    /** A fresh session has no AF history: keep the lens where the viewfinder had it. */
+    private fun holdViewfinderFocus(builder: CaptureRequest.Builder) {
+        val preview = latestPreviewResult
+        (selectedFocusDistanceDiopters
+            ?: preview?.let { physicalCaptureResult(it, activePhysicalCameraId) }?.get(CaptureResult.LENS_FOCUS_DISTANCE)
+            ?: preview?.get(CaptureResult.LENS_FOCUS_DISTANCE))
+            ?.takeIf { it.isFinite() && manualSensorUsable() }
+            ?.let {
+                builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+                builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, it)
+            }
+    }
 
     private fun openPhotoSession(
         device: CameraDevice, photo: DeviceLensProfiles.Photo, live: () -> Boolean, ready: (CameraCaptureSession) -> Unit
     ) {
-        val output = OutputConfiguration(checkNotNull(photoReader).surface)
+        val outputs = mutableListOf(boundOutput(checkNotNull(photoReader).surface, photo.useCase))
+        val preview = photo.preview?.let { spec ->
+            (photoPreviewReader ?: drainedReader(spec).also { photoPreviewReader = it }).surface.also {
+                outputs += boundOutput(it, spec.useCase)
+            }
+        }
         val started = SystemClock.elapsedRealtime()
-        val configuration = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, listOf(output), cameraExecutor,
+        val configuration = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, cameraExecutor,
             object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(configured: CameraCaptureSession) {
                     if (!live()) {
@@ -10540,7 +10622,23 @@ class RawCameraController(
                     }
                     session = configured
                     Log.i(LOG_TAG, "Photo session configured in ${SystemClock.elapsedRealtime() - started} ms")
-                    ready(configured)
+                    if (preview == null) {
+                        ready(configured)
+                        return
+                    }
+                    try {
+                        val request = createSensorRequest(device, CameraDevice.TEMPLATE_PREVIEW).apply {
+                            addTarget(preview)
+                            holdViewfinderFocus(this)
+                            applyFullSizeKeys(this, photo.scoped(VendorKeyScope.REQUEST), "photo preview")
+                        }.build()
+                        configured.setRepeatingRequest(request, null, cameraHandler)
+                    } catch (failure: Exception) {
+                        Log.e(LOG_TAG, "Photo session preview failed", failure)
+                        finishCapture("${photo.megapixels} MP PREVIEW REFUSED")
+                        return
+                    }
+                    cameraHandler.postDelayed({ if (session === configured) ready(configured) }, photo.settleMs)
                 }
 
                 override fun onConfigureFailed(failed: CameraCaptureSession) {
