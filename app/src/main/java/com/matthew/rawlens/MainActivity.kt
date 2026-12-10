@@ -60,6 +60,7 @@ class MainActivity : Activity() {
 
     internal lateinit var controller: RawCameraController
     private lateinit var status: TextView
+    private lateinit var statusPill: CaptureStatusPill
 
     internal lateinit var isoControl: RotatingTextView
     internal lateinit var shutterControl: RotatingTextView
@@ -184,6 +185,7 @@ class MainActivity : Activity() {
     private var vfFrameH = 0
     private var vfFrameRot = 0
     private var deviceOrientationDegrees = 0
+    internal fun deviceOrientationDegreesForUi() = deviceOrientationDegrees
     internal var controlRotationDegrees = 0f
     // RAW Video mode (orthogonal to the stills CaptureExposureMode enums so no
     // stills state machine is touched): the stills controller keeps framing
@@ -244,6 +246,10 @@ class MainActivity : Activity() {
         ImmersiveMode.apply(window)
 
         status = findViewById(R.id.status)
+        // The corner status line is retired: every message goes to the centred pill.
+        status.visibility = View.INVISIBLE
+        statusPill = findViewById(R.id.statusPill)
+        bindTopInfoStack()
         isoControl = findViewById<RotatingTextView>(R.id.isoControl).apply { exposureReadout = true }
         shutterControl = findViewById<RotatingTextView>(R.id.shutterControl).apply { exposureReadout = true }
         wbControl = findViewById<RotatingTextView>(R.id.wbControl).apply { exposureReadout = true }
@@ -525,7 +531,11 @@ class MainActivity : Activity() {
             override fun onOrientationChanged(orientation: Int) {
                 if (orientation == ORIENTATION_UNKNOWN) return
                 val degrees = ((orientation + 45) / 90 * 90) % 360
-                if (degrees != deviceOrientationDegrees) applyDeviceOrientation(degrees, animate = true)
+                if (degrees == deviceOrientationDegrees) return
+                // Hysteresis: turn only within 30 degrees of the new orientation, so a phone held
+                // near a diagonal does not flip the pills and controls back and forth.
+                val off = kotlin.math.abs(((orientation - degrees + 540) % 360) - 180)
+                if (off <= ORIENTATION_SWITCH_DEGREES) applyDeviceOrientation(degrees, animate = true)
             }
         }
     }
@@ -624,6 +634,7 @@ class MainActivity : Activity() {
             { zslStatus ->
                 rawZslStatus = zslStatus
                 runOnUiThread {
+                    refreshZslPill()
                     refreshCaptureFormatControl()
                     updateQuickControls()
                     rawZslSettingsStatus?.text = rawZslSettingsText(zslStatus)
@@ -845,12 +856,18 @@ class MainActivity : Activity() {
         shutterControl.setOnLongClickListener { toggleProgramAxisLock(isIso = false); true }
         afOnButton.setOnClickListener { controller.focusOnSelectedPoint() }
         aeLockButton.setOnClickListener { controller.toggleExposureHold() }
-        wbControl.contentDescription = "White balance. Hold to switch Kelvin and presets."
+        wbControl.contentDescription = "White balance: presets, Kelvin and tint. Hold for Auto."
         wbControl.setOnClickListener { openWhiteBalanceControl() }
+        // Hold = back to Auto, like ISO / SS / AF. The hidden presets mode is gone:
+        // presets are icons above the Kelvin ruler now (WhiteBalancePresetRow).
         wbControl.setOnLongClickListener {
-            hideManualControl()
-            controller.toggleWhiteBalanceInterface { runOnUiThread { syncRecordingWhiteBalance(); openWhiteBalanceControl() } }
+            controller.setManualControl(ManualControl.WHITE_BALANCE, null)
+            syncRecordingWhiteBalance()
             wbControl.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            setStatus("WB AUTO")
+            if (activeManualControl == ManualControl.WHITE_BALANCE && manualPanel.visibility == View.VISIBLE) {
+                wbControl.postDelayed({ showManualControl(ManualControl.WHITE_BALANCE, allowToggle = false) }, 80L)
+            }
             true
         }
         recordingTools.bind()
@@ -888,6 +905,7 @@ class MainActivity : Activity() {
             }
         }
         findViewById<View>(R.id.quickButton).setOnClickListener { toggleQuickControls() }
+        bindModeSwitcher()
         val galleryThumb = findViewById<android.widget.ImageView>(R.id.galleryThumb)
         val gallerySlot = findViewById<View>(R.id.captureGallerySlot)
         val alignModeDial = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
@@ -1102,6 +1120,8 @@ class MainActivity : Activity() {
                 return@setOnClickListener
             }
             activeManualControl?.let { control ->
+                // WB: AUTO also centres the tint ruler (its own reset button is gone).
+                if (control == ManualControl.WHITE_BALANCE) findViewById<View>(R.id.wbTintReset)?.performClick()
                 val automatic = manualRangeFor(control)?.automatic ?: true
                 when {
                     !automatic -> {
@@ -1756,6 +1776,7 @@ class MainActivity : Activity() {
         (findViewById<View>(R.id.lkrResChip) as? RotatingContent)?.contentRotation = controlRotationDegrees
         positionQuickPanel()
         positionWholeRotatedPanels()
+        placeTopInfoStack()
     }
 
     internal fun positionQuickPanel() {
@@ -1928,6 +1949,7 @@ class MainActivity : Activity() {
         // flashControl is GONE (torch lives on the top bar) so it never rotates.
         findViewById(R.id.galleryThumb),
         findViewById(R.id.quickButton), findViewById(R.id.modeButton),
+        findViewById(R.id.modePhoto), findViewById(R.id.modeVideo), findViewById(R.id.modeNight),
         findViewById(R.id.manualLimitsButton),
         findViewById(R.id.manualControlSlider),
         findViewById(R.id.manualAutoButton)
@@ -2082,9 +2104,25 @@ class MainActivity : Activity() {
         syncOverlaysToBox(viewfinder)
     }
 
-    /** Top-right status line: always short, never a file name (see [StatusText]). */
+    /** Persistent ZSL line in the status pill: only while ZSL is the capture mode. */
+    internal fun refreshZslPill() {
+        if (!::statusPill.isInitialized) return
+        val zslMode = !isVideoMode && captureExposureMode == CaptureExposureMode.ZSL
+        statusPill.setPersistent(if (!zslMode) null else when (rawZslStatus.state) {
+            RawZslState.ACTIVE -> "ZSL active"
+            RawZslState.WARMING_UP -> "ZSL warming"
+            RawZslState.FALLBACK -> "ZSL unavailable"
+            RawZslState.OFF -> null
+        })
+    }
+
+    /** Status messages: shown in the centred pill (see [CaptureStatusPill], [StatusText]). */
     internal fun setStatus(message: String) {
         if (::status.isInitialized) status.text = StatusText.compact(message)
+        if (::statusPill.isInitialized) {
+            statusPill.post(StatusText.compact(message, StatusText.PILL_MAX_LEN))
+            statusPill.contentDescription = message
+        }
         maybeAskOnFirstUse(message)
     }
 
@@ -2329,7 +2367,7 @@ class MainActivity : Activity() {
     // the photo exposure mode; returning restores its saved controls.
     // ------------------------------------------------------------------
 
-    private fun enterVideoMode() {
+    internal fun enterVideoMode() {
         lastPhotoExposureMode = captureExposureMode
         isVideoMode = true
         hideManualControl()
@@ -2366,7 +2404,7 @@ class MainActivity : Activity() {
         videoDebugOverlay.post { positionWholeRotatedPanels() }
     }
 
-    private fun exitVideoMode() {
+    internal fun exitVideoMode() {
         // A rolling take is finalized first; the actual exit runs after the
         // container closes so the stills session never races the recorder.
         // Rearm is true: by finish time the recorder is dead, and exiting
@@ -2416,18 +2454,24 @@ class MainActivity : Activity() {
 
     // Photo/video mode toggle. The main shutter controls recording.
     private fun refreshVideoButton() {
+        refreshModeSwitcher()
         val button = findViewById<View>(R.id.videoRecordButton) ?: return
         when {
+            // The big shutter is the record button in video mode; this small one only
+            // ever means "back to photo", so it shows a camera glyph, never a disc.
             videoRecording -> {
-                button.background = android.graphics.drawable.InsetDrawable(getDrawable(R.drawable.record_active), dp(4))
+                button.background = getDrawable(R.drawable.photo_enter)
+                button.alpha = 0.4f
                 button.contentDescription = "Recording. Tap to go back to photo after stopping."
             }
             isVideoMode -> {
-                button.background = android.graphics.drawable.InsetDrawable(getDrawable(R.drawable.record_ready), dp(4))
+                button.background = getDrawable(R.drawable.photo_enter)
+                button.alpha = 1f
                 button.contentDescription =
                     "${if (encodedVideoEnabled) "Encoded Video" else "RAW Video"} mode on. Tap to go back to photo."
             }
             else -> {
+                button.alpha = 1f
                 button.background = getDrawable(R.drawable.video_enter)
                 button.contentDescription = "Enter ${if (encodedVideoEnabled) "Encoded Video" else "RAW Video"} mode"
             }
@@ -3163,7 +3207,7 @@ class MainActivity : Activity() {
             VideoCodec.APV_ANDROID -> "APV"
         }
         return listOf(resolutionLabel(w, h) + " ${encodedVideoFpsPref()}p", codec,
-            encodedVideoProfile().hudLabel, encodedVideoCrop().label).filter { it.isNotBlank() }.joinToString(" · ")
+            encodedVideoOutputProfileLabel(), encodedVideoCrop().label).filter { it.isNotBlank() }.joinToString(" · ")
     }
 
     /** "RAW 4080×3060 · 30p · Open Gate". */
@@ -3280,6 +3324,7 @@ class MainActivity : Activity() {
     internal fun encodedVideoFpsPref(): Int =
         lensPreferences().getInt(KEY_ENCODED_VIDEO_FPS, EncodedVideoProbe.FPS).takeIf { it in listOf(24,30,60) } ?: 30
 
+    /** Steps the shared video frame rate and sets the lens AE range to match. */
     internal fun cycleEncodedVideoFps() {
         if (videoRecording) return
         val rates=listOf(24,30,60)
@@ -4615,7 +4660,6 @@ class MainActivity : Activity() {
             PreviewPanelSwipe.Action.SETTINGS ->
                 when {
                     isVideoMode -> showSettings(SETTINGS_VIDEO_TAB)
-                    captureExposureMode.usesProgramAe -> showSettings(SETTINGS_EXPOSURE_TAB)
                     else -> showSettings()
                 }
         }
@@ -4716,8 +4760,21 @@ class MainActivity : Activity() {
     }
 
     private fun refreshRawSpotMeter(reading: RawSpotReading?, average: RawAverageReading?) {
-        findViewById<TextView>(R.id.rawSpotReading).apply {
+        findViewById<ExposureMeterView>(R.id.exposureMeter)?.apply {
             visibility = if (rawExposureSettings.spotMeter) View.VISIBLE else View.GONE
+            val isAverage = rawExposureSettings.meterMode == RawExposureMeterMode.AVERAGE
+            val ev = if (isAverage) average?.ev else reading?.ev
+            val black = if (isAverage) average?.atBlack else reading?.atBlack
+            deviationEv = when {
+                ev == null -> null
+                black == true -> -9f
+                else -> ev.toFloat() + ExposureMeterView.MIDDLE_GREY_BELOW_WHITE_EV
+            }
+            clipped = if (isAverage) (average?.clippedCells ?: 0) > 0 else (reading?.clippedChannels ?: 0) != 0
+        }
+        findViewById<TextView>(R.id.rawSpotReading).apply {
+            // The M11 scale above replaces the text read-out; the text keeps the description.
+            visibility = View.GONE
             if (rawExposureSettings.meterMode == RawExposureMeterMode.AVERAGE) {
                 text = RawAverageMeterText.format(average, compact = true)
                 contentDescription = RawAverageMeterText.format(average)
@@ -4810,6 +4867,7 @@ class MainActivity : Activity() {
     }
 
     internal fun updateQuickControls() {
+        refreshZslPill()
         if (!::gridQuick.isInitialized || !::levelQuick.isInitialized) return
         arrangeQuickControlRows()
         val grid = gridQuick
@@ -4997,6 +5055,8 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        /** Phone must be within this many degrees of a new orientation before the UI turns. */
+        private const val ORIENTATION_SWITCH_DEGREES = 30
         const val LOG_TAG = "RawLensCamera"
         const val CAMERA_PERMISSION = 42
         /** Quick panel closes itself after this long without a touch inside it. */

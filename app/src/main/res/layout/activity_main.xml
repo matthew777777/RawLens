@@ -253,7 +253,20 @@
                 <LinearLayout android:id="@+id/headerSensorGroup"
                     android:layout_width="0dp" android:layout_height="wrap_content"
                     android:layout_weight="2" android:gravity="center_vertical">
+                <!-- Portrait: capture info (format • size • depth) left of the cutout. -->
+                <TextView
+                    android:id="@+id/topInfoText"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:fontFeatureSettings="tnum"
+                    android:gravity="center_vertical|start"
+                    android:minLines="3"
+                    android:maxLines="4"
+                    android:textColor="@color/text_primary"
+                    android:textSize="11sp" />
                 <com.matthew.rawlens.RotatingTextView
+                    android:visibility="gone"
                     android:id="@+id/sensorInfo"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
@@ -264,6 +277,7 @@
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp" />
                 <com.matthew.rawlens.RotatingTextView
+                    android:visibility="gone"
                     android:id="@+id/dngInfo"
                     android:layout_width="wrap_content"
                     android:maxWidth="76dp"
@@ -278,7 +292,7 @@
                 <Space android:id="@+id/meterCutoutGap" android:layout_width="0dp" android:layout_height="1dp" />
                 <LinearLayout android:id="@+id/headerMeterGroup"
                     android:layout_width="0dp" android:layout_height="wrap_content"
-                    android:layout_weight="1" android:gravity="center_vertical">
+                    android:layout_weight="1" android:gravity="end|center_vertical">
                     <TextView
                 android:id="@+id/featureTags"
                 android:layout_width="0dp"
@@ -306,6 +320,13 @@
                 android:text="RAW —"
                 android:textColor="@color/accent"
                 android:textSize="9sp" />
+                    <com.matthew.rawlens.ExposureMeterView
+                android:id="@+id/exposureMeter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:contentDescription="Light meter"
+                android:visibility="gone" />
                 </LinearLayout>            </LinearLayout>
 
         </LinearLayout>
@@ -314,6 +335,42 @@
     <!-- Floating scope (histogram / waveform share one slot): sized by the
          views to fit the bottom-left thirds cell. seatScopeSlot places it above
          the visible panel and adds clearance for rotation in landscape. -->
+    <!-- Centred status pill under the top bar: merges (animated dots), messages, ZSL. -->
+    <!-- Viewfinder top stack: capture info pill (mode • format • MP • ratio) and,
+         under it, the status pill (merges with dots, messages, ZSL). The whole
+         stack moves to the user's top edge and turns with the phone (TopInfoStack). -->
+    <LinearLayout
+        android:id="@+id/vfTopStack"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|start"
+        android:gravity="center_horizontal"
+        android:orientation="vertical">
+        <TextView
+            android:id="@+id/infoPill"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/info_pill"
+            android:ellipsize="end"
+            android:fontFeatureSettings="tnum"
+            android:letterSpacing="0.04"
+            android:maxWidth="320dp"
+            android:paddingStart="16dp"
+            android:paddingTop="6dp"
+            android:paddingEnd="16dp"
+            android:paddingBottom="6dp"
+            android:singleLine="true"
+            android:textColor="@color/text_primary"
+            android:textSize="13sp" />
+        <com.matthew.rawlens.CaptureStatusPill
+            android:id="@+id/statusPill"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:importantForAccessibility="yes"
+            android:visibility="gone" />
+    </LinearLayout>
+
     <com.matthew.rawlens.HistogramView
         android:id="@+id/histogramView"
         android:layout_width="wrap_content"
@@ -343,13 +400,17 @@
             <com.matthew.rawlens.RotatingTextView android:id="@+id/focusMarkB" style="@style/ExposureControl" android:text="Set B" android:layout_marginStart="8dp" />
             <com.matthew.rawlens.RotatingTextView android:id="@+id/focusPullDuration" style="@style/ExposureControl" android:text="1.2s" android:layout_marginStart="8dp" />
         </LinearLayout>
+        <!-- WB preset icons (Auto, bulb, fluorescent, sun, cloud, shade): Kelvin shortcuts
+             for the ruler below; chips are built in WhiteBalancePresetRow.kt. -->
+        <LinearLayout android:id="@+id/wbPresetRow" android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginBottom="4dp" android:gravity="center" android:orientation="horizontal" android:visibility="gone" />
         <!-- Green / magenta tint ruler, shown only with the WB ruler. -->
         <LinearLayout android:id="@+id/wbTintRow" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="4dp" android:gravity="center_vertical" android:orientation="horizontal" android:visibility="gone">
-            <com.matthew.rawlens.RuleSliderView android:id="@+id/wbTintSlider" android:layout_width="0dp" android:layout_weight="1" android:layout_height="48dp" android:contentDescription="White balance tint" />
             <com.matthew.rawlens.RotatingButton android:id="@+id/wbTintReset" android:layout_width="wrap_content" android:layout_height="48dp" android:background="@drawable/capture_control_round" android:layout_marginStart="6dp" android:minWidth="48dp" android:minHeight="48dp" android:paddingStart="6dp" android:paddingEnd="6dp" android:text="TINT 0" android:textColor="@color/accent" android:textSize="10sp" android:textStyle="bold" />
         </LinearLayout>
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical|end" android:orientation="horizontal">
             <com.matthew.rawlens.RotatingButton android:id="@+id/manualLimitsButton" android:layout_width="wrap_content" android:layout_height="48dp" android:layout_marginEnd="8dp" android:background="@drawable/control_chip" android:minWidth="0dp" android:minHeight="48dp" android:paddingStart="16dp" android:paddingEnd="16dp" android:text="LIMITS" android:textColor="@color/text_primary" android:textSize="10sp" android:textStyle="bold" android:visibility="gone" />
+            <!-- WB: tint ruler shares the row with the Kelvin ruler (shown only for WB). -->
+            <com.matthew.rawlens.RuleSliderView android:id="@+id/wbTintSlider" android:layout_width="0dp" android:layout_weight="1" android:layout_height="48dp" android:layout_marginEnd="6dp" android:contentDescription="White balance tint" android:visibility="gone" />
             <com.matthew.rawlens.RuleSliderView
                 android:id="@+id/manualControlSlider"
                 android:layout_width="0dp"
@@ -431,7 +492,7 @@
             <LinearLayout android:id="@+id/toolsQuickSection" android:visibility="gone" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="3dp" android:orientation="horizontal" android:baselineAligned="false">
                 <com.matthew.rawlens.QuickControlTileView android:id="@+id/ettrQuick" style="@style/QuickControlTile" android:text="ETTR\nOFF" />
                 <com.matthew.rawlens.QuickControlTileView android:id="@+id/resetTargetsQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="AF / AE\nRESET" />
-                <com.matthew.rawlens.QuickControlTileView android:id="@+id/allAutoQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="ALL\nAUTO" android:contentDescription="Reset ISO, shutter, white balance, focus and EV to Auto" />
+                <com.matthew.rawlens.QuickControlTileView android:id="@+id/allAutoQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="ALL\nAUTO" android:visibility="gone" android:contentDescription="Reset ISO, shutter, white balance, focus and EV to Auto" />
                 <com.matthew.rawlens.QuickControlTileView android:id="@+id/lightQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="LIGHT\nOFF" />
                 <com.matthew.rawlens.QuickControlTileView android:id="@+id/monoQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="B&amp;W\nOFF" />
                 <com.matthew.rawlens.QuickControlTileView android:id="@+id/nightQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="NIGHT\nOFF" />
@@ -535,16 +596,16 @@
                     android:textStyle="bold" />
             </LinearLayout>
             </HorizontalScrollView>
+            <!-- Quick settings sit at the end of the lens switcher row. -->
             <com.matthew.rawlens.RotatingImageButton
                 android:id="@+id/quickButton"
                 android:layout_width="48dp"
                 android:layout_height="48dp"
                 android:background="@drawable/capture_control_round"
-                android:contentDescription="Quick controls"
+                android:contentDescription="Quick settings"
                 android:padding="12dp"
                 android:src="@drawable/ic_tune"
                 android:tint="@color/capture_control_tint" />
-
         </LinearLayout>
 
         <LinearLayout
@@ -631,8 +692,10 @@
                         android:src="@drawable/ic_gallery" />
                 </FrameLayout>
 
+                <!-- Replaced by the PHOTO / VIDEO / NIGHT switcher; kept hidden for its wiring. -->
                 <View
                     android:id="@+id/videoRecordButton"
+                    android:visibility="gone"
                     android:layout_marginEnd="4dp"
                     android:layout_width="48dp"
                     android:layout_height="48dp"
@@ -665,13 +728,18 @@
                 android:gravity="center_vertical|end"
                 android:orientation="horizontal">
 
+                <!-- Equal gaps: shutter | gap | 12.5 MP chip | gap | dial. -->
+                <Space
+                    android:id="@+id/lkrResGapStart"
+                    android:layout_width="0dp"
+                    android:layout_height="1dp"
+                    android:layout_weight="1"
+                    android:visibility="gone" />
 
                 <com.matthew.rawlens.RotatingTextView
                     android:id="@+id/lkrResChip"
                     android:layout_width="48dp"
                     android:layout_height="48dp"
-                    android:layout_marginStart="4dp"
-                    android:layout_marginEnd="6dp"
                     android:background="@drawable/control_chip_round"
                     android:gravity="center"
                     android:includeFontPadding="false"
@@ -682,6 +750,13 @@
                     android:textStyle="bold"
                     android:visibility="gone" />
 
+                <Space
+                    android:id="@+id/lkrResGapEnd"
+                    android:layout_width="0dp"
+                    android:layout_height="1dp"
+                    android:layout_weight="1"
+                    android:visibility="gone" />
+
                 <com.matthew.rawlens.CaptureModeDial
                     android:id="@+id/modeButton"
                     android:layout_width="wrap_content"
@@ -689,6 +764,21 @@
                     android:background="?android:attr/selectableItemBackgroundBorderless"
                     android:focusable="true" />
             </LinearLayout>
+        </LinearLayout>
+
+        <!-- Mode switcher under the shutter: photo, video, night (icons; gold = active). -->
+        <LinearLayout
+            android:id="@+id/modeSwitcher"
+            android:layout_width="wrap_content"
+            android:layout_height="44dp"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/lens_track"
+            android:orientation="horizontal"
+            android:padding="4dp">
+            <com.matthew.rawlens.RotatingImageButton android:id="@+id/modePhoto" android:layout_width="64dp" android:layout_height="match_parent" android:background="@drawable/mode_segment" android:contentDescription="Photo" android:padding="8dp" android:scaleType="fitCenter" android:src="@drawable/ic_photo_mode" />
+            <com.matthew.rawlens.RotatingImageButton android:id="@+id/modeVideo" android:layout_width="64dp" android:layout_height="match_parent" android:layout_marginStart="4dp" android:background="@drawable/mode_segment" android:contentDescription="Video" android:padding="8dp" android:scaleType="fitCenter" android:src="@drawable/ic_mode_video" />
+            <com.matthew.rawlens.RotatingImageButton android:id="@+id/modeNight" android:layout_width="64dp" android:layout_height="match_parent" android:layout_marginStart="4dp" android:background="@drawable/mode_segment" android:contentDescription="Night" android:padding="8dp" android:scaleType="fitCenter" android:src="@drawable/ic_night_moon" />
         </LinearLayout>
 
         <Space

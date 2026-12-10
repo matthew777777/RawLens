@@ -116,15 +116,15 @@ internal fun MainActivity.showSettings(initialTab: Int = SETTINGS_ROOT) {
 
     // Name and one-line summary per page, in page-index order.
     val pageInfo = listOf(
-        "General" to "RAW capture, viewfinder, location, backup & restore",
-        "Photo" to "File format, photo output and DNG tools",
-        "Video" to "RAW and encoded video, audio, stabilization, monitoring",
-        "Exposure" to "Shutter range, Program AE, HDR and bracketing",
-        "Burst" to "Zero shutter lag, gyro sidecars, offline merges",
-        "Merge" to "HDR+, MFSR and LK-R burst merges",
-        "Details" to "RAW denoise (classic or network), capture sharpening",
+        "General" to "Storage, location, gestures, backup & restore",
+        "Photo" to "File type, JPEG look, DNG",
+        "Video" to "Codec, resolution, frame rate, sound, stabilisation",
+        "Exposure" to "Shutter limits, auto exposure, HDR brackets",
+        "Burst & ZSL" to "Zero shutter lag, motion data, offline merges",
+        "Multi-frame" to "HDR+, MFSR and LK-R: several shots merged into one",
+        "Noise & detail" to "Noise reduction and sharpening",
         "Lenses" to "",
-        "Debug" to "App log, camera diagnostics, debug frames",
+        "Advanced" to "App log, camera diagnostics, debug frames",
         "About" to "Version, licences, updates",
     )
     val pageIcons = listOf(
@@ -132,12 +132,13 @@ internal fun MainActivity.showSettings(initialTab: Int = SETTINGS_ROOT) {
         R.drawable.ic_set_burst, R.drawable.ic_set_merge, R.drawable.ic_set_denoise, R.drawable.ic_set_lenses,
         R.drawable.ic_set_debug, R.drawable.ic_set_about,
     )
-    // The list as cards: a heading and the page indices under it.
+    // The list as cards (rawr-style): what you shoot, how it is processed, the
+    // camera, then the app. Everyday pages first; diagnostics last as "Advanced".
     val pageGroups = listOf(
-        "Capture" to listOf(0, 1, 2, 3),
-        "Processing" to listOf(4, 5, 6),
-        "Camera" to listOf(SETTINGS_LENSES_TAB),
-        "App" to listOf(8, 9),
+        "Capture" to listOf(1, 2, 3),
+        "Processing" to listOf(5, 6, 4),
+        "Camera" to listOf(SETTINGS_LENSES_TAB, 0),
+        "App" to listOf(9, 8),
     )
     // Page handles: the Settings*Tab pages identify themselves by these when they
     // report that they have filled the content column. They are never displayed.
@@ -335,7 +336,9 @@ internal fun MainActivity.showSettings(initialTab: Int = SETTINGS_ROOT) {
     // Swipe right anywhere = back (sliders and horizontal rows keep their touches).
     val swipeHost = SettingsSwipeBackLayout(this) { goBack() }.apply {
         setBackgroundColor(getColor(R.color.surface))
-        addView(container, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        addView(SettingsMaxWidthFrame(context).apply {
+            addView(container, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
     RawLensUi.showFullscreen(dialog, swipeHost)
     if (initialTab == SETTINGS_LENSES_TAB) goTab(SETTINGS_LENSES_TAB)

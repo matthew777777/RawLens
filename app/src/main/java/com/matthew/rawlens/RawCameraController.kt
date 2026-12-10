@@ -5984,7 +5984,9 @@ class RawCameraController(
         selectedExposureNanos = saved.manual.shutterNanos
         selectedWbKelvin = saved.manual.wbKelvin
         selectedWbPreset = saved.manual.wbPreset
-        wbPresetsEnabled = saved.wbPresets
+        // Legacy HAL preset mode (no Kelvin / tint ruler) is retired: presets are now
+        // Kelvin shortcuts in the WB panel, so a saved presets state starts on Kelvin.
+        wbPresetsEnabled = false
         selectedFocusDistanceDiopters = saved.manual.focusDiopters
         exposureCompensation = saved.manual.evIndex ?: 0
         clampControlsToCamera()

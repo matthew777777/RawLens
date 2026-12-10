@@ -138,7 +138,8 @@ internal fun MainActivity.refreshFeatureTags(ettrEnabled: Boolean) {
         "${timerSeconds}S".takeIf { timerSeconds > 0 },
     )
     featureTags.setTextIfChanged(tags.joinToString(" · "))
-    featureTags.visibility = if (tags.isEmpty()) View.GONE else View.VISIBLE
+    // Shown in the viewfinder info pill (TopInfoStack), not in the top bar.
+    featureTags.visibility = View.GONE
 }
 
 internal fun MainActivity.refreshExposureAutoIndicators() {
@@ -737,11 +738,14 @@ private fun MainActivity.wbTintTargetsAuto(): Boolean =
     manualRangeFor(ManualControl.WHITE_BALANCE)?.automatic != false
 
 internal fun MainActivity.refreshWbTintRow() {
-    val row = findViewById<View>(R.id.wbTintRow) ?: return
+    // The old separate tint row only holds the reset button now; it stays hidden and the
+    // AUTO button resets tint too. The tint ruler sits beside the Kelvin ruler.
+    findViewById<View>(R.id.wbTintRow)?.visibility = View.GONE
     val show = activeProgramAxis == null && activeManualControl == ManualControl.WHITE_BALANCE
-    row.visibility = if (show) View.VISIBLE else View.GONE
+    findViewById<View>(R.id.wbTintSlider)?.visibility = if (show) View.VISIBLE else View.GONE
+    refreshWbPresetRow(show)
     if (!show) return
-    val tint = if (wbTintTargetsAuto()) {
+    val tint =if (wbTintTargetsAuto()) {
         AutoWbBias.load(lensPreferences()); AutoWbBias.tint
     } else lensPreferences().getFloat(ManualWhiteBalance.KEY_TINT, 0f)
     val slider = findViewById<RuleSliderView>(R.id.wbTintSlider)
@@ -757,3 +761,4 @@ private fun MainActivity.refreshWbTintLabel() {
     slider.referenceLabels = "Green" to "Magenta"
     slider.contentDescription = "White balance tint, $side"
 }
+

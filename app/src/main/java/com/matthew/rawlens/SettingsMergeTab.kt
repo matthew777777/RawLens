@@ -182,25 +182,35 @@ internal fun MainActivity.showMergeSettings(p: SettingsPage) {
         ))
         val labPrefs = LkrTuning.prefs(this)
         val labBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val lkrStrengthLabel = sectionDesc("")
-        fun lkrStrengthText(v: Float) = String.format(Locale.US, "Denoise strength: %.1f (default 0.6). Higher = cleaner, " +
-            "lower = more fine detail and grain. Mostly visible at 2x and at night.", v)
-        lkrStrengthLabel.text = lkrStrengthText(mfsrSettings.lkrDenoiseStrength)
+        // Same row look as every other settings slider: "Name: value" above a full-width
+        // styled slider; the explanation goes into the section's help.
+        fun lkrStrengthText(v: Float) = String.format(Locale.US, "Denoise strength: %.1f", v)
+        val lkrStrengthLabel = TextView(this).apply {
+            text = lkrStrengthText(mfsrSettings.lkrDenoiseStrength)
+            setTextColor(getColor(R.color.text_primary))
+            textSize = 14f
+            setPadding(dp(12), dp(8), dp(12), 0)
+        }
         content.addView(lkrStrengthLabel)
-        content.addView(android.widget.SeekBar(this).apply {
-            max = 29; progress = (Math.round(mfsrSettings.lkrDenoiseStrength * 10f) - 1).coerceIn(0, 29)
+        content.addView(SettingsSlider(this).apply {
+            max = 29
+            progress = (Math.round(mfsrSettings.lkrDenoiseStrength * 10f) - 1).coerceIn(0, 29)
             contentDescription = "LK-R denoise strength"
-            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: android.widget.SeekBar, p: Int, user: Boolean) { lkrStrengthLabel.text = lkrStrengthText((p + 1) / 10f) }
-                override fun onStartTrackingTouch(sb: android.widget.SeekBar) {}
-                override fun onStopTrackingTouch(sb: android.widget.SeekBar) {
-                    val v = (sb.progress + 1) / 10f
+            setOnSettingsSliderChangeListener(object : SettingsSlider.OnSettingsSliderChangeListener {
+                override fun onProgressChanged(seekBar: SettingsSlider, progress: Int, fromUser: Boolean) {
+                    lkrStrengthLabel.text = lkrStrengthText((progress + 1) / 10f)
+                }
+                override fun onStartTrackingTouch(seekBar: SettingsSlider) = Unit
+                override fun onStopTrackingTouch(seekBar: SettingsSlider) {
+                    val v = (seekBar.progress + 1) / 10f
                     if (!applyMfsrSettings(mfsrSettings.copy(lkrDenoiseStrength = v))) {
-                        sb.progress = (Math.round(mfsrSettings.lkrDenoiseStrength * 10f) - 1).coerceIn(0, 29)
+                        seekBar.progress = (Math.round(mfsrSettings.lkrDenoiseStrength * 10f) - 1).coerceIn(0, 29)
                     }
                 }
             })
         })
+        content.addView(sectionDesc("Denoise strength (default 0.6): base strength of the AI denoiser inside the merge. " +
+            "It rises automatically for noisy scenes (high ISO, low light, up to 2.5x). Higher = cleaner, lower = more fine detail and grain."))
         content.addView(settingsCheck("Rebuild blown highlights", mfsrSettings.lkrHighlightRecovery).apply {
             setOnCheckedChangeListener { _, checked ->
                 if (checked != mfsrSettings.lkrHighlightRecovery &&

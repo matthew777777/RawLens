@@ -22,15 +22,15 @@ class PhotoViewfinderBoxTest {
         assertEquals(2400 - 700 + 16, box.topMargin + box.height)
     }
 
-    @Test fun shortScreenKeepsFullWidthInsteadOfSideGutters() {
+    @Test fun shortScreenFitsHeightInsteadOfHidingFrame() {
+        // 1067 px tall at full width but only 232 px left: fit the height (rawr rule).
         val box = PhotoViewfinderBox.compute(
             rootW = 800, rootH = 1000, topBarH = 100, panelH = 700, sealOverlap = 16
         )!!
-        assertEquals(1067, box.height)
-        assertEquals(800, box.width)
-        assertTrue(kotlin.math.abs(box.width * 4 - box.height * 3) <= 2)
-        assertEquals(0, box.topMargin)
-        // No spare: the panel stays put and the picture extends behind chrome.
+        assertEquals(232, box.height)
+        assertEquals(174, box.width)
+        assertTrue(kotlin.math.abs(box.width * 4 - box.height * 3) <= 3)
+        assertEquals(1000 - 700 + 16 - 232, box.topMargin)
         assertEquals(0, box.spare)
     }
 
