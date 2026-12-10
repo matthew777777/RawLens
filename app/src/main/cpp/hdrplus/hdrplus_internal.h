@@ -63,6 +63,7 @@ enum class Shader : std::uint32_t {
     HdrqRegionMean2,
     HdrqForwardDft2,
     HdrqMismatch2,
+    HdrqForwardDft2H,  // fp16 spectrum twin of HdrqForwardDft2
     Count
 };
 
@@ -89,6 +90,7 @@ struct GpuImage {
     VkImageView view = VK_NULL_HANDLE;
     VkFormat format = VK_FORMAT_UNDEFINED;
     std::uint32_t width = 0, height = 0;
+    VkDeviceSize allocBytes = 0;  // driver allocation size (memory accounting)
 };
 
 struct GpuBuffer {
@@ -96,7 +98,14 @@ struct GpuBuffer {
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkDeviceSize bytes = 0;
     void* mapped = nullptr;  // set for host-visible staging only
+    VkDeviceSize allocBytes = 0;  // driver allocation size (memory accounting)
 };
+
+// Live / peak bytes of every RunArena allocation (all merges; reset the peak per merge).
+void arena_note_alloc(VkDeviceSize bytes) noexcept;
+void arena_note_free(VkDeviceSize bytes) noexcept;
+void arena_reset_peak() noexcept;
+VkDeviceSize arena_peak_bytes() noexcept;
 
 struct Program {
     VkDescriptorSetLayout dsl = VK_NULL_HANDLE;

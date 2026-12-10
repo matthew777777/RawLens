@@ -105,6 +105,20 @@ object HdrPlusVulkan {
         alignOnce, width, height, output
     )
 
+    /**
+     * [merge] returning the merged normalized CFA as a new W*H float array, created natively only after the
+     * merge's GPU images and scratch are freed: no output buffer is alive at the GPU peak (4 B/px less than
+     * [merge] plus its caller's copy). GPU time via [lastGpuMs].
+     */
+    fun mergeToArray(
+        handle: Long, frames: Array<ByteBuffer>, blacks: FloatArray, whites: FloatArray, refIndex: Int,
+        hotPixels: IntArray, strength: Float, frameStrengths: FloatArray?, strengthMaps: FloatArray?,
+        tileSize: Int, searchDistance: Int, highQuality: Boolean, alignOnce: Boolean, width: Int, height: Int
+    ): FloatArray = requireNotNull(nativeMergeToArray(
+        handle, frames, blacks, whites, refIndex, hotPixels, strength,
+        frameStrengths, strengthMaps, tileSize, searchDistance, highQuality, alignOnce, width, height
+    )) { "HDR+ merge returned no output" }
+
     private external fun nativeInit(assetManager: AssetManager, cachePath: String?): Long
     private external fun nativeAllocBuffer(bytes: Long): ByteBuffer?
     private external fun nativeFreeBuffer(buffer: ByteBuffer)
@@ -119,4 +133,10 @@ object HdrPlusVulkan {
         highQuality: Boolean, alignOnce: Boolean,
         width: Int, height: Int, output: ByteBuffer
     ): Double
+    private external fun nativeMergeToArray(
+        handle: Long, frames: Array<ByteBuffer>, blacks: FloatArray, whites: FloatArray,
+        refIndex: Int, hotPixels: IntArray, strength: Float, frameStrengths: FloatArray?,
+        strengthMaps: FloatArray?, tileSize: Int, searchDistance: Int,
+        highQuality: Boolean, alignOnce: Boolean, width: Int, height: Int
+    ): FloatArray?
 }

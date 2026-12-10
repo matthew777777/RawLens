@@ -257,6 +257,12 @@ class Scratch {
         images_[name] = img;
         return true;
     }
+    // Second name for an image whose lifetime does not overlap [existing]'s (same format and size):
+    // same floats, one allocation fewer (upstream aliases by lifetime too).
+    bool alias(const std::string& name, const std::string& existing) {
+        images_[name] = images_.at(existing);
+        return true;
+    }
     bool addBuffer(const std::string& name, VkDeviceSize bytes) {
         GpuBuffer* buf = arena_.buffer(bytes, err_);
         if (buf == nullptr) return false;
@@ -282,7 +288,8 @@ class Scratch {
             !addImage("hdrp_diff", VK_FORMAT_R32_SFLOAT, cellsX, cellsY) ||
             !addImage("hdrp_weight", VK_FORMAT_R32_SFLOAT, cellsX, cellsY) ||
             !addImage("hdrp_accum", VK_FORMAT_R32_SFLOAT, g.width, g.height) ||
-            !addImage("hdrp_cfa", VK_FORMAT_R32_SFLOAT, g.width, g.height) ||
+            // Finalize writes cfa after the last companion merge read comp_blur: -4 B/px.
+            !alias("hdrp_cfa", "hdrp_comp_blur") ||
             !addImage("hdrp_pyr_tmp_b", VK_FORMAT_R32_SFLOAT, g.levels.front().width,
                       g.levels.front().height))
             return false;
@@ -323,9 +330,10 @@ class Scratch {
         }
         if (!addImage("hdrq_ref_rgba", VK_FORMAT_R32G32B32A32_SFLOAT, f.rgbaWidth, f.rgbaHeight) ||
             !addImage("hdrq_aligned_rgba", VK_FORMAT_R32G32B32A32_SFLOAT, f.rgbaWidth, f.rgbaHeight) ||
-            !addImage("hdrq_out_rgba", VK_FORMAT_R32G32B32A32_SFLOAT, f.rgbaWidth, f.rgbaHeight) ||
-            !addImage("hdrq_ref_ft", VK_FORMAT_R32G32B32A32_SFLOAT, 2u * f.rgbaWidth, f.rgbaHeight) ||
-            !addImage("hdrq_aligned_ft", VK_FORMAT_R32G32B32A32_SFLOAT, 2u * f.rgbaWidth,
+            // The pass finish (backward DFT -> accumulate) runs after the pass's last read of aligned_rgba: -4 B/px.
+            !alias("hdrq_out_rgba", "hdrq_aligned_rgba") ||
+            !addImage("hdrq_ref_ft", VK_FORMAT_R16G16B16A16_SFLOAT, 2u * f.rgbaWidth, f.rgbaHeight) ||
+            !addImage("hdrq_aligned_ft", VK_FORMAT_R16G16B16A16_SFLOAT, 2u * f.rgbaWidth,
                       f.rgbaHeight) ||
             !addImage("hdrq_final_ft", VK_FORMAT_R32G32B32A32_SFLOAT, 2u * f.rgbaWidth, f.rgbaHeight) ||
             !addImage("hdrq_rms", VK_FORMAT_R32G32B32A32_SFLOAT, f.tilesX, f.tilesY) ||
@@ -333,7 +341,8 @@ class Scratch {
             !addImage("hdrq_total_mismatch", VK_FORMAT_R32_SFLOAT, f.tilesX, f.tilesY) ||
             !addImage("hdrq_shift_tex", VK_FORMAT_R32G32B32A32_SFLOAT, 32u, 49u) ||
             !addImage("hdrp_accum", VK_FORMAT_R32_SFLOAT, width, height) ||
-            !addImage("hdrp_cfa", VK_FORMAT_R32_SFLOAT, width, height))
+            // hdrp_finalize is per texel (reads accum at q, then writes cfa at q): in place, -4 B/px.
+            !alias("hdrp_cfa", "hdrp_accum"))
             return false;
         const auto& level0 = g.levels.front();
         return addBuffer("hdrp_align_a", maxTiles * 8u) && addBuffer("hdrp_align_b", maxTiles * 8u) &&
@@ -705,37 +714,16 @@ bool FrequencyRecorder::recordReference(VkImageView rawU16, const RawNormalizati
     if (!run(Shader::HdrqRms, {ib(0, rgba), ib(1, scratch_.image("hdrq_rms"))}, {}, &tp, sizeof(tp),
              divUp(tx, 16), divUp(ty, 16)))
         return false;
-    // The reference spectrum seeds both the reference and the running merge.
-    // Upstream computes the same transform twice (same input, disjoint
-    // outputs, no barrier between — no hazard). This host seeds final_ft
-    // with an exact image copy of ref_ft instead of a redundant dispatch:
-    // a copy moves bytes without recomputing them, so the seeded values
-    // are bit-identical to the removed dispatch's. (Shader math untouched;
-    // host scheduling only. The barriers mirror the align-store copy.)
-    if (!run(Shader::HdrqForwardDft2, {ib(0, rgba), ib(1, scratch_.image("hdrq_ref_ft"))}, {}, &tp,
+    // The reference spectrum seeds both the reference (fp16, merge input) and the running merge (fp32).
+    if (!run(Shader::HdrqForwardDft2H, {ib(0, rgba), ib(1, scratch_.image("hdrq_ref_ft"))}, {}, &tp,
              sizeof(tp), tx, ty))
         return false;
-    {
-        const auto& refFt = scratch_.image("hdrq_ref_ft");
-        const auto& finalFt = scratch_.image("hdrq_final_ft");
-        VkMemoryBarrier toTransfer{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr,
-                                   VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT};
-        vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &toTransfer, 0, nullptr, 0,
-                             nullptr);
-        VkImageCopy copy{};
-        copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        copy.extent = {2u * geometry_.rgbaWidth, geometry_.rgbaHeight, 1};
-        vkCmdCopyImage(cmd_, refFt.image, VK_IMAGE_LAYOUT_GENERAL, finalFt.image,
-                       VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
-        VkMemoryBarrier toCompute{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr,
-                                  VK_ACCESS_TRANSFER_WRITE_BIT,
-                                  VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT};
-        vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &toCompute, 0, nullptr, 0,
-                             nullptr);
-    }
+    // fp16 ref_ft cannot seed the fp32 running spectrum by image copy (formats differ): the same transform
+    // runs again into final_ft in fp32, as upstream does (same input, disjoint outputs, no hazard).
+    if (!run(Shader::HdrqForwardDft2, {ib(0, rgba), ib(1, scratch_.image("hdrq_final_ft"))}, {}, &tp,
+             sizeof(tp), tx, ty))
+        return false;
+    compute_write_barrier(cmd_);
     // Per-pass total mismatch starts at zero.
     VkMemoryBarrier toTransfer{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr,
                                VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
@@ -807,7 +795,7 @@ bool FrequencyRecorder::recordCompanionMerge(std::uint32_t frameCount, std::uint
     // below, whose own barrier orders them. Keep the upstream exact barrier
     // placement: no barrier here.
     TilesPc tp{std::int32_t(tx), std::int32_t(ty)};
-    if (!run(Shader::HdrqForwardDft2, {ib(0, alignedRgba), ib(1, scratch_.image("hdrq_aligned_ft"))}, {},
+    if (!run(Shader::HdrqForwardDft2H, {ib(0, alignedRgba), ib(1, scratch_.image("hdrq_aligned_ft"))}, {},
              &tp, sizeof(tp), tx, ty))
         return false;
     compute_write_barrier(cmd_);
@@ -1106,6 +1094,8 @@ void hdrplus_default_params(HdrPlusParams* p) {
     p->frequency_align_once = 1;
     p->frame_strengths = nullptr;  // uniform strength for every companion
     p->strength_maps = nullptr;  // exact upstream merge-weight path
+    p->write_output = nullptr;
+    p->write_output_user = nullptr;
 }
 
 int hdrplus_merge(HdrPlusContext* ctx, const uint16_t* const* frames, const float* black_by_phase,
@@ -1120,8 +1110,8 @@ int hdrplus_merge(HdrPlusContext* ctx, const uint16_t* const* frames, const floa
     };
     if (ctx == nullptr || ctx->device == VK_NULL_HANDLE) return fail("hdrplus: null context");
     if (ctx->loaded_shaders != kShaderCount) return fail("hdrplus: shaders not loaded");
-    if (frames == nullptr || black_by_phase == nullptr || white == nullptr || out == nullptr ||
-        params == nullptr)
+    if (frames == nullptr || black_by_phase == nullptr || white == nullptr || params == nullptr ||
+        (out == nullptr && params->write_output == nullptr))
         return fail("hdrplus: null merge argument");
     if (frame_count < 2 || frame_count > 64) return fail("hdrplus: need 2..64 frames");
     if (width <= 0 || height <= 0 || (width & 1) || (height & 1))
@@ -1179,6 +1169,7 @@ int hdrplus_merge(HdrPlusContext* ctx, const uint16_t* const* frames, const floa
     // ~600 MB of the GPU peak (logcat 2026-11-12 lmkd system-wide kill).
     // Inputs keep their own arena so the merge's UNDEFINED -> GENERAL
     // transitions cannot discard the completed reference upload.
+    arena_reset_peak();
     RunArena inputArena(ctx->device, ctx->physical);
     const VkDeviceSize frameBytes = VkDeviceSize(W) * H * 2u;
     const std::uint32_t refIdx = static_cast<std::uint32_t>(ref_index);
@@ -1200,6 +1191,9 @@ int hdrplus_merge(HdrPlusContext* ctx, const uint16_t* const* frames, const floa
         if (!upload_frames(ctx, inputArena, refOnly, refFrame, frameBytes, err)) return fail(err);
     }
 
+    // Host-visible frame staging, also the merged-output download (below): its own arena so the
+    // scratch and input slots can be freed before the output is handed to [params->write_output].
+    RunArena ioArena(ctx->device, ctx->physical);
     RunArena arena(ctx->device, ctx->physical);
     RunDescriptors desc(ctx->device);
     if (!desc.init(err)) return fail(err);
@@ -1257,12 +1251,17 @@ int hdrplus_merge(HdrPlusContext* ctx, const uint16_t* const* frames, const floa
     } else {
         std::memset(hqDst, 0, static_cast<size_t>(hqMapsBytes));
     }
-    GpuBuffer* download = arena.staging(VkDeviceSize(W) * H * sizeof(float), err);
-    if (download == nullptr) return fail(err);
-    GpuBuffer* frameStage = arena.staging(frameBytes, err);
+    // The merged float plane (4 B/px) downloads into the two companion staging buffers (2 B/px each, idle
+    // after the last companion upload): top half rows into one, bottom half into the other. A separate
+    // download buffer was 4 B/px more at the GPU peak. Single-slot runs add a second half for it.
+    GpuBuffer* frameStage = ioArena.staging(frameBytes, err);
     if (frameStage == nullptr) return fail(err);
-    GpuBuffer* frameStage2 = doubleBuffer ? arena.staging(frameBytes, err) : frameStage;
+    GpuBuffer* frameStage2 = doubleBuffer ? ioArena.staging(frameBytes, err) : frameStage;
     if (frameStage2 == nullptr) return fail(err);
+    GpuBuffer* downloadLow = doubleBuffer ? frameStage2 : ioArena.staging(frameBytes, err);
+    if (downloadLow == nullptr) return fail(err);
+    GpuBuffer* const downloadHalves[2] = {frameStage, downloadLow};
+    const std::uint32_t halfRows = H / 2u;  // H is even
 
     VkCommandBuffer cmds[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkCommandBufferAllocateInfo cai{};
@@ -1511,19 +1510,24 @@ int hdrplus_merge(HdrPlusContext* ctx, const uint16_t* const* frames, const floa
         }
         if (ok) {
             vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queryPool, 1);
-            // Download: merged CFA (hdrp_cfa, normalized float) to staging.
+            // Download: merged CFA (hdrp_cfa, normalized float) into the two staging halves. The barrier also
+            // orders these writes after the companion uploads' transfer reads of the same buffers.
             VkMemoryBarrier downBar{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr,
-                                    VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT};
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                    VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT,
+                                    VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT};
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
                                  VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &downBar, 0, nullptr, 0,
                                  nullptr);
             const GpuImage& cfa = scratch.image("hdrp_cfa");
-            VkBufferImageCopy region{};
-            region.bufferOffset = 0;
-            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            region.imageExtent = {W, H, 1};
-            vkCmdCopyImageToBuffer(cmd, cfa.image, VK_IMAGE_LAYOUT_GENERAL, download->buffer, 1,
-                                   &region);
+            for (std::uint32_t half = 0; half < 2u; ++half) {
+                VkBufferImageCopy region{};
+                region.bufferOffset = 0;
+                region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                region.imageOffset = {0, std::int32_t(half * halfRows), 0};
+                region.imageExtent = {W, halfRows, 1};
+                vkCmdCopyImageToBuffer(cmd, cfa.image, VK_IMAGE_LAYOUT_GENERAL,
+                                       downloadHalves[half]->buffer, 1, &region);
+            }
         }
         ok = ok && cmdOpen && vkEndCommandBuffer(cmd) == VK_SUCCESS;
     } else {
@@ -1586,7 +1590,11 @@ int hdrplus_merge(HdrPlusContext* ctx, const uint16_t* const* frames, const floa
                             kv.second.second);
             }
         }
-        std::memcpy(out, download->mapped, static_cast<size_t>(W) * H * sizeof(float));
+        const size_t halfFloats = static_cast<size_t>(W) * halfRows;
+        if (out != nullptr) {
+            std::memcpy(out, downloadHalves[0]->mapped, halfFloats * sizeof(float));
+            std::memcpy(out + halfFloats, downloadHalves[1]->mapped, halfFloats * sizeof(float));
+        }
         for (const auto& d : dumpStages) {
             FILE* f = std::fopen(d.path.c_str(), "wb");
             if (f != nullptr) {
@@ -1601,8 +1609,23 @@ int hdrplus_merge(HdrPlusContext* ctx, const uint16_t* const* frames, const floa
     vkDestroyQueryPool(ctx->device, queryPool, nullptr);
     vkFreeCommandBuffers(ctx->device, ctx->pool, 2, cmds);
     if (!ok) return fail(err.empty() ? "hdrplus: merge failed" : err);
-    HP_LOGI("hdrplus merge %s %ux%u N=%u ref=%d gpu=%.1fms", frequency ? "frequency" : "spatial", W, H,
-            N, ref_index, ctx->last_gpu_ms);
+    if (out == nullptr) {
+        // Sink: free the scratch and input slots first, so only the staged result (4 B/px) is alive
+        // while the caller allocates its output.
+        desc.reset();
+        arena.reset();
+        inputArena.reset();
+        const size_t halfFloats = static_cast<size_t>(W) * halfRows;
+        for (std::uint32_t half = 0; half < 2u; ++half) {
+            if (params->write_output(params->write_output_user,
+                                     static_cast<const float*>(downloadHalves[half]->mapped),
+                                     half * halfFloats, halfFloats) != 0)
+                return fail("hdrplus: output sink failed");
+        }
+    }
+    HP_LOGI("hdrplus merge %s %ux%u N=%u ref=%d gpu=%.1fms arena peak %.0f MB (%.1f B/px)",
+            frequency ? "frequency" : "spatial", W, H, N, ref_index, ctx->last_gpu_ms,
+            double(arena_peak_bytes()) / 1048576.0, double(arena_peak_bytes()) / (double(W) * H));
     return 0;
 }
 

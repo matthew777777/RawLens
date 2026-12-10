@@ -145,17 +145,40 @@ Java_com_matthew_rawlens_HdrPlusVulkan_nativeLastGpuMs(JNIEnv* env, jobject /*th
     return hdrplus_last_gpu_ms(ctx);
 }
 
-JNIEXPORT jdouble JNICALL Java_com_matthew_rawlens_HdrPlusVulkan_nativeMerge(
-    JNIEnv* env, jobject /*thiz*/, jlong handle, jobjectArray frames, jfloatArray blacks,
+}  // extern "C"
+
+namespace {
+// Output sink of nativeMergeToArray: the Java float[] is created only when the merge calls it,
+// after its GPU scratch is freed (see HdrPlusParams.write_output).
+struct ArraySink {
+    JNIEnv* env;
+    size_t floats;
+    jfloatArray array;
+};
+
+int write_to_array(void* user, const float* src, size_t first, size_t count) {
+    auto* sink = static_cast<ArraySink*>(user);
+    JNIEnv* env = sink->env;
+    if (sink->array == nullptr) {
+        sink->array = env->NewFloatArray(static_cast<jsize>(sink->floats));
+        if (sink->array == nullptr) return -1;  // OutOfMemoryError pending
+    }
+    if (first + count > sink->floats) return -1;
+    env->SetFloatArrayRegion(sink->array, static_cast<jsize>(first), static_cast<jsize>(count), src);
+    return env->ExceptionCheck() ? -1 : 0;
+}
+
+// Shared body: [output] direct buffer of W*H floats, or null with [sink] (result in sink->array).
+jdouble merge_common(JNIEnv* env, jlong handle, jobjectArray frames, jfloatArray blacks,
     jfloatArray whites, jint refIndex, jintArray hotPixels, jfloat strength, jfloatArray frameStrengths,
     jfloatArray strengthMaps, jint tileSize, jint searchDistance, jboolean highQuality,
-    jboolean alignOnce, jint width, jint height, jobject output) {
+    jboolean alignOnce, jint width, jint height, jobject output, ArraySink* sink) {
     HdrPlusContext* ctx = (HdrPlusContext*)(uintptr_t)handle;
     if (ctx == nullptr) {
         throw_runtime(env, "null hdrplus context");
         return -1.0;
     }
-    if (frames == nullptr || blacks == nullptr || whites == nullptr || output == nullptr) {
+    if (frames == nullptr || blacks == nullptr || whites == nullptr || (output == nullptr && sink == nullptr)) {
         throw_runtime(env, "hdrplus merge: null argument");
         return -1.0;
     }
@@ -173,11 +196,14 @@ JNIEXPORT jdouble JNICALL Java_com_matthew_rawlens_HdrPlusVulkan_nativeMerge(
         throw_runtime(env, "hdrplus merge: blacks must hold 4N floats, whites N floats");
         return -1.0;
     }
-    float* out = static_cast<float*>(env->GetDirectBufferAddress(output));
-    const jlong outCap = env->GetDirectBufferCapacity(output);
-    if (out == nullptr || outCap < static_cast<jlong>(pixels * sizeof(float))) {
-        throw_runtime(env, "hdrplus merge: output must be a direct buffer of W*H floats");
-        return -1.0;
+    float* out = nullptr;
+    if (output != nullptr) {
+        out = static_cast<float*>(env->GetDirectBufferAddress(output));
+        const jlong outCap = env->GetDirectBufferCapacity(output);
+        if (out == nullptr || outCap < static_cast<jlong>(pixels * sizeof(float))) {
+            throw_runtime(env, "hdrplus merge: output must be a direct buffer of W*H floats");
+            return -1.0;
+        }
     }
     std::vector<const uint16_t*> framePtrs(static_cast<size_t>(n));
     for (jsize i = 0; i < n; ++i) {
@@ -239,6 +265,13 @@ JNIEXPORT jdouble JNICALL Java_com_matthew_rawlens_HdrPlusVulkan_nativeMerge(
     params.search_distance = static_cast<uint32_t>(searchDistance);
     params.high_quality = highQuality ? 1 : 0;
     params.frequency_align_once = alignOnce ? 1 : 0;
+    if (out == nullptr) {
+        sink->env = env;
+        sink->floats = pixels;
+        sink->array = nullptr;
+        params.write_output = write_to_array;
+        params.write_output_user = sink;
+    }
 
     char errmsg[512];
     const int hotPairs = static_cast<int>(hotVec.size() / 2);
@@ -247,10 +280,42 @@ JNIEXPORT jdouble JNICALL Java_com_matthew_rawlens_HdrPlusVulkan_nativeMerge(
                                  &params, out, errmsg, sizeof(errmsg));
     if (rc != 0) {
         HDRPLUS_LOGE("merge failed: %s", errmsg);
-        throw_runtime(env, errmsg);
+        if (!env->ExceptionCheck()) throw_runtime(env, errmsg);
         return -1.0;
     }
     return hdrplus_last_gpu_ms(ctx);
+}
+}  // namespace
+
+extern "C" {
+
+JNIEXPORT jdouble JNICALL Java_com_matthew_rawlens_HdrPlusVulkan_nativeMerge(
+    JNIEnv* env, jobject /*thiz*/, jlong handle, jobjectArray frames, jfloatArray blacks,
+    jfloatArray whites, jint refIndex, jintArray hotPixels, jfloat strength, jfloatArray frameStrengths,
+    jfloatArray strengthMaps, jint tileSize, jint searchDistance, jboolean highQuality,
+    jboolean alignOnce, jint width, jint height, jobject output) {
+    if (output == nullptr) {
+        throw_runtime(env, "hdrplus merge: null argument");
+        return -1.0;
+    }
+    return merge_common(env, handle, frames, blacks, whites, refIndex, hotPixels, strength, frameStrengths,
+                        strengthMaps, tileSize, searchDistance, highQuality, alignOnce, width, height, output,
+                        nullptr);
+}
+
+// Same merge; returns the W*H normalized floats as a new float[], created after the merge's GPU
+// memory is freed (no native output buffer at the peak). Null when the merge throws.
+JNIEXPORT jfloatArray JNICALL Java_com_matthew_rawlens_HdrPlusVulkan_nativeMergeToArray(
+    JNIEnv* env, jobject /*thiz*/, jlong handle, jobjectArray frames, jfloatArray blacks,
+    jfloatArray whites, jint refIndex, jintArray hotPixels, jfloat strength, jfloatArray frameStrengths,
+    jfloatArray strengthMaps, jint tileSize, jint searchDistance, jboolean highQuality,
+    jboolean alignOnce, jint width, jint height) {
+    ArraySink sink{env, 0, nullptr};
+    const jdouble rc = merge_common(env, handle, frames, blacks, whites, refIndex, hotPixels, strength,
+                                    frameStrengths, strengthMaps, tileSize, searchDistance, highQuality,
+                                    alignOnce, width, height, nullptr, &sink);
+    if (rc < 0.0 || env->ExceptionCheck()) return nullptr;
+    return sink.array;
 }
 
 }  // extern "C"

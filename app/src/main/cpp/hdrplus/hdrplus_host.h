@@ -62,6 +62,12 @@ typedef struct HdrPlusParams {
     // path. A present map supersedes frame/global strength per block
     // (Fast: robustness map; HQ: Wiener-norm triples).
     const float* strength_maps;  // NULL or N*mw*mh floats, 1..22 each
+    // Optional output sink (RawLens): with out == NULL, the merged normalized floats go here instead,
+    // only after every image and scratch buffer of the merge is freed, so the caller's output array
+    // never coexists with the GPU peak. Called with consecutive row ranges in order
+    // (first_float = offset into the W*H plane); nonzero return fails the merge.
+    int (*write_output)(void* user, const float* src, size_t first_float, size_t count);
+    void* write_output_user;
 } HdrPlusParams;
 
 // Strength-map grid (step-4 maps): one strength per HDRPLUS_MAP_BLOCK_PX
