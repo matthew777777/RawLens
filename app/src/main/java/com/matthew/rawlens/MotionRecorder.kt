@@ -4,10 +4,12 @@ package com.matthew.rawlens
 import android.content.Context
 import android.hardware.Sensor
 import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
+import android.hardware.SensorEventListener2
 import android.hardware.SensorManager
 import android.os.Handler
 import android.os.HandlerThread
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -38,6 +40,12 @@ internal class MotionRecorder(
     private val sensorOrientationDeg: Int = 0,
     private val frontFacing: Boolean = false,
     private val mapGyroToCamera: Boolean = false,
+    /**
+     * Lets the sensor hub collect samples for this long and deliver them together.
+     * At full rate the two sensors otherwise wake several system threads 800 times a
+     * second, most of an efficiency core. Timestamps and sample count do not change.
+     */
+    private val batchUs: Int = 0,
 ) {
     data class Chunk(
         val timestampsNs: LongArray, // ascending, boot-time ns
@@ -61,7 +69,10 @@ internal class MotionRecorder(
 
     private data class MotionSample(val ts: Long, val x: Float, val y: Float, val z: Float)
 
-    private val listener = object : SensorEventListener {
+    private var flushed = CountDownLatch(0)
+    private val listener = object : SensorEventListener2 {
+        override fun onFlushCompleted(sensor: Sensor?) = flushed.countDown()
+
         override fun onSensorChanged(event: SensorEvent) {
             if (!running) return
             val v = event.values
@@ -106,6 +117,7 @@ internal class MotionRecorder(
         val t = HandlerThread("RawVideoMotion").apply { start() }
         thread = t
         val handler = Handler(t.looper)
+        flushed = CountDownLatch(listOfNotNull(gyroscope, accelerometer).size)
         running = true
         var ok = false
         // FASTEST needs HIGH_SAMPLING_RATE_SENSORS on API 31+ (declared in
@@ -130,12 +142,12 @@ internal class MotionRecorder(
         var ok = false
         if (gyroscope != null) {
             ok = sensorManager?.registerListener(
-                listener, gyroscope, rate, handler
+                listener, gyroscope, rate, batchUs, handler
             ) == true || ok
         }
         if (accelerometer != null) {
             ok = sensorManager?.registerListener(
-                listener, accelerometer, rate, handler
+                listener, accelerometer, rate, batchUs, handler
             ) == true || ok
         }
         return ok
@@ -147,6 +159,13 @@ internal class MotionRecorder(
     fun drainAccel(maxSamples: Int = 512): Chunk? = drain(accel, maxSamples)
 
     fun stop(): Stats {
+        if (batchUs > 0 && running) {
+            // The last batch is still in the sensor hub.
+            try {
+                if (sensorManager?.flush(listener) == true) flushed.await(FLUSH_WAIT_MS, TimeUnit.MILLISECONDS)
+            } catch (_: Exception) {
+            }
+        }
         running = false
         try {
             sensorManager?.unregisterListener(listener)
@@ -185,5 +204,6 @@ internal class MotionRecorder(
 
     companion object {
         private const val TAG = "MotionRecorder"
+        private const val FLUSH_WAIT_MS = 200L
     }
 }

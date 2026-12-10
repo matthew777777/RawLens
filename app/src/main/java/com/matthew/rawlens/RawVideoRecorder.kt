@@ -566,7 +566,7 @@ internal class RawVideoRecorder(
         // recorded in container metadata. Chunks queue behind the first
         // frame; index-based discovery doesn't care about file order.
         if (motionEnabled && appContext != null) {
-            val rec = MotionRecorder(appContext, realtime)
+            val rec = MotionRecorder(appContext, realtime, batchUs = MOTION_BATCH_US)
             if (rec.start()) {
                 motion = rec
                 hasMotionStream = true
@@ -1770,6 +1770,7 @@ internal class RawVideoRecorder(
         private const val SKIP_TIMEOUT_MS = 250L
         private const val COMMIT_POLL_MS = 10L
         private const val POOL_WAIT_MS = 100L
+        private const val MOTION_BATCH_US = 100_000
 
         /** Poison pill: ArrayBlockingQueue bans nulls, so a token object marks drain. */
         private object Poison
