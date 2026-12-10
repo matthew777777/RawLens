@@ -474,6 +474,7 @@
                 </LinearLayout>
                 <LinearLayout android:id="@+id/videoModeQuickRow" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="3dp" android:orientation="horizontal" android:baselineAligned="false" android:visibility="gone">
                     <com.matthew.rawlens.QuickControlTileView android:id="@+id/encodedVideoCropQuick" style="@style/QuickControlTile" android:layout_marginStart="0dp" android:text="CROP" android:visibility="gone" />
+                    <com.matthew.rawlens.QuickControlTileView android:id="@+id/videoCodecQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="CODEC" android:visibility="gone" />
                     <com.matthew.rawlens.QuickControlTileView android:id="@+id/videoBinningQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="BINNING" />
                 </LinearLayout>
             </LinearLayout>

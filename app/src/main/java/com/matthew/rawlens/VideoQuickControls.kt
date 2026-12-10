@@ -29,6 +29,7 @@ internal fun MainActivity.wireVideoQuickControls() {
     findViewById<View>(R.id.videoModeQuick).setOnClickListener {
         setEncodedVideoMode(!encodedVideoEnabled)
     }
+    findViewById<View>(R.id.videoCodecQuick).setOnClickListener { cycleEncodedVideoCodec() }
     findViewById<View>(R.id.videoBinningQuick).setOnClickListener {
         if (videoRecording || encodedVideoEnabled) return@setOnClickListener
         val enabled = !lensPreferences().getBoolean(MainActivity.KEY_VIDEO_BINNING, MainActivity.VIDEO_BINNING_DEFAULT)
@@ -78,8 +79,10 @@ internal fun MainActivity.updateVideoQuickControls() {
             setQuickTileState(this, active)
         }
     }
-    tile(R.id.videoModeQuick, "Format\n${if (encodedVideoEnabled) encodedCodecShortLabel() else "CRAW"}", encodedVideoEnabled, idle)
+    tile(R.id.videoModeQuick, "Format\n${if (encodedVideoEnabled) "ENCODED" else "CRAW"}", encodedVideoEnabled, idle)
     findViewById<View>(R.id.videoBinningQuick).visibility = if (encodedVideoEnabled) View.GONE else View.VISIBLE
+    findViewById<View>(R.id.videoCodecQuick).visibility = if (isVideoMode && encodedVideoEnabled) View.VISIBLE else View.GONE
+    tile(R.id.videoCodecQuick, "Codec\n${encodedCodecShortLabel().replace(" 8-bit", " 8").replace(" 10-bit", " 10")}", false, idle)
     findViewById<View>(R.id.encodedVideoCropQuick).visibility =
         if (isVideoMode && encodedVideoEnabled) View.VISIBLE else View.GONE
     val crop = encodedVideoCrop()
@@ -280,4 +283,32 @@ private fun MainActivity.showRawFrameRateDialog(
         setLayout(-1, -1)
         ImmersiveMode.apply(this)
     }
+}
+
+/** Codec choices for the quick tile: (codec, HEVC bit depth). APV_ANDROID needs Android 16. */
+private fun encodedCodecChoices(): List<Pair<VideoCodec, Int>> = buildList {
+    add(VideoCodec.H264 to 8)
+    add(VideoCodec.HEVC to 8)
+    add(VideoCodec.HEVC to 10)
+    add(VideoCodec.APV to 10)
+    if (android.os.Build.VERSION.SDK_INT >= 36) add(VideoCodec.APV_ANDROID to 10)
+}
+
+/** Quick tile: step to the next encoded-video codec (applies to the next take). */
+internal fun MainActivity.cycleEncodedVideoCodec() {
+    if (videoRecording || videoRecorder != null || encodedVideoRecorder != null) return
+    val choices = encodedCodecChoices()
+    val codec = videoCodecPref()
+    val depth = if (codec == VideoCodec.HEVC) videoBitDepthPref() else if (codec == VideoCodec.H264) 8 else 10
+    val at = choices.indexOfFirst { it.first == codec && it.second == depth }
+    val next = choices[(at + 1).mod(choices.size)]
+    val edit = lensPreferences().edit().putString(MainActivity.KEY_VIDEO_CODEC, next.first.name)
+    if (next.first == VideoCodec.HEVC) {
+        edit.putInt(MainActivity.KEY_VIDEO_BIT_DEPTH, next.second)
+        if (next.second == 10) EncodedVideoRecorder.Hevc10Quirk.clearHevc10Broken(this)
+    }
+    edit.apply()
+    updateQuickControls()
+    refreshCaptureFormatControl()
+    setStatus("CODEC • ${encodedCodecShortLabel()}")
 }
