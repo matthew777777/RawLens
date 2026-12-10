@@ -29,7 +29,7 @@ SPDX-License-Identifier = "Apache-2.0"
 # Own trained weights (training code in tools/raw-denoise/pmrid, private
 # training photographs not distributed).
 [[annotations]]
-path = ["app/src/main/assets/models/pmrid.bin", "tools/lkr-lite/src/main/resources/prior/**",
+path = ["tools/lkr-lite/src/main/resources/prior/**",
         "python/rawnind-train/**"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 RawLens contributors"

@@ -66,22 +66,17 @@ internal fun MainActivity.showDenoiseSettings(p: SettingsPage) {
         content.addView(p.kit.sectionDesc("Cleans noise from the RAW before demosaicing in JPEG and JXL photos. Strength is automatic, from the noise measured in each photo. Merged photos and DNGs are not changed."))
         val denoiseViews = ArrayList<View>()
         val textureViews = ArrayList<View>()
-        val classicViews = ArrayList<View>()   // shown for the classic engine
-        val networkViews = ArrayList<View>()   // shown for the network engine
         val engineRow = p.kit.settingsButton("")
         val modeRow = p.kit.settingsButton("")
         val sliderRefresh = ArrayList<() -> Unit>()
         // Luma and chroma are independent; texture only acts on denoised luma.
         fun refreshRaw() {
             val raw = settings.rawDenoise
-            val network = raw.engine == RawDenoiseSettings.Engine.NETWORK   // CLASSIC and CLASSIC_V1 share the controls
             engineRow.text = "Denoiser: " + raw.engine.label
             modeRow.text = "Remove: " + if (raw.luma <= 0f && raw.chroma <= 0f) "Nothing" else raw.mode.label
             listOf(engineRow, modeRow).forEach { it.alpha = if (raw.enabled) 1f else 0.45f }
             denoiseViews.forEach { it.isEnabled = settings.rawDenoise.enabled }
             textureViews.forEach { it.isEnabled = settings.rawDenoise.enabled && settings.rawDenoise.luma > 0f }
-            classicViews.forEach { it.visibility = if (network) View.GONE else View.VISIBLE }
-            networkViews.forEach { it.visibility = if (network) View.VISIBLE else View.GONE }
         }
         content.addView(SettingsSwitch(this).apply {
             text = "Enable RAW denoise"
@@ -93,7 +88,6 @@ internal fun MainActivity.showDenoiseSettings(p: SettingsPage) {
                     settings = proposed
                     refreshRaw()
                     if (value) controllerIfReady?.prewarmRawDenoise()
-                    if (value && proposed.rawDenoise.engine == RawDenoiseSettings.Engine.NETWORK) NetworkDenoiser.prewarm(context)
                 } else if (button.isChecked != settings.rawDenoise.enabled) {
                     button.isChecked = settings.rawDenoise.enabled
                 }
@@ -105,7 +99,6 @@ internal fun MainActivity.showDenoiseSettings(p: SettingsPage) {
                 val proposed = settings.copy(rawDenoise = settings.rawDenoise.copy(engine = engines[which]))
                 if (persistDenoiseSettings(proposed)) {
                     settings = proposed
-                    if (engines[which] == RawDenoiseSettings.Engine.NETWORK) NetworkDenoiser.prewarm(this)
                     refreshRaw()
                 }
             }
@@ -128,7 +121,6 @@ internal fun MainActivity.showDenoiseSettings(p: SettingsPage) {
         }
         content.addView(modeRow)
         denoiseViews += modeRow
-        classicViews += modeRow
         fun slider(
             views: MutableList<View>, maxPct: Int, text: (Int) -> String,
             get: (RawDenoiseSettings) -> Float, set: (RawDenoiseSettings, Float) -> RawDenoiseSettings
@@ -181,18 +173,11 @@ internal fun MainActivity.showDenoiseSettings(p: SettingsPage) {
             textSize = 12f
             setPadding(dp(12), dp(4), dp(12), dp(8))
         }
-        val classicStart = content.childCount
         slider(denoiseViews, 100, { strength("Luma denoise", it) }, { it.luma }, { r, v -> r.copy(luma = v) })
         slider(denoiseViews, 100, { strength("Chroma denoise", it) }, { it.chroma }, { r, v -> r.copy(chroma = v) })
         slider(textureViews, (RawDenoiseSettings.MAX_TEXTURE * 100).toInt(),
             { "Texture: " + if (it == 100) "Auto" else "$it% of auto" }, { it.texture }, { r, v -> r.copy(texture = v) })
         content.addView(description("Luma and chroma are independent: Luma only is fastest and leaves color noise in; Chroma only removes color noise and keeps all the grain. Texture sets how much fine grain and detail stays when luma is denoised. Classic v1 keeps all the grain at every scale, as the first version did; Classic thins the coarse grain in night shots."))
-        for (i in classicStart until content.childCount) classicViews += content.getChildAt(i)
-        val networkStart = content.childCount
-        slider(denoiseViews, 100, { "Network strength: " + if (it == 100) "Full" else if (it == 0) "Off" else "$it%" },
-            { it.networkStrength }, { r, v -> r.copy(networkStrength = v) })
-        content.addView(description("The network was trained on this phone's RAW photos and removes luma and color noise together, on the NPU. Lower strength blends the original back in. Phones without a supported NPU use the classic denoiser."))
-        for (i in networkStart until content.childCount) networkViews += content.getChildAt(i)
         refreshRaw()
 
         content.addView(sectionTitle("Capture sharpening"))
