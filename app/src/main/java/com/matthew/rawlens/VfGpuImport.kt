@@ -102,161 +102,75 @@ internal object VfGpuImport {
     }
 
     /**
-     * Live adaptive-exposure estimate for the JPEG VF preview: the same
-     * [AdaptiveDevelopmentExposure] percentile statistic the saved JPEG uses,
-     * sampled on a coarse quad grid (≤32×32 quads × 4 sites) so a 2 Hz refresh
-     * costs well under a millisecond on the camera thread. Returns NaN when the
+     * Live scene-referred exposure for the JPEG VF preview: the same
+     * [AdaptiveDevelopmentExposure] model the saved JPEG uses, sampled on a
+     * coarse quad grid (≤32×32 quads × 4 sites) so a refresh costs well under
+     * a millisecond on the camera thread. [ev100] is the preview frame's
+     * capture EV100 (null when the result lacks it). Returns NaN when the
      * plane cannot cover the sampled quads; the caller then keeps the last EV.
      */
     fun estimatePreviewCorrectionEv(
         source: ByteBuffer, rowStride: Int, pixelStride: Int,
         left: Int, top: Int, width: Int, height: Int, step: Int,
-        levels: FloatArray, white: Float, samples: FloatArray,
-        weights: FloatArray? = null,
+        levels: FloatArray, white: Float,
+        workspace: AdaptiveDevelopmentExposure.Workspace,
         lens: LensShadingModel? = null,
         pattern: BayerPattern? = null,
         sensorOriginX: Int = 0,
         sensorOriginY: Int = 0,
         tuning: AdaptiveExposureTuning = AdaptiveExposureTuning(),
-        /** One sensor frame (always, for the VF): mirror the still develop's singleFrame rules. */
-        singleFrame: Boolean = true
+        ev100: Double? = null
     ): Double {
         require(left % 2 == 0 && top % 2 == 0 && step >= 2 && step % 2 == 0)
         require(width > 0 && height > 0 && levels.size == 4)
-        require(samples.size >= MAX_PREVIEW_SAMPLES)
-        require(weights == null || weights.size >= MAX_PREVIEW_SAMPLES)
-        // Center weighting needs the parallel weights array; without it the
-        // estimate stays uniform even when the tuning arms it (documented —
-        // callers wanting the subject vote pass their scratch buffer).
-        val bounded = tuning.bounded()
-        val center = bounded.centerWeight
-        val focusX = bounded.focusX ?: 0.5f
-        val focusY = bounded.focusY ?: 0.5f
-        val useWeights = weights != null && center > 0f
-        // Quads tile left..left+width*step, so the vote centers on the
+        // Quads tile left..left+width*step: positions are normalised to that
         // visited span (same frame the save path meters).
-        val spanW = width * step
-        val spanH = height * step
-        // Bounds-check the last visited sample up front (same convention as the
-        // CPU sampler): a short plane yields NaN, never an over-read.
+        val spanW = (width * step).toFloat()
+        val spanH = (height * step).toFloat()
+        // Bounds-check the last visited sample up front: a short plane yields NaN, never an over-read.
         val lastX = left + (width - 1) * step + 1
         val lastY = top + (height - 1) * step + 1
         if (lastX < 0 || lastY < 0) return Double.NaN
         val input = source.duplicate().order(ByteOrder.nativeOrder())
         val base = input.position()
-        if (pixelStride == 2 && rowStride % 2 == 0) {
-            val shortsPerRow = rowStride / 2
-            if (lastY.toLong() * shortsPerRow + lastX + 1 > input.asShortBuffer().capacity()) {
-                return Double.NaN
-            }
+        val shorts = if (pixelStride == 2 && rowStride % 2 == 0) input.asShortBuffer() else null
+        val shortsPerRow = rowStride / 2
+        if (shorts != null) {
+            if (lastY.toLong() * shortsPerRow + lastX + 1 > shorts.capacity()) return Double.NaN
         } else if (lastY.toLong() * rowStride + lastX.toLong() * pixelStride + 2 > input.limit() - base) {
             return Double.NaN
         }
         val stride = maxOf(1, (maxOf(width, height) + PREVIEW_GRID - 1) / PREVIEW_GRID)
         val invRange = FloatArray(4) { i -> 1f / (white - levels[i]).coerceAtLeast(1f) }
-        // Mirror the save path (AdaptiveDevelopmentExposure.analyzeRaw): when a lens
-        // map is present and not already applied, the same per-site gain multiplies
-        // the normalized sample. Null/identity keeps the legacy behavior bit-exact.
+        // Mirror the save path (analyzeRaw): the same per-site lens gain multiplies the sample.
         val applyLens = lens != null && pattern != null && !lens.alreadyApplied
-        var count = 0
-        if (pixelStride == 2 && rowStride % 2 == 0) {
-            val shorts = input.asShortBuffer()
-            val shortsPerRow = rowStride / 2
-            var y = 0
-            while (y < height && count < samples.size) {
-                var x = 0
-                val quadTop = top + y * step
-                while (x < width && count < samples.size) {
-                    val quadLeft = left + x * step
-                    for (dy in 0..1) for (dx in 0..1) {
-                        val code = shorts.get((quadTop + dy) * shortsPerRow + quadLeft + dx).toInt() and 0xffff
-                        // left/top/step are even, so sensor parity == quad-local parity.
-                        var n = (code - levels[dy * 2 + dx]) * invRange[dy * 2 + dx]
-                        if (applyLens) {
-                            val sx = sensorOriginX + quadLeft + dx
-                            val sy = sensorOriginY + quadTop + dy
-                            n *= lens.gainAt(sx, sy, pattern.colorAt(sx, sy))
-                        }
-                        if (n.isFinite() && n > AdaptiveDevelopmentExposure.SHADOW_FLOOR) {
-                            samples[count] = n
-                            if (useWeights) {
-                                weights[count] = AdaptiveDevelopmentExposure.spatialWeight(
-                                    quadLeft + dx - left, quadTop + dy - top,
-                                    spanW, spanH, center, focusX, focusY
-                                )
-                            }
-                            count++
-                        }
+        workspace.count = 0
+        var y = 0
+        while (y < height) {
+            val quadTop = top + y * step
+            var x = 0
+            while (x < width) {
+                val quadLeft = left + x * step
+                for (dy in 0..1) for (dx in 0..1) {
+                    val px = quadLeft + dx
+                    val py = quadTop + dy
+                    val code = if (shorts != null) shorts.get(py * shortsPerRow + px).toInt() and 0xffff
+                    else input.getShort(base + py * rowStride + px * pixelStride).toInt() and 0xffff
+                    // left/top/step are even, so sensor parity == quad-local parity.
+                    var n = (code - levels[dy * 2 + dx]) * invRange[dy * 2 + dx]
+                    if (applyLens) {
+                        val sx = sensorOriginX + px
+                        val sy = sensorOriginY + py
+                        n *= lens.gainAt(sx, sy, pattern.colorAt(sx, sy))
                     }
-                    x += stride
+                    workspace.add(n, (px - left + 0.5f) / spanW, (py - top + 0.5f) / spanH)
                 }
-                y += stride
+                x += stride
             }
-        } else {
-            var y = 0
-            while (y < height && count < samples.size) {
-                var x = 0
-                val quadTop = top + y * step
-                while (x < width && count < samples.size) {
-                    val quadLeft = left + x * step
-                    for (dy in 0..1) for (dx in 0..1) {
-                        val code = input.getShort(base + (quadTop + dy) * rowStride + (quadLeft + dx) * pixelStride).toInt() and 0xffff
-                        var n = (code - levels[dy * 2 + dx]) * invRange[dy * 2 + dx]
-                        if (applyLens) {
-                            val sx = sensorOriginX + quadLeft + dx
-                            val sy = sensorOriginY + quadTop + dy
-                            n *= lens.gainAt(sx, sy, pattern.colorAt(sx, sy))
-                        }
-                        if (n.isFinite() && n > AdaptiveDevelopmentExposure.SHADOW_FLOOR) {
-                            samples[count] = n
-                            if (useWeights) {
-                                weights[count] = AdaptiveDevelopmentExposure.spatialWeight(
-                                    quadLeft + dx - left, quadTop + dy - top,
-                                    spanW, spanH, center, focusX, focusY
-                                )
-                            }
-                            count++
-                        }
-                    }
-                    x += stride
-                }
-                y += stride
-            }
+            y += stride
         }
-        // Same single-frame rules as the still develop (analyzeRaw singleFrame = true):
-        // clipped photosites leave the highlight guards, and the frame's own blind
-        // noise fit gates the night/HDR decisions. Without them the VF metered darker
-        // whenever anything clipped and brighter than the photo at night.
-        val noise = if (singleFrame) {
-            val shorts = if (pixelStride == 2 && rowStride % 2 == 0) input.asShortBuffer() else null
-            val shortsPerRow = rowStride / 2
-            // The visited span (same crop the save path's analyzeRaw meters); reads past
-            // the plane return NaN, which the sampler skips.
-            RawSceneNoise.sampleNormalized(spanW, spanH, AdaptiveDevelopmentExposure.CLIP_LEVEL) { cx, cy ->
-                val px = left + cx
-                val py = top + cy
-                val index = (py and 1) * 2 + (px and 1)
-                val code = if (shorts != null) {
-                    val at = py.toLong() * shortsPerRow + px
-                    if (at >= shorts.capacity()) return@sampleNormalized Float.NaN
-                    shorts.get(at.toInt()).toInt() and 0xffff
-                } else {
-                    val at = base + py.toLong() * rowStride + px.toLong() * pixelStride
-                    if (at + 2 > input.limit()) return@sampleNormalized Float.NaN
-                    input.getShort(at.toInt()).toInt() and 0xffff
-                }
-                var n = (code - levels[index]) * invRange[index]
-                if (applyLens) {
-                    val sx = sensorOriginX + px
-                    val sy = sensorOriginY + py
-                    n *= lens.gainAt(sx, sy, pattern.colorAt(sx, sy))
-                }
-                n
-            }?.let { RawSceneNoise.fit(listOf(it)) }
-        } else null
         return AdaptiveDevelopmentExposure.analyzeSamples(
-            samples, count, tuning, weights = if (useWeights) weights else null,
-            excludeClipped = singleFrame, noise = noise
+            workspace.values, workspace.xs, workspace.ys, workspace.count, tuning, ev100, workspace.logs
         ).correctionEv
     }
 

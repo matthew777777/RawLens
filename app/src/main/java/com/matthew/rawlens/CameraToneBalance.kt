@@ -57,7 +57,7 @@ internal object CameraToneBalance {
 
     fun map(rgb: FloatArray, settings: JpegOutputSettings = JpegOutputSettings()): FloatArray {
         val scale = gain(maxOf(rgb[0], rgb[1], rgb[2]), settings.shadowLift, settings.highlightRecovery,
-            (kotlin.math.ln(settings.highlightHeadroom.toDouble()) / kotlin.math.ln(2.0)).toFloat())
+            0f)
         return FloatArray(3) { rgb[it] * scale }
     }
 

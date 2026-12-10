@@ -30,7 +30,6 @@ class JpegOutputSettingsTest {
             agxShadowEv = 1f,
             agxHighlightEv = 20f,
             agxGamutCompression = Float.NaN,
-            highlightHeadroom = 9f,
             highlightSoftHeadroom = 0f,
             highlightShoulder = -1f
         ).resolvedForPlatform()
@@ -40,7 +39,6 @@ class JpegOutputSettingsTest {
         assertEquals(4f, resolved.agxShadowEv, 0f)
         assertEquals(10f, resolved.agxHighlightEv, 0f)
         assertEquals(0f, resolved.agxGamutCompression, 0f)
-        assertEquals(1.5f, resolved.highlightHeadroom, 0f)
         assertEquals(0.6f, resolved.highlightSoftHeadroom, 0f)
         assertEquals(0f, resolved.highlightShoulder, 0f)
     }
@@ -48,7 +46,6 @@ class JpegOutputSettingsTest {
     @Test
     fun highlightControlsDefaultToSkySafeAndShoulderOn() {
         val resolved = JpegOutputSettings(toneMapper = PhotoToneMapper.AGX).resolvedForPlatform()
-        assertEquals(1f, resolved.highlightHeadroom, 0f)
         assertEquals(0.85f, resolved.highlightSoftHeadroom, 0f)
         assertEquals(1f, resolved.highlightShoulder, 0f)
     }

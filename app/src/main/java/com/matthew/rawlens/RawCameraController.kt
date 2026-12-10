@@ -40,6 +40,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.Executor
+import kotlin.math.log2
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
@@ -3426,11 +3427,12 @@ class RawCameraController(
         }
         val resolved = settings.resolvedForPlatform()
         val strength = adaptivePreviewStrength(captureExposureMode, resolved)
+        val bias = developBiasEv(captureExposureMode)
         val preview = photoPreviewOutput(resolved)
         rawViewfinder?.setAgx(preview)
-        rawViewfinder?.setPreviewExposureStrength(strength)
+        rawViewfinder?.setPreviewExposureStrength(strength, bias, developMaxLiftEv(captureExposureMode))
         bguViewfinder?.setAgx(preview)
-        bguViewfinder?.setPreviewExposureStrength(strength)
+        bguViewfinder?.setPreviewExposureStrength(strength, bias, developMaxLiftEv(captureExposureMode))
     }
 
     /** Denoise controls are frozen at shutter press and cannot change during queued saves. */
@@ -4143,6 +4145,30 @@ class RawCameraController(
             }
         }
 
+    /**
+     * Brightness offset the develop adds on top of the scene meter: the EV dial in
+     * every auto mode, plus the PROGRAM profile's bias in PROGRAM / shutter priority.
+     * Capture-side compensation alone would be undone by the meter.
+     */
+    private fun developBiasEv(mode: CaptureExposureMode): Double {
+        if (mode == CaptureExposureMode.MANUAL) return 0.0
+        val step = characteristics?.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toDouble() ?: 0.0
+        val dial = exposureCompensation * step
+        val profile = if (mode == CaptureExposureMode.PROGRAM || mode == CaptureExposureMode.SHUTTER_PRIORITY)
+            effectiveProgramProfile().evBias.toDouble() else 0.0
+        return (dial + profile).takeIf { it.isFinite() } ?: 0.0
+    }
+
+    /**
+     * Shutter priority's own rule: the user's shutter wins, so an underexposed
+     * frame (ISO at its top) is lifted in develop no further than PROGRAM's
+     * digital gain past max ISO would have ([DigitalGain.MAX_FACTOR]).
+     * Every other mode leaves the meter unlimited.
+     */
+    private fun developMaxLiftEv(mode: CaptureExposureMode): Double =
+        if (mode == CaptureExposureMode.SHUTTER_PRIORITY) log2(DigitalGain.MAX_FACTOR.toDouble())
+        else SceneExposureModel.EV_MAX
+
     private fun zslMergeSaveSettings(cameraId: String) = ZslMergeSaveSettings(
         dngBackend = dngWriterBackend(),
         dngOverrides = dngMetadataOverrides(cameraId),
@@ -4150,6 +4176,8 @@ class RawCameraController(
         developedFormat = activeDevelopedFormat,
         jxl = activeJxlOutputSettings,
         exposureMode = activeCaptureExposureMode,
+        exposureBiasEv = developBiasEv(activeCaptureExposureMode),
+        exposureMaxLiftEv = developMaxLiftEv(activeCaptureExposureMode),
         focusView = developFocusView,
         boundPhysicalId = activePhysicalCameraId.takeIf { pinnedPhysicalRoute },
     )
@@ -5476,7 +5504,16 @@ class RawCameraController(
         }
         programAeProfile = profile.validated()
         resetProgramExposure()
+        refreshVfExposureBias()
         updateRepeatingRequest()
+    }
+
+    /** EV dial / PROGRAM bias moved: the VF meter adds the same offset as the save. */
+    private fun refreshVfExposureBias() {
+        val strength = adaptivePreviewStrength(captureExposureMode, jpegOutputSettings)
+        val bias = developBiasEv(captureExposureMode)
+        rawViewfinder?.setPreviewExposureStrength(strength, bias, developMaxLiftEv(captureExposureMode))
+        bguViewfinder?.setPreviewExposureStrength(strength, bias, developMaxLiftEv(captureExposureMode))
     }
 
     private fun resetProgramExposure() {
@@ -6628,6 +6665,7 @@ class RawCameraController(
     }
 
     private fun controlsChanged(light: Boolean = false) {
+        refreshVfExposureBias()
         publishControls()
         updateRepeatingRequest(preserveRawZslBuffer = true, light = light)
     }
@@ -8659,6 +8697,8 @@ class RawCameraController(
         val outputSettings = activeJpegOutputSettings
         val captureDenoiseSettings = activeDenoiseSettings
         val adaptiveExposureStrength = adaptivePreviewStrength(activeCaptureExposureMode, outputSettings)
+        val exposureBiasEv = developBiasEv(activeCaptureExposureMode)
+        val exposureMaxLiftEv = developMaxLiftEv(activeCaptureExposureMode)
         // W4: every user setting the job uses is frozen here, at shutter time,
         // like the result itself; the job runs later on a writer thread, after
         // the user may have changed format, lens, ETTR or the focus point.
@@ -8701,6 +8741,8 @@ class RawCameraController(
                     outputFormat = outputFormat, outputSettings = outputSettings,
                     denoise = captureDenoiseSettings,
                     adaptiveExposureStrength = adaptiveExposureStrength,
+                    exposureBiasEv = exposureBiasEv,
+                    exposureMaxLiftEv = exposureMaxLiftEv,
                     sharedAdaptiveExposure = sharedAdaptiveExposure,
                     developedFormat = captureDevelopedFormat, jxl = captureJxlSettings,
                     focusView = captureFocusView,
@@ -9171,12 +9213,13 @@ class RawCameraController(
         val preview = photoPreviewOutput(jpegOutputSettings)
         val jpeg = !vfPreviewMode.resolve(captureFormat)
         val strength = adaptivePreviewStrength(captureExposureMode, jpegOutputSettings)
+        val bias = developBiasEv(captureExposureMode)
         rawViewfinder?.setRenderJpeg(jpeg)
         rawViewfinder?.setAgx(preview)
-        rawViewfinder?.setPreviewExposureStrength(strength)
+        rawViewfinder?.setPreviewExposureStrength(strength, bias, developMaxLiftEv(captureExposureMode))
         bguViewfinder?.setRenderJpeg(jpeg)
         bguViewfinder?.setAgx(preview)
-        bguViewfinder?.setPreviewExposureStrength(strength)
+        bguViewfinder?.setPreviewExposureStrength(strength, bias, developMaxLiftEv(captureExposureMode))
     }
 
     /** WYSIWYG VF mode + selectable resolution. Mode switches never rebuild the stream. */

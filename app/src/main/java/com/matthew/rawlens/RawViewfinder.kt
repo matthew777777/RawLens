@@ -415,12 +415,12 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     @Volatile private var highlightRecovery = 0f
     @Volatile private var highlightShoulder = 1f
     @Volatile private var toneLook: FloatArray = ToneLook.DEFAULT
-    /** Preview highlight guards (hard p99.5 / soft p95), mirroring the save path. */
-    @Volatile private var previewHeadroom = 1f
-    @Volatile private var previewSoftHeadroom = 0.85f
     @Volatile private var previewMiddleGreyTarget = 0.18
-    /** Preview shoulder, mirroring the save-path meter (see [setAgx]). */
-    @Volatile private var previewShoulder = 1f
+    @Volatile private var previewSkyProtection = SceneExposureModel.SKY_PROTECTION_DEFAULT
+    @Volatile private var previewUseNetwork = true
+    @Volatile private var previewNightLook = 1.0
+    @Volatile private var previewBiasEv = 0.0
+    @Volatile private var previewMaxLiftEv = SceneExposureModel.EV_MAX
     /** Preview center weight, mirroring the save-path meter (see [setAgx]). */
     @Volatile private var previewCenterWeight = 0f
     /** Tap-to-meter vote center (null = region center). See [VfEngine.setMeteringFocus]. */
@@ -453,8 +453,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     /** Save-path strength rule (AUTO/ZSL = auto?1:0, PROGRAM = slider, MANUAL = 0). */
     @Volatile private var previewExposureStrength = 0f
     /** Scratch for the 2 Hz preview-EV estimate; camera thread only. */
-    private val previewEvScratch = FloatArray(VfGpuImport.MAX_PREVIEW_SAMPLES)
-    private val previewEvWeightScratch = FloatArray(VfGpuImport.MAX_PREVIEW_SAMPLES)
+    private val previewEvWorkspace = AdaptiveDevelopmentExposure.workspace()
     private var lastPreviewEvMs = 0L
     private var previewEvSeeded = false
     @Volatile private var sampleIntervalMs = VfResolution.RATE_FULL_MS
@@ -932,8 +931,10 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     }
 
     /** Adaptive preview-EV strength pushed by the controller (same rule as saves). */
-    override fun setPreviewExposureStrength(strength: Float) {
+    override fun setPreviewExposureStrength(strength: Float, biasEv: Double, maxLiftEv: Double) {
         previewExposureStrength = strength.coerceIn(0f, 1f)
+        previewBiasEv = if (biasEv.isFinite()) biasEv else 0.0
+        previewMaxLiftEv = if (maxLiftEv.isNaN()) SceneExposureModel.EV_MAX else maxLiftEv
     }
 
     /**
@@ -958,14 +959,14 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         toneLutGl.request(resolved.copy(photoLut = null))
         shadowLift = resolved.shadowLift
         highlightRecovery = resolved.highlightRecovery
-        previewHeadroom = resolved.highlightHeadroom
         // Single source of truth with the save-path meter: the broad guard is
         // re-solved under these AgX settings and the shoulder is carried over,
         // so the preview EV matches the saved JPEG EV.
         val meterTuning = AdaptiveExposureTuning.fromOutputSettings(settings)
-        previewSoftHeadroom = meterTuning.highlightSoftHeadroom.toFloat()
         previewMiddleGreyTarget = meterTuning.middleGreyTarget
-        previewShoulder = meterTuning.highlightShoulder
+        previewSkyProtection = meterTuning.skyProtection
+        previewUseNetwork = meterTuning.useNetwork
+        previewNightLook = meterTuning.nightLook
         previewCenterWeight = meterTuning.centerWeight
         previewP3 = resolved.displayP3
     }
@@ -1131,7 +1132,9 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             }
             // Coarse 2 Hz statistic on the user geometry; the grid stride
             // adapts, so the CPU cap below does not skew it.
-            updatePreviewExposure(buffer, rowStride, pixelStride, gpuGeo.left, gpuGeo.top, gpuGeo.width, gpuGeo.height, gpuGeo.step, levels, white, now, lensSnap)
+            updatePreviewExposure(buffer, rowStride, pixelStride, gpuGeo.left, gpuGeo.top, gpuGeo.width, gpuGeo.height, gpuGeo.step, levels, white, now, lensSnap,
+                CaptureExposure.of(result?.get(CaptureResult.SENSOR_SENSITIVITY),
+                    result?.get(CaptureResult.SENSOR_EXPOSURE_TIME), result?.get(CaptureResult.LENS_APERTURE))?.ev100)
             // Each path samples its own geometry: the GPU renders the full
             // user setting, the NEON fallback caps at CPU_MAX so it holds
             // 30 fps instead of crawling at ~3 fps on 1080. The overlay stats
@@ -1593,7 +1596,8 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
      */
     private fun updatePreviewExposure(
         buffer: ByteBuffer, rowStride: Int, pixelStride: Int, left: Int, top: Int, width: Int, height: Int, step: Int,
-        levels: FloatArray, white: Float, now: Long, lens: VfLensSnapshot = VfLensSnapshot.IDENTITY
+        levels: FloatArray, white: Float, now: Long, lens: VfLensSnapshot = VfLensSnapshot.IDENTITY,
+        ev100: Double? = null
     ) {
         val strength = previewExposureStrength
         if (!renderJpeg || strength <= 0f) {
@@ -1606,19 +1610,20 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         if (now - lastPreviewEvMs < PREVIEW_EV_INTERVAL_MS) return
         lastPreviewEvMs = now
         val tuning = AdaptiveExposureTuning(
-            highlightHeadroom = previewHeadroom.toDouble(),
-            highlightSoftHeadroom = previewSoftHeadroom.toDouble(),
             middleGreyTarget = previewMiddleGreyTarget,
-            highlightShoulder = previewShoulder,
+            skyProtection = previewSkyProtection,
+            useNetwork = previewUseNetwork,
+            nightLook = previewNightLook,
+            biasEv = previewBiasEv,
+            maxLiftEv = previewMaxLiftEv,
             centerWeight = previewCenterWeight,
             focusX = previewFocusX,
             focusY = previewFocusY
         ).bounded()
         val correction = VfGpuImport.estimatePreviewCorrectionEv(
             buffer, rowStride, pixelStride,
-            left, top, width, height, step, levels, white, previewEvScratch,
-            weights = previewEvWeightScratch,
-            lens = lens.model, pattern = lens.pattern, tuning = tuning
+            left, top, width, height, step, levels, white, previewEvWorkspace,
+            lens = lens.model, pattern = lens.pattern, tuning = tuning, ev100 = ev100
         )
         if (!correction.isFinite()) return
         val applied = (correction * strength).toFloat().coerceIn(-MAX_PREVIEW_EV, MAX_PREVIEW_EV)
@@ -3090,7 +3095,8 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         /** Preview-EV refresh cadence: the percentile statistic is stable at 2 Hz. */
         private const val PREVIEW_EV_INTERVAL_MS = 500L
         /** Save-path adaptive correction bound (AdaptiveDevelopmentExposure). */
-        private const val MAX_PREVIEW_EV = 1.5f
+        /** Same range the save path applies, so a night lift is not cut short in the VF. */
+        private const val MAX_PREVIEW_EV = AdaptiveDevelopmentExposure.MAX_CORRECTION_EV.toFloat()
         /** NEON sampler average cadence: one line per 5 s of fallback frames. */
         private const val NEON_LOG_INTERVAL_MS = 5000L
         /** VF stats telemetry cadence: one fps/mode line per 10 s of preview. */

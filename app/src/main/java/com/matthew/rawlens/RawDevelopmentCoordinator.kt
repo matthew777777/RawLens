@@ -52,11 +52,12 @@ data class SceneLinearGpuFrame(
 internal fun resolveMergedAdaptive(
     cfa: UnpackedRawCfa,
     settings: RawDevelopmentSettings,
-    workspace: AdaptiveDevelopmentExposure.Workspace = AdaptiveDevelopmentExposure.workspace()
+    workspace: AdaptiveDevelopmentExposure.Workspace = AdaptiveDevelopmentExposure.workspace(),
+    capture: CaptureExposure? = null
 ): AdaptiveExposureResult? {
     settings.hdrAdaptiveTuning?.let {
         return AdaptiveDevelopmentExposure.analyzeHdr(
-            cfa, Math.pow(2.0, settings.exposureEv), workspace, it
+            cfa, Math.pow(2.0, settings.exposureEv), workspace, it, capture
         )
     }
     if (settings.adaptiveExposureStrength > 0f) {
@@ -66,15 +67,20 @@ internal fun resolveMergedAdaptive(
                 AdaptiveDevelopmentExposure.analyzeHdr(
                     cfa, Math.pow(2.0, settings.exposureEv), workspace,
                     HdrAdaptiveTuning(
-                        highlightShoulder = ldrTuning.highlightShoulder,
                         centerWeight = ldrTuning.centerWeight,
                         focusX = ldrTuning.focusX,
-                        focusY = ldrTuning.focusY
-                    )
+                        focusY = ldrTuning.focusY,
+                        skyProtection = ldrTuning.skyProtection,
+                        useNetwork = ldrTuning.useNetwork,
+                        nightLook = ldrTuning.nightLook,
+                        biasEv = ldrTuning.biasEv,
+                        maxLiftEv = ldrTuning.maxLiftEv
+                    ),
+                    capture
                 )
             } else {
                 AdaptiveDevelopmentExposure.analyze(
-                    cfa, workspace, settings.adaptiveExposureTuning
+                    cfa, workspace, settings.adaptiveExposureTuning, capture
                 )
             }
         }
@@ -140,7 +146,8 @@ class RawDevelopmentCoordinator(context: Context) {
     ): Double {
         if (settings.adaptiveExposureStrength <= 0f) return settings.exposureEv
         val result = AdaptiveDevelopmentExposure.analyzeRgb(
-            rgb, width, height, adaptiveWorkspace, settings.adaptiveExposureTuning
+            rgb, width, height, adaptiveWorkspace, settings.adaptiveExposureTuning,
+            CaptureExposure.from(metadata)
         )
         val correction = result.correctionEv
         return settings.exposureEv + correction *
@@ -366,7 +373,7 @@ class RawDevelopmentCoordinator(context: Context) {
             (settings.sharedAdaptiveExposure ?: SharedAdaptiveExposure()).resolve {
                 if (cpuCfa != null && denoised == null) AdaptiveDevelopmentExposure.analyze(
                     cpuCfa, adaptiveWorkspace, settings.adaptiveExposureTuning,
-                    singleFrame = true
+                    CaptureExposure.from(metadata)
                 )
                 else AdaptiveDevelopmentExposure.analyzeRaw(
                     // Packed frames never reach here: their branch above
@@ -374,7 +381,7 @@ class RawDevelopmentCoordinator(context: Context) {
                     meterPlane, requireNotNull(sensorLayout),
                     sensorNormalization, geometry.processingCrop, lensModel,
                     adaptiveWorkspace, settings.adaptiveExposureTuning,
-                    singleFrame = true
+                    CaptureExposure.from(metadata)
                 )
             }
         } else null
@@ -489,7 +496,7 @@ class RawDevelopmentCoordinator(context: Context) {
                 "demosaic=$demosaicUsed " +
                 "adaptive=${adaptiveAt - preparedAt}ms " +
                 "color=${transformAt - adaptiveAt}ms " +
-                "adaptiveEV=${adaptive?.correctionEv ?: 0.0} appliedEV=$resolvedExposureEv " +
+                "adaptiveEV=${adaptive?.correctionEv ?: 0.0} sceneEv100=${adaptive?.sceneEv100} appliedEV=$resolvedExposureEv " +
                 "GPU+output=${completedAt - transformAt}ms total=${completedAt - startedAt}ms"
         )
         return result
@@ -599,7 +606,8 @@ class RawDevelopmentCoordinator(context: Context) {
         val adaptive = if (settings.adaptiveExposureStrength > 0f) {
             (settings.sharedAdaptiveExposure ?: SharedAdaptiveExposure()).resolve {
                 AdaptiveDevelopmentExposure.analyze(
-                    frame.samples, adaptiveWorkspace, settings.adaptiveExposureTuning
+                    frame.samples, adaptiveWorkspace, settings.adaptiveExposureTuning,
+                    CaptureExposure.from(metadata)
                 )
             }
         } else null
@@ -661,7 +669,8 @@ class RawDevelopmentCoordinator(context: Context) {
         val adaptive = if (settings.adaptiveExposureStrength > 0f) {
             (settings.sharedAdaptiveExposure ?: SharedAdaptiveExposure()).resolve {
                 AdaptiveDevelopmentExposure.analyze(
-                    cfa, adaptiveWorkspace, settings.adaptiveExposureTuning
+                    cfa, adaptiveWorkspace, settings.adaptiveExposureTuning,
+                    CaptureExposure.from(metadata)
                 )
             }
         } else null
@@ -785,13 +794,13 @@ class RawDevelopmentCoordinator(context: Context) {
     ): ResolvedSceneLinearTransform {
         // Same metering as the colour develop of the same CFA.
         val correction = if (merged) {
-            resolveMergedAdaptive(frame.cfa, settings, adaptiveWorkspace)?.correctionEv?.let {
+            resolveMergedAdaptive(frame.cfa, settings, adaptiveWorkspace, CaptureExposure.from(metadata))?.correctionEv?.let {
                 it * if (settings.hdrAdaptiveTuning != null) 1.0
                 else settings.adaptiveExposureStrength.coerceIn(0f, 1f).toDouble()
             } ?: 0.0
         } else if (settings.adaptiveExposureStrength > 0f) {
             (settings.sharedAdaptiveExposure ?: SharedAdaptiveExposure()).resolve {
-                AdaptiveDevelopmentExposure.analyze(frame.cfa, adaptiveWorkspace, settings.adaptiveExposureTuning)
+                AdaptiveDevelopmentExposure.analyze(frame.cfa, adaptiveWorkspace, settings.adaptiveExposureTuning, CaptureExposure.from(metadata))
             }.correctionEv * settings.adaptiveExposureStrength.coerceIn(0f, 1f)
         } else 0.0
         return SceneLinearColorProcessor.resolve(SceneLinearColorMetadata.from(metadata), settings.exposureEv + correction)
@@ -840,13 +849,13 @@ class RawDevelopmentCoordinator(context: Context) {
         try {
             val r = runCatching {
                 LocalHighlightCompression.applyHalfRgba(pixels, output.width, output.height,
-                    o.highlightSoftHeadroom.toDouble().coerceIn(0.5, 1.0), o.highlightHeadroom.toDouble().coerceIn(0.5, 1.5))
+                    o.highlightSoftHeadroom.toDouble().coerceIn(0.5, 1.0), 1.0)
             }.onFailure { Log.w(LOG_TAG, "Clipping protection skipped", it) }.getOrNull()
-            if (r == null) {
+            if (r == null && night == null) {
                 Log.i(LOG_TAG, "Clipping protection: nothing over white (${SystemClock.elapsedRealtime() - t0} ms)")
                 // External (merged) context: the caller consumes on the AMaZE context, so still copy across.
                 if (!externalContext) return consume(output)
-            } else Log.i(LOG_TAG, "Clipping protection: excess %.2f EV, min gain %.2f EV, touched %.3f %% in %d ms".format(
+            } else if (r != null) Log.i(LOG_TAG, "Clipping protection: excess %.2f EV, min gain %.2f EV, touched %.3f %% in %d ms".format(
                 r.excessEv, r.minGainEv, r.touched * 100, SystemClock.elapsedRealtime() - t0))
             val identity = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
             return if (externalContext) amaze.transformCameraLinearFromExternalContext(
@@ -890,7 +899,7 @@ class RawDevelopmentCoordinator(context: Context) {
         // merges (HDR+/fusion) meter through the single-frame LDR path on the
         // merged CFA itself when adaptive strength is armed (null tuning plus
         // zero strength keeps the legacy fixed exposure).
-        val mergedAdaptive = resolveMergedAdaptive(cfa, settings, adaptiveWorkspace)
+        val mergedAdaptive = resolveMergedAdaptive(cfa, settings, adaptiveWorkspace, CaptureExposure.from(metadata))
         val resolvedExposureEv = settings.exposureEv +
             (mergedAdaptive?.correctionEv ?: 0.0) *
             if (settings.hdrAdaptiveTuning != null) 1.0
@@ -899,7 +908,7 @@ class RawDevelopmentCoordinator(context: Context) {
             Log.i(LOG_TAG, "Merged develop displayEV=${"%.2f".format(settings.exposureEv)} " +
                 "adaptiveEV=${"%.2f".format(mergedAdaptive.correctionEv)} " +
                 "appliedEV=${"%.2f".format(resolvedExposureEv)} " +
-                "lowKey=${mergedAdaptive.lowKey}")
+                "lowKey=${mergedAdaptive.lowKey} sceneEv100=${"%.1f".format(mergedAdaptive.sceneEv100)}")
         }
         val transform = SceneLinearColorProcessor.resolve(
             SceneLinearColorMetadata.from(metadata), resolvedExposureEv
@@ -995,7 +1004,7 @@ class RawDevelopmentCoordinator(context: Context) {
                 LocalHighlightCompression.apply(rgb, width, height,
                     SceneLinearColorProcessor.resolve(sceneMetadata).cameraToAcescg.toDoubleArray(),
                     guardedExposure, outputSettings.highlightSoftHeadroom.toDouble().coerceIn(0.5, 1.0),
-                    outputSettings.highlightHeadroom.toDouble().coerceIn(0.5, 1.5))
+                    1.0)
             }.onSuccess { r ->
                 Log.i(LOG_TAG, if (r == null) "Local highlight compression: nothing over white" else
                     "Local highlight compression: excess %.2f EV, min gain %.2f EV, touched %.3f %% in %d ms".format(
@@ -1239,7 +1248,8 @@ class RawDevelopmentCoordinator(context: Context) {
         val adaptive = if (settings.adaptiveExposureStrength > 0f) {
             (settings.sharedAdaptiveExposure ?: SharedAdaptiveExposure()).resolve {
                 AdaptiveDevelopmentExposure.analyze(
-                    cfa, adaptiveWorkspace, settings.adaptiveExposureTuning
+                    cfa, adaptiveWorkspace, settings.adaptiveExposureTuning,
+                    CaptureExposure.from(metadata)
                 )
             }
         } else null
@@ -1298,7 +1308,7 @@ class RawDevelopmentCoordinator(context: Context) {
         MemoryLeakDiagnostics.stillCapture()
         metadata.rawDevelopmentUnsupportedReason?.let { throw UnsupportedOperationException(it) }
         cfa.requireAmazeCompatible()
-        val mergedAdaptive = resolveMergedAdaptive(cfa, settings, adaptiveWorkspace)
+        val mergedAdaptive = resolveMergedAdaptive(cfa, settings, adaptiveWorkspace, CaptureExposure.from(metadata))
         val resolvedExposureEv = settings.exposureEv +
             (mergedAdaptive?.correctionEv ?: 0.0) *
             if (settings.hdrAdaptiveTuning != null) 1.0
@@ -1307,7 +1317,7 @@ class RawDevelopmentCoordinator(context: Context) {
             Log.i(LOG_TAG, "Merged JXL develop displayEV=${"%.2f".format(settings.exposureEv)} " +
                 "adaptiveEV=${"%.2f".format(mergedAdaptive.correctionEv)} " +
                 "appliedEV=${"%.2f".format(resolvedExposureEv)} " +
-                "lowKey=${mergedAdaptive.lowKey}")
+                "lowKey=${mergedAdaptive.lowKey} sceneEv100=${"%.1f".format(mergedAdaptive.sceneEv100)}")
         }
         val transform = SceneLinearColorProcessor.resolve(
             SceneLinearColorMetadata.from(metadata), resolvedExposureEv

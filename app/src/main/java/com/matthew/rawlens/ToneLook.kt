@@ -7,11 +7,12 @@ import kotlin.math.pow
 
 /**
  * Per-mapper look controls for Sigmoid and ACES 2.0. The defaults are neutral:
- * Sigmoid reproduces darktable's sigmoid defaults, and ACES is left unchanged.
+ * Sigmoid follows darktable's sigmoid defaults except contrast (1.6, darktable 1.5),
+ * and ACES is left unchanged.
  */
 data class ToneLookSettings(
     /** darktable sigmoid "contrast" (middle_grey_contrast). */
-    val sigmoidContrast: Float = 1.5f,
+    val sigmoidContrast: Float = 1.6f,
     /** darktable sigmoid "skew" (contrast_skewness), -1..1. */
     val sigmoidSkew: Float = 0f,
     /** darktable "target white" as a display-linear fraction (1 = 100 %). */
@@ -31,7 +32,7 @@ data class ToneLookSettings(
     fun bounded(): ToneLookSettings {
         fun b(v: Float, lo: Float, hi: Float, d: Float) = v.takeIf(Float::isFinite)?.coerceIn(lo, hi) ?: d
         return ToneLookSettings(
-            b(sigmoidContrast, 0.5f, 4f, 1.5f), b(sigmoidSkew, -1f, 1f, 0f),
+            b(sigmoidContrast, 0.5f, 4f, 1.6f), b(sigmoidSkew, -1f, 1f, 0f),
             b(sigmoidWhite, 0.5f, 1f, 1f), b(sigmoidBlack, 0f, 0.02f, 0.000152f),
             b(sigmoidHue, 0f, 1f, 1f), b(sigmoidColorfulness, 0f, 2f, 1f),
             b(acesExposureEv, -2f, 2f, 0f), b(acesContrast, 0.5f, 1.5f, 1f), b(acesSaturation, 0f, 2f, 1f),
@@ -89,7 +90,7 @@ internal object ToneLook {
         return floatArrayOf(
             p.magnitude, p.paperExposure, p.filmFog, p.filmPower,
             p.paperPower, t.sigmoidHue, t.sigmoidColorfulness,
-            (ln(r.highlightHeadroom.toDouble()) / ln(2.0)).toFloat(),
+            0f, // white log2: fixed at 1.0 (old "highlight headroom" slider removed)
             if (aces) 2f.pow(t.acesExposureEv) else 1f,
             if (aces) t.acesContrast else 1f,
             if (aces) t.acesSaturation else 1f,

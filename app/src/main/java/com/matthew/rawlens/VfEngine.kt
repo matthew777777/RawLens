@@ -54,8 +54,11 @@ interface VfEngine {
      */
     fun setWbOverride(neutral: DoubleArray?, gains: FloatArray?) {}
 
-    /** Adaptive preview-EV strength (same rule as saves). Any thread. */
-    fun setPreviewExposureStrength(strength: Float)
+    /**
+     * Adaptive preview-EV strength (same rule as saves) and the user's
+     * compensation added on top of the meter (same as saves). Any thread.
+     */
+    fun setPreviewExposureStrength(strength: Float, biasEv: Double = 0.0, maxLiftEv: Double = SceneExposureModel.EV_MAX)
 
     /**
      * Tap-to-meter point in view-normalized coordinates (null = frame

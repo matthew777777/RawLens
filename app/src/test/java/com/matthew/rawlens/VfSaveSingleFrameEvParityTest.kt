@@ -11,11 +11,9 @@ import kotlin.math.abs
 import kotlin.math.sqrt
 
 /**
- * WYSIWYG: the RAW viewfinder's preview EV ([VfGpuImport.estimatePreviewCorrectionEv])
- * must follow the still develop's single-frame rules ([AdaptiveDevelopmentExposure.analyzeRaw]
- * with singleFrame = true): clipped photosites leave the highlight guards, and the frame's
- * own noise fit gates night scenes. Before the fix the VF ignored both, so it metered
- * darker than the photo whenever lamps/sky clipped and differently at night.
+ * WYSIWYG: the RAW viewfinder's coarse preview EV ([VfGpuImport.estimatePreviewCorrectionEv],
+ * ~4k sites) must land where the still develop's dense meter ([AdaptiveDevelopmentExposure.analyzeRaw],
+ * ~65k sites) lands, for day, clipped-lamp and noisy night frames with the same capture EV100.
  */
 class VfSaveSingleFrameEvParityTest {
     private val size = 512
@@ -36,44 +34,39 @@ class VfSaveSingleFrameEvParityTest {
         return buf
     }
 
-    private fun save(buf: ByteBuffer, tuning: AdaptiveExposureTuning) = AdaptiveDevelopmentExposure.analyzeRaw(
+    private fun save(buf: ByteBuffer, tuning: AdaptiveExposureTuning, iso: Double) = AdaptiveDevelopmentExposure.analyzeRaw(
         buf, RawPlaneLayout(size, size, size * 2, 2),
         RawNormalization(BayerPattern.RGGB, List(4) { black }, white),
         RawCrop(0, 0, size, size), null, AdaptiveDevelopmentExposure.workspace(), tuning,
-        singleFrame = true
+        CaptureExposure(iso, 1.0 / 30, 1.8)
     ).correctionEv
 
-    private fun vf(buf: ByteBuffer, tuning: AdaptiveExposureTuning, singleFrame: Boolean = true) =
+    private fun vf(buf: ByteBuffer, tuning: AdaptiveExposureTuning, iso: Double) =
         VfGpuImport.estimatePreviewCorrectionEv(
             buf, size * 2, 2, 0, 0, size / 2, size / 2, 2,
-            FloatArray(4) { black }, white, FloatArray(VfGpuImport.MAX_PREVIEW_SAMPLES),
-            tuning = tuning, singleFrame = singleFrame
+            FloatArray(4) { black }, white, AdaptiveDevelopmentExposure.workspace(),
+            tuning = tuning, ev100 = CaptureExposure(iso, 1.0 / 30, 1.8).ev100
         )
 
     private val tuning = AdaptiveExposureTuning().bounded()
 
-    @Test fun clippedLampsDoNotHoldTheViewfinderDarkerThanThePhoto() {
-        val buf = frame(mid = 0.05f, clipFraction = 0.03f, gain = 1e-4f, sigmaRead = 1e-3f)
-        val photo = save(buf, tuning)
-        val fixed = vf(buf, tuning)
-        // Clipped samples leave the guards on every path now, so even the
-        // merge-style meter matches the photo.
-        val legacy = vf(buf, tuning, singleFrame = false)
-        assertTrue("merge-style VF $legacy vs photo $photo", abs(legacy - photo) < 0.15)
-        assertTrue("VF $fixed vs photo $photo", abs(fixed - photo) < 0.15)
+    private fun check(buf: ByteBuffer, iso: Double) {
+        val photo = save(buf, tuning, iso)
+        val preview = vf(buf, tuning, iso)
+        assertTrue("VF $preview vs photo $photo", abs(preview - photo) < GATE_EV)
     }
 
-    @Test fun noisyNightFollowsThePhotosLowKeyGate() {
-        val buf = frame(mid = 0.012f, clipFraction = 0.02f, gain = 2e-3f, sigmaRead = 6e-3f, seed = 11)
-        val photo = save(buf, tuning)
-        val fixed = vf(buf, tuning)
-        assertTrue("VF $fixed vs photo $photo", abs(fixed - photo) < 0.15)
-    }
+    @Test fun clippedLampsMeterLikeThePhoto() =
+        check(frame(mid = 0.05f, clipFraction = 0.03f, gain = 1e-4f, sigmaRead = 1e-3f), 400.0)
 
-    @Test fun cleanDaySceneUnchanged() {
-        val buf = frame(mid = 0.12f, clipFraction = 0f, gain = 1e-5f, sigmaRead = 5e-4f, seed = 3)
-        val photo = save(buf, tuning)
-        assertTrue(abs(vf(buf, tuning) - photo) < 0.15)
-        assertTrue(abs(vf(buf, tuning) - vf(buf, tuning, singleFrame = false)) < 0.05)
+    @Test fun noisyNightMetersLikeThePhoto() =
+        check(frame(mid = 0.012f, clipFraction = 0.02f, gain = 2e-3f, sigmaRead = 6e-3f, seed = 11), 6400.0)
+
+    @Test fun cleanDayMetersLikeThePhoto() =
+        check(frame(mid = 0.12f, clipFraction = 0f, gain = 1e-5f, sigmaRead = 5e-4f, seed = 3), 50.0)
+
+    private companion object {
+        /** Coarse 4k-site grid vs dense 65k-site meter. */
+        const val GATE_EV = 0.2
     }
 }

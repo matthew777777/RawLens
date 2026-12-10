@@ -63,8 +63,8 @@ internal fun jpegImageDescription(
         append("- Gainmap configured log2 limits: ${number(settings.gainMapMinLog2)}..${number(settings.gainMapMaxLog2)}; gamma ${number(settings.gainmapGamma)}\n")
     }
     append("\nDEVELOPMENT SETTINGS\n")
-    append("- Adaptive exposure AUTO/ZSL: ${settings.adaptiveExposureAuto}; PROGRAM strength ${number(settings.adaptiveExposureProgramStrength)}\n")
-    append("- Highlight headroom: ${number(settings.highlightHeadroom)}; sky protection ${number(settings.highlightSoftHeadroom)}\n")
+    append("- Adaptive exposure (AUTO, ZSL, PROGRAM, S): ${settings.adaptiveExposureAuto}\n")
+    append("- Scene meter: ${if (settings.sceneMeterNetwork) "learned" else "average"}; sky protection ${number(settings.highlightSoftHeadroom)}; night look ${number(settings.sceneMeterNightLook)}\n")
     append("- Meter center weight: ${number(settings.centerWeight)}\n")
     append("- Active D-Lighting: ${settings.activeDLighting.label}\n")
     append("- Bayer highlight reconstruction requested: ${settings.hlReconstruction} (inpaint opposed)\n")

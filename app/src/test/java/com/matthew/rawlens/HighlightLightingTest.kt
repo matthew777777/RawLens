@@ -110,10 +110,15 @@ class HighlightLightingTest {
         for (level in ActiveDLighting.values()) {
             val look = JpegOutputSettings(toneMapper = PhotoToneMapper.AGX, activeDLighting = level)
             val scale = 2.0.pow(-level.protectionEv).toFloat()
-            val result = AdaptiveDevelopmentExposure.analyzeSamples(
-                FloatArray(1024) { 0.18f * scale }, 1024,
-                AdaptiveExposureTuning.fromOutputSettings(look))
-            assertEquals("adaptive grey $level", 0.0, result.correctionEv, 1e-4) // Float curve inversion, well below one output code.
+            // D-Lighting's packaged capture bias is undone once, by the meter's
+            // middle-grey target: the same samples meter exactly that offset apart.
+            val values = FloatArray(1024) { 0.18f * scale }
+            val xs = FloatArray(1024) { ((it % 32) + 0.5f) / 32f }
+            val ys = FloatArray(1024) { ((it / 32) + 0.5f) / 32f }
+            val tuning = AdaptiveExposureTuning.fromOutputSettings(look)
+            val off = AdaptiveDevelopmentExposure.analyzeSamples(values.copyOf(), xs.copyOf(), ys.copyOf(), 1024).correctionEv
+            val on = AdaptiveDevelopmentExposure.analyzeSamples(values.copyOf(), xs.copyOf(), ys.copyOf(), 1024, tuning).correctionEv
+            assertEquals("adaptive grey $level", kotlin.math.log2(tuning.middleGreyTarget / 0.18), on - off, 1e-6)
         }
     }
 

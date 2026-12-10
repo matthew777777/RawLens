@@ -51,10 +51,12 @@ class BguViewfinder @JvmOverloads constructor(
     @Volatile private var mergeLight = false
     @Volatile private var renderJpeg = true
     @Volatile private var evStrength = 1f
-    @Volatile private var previewHeadroom = 1f
-    @Volatile private var previewSoftHeadroom = 0.85f
     @Volatile private var previewMiddleGreyTarget = 0.18
-    @Volatile private var previewShoulder = 1f
+    @Volatile private var previewSkyProtection = SceneExposureModel.SKY_PROTECTION_DEFAULT
+    @Volatile private var previewUseNetwork = true
+    @Volatile private var previewNightLook = 1.0
+    @Volatile private var previewBiasEv = 0.0
+    @Volatile private var previewMaxLiftEv = SceneExposureModel.EV_MAX
     @Volatile private var previewCenterWeight = 0f
     @Volatile private var previewFocusX: Float? = null
     @Volatile private var previewFocusY: Float? = null
@@ -131,8 +133,10 @@ class BguViewfinder @JvmOverloads constructor(
         renderJpeg = jpeg
     }
 
-    override fun setPreviewExposureStrength(strength: Float) {
+    override fun setPreviewExposureStrength(strength: Float, biasEv: Double, maxLiftEv: Double) {
         evStrength = strength
+        previewBiasEv = if (biasEv.isFinite()) biasEv else 0.0
+        previewMaxLiftEv = if (maxLiftEv.isNaN()) SceneExposureModel.EV_MAX else maxLiftEv
     }
 
     override fun setAgx(settings: JpegOutputSettings) {
@@ -143,13 +147,12 @@ class BguViewfinder @JvmOverloads constructor(
             r.effectiveAgxShadowEv, r.agxHighlightEv, r.agxGamutCompression, r.highlightShoulder, if (r.agxLook == AgxLook.PUNCHY) 1f else 0f,
             r.toneMapper.shaderMode.toFloat(), r.shadowLift, r.highlightRecovery
         )
-        // The VF meter runs the save's tuning, so VF EV == save EV: same
-        // derived broad guard and shoulder as AdaptiveExposureTuning.
-        previewHeadroom = r.highlightHeadroom
+        // The VF meter runs the save's tuning, so VF EV == save EV.
         val meterTuning = AdaptiveExposureTuning.fromOutputSettings(settings)
-        previewSoftHeadroom = meterTuning.highlightSoftHeadroom.toFloat()
         previewMiddleGreyTarget = meterTuning.middleGreyTarget
-        previewShoulder = meterTuning.highlightShoulder
+        previewSkyProtection = meterTuning.skyProtection
+        previewUseNetwork = meterTuning.useNetwork
+        previewNightLook = meterTuning.nightLook
         previewCenterWeight = meterTuning.centerWeight
     }
 
@@ -1227,7 +1230,7 @@ class BguViewfinder @JvmOverloads constructor(
                 aeRefLog2 = ref
                 aeNormEv = norm.coerceIn(-3f, 3f)
                 if (dRef != 0f) {
-                    lastEvTarget = (lastEvTarget - dRef).coerceIn(-1.5f, 1.5f)
+                    lastEvTarget = (lastEvTarget - dRef).coerceIn(MIN_VF_EV, MAX_VF_EV)
                     appliedEv -= dRef
                 }
             }
@@ -1257,15 +1260,21 @@ class BguViewfinder @JvmOverloads constructor(
                     RawCrop(geo.left, geo.top, geo.width * geo.step, geo.height * geo.step),
                     model, evWorkspace,
                     AdaptiveExposureTuning(
-                        highlightHeadroom = previewHeadroom.toDouble(),
-                        highlightSoftHeadroom = previewSoftHeadroom.toDouble(),
                         middleGreyTarget = previewMiddleGreyTarget,
-                        highlightShoulder = previewShoulder,
+            skyProtection = previewSkyProtection,
+            useNetwork = previewUseNetwork,
+            nightLook = previewNightLook,
+            biasEv = previewBiasEv,
+            maxLiftEv = previewMaxLiftEv,
                         centerWeight = previewCenterWeight,
                         focusX = previewFocusX,
                         focusY = previewFocusY
                     ).bounded(),
-                    singleFrame = true
+                    CaptureExposure.of(iso, expNs, try {
+                        result?.get(CaptureResult.LENS_APERTURE)
+                    } catch (_: Exception) {
+                        null
+                    })
                 ).correctionEv
             } catch (_: Exception) {
                 Double.NaN
@@ -1277,7 +1286,7 @@ class BguViewfinder @JvmOverloads constructor(
                 // value). Render adds aeNormEv back below, so their sum is
                 // exact at every offer — steps cancel, drift absorbs.
                 val stepped = ((correction * evStrength.coerceIn(0f, 1f)).toFloat() - aeNormEv)
-                    .coerceIn(-1.5f, 1.5f)
+                    .coerceIn(MIN_VF_EV, MAX_VF_EV)
                 // Exponential chase with a deadband: big scene moves snap the
                 // target in one update (the one-pole below still glides the
                 // render smoothly — no delay, no staircase), small errors ease
@@ -1964,6 +1973,9 @@ class BguViewfinder @JvmOverloads constructor(
     }
 
     companion object {
+        /** Same correction range as the save path (night lifts are not cut short in the VF). */
+        private const val MIN_VF_EV = AdaptiveDevelopmentExposure.MIN_CORRECTION_EV.toFloat()
+        private const val MAX_VF_EV = AdaptiveDevelopmentExposure.MAX_CORRECTION_EV.toFloat()
         private const val TAG = "BguViewfinder"
 
         /** BGU GPU guide floor cap: the proven full-rate envelope. */

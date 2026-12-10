@@ -21,7 +21,7 @@ internal object MergeScreenSettings {
         activeDLighting = ActiveDLighting.fromName(prefs.getString(ActiveDLighting.PREFERENCE_KEY, null)),
         ultraHdr = prefs.getBoolean(MainActivity.KEY_JPEG_ULTRA_HDR, false),
         displayP3 = prefs.getBoolean(MainActivity.KEY_JPEG_DISPLAY_P3, false),
-        localHighlightCompression = prefs.getBoolean(MainActivity.KEY_JPEG_LOCAL_HIGHLIGHTS, true),
+        localHighlightCompression = prefs.getBoolean(MainActivity.KEY_JPEG_LOCAL_HIGHLIGHTS, false),
         clippingProtection = prefs.getBoolean(MainActivity.KEY_JPEG_CLIPPING_PROTECTION, false),
         jpegQuality = prefs.getInt(MainActivity.KEY_JPEG_QUALITY, 100),
         chromaSubsampling = JpegChromaSubsampling.fromPreference(
@@ -41,15 +41,11 @@ internal object MergeScreenSettings {
         agxHighlightEv = prefs.getFloat(MainActivity.KEY_JPEG_AGX_HIGHLIGHT_EV, 6.5f),
         agxGamutCompression = prefs.getFloat(MainActivity.KEY_JPEG_AGX_GAMUT, 0f),
         adaptiveExposureAuto = prefs.getBoolean(MainActivity.KEY_JPEG_ADAPTIVE_EXPOSURE, true),
-        adaptiveExposureProgramStrength = prefs.let { preferences ->
-            if (preferences.contains(MainActivity.KEY_JPEG_ADAPTIVE_PROGRAM)) {
-                preferences.getFloat(MainActivity.KEY_JPEG_ADAPTIVE_PROGRAM, 0.5f)
-            } else {
-                preferences.getFloat(MainActivity.LEGACY_KEY_JPEG_ADAPTIVE_PHOTO, 0.5f)
-            }
-        },
-        highlightHeadroom = prefs.getFloat(MainActivity.KEY_JPEG_HIGHLIGHT_HEADROOM, 1f),
         highlightSoftHeadroom = prefs.getFloat(MainActivity.KEY_JPEG_SKY_PROTECTION, 0.85f),
+        sceneMeterNetwork = prefs.getBoolean(MainActivity.KEY_SCENE_METER_NETWORK, true),
+        sceneMeterNightLook = prefs.getFloat(MainActivity.KEY_SCENE_METER_NIGHT_LOOK, 1f),
+        nightModeNightLook = prefs.getFloat(MainActivity.KEY_NIGHT_MODE_NIGHT_LOOK, 1f),
+        nightModeToneMapping = prefs.getBoolean(MainActivity.KEY_NIGHT_MODE_TONE_MAPPING, false),
         shadowLift = prefs.getFloat(CameraToneBalance.KEY_SHADOW_LIFT, CameraToneBalance.DEFAULT_SHADOW_LIFT),
         highlightRecovery = prefs.getFloat(CameraToneBalance.KEY_HIGHLIGHT_RECOVERY, 0f),
         highlightShoulder = prefs.getFloat(MainActivity.KEY_JPEG_HIGHLIGHT_SHOULDER, 1f),
