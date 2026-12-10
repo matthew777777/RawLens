@@ -170,4 +170,12 @@ class DngLevelRepairTest {
             SampledLevels(intArrayOf(0, 1010, 1012, 1009), 15000))
         assertEquals(16383f, levels!!.second)
     }
+
+    @Test fun `a black already in deeper units stays while the white scales`() {
+        // S26 Ultra 3x tele: dynamic black 256.56 (12-bit units) next to white 1023 (10-bit units).
+        val (black, white) = DngLevelRepair.deeperStorage(FloatArray(4) { 256.5625f }, 1023f,
+            sample(3012, 240))!!
+        assertEquals(4095f, white)
+        black.forEach { assertEquals(256.5625f, it) }
+    }
 }
