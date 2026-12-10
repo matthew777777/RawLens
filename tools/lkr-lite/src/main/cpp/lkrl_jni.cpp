@@ -326,8 +326,23 @@ jobject Merge(JNIEnv* env, jobjectArray frames, jint w, jint h, jint row_stride_
   int ow = 0, oh = 0;
   lkrl::FullStats st;
   std::string err;
-  if (!lkrl::MergeFull(&gpu, fr, w, h, cfa, black, white, {wbv[0], wbv[1], wbv[2]}, prm, make, &rgb, &ow, &oh,
-                      &st, &err)) {
+  // A GPU hang (Gpu::submit 20 s cap) abandons that device; the merge reruns once on a fresh one, where the UNet /
+  // learned-rejection convs take the UNET_SAFE build (Gpu::vkNetUnsafe after a hang). Never DCT instead.
+  const int hangs0 = lkrl::Gpu::HangCount();
+  std::unique_ptr<lkrl::Gpu> fresh;
+  lkrl::Gpu* g = &gpu;
+  bool merged = false;
+  for (int attempt = 0; attempt < 2 && !merged; ++attempt) {
+    merged = lkrl::MergeFull(g, fr, w, h, cfa, black, white, {wbv[0], wbv[1], wbv[2]}, prm, make, &rgb, &ow, &oh, &st, &err);
+    if (merged || attempt > 0 || lkrl::Gpu::HangCount() == hangs0) break;
+    LKR_LOG("merge hit a GPU hang (%s): retrying on a fresh device with the safe UNet build", err.c_str());
+    std::free(direct); direct = nullptr; rgb.clear(); ow = oh = 0; st = lkrl::FullStats(); err.clear();
+    fresh.reset(new lkrl::Gpu);
+    if (!fresh->ok()) break;
+    if (gpu.profiling()) fresh->profile(true);
+    g = fresh.get();
+  }
+  if (!merged) {
     LKR_LOG("merge failed: %s", err.c_str());
     std::free(direct);
     return nullptr;
@@ -593,6 +608,10 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_matthew_rawlens_LkrBridge_nativePrew
     const char* c = env->GetStringUTFChars(dir, nullptr);
     if (c) {
       lkrl::Gpu::SetPipelineCacheFile(std::string(c) + "/lkrl_pipelines.bin");
+      // The NPU dispatch-link folder lives here too. Without it the prewarm's NPU compile failed ("no LiteRT dispatch
+      // folder") and the cached failure sent every merge of the session to the Vulkan UNet: 1x full 16 fr 16 -> 34 s +
+      // (2026-12-08, user's 50 s shot). Set before UnetPrewarm.
+      lkrl::UnetSetCacheDir(c);
       env->ReleaseStringUTFChars(dir, c);
     }
   }

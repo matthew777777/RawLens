@@ -27,6 +27,7 @@ struct LiteParams {
   std::string dense_field_path;  // Optional per-tile research replay.
   std::string schedule;   // G = motion step + weight refresh, J = merge step; leading G align to the reference-only image
   float noise_a = 0, noise_b = 0;     // our own fit: var = a y + b (normalised raw units)
+  float unet_gain = 1.0f;             // in-loop UNet pull multiplier from the scene SNR (2026-12-08)
   float clip = 0.98f;
   std::vector<float> exposure;   // HDR: per-frame exposure / reference's (SolveParams::exposure); empty = equal
   float robust_k = 3.0f, robust_pow = 1.0f, robust_tau = 0.1f;
@@ -144,6 +145,7 @@ class LiteSolver {
   std::vector<UnetGpuLayer> ugl_[2];
   bool ugw_failed_[2] = {false, false};
   bool uz_failed_ = false;
+  bool unet_safe_ = false;   // unet_conv_ is the UNET_SAFE build (1 px / thread): Gpu::vkNetUnsafe
   Pipeline hqs_, unet_pack_, unet_unpack_, unet_conv_, wnet_feat_, local_search_, upfine_, finelk_, perpix_, rescue_e_, rescue_apply_, adj_cubic_, jac_cubic_, jacblk_cubic_, kresid_cubic_;
   Pipeline resid_, werr_, wavg_, wminh_, wminv_, adj_, adj_s1_, adj_s2_, zupd_, jac_, jacblk_, solveblk_, gstats_, wguide_, wvalid_,
       kresid_, ktdet_, kth_, kt_, ktv_, ktd_, kguide_, kminh_, kmin_, kdy_, kdu_, kdv_, kdyuv_, kdyo_, kduo_, kdvo_, hyb_, adjwg_, fin_, edgeshift_, cdupd_, cdrow_, le_tensor_, le_blur_, le_apply_, dln_apply_, axn_apply_, gcf_apply_, canc_apply_, rcd_start_, prior_conv_;

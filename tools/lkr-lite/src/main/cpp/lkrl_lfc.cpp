@@ -21,25 +21,28 @@
 namespace lkrl {
 namespace {
 
-// Separable box mean, radius r, clamp-to-edge.
+// Separable box mean, radius r, clamp-to-edge. Running sums in double (2026-12-08): the variances below are
+// E[Y^2] - E[Y]^2 of a clean image (ISO 50 wall: ~1e-8 against Y^2 ~3e-4); float running sums drifted past that,
+// every flat block read variance 0, the noise scale gY became 0 and the unregularised colour fit printed 6 px
+// magenta / yellow blobs (IMG_20261206_145426_522).
 void Box(const std::vector<float>& in, std::vector<float>* out, int h, int w, int r) {
   std::vector<float> tmp(in.size());
-  const float inv = 1.0f / float(2 * r + 1);
+  const double inv = 1.0 / double(2 * r + 1);
   for (int y = 0; y < h; ++y) {
     const float* row = &in[size_t(y) * w];
-    float s = 0;
+    double s = 0;
     for (int t = -r; t <= r; ++t) s += row[std::clamp(t, 0, w - 1)];
     for (int x = 0; x < w; ++x) {
-      tmp[size_t(y) * w + x] = s * inv;
+      tmp[size_t(y) * w + x] = float(s * inv);
       s += row[std::min(x + r + 1, w - 1)] - row[std::max(x - r, 0)];
     }
   }
   out->resize(in.size());
   for (int x = 0; x < w; ++x) {
-    float s = 0;
+    double s = 0;
     for (int t = -r; t <= r; ++t) s += tmp[size_t(std::clamp(t, 0, h - 1)) * w + x];
     for (int y = 0; y < h; ++y) {
-      (*out)[size_t(y) * w + x] = s * inv;
+      (*out)[size_t(y) * w + x] = float(s * inv);
       s += tmp[size_t(std::min(y + r + 1, h - 1)) * w + x] - tmp[size_t(std::max(y - r, 0)) * w + x];
     }
   }

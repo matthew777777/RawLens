@@ -136,6 +136,7 @@ struct SolveParams {
   float robust_tau = 0.1f;      // edge tolerance (LR px misregistration): 0.3 let moving-car edges ghost, 0 rejects static edges
   int robust_start = 0;        // from the start: late rejection leaves ghost colour at unsampled sites
   float noise_a = 0.0f, noise_b = 0.0f;
+  float unet_gain = 1.0f;   // in-loop UNet pull multiplier from the scene SNR (MergeFull, 2026-12-08)
   // Local motion (wind, moving objects that can be tracked): per-frame
   // translation per local_block x local_block LR block on top of the tile
   // affine, refined by Gauss-Newton each iteration, regularised towards the

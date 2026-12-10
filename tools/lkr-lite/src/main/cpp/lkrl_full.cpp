@@ -488,6 +488,22 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
     // every robust / temporal test reject all frames. Fall back to the
     // level-independent MAD sigma as read noise.
     if (S.a <= 0 && S.b < 0.25f * S.sigma * S.sigma) S.b = S.sigma * S.sigma;
+    // Bright burst: no flat blocks near black, the fit's intercept b is an extrapolation clamped to 0 (and the
+    // learned prior, when trained for this ISO, already replaced it). Floor = the quantization noise of the codes.
+    {
+      const float range = white - 0.25f * (black[0] + black[1] + black[2] + black[3]);
+      if (range > 0 && S.b < 1.0f / (12.0f * range * range)) {
+        S.b = 1.0f / (12.0f * range * range);
+      }
+    }
+    {   // SNR at the scene's own median level (sampled): what the app brightens to mid-grey.
+      std::vector<float> smp;
+      const size_t n = size_t(g.h) * g.w, step = std::max<size_t>(1, n / 65536);
+      for (size_t i = 0; i < n; i += step) smp.push_back(c[i]);
+      std::nth_element(smp.begin(), smp.begin() + smp.size() / 2, smp.end());
+      const float m = std::max(smp[smp.size() / 2], 1e-5f);
+      S.snr_median = m / std::sqrt(std::max(S.a * m + S.b, 1e-12f));
+    }
     // Highlight reconstruction colour (SolveParams::hl_ratio): white-balanced rim colour (G = 1), summed over the reference's 2x2 cells in the soft-clip band (brightest channel in
     // [0.85 clip, clip), every channel unclipped) -- the unclipped rim of clipped areas, the same band
     // the reconstruction blends over. Sums = brightness-weighted, so the bright rim dominates.
@@ -854,6 +870,13 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
     sp.mhc_init = false;
   }
   sp.noise_a = S.a;
+  {   // Denoise strength follows the noise (2026-12-08, user: high ISO / low light too noisy): the in-loop UNet pull
+      // scales with the reference SNR at its median level. SNR >= 40 (daylight) x1, rising as 1/sqrt(SNR) to x2.5 (SNR 6.4 and below).
+      // LKRL_UNET_GAIN=0 off (x1), =<f> fixed.
+    const char* gv = std::getenv("LKRL_UNET_GAIN");
+    const float snr = std::max(S.snr_median, 1e-3f);
+    sp.unet_gain = gv ? (std::atof(gv) > 0 ? float(std::atof(gv)) : 1.0f) : std::clamp(std::sqrt(40.0f / snr), 1.0f, 2.5f);
+  }
   sp.noise_b = S.b;
   if (hdr) { sp.clip = hdr_clip; sp.exposure = erel; }
   sp.holdout = holdout;
@@ -995,11 +1018,11 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
     const size_t HW = size_t(HN) * HN;
     for (int Y = 0; Y < HN; ++Y) {
       const float wy = wgt(Y, jb.T, jb.B);
-      const int oyy = s * gy + Y + offy;
-      if (oyy < 0 || oyy >= *out_h) continue;
+      const int oyy = (s * gy + Y + offy) / od;
+      if (s * gy + Y + offy < 0 || oyy >= *out_h) continue;
       for (int X = 0; X < HN; ++X) {
-        const int oxx = s * gx + X + offx;
-        if (oxx < 0 || oxx >= *out_w) continue;
+        const int oxx = (s * gx + X + offx) / od;
+        if (s * gx + X + offx < 0 || oxx >= *out_w) continue;
         const float w = wy * wgt(X, jb.L, jb.R);
         float* o = rgb_data + (size_t(oyy) * *out_w + oxx) * 3;
         const size_t i = size_t(Y) * HN + X;
@@ -1585,6 +1608,31 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
     if (err) *err = fail_msg;
     return false;
   }
+  if (od == 2) {
+    // 2x2 sums of separable feather weights are separable: row / column tables at output size.
+    std::vector<float> wr(size_t(*out_h), 0.0f), wc(size_t(*out_w), 0.0f);
+    for (int Y = 0; Y < GH; ++Y) { const int o = Y + offy; if (o >= 0 && o / 2 < *out_h) wr[size_t(o / 2)] += wrow[size_t(Y)]; }
+    for (int X = 0; X < GW; ++X) { const int o = X + offx; if (o >= 0 && o / 2 < *out_w) wc[size_t(o / 2)] += wcol[size_t(X)]; }
+    for (int Y = 0; Y < *out_h; ++Y)
+      for (int X = 0; X < *out_w; ++X) {
+        float* o = rgb_data + (size_t(Y) * *out_w + X) * 3;
+        const float ws = wr[size_t(Y)] * wc[size_t(X)];
+        const float inv = ws > 0 ? 1.0f / ws : 0.0f;
+        o[0] *= inv; o[1] *= inv; o[2] *= inv;
+      }
+    // Edge rows / columns no tile reached: nearest covered one.
+    auto first = [](const std::vector<float>& v) { int i = 0; while (i < int(v.size()) && v[size_t(i)] <= 0) ++i; return i; };
+    auto last = [](const std::vector<float>& v) { int i = int(v.size()) - 1; while (i >= 0 && v[size_t(i)] <= 0) --i; return i; };
+    const int y0 = first(wr), y1 = last(wr), x0 = first(wc), x1 = last(wc);
+    for (int Y = 0; Y < *out_h; ++Y)
+      for (int X = 0; X < *out_w; ++X) {
+        const int sy = std::clamp(Y, y0, y1), sx = std::clamp(X, x0, x1);
+        if (sy == Y && sx == X) continue;
+        float* o = rgb_data + (size_t(Y) * *out_w + X) * 3;
+        const float* src = rgb_data + (size_t(sy) * *out_w + sx) * 3;
+        o[0] = src[0]; o[1] = src[1]; o[2] = src[2];
+      }
+  } else {
   // Normalise; the <= s px border outside the RGGB grid replicates its edge.
   for (int Y = 0; Y < *out_h; ++Y)
     for (int X = 0; X < *out_w; ++X) {
@@ -1605,6 +1653,7 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
       const float* src = rgb_data + (size_t(sy) * *out_w + sx) * 3;
       o[0] = src[0]; o[1] = src[1]; o[2] = src[2];
     }
+  }
   if (holdout) {
     const size_t plane = size_t(g.w) * g.h;
     for (int i = 0; i < g.h; ++i)

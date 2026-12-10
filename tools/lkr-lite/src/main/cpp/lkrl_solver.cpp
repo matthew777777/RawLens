@@ -76,6 +76,9 @@ static const uint32_t unet_unpack[] = {
 static const uint32_t unet_conv[] = {
 #include "unet_conv.inc"
 };
+static const uint32_t unet_conv_safe[] = {
+#include "unet_conv_safe.inc"
+};
 static const uint32_t wnet_feat[] = {
 #include "wnet_feat.inc"
 };
@@ -99,6 +102,7 @@ static uint32_t F2H(float f) {
 // aliasing scenes (fence) lose up to 4 dB when pushed: read noise b, not a, tells them apart.
 static float UnetSigmaScale(int scale, double noise_b) {
   if (const char* e = std::getenv("LKRL_UNET_SIGMA")) return float(std::atof(e));
+  if (lkrl::UnetModelVersion(scale) >= 2) return 1.0f;   // UNT2: trained on the true per-pixel noise (no hand factor)
   if (scale == 1) return 1.2f;
   float t = std::min(std::max((float(noise_b) - 2e-6f) / 6e-6f, 0.0f), 1.0f);
   t = t * t * (3.0f - 2.0f * t);
@@ -497,8 +501,16 @@ bool solve6(double A[6][6], double b[6], double x[6]) {   // Gaussian eliminatio
 
 LiteSolver::LiteSolver(Gpu* gpu) : gpu_(gpu) {
   if (!gpu_ || !gpu_->ok()) return;
+  // Old Adreno driver or a recorded hang: the UNet and learned rejection still run (never DCT), on the UNET_SAFE build.
+  unet_safe_ = gpu_->vkNetUnsafe() && !(std::getenv("LKRL_UNET_SAFE") && std::atoi(std::getenv("LKRL_UNET_SAFE")) == 0);
+  if (std::getenv("LKRL_UNET_SAFE") && std::atoi(std::getenv("LKRL_UNET_SAFE")) == 1) unet_safe_ = true;
+#ifdef __ANDROID__
+  if (unet_safe_) __android_log_print(ANDROID_LOG_WARN, "LkrUnet", "UNet / learned rejection convs: safe build (old Adreno driver or a recorded hang)");
+#endif
   LKRL_PIPE(resid, 6); LKRL_PIPE(werr, 3); LKRL_PIPE(wavg, 2); LKRL_PIPE(wminh, 3); LKRL_PIPE(wminv, 5);
-  LKRL_PIPE(adj, 7); LKRL_PIPE(adj_s1, 7); LKRL_PIPE(adj_s2, 7); LKRL_PIPE(edgeshift, 3); LKRL_PIPE(cdupd, 5); LKRL_PIPE(cdrow, 3); LKRL_PIPE(le_tensor, 2); LKRL_PIPE(le_blur, 2); LKRL_PIPE(le_apply, 3); LKRL_PIPE(dln_apply, 3); LKRL_PIPE(axn_apply, 3); LKRL_PIPE(gcf_apply, 3); LKRL_PIPE(canc_apply, 6); LKRL_PIPE(rcd_start, 4); LKRL_PIPE(prior_conv, 4); LKRL_PIPE(zupd, 4); LKRL_PIPE(hqs, 3); LKRL_PIPE(unet_pack, 2); LKRL_PIPE(unet_unpack, 4); LKRL_PIPE(unet_conv, 5); LKRL_PIPE(wnet_feat, 5); LKRL_PIPE(jac, 6); LKRL_PIPE(jacblk, 6); LKRL_PIPE(solveblk, 3); LKRL_PIPE(gstats, 3); LKRL_PIPE(wguide, 5); LKRL_PIPE(wvalid, 5);
+  LKRL_PIPE(adj, 7); LKRL_PIPE(adj_s1, 7); LKRL_PIPE(adj_s2, 7); LKRL_PIPE(edgeshift, 3); LKRL_PIPE(cdupd, 5); LKRL_PIPE(cdrow, 3); LKRL_PIPE(le_tensor, 2); LKRL_PIPE(le_blur, 2); LKRL_PIPE(le_apply, 3); LKRL_PIPE(dln_apply, 3); LKRL_PIPE(axn_apply, 3); LKRL_PIPE(gcf_apply, 3); LKRL_PIPE(canc_apply, 6); LKRL_PIPE(rcd_start, 4); LKRL_PIPE(prior_conv, 4); LKRL_PIPE(zupd, 4); LKRL_PIPE(hqs, 3); LKRL_PIPE(unet_pack, 4); LKRL_PIPE(unet_unpack, 4); LKRL_PIPE(unet_conv, 5); LKRL_PIPE(wnet_feat, 5);
+  if (unet_safe_) { gpu_->destroy(unet_conv_); unet_conv_ = gpu_->pipeline(spv::unet_conv_safe, sizeof(spv::unet_conv_safe), 5, sizeof(Push)); }
+  LKRL_PIPE(jac, 6); LKRL_PIPE(jacblk, 6); LKRL_PIPE(solveblk, 3); LKRL_PIPE(gstats, 3); LKRL_PIPE(wguide, 5); LKRL_PIPE(wvalid, 5);
 #define LKRL_KPIPE(name, nb) name##_ = gpu_->pipeline(spv::name, sizeof(spv::name), nb, sizeof(KPush))
   LKRL_KPIPE(kresid, 6); LKRL_KPIPE(ktdet, 4); LKRL_KPIPE(kth, 5); LKRL_KPIPE(kt, 6); LKRL_KPIPE(ktv, 8);
   LKRL_KPIPE(ktd, 8); LKRL_KPIPE(kguide, 6); LKRL_KPIPE(kminh, 3); LKRL_KPIPE(kmin, 5);
@@ -698,8 +710,11 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
   // (fence_902 36.24 -> 38.84 dB, DCT 36.88) at half the NPU work; 5 / 7 alone ~1 dB worse. 1x (GAJJJ): before step 2
   // (the first J; 2x net at 1x already beat DCT: fence 38.78 -> 39.54, foliage 45.04 -> 46.01). LKRL_INLOOP / LKRL_MU override.
   const bool unet_default = UnetDefaultOn(prm.s);
-  const std::string inloop_steps = std::getenv("LKRL_INLOOP") ? std::getenv("LKRL_INLOOP") : (unet_default ? (prm.s == 1 ? "2" : (prm.schedule.empty() ? "6+8" : "6+9")) : "");
-  const float inloop_mu = std::getenv("LKRL_MU") ? float(std::atof(std::getenv("LKRL_MU"))) : (unet_default ? (g_unet_mu.load() > 0.0f ? g_unet_mu.load() : 0.6f) : 0.0f);   // 0.6 (user pick 2026-12-06, night 194618 2x noise 10.2 -> 8.4 %, A/B 0.3/0.6/1/3). Was 0.3 (2026-12-06): real held-out frames, fine-tuned UNets: mu 3 -> 0.3 = 2x 0.970 -> 0.928, 1x 0.993 -> 0.917 (DCT 0.913 / 0.920); birch twigs unbeaded
+  const std::string inloop_steps = std::getenv("LKRL_INLOOP") ? std::getenv("LKRL_INLOOP") : (unet_default ? (prm.s == 1 ? "3" : (prm.schedule.empty() ? "6+8" : "6+9")) : "");
+  // 1x "3" (2026-12-08, was "2"): step 2 sees z = the plain all-frame average (A step, before any rejection),
+  // so the UNet denoised a ghosted mix and every later pull dragged it back in: doubled faces on 33TJ walkers.
+  // Step 3 runs after the first rejection-weighted J.
+  const float inloop_mu = std::getenv("LKRL_MU") ? float(std::atof(std::getenv("LKRL_MU"))) : (unet_default ? (g_unet_mu.load() > 0.0f ? g_unet_mu.load() : 0.6f) * std::max(prm.unet_gain, 1.0f) : 0.0f);   // 0.6 (user pick 2026-12-06, night 194618 2x noise 10.2 -> 8.4 %, A/B 0.3/0.6/1/3). Was 0.3 (2026-12-06): real held-out frames, fine-tuned UNets: mu 3 -> 0.3 = 2x 0.970 -> 0.928, 1x 0.993 -> 0.917 (DCT 0.913 / 0.920); birch twigs unbeaded
   const bool inloop_hqs = !inloop_steps.empty() && inloop_mu > 0.0f && !std::getenv("LKRL_INLOOP_REPLACE");
   Buffer& xsb = buf(x_file || inloop_hqs ? (nHR + 1) * 4 : 16);
   // In-loop UNet with GPU pack / unpack (unet_pack.comp, unet_unpack.comp): the host only moves the packed tensors
@@ -719,7 +734,7 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
   // LKRL_UNET_ENS=3: alternating ensemble, one pass per call, plain / shifted in turn (cancels across the steps).
   // 3 (default 2026-12-05): plain and (1, 1)-shifted passes alternate, one network call per pass; same quality as 2
   // (both every pass) on the synthetic set (fence +0.5, others within 0.05 dB) at half the NPU calls (full 2x ~-4 s).
-  const int unet_ens_mode = std::getenv("LKRL_UNET_ENS") ? std::atoi(std::getenv("LKRL_UNET_ENS")) : (prm.s == 1 ? 2 : 3);   // 1x: one pass, keep both
+  const int unet_ens_mode = std::getenv("LKRL_UNET_ENS") ? std::atoi(std::getenv("LKRL_UNET_ENS")) : (prm.s == 1 ? 1 : 3);   // 1x: one pass (2026-12-08: 2-way ensemble = 63 dB / 46 dB identical on 133623 / night 194618, phone -0.3 s)
   const bool unet_ens = unet_gpu && unet_ens_mode == 2;
   int unet_calls = 0;
   Buffer& upin = buf(unet_gpu ? npk * 13 * 4 : 16, true);
@@ -1294,7 +1309,7 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
           cp.mode = (l < 3 ? 1 : (4 | 16)) | (wn_nt_[l] == 1 ? 32 : 0);
           cp.clip = float(wn_off_[l]); cp.robk = float(wn_boff_[l]); cp.dscale = float(ih);
           gpu_->dispatch(unet_conv_, gpu_->set(unet_conv_, {io[l], io[l + 1], &wnw_, io[l], &wnq_}), &cp,
-                         div_up(uint32_t(ow), 16), div_up(uint32_t(K * oh), 16), div_up(uint32_t(co[l]), 8));
+                         div_up(uint32_t(ow), unet_safe_ ? 8 : 16), div_up(uint32_t(K * oh), unet_safe_ ? 8 : 16), div_up(uint32_t(co[l]), 8));
         }
       }
       if (wnet_file && !wnet_gpu && !oracle_z) {   // LKRL_WNET_CPU=1: learned weights into wl (CPU reference)
@@ -1433,7 +1448,7 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
     gpu_->begin();
   if (rcd_mode == 2) {   // GPU RCD start: reference frame (fp16, frame 0 of y) -> LR RGB -> x s into z
     Buffer &rcdS = buf(size_t(h) * w * 16), &rcdC = buf(size_t(h) * w * 16);
-    VkDescriptorSet rS = gpu_->set(rcd_start_, {ref_fused.empty() ? &y : &yref, &rcdS, &rcdC, &z});
+    VkDescriptorSet rS = gpu_->set(rcd_start_, {!own_ref ? &y : &yref, &rcdS, &rcdC, &z});
     Push rq = q;
     for (int m = 0; m < 4; ++m) {
       rq.mode = m;
@@ -1505,6 +1520,31 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
     for (int i = 0; *e; ++i) { if (i == k) return float(std::atof(e)); while (*e && *e != ',' && *e != ':') ++e; if (*e) ++e; }
     return dflt;
   };
+  // Per-pixel noise input (UNT2 models, 2026-12-09; LKRL_UNET_NS=0/1 forces off / on): the network's sigma channel
+  // x ns = sqrt(0.8 / rho), rho = weighted / plain coverage (the frames the rejection kept), the same map the final
+  // noise_scale and the training pairs use. The plain coverage depends on geometry only: one adjoint pass per solve.
+  const int unet_ver = unet_default ? UnetModelVersion(prm.s) : 1;
+  const bool unet_ns = noise_scale && (std::getenv("LKRL_UNET_NS") ? std::atoi(std::getenv("LKRL_UNET_NS")) != 0 : unet_ver >= 2);
+  const bool unet_ns_dump = noise_scale && std::getenv("LKRL_UNET_IN_DUMP");   // research: dump the map with z
+  bool unet_cov1 = false;
+  auto unetCov1 = [&]() {
+    if (!(unet_ns || unet_ns_dump) || unet_cov1) return;
+    gpu_->fill(cov1, 0);
+    Push m = q; m.mode = 2;
+    gpu_->dispatch(adjP, sAdjPlain, &m, gx, gy);
+    unet_cov1 = true;
+  };
+  auto hostNs = [&](std::vector<float>* nsv) {   // after submit: cov / cov1 mapped (same formula as the final map)
+    const size_t HW = size_t(H) * W;
+    const int* c1 = cov1.as<int>(); const int* cw = cov.as<int>();
+    nsv->resize(HW);
+    for (size_t i = 0; i < HW; ++i) {
+      const double a = double(c1[i]) + c1[HW + i] + c1[2 * HW + i], b = double(cw[i]) + cw[HW + i] + cw[2 * HW + i];
+      if (hdr) { const double inf = a > 0 ? b * hdr_fmax / a : 1.0; (*nsv)[i] = std::clamp(float(std::sqrt(0.8 / std::max(inf, 1e-3))), 0.3f, 2.0f * std::sqrt(float(K))); continue; }
+      const float rho = a > 0 ? float(std::min(b / a, 1.0)) : 1.0f;
+      (*nsv)[i] = std::min(std::sqrt(std::max(0.8f / std::max(rho, 1e-3f), 1.0f)), std::sqrt(float(K)));
+    }
+  };
   auto unetX = [&](float mu0, size_t si) -> bool {
     const int xk = unet_xk++;
     const float mu = listAt("LKRL_MU_LIST", xk, mu0);
@@ -1513,6 +1553,9 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
     Push up = q;
     up.scale = 100.0f * std::sqrt(std::max(prm.noise_a, 1e-9f) * 0.18f) * ss;
     up.h = unet_mh; up.w = unet_mw;   // network grid (unet_pack / unet_unpack)
+    unetCov1();
+    up.clip = unet_ver >= 2 ? 0.0f : 0.5f;   // input offset (v2 bias-free: none)
+    up.tau = unet_ns ? (hdr ? 2.0f : 1.0f) : 0.0f; up.rpow = hdr_fmax;   // unet_pack: per-pixel ns from cov / cov1
     // Zero copy when the NPU model is exactly this tile (LKRL_UNET_ZC=0 turns it off): the pack shader writes
     // the AHWB LiteRT reads, LiteRT writes the AHWB the unpack shader reads. uz_ [2p] = input, [2p + 1] = output.
     int mh = 0, mw = 0;
@@ -1536,7 +1579,7 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
     up.LB = unet_vk ? 1 : 0;   // pack layout: fp16 blocks for the Vulkan network, else fp32 NHWC
     for (int p = 0; p < np; ++p) {
       up.mode = alt_shift ? 1 : p;
-      gpu_->dispatch(unet_pack_, gpu_->set(unet_pack_, {&z, pin[p]}), &up, div_up(uint32_t(npk), 256));
+      gpu_->dispatch(unet_pack_, gpu_->set(unet_pack_, {&z, pin[p], &cov, unet_ns ? &cov1 : &cov}), &up, div_up(uint32_t(npk), 256));
     }
     if (unet_vk) {   // the 12 layers, as RunNet: e0 e0 d1 d1 d2 d2 d2 u2(+f1) m1 u1(+f0) m0 out
       const std::vector<UnetGpuLayer>& Ls = ugl_[uk];
@@ -1558,13 +1601,23 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
           cp.mode = L.relu | (l == 11 ? 4 : 0) | (st[l].skip ? 8 : 0);
           cp.clip = float(L.off); cp.robk = float(L.boff); cp.dscale = 0.0f;
           gpu_->dispatch(unet_conv_, gpu_->set(unet_conv_, {st[l].in, st[l].out, &ugw_[uk], st[l].skip ? st[l].skip : st[l].in, &ugq_[uk]}), &cp,
-                         div_up(uint32_t(cp.W), 16), div_up(uint32_t(cp.H), 16), div_up(uint32_t(L.co), 8));
+                         div_up(uint32_t(cp.W), unet_safe_ ? 8 : 16), div_up(uint32_t(cp.H), unet_safe_ ? 8 : 16), div_up(uint32_t(L.co), 8));
         }
       }
       up.LB = 0;
     }
     if (!submit()) return false;
     gpu_->begin();
+    if (const char* dp = std::getenv("LKRL_UNET_PACK_DUMP"))   // research: the packed fp32 input (LKRL_UNET_VK=0) + host ns
+      if (!unet_vk && !zc) {
+        if (FILE* f = std::fopen((std::string(dp) + ".s" + std::to_string(si) + ".pack").c_str(), "wb")) {
+          std::fprintf(f, "%d %d\n", unet_mh, unet_mw); std::fwrite(pin[0]->map, 4, npk * 13, f); std::fclose(f);
+        }
+        std::vector<float> nsv; hostNs(&nsv);
+        std::fprintf(stderr, "lkr-lite: packdump hdr %d fmax %g K %d scale %g tau %g rpow %g H %d W %d\n", int(hdr), hdr_fmax, K, up.scale, up.tau, up.rpow, up.H, up.W);
+        if (FILE* f = std::fopen((std::string(dp) + ".s" + std::to_string(si) + ".cov").c_str(), "wb")) { std::fwrite(cov.map, 4, size_t(3) * H * W, f); std::fwrite(cov1.map, 4, size_t(3) * H * W, f); std::fclose(f); }
+        if (FILE* f = std::fopen((std::string(dp) + ".s" + std::to_string(si) + ".hns").c_str(), "wb")) { std::fwrite(nsv.data(), 4, nsv.size(), f); std::fclose(f); }
+      }
     std::string dev = unet_vk ? "vulkan" : "", uerr;
     bool ran = true;
     for (int p = 0; p < np && ran && !unet_vk; ++p)
@@ -1620,6 +1673,7 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
       if (hit && c == 'J' && unet_gpu && !std::getenv("LKRL_INLOOP_ID")) {
         if (!unetX(inloop_mu, si)) return fail("inloop unet submit");
       } else if (hit && c == 'J') {
+        if (unet_default) unetCov1();
         if (!submit()) return fail("inloop submit");
         gpu_->begin();
         float* zm = static_cast<float*>(z.map);
@@ -1642,7 +1696,12 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
               if (FILE* f = std::fopen((b + ".z").c_str(), "wb")) { std::fwrite(tgt, 4, nHR, f); std::fclose(f); }
               if (FILE* f = std::fopen((b + ".meta").c_str(), "w")) { std::fprintf(f, "%d %d %.9g %.6g %zu\n", int(H), int(W), prm.noise_a, ss, si); std::fclose(f); }
             }
-            if (!UnetApply(prm.s, tgt, H, W, prm.noise_a, ss, &dev, &perr)) std::fprintf(stderr, "lkr-lite: inloop unet failed: %s\n", perr.c_str());
+            std::vector<float> nsv;
+            if (unet_ns || unet_ns_dump) hostNs(&nsv);
+            if (const char* dp = std::getenv("LKRL_UNET_IN_DUMP"))   // + the in-loop noise scale map (H x W)
+              if (!nsv.empty())
+                if (FILE* f = std::fopen((std::string(dp) + ".s" + std::to_string(si) + ".ns").c_str(), "wb")) { std::fwrite(nsv.data(), 4, nsv.size(), f); std::fclose(f); }
+            if (!UnetApply(prm.s, tgt, H, W, prm.noise_a, ss, &dev, &perr, unet_ns ? nsv.data() : nullptr)) std::fprintf(stderr, "lkr-lite: inloop unet failed: %s\n", perr.c_str());
             else if (inloop_hqs) static_cast<float*>(xsb.map)[nHR] = inloop_mu;
             if (std::getenv("LKRL_INLOOP_LOG")) std::fprintf(stderr, "lkr-lite: inloop unet on %s\n", dev.c_str());
           } else if (const char* cmd = std::getenv("LKRL_INLOOP_CMD")) {
