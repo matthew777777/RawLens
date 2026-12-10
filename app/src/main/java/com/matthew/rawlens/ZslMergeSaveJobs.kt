@@ -78,6 +78,30 @@ internal class HdrPlusZslSaveJob(private val context: Context, private val host:
         captureGps: GpsLocation?,
         saveSettings: ZslMergeSaveSettings
     ) {
+        // The save tail develops the merged frame in a fresh shared developer (host.developer()). At 50 MP its GL
+        // context keeps ~1.8 GB of Adreno driver pool after the save (S26 Ultra log 2026-12-09: gfx 2.3 GB held
+        // while the user was in the gallery, which then stalled for minutes). Drop it as soon as the merge is saved.
+        try {
+            runMerge(selected, settings, c, orientation, cameraId, outputFormat, outputSettings, denoise,
+                captureTimeMillis, captureGps, saveSettings)
+        } finally {
+            host.releaseDevelopCaches()
+        }
+    }
+
+    private fun runMerge(
+        selected: List<BufferedRawFrame>,
+        settings: HdrPlusSettings,
+        c: android.hardware.camera2.CameraCharacteristics,
+        orientation: Int,
+        cameraId: String,
+        outputFormat: CaptureFormat,
+        outputSettings: JpegOutputSettings,
+        denoise: DenoiseSettings,
+        captureTimeMillis: Long,
+        captureGps: GpsLocation?,
+        saveSettings: ZslMergeSaveSettings
+    ) {
         val developedFormat = saveSettings.developedFormat
         val jxlSettings = saveSettings.jxl
         if (settings.keepSourceBurst) {
@@ -341,6 +365,31 @@ internal class MfsrZslSaveJob(private val context: Context, private val host: Hd
         /** LK-R HDR: the last [hdrTail] frames of [selected] are the short / long bracket frames. */
         hdrTail: Int = 0
     ) {
+        // The save tail develops the merged frame in a fresh shared developer (host.developer()). At 50 MP its GL
+        // context keeps ~1.8 GB of Adreno driver pool after the save (S26 Ultra log 2026-12-09: gfx 2.3 GB held
+        // while the user was in the gallery, which then stalled for minutes). Drop it as soon as the merge is saved.
+        try {
+            runMerge(selected, settings, c, orientation, cameraId, outputFormat, outputSettings, denoise,
+                captureTimeMillis, captureGps, saveSettings, hdrTail)
+        } finally {
+            host.releaseDevelopCaches()
+        }
+    }
+
+    private fun runMerge(
+        selected: List<BufferedRawFrame>,
+        settings: MfsrSettings,
+        c: android.hardware.camera2.CameraCharacteristics,
+        orientation: Int,
+        cameraId: String,
+        outputFormat: CaptureFormat,
+        outputSettings: JpegOutputSettings,
+        denoise: DenoiseSettings,
+        captureTimeMillis: Long,
+        captureGps: GpsLocation?,
+        saveSettings: ZslMergeSaveSettings,
+        hdrTail: Int
+    ) {
         val developedFormat = saveSettings.developedFormat
         val jxlSettings = saveSettings.jxl
         if (settings.keepSourceBurst) {
@@ -390,7 +439,9 @@ internal class MfsrZslSaveJob(private val context: Context, private val host: Hd
             else MfsrMerge.describe(zero, metadataOf)
             head?.let { it + MfsrMerge.describe(selected.takeLast(hdrTail), metadataOf) }
         } else MfsrMerge.prepare(selected, settings.engine == MfsrEngine.LKR && settings.lkrMiddleReference,
-            nativeSharpness = settings.engine == MfsrEngine.LKR, metadataOf = metadataOf)
+            // Native = same math as BurstSharpness.measure; the Kotlin lambda path took ~8 s
+            // for 20x12 MP on the vivo V2454A (MFSR total 17 s, merge itself 5.3 s).
+            nativeSharpness = true, metadataOf = metadataOf)
         if (settings.engine == MfsrEngine.LKR) Log.i(LOG_TAG,
             "LK-R selection=${android.os.SystemClock.elapsedRealtime() - tMerge0}ms frames=${selected.size}")
         if (ordered.isNullOrEmpty()) {
@@ -405,9 +456,17 @@ internal class MfsrZslSaveJob(private val context: Context, private val host: Hd
             if (settings.engine == MfsrEngine.LKR)
                 MergeGpuQuiet.during { LkrMerge.mergeLive(context, ordered,
                     LkrMerge.Settings(network = settings.lkrNetwork, npuDenoise = settings.lkrNpuDenoise, noPrior = settings.lkrNoPrior, highlightRecovery = settings.lkrHighlightRecovery, denoiseStrength = settings.lkrDenoiseStrength, dctPrior = settings.lkrDctPrior, tuning = LkrTuning.overrides(context),
-                        zoom = settings.lkrZoom, fullRes = settings.lkrFullRes, hdrBracket = hdr),
+                        blockCfa = settings.lkrBlockCfa, zoom = settings.lkrZoom, fullRes = settings.lkrFullRes, hdrBracket = hdr),
                     releaseInputs = host::releaseInputs) }
-            else MergeGpuQuiet.during { MfsrMerge.merge(context, ordered, settings) }
+            else MergeGpuQuiet.during {
+                // A GPU limit the whole-frame MobileMerge cannot meet (Adreno 730 ASUS AI2202:
+                // 139 MiB output > 128 MiB maxStorageBufferRange, no buffer device address)
+                // must not lose the shot: the tiled LK-R merge takes the same frames.
+                MfsrMerge.merge(context, ordered, settings) {
+                    Log.w(LOG_TAG, "${settings.label} merge failed before reading frames; falling back to LK-R")
+                    LkrMerge.mergeLive(context, ordered, LkrMerge.Settings(tuning = LkrTuning.overrides(context)))
+                }
+            }
         } finally {
             host.releaseInputs()
         } ?: run {

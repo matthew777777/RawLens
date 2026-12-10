@@ -219,4 +219,47 @@ class MfsrMergeTest {
             )
         }
     }
+
+    /** Fused parallel NaN clean + RGGB restore == nanToBlack then restoreSensorCoordinates. */
+    @Test fun cleanAndRestoreMatchesTwoPasses() {
+        val rng = java.util.Random(5)
+        for (pattern in BayerPattern.values()) for (h in intArrayOf(1, 6, 7)) for (workers in intArrayOf(1, 3, 8)) {
+            val w = 9
+            val data = FloatArray(w * h * 3) { rng.nextFloat() }
+            repeat(6) { data[rng.nextInt(data.size)] = Float.NaN }
+            val expected = java.nio.FloatBuffer.wrap(data.copyOf())
+            com.rawlens.srpipeline.stages.VulkanPipeline.nanToBlack(expected, data.size)
+            MfsrMerge.restoreSensorCoordinates(expected, w, h, pattern)
+            val got = java.nio.ByteBuffer.allocateDirect(data.size * 4).order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer()
+            got.put(data).rewind()
+            ShardWorkers.overrideCount = workers
+            try { MfsrMerge.cleanAndRestoreSensorCoordinates(got, w, h, pattern) } finally { ShardWorkers.overrideCount = null }
+            val e = FloatArray(data.size).also { expected.rewind(); expected.get(it) }
+            val g = FloatArray(data.size).also { got.rewind(); got.get(it) }
+            org.junit.Assert.assertArrayEquals("$pattern h=$h workers=$workers", e, g, 0f)
+        }
+    }
+
+    /** Row-cached shading == per-pixel gainAt, at 2x (gains shared by 2x2 blocks), 1x and a zoom crop. */
+    @Test fun applyShadingMappedMatchesPerPixel() {
+        val rng = java.util.Random(9)
+        val model = LensShadingModel(5, 7, FloatArray(5 * 7 * 4) { 1f + 2f * rng.nextFloat() }, IntRectSnapshot(0, 0, 40, 30))
+        val wb = floatArrayOf(2f, 1f, 1.6f)
+        for ((k, origin) in listOf(0.5f to 0, 1f to 0, 0.37f to 5)) {
+            val w = 23; val h = 17
+            val data = FloatArray(w * h * 3) { 1.3f * rng.nextFloat() }
+            val got = java.nio.FloatBuffer.wrap(data.copyOf())
+            MfsrMerge.applyShadingMapped(got, w, h, model, origin, origin, k, k, wb, 1f)
+            for (y in 0 until h) for (x in 0 until w) {
+                val sxx = (origin + (x + 0.5f) * k).toInt(); val syy = (origin + (y + 0.5f) * k).toInt()
+                // per-pixel reference: gains looked up for this pixel alone
+                val gR = model.gainAt(sxx, syy, CfaColor.RED)
+                val gG = 0.5f * (model.gainAt(sxx, syy, CfaColor.GREEN, 0) + model.gainAt(sxx, syy, CfaColor.GREEN, 1))
+                val gB = model.gainAt(sxx, syy, CfaColor.BLUE)
+                val i = 3 * (y * w + x)
+                val expected = MfsrMerge.shadeForTest(data[i], data[i + 1], data[i + 2], gR, gG, gB, wb, 1f)
+                for (c in 0..2) org.junit.Assert.assertEquals("k=$k ($x,$y,$c)", expected[c], got.get(i + c), 0f)
+            }
+        }
+    }
 }

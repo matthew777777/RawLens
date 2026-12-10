@@ -157,25 +157,10 @@ internal object MfsrMerge {
      */
     private fun selectSharpest(frames: List<MfsrFrame>, middleReference: Boolean, nativeSharpness: Boolean): List<Int>? {
         return try {
-            val sharpness = frames.map { sharp ->
-                val plane = sharp.frame.view()
-                val pixels = requireNotNull(plane.buffer) { "MFSR frame has no readable RAW plane" }
-                val pattern = sharp.norm.sensorPattern
-                val norm = sharp.norm
-                if (nativeSharpness && plane.format == android.graphics.ImageFormat.RAW_SENSOR && plane.pixelStride == 2) {
-                    val score = LkrBridge.nativeSharpness(pixels.duplicate().also { it.rewind() },
-                        sharp.metadata.imageWidth, sharp.metadata.imageHeight, plane.rowStride / 2,
-                        dngCodesFor(pattern), norm.blackLevels.toFloatArray())
-                    if (score.isFinite()) return@map score
-                }
-                val codeAt = plane.sampleReader()
-                BurstSharpness.measure(
-                    sharp.metadata.imageWidth, sharp.metadata.imageHeight,
-                    { x, y -> pattern.colorAt(x, y) == CfaColor.GREEN }
-                ) { x, y ->
-                    codeAt(x, y) - norm.blackAt(x, y)
-                }
-            }
+            // Frames scored in parallel (independent readers; order kept).
+            val sharpness = java.util.stream.IntStream.range(0, frames.size).parallel()
+                .mapToObj { sharpnessOf(frames[it], nativeSharpness) }
+                .toArray { arrayOfNulls<Double>(it) }.map { it!! }
             val plan = BurstSharpness.plan(sharpness, MfsrSettings.MIN_MERGE_FRAMES, middleReference)
             logPlan("ZSL", frames.map { it.frame.timestampNanos }, sharpness, plan)
             plan.order
@@ -183,6 +168,24 @@ internal object MfsrMerge {
             Log.w(LOG_TAG, "sharp selection failed, keeping capture order", failure)
             frames.indices.toList()
         }
+    }
+
+    private fun sharpnessOf(sharp: MfsrFrame, nativeSharpness: Boolean): Double {
+        val plane = sharp.frame.view()
+        val pixels = requireNotNull(plane.buffer) { "MFSR frame has no readable RAW plane" }
+        val pattern = sharp.norm.sensorPattern
+        val norm = sharp.norm
+        if (nativeSharpness && plane.format == android.graphics.ImageFormat.RAW_SENSOR && plane.pixelStride == 2) {
+            val score = LkrBridge.nativeSharpness(pixels.duplicate().also { it.rewind() },
+                sharp.metadata.imageWidth, sharp.metadata.imageHeight, plane.rowStride / 2,
+                dngCodesFor(pattern), norm.blackLevels.toFloatArray())
+            if (score.isFinite()) return score
+        }
+        // Row path (RAW10/12/14 and RAW16 without the native scorer): same score as
+        // BurstSharpness.measure, ~3 s -> well under 1 s for 5 x 12 MP RAW10 (OnePlus 13).
+        val green = BooleanArray(4) { pattern.colorAt(it and 1, it shr 1) == CfaColor.GREEN }
+        val black = FloatArray(4) { norm.blackAt(it and 1, it shr 1) }
+        return BurstSharpness.measureRows(sharp.metadata.imageWidth, sharp.metadata.imageHeight, green, black, plane.rowReader())
     }
 
     private fun logPlan(label: String, timestamps: List<Long>, sharpness: List<Double>, plan: BurstSharpness.Plan) {
@@ -324,7 +327,9 @@ internal object MfsrMerge {
      * for HotPixels.confirm before the frame is decoded (no extra full decode).
      */
     private fun liveVerifier(sharp: MfsrFrame, w: Int, h: Int): (Int, Int) -> Float {
-        val codeAt = sharp.frame.view().sampleReader()
+        // Point reads: the row-cached reader unpacked a whole 4096-px row on almost every read here
+        // (y-2..y+2 evict its two-row cache) -> 4.2 s at ISO 6400 on the OnePlus 13 (2026-12-09).
+        val codeAt = sharp.frame.view().pointReader()
         val norm = sharp.norm
         val codes = dngCodesFor(norm.sensorPattern)
         return { y, x ->
@@ -374,6 +379,13 @@ internal object MfsrMerge {
         }
     }
 
+    /** [shadePixel] on one pixel (tests). */
+    internal fun shadeForTest(r: Float, g: Float, b: Float, gR: Float, gG: Float, gB: Float, wb: FloatArray?, white: Float): FloatArray {
+        val px = java.nio.FloatBuffer.wrap(floatArrayOf(r, g, b))
+        shadePixel(px, 0, gR, gG, gB, wb, white)
+        return floatArrayOf(px.get(0), px.get(1), px.get(2))
+    }
+
     /** Merge's raw clip level (lkrl SolveParams::clip): its highlight neutralise starts at 0.85 of it. */
     private const val HIGHLIGHT_CLIP = 0.98f
 
@@ -409,17 +421,79 @@ internal object MfsrMerge {
         x0: Int, y0: Int, sx: Float, sy: Float, highlightWb: FloatArray? = null, white: Float = 1f
     ) {
         if (model.alreadyApplied) return
+        // Gains depend on the sensor position only. At 2x (sx = sy = 0.5) a sensor pixel covers a
+        // 2x2 output block, so one gain row is computed per distinct sensor row and reused along x
+        // and down the block: 4x fewer map lookups, same values (1.4 s at 50 MP on the OnePlus 13,
+        // 2026-12-09). Also LK-R zoom / 2x.
+        val sxOf = IntArray(w) { x -> (x0 + (x + 0.5f) * sx).toInt() }
         ShardWorkers.forEachShard(h) { ya, yb ->
+            val gR = FloatArray(w); val gG = FloatArray(w); val gB = FloatArray(w)
+            var cachedSy = Int.MIN_VALUE
             for (y in ya until yb) {
                 val syy = (y0 + (y + 0.5f) * sy).toInt()
-                for (x in 0 until w) {
-                    val sxx = (x0 + (x + 0.5f) * sx).toInt()
-                    val i = 3 * (y * w + x)
-                    val gG = 0.5f * (model.gainAt(sxx, syy, CfaColor.GREEN, 0) + model.gainAt(sxx, syy, CfaColor.GREEN, 1))
-                    shadePixel(rgb, i, model.gainAt(sxx, syy, CfaColor.RED), gG, model.gainAt(sxx, syy, CfaColor.BLUE), highlightWb, white)
+                if (syy != cachedSy) {
+                    var lastSx = Int.MIN_VALUE
+                    for (x in 0 until w) {
+                        val sxx = sxOf[x]
+                        if (sxx == lastSx) {
+                            gR[x] = gR[x - 1]; gG[x] = gG[x - 1]; gB[x] = gB[x - 1]
+                            continue
+                        }
+                        gR[x] = model.gainAt(sxx, syy, CfaColor.RED)
+                        gG[x] = 0.5f * (model.gainAt(sxx, syy, CfaColor.GREEN, 0) + model.gainAt(sxx, syy, CfaColor.GREEN, 1))
+                        gB[x] = model.gainAt(sxx, syy, CfaColor.BLUE)
+                        lastSx = sxx
+                    }
+                    cachedSy = syy
                 }
+                for (x in 0 until w) shadePixel(rgb, 3 * (y * w + x), gR[x], gG[x], gB[x], highlightWb, white)
             }
         }
+    }
+
+    /**
+     * [VulkanPipeline.nanToBlack] (a NaN channel blacks its whole pixel) followed by
+     * [restoreSensorCoordinates], fused into one pass over row pairs on all cores. The RGGB
+     * flips map row y to row y or h-1-y (and reverse x or not), so each worker owns a pair of
+     * rows and nothing else touches them. Identical output.
+     */
+    internal fun cleanAndRestoreSensorCoordinates(rgb: java.nio.FloatBuffer, w: Int, h: Int, pattern: BayerPattern) {
+        require(rgb.capacity() == w * h * 3)
+        val codes = dngCodesFor(pattern)
+        val flipY = flipSrcIndex(0, w, h, codes) / w != 0
+        val flipX = flipSrcIndex(0, w, h, codes) % w != 0
+        val rowLen = 3 * w
+        val pairs = if (flipY) (h + 1) / 2 else h
+        ShardWorkers.forEachShard(pairs) { p0, p1 ->
+            val view = rgb.duplicate()
+            val a = FloatArray(rowLen)
+            val b = FloatArray(rowLen)
+            fun read(y: Int, into: FloatArray) { view.position(y * rowLen); view.get(into, 0, rowLen) }
+            fun write(y: Int, from: FloatArray) { view.position(y * rowLen); view.put(from, 0, rowLen) }
+            fun clean(row: FloatArray) {
+                var i = 0
+                while (i < rowLen) {
+                    if (row[i].isNaN() || row[i + 1].isNaN() || row[i + 2].isNaN()) { row[i] = 0f; row[i + 1] = 0f; row[i + 2] = 0f }
+                    i += 3
+                }
+            }
+            fun reverse(row: FloatArray) {
+                var l = 0; var r = w - 1
+                while (l < r) {
+                    for (c in 0..2) { val t = row[3 * l + c]; row[3 * l + c] = row[3 * r + c]; row[3 * r + c] = t }
+                    l++; r--
+                }
+            }
+            for (p in p0 until p1) {
+                val y = p
+                val partner = if (flipY) h - 1 - y else y
+                read(y, a); clean(a); if (flipX) reverse(a)
+                if (partner == y) { write(y, a); continue }
+                read(partner, b); clean(b); if (flipX) reverse(b)
+                write(partner, a); write(y, b)
+            }
+        }
+        rgb.rewind()
     }
 
     /** Undo decodeRows' spatial permutation on interleaved RGB, in place. */
@@ -450,7 +524,9 @@ internal object MfsrMerge {
     fun merge(
         context: Context,
         ordered: List<MfsrFrame>,
-        settings: MfsrSettings
+        settings: MfsrSettings,
+        /** Runs when the engine failed before reading any frame (inputs still open). */
+        fallback: (() -> MfsrResult?)? = null
     ): MfsrResult? {
         val count = minOf(ordered.size, MfsrSettings.MAX_MERGE_FRAMES)
         if (count < MfsrSettings.MIN_MERGE_FRAMES) return null
@@ -482,9 +558,11 @@ internal object MfsrMerge {
         // Post-merge code reads only merged.rgb + metadata/result, and
         // the kept source burst (when enabled) is already on disk
         // before merge runs — no post-merge Image reads exist.
+        val consumed = java.util.concurrent.atomic.AtomicBoolean(false)
         val engine = runEngine(
             context, kept.map { sharp ->
                 {
+                    consumed.set(true)
                     decodeSharp(sharp).also {
                         RawImageOwnership.release(sharp.frame.image)
                     }
@@ -497,7 +575,7 @@ internal object MfsrMerge {
             kept.drop(1).take(2).map { liveVerifier(it, w, h) },
             exposureGains(kept.map { it.metadata.exposureTimeNanos to it.metadata.sensitivityIso }),
             shadingGeometry(kept[0].metadata, w, h)
-        ) ?: return null
+        ) ?: return if (!consumed.get() && fallback != null) fallback() else null
         return MfsrResult(engine.rgb, engine.width, engine.height, count,
             engine.mergeMs, kept[0].metadata, kept[0].frame.result)
     }
@@ -584,7 +662,8 @@ internal object MfsrMerge {
         val rgb: ByteBuffer,
         val width: Int,
         val height: Int,
-        val mergeMs: Long
+        val mergeMs: Long,
+        val kernel: String
     )
 
     /**
@@ -695,8 +774,11 @@ internal object MfsrMerge {
             // point lights survive), replaced in every frame before merging.
             val defects = if (verifiers.size < 2) IntArray(0) else {
                 val t0 = SystemClock.elapsedRealtime()
-                HotPixels.confirm(HotPixels.candidates(first), h, w, verifiers.take(2)).also {
-                    Log.i(LOG_TAG, "sharp merge defects: ${it.size} confirmed in ${SystemClock.elapsedRealtime() - t0} ms")
+                val cands = HotPixels.candidates(first)
+                val t1 = SystemClock.elapsedRealtime()
+                HotPixels.confirm(cands, h, w, verifiers.take(2)).also {
+                    Log.i(LOG_TAG, "sharp merge defects: ${it.size} confirmed of ${cands.size} candidates " +
+                        "(scan ${t1 - t0} ms, confirm ${SystemClock.elapsedRealtime() - t1} ms)")
                 }
             }
             HotPixels.correct(first, defects)
@@ -796,7 +878,7 @@ internal object MfsrMerge {
                     opticsSigma = if (opticsRadius.isFinite() && opticsRadius > 0f) minOf(opticsRadius.toDouble(), 0.6) else 0.5)
                     else null,
             )
-            Log.i(LOG_TAG, "sharp merge ${w}x$h N=$count snr=%.2f tile=%d kernel=wronski continuousMotion=on s3=%s zipperFix=%s twoBand=%s".format(snr, fin.tileSize, settings.s3, settings.zipperFix, twoBand))
+            Log.i(LOG_TAG, "sharp merge ${w}x$h N=$count snr=%.2f tile=%d kernel=%s continuousMotion=on s3=%s zipperFix=%s twoBand=%s".format(snr, fin.tileSize, if (settings.kernelNet) "kernelnet" else "wronski", settings.s3, settings.zipperFix, twoBand))
             fun asset(name: String): ByteArray =
                 context.assets.open("sr_spv/$name.spv").use { it.readBytes() }
             if (settings.useGreenFit) {
@@ -869,12 +951,10 @@ internal object MfsrMerge {
             greenFit?.close()
             greenFit = null
             val mergeMs = (System.nanoTime() - t0) / 1_000_000
-            VulkanPipeline.nanToBlack(rgb.asFloatBuffer(), outW * outH * 3)
-            rgb.rewind()
-            // Compute preserves the RGGB-normalized input coordinates.
-            // Undo the Bayer normalization before applying the original
-            // sensor metadata / EXIF orientation in either output tail.
-            restoreSensorCoordinates(rgb.asFloatBuffer(), outW, outH, pattern)
+            // NaN -> black, then undo the RGGB normalisation (compute keeps the RGGB-normalised input
+            // coordinates; the output tails expect sensor metadata / EXIF orientation): one parallel
+            // row pass, same result as nanToBlack + restoreSensorCoordinates (two serial 50 MP passes).
+            cleanAndRestoreSensorCoordinates(rgb.asFloatBuffer(), outW, outH, pattern)
             rgb.rewind()
             shading?.let { model ->
                 val t0 = SystemClock.elapsedRealtime()
@@ -887,8 +967,8 @@ internal object MfsrMerge {
             if (settings.rtSharpen && opticsRadius.isFinite()) {
                 applyRtSharpen(context, rgb, outW, outH, opticsRadius * scale, neutral)
             }
-            Log.i(LOG_TAG, "sharp merge done ${outW}x$outH (x$scale) N=$count in ${mergeMs}ms tuning=$tuning")
-            return EngineOut(rgb, outW, outH, mergeMs)
+            Log.i(LOG_TAG, "sharp merge done ${outW}x$outH (x$scale) N=$count in ${mergeMs}ms kernel=${VulkanPipeline.lastKernel} tuning=$tuning")
+            return EngineOut(rgb, outW, outH, mergeMs, VulkanPipeline.lastKernel)
         } catch (failure: Exception) {
             Log.w(LOG_TAG, "sharp merge failed", failure)
             nativeOut?.let(SrpBridge::nativeFreeDirect)

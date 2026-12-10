@@ -47,6 +47,32 @@ internal data class RawImageView(
         return { x, y -> input.getShort(origin + y * rowStride + x * pixelStride).toInt() and 0xffff }
     }
 
+    /** Whole-row reader (native codes into the given array): no per-sample call, no boxing. */
+    fun rowReader(): (Int, ShortArray) -> Unit {
+        val pixels = requireNotNull(buffer)
+        val packed = PackedRawFormat.ofInt(format)
+        if (packed != null) {
+            return RawPackedUnpacker.PackedSampleReader(pixels, width, height, rowStride, format = packed)::readRow
+        }
+        require(pixelStride >= Short.SIZE_BYTES)
+        val input = pixels.duplicate().order(java.nio.ByteOrder.nativeOrder())
+        val origin = input.position()
+        return { y, out ->
+            val base = origin + y * rowStride
+            for (x in 0 until width) out[x] = input.getShort(base + x * pixelStride)
+        }
+    }
+
+    /** Like [sampleReader] for scattered point reads: no row cache, safe across threads. */
+    fun pointReader(): (Int, Int) -> Int {
+        val pixels = requireNotNull(buffer)
+        val packed = PackedRawFormat.ofInt(format)
+        if (packed != null) {
+            return RawPackedUnpacker.PackedSampleReader(pixels, width, height, rowStride, format = packed)::pointCodeAt
+        }
+        return sampleReader()
+    }
+
     fun unpackPackedForMerge(packed: PackedRawFormat): ByteBuffer {
         val pixels = requireNotNull(buffer)
         SrpBridge.loadLibrary()

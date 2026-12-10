@@ -345,4 +345,20 @@ class RawPackedUnpackerTest {
             assertEquals(true, expected.message!!.contains("Unsupported RAW stream format"))
         }
     }
+
+    /** Stateless point decode == row-cached decode for every sample, all packed formats, padded stride. */
+    @Test fun pointCodeAtMatchesCodeAt() {
+        val rng = java.util.Random(3)
+        for (format in PackedRawFormat.values()) {
+            val w = 16; val h = 6
+            val stride = format.packedRowBytes(w) + 8
+            val bytes = ByteArray(stride * h).also(rng::nextBytes)
+            val source = ByteBuffer.wrap(bytes)
+            val cached = RawPackedUnpacker.PackedSampleReader(source, w, h, stride, format = format)
+            val point = RawPackedUnpacker.PackedSampleReader(source, w, h, stride, format = format)
+            for (y in 0 until h) for (x in 0 until w) {
+                assertEquals("$format ($x,$y)", cached.codeAt(x, y), point.pointCodeAt(x, y))
+            }
+        }
+    }
 }
