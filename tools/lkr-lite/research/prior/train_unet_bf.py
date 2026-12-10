@@ -13,7 +13,7 @@ Weights export as 'UNT2' (unet_bin_bf.py): zero biases, same layout; the app rea
 
   train_unet_bf.py --scale 2 --pairs DIR --real DIR --init V1.pt --out OUT.pt [--steps 20000]
 """
-import argparse, glob, os, sys, time, zipfile
+import argparse, copy, glob, os, sys, time, zipfile
 import numpy as np
 import torch
 import torch.nn as nn
@@ -152,15 +152,19 @@ def real_loss(fwd, r, rng, dev, win=96, which=None):
 
 
 def real_eval(fwd, tiles, dev, n=4):
-    rng = np.random.default_rng(99); tot = base = 0.0; c = 0
+    """Geometric mean over tiles of error / error of the untouched z (tile chi2 runs 0.1 .. 12: a plain mean is a
+    vote of the few tiles with motion or glare). Returns (ratio, 1.0)."""
+    rng = np.random.default_rng(99); lr = []
     with torch.no_grad():
         for r in tiles:
+            tot = base = 0.0
             for _ in range(n):
                 for k in range(len(r['z'])):
                     v = real_loss(fwd, r, rng, dev, win=128, which=k)
                     if v is None: continue
-                    tot += v[0].item(); base += v[1].item(); c += 1
-    return tot / max(c, 1), base / max(c, 1)
+                    tot += v[0].item(); base += v[1].item()
+            if base > 0: lr.append(np.log(max(tot, 1e-6) / base))
+    return (float(np.exp(np.mean(lr))) if lr else 1.0), 1.0
 
 
 def syn_loss(o, y, edge):
@@ -192,6 +196,7 @@ def main():
     ap.add_argument('--edge', type=float, default=2.0); ap.add_argument('--w_real', type=float, default=0.03)
     ap.add_argument('--real_per_step', type=int, default=4); ap.add_argument('--real_from', type=int, default=4000)
     ap.add_argument('--val', type=int, default=16)
+    ap.add_argument('--v1', default='', help='shipped v1 .pt for the printed baseline when --init is a bias-free .pt')
     ap.add_argument('--select', default='real', help="checkpoint rank: 'real' (held-out real frames first) or 'mix'")
     a = ap.parse_args()
     dev = 'mps' if torch.backends.mps.is_available() else 'cpu'
@@ -206,16 +211,18 @@ def main():
             v1 = UNet2x(tuple(int(v) for v in ck['c'].split(','))); v1.load_state_dict(ck['state']); v1.to(dev).eval()
     else:
         m = UNetBF(tuple(int(v) for v in a.c.split(',')))
-    m.to(dev)
+    if a.v1:
+        ck = torch.load(a.v1, map_location='cpu'); v1 = UNet2x(tuple(int(v) for v in ck['c'].split(','))); v1.load_state_dict(ck['state']); v1.to(dev).eval()
+    m.to(dev); ema = copy.deepcopy(m).eval()   # averaged weights: what is validated and saved
     cstr = ','.join(str(v) for v in m.c)
     pairs = load_pairs(a.pairs)
     pairs = [pairs[i] for i in np.random.default_rng(7).permutation(len(pairs))]
     sval, strn = pairs[:a.val], pairs[a.val:]
     vb = [batch_syn(sval, np.random.default_rng(123 + i), 8, 256, dev) for i in range(6)]
-    tiles = load_tiles(a.real) if a.real else []
+    tiles = [t for d in a.real.split(',') if d for t in load_tiles(d)]
     bursts = sorted({t['name'].rsplit('_x', 1)[0] for t in tiles})
     rs = np.random.default_rng(5).permutation(len(bursts))
-    vnames = {bursts[i] for i in rs[:max(2, len(bursts) // 6)]} if bursts else set()
+    vnames = {bursts[i] for i in rs[:max(2, len(bursts) // 5)]} if bursts else set()
     rval = [t for t in tiles if t['name'].rsplit('_x', 1)[0] in vnames]; rtr = [t for t in tiles if t not in rval]
     print(f'scale {a.scale}: {len(strn)} train / {len(sval)} val synthetic pairs, {len(rtr)} / {len(rval)} real tiles '
           f'(val bursts {sorted(vnames)}), params {sum(p.numel() for p in m.parameters())}, {dev}', flush=True)
@@ -258,25 +265,29 @@ def main():
             for _ in range(a.real_per_step):
                 v = real_loss(fwd_bf(m), rtr[rng.integers(len(rtr))], rng, dev)
                 if v is None: continue
-                loss_r = loss_r + v[0]; nr += 1
+                loss_r = loss_r + v[0] / v[1].clamp(min=0.05); nr += 1
             loss_r = loss_r / max(nr, 1)
         loss = loss_s + a.w_real * loss_r
         opt.zero_grad(); loss.backward()
         gn = torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0)
         if not (torch.isfinite(loss) and torch.isfinite(gn)): opt.zero_grad(); sched.step(); continue
-        opt.step(); sched.step(); acc += [loss_s.item(), loss_r.item()]
+        opt.step(); sched.step()
+        with torch.no_grad():
+            d = min(0.999, it / (it + 10.0))
+            for pe, pm in zip(ema.parameters(), m.parameters()): pe.lerp_(pm, 1 - d)
+        acc += [loss_s.item(), loss_r.item()]
         if it % 200 == 0 and dev == 'mps': torch.mps.empty_cache()
         if it % 1000 == 0 or it == a.steps:
             with torch.no_grad():
-                sv = syn_eval(lambda x, s, i: m(x, s))
-                rv = real_eval(fwd_bf(m), rval, dev) if rval else (0.0, 0.0)
+                sv = syn_eval(lambda x, s, i: ema(x, s))
+                rv = real_eval(fwd_bf(ema), rval, dev) if rval else (0.0, 0.0)
             # rank: synthetic dB, minus real held-out error (relative, 1 % = 0.1 dB) once real data is in
             score = sv[0] - (10.0 * (rv[0] / r0[0] - 1.0) if rval and r0[0] > 0 else 0.0)
             if a.select == 'real' and rval and r0[0] > 0: score = -100.0 * (rv[0] / r0[0] - 1.0) + 0.1 * sv[0]   # real first, 1 dB syn = 0.1 % real
             tag = ''
             if score > best:
                 best = score; tag = ' *saved'
-                torch.save({'state': {k: v.cpu() for k, v in m.state_dict().items()}, 'c': cstr, 'step': it, 'bf': 1}, a.out)
+                torch.save({'state': {k: v.cpu() for k, v in ema.state_dict().items()}, 'c': cstr, 'step': it, 'bf': 1}, a.out)
             print(f'step {it} loss syn {acc[0] / 1000:.5f} real {acc[1] / 1000:.4f} | val syn {sv[0]:.2f} dB detail {sv[1]:.3f}'
                   + (f' | real {rv[0]:.4f} (start {r0[0]:.4f})' if rval else '') + f' | {time.time() - t0:.0f} s{tag}', flush=True)
             acc[:] = 0
