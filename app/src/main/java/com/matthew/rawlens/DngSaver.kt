@@ -113,10 +113,10 @@ class DngSaver(private val context: Context) {
                 sc.colorMatrix1?.toDoubleArray()?.toList() != reportedCm1?.toDoubleArray()?.toList()
             if (!repaired) userOverrides
             else userOverrides.copy(
-                colorMatrix1 = userOverrides.colorMatrix1 ?: sc.colorMatrix1?.toDoubleArray()?.toList(),
-                colorMatrix2 = userOverrides.colorMatrix2 ?: sc.colorMatrix2?.toDoubleArray()?.toList(),
-                forwardMatrix1 = userOverrides.forwardMatrix1 ?: sc.forwardMatrix1?.toDoubleArray()?.toList(),
-                forwardMatrix2 = userOverrides.forwardMatrix2 ?: sc.forwardMatrix2?.toDoubleArray()?.toList())
+                colorMatrix1 = userOverrides.colorMatrix1 ?: sc.colorMatrix1?.toRowMajorList(),
+                colorMatrix2 = userOverrides.colorMatrix2 ?: sc.colorMatrix2?.toRowMajorList(),
+                forwardMatrix1 = userOverrides.forwardMatrix1 ?: sc.forwardMatrix1?.toRowMajorList(),
+                forwardMatrix2 = userOverrides.forwardMatrix2 ?: sc.forwardMatrix2?.toRowMajorList())
         }
         overrides.validate()
         if (subfolder != null) BurstSidecar.requireSubfolder(subfolder)
@@ -244,6 +244,21 @@ class DngSaver(private val context: Context) {
                 DngMetadataPatcher.apply(context, uri, overrides)
             }
 
+            // TinyDNG stills carry no thumbnail, so galleries showed black or "can't open". Not for
+            // packed saves (they have one), nor files near Android's 100 MB RAW read window, where the
+            // moved IFD0 would hide Orientation. A failure never fails the save.
+            if (actualBackend == DngWriterBackend.TINY_DNG && DngPreview.enabled(context)) runCatching {
+                resolver.openFileDescriptor(uri, "rw")?.use { file ->
+                    if (file.statSize in 1..PREVIEW_MAX_FILE_BYTES &&
+                        (packedFormat == null || compression == DngCompression.LOSSLESS_JPEG)) {
+                        DngPreview.renderRaw(view, metadata)?.let { render ->
+                            val (pw, ph, jpeg) = DngPreview.jpeg(render)
+                            DngPreview.appendToFile(file.fileDescriptor, jpeg, pw, ph)
+                        }
+                    }
+                }
+            }.onFailure { Log.w(LOG_TAG, "DNG preview skipped for $displayName", it) }
+
             if (result.get(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP) == null &&
                 characteristics.get(CameraCharacteristics.SENSOR_INFO_LENS_SHADING_APPLIED) != true
             ) {
@@ -290,7 +305,7 @@ class DngSaver(private val context: Context) {
         }.toByteArray()
         // Galleries show the embedded preview, not the RAW: without one the
         // GT 7 Pro's packed DNGs looked black. A preview failure never fails the save.
-        val withPreview = runCatching {
+        val withPreview = if (!DngPreview.enabled(context)) dngBytes else runCatching {
             val (pw, ph, jpeg) = DngPreview.jpeg(cfa, metadata.neutralColorPoint?.toDoubleArray())
             DngPreview.append(dngBytes, jpeg, pw, ph)
         }.onFailure { Log.w(LOG_TAG, "DNG preview skipped for $displayName", it) }.getOrDefault(dngBytes)
@@ -393,5 +408,6 @@ class DngSaver(private val context: Context) {
     private companion object {
         const val LOG_TAG = "RawLensDng"
         const val COPY_BUFFER_BYTES = 1024 * 1024
+        const val PREVIEW_MAX_FILE_BYTES = 95_000_000L
     }
 }

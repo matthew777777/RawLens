@@ -583,6 +583,15 @@ internal fun ColorSpaceTransform?.toImmutableDoubles(): ImmutableDoubleValues? =
     })
 }
 
+/**
+ * A captured 3x3 ([toImmutableDoubles] above is column-major) in the row-major order of the DNG tags and
+ * [DngMetadataOverrides]. Mixing the two wrote transposed matrices: Android refuses such a DNG.
+ */
+internal fun ImmutableDoubleValues.toRowMajorList(): List<Double> {
+    require(size == 9)
+    return List(9) { get((it % 3) * 3 + it / 3) }
+}
+
 internal fun Array<Rational>?.toImmutableDoubles(): ImmutableDoubleValues? = this?.let {
     ImmutableDoubleValues(DoubleArray(size) { index -> get(index).toDouble() })
 }

@@ -52,7 +52,7 @@ class LinearRgbDngSaver(private val context: Context) {
         // Float (HDR bracket) files have no lossless JPEG mode; the writer keeps them uncompressed.
         val losslessJpeg = chosen || (!floatHdr && LargeDngCompression.applies(context, width.toLong() * height, false))
         // Embedded preview: without one, phone galleries / messengers decode the whole merged file.
-        val preview = runCatching {
+        val preview = if (!DngPreview.enabled(context)) null else runCatching {
             DngPreview.jpeg(DngPreview.renderLinear(width, height, rgb, metadata.neutralColorPoint?.toDoubleArray(), white))
         }.onFailure { Log.w(LOG_TAG, "Linear RGB DNG preview render skipped", it) }.getOrNull()
         return publish(captureId, metadata.exifOrientation, seekable = losslessJpeg, preview = preview) { out ->

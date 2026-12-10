@@ -42,6 +42,29 @@ class TinyDngMetadataTest {
         }
     }
 
+    /**
+     * OnePlus 13 2026-12-10: repaired matrices reached the DNG transposed, so the ForwardMatrix no longer
+     * mapped white to D50 and Android refused the file ("corrupted").
+     */
+    @Test fun repairedMatricesPassedAsOverridesMapWhiteToD50() {
+        val captured = ImmutableDoubleValues(doubleArrayOf( // column-major, as snapshotted from Camera2
+            0.573465, 0.217245, 0.035693, 0.32019, 0.904877, -0.270516, 0.070565, -0.122122, 1.060034))
+        val metadata = mock(RawFrameMetadata::class.java)
+        `when`(metadata.cameraId).thenReturn("0")
+        `when`(metadata.exifOrientation).thenReturn(6)
+        `when`(metadata.cfaPattern).thenReturn(BayerPattern.RGGB)
+        `when`(metadata.lensShadingAlreadyApplied).thenReturn(true)
+        `when`(metadata.forwardMatrix1).thenReturn(captured)
+        for (overrides in listOf(DngMetadataOverrides(), DngMetadataOverrides(forwardMatrix1 = captured.toRowMajorList()))) {
+            val tags = TinyDngMetadata.create(metadata, overrides, BayerPattern.RGGB,
+                DoubleArray(4) { 64.0 }, 1023, RawCrop(0, 0, 8, 8))
+            val index = tags.descriptors.chunked(3).indexOfFirst { it[0] == 50964 }
+            val b = ByteBuffer.wrap(tags.payloads[index]).order(ByteOrder.LITTLE_ENDIAN)
+            val rows = DoubleArray(3) { (0..2).sumOf { b.int.toDouble() / b.int } }
+            assertArrayEquals(doubleArrayOf(0.96422, 1.0, 0.82521), rows, 1e-3)
+        }
+    }
+
     @Test fun capturesNoiseFractionalBlackCalibrationAndOmitsAppliedGainMap() {
         val metadata = mock(RawFrameMetadata::class.java)
         `when`(metadata.cameraId).thenReturn("test")
