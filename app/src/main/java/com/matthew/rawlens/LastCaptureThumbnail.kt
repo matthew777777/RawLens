@@ -27,7 +27,7 @@ import java.util.concurrent.Executors
  * indexed and never show here.
  */
 class LastCaptureThumbnail(
-    context: Context,
+    private val context: Context,
     private val onChanged: (uri: Uri?, mime: String?, thumb: Bitmap?) -> Unit,
 ) {
     private val resolver: ContentResolver = context.contentResolver
@@ -35,6 +35,8 @@ class LastCaptureThumbnail(
     private val io = Executors.newSingleThreadExecutor()
     private var lastUri: Uri? = null
     private var lastHadThumb = false
+    /** Captures with no platform thumbnail that we must not (or could not) decode. */
+    private val undecodable = java.util.Collections.synchronizedSet(HashSet<Uri>())
 
     var uri: Uri? = null
         private set
@@ -48,6 +50,7 @@ class LastCaptureThumbnail(
     fun start() {
         resolver.registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, observer)
         resolver.registerContentObserver(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, observer)
+        resolver.registerContentObserver(MediaStore.Downloads.EXTERNAL_CONTENT_URI, true, observer)
         refresh()
     }
 
@@ -66,8 +69,12 @@ class LastCaptureThumbnail(
             // Newest first across photos and videos; show the first one that
             // actually yields a picture. A capture with no thumbnail (a DNG the
             // platform thumbnailer skips, an CRAW) never turns the seat grey.
+            // Encoded Video (MP4) and JPEG XL that Images rejects are published to
+            // Download/RawLens through the Downloads collection.
             val candidates = (recent(MediaStore.Images.Media.EXTERNAL_CONTENT_URI) +
-                recent(MediaStore.Video.Media.EXTERNAL_CONTENT_URI))
+                recent(MediaStore.Video.Media.EXTERNAL_CONTENT_URI) +
+                recent(MediaStore.Downloads.EXTERNAL_CONTENT_URI, "Download/RawLens%")
+                    .filter { it.mime?.startsWith("video/") == true || it.mime?.startsWith("image/") == true })
                 .sortedByDescending { it.added }
             if (candidates.firstOrNull()?.uri == lastUri && lastHadThumb) return@execute
             var shown: Item? = null
@@ -97,16 +104,31 @@ class LastCaptureThumbnail(
      */
     private fun loadPreview(item: Item): Bitmap? {
         val isImage = item.mime?.startsWith("image/") == true
+        if (item.uri in undecodable) return null
+        // JPEG XL: our own thumbnail written at save time, already upright.
+        if (item.mime == "image/jxl") return CaptureThumbCache.load(context, item.uri)
+            .also { if (it == null) undecodable += item.uri }
         val platform = runCatching { resolver.loadThumbnail(item.uri, Size(THUMB_PX, THUMB_PX), null) }.getOrNull()
+        if (platform == null && item.mime?.startsWith("video/") == true) return videoFrame(item.uri)
         val bitmap = platform ?: if (isImage) {
             runCatching {
                 ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, item.uri)) { decoder, info, _ ->
+                    // The RAW (DNG) decoder ignores the target size and decodes at full
+                    // size on our heap: 50-200 MP is 200-800 MB, which blocks every
+                    // thread in GC for seconds (frozen viewfinder) and then fails anyway.
+                    // Refuse before anything is allocated.
+                    val pixels = info.size.width.toLong() * info.size.height
+                    if (info.mimeType.contains("dng", ignoreCase = true) && pixels > MAX_FULL_DECODE_PIXELS)
+                        throw IllegalStateException("too large to decode for a thumbnail")
                     val scale = maxOf(1, minOf(info.size.width, info.size.height) / THUMB_PX)
                     decoder.setTargetSize(info.size.width / scale, info.size.height / scale)
                     decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 }
             }.getOrNull()
         } else null
+        // Remember failures: MediaStore changes on every save, and retrying the same
+        // file each time repeated the stall.
+        if (bitmap == null && isImage) undecodable += item.uri
         bitmap ?: return null
         if (!isImage) return bitmap
         val degrees = orientationDegrees(item.uri)
@@ -122,6 +144,18 @@ class LastCaptureThumbnail(
         val matrix = Matrix().apply { postRotate(degrees.toFloat()) }
         return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
     }
+
+    /** First frame of a video the platform has no thumbnail for (Downloads MP4). */
+    private fun videoFrame(uri: Uri): Bitmap? = runCatching {
+        val retriever = android.media.MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(context, uri)
+            retriever.getScaledFrameAtTime(0, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                THUMB_PX * 2, THUMB_PX * 2)
+        } finally {
+            retriever.release()
+        }
+    }.getOrNull()
 
     private fun orientationDegrees(uri: Uri): Int = runCatching {
         resolver.openInputStream(uri)?.use { stream ->
@@ -140,12 +174,12 @@ class LastCaptureThumbnail(
 
     private data class Item(val uri: Uri, val mime: String?, val added: Long)
 
-    private fun recent(collection: Uri): List<Item> = runCatching {
+    private fun recent(collection: Uri, pathPattern: String = "DCIM/RawLens%"): List<Item> = runCatching {
         resolver.query(
             collection,
             arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.MIME_TYPE, MediaStore.MediaColumns.DATE_ADDED),
             "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? AND ${MediaStore.MediaColumns.IS_PENDING} = 0",
-            arrayOf("DCIM/RawLens%"),
+            arrayOf(pathPattern),
             "${MediaStore.MediaColumns.DATE_ADDED} DESC, ${MediaStore.MediaColumns._ID} DESC",
         )?.use { c ->
             val items = ArrayList<Item>()
@@ -160,5 +194,7 @@ class LastCaptureThumbnail(
         const val THUMB_PX = 192
         /** Newest items per collection tried before giving up on a preview. */
         const val CANDIDATES = 8
+        /** Largest DNG we decode ourselves for a thumbnail (~4 MP = 16 MB). */
+        const val MAX_FULL_DECODE_PIXELS = 4_000_000L
     }
 }
