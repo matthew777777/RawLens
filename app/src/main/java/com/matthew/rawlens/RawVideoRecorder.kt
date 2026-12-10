@@ -335,7 +335,11 @@ internal class RawVideoRecorder(
         val timestampNs: Long,
         val frameJson: String,
         val shading: CrawLensShading.Grid?,
+        val preview: ByteArray? = null,
     )
+
+    // Workers make a gallery preview until the first frame is committed with one.
+    @Volatile private var previewStored = false
 
     // Committer thread only: the LSHD chunk the next frames refer to.
     private var lastShading: CrawLensShading.Grid? = null
@@ -474,6 +478,7 @@ internal class RawVideoRecorder(
         lastFrameTs = -1L
         lastShading = null
         lastShadingId = 0
+        previewStored = false
         hasAudioStream = false
         hasMotionStream = false
         gcsv = null
@@ -1180,10 +1185,13 @@ internal class RawVideoRecorder(
                                 FloatArray(4) { black.getOffsetForIndex(it % 2, it / 2).toFloat() },
                                 white.toFloat(), RawWhiteBalanceFallback.locusFor(chars))
                     }
+                val preview = if (previewStored) null else CrawWriter.previewJpeg(
+                    encSrc, encSize, task.width, encStride, encTop, task.cropHeight, binCfa,
+                    videoRoute.characteristics, frameJson)
                 buf.flip()
                 synchronized(reorderLock) {
                     reorder[task.seq] =
-                        PendingFrame(task.seq, buf, bytes, task.timestampNs, frameJson, task.shading)
+                        PendingFrame(task.seq, buf, bytes, task.timestampNs, frameJson, task.shading, preview)
                     buf = null // ownership transferred to the committer
                     reorderLock.notifyAll()
                 }
@@ -1328,6 +1336,10 @@ internal class RawVideoRecorder(
             val relTs = pend.timestampNs - timeOriginNs
             try {
                 val write0 = SystemClock.elapsedRealtimeNanos()
+                if (!previewStored) {
+                    pend.preview?.let { CrawWriter.writeThumbnail(writerHandle, relTs, it) }
+                    previewStored = true
+                }
                 CrawWriter.writeFrame(
                     writerHandle, pend.payload, pend.bytes, relTs, shadingRef(pend, relTs)
                 )

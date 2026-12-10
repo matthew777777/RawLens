@@ -143,6 +143,15 @@ void Writer::addShading(int64_t ts, uint32_t id, uint16_t w, uint16_t h, const f
     putChunk("LSHD", ts, scratch_);
 }
 
+void Writer::addThumbnail(int64_t ts, const uint8_t* jpeg, size_t size) {
+    if (!jpeg || size < 4 || jpeg[0] != 0xFF || jpeg[1] != 0xD8)
+        throw std::invalid_argument("craw::Writer: thumbnail is not a JPEG");
+    scratch_.clear();
+    put<int64_t>(scratch_, ts);
+    const Part parts[] = {{scratch_.data(), scratch_.size()}, {jpeg, size}};
+    putChunkParts("THMB", ts, parts, 2);
+}
+
 void Writer::close() {
     if (!f_) return;
     const uint64_t indexOffset = pos_;
