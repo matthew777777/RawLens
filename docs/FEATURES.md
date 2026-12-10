@@ -47,7 +47,7 @@ See the [README](../README.md) for a quick start and [current repository state](
 
 ### Viewfinder and UI
 
-- Live histogram / waveform scopes (log scale by default), rule-of-thirds grid, rotation-vector level, 2/5-second timer, torch, OIS toggle, Camera2 diagnostics
+- Live histogram / waveform scopes (log scale by default), composition guides (thirds, 4×4 to 8×8 grids, centre cross, golden ratio, diagonals, triangles, spiral; hold the GRID tile to choose), rotation-vector level, 2/5-second timer, torch, OIS toggle, Camera2 diagnostics
 - Shared translucent overlay style for focus, level, framing guides, zebras and spot meter
 - Feature tags (gold = active/manual), lens discs in a recessed track, video quick panel with torch, gallery seat with the last capture's thumbnail
 - RAW-capable lens discovery with verdicts from real use, and per-lens RAW size / packed RAW format selection

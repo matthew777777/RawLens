@@ -132,6 +132,7 @@ class MainActivity : Activity() {
     /** The open Settings screen, if any; reopening replaces it instead of stacking. */
     internal var settingsDialog: android.app.Dialog? = null
     internal var gridEnabled = true
+    private var compositionGuide = CompositionGuide.THIRDS
     internal var histogramEnabled = true
     internal var levelEnabled = false
     internal lateinit var levelOverlay: LevelOverlayView
@@ -460,6 +461,7 @@ class MainActivity : Activity() {
         rawStatusGroup = findViewById(R.id.rawStatusGroup)
         refreshCaptureFormatControl()
         gridEnabled = lensPreferences().getBoolean(KEY_GRID, true)
+        compositionGuide = CompositionGuide.fromPreference(lensPreferences().getString(KEY_GUIDE, null))
         histogramEnabled = lensPreferences().getBoolean(KEY_HISTOGRAM, true)
         levelEnabled = lensPreferences().getBoolean(KEY_LEVEL, false)
         focusPeakingEnabled = lensPreferences().getBoolean(KEY_FOCUS_PEAKING, true)
@@ -485,6 +487,7 @@ class MainActivity : Activity() {
             lensPreferences().getInt(KEY_AE_METERING_MODE, AeMeteringMode.AUTO.preferenceValue)
         )
         guideOverlay.gridEnabled = gridEnabled
+        guideOverlay.guide = compositionGuide
         levelTracker = LevelTracker(this) { state ->
             runOnUiThread {
                 if (levelEnabled && ::levelOverlay.isInitialized) {
@@ -943,6 +946,11 @@ class MainActivity : Activity() {
             guideOverlay.gridEnabled = gridEnabled
             lensPreferences().edit().putBoolean(KEY_GRID, gridEnabled).apply()
             updateQuickControls()
+        }
+        gridQuick.setOnLongClickListener { tile ->
+            tile.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            chooseCompositionGuide()
+            true
         }
         histogramQuick.setOnClickListener {
             // Tap toggles the selected graph on/off; the mode is untouched.
@@ -4978,6 +4986,27 @@ class MainActivity : Activity() {
         updateQuickControls()
     }
 
+    /** Picks the viewfinder guide and turns it on. */
+    private fun chooseCompositionGuide() {
+        val guides = CompositionGuide.entries
+        AlertDialog.Builder(this)
+            .setTitle("Viewfinder guide")
+            .setSingleChoiceItems(guides.map { it.label }.toTypedArray(), guides.indexOf(compositionGuide)) { dialog, selected ->
+                compositionGuide = guides[selected]
+                gridEnabled = true
+                guideOverlay.guide = compositionGuide
+                guideOverlay.gridEnabled = true
+                lensPreferences().edit()
+                    .putString(KEY_GUIDE, compositionGuide.name)
+                    .putBoolean(KEY_GRID, true)
+                    .apply()
+                updateQuickControls()
+                dialog.dismiss()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     internal fun updateQuickControls() {
         refreshZslPill()
         if (!::gridQuick.isInitialized || !::levelQuick.isInitialized) return
@@ -4995,7 +5024,9 @@ class MainActivity : Activity() {
         if (dualRawEnabled && !controller.supportsDualRaw()) dualRawEnabled = false
         release.isEnabled = !dualRawEnabled
         release.alpha = if (dualRawEnabled) .4f else 1f
-        grid.text = "GRID\n${if (gridEnabled) "THIRDS" else "OFF"}"
+        grid.text = "GRID\n${if (gridEnabled) compositionGuide.tileLabel else "OFF"}"
+        grid.contentDescription = "Viewfinder guide, ${compositionGuide.label}, ${if (gridEnabled) "on" else "off"}. " +
+            "Tap to turn ${if (gridEnabled) "off" else "on"}, long-press to choose a guide."
         histogram.text = "SCOPE\n${scopeTileLabel()}"
         val graph = if (scopeMode == ScopeMode.WAVEFORM) "waveform" else "histogram"
         val power = if (histogramEnabled) "on" else "off"
@@ -5222,6 +5253,7 @@ class MainActivity : Activity() {
         const val KEY_RAW_VF_DEBUG_OVERLAY = "raw_vf_debug_overlay"
         const val KEY_VF_ENGINE_MODE = "vf_engine_mode"
         const val KEY_GRID = "viewfinder_grid"
+        const val KEY_GUIDE = "viewfinder_guide"
         const val KEY_HISTOGRAM = "viewfinder_histogram"
         const val KEY_LEVEL = "viewfinder_level"
         const val KEY_SCOPE_MODE = "scope_mode"

@@ -7,6 +7,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.util.AttributeSet
 import android.view.View
 
@@ -20,6 +21,16 @@ class CameraGuideOverlay @JvmOverloads constructor(
             field = value
             invalidate()
         }
+
+    var guide = CompositionGuide.THIRDS
+        set(value) {
+            field = value
+            invalidate()
+        }
+    private val guidePath = Path()
+    private var guidePathFor: CompositionGuide? = null
+    private var guidePathWidth = 0f
+    private var guidePathHeight = 0f
 
     private val density = resources.displayMetrics.density
     private var contentTop = 0f
@@ -68,19 +79,27 @@ class CameraGuideOverlay @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (gridEnabled) drawThirds(canvas)
+        if (gridEnabled) drawGuide(canvas)
         if (videoActive) drawVideoLetterbox(canvas)
     }
 
-    private fun drawThirds(canvas: Canvas) {
-        val right = (width - contentEnd).coerceAtLeast(0f)
-        val bottom = (height - contentBottom).coerceAtLeast(contentTop)
-        val thirdX = right / 3f
-        val thirdY = (bottom - contentTop) / 3f
-        canvas.drawLine(thirdX, contentTop, thirdX, bottom, gridPaint)
-        canvas.drawLine(thirdX * 2f, contentTop, thirdX * 2f, bottom, gridPaint)
-        canvas.drawLine(0f, contentTop + thirdY, right, contentTop + thirdY, gridPaint)
-        canvas.drawLine(0f, contentTop + thirdY * 2f, right, contentTop + thirdY * 2f, gridPaint)
+    private fun drawGuide(canvas: Canvas) {
+        val w = (width - contentEnd).coerceAtLeast(0f)
+        val h = (height - contentBottom - contentTop).coerceAtLeast(0f)
+        if (guidePathFor != guide || guidePathWidth != w || guidePathHeight != h) {
+            guidePath.rewind()
+            for (line in guide.polylines(w, h)) {
+                guidePath.moveTo(line[0], line[1])
+                for (i in 2 until line.size step 2) guidePath.lineTo(line[i], line[i + 1])
+            }
+            guidePathFor = guide
+            guidePathWidth = w
+            guidePathHeight = h
+        }
+        canvas.save()
+        canvas.translate(0f, contentTop)
+        canvas.drawPath(guidePath, gridPaint)
+        canvas.restore()
     }
 
     /** Map the recorder's crop into the same aspect-fill frame used by the preview. */
