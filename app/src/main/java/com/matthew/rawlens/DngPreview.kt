@@ -24,6 +24,12 @@ import java.nio.ByteOrder
 internal object DngPreview {
     const val LONG_EDGE = 1024
 
+    /** Settings -> General -> "Embed JPEG preview in DNGs". Off: the file stays as its writer left it. */
+    const val KEY = "dng_embed_jpeg_preview"
+
+    fun enabled(context: android.content.Context): Boolean =
+        context.getSharedPreferences(SettingsBackup.STORE_MAIN, android.content.Context.MODE_PRIVATE).getBoolean(KEY, true)
+
     /**
      * Quick sRGB render (2x2 bin, white balance, auto exposure, gamma) of
      * a normalized CFA (0 = black, 1 = white). Returns ARGB pixels.
@@ -59,6 +65,58 @@ internal object DngPreview {
             val i = y * w + x
             rgb[i * 3] = r * gains[0]; rgb[i * 3 + 1] = g; rgb[i * 3 + 2] = b * gains[2]
             luma[i] = 0.25f * rgb[i * 3] + 0.5f * g + 0.25f * rgb[i * 3 + 2]
+        }
+        return Triple(w, h, finish(rgb, luma, w, h))
+    }
+
+    /**
+     * Same quick look as [render] straight from the sensor codes (single stills through TinyDNG, which
+     * writes no thumbnail: OnePlus 13 50 MP 2026-12-10, "file is corrupted" in a viewer, RAW itself fine).
+     * Each output pixel averages 2x2 colour cells. Null without levels or a CFA.
+     */
+    fun renderRaw(view: RawImageView, metadata: RawFrameMetadata): Triple<Int, Int, IntArray>? {
+        val cfa = metadata.cfaPattern ?: return null
+        val black = metadata.blackLevels?.takeIf { it.size == 4 } ?: return null
+        val white = metadata.whiteLevel ?: return null
+        val geometry = metadata.bufferGeometry as? RawBufferGeometry.Supported
+        val originX = geometry?.sensorOriginX ?: 0
+        val originY = geometry?.sensorOriginY ?: 0
+        val shift = if (view.quadBayer) 1 else 0
+        val cell = 2 shl shift
+        val cellsX = view.width / cell
+        val cellsY = view.height / cell
+        val step = maxOf(2, (maxOf(cellsX, cellsY) + LONG_EDGE - 1) / LONG_EDGE)
+        val w = cellsX / step
+        val h = cellsY / step
+        if (w < 1 || h < 1) return null
+        val neutral = metadata.neutralColorPoint?.toDoubleArray()
+        val gains = FloatArray(3) { c -> (1.0 / (neutral?.getOrNull(c)?.takeIf { it > 1e-4 } ?: 1.0)).toFloat() }
+        val g0 = gains[1]
+        for (c in 0..2) gains[c] /= g0
+        // Per pixel of one cell: colour and level scale.
+        val colour = IntArray(cell * cell)
+        val low = FloatArray(cell * cell)
+        val scale = FloatArray(cell * cell)
+        for (y in 0 until cell) for (x in 0 until cell) {
+            val sx = (x shr shift) + originX
+            val sy = (y shr shift) + originY
+            val i = y * cell + x
+            colour[i] = cfa.colorAt(sx, sy).ordinal
+            low[i] = black[((sy and 1) shl 1) or (sx and 1)]
+            if (white <= low[i]) return null
+            // 2x2 cells per output pixel; green has two sites per Bayer cell.
+            scale[i] = gains[colour[i]] / ((white - low[i]) * 4 * (1 shl (2 * shift)) * (if (colour[i] == 1) 2 else 1))
+        }
+        val code = view.pointReader()
+        val rgb = FloatArray(w * h * 3)
+        val luma = FloatArray(w * h)
+        for (y in 0 until h) for (x in 0 until w) {
+            val i = y * w + x
+            for (dy in 0 until cell * 2) for (dx in 0 until cell * 2) {
+                val k = (dy % cell) * cell + dx % cell
+                rgb[i * 3 + colour[k]] += (code(x * step * cell + dx, y * step * cell + dy) - low[k]) * scale[k]
+            }
+            luma[i] = 0.25f * rgb[i * 3] + 0.5f * rgb[i * 3 + 1] + 0.25f * rgb[i * 3 + 2]
         }
         return Triple(w, h, finish(rgb, luma, w, h))
     }

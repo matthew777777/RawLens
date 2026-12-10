@@ -84,12 +84,7 @@ internal class TinyDngMetadata {
             longs(50720, active.width, active.height)
             reals(50728, metadata.neutralColorPoint?.toDoubleArray() ?: doubleArrayOf(1.0, 1.0, 1.0), 5)
             fun matrix(id: Int, custom: List<Double>?, captured: ImmutableDoubleValues?) {
-                val values = custom?.toDoubleArray() ?: captured?.toDoubleArray()?.let { snapshot ->
-                    // RawFrameMetadata snapshots getElement(index / 3, index % 3).
-                    // Camera2 takes (column, row), so captured arrays are column-major.
-                    require(snapshot.size == 9)
-                    DoubleArray(9) { snapshot[(it % 3) * 3 + it / 3] }
-                }
+                val values = custom?.toDoubleArray() ?: captured?.toRowMajorList()?.toDoubleArray()
                 values?.let {
                     require(it.size == 9)
                     reals(id, it)

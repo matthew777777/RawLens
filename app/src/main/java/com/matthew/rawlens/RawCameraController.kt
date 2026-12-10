@@ -6641,9 +6641,7 @@ class RawCameraController(
     fun dngMetadataDefaults(): DngMetadataDefaults {
         val camera = settingsCharacteristics()
         fun transform(key: CameraCharacteristics.Key<ColorSpaceTransform>): List<Double>? =
-            camera?.get(key)?.let { transform ->
-                List(9) { index -> transform.getElement(index / 3, index % 3).toDouble() }
-            }
+            camera?.get(key).toImmutableDoubles()?.toRowMajorList()
         val black = camera?.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)?.let { pattern ->
             IntArray(4).also { pattern.copyTo(it, 0) }.map(Int::toDouble)
         }

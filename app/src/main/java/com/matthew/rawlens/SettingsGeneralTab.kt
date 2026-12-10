@@ -199,6 +199,18 @@ internal fun MainActivity.showGeneralSettings(p: SettingsPage) {
             "DNGs of 40 MP and more (full-size lenses, 50 MP merges) that would be saved uncompressed get lossless JPEG " +
                 "instead, about half the size, same pixels. A message says when it happens. Off keeps them uncompressed."
         ))
+        content.addView(SettingsSwitch(this).apply {
+            text = "Embed JPEG preview in DNGs"
+            isChecked = DngPreview.enabled(this@showGeneralSettings)
+            setOnCheckedChangeListener { _, checked ->
+                lensPreferences().edit().putBoolean(DngPreview.KEY, checked).apply()
+            }
+        })
+        content.addView(sectionDesc(
+            "Adds a small, quickly developed JPEG that phone galleries show instead of the RAW. Off leaves it out of new " +
+                "DNGs: apps then develop the RAW themselves, and some galleries show black or cannot open the file. " +
+                "The RAW data is the same either way."
+        ))
 
         content.addView(sectionTitle("Viewfinder"))
         content.addView(Button(this).apply {
