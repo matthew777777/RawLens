@@ -403,11 +403,11 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
             isEnabled = !videoRecording
             fun refresh() {
                 text = "Compression: " + CrawWriter.codecDisplayName(
-                    CrawWriter.normalizeCodec(lensPreferences().getInt(MainActivity.KEY_VIDEO_CRAW_CODEC, CrawWriter.CODEC_LIVE)))
+                    CrawWriter.normalizeCodec(lensPreferences().getInt(MainActivity.KEY_VIDEO_CRAW_CODEC, CrawWriter.DEFAULT_CODEC)))
             }
             refresh()
             setOnClickListener {
-                val current = CrawWriter.normalizeCodec(lensPreferences().getInt(MainActivity.KEY_VIDEO_CRAW_CODEC, CrawWriter.CODEC_LIVE))
+                val current = CrawWriter.normalizeCodec(lensPreferences().getInt(MainActivity.KEY_VIDEO_CRAW_CODEC, CrawWriter.DEFAULT_CODEC))
                 p.kit.choose("Compression", CrawWriter.menuCodecs,
                     current, { CrawWriter.codecDisplayName(it) }) { next ->
                     lensPreferences().edit().putInt(MainActivity.KEY_VIDEO_CRAW_CODEC, next).apply()
@@ -416,7 +416,7 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
                 }
             }
         })
-        content.addView(sectionDesc("CRAW Live is the fastest. CRAW Dense makes smaller files and needs about twice the CPU; opening them needs a reader with codec 5. Both keep every RAW sample exactly. CRAW Live VL is visually lossless: it rounds away part of the sensor noise it measures while recording, so files shrink most at high ISO; opening them needs a reader with codec 6. CRAW Auto measures this phone and uses the smallest lossless files it can record in time for the size and frame rate. Applies to the next take." +
+        content.addView(sectionDesc("CRAW Live is the fastest. CRAW Dense makes smaller files and needs about twice the CPU; opening them needs a reader with codec 5. Both keep every RAW sample exactly. CRAW Live VL is visually lossless: it rounds away part of the sensor noise it measures while recording, so files shrink most at high ISO; opening them needs a reader with codec 6. CRAW Auto, the default, measures this phone and uses the smallest lossless files it can record in time for the size and frame rate. Applies to the next take." +
             (CrawAuto.describe()?.let { " Measured here: $it." } ?: "")))
         content.addView(rawCropRow)
         content.addView(sectionDesc("Turn off encoded video to change the RAW video crop."))

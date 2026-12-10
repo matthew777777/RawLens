@@ -113,6 +113,8 @@ internal object CrawWriter {
     const val CODEC_FAST = 1
     /** CRAW Live (legacy Live v2): current recording mode, numeric ID 3. */
     const val CODEC_LIVE = 3
+    /** What a new install records with, and what a retired codec in the settings becomes. */
+    const val DEFAULT_CODEC = CODEC_AUTO
     /** CRAW Live v1 — Legacy: deprecated, numeric ID 2. */
     const val CODEC_LIVE_V1 = 2
     /** CRAW Dense: the smallest lossless files. */
@@ -130,7 +132,7 @@ internal object CrawWriter {
     val menuCodecs: List<Int> get() = listOf(CODEC_AUTO) + recordingCodecs
 
     /** A stored menu value that is still offered, else CRAW Live. */
-    fun normalizeCodec(stored: Int): Int = if (stored in menuCodecs) stored else CODEC_LIVE
+    fun normalizeCodec(stored: Int): Int = if (stored in menuCodecs) stored else DEFAULT_CODEC
 
     /** Legacy serialization names, retained for recorded frame metadata. */
     fun codecName(codec: Int): String = when (codec) {
@@ -231,14 +233,15 @@ internal object CrawWriter {
     }
 
     /**
-     * Small upright sRGB JPEG of one frame for galleries (~12 ms, so once per
-     * take), or null when it cannot be made. [frameJson] supplies the white
+     * Small upright sRGB pictures of one frame for galleries (~12 ms, so once per
+     * take), or null when they cannot be made: a JPEG for any gallery and the same
+     * RGB values as CRAW Dense for apps with a CRAW decoder. [frameJson] supplies the white
      * balance; [orientation] is clockwise degrees to upright. Worker-thread safe.
      */
-    fun previewJpeg(
+    fun previewPictures(
         source: ByteBuffer, size: Int, width: Int, stride: Int, cropTop: Int, cropHeight: Int, cfa: Int,
         chars: android.hardware.camera2.CameraCharacteristics, frameJson: String, orientation: Int = 0
-    ): ByteArray? = runCatching {
+    ): Array<ByteArray>? = runCatching {
         val levels = DoubleArray(17)
         for (i in 0 until 4) levels[i] = LapisRootSession.storageBlack(chars, i).toDouble()
         levels[4] = (LapisRootSession.storageWhite(chars) ?: return null).toDouble()
@@ -256,10 +259,12 @@ internal object CrawWriter {
             chars.get(android.hardware.camera2.CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1) in listOf(3, 17, 24)
         } ?: chars.get(android.hardware.camera2.CameraCharacteristics.SENSOR_COLOR_TRANSFORM1)
 
-    /** Store [jpeg] as the take's preview (THMB). Committer thread, before the first frame; failure is only logged. */
-    fun writeThumbnail(handle: Long, timestampNs: Long, jpeg: ByteArray) {
-        val code = containerWriteThumbnail(handle, timestampNs, jpeg)
-        if (code < 0) android.util.Log.w("CrawWriter", "preview not written: code=$code")
+    /** Store [pictures] as the take's previews (THMB). Committer thread, before the first frame; failure is only logged. */
+    fun writeThumbnails(handle: Long, timestampNs: Long, pictures: Array<ByteArray>) {
+        for (picture in pictures) {
+            val code = containerWriteThumbnail(handle, timestampNs, picture)
+            if (code < 0) android.util.Log.w("CrawWriter", "preview not written: code=$code")
+        }
     }
 
     fun writeGyro(handle: Long, timestampsNs: LongArray, axes: FloatArray, count: Int): Int =
@@ -331,9 +336,9 @@ internal object CrawWriter {
     private external fun renderPreview(
         src: ByteBuffer, srcOffset: Int, size: Int, w: Int, h: Int, stride: Int, cfa: Int,
         levels: DoubleArray, orientation: Int
-    ): ByteArray?
+    ): Array<ByteArray>?
 
-    private external fun containerWriteThumbnail(handle: Long, timestampNs: Long, jpeg: ByteArray): Int
+    private external fun containerWriteThumbnail(handle: Long, timestampNs: Long, picture: ByteArray): Int
 
     external fun containerClose(handle: Long): Int
 }

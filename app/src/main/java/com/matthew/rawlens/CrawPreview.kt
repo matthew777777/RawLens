@@ -37,7 +37,8 @@ internal object CrawPreview {
                     val body = ByteArray(size.toInt()).also(d::readFully)
                     val crc = ByteArray(4).also(d::readFully)
                     if (crc32c(body) != le(crc, 0, 4)) return null
-                    return body.copyOfRange(8, body.size) // after the i64 timestamp
+                    // After the i64 timestamp. Other forms (CRAW RGB) need a CRAW decoder.
+                    if (body[8] == 0xFF.toByte() && body[9] == 0xD8.toByte()) return body.copyOfRange(8, body.size)
                 }
                 // The preview precedes the first frame, so stop there.
                 "FRAM", "INDX" -> return null

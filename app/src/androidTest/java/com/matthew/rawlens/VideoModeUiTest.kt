@@ -62,7 +62,7 @@ class VideoModeUiTest {
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         ) as MainActivity
         val prefs = activity.lensPreferences()
-        val previousCodec = prefs.getInt(MainActivity.KEY_VIDEO_CRAW_CODEC, CrawWriter.CODEC_LIVE)
+        val previousCodec = prefs.getInt(MainActivity.KEY_VIDEO_CRAW_CODEC, CrawWriter.DEFAULT_CODEC)
         val codec = when (args.getString("rawlensCrawCodec", "live")) {
             "live" -> CrawWriter.CODEC_LIVE
             "dense" -> CrawWriter.CODEC_DENSE

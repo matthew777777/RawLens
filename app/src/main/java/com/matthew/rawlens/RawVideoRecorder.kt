@@ -339,7 +339,7 @@ internal class RawVideoRecorder(
         val timestampNs: Long,
         val frameJson: String,
         val shading: CrawLensShading.Grid?,
-        val preview: ByteArray? = null,
+        val preview: Array<ByteArray>? = null,
     )
 
     // Workers make a gallery preview until the first frame is committed with one.
@@ -1225,7 +1225,7 @@ internal class RawVideoRecorder(
                                 FloatArray(4) { black.getOffsetForIndex(it % 2, it / 2).toFloat() },
                                 white.toFloat(), RawWhiteBalanceFallback.locusFor(chars))
                     }
-                val preview = if (previewStored) null else CrawWriter.previewJpeg(
+                val preview = if (previewStored) null else CrawWriter.previewPictures(
                     encSrc, encSize, task.width, encStride, encTop, task.cropHeight, binCfa,
                     videoRoute.characteristics, frameJson)
                 buf.flip()
@@ -1377,7 +1377,7 @@ internal class RawVideoRecorder(
             try {
                 val write0 = SystemClock.elapsedRealtimeNanos()
                 if (!previewStored) {
-                    pend.preview?.let { CrawWriter.writeThumbnail(writerHandle, relTs, it) }
+                    pend.preview?.let { CrawWriter.writeThumbnails(writerHandle, relTs, it) }
                     previewStored = true
                 }
                 CrawWriter.writeFrame(

@@ -2371,7 +2371,7 @@ class MainActivity : Activity() {
 
     /** CRAW Auto needs this phone's encode speed; only measured while Auto is selected. */
     internal fun measureCrawAuto(delayMs: Long = 4_000L) {
-        val stored = lensPreferences().getInt(KEY_VIDEO_CRAW_CODEC, CrawWriter.CODEC_LIVE)
+        val stored = lensPreferences().getInt(KEY_VIDEO_CRAW_CODEC, CrawWriter.DEFAULT_CODEC)
         if (stored == CrawWriter.CODEC_AUTO) CrawAuto.measure(this, delayMs) { videoRecording }
     }
 
@@ -2568,7 +2568,7 @@ class MainActivity : Activity() {
         val recorder = RawVideoRecorder(manager, cameraId, size, this, lapisRecordingLease).apply {
             fps = rawVideoFpsPref()
             crop = videoCrop
-            compressionCodec = CrawWriter.normalizeCodec(lensPreferences().getInt(KEY_VIDEO_CRAW_CODEC, CrawWriter.CODEC_LIVE))
+            compressionCodec = CrawWriter.normalizeCodec(lensPreferences().getInt(KEY_VIDEO_CRAW_CODEC, CrawWriter.DEFAULT_CODEC))
             binning = lensPreferences().getBoolean(KEY_VIDEO_BINNING, VIDEO_BINNING_DEFAULT)
             binningRgb = lensPreferences().getString(KEY_VIDEO_BINNING_MODE, BINNING_RGB) != BINNING_CFA
             dctDenoise = lensPreferences().getBoolean(KEY_VIDEO_RAW_DCT_DENOISE, false)

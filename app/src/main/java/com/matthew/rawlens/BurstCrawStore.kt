@@ -169,10 +169,10 @@ internal object BurstCrawStore {
                         0, height, dst, false, cfa, bitDepth, CrawWriter.CODEC_DENSE
                     )
                     dst.flip()
-                    if (written == 0) CrawWriter.previewJpeg(
+                    if (written == 0) CrawWriter.previewPictures(
                         src, src.remaining(), width, plane.rowStride, 0, height, cfa, characteristics, frameJson,
                         when (exifOrientation) { 6 -> 90; 3 -> 180; 8 -> 270; else -> 0 }
-                    )?.let { CrawWriter.writeThumbnail(handle, relTs, it) }
+                    )?.let { CrawWriter.writeThumbnails(handle, relTs, it) }
                     CrawWriter.writeFrame(handle, dst, bytes, relTs, frameJson)
                     lastRel = relTs
                     written++
