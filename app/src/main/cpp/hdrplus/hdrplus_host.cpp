@@ -8,6 +8,7 @@
 #include "vulkan_pipeline_cache.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <utility>
 
@@ -70,6 +71,7 @@ const char* kAssetNames[kShaderCount] = {
     "hdrq_mismatch_norm", "hdrq_forward_dft", "hdrq_merge", "hdrq_deconvolute", "hdrq_backward_dft",
     "hdrq_border", "hdrq_accumulate", "hdrq_shift_table", "hdrp_blur16",
     "hdrp_correct_upsampling2", "hdrp_tile_diff2", "hdrq_merge2", "hdrq_warp_rgba_raw", "hdrq_warp_rgba2", "hdrq_region_mean2", "hdrq_forward_dft2", "hdrq_mismatch2",
+    "hdrq_forward_dft2_h",
 };
 
 const ProgramLayout kLayouts[kShaderCount] = {
@@ -80,6 +82,7 @@ const ProgramLayout kLayouts[kShaderCount] = {
     LAYOUT(MismatchNorm), LAYOUT(ForwardDft), LAYOUT(Merge), LAYOUT(Deconvolute), LAYOUT(BackwardDft),
     LAYOUT(Border), LAYOUT(FreqAccumulate), LAYOUT(ShiftTable), LAYOUT(Blur16),
     LAYOUT(TexAlign), LAYOUT(TexAlign), LAYOUT(Merge2), LAYOUT(WarpRgbaRaw), LAYOUT(WarpRgbaRaw), LAYOUT(RegionMean), LAYOUT(ForwardDft2), LAYOUT(Mismatch2),
+    LAYOUT(ForwardDft2),
 };
 
 bool find_memory_type(VkPhysicalDevice physical, std::uint32_t bits, VkMemoryPropertyFlags want,
@@ -96,6 +99,20 @@ bool find_memory_type(VkPhysicalDevice physical, std::uint32_t bits, VkMemoryPro
 }
 
 }  // namespace
+
+namespace {
+std::atomic<VkDeviceSize> gArenaLive{0};
+std::atomic<VkDeviceSize> gArenaPeak{0};
+}  // namespace
+
+void arena_note_alloc(VkDeviceSize bytes) noexcept {
+    const VkDeviceSize live = gArenaLive.fetch_add(bytes) + bytes;
+    VkDeviceSize peak = gArenaPeak.load();
+    while (live > peak && !gArenaPeak.compare_exchange_weak(peak, live)) {}
+}
+void arena_note_free(VkDeviceSize bytes) noexcept { gArenaLive.fetch_sub(bytes); }
+void arena_reset_peak() noexcept { gArenaPeak.store(gArenaLive.load()); }
+VkDeviceSize arena_peak_bytes() noexcept { return gArenaPeak.load(); }
 
 const char* shader_asset_name(Shader s) { return kAssetNames[static_cast<std::uint32_t>(s)]; }
 
@@ -140,6 +157,8 @@ GpuImage* RunArena::image(VkFormat format, std::uint32_t w, std::uint32_t h, std
         return nullptr;
     }
     vkBindImageMemory(device_, img.image, img.memory, 0);
+    img.allocBytes = req.size;
+    arena_note_alloc(req.size);
     VkImageViewCreateInfo vi{};
     vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     vi.image = img.image;
@@ -186,6 +205,8 @@ GpuBuffer* RunArena::buffer(VkDeviceSize bytes, std::string& err) {
         return nullptr;
     }
     vkBindBufferMemory(device_, buf.buffer, buf.memory, 0);
+    buf.allocBytes = req.size;
+    arena_note_alloc(req.size);
     buffers_.push_back(buf);
     return &buffers_.back();
 }
@@ -227,6 +248,8 @@ GpuBuffer* RunArena::staging(VkDeviceSize bytes, std::string& err) {
         vkDestroyBuffer(device_, buf.buffer, nullptr);
         return nullptr;
     }
+    buf.allocBytes = req.size;
+    arena_note_alloc(req.size);
     buffers_.push_back(buf);
     return &buffers_.back();
 }
@@ -261,12 +284,14 @@ void RunArena::reset() noexcept {
         if (img.view) vkDestroyImageView(device_, img.view, nullptr);
         if (img.image) vkDestroyImage(device_, img.image, nullptr);
         if (img.memory) vkFreeMemory(device_, img.memory, nullptr);
+        arena_note_free(img.allocBytes);
     }
     images_.clear();
     for (auto& buf : buffers_) {
         if (buf.mapped) vkUnmapMemory(device_, buf.memory);
         if (buf.buffer) vkDestroyBuffer(device_, buf.buffer, nullptr);
         if (buf.memory) vkFreeMemory(device_, buf.memory, nullptr);
+        arena_note_free(buf.allocBytes);
     }
     buffers_.clear();
 }

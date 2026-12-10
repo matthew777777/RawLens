@@ -100,8 +100,8 @@ class HdrPlusMerge(context: Context) {
         alignOnce: Boolean = true,
         /** Reference frame's key into the learned per-device noise model; null = burst estimate only. */
         noiseSource: RawNoiseModel.Source? = null,
-        /** Internal: true when [memoryPlan] already sized this call. */
-        budgetChecked: Boolean = false
+        /** Internal: the plan [memoryPlan] already made for this call (strip rows are sized after the decision). */
+        planned: MemoryPlan? = null
     ): UnpackedRawCfa? {
         try {
             require(frames.size in 2..MAX_NATIVE_FRAMES) {
@@ -124,8 +124,10 @@ class HdrPlusMerge(context: Context) {
                 Log.w(LOG_TAG, "HDR+ shader modules incomplete, aborting merge")
                 return null
             }
-            if (!budgetChecked) {
-                val plan = memoryPlan(width, height, frames.size, refIndex, settings)
+            var plan = planned
+            if (plan == null) {
+                plan = memoryPlan(width, height, frames.size, refIndex, settings,
+                    copiedShare = frames.count { borrowFrame(it) == null }.toDouble() / frames.size)
                     ?: return null
                 if (plan.window.first != 0 || plan.window.last != frames.lastIndex || plan.forceFast) {
                     return mergeWithinBudget(plan, frames, refIndex, settings, tileSize,
@@ -143,9 +145,14 @@ class HdrPlusMerge(context: Context) {
             // OOM past ~12 frames at 12MP). The finally below frees every
             // packed frame even when a later pack/meter/merge step throws.
             val packed = ArrayList<ByteBuffer>(frames.size)
+            // Zero-copy frames (views of camera / staged buffers): never freed here, see [borrowFrame].
+            val borrowed = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<ByteBuffer, Boolean>())
             var keptCount = 0
             val result = try {
-                frames.forEachIndexed { index, frame -> packed += packFrame(frame, index) }
+                frames.forEachIndexed { index, frame ->
+                    packed += borrowFrame(frame)?.also { borrowed += it } ?: packFrame(frame, index)
+                }
+                if (borrowed.isNotEmpty()) Log.i(LOG_TAG, "HDR+ ${borrowed.size}/${frames.size} frames read in place (no packed copy)")
                 val blacks = FloatArray(frames.size * 4)
                 val whites = FloatArray(frames.size)
                 frames.forEachIndexed { index, frame ->
@@ -172,12 +179,10 @@ class HdrPlusMerge(context: Context) {
                     blacks.copyInto(keptBlacks, keptPos * 4, srcPos * 4, srcPos * 4 + 4)
                     keptWhites[keptPos] = whites[srcPos]
                 }
-                val output = HdrPlusVulkan.allocBuffer(width.toLong() * height * Float.SIZE_BYTES)
-                    .order(ByteOrder.nativeOrder())
                 val packedAt: Long
-                val gpuMs: Double
+                var gpuMs = 0.0
                 val values: FloatArray
-                try {
+                run {
                     packedAt = System.nanoTime()
                     val frameStrengths = decision.frameStrengths?.toFloatArray()
                     require(frameStrengths == null || frameStrengths.size == keptPacked.size) {
@@ -194,19 +199,48 @@ class HdrPlusMerge(context: Context) {
                         }
                         FloatArray(list.size * cells) { i -> list[i / cells][i % cells] }
                     }
-                    gpuMs = HdrPlusVulkan.merge(
-                        handle, keptPacked, keptBlacks, keptWhites, decision.refIndex,
-                        IntArray(0), decision.strength, frameStrengths, flatMaps, tileSize, searchDistance,
-                        decision.highQuality, alignOnce, width, height, output
-                    )
-                    val inferredAt = System.nanoTime()
-                    values = FloatArray(width * height)
-                    output.asFloatBuffer().get(values)
-                    lastTimings = Timings(
-                        (packedAt - t) / 1_000_000, gpuMs, (System.nanoTime() - inferredAt) / 1_000_000
-                    )
-                } finally {
-                    runCatching { HdrPlusVulkan.freeBuffer(output) }
+                    val rows = plan.stripRows(width, height, keptPacked.size, decision.highQuality)
+                    val strips = HdrPlusStrips.windows(height, rows)
+                    if (strips.size == 1) {
+                        // The float[] is created natively after the merge's GPU memory is freed.
+                        values = HdrPlusVulkan.mergeToArray(
+                            handle, keptPacked, keptBlacks, keptWhites, decision.refIndex,
+                            IntArray(0), decision.strength, frameStrengths, flatMaps, tileSize, searchDistance,
+                            decision.highQuality, alignOnce, width, height
+                        )
+                        gpuMs = HdrPlusVulkan.lastGpuMs(handle)
+                    } else {
+                        // rawr-style strip merge: each window reads row slices of the same frames (no copies).
+                        Log.i(LOG_TAG, "HDR+ strip merge ${width}x$height: ${strips.size} windows of " +
+                            "${strips.joinToString(",") { "${it.y0}+${it.rows}" }} rows (memory budget)")
+                        var mw = 0
+                        var mh = 0
+                        if (flatMaps != null) {
+                            mw = (width + HdrPlusAutoTuning.MAP_BLOCK_PX - 1) / HdrPlusAutoTuning.MAP_BLOCK_PX
+                            mh = (height + HdrPlusAutoTuning.MAP_BLOCK_PX - 1) / HdrPlusAutoTuning.MAP_BLOCK_PX
+                        }
+                        values = FloatArray(width * height)
+                        for (w in strips) {
+                            val rowBytes = width * U16_BYTES.toInt()
+                            val slices = Array(keptPacked.size) { k ->
+                                val view = keptPacked[k].duplicate()
+                                view.limit((w.y0 + w.rows) * rowBytes)
+                                view.position(w.y0 * rowBytes)
+                                view.slice().order(ByteOrder.nativeOrder())
+                            }
+                            val stripMaps = flatMaps?.let {
+                                HdrPlusStrips.sliceMaps(it, keptPacked.size, mw, mh, w, HdrPlusAutoTuning.MAP_BLOCK_PX)
+                            }
+                            val part = HdrPlusVulkan.mergeToArray(
+                                handle, slices, keptBlacks, keptWhites, decision.refIndex,
+                                IntArray(0), decision.strength, frameStrengths, stripMaps, tileSize, searchDistance,
+                                decision.highQuality, alignOnce, width, w.rows
+                            )
+                            gpuMs += HdrPlusVulkan.lastGpuMs(handle)
+                            HdrPlusStrips.write(values, width, w, part)
+                        }
+                    }
+                    lastTimings = Timings((packedAt - t) / 1_000_000, gpuMs, 0)
                 }
                 val sensorCropX = first.layout.sensorOriginX + first.crop.left
                 val sensorCropY = first.layout.sensorOriginY + first.crop.top
@@ -225,7 +259,7 @@ class HdrPlusMerge(context: Context) {
                     values, first.crop, sensorCropX, sensorCropY
                 )
             } finally {
-                packed.forEach { runCatching { HdrPlusVulkan.freeBuffer(it) } }
+                packed.forEach { if (it !in borrowed) runCatching { HdrPlusVulkan.freeBuffer(it) } }
             }
             // Packed frames and the merge output are freed by the finally
             // above, so the balance check and done-sample below observe the
@@ -353,7 +387,9 @@ class HdrPlusMerge(context: Context) {
         fun black(i: Int) = FloatArray(4) { blacks[i * 4 + it] }
         val noise = if (!measureNoise) null else RawSceneNoise.fit(
             frames.indices.map { i -> RawSceneNoise.sample(packed[i], width, height, black(i), whites[i]) },
-            prior
+            prior,
+            // quantization floor for b (bright bursts: the fit's intercept is not measurable, see RawSceneNoise.fit)
+            (whites[0] - black(0).average()).let { r -> if (r > 0) 1.0 / (12.0 * r * r) else 0.0 }
         )
         val sigmas = if (noise == null) emptyList() else frames.indices.map { i ->
             RawSceneNoise.frameSigma(packed[i], width, height, black(i), ranges[i], noise)
@@ -396,6 +432,31 @@ class HdrPlusMerge(context: Context) {
      * Java heap). Row strides are honored; no normalization is applied
      * (black/white travel separately, exactly like the upstream ring views).
      */
+    /**
+     * The frame itself when it already is the packed u16 crop the merge reads (unpacked RAW16 with tight rows over
+     * the full width, the common case: Redmi 9 rowStride 8416 = 4208 x 2): a view from the crop's first row, no copy.
+     * Every frame stays held (camera or staged buffer) until the merge returns, and the merge and metering only read,
+     * so the 2 B/px copy per frame (~26 MB each at 13 MP) is dropped (PhotonCamera ESD4D reads its frames in place
+     * the same way). Null = pack a copy as before.
+     */
+    private fun borrowFrame(frame: FrameInput): ByteBuffer? {
+        val image = frame.image
+        if (image != null && PackedRawFormat.ofInt(image.format) != null) return null
+        val source = frame.pixels ?: image?.planes?.singleOrNull()?.buffer ?: return null
+        if (!source.isDirect) return null
+        val layout = frame.layout
+        val crop = frame.crop
+        val rowBytes = crop.width * U16_BYTES.toInt()
+        if (layout.pixelStride != U16_BYTES.toInt() || layout.rowStride != rowBytes || crop.left != 0) return null
+        val first = source.position() + crop.top * layout.rowStride
+        val end = first.toLong() + crop.height.toLong() * rowBytes
+        if (end > source.limit()) return null
+        val view = source.duplicate()
+        view.limit(end.toInt())
+        view.position(first)
+        return view.slice().order(ByteOrder.nativeOrder())
+    }
+
     private fun packFrame(frame: FrameInput, index: Int): ByteBuffer {
         val plane = frame.image?.planes?.single()
         val planeBuffer = frame.pixels ?: plane?.buffer
@@ -459,8 +520,29 @@ class HdrPlusMerge(context: Context) {
      * uploaded coordinates, while [RawNormalization.blackLevels] is in
      * sensor coordinates.
      */
-    /** Contiguous frame window (original indices) and path the memory budget allows. */
-    private data class MemoryPlan(val window: IntRange, val forceFast: Boolean)
+    /**
+     * Contiguous frame window (original indices) and path the memory budget allows. [budget] (null = unknown, no
+     * limit) sizes the strip windows once the auto decision has fixed the path and frame count.
+     */
+    data class MemoryPlan(
+        val window: IntRange, val forceFast: Boolean, val budget: Double? = null, val copiedShare: Double = 1.0
+    ) {
+        /** Peak bytes of a merge over [rows] of [height] rows (strips keep the full float output alive). */
+        fun bytes(width: Int, height: Int, rows: Int, frames: Int, hq: Boolean): Double {
+            val px = width.toDouble() * height
+            val frac = rows.toDouble() / height
+            return px * (frac * (NATIVE_FIXED_BYTES_PER_PX + if (hq) HQ_SCRATCH_BYTES_PER_PX else FAST_SCRATCH_BYTES_PER_PX) +
+                frames * PER_FRAME_BYTES_PER_PX * copiedShare +
+                (if (rows < height) STRIP_OUTPUT_BYTES_PER_PX else 0.0)) * MergeMemoryBudget.ESTIMATE_MARGIN
+        }
+
+        /** Window rows for the decided merge: the frame height when it fits whole (or the budget is unknown). */
+        fun stripRows(width: Int, height: Int, frames: Int, hq: Boolean): Int {
+            val b = budget ?: return height
+            return HdrPlusStrips.fitRows(height, b) { bytes(width, height, it, frames, hq) }
+                ?: minOf(height, HdrPlusStrips.MIN_ROWS)   // planned to fit at MIN_ROWS; best effort past that
+        }
+    }
 
     /**
      * Sizes the merge to what the device can hold right now. HDR+ has no
@@ -473,32 +555,34 @@ class HdrPlusMerge(context: Context) {
      * null (caller's HDR+ ERROR path) if even a 2-frame fast merge won't fit.
      */
     private fun memoryPlan(
-        width: Int, height: Int, frameCount: Int, refIndex: Int, settings: HdrPlusSettings
+        width: Int, height: Int, frameCount: Int, refIndex: Int, settings: HdrPlusSettings,
+        copiedShare: Double = 1.0
     ): MemoryPlan? {
-        val budget = MergeMemoryBudget.mergeRunHeadroomBytes(appContext)
+        val budget = MergeMemoryBudget.mergeRunHeadroomBytes(appContext)?.toDouble()
             ?: return MemoryPlan(0 until frameCount, false)
-        val px = width.toDouble() * height
+        val probe = MemoryPlan(0 until frameCount, false, budget, copiedShare)
+        // Smallest footprint of a path: whole frame, else the shortest strip window (rawr strip merge).
         fun bytes(n: Int, hq: Boolean): Double =
-            px * (FIXED_BYTES_PER_PX + n * PER_FRAME_BYTES_PER_PX +
-                (if (hq) HQ_SCRATCH_BYTES_PER_PX else FAST_SCRATCH_BYTES_PER_PX)) * MergeMemoryBudget.ESTIMATE_MARGIN
+            minOf(probe.bytes(width, height, height, n, hq),
+                probe.bytes(width, height, minOf(height, HdrPlusStrips.MIN_ROWS), n, hq))
         val wantsHq = if (settings.autoQuality) true else settings.highQuality
-        val hqFits = !wantsHq || bytes(frameCount, true) <= budget
-        if (hqFits) return MemoryPlan(0 until frameCount, false)
+        // The requested path at full count (Fast requests were never checked before: a short phone skipped nothing).
+        if (bytes(frameCount, wantsHq) <= budget) return probe
         // Fast at full count, else the largest count that fits.
         var n = frameCount
         while (n >= HdrPlusSettings.MIN_MERGE_FRAMES && bytes(n, false) > budget) n--
         val mb = MergeMemoryBudget::mb
         if (n < HdrPlusSettings.MIN_MERGE_FRAMES) {
             Log.e(LOG_TAG, "HDR+ skipped: ${width}x$height needs " +
-                "${mb(bytes(HdrPlusSettings.MIN_MERGE_FRAMES, false))}MB, budget ${mb(budget.toDouble())}MB " +
+                "${mb(bytes(HdrPlusSettings.MIN_MERGE_FRAMES, false))}MB, budget ${mb(budget)}MB " +
                 "(${MergeMemoryBudget.describeSystem(appContext)})")
             return null
         }
         val start = (refIndex - n / 2).coerceIn(0, frameCount - n)
-        Log.w(LOG_TAG, "HDR+ memory budget ${mb(budget.toDouble())}MB: " +
+        Log.w(LOG_TAG, "HDR+ memory budget ${mb(budget)}MB: " +
             "${if (wantsHq) "HQ->fast, " else ""}frames $frameCount->$n " +
             "(est ${mb(bytes(n, false))}MB, HQ x$frameCount would need ${mb(bytes(frameCount, true))}MB)")
-        return MemoryPlan(start until start + n, forceFast = wantsHq)
+        return MemoryPlan(start until start + n, forceFast = wantsHq, budget = budget, copiedShare = copiedShare)
     }
 
     /** Runs the budgeted merge and maps its decision back to the caller's indices. */
@@ -512,7 +596,7 @@ class HdrPlusMerge(context: Context) {
         val subSettings = if (plan.forceFast) settings.copy(highQuality = false, autoQuality = false)
         else settings
         val out = merge(sub, (refIndex - offset).coerceIn(sub.indices), subSettings, tileSize,
-            searchDistance, alignOnce, noiseSource, budgetChecked = true) ?: return null
+            searchDistance, alignOnce, noiseSource, planned = plan) ?: return null
         lastDecision = lastDecision?.let { d ->
             val outside = frames.indices.filter { it !in plan.window }
             d.copy(
@@ -540,15 +624,19 @@ class HdrPlusMerge(context: Context) {
         private const val U16_BYTES = 2L
         /** Upstream kMaxFrequencyFrames (align-store slots); spatial allows more. */
         const val MAX_NATIVE_FRAMES = 64
-        // Peak bytes per CFA pixel, from hdrplus_run.cpp allocations:
-        // fixed = native output 4 + Kotlin FloatArray 4 + download staging 4 + ref upload staging 2
-        //   + ref and companion R16 GPU slots 4 + companion frame staging 2 (inputs stream, see hdrplus_run.cpp);
-        // per frame = packed u16 copy 2;
-        // fast scratch = padded ref/comp 8 + aligned/blurs/accum/cfa 20 + pyramids/tmp ~4;
-        // HQ scratch = 3 RGBA32F half-res 12 + 3 double-width 24 + accum/cfa 8 + padded 8 + pyramids ~4.
-        private const val FIXED_BYTES_PER_PX = 20.0
+        // Peak bytes per CFA pixel of the merged window, measured (hdrplus_run.cpp arena peak log, Mac 194618
+        // 4080x3060 x8, 2026-12-09: Fast 40.3, HQ 50.6 B/px whole; 1152-row strip windows 41.5 / 53.1, padding):
+        // native fixed = ref + 2 companion R16 GPU slots 6 + 2 companion staging halves 4 (the float output downloads
+        //   into them; the float[] is created after the GPU memory is freed, [HdrPlusVulkan.mergeToArray]);
+        // per frame = packed u16 copy 2, only for frames not read in place ([borrowFrame], copiedShare);
+        // fast scratch = padded ref/comp 8 + aligned/blurs/accum 16 (cfa shares comp_blur) + pyramids/tmp ~6;
+        // HQ scratch = 2 RGBA32F half-res 8 (out shares aligned) + double-width spectra 16 (ref/aligned RGBA16F,
+        //   final RGBA32F) + accum 4 (cfa in place) + padded 8 + pyramids ~4.
+        // Strip merge: the full float[] output 4 stays alive across the windows.
+        private const val NATIVE_FIXED_BYTES_PER_PX = 10.0
         private const val PER_FRAME_BYTES_PER_PX = 2.0
-        private const val FAST_SCRATCH_BYTES_PER_PX = 32.0
-        private const val HQ_SCRATCH_BYTES_PER_PX = 56.0
+        private const val FAST_SCRATCH_BYTES_PER_PX = 31.5
+        private const val HQ_SCRATCH_BYTES_PER_PX = 43.0
+        private const val STRIP_OUTPUT_BYTES_PER_PX = 4.0
     }
 }
