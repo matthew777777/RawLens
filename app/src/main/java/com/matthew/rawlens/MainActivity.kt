@@ -4364,7 +4364,6 @@ class MainActivity : Activity() {
             .putInt(RawDenoiseSettings.KEY_LUMA_PCT, (settings.rawDenoise.luma * 100 + 0.5f).toInt())
             .putInt(RawDenoiseSettings.KEY_CHROMA_PCT, (settings.rawDenoise.chroma * 100 + 0.5f).toInt())
             .putString(RawDenoiseSettings.KEY_ENGINE, settings.rawDenoise.engine.name)
-            .putInt(RawDenoiseSettings.KEY_NETWORK_PCT, (settings.rawDenoise.networkStrength * 100 + 0.5f).toInt())
             .apply()
         return true
     }

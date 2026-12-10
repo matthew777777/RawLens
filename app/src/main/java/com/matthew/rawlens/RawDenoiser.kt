@@ -13,22 +13,19 @@ import java.nio.ByteOrder
  * User controls of the RAW denoiser. Strength is automatic (measured noise);
  * [texture] scales the fine luma grain and detail kept, 1 = automatic.
  * [luma] and [chroma] scale each part on its own: 1 = automatic, 0 = not denoised.
- * [engine] NETWORK runs the trained network on the NPU instead ([NetworkDenoiser]): it removes luma and
- * chroma noise together, [networkStrength] blends toward the original; without an NPU the classic one runs.
  */
 data class RawDenoiseSettings(
     val enabled: Boolean = false, val texture: Float = 1f, val luma: Float = 1f, val chroma: Float = 1f,
-    val engine: Engine = Engine.CLASSIC_V1, val networkStrength: Float = 1f
+    val engine: Engine = Engine.CLASSIC_V1
 ) {
-    init { require(texture.isFinite() && luma.isFinite() && chroma.isFinite() && networkStrength.isFinite()) }
+    init { require(texture.isFinite() && luma.isFinite() && chroma.isFinite()) }
     /** On, with something left to remove. */
-    val active: Boolean get() = enabled && (luma > 0f || chroma > 0f || engine == Engine.NETWORK && networkStrength > 0f)
-    fun bounded() = copy(texture = texture.coerceIn(0f, MAX_TEXTURE), luma = luma.coerceIn(0f, 1f), chroma = chroma.coerceIn(0f, 1f),
-        networkStrength = networkStrength.coerceIn(0f, 1f))
+    val active: Boolean get() = enabled && (luma > 0f || chroma > 0f)
+    fun bounded() = copy(texture = texture.coerceIn(0f, MAX_TEXTURE), luma = luma.coerceIn(0f, 1f), chroma = chroma.coerceIn(0f, 1f))
 
     /** CLASSIC_V1 = the classic denoiser as frozen v1: all removed luma comes back as film grain (no night coarse cut). */
     enum class Engine(val label: String) {
-        CLASSIC("Classic (GPU)"), CLASSIC_V1("Classic v1 (GPU, film grain)"), NETWORK("Network (NPU)")
+        CLASSIC("Classic (GPU)"), CLASSIC_V1("Classic v1 (GPU, film grain)")
     }
 
     /** What [luma] and [chroma] add up to; picking a mode turns the other part off. */
@@ -53,7 +50,6 @@ data class RawDenoiseSettings(
         const val KEY_LUMA_PCT = "raw_denoise_luma_pct"
         const val KEY_CHROMA_PCT = "raw_denoise_chroma_pct"
         const val KEY_ENGINE = "raw_denoise_engine"
-        const val KEY_NETWORK_PCT = "raw_denoise_network_pct"
         // Denoisers this one replaces: whoever had one of them on keeps denoising.
         private const val OLD_WAVELET_KEY = "wavelet_enabled"
         private const val OLD_AI_KEY = "ai_denoise_enabled"
@@ -64,8 +60,7 @@ data class RawDenoiseSettings(
             texture = prefs.getInt(KEY_TEXTURE_PCT, 100) / 100f,
             luma = prefs.getInt(KEY_LUMA_PCT, 100) / 100f,
             chroma = prefs.getInt(KEY_CHROMA_PCT, 100) / 100f,
-            engine = Engine.entries.firstOrNull { it.name == prefs.getString(KEY_ENGINE, null) } ?: Engine.CLASSIC_V1,
-            networkStrength = prefs.getInt(KEY_NETWORK_PCT, 100) / 100f
+            engine = Engine.entries.firstOrNull { it.name == prefs.getString(KEY_ENGINE, null) } ?: Engine.CLASSIC_V1
         ).bounded()
     }
 }
@@ -211,35 +206,12 @@ class RawDenoiser(context: Context) : Closeable {
                 Log.i(TAG, "RAW denoise skipped: no noise estimate for this frame")
                 return null
             }
-            if (bounded.engine == RawDenoiseSettings.Engine.NETWORK) {
-                val net = NetworkDenoiser.get(appContext)
-                if (net != null) {
-                    val plane = HdrPlusVulkan.allocBuffer(w.toLong() * h * 2).order(ByteOrder.nativeOrder())
-                    try {
-                        val stats = net.process(input, inputStride, plane, w, h, pattern.ordinal, black, normalization.whiteLevel,
-                            noise[0], noise[1], bounded.networkStrength)
-                        Log.i(TAG, "RAW denoise network ${w}x$h on ${net.device} a=${noise[0]} b=${noise[1]} " +
-                            "strength=${bounded.networkStrength} npu=${"%.0f".format(stats[0])}ms native=${"%.0f".format(stats[1])}ms " +
-                            "wall=${"%.0f".format((System.nanoTime() - start) / 1e6)}ms")
-                        return DenoisedRaw(
-                            plane, RawPlaneLayout(w, h, w * 2, 2, geometry.sensorOriginX, geometry.sensorOriginY),
-                            RawNormalization(normalization.sensorPattern, List(4) { PEDESTAL }, OUTPUT_WHITE),
-                            null, source, sourceLayout
-                        ) { HdrPlusVulkan.freeBuffer(plane) }
-                    } catch (failure: RuntimeException) {
-                        HdrPlusVulkan.freeBuffer(plane)
-                        Log.w(TAG, "RAW denoise network failed, using the classic denoiser", failure)
-                    }
-                } else {
-                    Log.i(TAG, "RAW denoise network unavailable (no NPU), using the classic denoiser")
-                }
-            }
             val gains = CaptureSharpeningSettings.collapseWhiteBalance(metadata.wbGains?.toFloatArray()) ?: run {
                 Log.i(TAG, "RAW denoise skipped: no white balance gains")
                 return null
             }
             val wb = floatArrayOf(gains[0] / gains[1], 1f, gains[2] / gains[1])
-            // Classic v1 (the default; also what Network falls back to): frozen-v1 grain, night coarse cut off
+            // Classic v1 (the default): frozen-v1 grain, night coarse cut off
             val v1Grain = bounded.engine != RawDenoiseSettings.Engine.CLASSIC
             // The result is read in place from the GPU's buffer; frames too large for one pass are copied out in strips.
             val mapped = LongArray(2)

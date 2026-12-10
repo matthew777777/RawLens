@@ -150,9 +150,6 @@ of Warsaw). The exact list is enforced by `checkThirdPartyLicenses`.
 
 ## Models
 
-- `assets/models/pmrid.bin`: RawLens's own INT8 PMRID-style raw denoiser (architecture after
-  Wang et al. 2020, MegEngine/PMRID, Apache-2.0; no upstream weights). It was trained with
-  `tools/raw-denoise/pmrid` on the maintainer's own photographs and exported by `export_nnapi.py`.
 - `tools/portrait-models/*.tflite` (Depth Anything V2 Small, Apache-2.0; MiDaS, MIT; MediaPipe
   selfie segmentation, Apache-2.0) are research files and are **not** packaged in release
   builds while Portrait is hidden. Before shipping them, add `index.json` entries and keep the

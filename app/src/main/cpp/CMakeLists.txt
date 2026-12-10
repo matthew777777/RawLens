@@ -285,10 +285,9 @@ target_link_options(rawLensNoise PRIVATE "-Wl,-z,max-page-size=16384")
 find_library(RAWDN_VULKAN_LIB vulkan REQUIRED)
 find_library(RAWDN_LOG_LIB log REQUIRED)
 find_library(RAWDN_ANDROID_LIB android REQUIRED)
-# Same library: the network denoiser (INT8 NNAPI graph from assets models/pmrid.bin, tools/raw-denoise/pmrid/export_nnapi.py).
-add_library(rawLensRawDn SHARED rawdn/rawdn.cpp rawdn/rawdn_jni.cpp pmrid/pmrid_nnapi.cpp pmrid/pmrid_jni.cpp)
+add_library(rawLensRawDn SHARED rawdn/rawdn.cpp rawdn/rawdn_jni.cpp)
 target_compile_options(rawLensRawDn PRIVATE -O2 -Wall -Wextra -Werror=return-type)
-target_link_libraries(rawLensRawDn PRIVATE ${RAWDN_VULKAN_LIB} ${RAWDN_LOG_LIB} ${RAWDN_ANDROID_LIB} neuralnetworks)
+target_link_libraries(rawLensRawDn PRIVATE ${RAWDN_VULKAN_LIB} ${RAWDN_LOG_LIB} ${RAWDN_ANDROID_LIB})
 set_target_properties(rawLensRawDn PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_link_options(rawLensRawDn PRIVATE "-Wl,-z,max-page-size=16384")
 
