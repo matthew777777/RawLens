@@ -76,6 +76,7 @@ build_photon_align() {
     local g="$WORK/gen-photon_align"
     "$g" -g alignburst_base_f16 -f alignburst_base_f16 -o "$out" -e static_library,h target=$t
     "$g" -g alignburst_f16 -f alignburst_f16_global -o "$out" -e static_library,h target=$t coarse_prior=256
+    "$g" -g alignburst_f16 -f alignburst_f16_l0 -o "$out" -e static_library,h target=$t export_l0=true
     "$g" -g alignflow_base -f alignflow_base -o "$out" -e static_library,h target=$t
     "$g" -g alignflow_f16 -f alignflow_f16 -o "$out" -e static_library,h target=$t
     "$g" -r halide_runtime_photon_align -o "$out" -e static_library target=arm-64-android
