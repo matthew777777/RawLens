@@ -53,12 +53,13 @@ internal object CrawWriter {
      * Camera2 color-filter arrangement (0..3).
      * [bitDepth] comes from SENSOR_INFO_WHITE_LEVEL ([bitDepthFor]); a sample
      * above it falls back to 16-bit coding, so encoding stays lossless.
+     * [noise] is for [CODEC_LIVE_VL] only; without it that codec is lossless too.
      */
     fun encodeFrame(
         source: ByteBuffer, size: Int, width: Int, height: Int, stride: Int,
         cropTop: Int, cropHeight: Int, destination: ByteBuffer,
         bin: Boolean, cfa: Int, bitDepth: Int = 16, codec: Int = CODEC_FAST,
-        binRgb: Boolean = true
+        binRgb: Boolean = true, noise: CrawNoiseTracker.Frame? = null
     ): Int {
         checkFrameGeometry(width, height, cropTop, cropHeight, bin, cfa)
         require(source.isDirect && destination.isDirect) {
@@ -70,10 +71,12 @@ internal object CrawWriter {
             containerEncodeFrame(
                 source, source.position(), size, width, height, stride,
                 cropTop, cropHeight, bin, binRgb, cfa, bitDepth.coerceIn(1, 16), codec,
-                destination, dstOffset, destination.remaining()
+                destination, dstOffset, destination.remaining(), noise?.native
             )
         } catch (e: UnsatisfiedLinkError) {
             throw IllegalStateException("CRAW encoder missing", e)
+        } finally {
+            noise?.finish()
         }
         if (written < 0) throw IllegalStateException("encodeFrame failed: code=$written")
         destination.position(dstOffset + written)
@@ -112,8 +115,8 @@ internal object CrawWriter {
     const val CODEC_LIVE_V1 = 2
     /** CRAW Compact — Offline: far too slow for recording. */
     private const val CODEC_COMPACT = 4
-    /** CRAW Live VL: lossy, and needs a measured noise model the recorder does not supply. */
-    private const val CODEC_LIVE_VL = 6
+    /** CRAW Live VL: visually lossless; rounding follows the noise model of [CrawNoiseTracker]. */
+    const val CODEC_LIVE_VL = 6
 
     /** ID to display name for every codec of the vendored library (craw::kCodecs). */
     private val codecs: Map<Int, String> by lazy {
@@ -125,7 +128,7 @@ internal object CrawWriter {
      * added by tools/sync_craw.sh appears here unless it is excluded above.
      */
     val recordingCodecs: List<Int> by lazy {
-        (codecs.keys - CODEC_COMPACT - CODEC_LIVE_VL).sortedWith(compareBy({ it != CODEC_LIVE }, { it }))
+        (codecs.keys - CODEC_COMPACT).sortedWith(compareBy({ it != CODEC_LIVE }, { it }))
     }
 
     fun normalizeCodec(stored: Int): Int = if (stored in recordingCodecs) stored else CODEC_LIVE
@@ -296,7 +299,7 @@ internal object CrawWriter {
         src: ByteBuffer, srcOffset: Int, size: Int,
         w: Int, h: Int, stride: Int, cropTop: Int, cropHeight: Int,
         bin: Boolean, binRgb: Boolean, cfa: Int, bitDepth: Int, codec: Int,
-        dst: ByteBuffer, dstOffset: Int, dstCapacity: Int
+        dst: ByteBuffer, dstOffset: Int, dstCapacity: Int, noise: DoubleArray?
     ): Int
 
     external fun containerWriteFrame(

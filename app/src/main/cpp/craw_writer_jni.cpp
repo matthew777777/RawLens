@@ -569,6 +569,34 @@ void pinToFastCores() {
     if (count > 0 && count < n) sched_setaffinity(0, sizeof set, &set);
 }
 
+// Codec 6 rounding for this frame. noise is CrawNoiseTracker.Frame.native:
+// black, white, gain, readVar, capGain, capReadVar, measure; out: ok, gain, readVar.
+// Negative = unknown; without a model the frame stays lossless.
+void applyNoise(JNIEnv* env, jdoubleArray noise, const uint16_t* raw, size_t stride, craw::FrameDesc& desc) {
+    if (!noise || env->GetArrayLength(noise) != 10) return;
+    double v[10];
+    env->GetDoubleArrayRegion(noise, 0, 10, v);
+    const double black = v[0];
+    const auto white = static_cast<uint16_t>(std::clamp(v[1], 1.0, double((1u << desc.bitDepth) - 1)));
+    craw::NoiseModel model{v[2], v[3]};
+    if (v[6] > 0) {
+        craw::NoiseModel seen;
+        if (craw::estimateNoise(raw, stride, desc, black, white, seen)) {
+            v[7] = 1;
+            v[8] = seen.gain;
+            v[9] = seen.readVar;
+            env->SetDoubleArrayRegion(noise, 7, 3, v + 7);
+            // Rises are smoothed by the tracker; a first or lower one applies now.
+            model = model.gain < 0 ? seen
+                                   : craw::NoiseModel{std::min(model.gain, seen.gain), std::min(model.readVar, seen.readVar)};
+        }
+    }
+    if (model.gain < 0 || model.readVar < 0) return;
+    if (v[4] >= 0) model.gain = std::min(model.gain, v[4]);
+    if (v[5] >= 0) model.readVar = std::min(model.readVar, v[5]);
+    craw::setNoiseSteps(desc, model, black, white);
+}
+
 bool listedCodec(jint id) {
     for (const craw::CodecInfo& c : craw::kCodecs)
         if (c.id == id) return true;
@@ -629,7 +657,7 @@ JNIEXPORT jint JNICALL
 Java_com_matthew_rawlens_CrawWriter_containerEncodeFrame(
     JNIEnv* env, jobject, jobject src, jint srcOffset, jint size, jint w, jint h, jint stride,
     jint cropTop, jint cropHeight, jboolean bin, jboolean binRgbMode, jint cfa, jint bitDepth, jint codec, jobject dst,
-    jint dstOffset, jint dstCapacity) {
+    jint dstOffset, jint dstCapacity, jdoubleArray noise) {
     const auto* s = static_cast<const uint8_t*>(env->GetDirectBufferAddress(src));
     auto* d = static_cast<uint8_t*>(env->GetDirectBufferAddress(dst));
     if (!s || !d || size < 0 || stride % 2 || stride < w * 2) return -2;
@@ -671,6 +699,7 @@ Java_com_matthew_rawlens_CrawWriter_containerEncodeFrame(
             raw = reinterpret_cast<const uint16_t*>(base);
             rawStride = static_cast<size_t>(stride / 2);
         }
+        if (desc.codec == 6) applyNoise(env, noise, raw, rawStride, desc);
         uint8_t* out = d + dstOffset;
         const auto capacity = static_cast<size_t>(std::max<jint>(dstCapacity, 0));
         size_t bytes;

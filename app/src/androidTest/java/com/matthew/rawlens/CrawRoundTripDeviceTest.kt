@@ -234,7 +234,7 @@ class CrawRoundTripDeviceTest {
 
     @Test fun everyRecordingCodecIsListedAndLossless() {
         assumeTrue("craw libraries unavailable", CrawWriter.available && CrawReader.available)
-        assertEquals(listOf(3, 1, 2, 5), CrawWriter.recordingCodecs)
+        assertEquals(listOf(3, 1, 2, 5, 6), CrawWriter.recordingCodecs)
         assertEquals("CRAW Dense", CrawWriter.codecDisplayName(5))
         assertEquals(CrawWriter.CODEC_LIVE, CrawWriter.normalizeCodec(4))
         val width = 1024
@@ -263,6 +263,46 @@ class CrawRoundTripDeviceTest {
                 assertArrayEquals("codec $codec RGB cfa $cfa", binReference(shorts, width, height, cfa),
                     encodeDecodeBinned(src, width, height, cfa, codec = codec))
             }
+        }
+    }
+
+    /** CRAW Live VL: measures the noise, then stays within half a rounding step of every sample. */
+    @Test fun liveVlFollowsMeasuredNoise() {
+        assumeTrue("craw libraries unavailable", CrawWriter.available && CrawReader.available)
+        val width = 2048
+        val height = 1536
+        val src = syntheticFrame(width, height, 10, 3)  // noise sigma 4, as at a high ISO
+        val shorts = ShortArray(width * height).also { src.duplicate().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(it) }
+        val tracker = CrawNoiseTracker(64.0, 1023)
+        val file = File(context.cacheDir, "craw-vl.craw").apply { delete() }
+        val handle = CrawWriter.open(file.absolutePath, "{}")
+        val dst = ByteBuffer.allocateDirect(CrawFormat.payloadBound(width, height))
+        val sizes = (0 until 2).map { i ->
+            dst.clear()
+            val noise = tracker.next(i * 100_000_000L, 8000, null)
+            val n = CrawWriter.encodeFrame(src, src.capacity(), width, height, width * 2, 0, height, dst, false, 0, 10,
+                CrawWriter.CODEC_LIVE_VL, noise = noise)
+            dst.flip()
+            CrawWriter.writeFrame(handle, dst, n, i + 1L, "{}")
+            n
+        }
+        CrawWriter.close(handle)
+        dst.clear()
+        val exact = CrawWriter.encodeFrame(src, src.capacity(), width, height, width * 2, 0, height, dst, false, 0, 10, CrawWriter.CODEC_LIVE)
+        assertTrue("sizes $sizes vs lossless $exact", sizes.all { it < exact * 0.8 })
+        val reader = CrawReader.open(file.absolutePath)
+        try {
+            val out = ByteBuffer.allocateDirect(width * height * 2).order(ByteOrder.LITTLE_ENDIAN)
+            for (ts in CrawReader.frameTimestamps(reader)!!) {
+                out.clear()
+                CrawReader.decodeFrame(reader, ts, out)
+                var worst = 0
+                for (i in shorts.indices) worst = maxOf(worst, kotlin.math.abs(out.getShort(i * 2) - shorts[i]))
+                assertTrue("error $worst", worst in 1..3)
+            }
+        } finally {
+            CrawReader.closeReader(reader)
+            file.delete()
         }
     }
 
