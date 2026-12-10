@@ -27,12 +27,17 @@ internal object LensShadingStrength {
 
     /** True when the HAL map is not used unchanged (DngCreator would write it verbatim). */
     val modified: Boolean get() = strength != 1f ||
-        LensShadingAuto.currentCamera?.let(LensShadingAuto::preShaded) == true
+        LensShadingAuto.currentLens?.let(LensShadingAuto::preShaded) == true
 
     /** In-place: Camera2 gain factors raised to [strength] (kept >= 1 for >= 1 inputs). */
     fun apply(gains: FloatArray): FloatArray {
-        // Auto: the open camera delivers pre-shaded RAW (LensShadingAuto) -> no map at any site.
-        LensShadingAuto.currentCamera?.let { if (LensShadingAuto.preShaded(it)) { gains.fill(1f); return gains } }
+        // Auto: the open lens delivers pre-shaded RAW (LensShadingAuto) -> no map at any site.
+        LensShadingAuto.currentLens?.let { if (LensShadingAuto.preShaded(it)) { gains.fill(1f); return gains } }
+        return scale(gains)
+    }
+
+    /** [strength] only, for a frame whose own lens was already checked (it may not be the open one). */
+    fun scale(gains: FloatArray): FloatArray {
         val s = strength
         if (s == 1f) return gains
         for (i in gains.indices) {

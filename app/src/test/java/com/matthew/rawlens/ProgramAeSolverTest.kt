@@ -198,6 +198,14 @@ class ProgramAeSolverTest {
     }
 
     @Test
+    fun newLensStartsWithoutLimits() {
+        val fresh = ProgramAeProfile.NEW_LENS
+        assertEquals(0, fresh.isoMax)
+        assertEquals(0L, fresh.shutterMaxNanos)
+        assertEquals(ProgramAeProfile.fromLegacy(1f, 0, 0L, true), fresh)
+    }
+
+    @Test
     fun legacyMigrationSeedsPerLensProfile() {
         val migrated = ProgramAeProfile.fromLegacy(1f, 1600, 33_000_000L, true)
         assertEquals(0.5f, migrated.balance, 0.02f)

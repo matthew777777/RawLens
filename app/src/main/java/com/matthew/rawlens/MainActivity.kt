@@ -628,6 +628,11 @@ class MainActivity : Activity() {
             { zslStatus ->
                 rawZslStatus = zslStatus
                 runOnUiThread {
+                    // A merge's end message is dropped when the camera restarts (lens switch) as it finishes:
+                    // the controller's own count is the truth for the pill.
+                    if (zslStatus.mergesInFlight == 0 && ::statusPill.isInitialized && statusPill.mergeRunning) {
+                        statusPill.clearMerges()
+                    }
                     refreshZslPill()
                     refreshCaptureFormatControl()
                     updateQuickControls()
@@ -997,6 +1002,16 @@ class MainActivity : Activity() {
             setOnClickListener {
                 if (mfsrSettings.isOn(MfsrEngine.LKR)) cycleLkrHdr()
                 else setStatus("HDR works with LK-R • turn LK-R on")
+            }
+        }
+        findViewById<QuickControlTileView>(R.id.cropQuick).apply {
+            showsChoice = true
+            setOnClickListener { cycleOutputCrop() }
+        }
+        findViewById<View>(R.id.fullSizeMergeQuick).setOnClickListener {
+            if (!mfsrSettings.isOn(MfsrEngine.LKR)) setStatus("50 MP merge works with LK-R • turn LK-R on")
+            else if (applyMfsrSettings(mfsrSettings.copy(lkrFullSizeMerge = !mfsrSettings.lkrFullSizeMerge))) {
+                setStatus(if (mfsrSettings.lkrFullSizeMerge) "50 MP: MERGE" else "50 MP: SINGLE PHOTO")
             }
         }
         lkrQuick.setOnLongClickListener { tile ->
@@ -4430,12 +4445,16 @@ class MainActivity : Activity() {
         lensPreferences().edit().putLong(KEY_SHUTTER_PRIORITY_NANOS, nanos).apply()
     }
 
-    /** Per-lens PROGRAM profile with one-time migration from legacy global keys. */
+    /**
+     * Per-lens PROGRAM profile. The old app-wide keys seed only the very first lens; later ones start from
+     * defaults, never from what was last set on another lens.
+     */
     internal fun programProfile(): ProgramAeProfile {
         val lensId = activeProfileLensId()
         if (lensId != null && programAeProfileStore.hasProfile(lensId)) {
             return programAeProfileStore.get(lensId)
         }
+        if (!programAeProfileStore.isEmpty()) return ProgramAeProfile.NEW_LENS
         val legacy = dynamicExposureSettings()
         val migrated = ProgramAeProfile.fromLegacy(
             legacy.balance, legacy.isoLimit, legacy.shutterLimitNanos, legacy.useAutoSafeShutter
@@ -4447,13 +4466,6 @@ class MainActivity : Activity() {
     internal fun saveProgramProfile(profile: ProgramAeProfile) {
         val validated = profile.validated()
         activeProfileLensId()?.let { programAeProfileStore.save(it, validated) }
-        // Keep legacy globals in sync so older builds / debug tooling still see ceilings.
-        lensPreferences().edit()
-            .putFloat(KEY_DYNAMIC_EXPOSURE_BALANCE, ProgramAeProfile.balanceToMultiplier(validated.balance))
-            .putInt(KEY_DYNAMIC_EXPOSURE_ISO_LIMIT, validated.isoMax)
-            .putLong(KEY_DYNAMIC_EXPOSURE_SHUTTER_LIMIT, validated.shutterMaxNanos)
-            .putBoolean(KEY_DYNAMIC_EXPOSURE_AUTO_SHUTTER, validated.useAutoSafeShutter)
-            .apply()
         controller.setProgramAeProfile(validated)
         updateProgramChipStates()
         // The quick panel may be open above the editor dialog: refresh it now so tiles
@@ -5200,6 +5212,27 @@ class MainActivity : Activity() {
             contentDescription = if (lkrOn) "LK-R HDR: ${hdrMode.label}. Tap to change."
                 else "LK-R HDR: needs LK-R. Turn LK-R on to use HDR."
         }
+        findViewById<TextView>(R.id.fullSizeMergeQuick).apply {
+            val lkrOn = mfsrSettings.isOn(MfsrEngine.LKR)
+            val merge = lkrOn && mfsrSettings.lkrFullSizeMerge
+            setTextIfChanged(if (merge) "50 MP\nMERGE" else "50 MP\nSINGLE")
+            setQuickTileState(this, merge)
+            alpha = if (lkrOn) 1f else 0.5f
+            visibility = if (isVideoMode) View.GONE else View.VISIBLE
+            contentDescription = if (lkrOn) "50 MP lenses: ${if (merge) "merge several photos" else "one photo"}. Tap to change."
+                else "50 MP merge: needs LK-R. Turn LK-R on to use it."
+        }
+        findViewById<TextView>(R.id.cropQuick).apply {
+            val c = controllerIfReady
+            val choices = c?.outputCropChoices().orEmpty()
+            val mm = if (choices.isEmpty()) 0 else c?.outputCropMm() ?: 0
+            setTextIfChanged(if (mm > 0) "CROP\n${mm}mm" else "CROP\nOFF")
+            setQuickTileState(this, mm > 0)
+            alpha = if (choices.isNotEmpty()) 1f else 0.5f
+            visibility = if (isVideoMode) View.GONE else View.VISIBLE
+            contentDescription = if (choices.isEmpty()) "Crop mode: not available on this lens."
+                else "Crop mode ${if (mm > 0) "$mm millimetre" else "off"}. Tap to change."
+        }
         updateLkrZoomChip()
         setQuickTileState(hdrPlus, hdrPlusSettings.enabled)
         setQuickTileState(ettr, ettrEnabled)
@@ -5403,4 +5436,19 @@ class MainActivity : Activity() {
         const val MAX_RAW_ZSL_FRAMES = 59
         const val DEFAULT_RAW_ZSL_FRAME_COUNT = 16
     }
+}
+
+/** Crop-mode tile: Off -> each longer focal length this lens offers -> Off. Saved per lens. */
+internal fun MainActivity.cycleOutputCrop() {
+    val c = controllerIfReady ?: return
+    val choices = c.outputCropChoices()
+    if (choices.isEmpty()) {
+        setStatus("CROP • NOT ON THIS LENS")
+        return
+    }
+    val all = listOf(0) + choices
+    val next = all[(all.indexOf(c.outputCropMm()) + 1) % all.size]
+    c.setOutputCropMm(next)
+    setStatus(if (next > 0) "CROP ${next}mm" else "CROP OFF")
+    updateQuickControls()
 }

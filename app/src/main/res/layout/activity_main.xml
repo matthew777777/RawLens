@@ -444,6 +444,7 @@
             <LinearLayout android:id="@+id/photoToneQuickRow" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="3dp" android:orientation="horizontal" android:baselineAligned="false">
                 <com.matthew.rawlens.QuickControlTileView android:id="@+id/hdrQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="HDR\nOFF" />
                 <com.matthew.rawlens.QuickControlTileView android:id="@+id/dLightingQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="D-LIGHTING\nOFF" />
+                <com.matthew.rawlens.QuickControlTileView android:id="@+id/fullSizeMergeQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="50 MP\nMERGE" />
             </LinearLayout>
             <LinearLayout android:id="@+id/photoCaptureQuickRow" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="3dp" android:orientation="horizontal" android:baselineAligned="false">
                 <com.matthew.rawlens.QuickControlTileView android:id="@+id/formatQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="FORMAT\nJPEG" />
@@ -481,6 +482,7 @@
                 <com.matthew.rawlens.QuickControlTileView android:id="@+id/aeMeteringQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="AE METER\nAUTO" />
                 <com.matthew.rawlens.QuickControlTileView android:id="@+id/resetTargetsQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="AF / AE\nRESET" />
                 <com.matthew.rawlens.QuickControlTileView android:id="@+id/vfEngineButton" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="RAW VF\nAUTO" />
+                <com.matthew.rawlens.QuickControlTileView android:id="@+id/cropQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="CROP\nOFF" />
             </LinearLayout>
         </LinearLayout>
     </ScrollView>

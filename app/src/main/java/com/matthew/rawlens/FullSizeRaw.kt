@@ -43,6 +43,13 @@ internal object FullSizeRaw {
             quadBayer = block == 2)
     }
 
+    /** Native buffer of [bytes]; free with [free]. */
+    @Throws(IOException::class)
+    fun allocate(bytes: Long): ByteBuffer {
+        library
+        return nativeAllocate(bytes) ?: throw IOException("RAW buffer allocation failed")
+    }
+
     fun free(view: RawImageView) {
         view.buffer?.let(::nativeFree)
     }
@@ -56,5 +63,6 @@ internal object FullSizeRaw {
 
     @JvmStatic private external fun nativeCopy(buffer: android.hardware.HardwareBuffer, width: Int, height: Int, block: Int, order: Int): ByteBuffer?
     @JvmStatic private external fun nativeCopyRaw10(plane: ByteBuffer, rowStride: Int, width: Int, height: Int, block: Int, order: Int): ByteBuffer?
+    @JvmStatic private external fun nativeAllocate(bytes: Long): ByteBuffer?
     @JvmStatic private external fun nativeFree(buffer: ByteBuffer)
 }

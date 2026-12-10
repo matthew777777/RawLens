@@ -135,6 +135,18 @@ extern "C" JNIEXPORT jobject JNICALL Java_com_matthew_rawlens_FullSizeRaw_native
     return result;
 }
 
+// Empty buffer for a still read back from storage (allocateDirect would take Java heap). Freed with nativeFree.
+extern "C" JNIEXPORT jobject JNICALL Java_com_matthew_rawlens_FullSizeRaw_nativeAllocate(JNIEnv* env, jclass, jlong bytes) {
+    void* out = bytes > 0 && bytes <= jlong(INT32_MAX) ? std::malloc(size_t(bytes)) : nullptr;
+    if (!out) {
+        fail(env, "Full-size RAW: not enough memory");
+        return nullptr;
+    }
+    jobject result = env->NewDirectByteBuffer(out, bytes);
+    if (!result) std::free(out);
+    return result;
+}
+
 extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_FullSizeRaw_nativeFree(JNIEnv* env, jclass, jobject buffer) {
     if (buffer) std::free(env->GetDirectBufferAddress(buffer));
 }

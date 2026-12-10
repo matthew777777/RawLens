@@ -229,6 +229,15 @@ internal fun MainActivity.showMergeSettings(p: SettingsPage) {
             }
         })
         content.addView(sectionDesc("Lenses whose RAW is a Quad (2x2) or 4x4 colour mosaic, such as in-sensor crop zooms: LK-R fits the sensor's own samples instead of a converted Bayer copy (fewer stripes and false colour). Off merges the converted copy. No effect on normal Bayer lenses."))
+        content.addView(settingsCheck("Merge 50 MP photos", mfsrSettings.lkrFullSizeMerge).apply {
+            setOnCheckedChangeListener { _, checked ->
+                if (checked != mfsrSettings.lkrFullSizeMerge &&
+                    !applyMfsrSettings(mfsrSettings.copy(lkrFullSizeMerge = checked))) {
+                    isChecked = mfsrSettings.lkrFullSizeMerge
+                }
+            }
+        })
+        content.addView(sectionDesc("Full-size lenses with LK-R on: takes several photos and merges them in the background, so you can keep shooting while earlier ones finish. Off takes one 50 MP photo and saves it straight away, with more noise."))
         content.addView(settingsButton("Exposure bracketing (HDR)").apply {
             fun refresh() { text = "Exposure bracketing (HDR): ${mfsrSettings.lkrHdr.label}" }
             refresh()
