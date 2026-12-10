@@ -693,10 +693,24 @@ struct Context {
 Context* g = nullptr;
 // Guarded by vkMutex; recorder owns shared pipelines until its take drains.
 static bool recordSessionActive = false;
+// The viewfinder and the recorder each keep their own device, because a queue's
+// global priority is fixed when the device is created: the viewfinder runs at
+// HIGH (it must overtake merge compute), the recorder at the default. A 4K take
+// keeps the GPU busy for most of every frame, and at HIGH it starved the system
+// UI renderer and the take monitor for 10+ s at a time (Mali-G615, 2026-12-10).
+// [g] is the active role's context; this is the other one. Guarded by vkMutex.
+static Context* parkedCtx = nullptr;
 
 // Pipeline-cache file set from Kotlin (VulkanPipelineCache). Static: the
 // Context is deleted + recreated across reinit, but the path persists.
 static std::string gPipelineCachePath;
+
+// Each role keeps its own cache file: every device saves only the pipelines it
+// compiled itself, so one shared file would lose the other role's (the recorder's
+// take ~7 s to compile from nothing on a Mali-G615).
+static std::string pipelineCachePathFor(bool record) {
+    return record && !gPipelineCachePath.empty() ? gPipelineCachePath + ".record" : gPipelineCachePath;
+}
 
 // Lazily creates ctx->pipelineCache, warming it from the file when one is
 // set. The result (possibly null; null means "no cache") is the cache

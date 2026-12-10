@@ -14,6 +14,7 @@ internal fun MainActivity.setEncodedVideoMode(enabled: Boolean) {
     encodedVideoEnabled = enabled
     lensPreferences().edit().putBoolean(MainActivity.KEY_ENCODED_VIDEO, enabled).apply()
     if (isVideoMode) {
+        if (enabled) RecordPipelinePrewarm.start(applicationContext)
         findViewById<CameraGuideOverlay>(R.id.guideOverlay).videoCrop = if (enabled) encodedVideoCrop() else videoCrop
         refreshCaptureFormatControl()
         refreshVideoSensorInfo()

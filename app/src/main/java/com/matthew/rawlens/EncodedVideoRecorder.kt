@@ -88,6 +88,8 @@ class EncodedVideoRecorder internal constructor(
     private val appContext: Context,
     /** Redmi DCG14 root lease handed over from the preview; released at teardown. */
     private val lapisLease: LapisRecordingLease? = null,
+    /** The viewfinder's running session, recorded from as it is when it fits the take; closed at teardown. */
+    private var liveSession: LiveVideoSession? = null,
 ) {
     /** Optional location frozen by the caller when the take starts. */
     var captureGps: GpsLocation? = null
@@ -182,6 +184,29 @@ class EncodedVideoRecorder internal constructor(
      * writes on the UI thread, the camera thread reads per frame.
      */
     @Volatile var exposureEv: Float = 0f
+
+    /**
+     * Scene meter settings for [VideoAutoBrightness] (null = off): the take gets
+     * the brightness the viewfinder showed. Log takes ignore it (the footage is
+     * graded later) and manual exposure pauses it. Set before [start].
+     */
+    internal var autoBrightness: AdaptiveExposureTuning? = null
+    private var brightness: VideoAutoBrightness? = null
+    private var brightnessWorkspace: AdaptiveDevelopmentExposure.Workspace? = null
+    private var brightnessLens: LensShadingModel? = null
+    private var brightnessLogs = 0
+    /** [exposureEv] plus the auto brightness of the frame being submitted. Camera thread. */
+    private var frameExposureEv = 0f
+
+    /**
+     * Called once during [stop], as soon as the camera and the GPU are free and
+     * while the file is still being finished, so the viewfinder can come back
+     * early. Not called for stabilized takes (the warp needs the GPU next).
+     */
+    internal var onCameraReleased: (() -> Unit)? = null
+    /** True when this take records from the handed-over viewfinder session. */
+    internal var usesLiveSession = false
+        private set
 
     /** User grade saturation (1 = neutral), folded into the CCM per frame; live. */
     @Volatile var saturation: Float = VfVideoGrade.DEFAULT_SATURATION
@@ -714,6 +739,10 @@ class EncodedVideoRecorder internal constructor(
             check(retainedWriterJobs.isEmpty()) { "Previous encoder writer GPU work remains incomplete" }
         }
         resetTakeState(output)
+        // ~100 ms of AudioRecord + AAC setup, independent of the rest: run it alongside.
+        audioStarter = Thread({
+            try { startAudio() } catch (e: Exception) { audioStartFailure = e }
+        }, "EncodedVideoAudioStart").apply { start() }
         val geometry = resolveGeometry()
         // Never encode wider than the sensor crop. A crop narrower than the
         // request (8 MP ultrawide 3264x1836 vs 4K) has no detail to fill it
@@ -727,7 +756,7 @@ class EncodedVideoRecorder internal constructor(
                 Log.i(TAG, "encode ${width}w > crop ${geometry.crop.width}w; capped to ${it.width}w")
                 width = it.width
             }
-        VfVulkan.setRecordSessionNative(true)
+        VfVulkan.setRecordSessionNative(true, keepPipelines = sessionRecordLut == null)
         gpuSessionPinned = true
         initGpuStages(geometry.crop, geometry.preferMhc)
         startEncoder()
@@ -786,6 +815,9 @@ class EncodedVideoRecorder internal constructor(
         cycleMsMax = 0f; cycleOverBudget.set(0)
         headDropped.set(0); previewCount.set(0); previewSkipped.set(0)
         previewEnabled = false; previewErrorLogged = false
+        gridIndex = -1L
+        audioStartFailure = null
+        brightnessLens = null; brightnessLogs = 0; frameExposureEv = exposureEv
         maxBacklogDepth = 0
         for (s in slots) {
             s.fd = -1; s.ptsUs = 0L; s.jobDone = CountDownLatch(0)
@@ -808,6 +840,9 @@ class EncodedVideoRecorder internal constructor(
             "Recorded LUT input must be S-Gamut3.Cine/S-Log3"
         }
         require(sessionLutIntensity.isFinite() && sessionLutIntensity in 0f..1f)
+        val metered = autoBrightness != null && sessionProfile != EncodedVideoProfile.SLOG3
+        brightness = if (metered) VideoAutoBrightness() else null
+        brightnessWorkspace = if (metered) AdaptiveDevelopmentExposure.workspace() else null
         captureResults.clear()
         eosSeen = CountDownLatch(1)
         drainDeadlineMs = Long.MAX_VALUE
@@ -1468,7 +1503,8 @@ class EncodedVideoRecorder internal constructor(
         muxer = directOutput?.let { MediaMuxerCompat(it.fileDescriptor, MediaMuxerCompat.OUTPUT_FORMAT_MP4) }
             ?: MediaMuxerCompat(requireNotNull(output).absolutePath, MediaMuxerCompat.OUTPUT_FORMAT_MP4)
         VideoLocationMetadata.writeTo(requireNotNull(muxer), captureGps)
-        startAudio()
+        joinAudioStart()
+        audioStartFailure?.let { throw it }
         draining.set(true)
         drainThread = Thread(::drainLoop, "EncodedVideoDrain").apply { start() }
 
@@ -1479,14 +1515,23 @@ class EncodedVideoRecorder internal constructor(
         // Above 30 fps the result lag spans more frames (measured ~115-130 ms at 60 on MT6878); four extra buffers
         // (~75 MB at 9.4 MP) let the measured hold grow without starving GPU work.
         readerImages = if (fps > 30) READER_IMAGES_HIGH_RATE else READER_IMAGES_BASE
-        val r = RawReaderUsage.videoReader(appContext, cameraManager, videoRoute.openCameraId, size.width, size.height, readerImages)
+        val live = liveSession?.takeIf { lapisLease == null && fps <= 30 && it.fits(videoRoute, size.width, size.height, readerImages) }
+        if (live == null) liveSession?.close()
+        liveSession = null
+        usesLiveSession = live != null
+        Log.i(TAG, if (live != null) "recording from the running viewfinder session" else "opening a recording session")
+        if (live != null) { device = live.device; session = live.session }
+        val r = live?.reader
+            ?: RawReaderUsage.videoReader(appContext, cameraManager, videoRoute.openCameraId, size.width, size.height, readerImages)
         reader = r
         sensorPreview = LapisVideoPreview.create(lapisLease?.spec,handler)
         accepting = true
         r.setOnImageAvailableListener({ rd -> onFrame(rd) }, handler)
         try {
-            device = openCamera(handler)
-            session = createSession(handler)
+            if (live == null) {
+                device = openCamera(handler)
+                session = createSession(handler)
+            }
             val req = device!!.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
                 addTarget(r.surface)
                 sensorPreview?.surface?.let { addTarget(it) }
@@ -1791,7 +1836,16 @@ class EncodedVideoRecorder internal constructor(
         }
     }
 
+    private var audioStarter: Thread? = null
+    @Volatile private var audioStartFailure: Exception? = null
+
+    private fun joinAudioStart() {
+        try { audioStarter?.join() } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+        audioStarter = null
+    }
+
     private fun stopAudio() {
+        joinAudioStart()
         try { pcm?.stop() } catch (_: Exception) {}
         pcm = null
         // Joins the AAC thread, which flushes its tail into muxAudioQueue, so the
@@ -2060,20 +2114,31 @@ class EncodedVideoRecorder internal constructor(
             "hold=${resultLag.holdFrames(readerImages - READER_GPU_RESERVE)} reader=$readerImages")
         EncodedVideoBreadcrumb.mark(appContext, "stopping")
         accepting = false
+        // No abortCaptures: it blocks 75-240 ms on the HAL, and closing the device flushes anyway.
         try { session?.stopRepeating() } catch (_: Exception) {}
-        try { session?.abortCaptures() } catch (_: Exception) {}
         // A frame already inside processFrame still enqueues its copy job.
         // Wait for the camera thread to pass it (accepting is false, so
         // nothing new starts) before the workers drain: a job enqueued after
         // they exit would leak its fence fd and RAW lease and lose the frame.
         quiesceCameraThread()
-        // Audio flushes first so its tail lands before the video EOS.
-        stopAudio()
+        // Audio flushes before the video EOS so its tail lands in the file.
+        // AudioRecord.stop blocks ~80 ms: run it beside the frame drain.
+        val audioStop = Thread(::stopAudio, "EncodedVideoAudioStop").apply { start() }
         // Copy worker drains the tail (every graded frame already has a
         // job queued) before EOS. Its fds closed by value: mark the slot
         // fields so teardown below must not double-close them.
         stopCopyWorker()
         for (s in slots) s.fd = -1
+        if (onCameraReleased != null && !stabTableArmed && !eightBitMode) {
+            // Every frame is in the encoder: camera and GPU are done. Give both
+            // back now so the viewfinder restarts while the file is finished.
+            closeCamera()
+            detachMonitor()
+            releaseGpuBuffers()
+            Log.i(TAG, "camera released at ${SystemClock.elapsedRealtime() - stopStartedMs}ms")
+            try { onCameraReleased?.invoke() } catch (e: Exception) { Log.w(TAG, "camera release callback failed", e) }
+        }
+        try { audioStop.join() } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
         if (apvMode) apvSamples.add(apvEos)
         val mcEOS = codec
         if (mcEOS != null) {
@@ -2132,8 +2197,8 @@ class EncodedVideoRecorder internal constructor(
         Log.i(TAG, "stop completed durationMs=${SystemClock.elapsedRealtime() - stopStartedMs}")
         EncodedVideoBreadcrumb.clear(appContext)
         writeFailure?.let { throw java.io.IOException("Recording destination failed", it) }
-        // stop() runs on the EncodedVideo stop thread, so a synchronous PSS sample is safe here.
-        MemoryLeakDiagnostics.sample(
+        // Async: the PSS sample takes ~200 ms and the viewfinder waits for this return.
+        MemoryLeakDiagnostics.sampleAsync(
             "encoded_video-stop",
             extra = "acq=${acquired.get()} graded=${graded.get()} drop=${dropped.get()}"
         )
@@ -2394,10 +2459,13 @@ class EncodedVideoRecorder internal constructor(
         // origin, so both timelines still start at 0 together.
         // RCD acceptance must retain real capture elapsed time. Missing frames
         // remain timestamp gaps, never compressed onto an ideal CFR timeline.
-        val cfrUs = if (validatePublicPhotoRcd) (ts - timeOriginNs) / 1000L else constantPtsUs(frameCounter, fps)
+        // A dropped frame skips its grid slots, so the picture never runs ahead of the sound.
+        val frameSlot = nextGridIndex(gridIndex, ts - timeOriginNs, fps)
+        val cfrUs = if (validatePublicPhotoRcd) (ts - timeOriginNs) / 1000L else constantPtsUs(frameSlot, fps)
         val (levels, white) = blackWhite(c, result)
         // Same result feeds WB/CCM and shading, so the three never disagree.
         val (shadeD, shadeG) = snapshotShading(result)
+        frameExposureEv = exposureEv + autoBrightnessEv(c, plane, result, ts, levels, white)
         val pitch = plane.rowStride / plane.pixelStride
         val exp = exportSize ?: return false
         val crop = cropRect ?: return false
@@ -2514,6 +2582,7 @@ class EncodedVideoRecorder internal constructor(
         s.fd = fd
         if (photoRcdRenderer != null) photoRcdTrace?.record(3, ts, result.frameNumber, cfrUs)
         s.ptsUs = cfrUs
+        gridIndex = frameSlot
         frameCounter++
         if (graded.incrementAndGet() == 1) {
             EncodedVideoBreadcrumb.mark(appContext, "first-frame")
@@ -2560,6 +2629,47 @@ class EncodedVideoRecorder internal constructor(
         if (chainMs > cpuChainMsMax) cpuChainMsMax = chainMs
         if (chainMs > 1000f / 30f) overBudget.incrementAndGet()
         return true
+    }
+
+    /** Grid slot of the last submitted frame ([nextGridIndex]). Camera thread. */
+    private var gridIndex = -1L
+
+    /** Auto brightness for this frame in EV (0 when off); meters the recorded crop at [VideoAutoBrightness]'s cadence. */
+    private fun autoBrightnessEv(
+        c: CameraCharacteristics, plane: Image.Plane, result: CaptureResult, ts: Long, levels: FloatArray, white: Float,
+    ): Float {
+        val state = brightness ?: return 0f
+        val base = autoBrightness ?: return 0f
+        val workspace = brightnessWorkspace ?: return 0f
+        val crop = cropRect ?: return 0f
+        val manual = videoManual
+        val active = manual.iso == null && manual.shutterNanos == null
+        // A stale result describes another frame: keep its exposure out of the math.
+        val exact = result.get(CaptureResult.SENSOR_TIMESTAMP) == ts
+        val ev100 = if (!exact) null else CaptureExposure.of(result.get(CaptureResult.SENSOR_SENSITIVITY),
+            result.get(CaptureResult.SENSOR_EXPOSURE_TIME), result.get(CaptureResult.LENS_APERTURE))?.ev100
+        // The meter undoes capture-side compensation, so the EV dial rides on top (as in photos).
+        val step = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toDouble() ?: 0.0
+        val bias = (manual.evIndex ?: 0) * step
+        if (active && exact && state.meterDue(ts, videoLocks.lockExposure)) {
+            val tuning = base.copy(biasEv = bias, maxLiftEv = minOf(base.maxLiftEv, VideoAutoBrightness.MAX_LIFT_EV))
+            val reading = try {
+                VfGpuImport.estimatePreviewCorrectionEv(plane.buffer, plane.rowStride, plane.pixelStride,
+                    crop.left and 1.inv(), crop.top and 1.inv(), crop.width / 2, crop.height / 2, 2, levels, white,
+                    workspace, lens = brightnessLens,
+                    pattern = c.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)?.let(BayerPattern::fromCamera2),
+                    tuning = tuning, ev100 = ev100)
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "auto brightness off for this take: ${e.message}")
+                brightness = null
+                return 0f
+            }
+            state.onReading(ts, reading, ev100)
+            if (brightnessLogs++ % 20 == 0) Log.i(TAG, "auto brightness reading=${"%.2f".format(reading)}EV " +
+                "iso=${result.get(CaptureResult.SENSOR_SENSITIVITY)} exposureNs=${result.get(CaptureResult.SENSOR_EXPOSURE_TIME)} " +
+                "applied=${"%.2f".format(frameExposureEv)}EV")
+        }
+        return state.step(ts, ev100, active, SceneExposureModel.EV_MIN + bias, VideoAutoBrightness.MAX_LIFT_EV + bias)
     }
 
     /** Per-frame inputs [processFrame] hands to its demosaic branch. */
@@ -2621,7 +2731,7 @@ class EncodedVideoRecorder internal constructor(
             return submitFused(f)
         }
         val (dims, parameters) = VfVideoGrade.packGrade(intArrayOf(width, height),
-            wbGains(f.result), takeCcm(f.result), exposureEv, false, saturation = saturation, profile = sessionProfile, vibrance = vibrance, brilliance = brilliance)
+            wbGains(f.result), takeCcm(f.result), frameExposureEv, false, saturation = saturation, profile = sessionProfile, vibrance = vibrance, brilliance = brilliance)
         photoRcdTrace?.record(6, image.timestamp, f.slotIndex.toLong(), SystemClock.elapsedRealtimeNanos() - renderStarted)
         if (photoRcdTrace != null) renderer.frameCosts().forEachIndexed { i, ms -> photoRcdTrace?.record(10+i,image.timestamp,value=(ms*1e6).toLong()) }
         val fd = VfVideoGrade.gradeYuvSubmitNative(rgb, f.p010Buf, dims,
@@ -2646,7 +2756,7 @@ class EncodedVideoRecorder internal constructor(
     /** Frame-global fused path: RCD + grade + P010 in one engine submit. Cube-LUT sessions never come here. */
     private fun submitPhotoRcdFused(renderer: PhotoRcdRenderer, image: Image, f: FrameSubmit, renderStarted: Long): Int? {
         val (_, parameters) = VfVideoGrade.packGrade(intArrayOf(width, height),
-            wbGains(f.result), takeCcm(f.result), exposureEv, false, saturation = saturation, profile = sessionProfile, vibrance = vibrance, brilliance = brilliance)
+            wbGains(f.result), takeCcm(f.result), frameExposureEv, false, saturation = saturation, profile = sessionProfile, vibrance = vibrance, brilliance = brilliance)
         val fd = try {
             renderer.renderP010(image, f.crop.left, f.crop.top, f.crop.width, f.crop.height,
                 channels, f.levels, f.white, wbGains(f.result).copyOf(3), f.shadeD, f.shadeG,
@@ -2703,7 +2813,7 @@ class EncodedVideoRecorder internal constructor(
             crop.width, crop.height, crop.left, crop.top, channels, pitch, levels, white
         )
         val (gidims, gfparams) = VfVideoGrade.packGrade(
-            intArrayOf(width, height), wbGains(result), takeCcm(result), exposureEv, false,
+            intArrayOf(width, height), wbGains(result), takeCcm(result), frameExposureEv, false,
             saturation = saturation, profile = sessionProfile, vibrance = vibrance, brilliance = brilliance
         )
         val fd = submitRaw(f) { input ->
@@ -2747,7 +2857,7 @@ class EncodedVideoRecorder internal constructor(
             return null
         }
         val (gidims, gfparams) = VfVideoGrade.packGrade(
-            intArrayOf(width, height), wbGains(result), takeCcm(result), exposureEv, false,
+            intArrayOf(width, height), wbGains(result), takeCcm(result), frameExposureEv, false,
             saturation = saturation, profile = sessionProfile, vibrance = vibrance, brilliance = brilliance
         )
         val fd = VfVideoGrade.gradeYuvSubmitNative(
@@ -2993,7 +3103,7 @@ class EncodedVideoRecorder internal constructor(
     private fun copyLoop() {
         while (true) {
             val job = try {
-                copyQueue.poll(100, TimeUnit.MILLISECONDS)
+                copyQueue.poll(15, TimeUnit.MILLISECONDS)
             } catch (_: InterruptedException) {
                 continue
             }
@@ -3580,6 +3690,9 @@ class EncodedVideoRecorder internal constructor(
             }
             return shadeDims to shadeGains
         }
+        brightnessLens = if (brightness == null) null else runCatching {
+            LensShadingModel(rows, cols, gains, IntRectSnapshot(packed.first[2], packed.first[3], packed.first[4], packed.first[5]))
+        }.getOrNull()
         shadeKey = key
         shadeDims = packed.first
         shadeGains = packed.second
@@ -3907,12 +4020,21 @@ class EncodedVideoRecorder internal constructor(
     /** teardown step 1: Motion, audio, then the camera thread (joined so no onFrame races the GPU teardown). */
     private fun stopCameraAndAudio() {
         accepting = false
-        recordingPeaking.close()
-        recordingExposure.close()
         // Motion listener off (start-failure path lands here with the
         // recorder mid-take; the stop path already stopped it — idempotent).
         stopStabMotion()
         stopAudio()
+        closeCamera()
+    }
+
+    /** Session, device, reader and camera thread; safe to call twice. */
+    private fun closeCamera() {
+        accepting = false
+        // Both read camera buffers: drained before the reader closes.
+        recordingPeaking.close()
+        recordingExposure.close()
+        liveSession?.close()
+        liveSession = null
         // Drain the camera thread first: quitSafely + join waits out any
         // in-flight onFrame so no GPU work races the teardown below.
         try { session?.close() } catch (_: Exception) {}
@@ -3976,11 +4098,12 @@ class EncodedVideoRecorder internal constructor(
             try { s.preview?.close() } catch (_: Exception) {}
             s.preview = null
         }
+        // Frees the take's imports and hands the GPU back to the viewfinder. No
+        // resetNative here: the viewfinder may already be drawing on its own device.
         if (gpuSessionPinned) {
-            try { VfVulkan.setRecordSessionNative(false) } catch (_: Exception) {}
+            try { VfVulkan.setRecordSessionNative(false, keepPipelines = true) } catch (_: Exception) {}
             gpuSessionPinned = false
         }
-        try { VfVulkan.resetNative() } catch (_: Exception) {}
     }
 
     /** teardown step 4: Codec, then the ImageWriter input path. */
@@ -4074,6 +4197,17 @@ class EncodedVideoRecorder internal constructor(
             require(fps > 0) { "fps must be positive" }
             require(frameIndex >= 0) { "frameIndex must be non-negative" }
             return frameIndex * 1_000_000L / fps
+        }
+
+        /**
+         * Grid slot for a frame captured [elapsedNs] after the first one: the
+         * next free slot, or the one its capture time rounds to when frames
+         * were dropped in between. The grid stays exact and the picture keeps
+         * pace with the sound (2026-12-10: 19 drops left a 29 s take 0.6 s short).
+         */
+        fun nextGridIndex(last: Long, elapsedNs: Long, fps: Int): Long {
+            require(fps > 0) { "fps must be positive" }
+            return maxOf(last + 1, (elapsedNs * fps + 500_000_000L) / 1_000_000_000L)
         }
 
         /**

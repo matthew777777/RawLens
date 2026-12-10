@@ -168,7 +168,7 @@ Encoded Video writes **10-bit HEVC MP4**. Choose output profile, frame rate, res
 - **S-Log3:** S-Gamut3.Cine / S-Log3 for grading. Interpret the recording as video/limited range.
 - **HLG:** HDR output for a compatible editing and display workflow.
 
-**MHC** is the default demosaic. **Super pixel** reduces processing and detail by combining each Bayer quad. Digital gain brightens the encoded image without changing sensor exposure. Saturation and vibrance adjust colour; these grading controls can change during a take.
+**MHC** is the default demosaic. **Super pixel** reduces processing and detail by combining each Bayer quad. Digital gain brightens the encoded image without changing sensor exposure. Rec.709, ACES and HLG takes also follow the automatic brightness you see in the viewfinder; S-Log3 and takes with manual ISO or shutter are recorded as shot, and **Lock exposure** holds the brightness from the start of the take. Saturation and vibrance adjust colour; these grading controls can change during a take.
 
 ### LUT monitoring and baking
 
