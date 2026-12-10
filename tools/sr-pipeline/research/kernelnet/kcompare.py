@@ -140,6 +140,36 @@ def splat(s, cov, y0, x0, n, S, f, Rh=1.5):
     return num / (den + 1e-12)
 
 
+def splat_cfa(s, cov, Y0, X0, N, S, f, Rh=2.0):
+    """Production semantics: raw Bayer samples of every frame at full res, each colour splatted into its own plane with the
+    reference covariance (full-res px units, x f^2) at the output pixel. Output N*S square, 3 planes."""
+    num = torch.zeros(3, N * S, N * S); den = torch.zeros(3, N * S, N * S)
+    covf = F.interpolate(cov.permute(2, 0, 1)[None], scale_factor=2, mode='bilinear', align_corners=False)[0]
+    covo = F.interpolate(covf[:, Y0:Y0 + N, X0:X0 + N][None], scale_factor=S, mode='nearest')[0] * f * f
+    xx, xy, yy = covo[0], covo[1], covo[2]
+    det = (xx * yy - xy * xy).clamp_min(1e-10); ixx, ixy, iyy = yy / det, -xy / det, xx / det
+    r = int(math.ceil(Rh * S)); ar = torch.arange(-r, r + 1)
+    oy, ox = torch.meshgrid(ar, ar, indexing='ij'); oy = oy.flatten(); ox = ox.flatten()
+    H, W = s['fr'].shape[1:]
+    ch = kn.channel_map(H, 'cpu').flatten()
+    for k in range(s['K']):
+        q = s['pos'][k].reshape(-1, 2); v = s['fr'][k].reshape(-1)
+        rk = s['r'][k] if k else torch.ones(H // 2, W // 2)
+        rw = F.interpolate(rk[None, None], scale_factor=2, mode='nearest')[0, 0].reshape(-1)
+        qx = q[:, 0] - X0; qy = q[:, 1] - Y0
+        m = (qx > -3) & (qy > -3) & (qx < N + 3) & (qy < N + 3) & (rw > 0.05)
+        qx, qy, v, rw, cc = qx[m], qy[m], v[m], rw[m], ch[m]
+        px = torch.floor(qx * S).long()[:, None] + ox[None]; py = torch.floor(qy * S).long()[:, None] + oy[None]
+        ok = (px >= 0) & (py >= 0) & (px < N * S) & (py < N * S)
+        pxc = px.clamp(0, N * S - 1); pyc = py.clamp(0, N * S - 1)
+        dx = (pxc.float() + 0.5) / S - qx[:, None]; dy = (pyc.float() + 0.5) / S - qy[:, None]
+        e = ixx[pyc, pxc] * dx * dx + 2 * ixy[pyc, pxc] * dx * dy + iyy[pyc, pxc] * dy * dy
+        w = (torch.exp(-0.5 * e) + 1e-4 * torch.exp(-0.5 * (dx * dx + dy * dy) / 2.0)) * ok * rw[:, None]
+        idx = (cc[:, None] * (N * S) ** 2 + pyc * N * S + pxc).flatten(); wf = w.flatten()
+        den.view(-1).index_add_(0, idx, wf); num.view(-1).index_add_(0, idx, wf * v[:, None].expand_as(w).flatten())
+    return num / (den + 1e-12)
+
+
 def tone(rgb, wb):
     x = (rgb / wb[:, None, None]).clamp_min(0)
     x = x / torch.quantile(x.flatten()[::5], 0.995)
@@ -169,50 +199,72 @@ def ellipses(ax, ref, stw, y0, x0, n, step, scale, title):
     ax.set_title(title, fontsize=9); ax.set_xticks([]); ax.set_yticks([])
 
 
+def load_net(path, s0):
+    """KernelNet or kn2x_green checkpoint (blend head keys dropped: kernel shape only)."""
+    sd = {k: v for k, v in torch.load(path, map_location='cpu').items() if not k.startswith('blend.')}
+    w = sd['c0.weight']
+    if w.shape[1] < 4: sd['c0.weight'] = torch.cat([w, torch.zeros(w.shape[0], 4 - w.shape[1], *w.shape[2:])], 1)
+    net = kn.KernelNet(cin=4, s0=s0); net.load_state_dict(sd); return net.eval()
+
+
+def kn_cov_s(s, net, scale):
+    g = kn.half_grey(s['fr'][0]); an, bn = s['noise']; sc = g.mean().clamp_min(1e-3)
+    return to_half(net(torch.sqrt(g.clamp_min(0) / sc), torch.sqrt(an * g.clamp_min(0) + bn) / torch.sqrt(sc) * 10, s['K'], scale), g.shape)
+
+
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(); ap.add_argument('data'); ap.add_argument('out')
     ap.add_argument('--weights', default=os.path.expanduser('~/RawLens-prior/kernelnet/ss/kernelnet_ss.pt'))
+    ap.add_argument('--label', default='KernelNet'); ap.add_argument('--scale', type=float, default=1)
+    ap.add_argument('--weights2', default=None, help='optional third method (e.g. the 2x net)')
+    ap.add_argument('--label2', default='KernelNet 2x'); ap.add_argument('--scale2', type=float, default=2)
     ap.add_argument('--names', nargs='*', default=None); ap.add_argument('--s0', type=int, default=1); ap.add_argument('--win', type=int, default=64)
     a = ap.parse_args(); os.makedirs(a.out, exist_ok=True)
-    net = kn.load_widened(a.weights, s0=a.s0).eval()
+    nets = [(a.label, load_net(a.weights, a.s0), a.scale)] + ([(a.label2, load_net(a.weights2, a.s0), a.scale2)] if a.weights2 else [])
     dirs = sorted(d for d in glob.glob(f'{a.data}/*') if os.path.exists(f'{d}/wronski_cov.f32'))
     if a.names: dirs = [d for d in dirs if any(t in d for t in a.names)]
     keys = ['flat_false_struct', 'flat_aniso_med', 'flat_size', 'edge_aniso_med', 'edge_no_struct', 'edge_angle_med', 'edge_wrong20', 'edge_across', 'detail_size']
+    tags = ['Wronski'] + [t for t, _, _ in nets]; short = ['W'] + [f'K{i + 1}' for i in range(len(nets))]
     rows = []
     for d in dirs:
         s = ss.load(d); name = s['name']
         ref = reference(s)
-        cw = s['cov']; ck = kn_cov(s, net)
-        sw, sk = kstats(cw), kstats(ck)
-        mw, mk = metrics(ref, sw), metrics(ref, sk)
-        rows.append((name, mw, mk)); print(name, mw['n'], flush=True)
-        # figure
+        covs = [s['cov']] + [kn_cov_s(s, net, sc_) for _, net, sc_ in nets]
+        sts = [kstats(c) for c in covs]; ms = [metrics(ref, st) for st in sts]
+        rows.append((name, ms)); print(name, ms[0]['n'], flush=True)
         n = a.win; y0, x0 = pick_window(ref['cls'], n)
-        f = 0.25 / float(sw['size'][ref['cls'] >= 0].median())  # same exaggeration for both, Wronski median -> 0.25 half px
-        S = 6
+        f = 0.25 / float(sts[0]['size'][ref['cls'] >= 0].median())  # same exaggeration for all, Wronski median -> 0.25 half px
+        S = 6; C = 1 + len(covs)
         wb = half_rgb(s['fr'][0]).reshape(3, -1).mean(1)
-        iw = tone(splat(s, cw, y0, x0, n, S, f), wb); ik = tone(splat(s, ck, y0, x0, n, S, f), wb)
         r0 = tone(F.interpolate(half_rgb(s['fr'][0])[None, :, y0:y0 + n, x0:x0 + n], scale_factor=S, mode='nearest')[0], wb)
-        fig, ax = plt.subplots(2, 3, figsize=(15, 10.4))
+        fig, ax = plt.subplots(2, C, figsize=(5 * C, 10.4))
         ax[0, 0].imshow(r0); ax[0, 0].set_title(f'{name}: reference frame (half-res RGB), window {x0},{y0} {n}px', fontsize=9)
-        ax[0, 1].imshow(iw); ax[0, 1].set_title(f'Wronski kernels, sparse splat x{f:.2f} (Fig. 6 style)', fontsize=9)
-        ax[0, 2].imshow(ik); ax[0, 2].set_title(f'KernelNet kernels, same exaggeration x{f:.2f}', fontsize=9)
+        for j, (t, cv) in enumerate(zip(tags, covs)):
+            ax[0, j + 1].imshow(tone(splat(s, cv, y0, x0, n, S, f), wb)); ax[0, j + 1].set_title(f'{t} kernels, sparse splat x{f:.2f} (Fig. 6 style)', fontsize=9)
         for x in ax[0]: x.set_xticks([]); x.set_yticks([])
         cm = np.zeros((n, n, 3)); c = ref['cls'][y0:y0 + n, x0:x0 + n].numpy()
         for k, rgb in {0: (.29, .5, .88), 1: (.94, .63, .19), 2: (.25, .75, .25), -1: (.5, .5, .5)}.items(): cm[c == k] = rgb
         ax[1, 0].imshow(cm, interpolation='nearest'); ax[1, 0].set_title('burst-reference class: blue flat, orange edge, green detail, grey unsure/motion', fontsize=9)
         ax[1, 0].set_xticks([]); ax[1, 0].set_yticks([])
-        ellipses(ax[1, 1], ref, sw, y0, x0, n, 4, 1.2, 'Wronski kernel ellipses (1 std, colour = true class)')
-        ellipses(ax[1, 2], ref, sk, y0, x0, n, 4, 1.2, 'KernelNet kernel ellipses (1 std, colour = true class)')
-        txt = ' | '.join(f'{k}: W {mw[k]:.3g} / KN {mk[k]:.3g}' for k in keys[:4]) + '\n' + ' | '.join(f'{k}: W {mw[k]:.3g} / KN {mk[k]:.3g}' for k in keys[4:])
-        fig.suptitle(txt, fontsize=8); fig.tight_layout()
+        for j, (t, st) in enumerate(zip(tags, sts)): ellipses(ax[1, j + 1], ref, st, y0, x0, n, 4, 1.2, f'{t} kernel ellipses (1 std, colour = true class)')
+        lines = [' | '.join(f'{k}: ' + ' / '.join(f'{sh} {m[k]:.3g}' for sh, m in zip(short, ms)) for k in ks) for ks in (keys[:3], keys[3:6], keys[6:])]
+        fig.suptitle('\n'.join(lines), fontsize=8); fig.tight_layout()
         fig.savefig(f'{a.out}/{name}.png', dpi=110); plt.close(fig)
+        Y0, X0, N, S2 = 2 * y0, 2 * x0, 2 * n, 3
+        one = tone(F.interpolate(
+            torch.stack([F.interpolate(half_rgb(s['fr'][0])[c][None, None], scale_factor=2, mode='bilinear', align_corners=False)[0, 0]
+                         for c in range(3)])[None, :, Y0:Y0 + N, X0:X0 + N], scale_factor=S2, mode='bicubic', align_corners=False)[0], wb)
+        P = [('reference frame only (bilinear demosaic, bicubic up)', one)]
+        P += [(f'{t}: real kernel widths, all {s["K"]} frames raw samples', tone(splat_cfa(s, cv, Y0, X0, N, S2, 1.0), wb)) for t, cv in zip(tags, covs)]
+        P += [(f'{t}: kernels x{f:.2f} (Fig. 6 exaggeration)', tone(splat_cfa(s, cv, Y0, X0, N, S2, f), wb)) for t, cv in zip(tags, covs)]
+        fig, ax = plt.subplots(1, len(P), figsize=(5 * len(P), 5.6))
+        for x, (t, im) in zip(ax, P): x.imshow(im); x.set_title(t, fontsize=9); x.set_xticks([]); x.set_yticks([])
+        fig.tight_layout(); fig.savefig(f'{a.out}/{name}_raw.png', dpi=100); plt.close(fig)
     with open(f'{a.out}/metrics.txt', 'w') as fo:
         hdr = f'{"burst":44s}' + ''.join(f'{k[:14]:>16s}' for k in keys)
-        fo.write('rows: W = Wronski, K = KernelNet\n' + hdr + '\n')
-        for name, mw, mk in rows:
-            fo.write(f'{name[:40]:40s} W  ' + ''.join(f'{mw[k]:16.3f}' for k in keys) + '\n')
-            fo.write(f'{"":40s} K  ' + ''.join(f'{mk[k]:16.3f}' for k in keys) + '\n')
-        for tag, i in (('MEAN W', 1), ('MEAN K', 2)):
-            fo.write(f'{tag:43s}' + ''.join(f'{np.nanmean([r[i][k] for r in rows]):16.3f}' for k in keys) + '\n')
-    print(open(f'{a.out}/metrics.txt').read())
+        fo.write('rows: ' + ', '.join(f'{sh} = {t}' for sh, t in zip(short, tags)) + '\n' + hdr + '\n')
+        for name, ms in rows:
+            for j, (sh, m) in enumerate(zip(short, ms)):
+                fo.write(f'{(name[:40] if j == 0 else ""):40s} {sh:3s}' + ''.join(f'{m[k]:16.3f}' for k in keys) + '\n')
+        for j, sh in enumerate(short):
+            fo.write(f'{"MEAN " + sh:43s}' + ''.join(f'{np.nanmean([r[1][j][k] for r in rows]):16.3f}' for k in keys) + '\n')
