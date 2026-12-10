@@ -57,6 +57,16 @@ class DeviceLensProfilesTest {
         }
     }
 
+    @Test fun x200UltraTakes50MpBesideThePreview() {
+        val photos = DeviceLensProfiles.matching("V2454DA").single().lenses.mapNotNull { l -> l.photo?.let { l.name to it } }.toMap()
+        assertEquals(setOf("H14", "H35", "H85"), photos.filterValues { it.live }.keys)
+        // The separate session stays as the fallback, and the live session gets no session keys.
+        assertTrue(photos.values.all { it.separateSession && it.sessionKeyNames.isEmpty() })
+        assertTrue(DeviceLensProfiles.templateOis("V2454DA") && DeviceLensProfiles.previewIntent("V2454DA"))
+        assertFalse(DeviceLensProfiles.templateOis("CPH2841"))
+        assertFalse(DeviceLensProfiles.matching("SM-S948B").single().lenses.any { it.photo?.live == true })
+    }
+
     @Test fun s26UltraFullSizeLensesUseTheirOwnPhotoSession() {
         val model = "SM-S948B"
         val prefix = "virtual:dp_samsung_s26_ultra_"

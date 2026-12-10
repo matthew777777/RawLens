@@ -1483,7 +1483,8 @@ class MainActivity : Activity() {
         return super.onKeyDown(keyCode, event)
     }
 
-    private var pendingPauseStops = 0
+    /** Camera closes still running on the camera thread; [startCameraWhenReady] waits for them. */
+    internal var pendingPauseStops = 0
 
     internal fun startCameraWhenReady() {
         if (pendingPauseStops > 0 || isFinishing || isDestroyed) return

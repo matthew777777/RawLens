@@ -70,6 +70,12 @@ internal object DeviceLensProfiles {
         /** Separate session only: stream that repeats beside the photo output, [settleMs] before the still. */
         val preview: PrivateStream? = null,
         val settleMs: Long = 0L,
+        /**
+         * PhotonVidCam (feature_test, 9cf85a4d): one session with the ISP preview and the photo output. The still
+         * follows the running preview, so focus and OIS are settled; as the first frame of a [separateSession] it
+         * came out blurred (X200 Ultra testers, rawr too). Refused by the HAL = the separate session.
+         */
+        val live: Boolean = false,
     ) {
         val cpuReadable: Boolean get() = format == android.graphics.ImageFormat.RAW10
         val megapixels: Int get() = Math.round(width.toLong() * height / 1e6 / 10).toInt() * 10
@@ -98,7 +104,9 @@ internal object DeviceLensProfiles {
 
     private fun x200Photo(width: Int, height: Int, mode: Int, block: Int = 1, order: Int? = null) =
         Photo(width, height, separateSession = true, stillKeys = listOf(FORCE_MODE to mode),
-            buffers = if (width > 10000) 2 else 4, block = block, colourOrder = order)
+            buffers = if (width > 10000) 2 else 4, block = block, colourOrder = order,
+            // 200 MP beside a preview stream is not proven anywhere: it keeps rawr's route.
+            live = width <= 10000)
 
     /**
      * rawr oppo_x9u_50mp_native_raw (77ad87e): 50 MP native Quad RAW10 still in the viewfinder
@@ -145,6 +153,8 @@ internal object DeviceLensProfiles {
          * OIS more centred for capture intents; the X9U tele shook more than in rawr (tester 2026-12-09).
          */
         val previewIntent: Boolean = false,
+        /** Lenses that do not advertise OIS keep the template's OIS value (PhotonVidCam): no key, no hidden-OIS trial. */
+        val templateOis: Boolean = false,
     )
 
     /** Virtual lenses created by a profile carry this id prefix, so reloading replaces them. */
@@ -202,6 +212,8 @@ internal object DeviceLensProfiles {
                     x200Photo(16320, 12288, 0, block = 4, order = 3)),
                 Lens("SELF", "1"),
             ),
+            previewIntent = true,
+            templateOis = true,
         ),
         Profile(
             id = "oppo_x9u_standard",
@@ -299,6 +311,9 @@ internal object DeviceLensProfiles {
 
     /** A matching profile asks for the PREVIEW capture intent on live RAW requests ([Profile.previewIntent]). */
     fun previewIntent(model: String = Build.MODEL): Boolean = matching(model).any { it.previewIntent }
+
+    /** See [Profile.templateOis]. */
+    fun templateOis(model: String = Build.MODEL): Boolean = matching(model).any { it.templateOis }
 
     /** The profile's Quad crop lens on this route, if any. */
     fun quadLens(cameraId: String?, key: String?, model: String = Build.MODEL): Lens? =

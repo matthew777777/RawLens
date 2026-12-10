@@ -13,13 +13,15 @@ import android.util.Size
 internal object XiaomiUltraRaw50 {
     const val SESSION_MODE = 36890
 
-    /** 14 Ultra (aurora) and 13 Ultra (ishtar, same setup without the mode). */
+    fun is13Ultra(device: String? = Build.DEVICE): Boolean = device.equals("ishtar", ignoreCase = true)
+
+    /** 14 Ultra (aurora) and 13 Ultra (ishtar: no session mode, but its own request keys, [XiaomiRawRequestKeys]). */
     fun supported(device: String? = Build.DEVICE): Boolean = device?.lowercase() in setOf("aurora", "ishtar")
 
     /** Session mode the phone needs, or [fallback] (the lens's own). The 13 Ultra must not get the 14 Ultra's mode. */
     fun sessionMode(fallback: Int, device: String? = Build.DEVICE): Int = when {
         device.equals("aurora", ignoreCase = true) -> SESSION_MODE
-        device.equals("ishtar", ignoreCase = true) && fallback == SESSION_MODE -> 0
+        is13Ultra(device) && fallback == SESSION_MODE -> 0
         else -> fallback
     }
 
@@ -77,16 +79,26 @@ internal object XiaomiRawRequestKeys {
     private val ultra = VendorKeyProfile(listOf(
         VendorKeyEntry("xiaomi.remosaic.enabled", VendorKeyType.BYTE, VendorKeyScope.REQUEST, "1")))
 
-    fun previewKeys(ultraPreset: Boolean): VendorKeyProfile =
-        if (ultraPreset) VendorKeyProfile() else previewKeys
+    // 13 Ultra: PhotonVidCam 67f06087 ("50MP working without changing package name"). The HAL wants the
+    // camera app's name and module on the preview and on the still, and both remosaic keys on the still.
+    private val ultra13Preview = VendorKeyProfile(previewKeys.entries +
+        VendorKeyEntry("xiaomi.app.module", VendorKeyType.INT_ARRAY, VendorKeyScope.REQUEST, "65535"))
+    private val ultra13Still = VendorKeyProfile(ultra13Preview.entries + ultra.entries +
+        VendorKeyEntry("xiaomi.quadcfa.enabled", VendorKeyType.BYTE, VendorKeyScope.REQUEST, "1"))
+
+    fun previewKeys(ultraPreset: Boolean, device: String? = Build.DEVICE): VendorKeyProfile = when {
+        !ultraPreset -> previewKeys
+        XiaomiUltraRaw50.is13Ultra(device) -> ultra13Preview
+        else -> VendorKeyProfile()
+    }
 
     private val remosaic = VendorKeyProfile(qualcommStill.entries.drop(1) + mediatekStill.entries.drop(1))
 
     /** Any phone's full-size still: keys the camera does not know are skipped when applied. */
     fun genericStillKeys(): VendorKeyProfile = remosaic
 
-    fun stillKeys(ultraPreset: Boolean): VendorKeyProfile {
-        if (ultraPreset) return ultra
+    fun stillKeys(ultraPreset: Boolean, device: String? = Build.DEVICE): VendorKeyProfile {
+        if (ultraPreset) return if (XiaomiUltraRaw50.is13Ultra(device)) ultra13Still else ultra
         val soc = if (Build.VERSION.SDK_INT >= 31) Build.SOC_MANUFACTURER else ""
         return when {
             soc.equals("MediaTek", ignoreCase = true) ||

@@ -166,6 +166,17 @@ class MergedDevelopProcessorTest {
         return block
     }
 
+    /** X9U H1x, 2026-12-10: the merged DNG saved, the JPEG refused the merge as a Quad frame. */
+    @Test
+    fun mergedQuadBurstMetadataIsDevelopable() {
+        val quad = metadata().copy(quadBayer = true,
+            rawDevelopmentUnsupportedReason = RawBayerLayout.QUAD_REQUIRES_DEMOSAIC).withoutQuadMosaic()
+        org.junit.Assert.assertFalse(quad.quadBayer)
+        org.junit.Assert.assertNull(quad.rawDevelopmentUnsupportedReason)
+        val other = metadata().copy(quadBayer = true, rawDevelopmentUnsupportedReason = "no white level").withoutQuadMosaic()
+        org.junit.Assert.assertEquals("no white level", other.rawDevelopmentUnsupportedReason)
+    }
+
     private fun metadata() = RawFrameMetadata(
         cameraId = "0", timestampNanos = 100, frameNumber = 1, imageWidth = 8, imageHeight = 8,
         imageCrop = IntRectSnapshot(0, 0, 8, 8), rawPlaneCount = 1, rawPlaneRowStride = 16,

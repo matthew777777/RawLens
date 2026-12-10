@@ -117,8 +117,18 @@ class VendorKeysTest {
 
     @Test fun `14 Ultra preset sends remosaic on stills without client name`() {
         val names = { p: VendorKeyProfile -> p.activeEntries().map { it.name } }
-        assertTrue(XiaomiRawRequestKeys.previewKeys(true).isEmpty())
-        assertEquals(listOf("xiaomi.remosaic.enabled"), names(XiaomiRawRequestKeys.stillKeys(true)))
+        assertTrue(XiaomiRawRequestKeys.previewKeys(true, "aurora").isEmpty())
+        assertEquals(listOf("xiaomi.remosaic.enabled"), names(XiaomiRawRequestKeys.stillKeys(true, "aurora")))
+    }
+
+    @Test fun `13 Ultra names the camera app on preview and still`() {
+        val names = { p: VendorKeyProfile -> p.activeEntries().map { it.name } }
+        val identity = listOf("com.xiaomi.sessionparams.clientName", "xiaomi.app.module")
+        assertEquals(identity, names(XiaomiRawRequestKeys.previewKeys(true, "ishtar")))
+        val still = XiaomiRawRequestKeys.stillKeys(true, "ishtar")
+        assertEquals(identity + listOf("xiaomi.remosaic.enabled", "xiaomi.quadcfa.enabled"), names(still))
+        still.validate()
+        assertArrayEquals(intArrayOf(65535), still.entries.first { it.name == "xiaomi.app.module" }.parsedValue() as IntArray)
     }
 
     @Test fun `load drops single bad rows but keeps valid keys`() {

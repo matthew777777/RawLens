@@ -140,6 +140,14 @@ data class RawFrameMetadata(
     /** Camera2 LENS_DISTORTION (k1,k2,k3,p1,p2), never the deprecated radialDistortion. */
     val lensDistortion: ImmutableFloatValues? = null
 ) {
+    /**
+     * This frame's metadata for a merge whose output is linear RGB: no Quad mosaic is left, so the flag and the
+     * develop refusal that comes with it both go (other refusal reasons stay).
+     */
+    fun withoutQuadMosaic(): RawFrameMetadata = if (!quadBayer) this else copy(quadBayer = false,
+        rawDevelopmentUnsupportedReason = rawDevelopmentUnsupportedReason
+            ?.takeUnless { it == RawBayerLayout.QUAD_REQUIRES_DEMOSAIC })
+
     fun normalizationOrNull(): RawNormalization? {
         val pattern = cfaPattern ?: return null
         val black = blackLevels?.toList() ?: return null
