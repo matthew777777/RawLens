@@ -48,7 +48,6 @@ class BguViewfinder @JvmOverloads constructor(
     @Volatile private var targetLongEdge = 1080
     @Volatile private var recordMode = false
     @Volatile private var powerSave = false
-    @Volatile private var mergeLight = false
     @Volatile private var renderJpeg = true
     @Volatile private var evStrength = 1f
     @Volatile private var previewMiddleGreyTarget = 0.18
@@ -110,15 +109,8 @@ class BguViewfinder @JvmOverloads constructor(
         // mid-range phones at 6-11 ms stay on step-4. [guideBoost] is
         // latched with hysteresis in offer(); record/power-save and the
         // CPU guide never boost.
-        if (mergeLight) return minOf(base, VfResolution.MERGE_MAX)   // merge owns the GPU: cheap guide, no boost
         return if (!packed && guideBoost && !cpuFallback && !cpuForced && !recordMode && !powerSave)
             maxOf(base, BOOST_TARGET) else base
-    }
-
-    override fun setMergeLight(active: Boolean) {
-        if (mergeLight == active) return
-        mergeLight = active
-        Log.i(TAG, "VF merge-light ${if (active) "on (<=${VfResolution.MERGE_MAX}p guide, full rate)" else "off"}")
     }
 
     override fun setRecordMode(active: Boolean) {
@@ -323,6 +315,8 @@ class BguViewfinder @JvmOverloads constructor(
     private val quadPool = BguFloatQuadPool()
     @Volatile private var guideBoost = false
     private var boostOffers = 0L
+    /** [statVkMs] without the frames that shared the GPU with a merge or develop: the boost decision input. */
+    @Volatile private var boostVkMs = 0f
     @Volatile private var statSharp = 0f
     @Volatile private var statEffTarget = 1080
     @Volatile private var statAgeMs = 0f
@@ -449,10 +443,14 @@ class BguViewfinder @JvmOverloads constructor(
             null
         }
         val crop = cropRect?.let { intArrayOf(it.left, it.top, it.right, it.bottom) }
-        boostOffers++
-        val nextBoost = guideBoostNext(guideBoost, statVkMs, boostOffers)
-        if (guideBoost && !nextBoost) boostOffers = 0 // re-warm after a release
-        guideBoost = nextBoost
+        // A merge or photo develop inflates the dispatch time with its own GPU work. Hold the latch
+        // meanwhile, or the guide resolution drops and comes back with every photo.
+        if (!MergeGpuQuiet.saveJobRunning) {
+            boostOffers++
+            val nextBoost = guideBoostNext(guideBoost, boostVkMs, boostOffers)
+            if (guideBoost && !nextBoost) boostOffers = 0 // re-warm after a release
+            guideBoost = nextBoost
+        }
         val effTarget = effectiveTargetLongEdge(packed != null).let {
             if (packed != null) minOf(it, VfCpuNeon.MAX_EDGE) else it
         }
@@ -660,6 +658,7 @@ class BguViewfinder @JvmOverloads constructor(
         // the stats line never shows a frozen vkMs (a tap-time reset would
         // race an in-flight GPU offer and re-seed from a single frame).
         statVkMs = 0f
+        boostVkMs = 0f
         return true
     }
 
@@ -857,6 +856,7 @@ class BguViewfinder @JvmOverloads constructor(
                 fail("vulkan-output")
                 return false
             }
+            val jobAtStart = MergeGpuQuiet.saveJobRunning
             val vkT0 = SystemClock.elapsedRealtimeNanos()
             val offerMs = (vkT0 - offerT0) / 1e6f
             statOfferMs = if (statOfferMs == 0f) offerMs else statOfferMs * 0.9f + offerMs * 0.1f
@@ -893,6 +893,9 @@ class BguViewfinder @JvmOverloads constructor(
                 return false
             }
             val vkMs = (SystemClock.elapsedRealtimeNanos() - vkT0) / 1e6f
+            if (!MergeGpuQuiet.saveJobRunning && !jobAtStart) {
+                boostVkMs = if (boostVkMs == 0f) vkMs else boostVkMs * 0.9f + vkMs * 0.1f
+            }
             statVkMs = if (statVkMs == 0f) vkMs else statVkMs * 0.9f + vkMs * 0.1f
             // Symmetric with the CPU branch: pin the idle path's EMA at zero.
             statCpuMs = 0f
@@ -1860,6 +1863,7 @@ class BguViewfinder @JvmOverloads constructor(
         statMs = 0f
         statFitMs = 0f
         statVkMs = 0f
+        boostVkMs = 0f
         statOfferMs = 0f
         statSmpMs = 0f
         statParMs = 0f

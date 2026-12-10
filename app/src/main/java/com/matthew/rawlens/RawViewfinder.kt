@@ -477,7 +477,6 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
      * is never mutated, the cap applies in offer(). Any thread.
      */
     @Volatile private var powerSave = false
-    @Volatile private var mergeLight = false
     private var savedLongEdge = VfResolution.MAX
     /**
      * True from the moment an offer posts a draw until that draw finishes
@@ -662,7 +661,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     // Avoid tonemapping every physical screen pixel after RAW was downsampled.
     private val resizePresent = Runnable {
         if (width > 0 && height > 0) {
-            val edge = VfResolution.effectiveEdge(targetLongEdge, recordMode, powerSave, mergeLight)
+            val edge = VfResolution.effectiveEdge(targetLongEdge, recordMode, powerSave)
             val size = VfPresentSize.forLayout(width, height, edge)
             if (size.width != presentBufferWidth || size.height != presentBufferHeight) {
                 presentBufferWidth = size.width
@@ -886,13 +885,6 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
      * battery saver is on. Record mode wins when both are active. The user
      * edge is untouched; the cap applies per offer. Safe from any thread.
      */
-    override fun setMergeLight(active: Boolean) {
-        if (mergeLight == active) return
-        mergeLight = active
-        schedulePresentResize()
-        Log.i("RawViewfinder", "VF merge-light ${if (active) "on (<=${VfResolution.MERGE_MAX}p, full rate)" else "off"}")
-    }
-
     override fun setPowerSave(active: Boolean) {
         if (powerSave == active) return
         powerSave = active
@@ -1036,7 +1028,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             val pixelStride = if (packed == null) plane.pixelStride else 2
             val active = c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
             val crop = LapisRootSession.previewCrop(c, result?.get(CaptureResult.SCALER_CROP_REGION) ?: active, image.width, image.height)
-            val longEdge = VfResolution.effectiveEdge(targetLongEdge, recordMode, powerSave, mergeLight)
+            val longEdge = VfResolution.effectiveEdge(targetLongEdge, recordMode, powerSave)
             val gpuGeo = RawPreviewGeometry.quadGeometry(image.width, image.height, crop, longEdge)
             statRawWidth = image.width
             statRawHeight = image.height

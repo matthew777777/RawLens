@@ -398,7 +398,6 @@ class RawCameraController(
     private var rawReaderHasZslBudget = true
     private var previewSurface: Surface? = null
     private var vfMergeQuiet = false
-    private var vfMergeLight = false
     // Optional ISP viewfinder (Settings -> General). Keep the system preview
     // stream visible instead of rendering the RAW viewfinder.
     @Volatile private var ispPreviewAlways = false
@@ -1808,10 +1807,7 @@ class RawCameraController(
                     activeVf()?.setMonitoringSuspended(mergeQuiet || ispDisplayShown)
                 }
                 val mergeLight = MergeGpuQuiet.light
-                if (mergeLight != vfMergeLight) {
-                    vfMergeLight = mergeLight
-                    activeVf()?.setMergeLight(mergeLight)
-                }
+                MergeGpuQuiet.saveJobRunning = pendingMergeCount.get() > 0 || pendingFrameSaveCount.get() > 0
                 refreshIspDisplay()
                 if (!mergeQuiet) {
                 val sensorResult = latestPreviewResult?.let { pinnedSensorResult(it) ?: it }
