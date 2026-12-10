@@ -27,11 +27,12 @@ def load_trace(pre):
     return dict(z=z, raw=raw, A=A, D=D, h=int(h), w=int(w), s=int(s), LB=int(LB))
 
 
-def sample_positions(t, device='cpu'):
+def sample_positions(t, device='cpu', win=None):
     """HR coordinates (x, y) of every sub-sample of the held-out frame: (s*s, h, w, 2), plus Bayer channel (h, w)."""
     h, w, s, LB = t['h'], t['w'], t['s'], t['LB']
     A = torch.tensor(t['A'], dtype=torch.float64, device=device)
-    ii, jj = torch.meshgrid(torch.arange(h, dtype=torch.float64, device=device), torch.arange(w, dtype=torch.float64, device=device), indexing='ij')
+    r0, r1, c0, c1 = win if win is not None else (0, h, 0, w)   # raw rows r0..r1, columns c0..c1 only
+    ii, jj = torch.meshgrid(torch.arange(r0, r1, dtype=torch.float64, device=device), torch.arange(c0, c1, dtype=torch.float64, device=device), indexing='ij')
     pos = []
     for oy in range(s):
         for ox in range(s):
@@ -52,8 +53,8 @@ def sample_positions(t, device='cpu'):
                     if tgt == 'x': qx = qx + d
                     else: qy = qy + d
             pos.append(torch.stack([s * qx, s * qy], -1))
-    ch = torch.full((h, w), 1, dtype=torch.long, device=device)
-    ev_i = (torch.arange(h, device=device) % 2 == 0)[:, None]; ev_j = (torch.arange(w, device=device) % 2 == 0)[None, :]
+    ch = torch.full((r1 - r0, c1 - c0), 1, dtype=torch.long, device=device)
+    ev_i = (torch.arange(r0, r1, device=device) % 2 == 0)[:, None]; ev_j = (torch.arange(c0, c1, device=device) % 2 == 0)[None, :]
     ch[ev_i & ev_j] = 0; ch[(~ev_i) & (~ev_j)] = 2
     return torch.stack(pos).float(), ch
 
