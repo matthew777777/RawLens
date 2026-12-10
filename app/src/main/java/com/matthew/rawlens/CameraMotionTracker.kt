@@ -35,6 +35,8 @@ internal class CameraMotionTracker(context: Context) : SensorEventListener {
     private val samples = ArrayDeque<Sample>()
     @Volatile private var running = false
     @Volatile private var filteredMotion = 0f
+    /** PhotonCamera Gyro.getShakiness: sum of |rate| per axis in mrad/s, filter fk = 0.8. */
+    @Volatile private var shakiness = -1f
 
     fun start(handler: Handler) {
         if (running || gyroscope == null) return
@@ -47,6 +49,7 @@ internal class CameraMotionTracker(context: Context) : SensorEventListener {
         running = false
         synchronized(samples) { samples.clear() }
         filteredMotion = 0f
+        shakiness = -1f
     }
 
     fun motionForFrame(
@@ -75,6 +78,22 @@ internal class CameraMotionTracker(context: Context) : SensorEventListener {
     }
 
     fun currentMotion(): Float = filteredMotion
+
+    /** PhotonCamera "filtered shakiness" (mrad/s, L1 over axes); -1 before the first sample. */
+    fun filteredShakiness(): Float = shakiness
+
+    /** Mean gyro rate (rad/s) of samples in [fromNanos, toNanos] (boot time), or null. */
+    fun meanMotion(fromNanos: Long, toNanos: Long): Float? {
+        var total = 0f
+        var count = 0
+        synchronized(samples) {
+            for (sample in samples) if (sample.timestampNanos in fromNanos..toNanos) {
+                total += sample.radiansPerSecond
+                count++
+            }
+        }
+        return if (count > 0) total / count else null
+    }
 
     /** Diagnostics for sidecar skip logging: is the sensor listener alive? */
     fun isRunning(): Boolean = running
@@ -157,6 +176,8 @@ internal class CameraMotionTracker(context: Context) : SensorEventListener {
         val z = event.values[2]
         val magnitude = sqrt(x * x + y * y + z * z)
         filteredMotion += MOTION_SMOOTHING * (magnitude - filteredMotion)
+        val l1 = (kotlin.math.abs(x) + kotlin.math.abs(y) + kotlin.math.abs(z)) * 1000f
+        shakiness = if (shakiness < 0f) l1 else l1 * (1f - SHAKINESS_FK) + shakiness * SHAKINESS_FK
         synchronized(samples) {
             samples.addLast(Sample(event.timestamp, magnitude, x, y, z))
             val oldestAllowed = event.timestamp - HISTORY_NANOS
@@ -173,6 +194,7 @@ internal class CameraMotionTracker(context: Context) : SensorEventListener {
 
     private companion object {
         const val MOTION_SMOOTHING = 0.18f
+        const val SHAKINESS_FK = 0.8f
         const val HISTORY_NANOS = 3_000_000_000L
     }
 }

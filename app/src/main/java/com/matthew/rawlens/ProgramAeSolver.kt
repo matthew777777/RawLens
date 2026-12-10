@@ -30,6 +30,8 @@ internal object ProgramAeSolver {
         isoUpper: Int,
         shutterLower: Long,
         shutterUpper: Long,
+        /** Start of the auto-safe ramp (PhotonCamera scales it with the end); null = 1/30 s. */
+        autoSafeStartNanos: (() -> Long)? = null,
         autoSafeShutterNanos: () -> Long,
     ): ExposureBalanceLimits? {
         val isoMinEff = (profile.isoMin.takeIf { it > 0 } ?: isoLower)
@@ -45,7 +47,8 @@ internal object ProgramAeSolver {
             else -> shutterUpper
         }.coerceIn(shutterLower, shutterUpper)
         if (shutterMinEff > shutterMaxEff) return null
-        val startEff = minOf(SHUTTER_START_NANOS, shutterMaxEff).coerceIn(shutterMinEff, shutterMaxEff)
+        val autoStart = if (profile.shutterMaxNanos <= 0L && profile.useAutoSafeShutter) autoSafeStartNanos?.invoke() else null
+        val startEff = minOf(autoStart ?: SHUTTER_START_NANOS, shutterMaxEff).coerceIn(shutterMinEff, shutterMaxEff)
         return ExposureBalanceLimits(
             isoMin = isoMinEff,
             isoMax = isoMaxEff,

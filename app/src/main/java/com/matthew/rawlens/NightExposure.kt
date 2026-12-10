@@ -7,25 +7,53 @@ import kotlin.math.ln
 import kotlin.math.pow
 
 /**
- * Night mode on top of PROGRAM: the preview keeps the normal PROGRAM pair (a
- * fluid viewfinder), and at the shutter the same exposure energy (ISO × time)
- * is re-split toward long shutter / low ISO, as PhotonCamera's NIGHT mode does
- * (IsoExpoSelector + ExpoPair.applyShutterPriorityCurve):
+ * Night mode on top of PROGRAM, capture side of Night Sight (Liba et al.
+ * 2019, "Handheld Mobile Photography in Very Low Light", Sec. 2.3-2.4). The
+ * preview keeps the normal PROGRAM pair (a fluid viewfinder); at the shutter
+ * the same target sensitivity (ISO x time, what AE asked for) is
+ * re-factorised into exposure time and gain:
  *
- *  - handheld cap slides geometrically 1/8 s -> 1/3 s over 4 stops of
- *    darkness past "1/8 s at base ISO", scaled shorter for longer lenses
- *    (24 mm basis) and never longer than 1/3 s;
- *  - on a tripod (gyro still) the cap slides 1/4 s -> 2 s instead.
+ *  - above [MIN_GAIN_LUX] (100 lux) gain stays at the sensor minimum;
+ *  - below [MAX_TIME_LUX] (0.3 lux) the time is the cap;
+ *  - in between the time limit rises geometrically with log lux from the
+ *    100-lux base-gain time up to the cap;
+ *  - cap = 333 ms handheld, 2 s when the gyro says the phone is stabilised
+ *    (PhotonCamera; Night Sight 1 s), shorter on longer lenses handheld;
+ *  - never below PhotonCamera's night ramp (1/8 s -> cap over 4 stops,
+ *    tripod 1/4 s -> 2 s) when no motion measurement exists, so the lower
+ *    ISO of the two schedules wins;
+ *  - ISO stops at [split]'s isoMax (the analog max); on a tripod without
+ *    subject motion, PhotonCamera's ReduceIso doubles the shutter past the
+ *    cap once the frame needs 12700/7000 x that ISO;
+ *  - frames = 6 s / exposure ([MAX_BURST_NANOS]), up to the memory limit: [burstFrames].
  *
- * Used for both single frames and the merge burst: every forward still frame
- * gets the same night pair. Pure math so the JVM tests need no Android types.
+ * Scene illuminance comes from the metered pair itself: an AE exposure puts
+ * middle grey at the target, so EV100 = log2(N^2 * 100 / (ISO * t)) and
+ * lux ~ 2.5 * 2^EV100 (incident calibration C = 250).
+ *
+ * Motion metering (Sec. 2.4, t = B / v): [NightMotionMeter] predicts the
+ * blur-relevant speed from the gyro and preview-frame flow and passes
+ * [split] a motion cap. With a measurement the cap replaces the static
+ * lux ramp (still scenes go longer, moving ones shorter, as in the paper's
+ * Fig. 8); without one the ramp stays. Stability (Sec. 2.3) is the
+ * [TripodDetector]: mean gyro rate over [STABILITY_WINDOW_NANOS], ignoring
+ * the last [TAP_MASK_NANOS] before the press so the tap itself does not
+ * count. Brightness and tone are untouched: the develop meter decides those.
+ *
+ * Used for both single frames and the merge burst. Pure math so the JVM
+ * tests need no Android types.
  */
 internal object NightExposure {
-    const val HANDHELD_CAP_START_NANOS = 1_000_000_000L / 8
     const val HANDHELD_CAP_END_NANOS = 1_000_000_000L / 3
-    const val TRIPOD_CAP_START_NANOS = 1_000_000_000L / 4
-    const val TRIPOD_CAP_END_NANOS = 2_000_000_000L
-    private const val CAP_RAMP_STOPS = 4.0
+    /** PhotonCamera's tripod ceiling (2 s; Night Sight uses 1 s): fewer, longer reads at the same 6 s. */
+    const val TRIPOD_CAP_END_NANOS = PhotonExposureRules.TRIPOD_CAP_END_NANOS
+    const val MAX_BURST_NANOS = 6_000_000_000L
+    const val MIN_GAIN_LUX = 100.0
+    const val MAX_TIME_LUX = 0.3
+    /** Sec. 2.3: gyro averaged over t0 = 1.466 s before the press... */
+    const val STABILITY_WINDOW_NANOS = 1_466_000_000L
+    /** ...with the t1 = 0.400 s nearest the press masked out (the tap). */
+    const val TAP_MASK_NANOS = 400_000_000L
 
     data class Pair(val iso: Int, val exposureNanos: Long)
 
@@ -33,8 +61,12 @@ internal object NightExposure {
     fun focalScale(equivalentFocalMm: Float): Double =
         (24.0 / equivalentFocalMm.coerceAtLeast(10f)).coerceIn(0.2, 1.0)
 
+    /** Scene illuminance (lux) of an AE-metered pair: ISO x seconds at f/[fNumber]. */
+    fun sceneLux(isoSeconds: Double, fNumber: Double): Double =
+        2.5 * fNumber * fNumber * 100.0 / isoSeconds
+
     /**
-     * Re-split [iso] × [exposureNanos] under the night cap. The returned
+     * Re-split [iso] x [exposureNanos] under the night schedule. The returned
      * pair keeps the energy unless the sensor limits forbid it (then the
      * closest the limits allow; PROGRAM digital gain still covers the rest).
      */
@@ -47,45 +79,82 @@ internal object NightExposure {
         shutterMax: Long,
         tripod: Boolean,
         focalScale: Double = 1.0,
+        fNumber: Double = 1.8,
+        motionCapNanos: Long? = null,
     ): Pair {
         val energy = iso.toDouble() * exposureNanos
-        if (energy <= 0.0 || isoMin <= 0) return Pair(iso, exposureNanos)
-        val scale = if (tripod) 1.0 else focalScale.coerceIn(0.2, 1.0)
-        val capStart = ((if (tripod) TRIPOD_CAP_START_NANOS else HANDHELD_CAP_START_NANOS) * scale)
-        val capEnd = ((if (tripod) TRIPOD_CAP_END_NANOS else HANDHELD_CAP_END_NANOS) * scale)
-        val energyAtStart = capStart * isoMin
-        val cap = if (energy <= energyAtStart) capStart else {
-            val t = (ln(energy / energyAtStart) / ln(2.0) / CAP_RAMP_STOPS).coerceIn(0.0, 1.0)
-            capStart * (capEnd / capStart).pow(t)
+        if (energy <= 0.0 || isoMin <= 0 || !(fNumber > 0.0)) return Pair(iso, exposureNanos)
+        val cap = (if (tripod) TRIPOD_CAP_END_NANOS else HANDHELD_CAP_END_NANOS) *
+            (if (tripod) 1.0 else focalScale.coerceIn(0.2, 1.0))
+        val lux = sceneLux(energy / 1e9, fNumber)
+        // Base-gain time of a 100-lux scene: where the schedule leaves minimum gain.
+        val baseTime = sceneLux(1.0, fNumber) / MIN_GAIN_LUX / isoMin * 1e9
+        val limit = when {
+            // Motion metered: the blur limit replaces the static ramp (Liba Sec. 2.4).
+            motionCapNanos != null && motionCapNanos > 0L -> minOf(cap, motionCapNanos.toDouble())
+            lux >= MIN_GAIN_LUX -> cap
+            lux <= MAX_TIME_LUX -> cap
+            else -> {
+                val t = ln(MIN_GAIN_LUX / lux) / ln(MIN_GAIN_LUX / MAX_TIME_LUX)
+                val start = minOf(baseTime, cap)
+                val nightSight = start * (cap / start).pow(t)
+                // PhotonCamera's night ramp: whichever schedule allows the longer shutter.
+                val photonStart = (if (tripod) PhotonExposureRules.TRIPOD_CAP_START_NANOS.toDouble()
+                    else PhotonExposureRules.NIGHT_CAP_START_NANOS * focalScale.coerceIn(0.2, 1.0)).coerceAtMost(cap)
+                maxOf(nightSight, PhotonExposureRules.rampCap(energy, isoMin, photonStart.toLong(), cap.toLong()))
+            }
         }
-        val effectiveCap = cap.toLong().coerceIn(shutterMin, maxOf(shutterMin, shutterMax))
-        // Never shorten a shutter PROGRAM already chose longer (e.g. a locked shutter).
-        val time = maxOf(exposureNanos, minOf(effectiveCap, (energy / isoMin).toLong()))
+        val effectiveCap = limit.toLong().coerceIn(shutterMin, maxOf(shutterMin, shutterMax))
+        // Never shorten a shutter PROGRAM already chose longer, unless motion says it blurs.
+        val floor = if (motionCapNanos != null && motionCapNanos > 0L) minOf(exposureNanos, effectiveCap) else exposureNanos
+        val time = maxOf(floor, minOf(effectiveCap, (energy / isoMin).toLong()))
             .coerceIn(shutterMin, maxOf(shutterMin, shutterMax))
-        val newIso = Math.ceil(energy / time).toInt().coerceIn(isoMin, maxOf(isoMin, isoMax))
-        return Pair(newIso, time)
+        var finalTime = time
+        // PhotonCamera ReduceIso (night ratio) on a tripod with nothing moving.
+        val still = motionCapNanos == null || motionCapNanos == Long.MAX_VALUE
+        if (tripod && still && energy / time >= PhotonExposureRules.NIGHT_REDUCE_ISO_RATIO * isoMax &&
+            time * 2 <= maxOf(shutterMin, shutterMax)) finalTime = time * 2
+        val newIso = Math.ceil(energy / finalTime).toInt().coerceIn(isoMin, maxOf(isoMin, isoMax))
+        return Pair(newIso, finalTime)
+    }
+
+    /** 6 s / exposure frames (Liba Sec. 2), at most [requested] (the memory limit), at least 2 for a merge. */
+    fun burstFrames(requested: Int, exposureNanos: Long): Int {
+        if (requested <= 1 || exposureNanos <= 0L) return requested
+        return (MAX_BURST_NANOS / exposureNanos).toInt().coerceIn(minOf(2, requested), requested)
     }
 
     /**
-     * Tripod detector over the gyro magnitude (rad/s): still for the whole
-     * window. Threshold matches PhotonCamera's tripodShakiness < 25 (mrad
-     * sum) as ~0.015 rad/s of angular rate.
+     * Stability detector (Liba Sec. 2.3): mean gyro rate over the
+     * [STABILITY_WINDOW_NANOS] ending [TAP_MASK_NANOS] before now (the press),
+     * so the tap on the shutter does not cancel tripod mode. Threshold matches
+     * PhotonCamera's tripodShakiness < 25 (mrad sum) as ~0.015 rad/s.
      */
-    class TripodDetector(
-        private val stillRadPerSec: Float = 0.015f,
-        private val windowNanos: Long = 1_500_000_000L,
-    ) {
-        private var stillSinceNanos = -1L
+    class TripodDetector(private val stillRadPerSec: Float = 0.015f) {
+        private val times = ArrayDeque<Long>()
+        private val rates = ArrayDeque<Float>()
 
         fun onMotion(nowNanos: Long, radPerSec: Float): Boolean {
-            if (radPerSec > stillRadPerSec) stillSinceNanos = -1L
-            else if (stillSinceNanos < 0L) stillSinceNanos = nowNanos
+            if (radPerSec.isFinite()) {
+                times.addLast(nowNanos)
+                rates.addLast(radPerSec)
+            }
+            val oldest = nowNanos - TAP_MASK_NANOS - STABILITY_WINDOW_NANOS * 2
+            while (times.size > 1 && times[1] < oldest) { times.removeFirst(); rates.removeFirst() }
             return isTripod(nowNanos)
         }
 
-        fun isTripod(nowNanos: Long): Boolean =
-            stillSinceNanos >= 0L && nowNanos - stillSinceNanos >= windowNanos
+        fun isTripod(nowNanos: Long): Boolean {
+            val end = nowNanos - TAP_MASK_NANOS
+            val start = end - STABILITY_WINDOW_NANOS
+            // The window must be covered: a sample at or before its start.
+            if (times.isEmpty() || times.first() > start) return false
+            var sum = 0.0
+            var n = 0
+            for (i in times.indices) if (times[i] in start..end) { sum += rates[i]; n++ }
+            return n > 0 && sum / n <= stillRadPerSec
+        }
 
-        fun reset() { stillSinceNanos = -1L }
+        fun reset() { times.clear(); rates.clear() }
     }
 }

@@ -77,6 +77,10 @@ import android.os.SystemClock
  * hardware AE metering exactly as before.
  */
 internal fun MainActivity.cycleAeMeteringMode() {
+    if (captureExposureMode == CaptureExposureMode.NIGHT) {
+        setStatus("NIGHT • CENTRE-WEIGHTED METERING")
+        return
+    }
     if (captureExposureMode.usesProgramAe) {
         if (!controller.hasManualSensorControl()) {
             setStatus("ANDROID AE • NO MANUAL SENSOR")
