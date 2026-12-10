@@ -49,40 +49,133 @@ object QnnRuntime {
         "libQnnHtpV85Stub.so" to "6824062449dd104ffb6758c1bd4894f19fa0fe4f4d5815eb448eb88c7bd66502",
     )
 
-    /** Hexagon HTP generation per SoC (Build.SOC_MODEL). Unknown SoC = no download (Vulkan stays). */
+    /** Hexagon HTP generations this QNN release ships a DSP library for, newest first. */
+    private val SHIPPED = intArrayOf(85, 81, 79, 75, 73, 69, 68)
+
+    /**
+     * Fast path only: SoC model or board platform codename -> HTP generation. Phones not listed here still get the
+     * NPU through the vendor DSP library scan or the version ladder ([pick]); a wrong entry heals the same way.
+     */
     private val ARCH = mapOf(
-        "SM8350" to 68, "SM8350P" to 68, "SM7325" to 68, "SM7350" to 68,
+        "SM8350" to 68, "SM7325" to 68, "SM7350" to 68, "SM7315" to 68,
         "SM8450" to 69, "SM8475" to 69, "SM7450" to 69, "SM7475" to 69,
-        "SM8550" to 73, "SM8635" to 73, "SM7550" to 73,
+        "SM8550" to 73, "SM8635" to 73, "SM7550" to 73, "SM7635" to 73, "SM6450" to 73, "SM7435" to 73,
         "SM8650" to 75, "SM7675" to 75,
-        "SM8750" to 79, "SM8735" to 79,
+        "SM8750" to 79, "SM8735" to 79, "SM7750" to 79,
         "SM8850" to 81, "SM8845" to 81,
+        // ro.board.platform codenames (Samsung / OEM builds that report odd SOC_MODEL strings)
+        "lahaina" to 68, "yupik" to 68, "taro" to 69, "cape" to 69, "ukee" to 69,
+        "kalama" to 73, "crow" to 73, "cliffs" to 73, "pineapple" to 75, "sun" to 79, "canoe" to 81,
     )
 
     private val running = AtomicBoolean(false)
 
-    private fun arch(): Int? {
-        if (Build.VERSION.SDK_INT < 31) return null
-        if (!Build.SOC_MANUFACTURER.equals("QTI", true) && !Build.SOC_MANUFACTURER.equals("Qualcomm", true)) return null
-        return ARCH[Build.SOC_MODEL.uppercase()]
+    private fun qualcomm(): Boolean = Build.VERSION.SDK_INT >= 31 &&
+        (Build.SOC_MANUFACTURER.equals("QTI", true) || Build.SOC_MANUFACTURER.equals("Qualcomm", true))
+
+    private fun prop(name: String): String = runCatching {
+        Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, name) as String
+    }.getOrDefault("")
+
+    /**
+     * The phone's own Hexagon generation from the vendor's DSP libraries: OEM camera / AI blobs in the DSP search
+     * folders carry it in their names (libQnnHtpV79Skel.so, libSnpeHtpV73Skel.so ...). No table: works on SoCs
+     * released after this build. Null when nothing readable names one.
+     */
+    private fun vendorArch(): Int? {
+        val dirs = listOf("/vendor/lib/rfsa/adsp", "/vendor/dsp/cdsp", "/vendor/dsp", "/odm/lib/rfsa/adsp",
+            "/vendor/lib/rfsa/dsp", "/system/lib/rfsa/adsp", "/vendor/dsp/adsp")
+        val re = Regex("(?i)htp_?v(\\d{2,3})")
+        val seen = HashMap<Int, Int>()
+        for (d in dirs) runCatching {
+            File(d).list()?.forEach { name -> re.find(name)?.groupValues?.get(1)?.toIntOrNull()?.let { seen[it] = (seen[it] ?: 0) + 1 } }
+        }
+        // Most files win (a vendor rarely ships a second generation), ties -> newer.
+        return seen.entries.maxWithOrNull(compareBy<Map.Entry<Int, Int>> { it.value }.thenBy { it.key })?.key
+    }
+
+    private fun tableArch(): Int? {
+        val model = Build.SOC_MODEL.uppercase().trim()
+        ARCH[model]?.let { return it }
+        // SM8350-AC, SM8650P, SM7325-AE ...: the SM<digits> stem
+        Regex("^(SM\\d{4})").find(model)?.groupValues?.get(1)?.let { stem -> ARCH[stem]?.let { return it } }
+        for (key in listOf("ro.board.platform", "ro.soc.model", "ro.hardware.chipname")) {
+            val v = prop(key).trim()
+            ARCH[v.lowercase()]?.let { return it }
+            ARCH[v.uppercase()]?.let { return it }
+        }
+        return null
+    }
+
+    /** Ladder state in the runtime folder: "arch=<n> source=<s> tried=<a,b> strikes=<k>". */
+    private class State(var arch: Int, var source: String, val tried: MutableSet<Int>, var strikes: Int) {
+        override fun toString() = "arch=$arch source=$source tried=${tried.joinToString(",")} strikes=$strikes"
+    }
+
+    private fun stateFile(context: Context) = File(dir(context), "arch.txt")
+
+    private fun readState(context: Context): State? = runCatching {
+        val m = stateFile(context).readText().trim().split(' ').associate { it.substringBefore('=') to it.substringAfter('=') }
+        State(m.getValue("arch").toInt(), m["source"] ?: "?",
+            m["tried"].orEmpty().split(',').mapNotNull { it.toIntOrNull() }.toMutableSet(), m["strikes"]?.toIntOrNull() ?: 0)
+    }.getOrNull()
+
+    private fun writeState(context: Context, st: State) {
+        dir(context).mkdirs(); stateFile(context).writeText(st.toString())
+    }
+
+    /**
+     * This phone's HTP generation: vendor DSP libraries, then the table, then the newest shipped one (the ladder steps
+     * down on failure). 0 = every shipped generation failed here: stay on Vulkan.
+     */
+    private fun pick(context: Context): State? {
+        if (!qualcomm()) return null
+        readState(context)?.let { return it }
+        val v = vendorArch(); val t = tableArch()
+        val st = when {
+            v != null && v in SHIPPED -> State(v, "vendor", mutableSetOf(), 0)
+            t != null -> State(t, "table", mutableSetOf(), 0)
+            else -> State(SHIPPED[0], "ladder", mutableSetOf(), 0)
+        }
+        Log.i(TAG, "Hexagon generation V${st.arch} from ${st.source} (soc=${Build.SOC_MODEL} vendorDsp=V${v ?: "-"} table=V${t ?: "-"})")
+        writeState(context, st)
+        return st
+    }
+
+    /** Reads the native NPU failure marker: two app starts that both failed -> next untried generation. */
+    private fun advance(context: Context, st: State) {
+        val marker = File(dir(context), "npu_failed")
+        if (!marker.isFile || st.arch == 0) return
+        val why = runCatching { marker.readText().trim().lines().last() }.getOrDefault("?")
+        marker.delete()
+        st.strikes++
+        if (st.strikes < 2) { Log.w(TAG, "Hexagon V${st.arch} NPU compile failed once ($why); retrying next start"); writeState(context, st); return }
+        st.tried += st.arch
+        listOf("libQnnHtpV${st.arch}Stub.so", "libQnnHtpV${st.arch}Skel.so").forEach { File(dir(context), it).delete() }
+        val next = SHIPPED.firstOrNull { it !in st.tried } ?: 0
+        Log.w(TAG, "Hexagon V${st.arch} (${st.source}) failed twice ($why) -> " + if (next == 0) "no generation left, Vulkan" else "trying V$next")
+        st.arch = next; st.source = "ladder"; st.strikes = 0
+        writeState(context, st)
     }
 
     private fun needed(arch: Int) = listOf("libQnnHtp.so", "libQnnSystem.so", "libQnnHtpPrepare.so", "libQnnHtpV${arch}Stub.so", "libQnnHtpV${arch}Skel.so")
 
     private fun dir(context: Context) = File(context.filesDir, "qnn/$VERSION")
 
-    /** The folder with this phone's verified QNN files, or null (not a known Snapdragon, or not downloaded yet). */
+    /** The folder with this phone's verified QNN files, or null (not Snapdragon, not downloaded yet, or none works). */
     @JvmStatic
     fun readyDir(context: Context): String? {
-        val a = arch() ?: return null
+        val st = pick(context) ?: return null
+        advance(context, st)
+        if (st.arch == 0) return null
         val d = dir(context)
-        return if (needed(a).all { File(d, it).isFile }) d.absolutePath else null
+        return if (needed(st.arch).all { File(d, it).isFile }) d.absolutePath else null
     }
 
     /** Starts the background download when this phone needs it and the network is unmetered. */
     @JvmStatic
     fun ensureAsync(context: Context) {
-        val a = arch() ?: return
+        val a = pick(context)?.arch?.takeIf { it != 0 } ?: return
         if (readyDir(context) != null || !unmetered(context) || !running.compareAndSet(false, true)) return
         Thread({
             try {

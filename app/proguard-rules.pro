@@ -18,6 +18,13 @@
     native <methods>;
 }
 
+# Hexagon runtime downloader: LkrMerge reaches it only by reflection (Class.forName + getMethod),
+# so the class name and its static entry points must survive (GitHub flavour; absent on F-Droid).
+-keep class com.matthew.rawlens.QnnRuntime {
+    public static java.lang.String readyDir(android.content.Context);
+    public static void ensureAsync(android.content.Context);
+}
+
 # Invoked by the dedicated root app_process, outside normal Java reachability.
 -keep class com.matthew.rawlens.LapisRootCameraWorker { public static void main(java.lang.String[]); }
 
