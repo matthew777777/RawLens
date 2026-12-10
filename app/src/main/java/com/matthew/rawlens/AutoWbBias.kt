@@ -123,7 +123,7 @@ internal object AutoWbBias {
         if (cachedFor === c) return cached
         // 1,000,000/10000 .. 1,000,000/2000, 5-mired steps.
         val rows = (100..500 step 5).mapNotNull { m ->
-            val g = CameraWhiteBalance.setting(c, (1e6 / m).toInt())?.gains ?: return@mapNotNull null
+            val g = CameraWhiteBalance.pipelineSetting(c, (1e6 / m).toInt())?.gains ?: return@mapNotNull null
             val n = ManualWhiteBalance.neutral(g)
             Triple(m.toDouble(), ln(n[0] / n[1]), ln(n[2] / n[1]))
         }

@@ -14,6 +14,10 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 class RawWhiteBalanceFallbackTest {
+    // These cases test the hand-tuned posterior; the learned path (AwbNet) has its own tests.
+    @org.junit.Before fun posteriorOnly() { AwbNet.enabled = false }
+    @org.junit.After fun restoreNet() { AwbNet.enabled = true }
+
     private val black = FloatArray(4) { 64f }
     private val white = 1023f
 

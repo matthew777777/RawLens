@@ -100,7 +100,9 @@ internal object RawWhiteBalanceFallback {
     class Locus internal constructor(
         internal val kelvin: DoubleArray,
         internal val u: DoubleArray,
-        internal val v: DoubleArray
+        internal val v: DoubleArray,
+        /** XYZ -> camera at the daylight (D65-nearest) reference, for [AwbNet]'s canonical space. */
+        internal val xyzToCameraD65: Matrix3? = null
     ) {
         init {
             require(kelvin.size >= 2 && u.size == kelvin.size && v.size == kelvin.size)
@@ -181,7 +183,8 @@ internal object RawWhiteBalanceFallback {
                     ks += k; us += ln(cam.x / cam.y); vs += ln(cam.z / cam.y)
                 }
                 if (ks.size < 8) return null
-                return Locus(ks.toDoubleArray(), us.toDoubleArray(), vs.toDoubleArray())
+                val daylight = if (m2 != null && t2 != null && (t1 == null || abs(t2 - 6504) < abs(t1 - 6504))) m2 else m1
+                return Locus(ks.toDoubleArray(), us.toDoubleArray(), vs.toDoubleArray(), daylight)
             }
 
             /** Blackbody white (Y = 1) via the Kim et al. cubic spline, 1667..25000 K. */
@@ -289,6 +292,13 @@ internal object RawWhiteBalanceFallback {
     ): Estimate? {
         if (pixelStride != 2 || rowStride <= 0 || width < 8 || height < 8) return null
         if (black.size != 4 || !white.isFinite()) return null
+        // Learned estimate (tools/awb-net): about twice as close to the user's darktable
+        // white balance as the posterior below on held-out real captures; this stays the backup.
+        if (AwbNet.enabled) locus?.xyzToCameraD65?.let { d65 ->
+            runCatching {
+                AwbNet.estimate(buffer, rowStride, width, height, cfa, black, white, d65, ev100, System.currentTimeMillis())
+            }.getOrNull()?.let { return it }
+        }
         val pattern = runCatching { BayerPattern.fromCamera2(cfa) }.getOrNull() ?: return null
         val range = DoubleArray(4) { (white - black[it]).toDouble() }
         if (range.any { it <= 1.0 }) return null
