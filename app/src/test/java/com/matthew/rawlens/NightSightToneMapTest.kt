@@ -31,10 +31,10 @@ class NightSightToneMapTest {
         assertTrue(NightSightToneMap.vignetteStrength(1.0) in 0.3..0.6)
     }
 
-    private class Img(val w: Int, val h: Int, init: (Int, Int) -> DoubleArray) : NightSightToneMap.Px {
+    private class Img(val w: Int, val h: Int, init: (Int, Int) -> DoubleArray) : NightSightToneMap.Rows {
         val px = Array(w * h) { init(it % w, it / w) }
-        override fun get(p: Int, out: DoubleArray) { for (c in 0..2) out[c] = px[p][c] }
-        override fun set(p: Int, a: DoubleArray) { px[p] = a.copyOf() }
+        override fun read(y: Int, out: FloatArray) { for (x in 0 until w) for (c in 0..2) out[x * 3 + c] = px[y * w + x][c].toFloat() }
+        override fun write(y: Int, rgb: FloatArray) { for (x in 0 until w) px[y * w + x] = DoubleArray(3) { rgb[x * 3 + it].toDouble() } }
         fun lum(x: Int, y: Int) = px[y * w + x].let { 0.2722287 * it[0] + 0.6740818 * it[1] + 0.0536895 * it[2] }
     }
 
@@ -52,6 +52,18 @@ class NightSightToneMapTest {
         assertTrue("shadow gain $shadowGain of ${r.params.shadowGain}", shadowGain > 1.35)
         assertTrue(wallGain >= 1.0 - 0.3) // vignette only darkens towards the corners
         assertEquals(0.0, img.lum(100, 0), 1e-12)
+    }
+
+    @Test fun halfConversionRoundTripsEveryFiniteHalf() {
+        // toHalf(halfToFloat(h)) == h for all finite halves (the LUT and the encoder agree).
+        val f = NightSightToneMap::class.java.getDeclaredMethod("halfToFloat", Int::class.javaPrimitiveType).apply { isAccessible = true }
+        for (h in 0 until 65536) {
+            if ((h ushr 10) and 0x1f == 31) continue
+            val v = f.invoke(NightSightToneMap, h) as Float
+            assertEquals("half $h", h, NightSightToneMap.toHalf(v).toInt() and 0xffff)
+        }
+        assertEquals(0x3c00, NightSightToneMap.toHalf(1f).toInt() and 0xffff)
+        assertEquals(0x7c00, NightSightToneMap.toHalf(1e6f).toInt() and 0xffff)
     }
 
     @Test fun brightSceneIsUntouched() {

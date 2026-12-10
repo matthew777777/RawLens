@@ -316,6 +316,8 @@ class RawCameraController(
     // for AF trigger safety.
     private var cameraCaptureSequenceActive = false
     private val captureSequence = AtomicInteger(0)
+    /** Night still of the current press: (capture id, base pair, night pair). */
+    private var nightStillMemo: Triple<Int, SensorExposure, SensorExposure>? = null
     private var streamCapture: ForwardRawSelection? = null
 
     private val activeFramesRemaining = AtomicInteger(0)
@@ -5982,9 +5984,14 @@ class RawCameraController(
         try {
         meteringExecutor.execute {
             try {
-                val sampleStartMs = SystemClock.elapsedRealtime()
                 // Night motion metering: a green grid for preview flow (NightMotionMeter).
-                val motionGrid = if (nightMotionDue) sampleSafely("night motion") { nightMotionGrid(image) } else null
+                // The flow itself runs here too, never on the camera thread (it would delay exposure pushes).
+                val motionFlow = if (!nightMotionDue) Double.NaN else sampleSafely("night motion") {
+                    nightMotion.measure(nightMotionGrid(image), nightFocalPx(imageWidth), nightFaces)
+                } ?: Double.NaN
+                // Timed from here: the cadence doubling below reacts to the exposure sample only,
+                // so the night flow never slows the exposure loop.
+                val sampleStartMs = SystemClock.elapsedRealtime()
                 // ETTR needs full-density tails; PROGRAM alone is served by the
                 // sparse region-cropped path, which shares one sample when both
                 // loops are due.
@@ -5995,7 +6002,7 @@ class RawCameraController(
                     )
                 }
                     val sampleMs = SystemClock.elapsedRealtime() - sampleStartMs
-                    lastMeteringSampleMs = sampleMs
+                    if (sample != null) lastMeteringSampleMs = sampleMs
                     if (sampleMs > SICK_SAMPLE_LOG_MS) {
                         Log.w(LOG_TAG, "Slow RAW metering sample: ${sampleMs}ms (image ${imageWidth}x${imageHeight})")
                     } else if (Log.isLoggable(LOG_TAG, Log.DEBUG)) {
@@ -6004,7 +6011,7 @@ class RawCameraController(
                     }
                     if (nightMotionDue) cameraHandler.post {
                         if (generation == lifecycleGeneration && running && !destroyed) {
-                            onNightMotionFrame(motionGrid, imageWidth, nightFaces)
+                            onNightMotionFrame(motionFlow)
                         }
                     }
                     if (sample != null) {
@@ -6818,14 +6825,14 @@ class RawCameraController(
             plane.rowStride, plane.pixelStride, image.width, image.height, cfa, black, image.timestamp)
     }
 
-    /** Camera thread: one night motion measurement (gyro since the last one + grid flow). */
-    private fun onNightMotionFrame(grid: NightMotionMeter.Grid?, imageWidth: Int, faces: List<NightMotionMeter.Face>) {
+    /** Camera thread: one night motion measurement (gyro since the last one + the flow measured off-thread). */
+    private fun onNightMotionFrame(flowRad: Double) {
         val now = SystemClock.elapsedRealtimeNanos()
         val from = if (nightMotionLastNanos > 0L && now - nightMotionLastNanos < NightMotionMeter.MAX_PAIR_NANOS)
             nightMotionLastNanos else now - NightMotionMeter.INTERVAL_NANOS
         nightMotionLastNanos = now
         val gyro = motionTracker.meanMotion(from, now) ?: motionTracker.currentMotion()
-        nightMotion.onFrame(now, grid, gyro, lensHasOis(), nightFocalPx(imageWidth), faces)
+        nightMotion.record(now, flowRad, gyro, lensHasOis())
     }
 
     /** Focal length in pixels of a frame [imageWidth] wide (sensor active width). */
@@ -7780,12 +7787,22 @@ class RawCameraController(
                 it.programDriven = sensorExposure.programDriven
                 it.ettrDriven = sensorExposure.ettrDriven
             }
-        } else if (nightStill && nightBase != null) nightStillExposure(nightBase).also {
-            val total = nightBase.iso.toDouble() * nightBase.exposureNanos
-            DigitalGain.autoGain = (total / (it.iso.toDouble() * it.exposureNanos)).toFloat().coerceAtLeast(1f)
-            Log.i(LOG_TAG, "NIGHT still ISO ${nightBase.iso}->${it.iso} gain ${DigitalGain.autoGain} EXP " +
-                "${formatExposure(nightBase.exposureNanos)}->${formatExposure(it.exposureNanos)} tripod=${nightTripodDetected()} " +
-                "motion flow=%.3f gyro=%.3f rad/s cap=%s".format(nightMotion.lastFlowRad, nightMotion.lastGyroRad, nightMotionCapNanos()?.let { c -> if (c == Long.MAX_VALUE) "none" else formatExposure(c) }))
+        } else if (nightStill && nightBase != null) {
+            // Once per press: every request of the burst (and the merge seed) reuses it,
+            // so all frames share one exposure and the motion model is fitted once.
+            val seq = captureSequence.get()
+            val memo = nightStillMemo?.takeIf { it.first == seq && it.second == nightBase }?.third
+            (memo ?: nightStillExposure(nightBase)).also {
+                val total = nightBase.iso.toDouble() * nightBase.exposureNanos
+                DigitalGain.autoGain = (total / (it.iso.toDouble() * it.exposureNanos)).toFloat().coerceAtLeast(1f)
+                if (memo == null) {
+                    nightStillMemo = Triple(seq, nightBase, it)
+                    Log.i(LOG_TAG, "NIGHT still ISO ${nightBase.iso}->${it.iso} gain ${DigitalGain.autoGain} EXP " +
+                        "${formatExposure(nightBase.exposureNanos)}->${formatExposure(it.exposureNanos)} tripod=${nightTripodDetected()} " +
+                        "motion flow=%.3f gyro=%.3f rad/s cap=%s".format(nightMotion.lastFlowRad, nightMotion.lastGyroRad, nightMotionCapNanos()?.let { c -> if (c == Long.MAX_VALUE) "none" else formatExposure(c) }) +
+                        if (lapisSessionSpec?.dcg == true) " NOT APPLIED: the DCG/DSG lens runs camera AE at 1/30 s" else "")
+                }
+            }
         } else sensorExposure
         if (stillExposure != null) {
             builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)

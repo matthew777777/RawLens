@@ -45,9 +45,10 @@ internal class NightMotionMeter {
     /** Normalised face rectangle (0..1 of the frame). */
     data class Face(val left: Double, val top: Double, val right: Double, val bottom: Double)
 
-    class Flow(val bins: Int, val weightedCells: Double, val sigma: Double)
+    class Flow(val bins: Int, val weightedCells: Double, val sigma: Double, val spread: Double = 0.0, val crb: Double = 0.0, val cameraCells: Double = 0.0)
 
-    private var last: Grid? = null
+    /** Last grid: touched only by [measure] (the metering thread, one sample at a time). */
+    @Volatile private var last: Grid? = null
     private val speeds = ArrayDeque<Double>()
     private val times = ArrayDeque<Long>()
 
@@ -57,22 +58,25 @@ internal class NightMotionMeter {
         private set
 
     /**
-     * One viewfinder frame. [gyroRadPerSec] is the mean gyro rate since the
-     * previous frame; [grid] may be null (packed RAW: gyro only).
+     * Metering thread: flow of [grid] against the previous grid (rad/s), NaN when
+     * there is no pair (first frame, packed RAW, stalled preview).
      */
-    fun onFrame(nowNanos: Long, grid: Grid?, gyroRadPerSec: Float, ois: Boolean, focalPx: Double,
-                faces: List<Face> = emptyList()) {
+    fun measure(grid: Grid?, focalPx: Double, faces: List<Face> = emptyList()): Double {
+        val prev = last
+        last = grid
+        if (grid == null || prev == null || focalPx <= 0) return Double.NaN
+        val dt = grid.timestampNanos - prev.timestampNanos
+        if (dt !in 1..MAX_PAIR_NANOS || grid.w != prev.w || grid.h != prev.h) return Double.NaN
+        return flow(prev, grid, faces)?.let { it.weightedCells * grid.cellPx / (dt / 1e9) / focalPx } ?: Double.NaN
+    }
+
+    /**
+     * Camera thread: one viewfinder measurement. [flowRad] from [measure] (NaN:
+     * gyro only); [gyroRadPerSec] is the mean gyro rate since the previous one.
+     */
+    fun record(nowNanos: Long, flowRad: Double, gyroRadPerSec: Float, ois: Boolean) {
         val gyro = if (!gyroRadPerSec.isFinite() || gyroRadPerSec <= RawEttrMeter.MOTION_DEADBAND_RPS) 0.0
             else gyroRadPerSec / (if (ois) RawEttrMeter.OIS_BLUR_RELAXATION.toDouble() else 1.0)
-        var flowRad = Double.NaN
-        val prev = last
-        if (grid != null && prev != null && focalPx > 0) {
-            val dt = grid.timestampNanos - prev.timestampNanos
-            if (dt in 1..MAX_PAIR_NANOS && grid.w == prev.w && grid.h == prev.h) {
-                flow(prev, grid, faces)?.let { flowRad = it.weightedCells * grid.cellPx / (dt / 1e9) / focalPx }
-            }
-        }
-        last = grid
         lastGyroRad = gyro
         lastFlowRad = if (flowRad.isNaN()) 0.0 else flowRad
         // A pair without flow (first frame, packed RAW) still carries the gyro.
@@ -80,6 +84,11 @@ internal class NightMotionMeter {
         times.addLast(nowNanos)
         while (speeds.size > HISTORY_PAIRS) { speeds.removeFirst(); times.removeFirst() }
     }
+
+    /** [measure] + [record] in one call (tests, single-threaded use). */
+    fun onFrame(nowNanos: Long, grid: Grid?, gyroRadPerSec: Float, ois: Boolean, focalPx: Double,
+                faces: List<Face> = emptyList()) =
+        record(nowNanos, measure(grid, focalPx, faces), gyroRadPerSec, ois)
 
     /** Predicted v_min (rad/s) for a press at [nowNanos], or null without recent history. */
     fun predictedRadPerSec(nowNanos: Long): Double? {
@@ -128,6 +137,13 @@ internal class NightMotionMeter {
         /** Centre weighting: Gaussian of this sigma in frame units (the centre-weighted zone half size). */
         const val CENTRE_SIGMA = 0.35
         const val GMM_COMPONENTS = 3
+        /**
+         * Noise of the SAD + parabola estimator over its Cramer-Rao bound: measured
+         * 1.5-3 on static noisy texture pairs (NightMotionMeterTest), the middle used.
+         */
+        const val SAD_EFFICIENCY = 2.0
+        /** Fewest unmasked bins whose median outvotes one false match. */
+        const val MIN_BINS = 3
 
         fun referenceQuantile(k: Int = BurstSharpness.REFERENCE_CANDIDATES): Double =
             1.0 - (1.0 - CONFIDENCE).pow(1.0 / k.coerceAtLeast(1))
@@ -257,9 +273,23 @@ internal class NightMotionMeter {
         /**
          * Flow of [b] against [a] on the 16 x 12 bins inside a [SEARCH]-cell
          * margin (every candidate shift stays in the frame). Per bin: zero-mean
-         * SAD block match, parabolic sub-cell refinement, masked unless its mean
-         * gradient clears K sigma (Eq. 3); its speed is |shift| less K times its
-         * Cramer-Rao noise. Result: the centre- and face-weighted mean (cells).
+         * SAD block match with parabolic sub-cell refinement, masked unless its
+         * mean gradient clears K sigma (Eq. 3).
+         *
+         * The bin speeds are combined so that noise cancels instead of adding up
+         * (rectified noise is what a dark, high-ISO viewfinder otherwise reads as
+         * motion):
+         *  - camera motion = the median vector of all bins; its noise falls as
+         *    1 / sqrt(bins), and K times that is subtracted from its length;
+         *  - subject motion = each bin's departure from that vector, less K times
+         *    the noise of one bin: the robust spread (MAD) of all departures, i.e.
+         *    the estimator's measured noise on this very pair, floored at
+         *    [SAD_EFFICIENCY] x its Cramer-Rao bound;
+         *  - a bin's subject part counts only as far as a neighbouring bin
+         *    confirms it (subjects span bins; a lone false match does not);
+         *  - speed = camera motion + the centre- and face-weighted mean of the
+         *    subject parts (the paper's weighted average of bin motion).
+         * Fewer than [MIN_BINS] unmasked bins: null (the gyro alone decides).
          */
         fun flow(a: Grid, b: Grid, faces: List<Face> = emptyList()): Flow? {
             val tile = min((a.w - 2 * SEARCH) / BINS_X, (a.h - 2 * SEARCH) / BINS_Y)
@@ -273,9 +303,14 @@ internal class NightMotionMeter {
             val sigma = 1.4826 * diffs[diffs.size / 2] / sqrt(2.0)
             val side = 2 * SEARCH + 1
             val sad = DoubleArray(side * side)
-            val speeds = ArrayList<Double>()
-            val weights = ArrayList<Double>()
-            val faceBin = ArrayList<Boolean>()
+            val cells = tile * tile
+            val tileB = FloatArray(cells)
+            val maxBins = BINS_X * BINS_Y
+            val vxs = DoubleArray(maxBins); val vys = DoubleArray(maxBins)
+            val crbs = DoubleArray(maxBins); val weights = DoubleArray(maxBins)
+            val faceBin = BooleanArray(maxBins)
+            val binIndex = IntArray(maxBins)
+            var bins = 0
             for (j in 0 until BINS_Y) for (i in 0 until BINS_X) {
                 val x0 = ox + i * tile
                 val y0 = oy + j * tile
@@ -290,22 +325,27 @@ internal class NightMotionMeter {
                     g2 += gx * gx + gy * gy
                     gSum += sqrt(gx * gx + gy * gy)
                 }
-                val cells = tile * tile
                 meanA /= cells
                 if (gSum / cells < NOISE_K * sigma || g2 <= 0.0) continue
+                // Zero-mean tile of a once; each candidate only sums b.
+                for (y in 0 until tile) for (x in 0 until tile) tileB[y * tile + x] = (a.v[(y0 + y) * a.w + x0 + x] - meanA).toFloat()
                 var best = Double.MAX_VALUE
                 var bi = -1
                 for (dy in -SEARCH..SEARCH) for (dx in -SEARCH..SEARCH) {
-                    var meanB = 0.0
-                    for (y in 0 until tile) for (x in 0 until tile) meanB += b.v[(y0 + dy + y) * b.w + x0 + dx + x]
+                    var meanB = 0f
+                    for (y in 0 until tile) {
+                        val row = (y0 + dy + y) * b.w + x0 + dx
+                        for (x in 0 until tile) meanB += b.v[row + x]
+                    }
                     meanB /= cells
-                    var s = 0.0
-                    for (y in 0 until tile) for (x in 0 until tile) {
-                        s += abs(a.v[(y0 + y) * a.w + x0 + x] - meanA - (b.v[(y0 + dy + y) * b.w + x0 + dx + x] - meanB))
+                    var s = 0f
+                    for (y in 0 until tile) {
+                        val row = (y0 + dy + y) * b.w + x0 + dx
+                        for (x in 0 until tile) s += abs(tileB[y * tile + x] - (b.v[row + x] - meanB))
                     }
                     val k = (dy + SEARCH) * side + dx + SEARCH
-                    sad[k] = s
-                    if (s < best) { best = s; bi = k }
+                    sad[k] = s.toDouble()
+                    if (s < best) { best = s.toDouble(); bi = k }
                 }
                 val by = bi / side - SEARCH
                 val bx = bi % side - SEARCH
@@ -319,28 +359,59 @@ internal class NightMotionMeter {
                     val d = m - 2 * c + p
                     return if (d > 0) (0.5 * (m - p) / d).coerceIn(-0.5, 0.5) else 0.0
                 }
-                val vx = bx + sub(at(-1, 0), best, at(1, 0))
-                val vy = by + sub(at(0, -1), best, at(0, 1))
-                val crb = sqrt(2 * sigma * sigma / g2)
-                speeds += max(0.0, hypot(vx, vy) - NOISE_K * crb)
+                vxs[bins] = bx + sub(at(-1, 0), best, at(1, 0))
+                vys[bins] = by + sub(at(0, -1), best, at(0, 1))
+                crbs[bins] = sqrt(2 * sigma * sigma / g2)
                 val cxn = (x0 + tile / 2.0) / a.w - 0.5
                 val cyn = (y0 + tile / 2.0) / a.h - 0.5
-                weights += exp(-(cxn * cxn + cyn * cyn) / (2 * CENTRE_SIGMA * CENTRE_SIGMA))
+                weights[bins] = exp(-(cxn * cxn + cyn * cyn) / (2 * CENTRE_SIGMA * CENTRE_SIGMA))
                 val l = x0.toDouble() / a.w; val t = y0.toDouble() / a.h
                 val r = (x0 + tile).toDouble() / a.w; val bt = (y0 + tile).toDouble() / a.h
-                faceBin += faces.any { f -> f.left < r && f.right > l && f.top < bt && f.bottom > t }
+                faceBin[bins] = faces.any { f -> f.left < r && f.right > l && f.top < bt && f.bottom > t }
+                binIndex[bins] = j * BINS_X + i
+                bins++
             }
-            if (speeds.isEmpty()) return null
+            // A median needs three bins to outvote one false match; fewer: gyro only.
+            if (bins < MIN_BINS) return null
+            // Camera motion: the median vector (robust to a moving subject).
+            val gx = median(vxs, bins)
+            val gy = median(vys, bins)
+            // Noise of one bin's vector from this pair: MAD of the departures, pooled over x and y.
+            val dev = DoubleArray(2 * bins) { if (it < bins) abs(vxs[it] - gx) else abs(vys[it - bins] - gy) }
+            val spread = 1.4826 * median(dev, dev.size)
+            // One bin's noise: the pair's spread, but never below the matcher's own
+            // floor (a spread from one or two bins is meaningless).
+            val binNoise = DoubleArray(bins) { max(spread, SAD_EFFICIENCY * crbs[it]) }
+            // Median of n Gaussian samples: sigma * sqrt(pi / 2) / sqrt(n).
+            val globalNoise = median(binNoise, bins) * sqrt(PI / 2) / sqrt(bins.toDouble())
+            val camera = max(0.0, hypot(gx, gy) - NOISE_K * globalNoise)
             var faceW = 0.0; var restW = 0.0
-            for (i in speeds.indices) if (faceBin[i]) faceW += weights[i] else restW += weights[i]
+            for (i in 0 until bins) if (faceBin[i]) faceW += weights[i] else restW += weights[i]
             // Faces and the rest of the frame count half each (when both are present).
             val faceScale = if (faceW > 0 && restW > 0) restW / faceW else 1.0
+            // Subject excess per bin; a moving subject covers more than one bin, so a
+            // bin counts only as far as a 4-neighbour confirms it (a lone false match does not).
+            val excess = DoubleArray(maxBins) { -1.0 }
+            for (i in 0 until bins) excess[binIndex[i]] = max(0.0, hypot(vxs[i] - gx, vys[i] - gy) - NOISE_K * binNoise[i])
             var num = 0.0; var den = 0.0
-            for (i in speeds.indices) {
+            for (i in 0 until bins) {
+                val idx = binIndex[i]
+                val bx = idx % BINS_X; val by = idx / BINS_X
+                var support = 0.0
+                if (bx > 0) support = max(support, excess[idx - 1])
+                if (bx < BINS_X - 1) support = max(support, excess[idx + 1])
+                if (by > 0) support = max(support, excess[idx - BINS_X])
+                if (by < BINS_Y - 1) support = max(support, excess[idx + BINS_X])
+                val subject = min(excess[idx], support)
                 val w = weights[i] * (if (faceBin[i]) faceScale else 1.0)
-                num += w * speeds[i]; den += w
+                num += w * subject; den += w
             }
-            return Flow(speeds.size, num / den, sigma)
+            return Flow(bins, camera + num / den, sigma, spread, median(crbs, bins), camera)
+        }
+
+        private fun median(v: DoubleArray, n: Int): Double {
+            val s = v.copyOf(n).also { it.sort() }
+            return if (n % 2 == 1) s[n / 2] else 0.5 * (s[n / 2 - 1] + s[n / 2])
         }
     }
 }
