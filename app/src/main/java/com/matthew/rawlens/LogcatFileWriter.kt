@@ -56,6 +56,9 @@ internal object LogcatFileWriter {
     /** Flag left behind by a dying process so the next launch can offer the crash log. */
     const val CRASH_MARKER = "last-crash.txt"
     private const val FLUSH_EVERY_LINES = 50
+    /** fsync cadence: at most ~1 s of log lost on a hard freeze. */
+    private const val SYNC_INTERVAL_MS = 1_000L
+    private var lastSyncMs = 0L
     private const val EXPORT_DIR = "Download/RawLens/logs/"
     /** Continuous Downloads mirror cadence; rotation/stop/crash always force one. */
     const val MIRROR_INTERVAL_MS = 30_000L
@@ -694,7 +697,8 @@ internal object LogcatFileWriter {
                 it.newLine()
                 bytesWritten += line.toByteArray(Charsets.UTF_8).size + 1
                 linesCaptured++
-                if (++linesSinceFlush >= FLUSH_EVERY_LINES) flushLocked()
+                if (++linesSinceFlush >= FLUSH_EVERY_LINES ||
+                    android.os.SystemClock.elapsedRealtime() - lastSyncMs >= SYNC_INTERVAL_MS) flushLocked()
             }
         } catch (failure: IOException) {
             Log.w(TAG, "Appending log line failed", failure)
@@ -793,6 +797,13 @@ internal object LogcatFileWriter {
         try {
             writer?.flush()
             linesSinceFlush = 0
+            // A whole-device freeze (MT6989 RAW sessions) loses the page
+            // cache: without fsync the session file comes back zero-filled.
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastSyncMs >= SYNC_INTERVAL_MS) {
+                lastSyncMs = now
+                stream?.fd?.sync()
+            }
         } catch (failure: IOException) {
             Log.w(TAG, "Flushing log file failed", failure)
         }

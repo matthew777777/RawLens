@@ -134,6 +134,10 @@ internal fun MainActivity.showDebugSettings(p: SettingsPage) {
             text = "Share latest log"
             setOnClickListener { shareLatestLog() }
         })
+        content.addView(Button(this).apply {
+            text = "Share full system log"
+            setOnClickListener { shareFullSystemLog() }
+        })
         content.addView(TextView(this).apply {
             text = LogcatFileWriter.statusLine()
             setTextColor(getColor(R.color.text_primary))
@@ -146,7 +150,10 @@ internal fun MainActivity.showDebugSettings(p: SettingsPage) {
                 "mirrored to Download/RawLens/logs/ by itself (no permission " +
                 "needed, no taps): 8 MB sessions, newest 5 kept, crashes " +
                 "appended before the process dies. After a crash on launch, " +
-                "the next start re-exports that session and offers to share it."
+                "the next start re-exports that session and offers to share it. " +
+                "\"Share full system log\" is logcat -b all (camera driver, " +
+                "cameraserver): it needs root or one-time adb grant " +
+                "(adb shell pm grant $packageName android.permission.READ_LOGS)."
             setTextColor(getColor(R.color.text_secondary))
             textSize = 11f
         })

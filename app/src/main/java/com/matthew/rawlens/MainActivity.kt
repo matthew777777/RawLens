@@ -4509,6 +4509,42 @@ class MainActivity : Activity() {
         }, "Share RawLens log"))
     }
 
+    /** Debug > "Share full system log": logcat -b all when READ_LOGS or root allows it. */
+    internal fun shareFullSystemLog() {
+        val access = FullSystemLog.access(this)
+        if (access == FullSystemLog.Access.NONE) {
+            val command = FullSystemLog.grantCommand(this)
+            AlertDialog.Builder(this)
+                .setTitle("Full system log needs one adb command")
+                .setMessage("Android lets an app read other apps' and the camera driver's logs only " +
+                    "after this is run once from a computer (USB debugging on):\n\n$command\n\n" +
+                    "It stays granted until the app is uninstalled. On Android 13+ the phone " +
+                    "then asks once to allow access to all device logs: tap Allow.")
+                .setPositiveButton("Copy command") { _, _ ->
+                    (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                        .setPrimaryClip(android.content.ClipData.newPlainText("adb grant", command))
+                    setStatus("COMMAND COPIED")
+                }
+                .setNeutralButton("Share app log instead") { _, _ -> shareLatestLog() }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
+        setStatus("COLLECTING SYSTEM LOG")
+        Thread({
+            val uri = try {
+                FullSystemLog.capture(applicationContext, access)
+            } catch (failure: Exception) {
+                android.util.Log.w("RawLensLog", "Full system log failed ($access)", failure)
+                null
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (uri != null) shareLogUri(uri) else setStatus("SYSTEM LOG FAILED")
+            }
+        }, "full-system-log").start()
+    }
+
     internal fun shareLatestLog() {
         val uri = try {
             LogcatFileWriter.exportLatestToDownloads(this)
