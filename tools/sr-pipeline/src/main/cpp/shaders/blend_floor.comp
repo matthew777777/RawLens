@@ -8,27 +8,70 @@
 // to a floor; this pass writes cov.w = max(learned blend, floor) on the KernelNet cell grid before each frame's merge, so
 // merge_app mixes toward the interpolated green there. Mode 0: save the learned blend (cov.w) to blend_. Mode 1: cov.w =
 // max(blend, floor[tile]). Mode 2 (reference, merged last): also 1 - smoothstep(1, 3, coverage) (few frames kept).
-// Push: p0 p1 cell grid, p2 p3 tile grid, p4 tile px, p5 cell px, p6 mode, p7 p8 coverage (half-res) grid.
-// Bindings: 0 cov (rgba32f), 1 blend copy (r32f), 2 floor per tile, 3 coverage (float, half-res).
-// Mirrors research/kernelnet/kgreen.floor_cells.
+// The floor must not follow noise (2026-12-10, blocky grain on flat dark areas at 2x): flat tiles have random flow, so their
+// hole is random too, and the interpolated green is up to 3x grainier there than the wide kernel. So the floor is
+// interpolated between tile centres (no tile edges) and scaled by a structure gate: variance above the noise
+// curve that is also spatially correlated (structureGate). Beads need an edge, so a flat area loses nothing. Mode 0 packs the gate with
+// the learned blend (blend_ = 2 * round(255 gate) + blend). The few-frames term of mode 2 is not gated.
+// Push: p0 p1 cell grid, p2 p3 tile grid, p4 tile px, p5 cell px, p6 mode, p7 p8 coverage (half-res) grid,
+// p9 noise curve length (0 = no gate), p10 p11 gate range bits, p12 interpolate the floor.
+// Bindings: 0 cov (rgba32f), 1 blend copy (r32f), 2 floor per tile, 3 coverage (float, half-res),
+// 4 reference stats (ref_stats.comp, w = 3x3 variance sum), 5 noise curves (first p9 entries = that variance for noise alone).
+// research/kernelnet/kgreen.floor_cells is the first version (per tile, no gate).
 layout(local_size_x = 16, local_size_y = 16) in;
 layout(push_constant) uniform Push { uint p[32]; };
 layout(set = 0, binding = 0, rgba32f) uniform highp image2D cov_;
 layout(set = 0, binding = 1, r32f) uniform highp image2D blend_;
 layout(set = 0, binding = 2) readonly buffer Floor { float floor_[]; };
 layout(set = 0, binding = 3) readonly buffer Coverage { float coverage_[]; };
+layout(set = 0, binding = 4) uniform highp sampler2D ref_;
+layout(set = 0, binding = 5) readonly buffer Lut { float lut[]; };
+
+// 4 x 4 disjoint 3x3 blocks (12 half-res px). ratio = variance inside the blocks over the noise curve. spread = variance
+// between the block means over what white noise of the measured (not modelled) variance gives them: 1 for noise at any level,
+// so a noise curve that is too low in the shadows (night 194618: 17 - 36 %) does not read as structure.
+float structureGate(ivec2 c) {
+  if (p[9] == 0u) return 1.0;
+  ivec2 size = ivec2(p[7], p[8]), o = (int(p[5]) * c + int(p[5]) / 2) / 2 - 5;
+  float within = 0.0, noise = 0.0;
+  vec3 m = vec3(0.0), mm = vec3(0.0), first = vec3(0.0);
+  for (int y = 0; y < 4; ++y) for (int x = 0; x < 4; ++x) {
+    vec4 r = texelFetch(ref_, clamp(o + 3 * ivec2(x, y), ivec2(0), size - 1), 0);
+    if (x + y == 0) first = r.xyz;   // offset: keeps the variance of nearly equal means exact enough
+    vec3 d = r.xyz - first;
+    m += d; mm += d * d;
+    within += r.w;
+    noise += lut[uint(roundEven(float(p[9] - 1u) * clamp((r.x + r.y + r.z) / 3.0, 0.0, 1.0)))];
+  }
+  if (noise <= 0.0 || within <= 0.0) return 1.0;
+  float between = dot(mm - m * m / 16.0, vec3(1.0 / 15.0));
+  float ratio = within / noise, spread = 8.0 * between / (within / 16.0);
+  return max(smoothstep(2.0, 3.0, ratio),
+             smoothstep(uintBitsToFloat(p[10]), uintBitsToFloat(p[11]), ratio) * smoothstep(1.7, 2.7, spread));
+}
+
+float tileFloor(ivec2 c) {
+  ivec2 n = ivec2(p[2], p[3]);
+  vec2 at = vec2(int(p[5]) * c + int(p[5]) / 2) / float(p[4]);
+  if (p[12] == 0u) { ivec2 t = min(ivec2(at), n - 1); return floor_[t.y * n.x + t.x]; }
+  at = clamp(at - 0.5, vec2(0.0), vec2(n - 1));
+  ivec2 lo = ivec2(at), hi = min(lo + 1, n - 1);
+  vec2 f = at - vec2(lo);
+  return mix(mix(floor_[lo.y * n.x + lo.x], floor_[lo.y * n.x + hi.x], f.x),
+             mix(floor_[hi.y * n.x + lo.x], floor_[hi.y * n.x + hi.x], f.x), f.y);
+}
 
 void main() {
   ivec2 c = ivec2(gl_GlobalInvocationID.xy);
   if (uint(c.x) >= p[0] || uint(c.y) >= p[1]) return;
   vec4 v = imageLoad(cov_, c);
-  if (p[6] == 0u) { imageStore(blend_, c, vec4(v.w)); return; }
-  uint tx = min((p[5] * uint(c.x) + p[5] / 2u) / p[4], p[2] - 1u), ty = min((p[5] * uint(c.y) + p[5] / 2u) / p[4], p[3] - 1u);
-  float f = floor_[ty * p[2] + tx];
+  if (p[6] == 0u) { imageStore(blend_, c, vec4(2.0 * round(255.0 * structureGate(c)) + v.w)); return; }
+  float packed_ = imageLoad(blend_, c).x, gate = floor(0.5 * packed_), learned = packed_ - 2.0 * gate;
+  float f = tileFloor(c) * gate / 255.0;
   if (p[6] == 2u) {
     uint hx = min(2u * uint(c.x) + 1u, p[7] - 1u), hy = min(2u * uint(c.y) + 1u, p[8] - 1u);
     f = max(f, 1.0 - smoothstep(1.0, 3.0, coverage_[hy * p[7] + hx]));
   }
-  v.w = max(imageLoad(blend_, c).x, f);
+  v.w = max(learned, f);
   imageStore(cov_, c, v);
 }

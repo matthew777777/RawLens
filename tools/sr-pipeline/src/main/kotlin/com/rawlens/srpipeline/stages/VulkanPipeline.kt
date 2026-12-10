@@ -134,6 +134,12 @@ object VulkanPipeline {
     internal val blendFloor: Boolean get() = (System.getenv("SRP_BLEND_FLOOR") ?: System.getProperty("srpipeline.blendFloor")) != "0"
     internal val blendFloorTh: FloatArray get() = ((System.getenv("SRP_BLEND_FLOOR_TH") ?: System.getProperty("srpipeline.blendFloorTh"))
         ?.split(",")?.mapNotNull { it.trim().toFloatOrNull() }?.takeIf { it.size == 2 } ?: listOf(0.62f, 0.75f)).toFloatArray()
+    /** Floor from the merge's smoothed motion, interpolated between tiles (SRP_BLEND_FLOOR_SMOOTH=0 = per tile, blocky). */
+    internal val blendFloorSmooth: Boolean get() = (System.getenv("SRP_BLEND_FLOOR_SMOOTH") ?: System.getProperty("srpipeline.blendFloorSmooth")) != "0"
+    /** Floor only where the reference's variance exceeds its noise by these factors (flat areas cannot bead, and the floor made
+     *  their grain blocky): SRP_BLEND_FLOOR_GATE=lo,hi, 0 = no gate. */
+    internal val blendFloorGate: FloatArray? get() = (System.getenv("SRP_BLEND_FLOOR_GATE") ?: System.getProperty("srpipeline.blendFloorGate") ?: "1.15,1.6")
+        .split(",").mapNotNull { it.trim().toFloatOrNull() }.takeIf { it.size == 2 && it[1] > it[0] }?.toFloatArray()
     /** Merge kernels the last [run] actually used ("KernelNet" / "Wronski"), for capture provenance. */
     @Volatile var lastKernel: String = "Wronski"
         internal set
