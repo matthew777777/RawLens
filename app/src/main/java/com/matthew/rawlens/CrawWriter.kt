@@ -131,7 +131,7 @@ internal object CrawWriter {
     /** [recordingCodecs] plus CRAW Auto. */
     val menuCodecs: List<Int> get() = listOf(CODEC_AUTO) + recordingCodecs
 
-    /** A stored menu value that is still offered, else CRAW Live. */
+    /** A stored menu value that is still offered, else CRAW Auto. */
     fun normalizeCodec(stored: Int): Int = if (stored in menuCodecs) stored else DEFAULT_CODEC
 
     /** Legacy serialization names, retained for recorded frame metadata. */
