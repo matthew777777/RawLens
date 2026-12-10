@@ -47,6 +47,30 @@ class NightMotionMeterTest {
         assertEquals(0.0, f.weightedCells, 0.05)
     }
 
+    @Test fun darkStaticSceneReadsAsNoMotion() {
+        // High viewfinder noise: few bins clear the mask and each is noisy. Their
+        // rectified noise used to read as 0.1-0.2 cells (0.02-0.04 rad/s, a 1/7 s cap).
+        for (noise in listOf(0.2, 0.4)) for (s in 0 until 6) {
+            val a = grid(texture({ _, _ -> 0.0 to 0.0 }, noise, 10 + s), 0L)
+            val b = grid(texture({ _, _ -> 0.0 to 0.0 }, noise, 50 + s), sec / 15)
+            val f = NightMotionMeter.flow(a, b) ?: continue
+            assertTrue("noise $noise seed $s: ${f.weightedCells} cells (camera ${f.cameraCells}) over ${f.bins} bins", f.weightedCells < 0.03)
+        }
+    }
+
+    @Test fun smallPanIsMeasuredWithoutTheNoiseBias() {
+        val a = grid(texture({ _, _ -> 0.0 to 0.0 }, 0.05, 1), 0L)
+        val b = grid(texture({ _, _ -> 0.5 to 0.0 }, 0.05, 2), sec / 15)
+        assertEquals(0.5, NightMotionMeter.flow(a, b)!!.weightedCells, 0.06)
+    }
+
+    @Test fun movingSubjectOnAStillBackgroundIsMeasured() {
+        val moved: (Int, Int) -> Pair<Double, Double> = { x, y -> if (x in 44..84 && y in 30..66) 1.5 to 0.0 else 0.0 to 0.0 }
+        val a = grid(texture({ _, _ -> 0.0 to 0.0 }, 0.05, 1), 0L)
+        val b = grid(texture(moved, 0.05, 3), sec / 15)
+        assertTrue(NightMotionMeter.flow(a, b)!!.weightedCells > 0.2)
+    }
+
     @Test fun panIsMeasuredOnEveryBin() {
         val a = grid(texture({ _, _ -> 0.0 to 0.0 }, 0.05, 1), 0L)
         val b = grid(texture({ _, _ -> 1.5 to 1.0 }, 0.05, 2), sec / 15)

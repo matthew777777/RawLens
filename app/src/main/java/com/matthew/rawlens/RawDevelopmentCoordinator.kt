@@ -1011,16 +1011,7 @@ class RawDevelopmentCoordinator(context: Context) {
         // white is compressed (local highlight compression, then the tone mapper's shoulder).
         val mergedHdr = hdrWhite > 1.02f
         val guardedExposure = resolveMfsrExposure(rgb, width, height, settings, metadata, outputSettings)
-        if (nightToneMapOn(outputSettings)) {
-            // In place, after the DNG tail: Night Sight tone mapping on the merged frame.
-            val t0 = android.os.SystemClock.elapsedRealtime()
-            runCatching {
-                NightSightToneMap.apply(rgb, width, height,
-                    SceneLinearColorProcessor.resolve(sceneMetadata).cameraToAcescg.toDoubleArray(),
-                    guardedExposure, outputSettings.nightToneMapLux.toDouble())
-            }.onSuccess { r -> r?.let { logNightToneMap(it, outputSettings, android.os.SystemClock.elapsedRealtime() - t0) } }
-                .onFailure { Log.w(LOG_TAG, "Night Sight tone mapping skipped", it) }
-        }
+        // Night Sight tone mapping runs once, in finishJpeg -> clipProtect (ACEScg half readback).
         if (mergedHdr && outputSettings.localHighlightCompression && !outputSettings.ultraHdr) {
             // In place: the DNG tail has already written these samples.
             val t0 = android.os.SystemClock.elapsedRealtime()
