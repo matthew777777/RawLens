@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Gallery preview of a .CRAW take: one RAW16 frame -> small sRGB JPEG
-// (craw/Preview.h), stored by the committer as a THMB chunk.
+// (craw_preview.h), stored by the committer as a THMB chunk.
 #include <jni.h>
 
-#include <craw/Preview.h>
+#include "craw_preview.h"
+
 #include <craw/Writer.h>
 
 #include <algorithm>
@@ -23,7 +24,7 @@ Java_com_matthew_rawlens_CrawWriter_renderPreview(JNIEnv* env, jobject, jobject 
     double v[17];
     env->GetDoubleArrayRegion(levels, 0, 17, v);
     try {
-        craw::PreviewDesc d;
+        preview::PreviewDesc d;
         d.width = static_cast<uint32_t>(w & ~1);
         d.height = static_cast<uint32_t>(h & ~1);
         d.cfa = cfa;
@@ -32,8 +33,8 @@ Java_com_matthew_rawlens_CrawWriter_renderPreview(JNIEnv* env, jobject, jobject 
         std::copy(v + 5, v + 8, d.neutral.begin());
         std::copy(v + 8, v + 17, d.colorMatrix.begin());
         d.orientation = orientation;
-        const auto jpeg = craw::encodeJpeg(
-            craw::renderPreview(reinterpret_cast<const uint16_t*>(s + offset), static_cast<size_t>(stride / 2), d));
+        const auto jpeg = preview::encodeJpeg(
+            preview::renderPreview(reinterpret_cast<const uint16_t*>(s + offset), static_cast<size_t>(stride / 2), d));
         jbyteArray out = env->NewByteArray(static_cast<jsize>(jpeg.size()));
         if (out) env->SetByteArrayRegion(out, 0, static_cast<jsize>(jpeg.size()), reinterpret_cast<const jbyte*>(jpeg.data()));
         return out;

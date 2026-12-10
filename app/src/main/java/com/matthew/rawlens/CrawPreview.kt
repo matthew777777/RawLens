@@ -6,8 +6,7 @@
 //   val jpeg = contentResolver.openInputStream(uri)?.use { CrawPreview.read(it) }
 //   val bitmap = jpeg?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
 //
-// Returns null for takes recorded without a preview. Those need the RAW frame
-// decoded: see craw::tools::Clip::previewJpeg in CinematicRAWStudio-Decoder.
+// Returns null for takes recorded without a preview: decode a RAW frame there.
 
 package com.matthew.rawlens
 

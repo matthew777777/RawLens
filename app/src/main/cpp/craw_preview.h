@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Small sRGB previews for the THMB chunk (SPEC.md section 1.5): RAW frame ->
-// RGB -> baseline JPEG, no dependencies. Header only; the encoder and decoder
-// repositories carry the same file.
+// RGB -> baseline JPEG, no dependencies. RawLens's own copy of the
+// CinematicRAWStudio-Encoder example (examples/preview); the CRAW library
+// only stores the finished JPEG.
 #pragma once
 
 #include <algorithm>
@@ -14,7 +15,7 @@
 #include <stdexcept>
 #include <vector>
 
-namespace craw {
+namespace preview {
 
 struct PreviewDesc {
     uint32_t width = 0, height = 0;        // samples, even
@@ -73,7 +74,7 @@ inline std::array<double, 9> cameraToSrgb(const std::array<double, 9>& xyzToCame
 inline PreviewImage renderPreview(const uint16_t* raw, size_t stride, const PreviewDesc& d) {
     const uint32_t cw = d.width / 2, ch = d.height / 2;
     if (!raw || cw == 0 || ch == 0 || stride < d.width || d.maxEdge == 0 || d.cfa < 0 || d.cfa > 4)
-        throw std::invalid_argument("craw::renderPreview: bad arguments");
+        throw std::invalid_argument("preview::renderPreview: bad arguments");
     const double scale = std::min(1.0, double(d.maxEdge) / std::max(cw, ch));
     const uint32_t w = std::max(1u, static_cast<uint32_t>(cw * scale + 0.5));
     const uint32_t h = std::max(1u, static_cast<uint32_t>(ch * scale + 0.5));
@@ -177,7 +178,7 @@ inline PreviewImage renderPreview(const uint16_t* raw, size_t stride, const Prev
 inline std::vector<uint8_t> encodeJpeg(const PreviewImage& im, int quality = 85) {
     if (im.width == 0 || im.height == 0 || im.width > 65535 || im.height > 65535 ||
         im.rgb.size() != size_t{im.width} * im.height * 3)
-        throw std::invalid_argument("craw::encodeJpeg: bad image");
+        throw std::invalid_argument("preview::encodeJpeg: bad image");
     static constexpr uint8_t kZig[64] = {0,  1,  8,  16, 9,  2,  3,  10, 17, 24, 32, 25, 18, 11, 4,  5,
                                          12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6,  7,  14, 21, 28,
                                          35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51,
@@ -312,4 +313,4 @@ inline std::vector<uint8_t> encodeJpeg(const PreviewImage& im, int quality = 85)
     return o;
 }
 
-}  // namespace craw
+}  // namespace preview
