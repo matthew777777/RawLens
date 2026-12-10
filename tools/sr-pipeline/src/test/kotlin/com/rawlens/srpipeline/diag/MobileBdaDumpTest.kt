@@ -33,7 +33,8 @@ class MobileBdaDumpTest {
         assumeTrue("needs -PsrpLib", lib.isNotEmpty())
         System.load(lib)
         val bda = System.getProperty("srpipeline.bda", "").let { it == "1" || it == "true" }
-        val out = File("build/bda-dump/" + if (bda) "bda" else "plain").apply { mkdirs() }
+        val img = System.getProperty("srpipeline.img", "").let { it == "1" || it == "true" }   // -PsrpImg=1: flat output images
+        val out = File("build/bda-dump/" + if (img) "img" else if (bda) "bda" else "plain").apply { mkdirs() }
         val handle = SrpBridge.nativeCreate()
         check(handle != 0L) { "no Vulkan device" }
         try {

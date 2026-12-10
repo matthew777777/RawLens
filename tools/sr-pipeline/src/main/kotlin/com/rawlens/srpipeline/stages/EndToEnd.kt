@@ -81,6 +81,12 @@ data class PipelineConfig(
      */
     val memoryTight: Boolean = false,
     /**
+     * MobileMerge low-memory mode (4 GB phones): one frame upload buffer + RAW image instead of two (the next frame
+     * is no longer decoded and aligned while this one merges) and 128-row KernelNet bands instead of 384. Same
+     * output, ~6 B per sensor pixel less at the frame-loop peak, slower. GPU alignment only (no CPU matcher).
+     */
+    val lowMemory: Boolean = false,
+    /**
      * Continuous motion handling: regularized finest-grid flow, B-spline
      * flow / strength sampling, bilinear robustness lookup and soft
      * motion-membership rejection. False keeps Wronski IPOL-exact.

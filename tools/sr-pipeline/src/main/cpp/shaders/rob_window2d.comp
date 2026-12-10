@@ -1,0 +1,66 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+// srp:half - the build also compiles <name>_h.spv with -DSRP_HALF (fp16 storage, MobileMerge).
+#ifdef SRP_HALF
+#define SRP_R r16f
+#else
+#define SRP_R r32f
+#endif
+// rob_window.comp's x pass then y pass (dense taps, kind 0 mean / 2 min, half span S <= 3) in one dispatch: the tile and
+// halo are loaded once into shared memory, the x pass runs on shared rows, the y pass on its result. Same clamped
+// windows as the two separable passes (edge rows/columns clamp to the image), no intermediate image.
+// pad: [1] kind [3] half span [5] cap by 1 - cap_ ; alpha = gain; mode = coverage (1 start, 2 add, 0 none).
+layout(local_size_x = 16, local_size_y = 16) in;
+struct HmsrPush {
+  uint width; uint height; uint pixelCount; uint tileCount;
+  uint level; uint tileSize; float scale;
+  float alpha; float beta; float robustness; uint mode;
+  uint pad[21];
+};
+layout(push_constant) uniform Push { HmsrPush p; };
+layout(set = 0, binding = 0) uniform highp sampler2D in_;
+layout(set = 0, binding = 1, SRP_R) uniform writeonly highp image2D out_;
+layout(set = 0, binding = 2) uniform highp sampler2D cap_;
+layout(set = 0, binding = 3) buffer Coverage { float coverage[]; };
+const int T = 16, H = 3, W = T + 2 * H;
+shared float tile[W][W];   // input, rows/cols clamped to the image
+shared float rowr[W][T];   // x-pass result for every halo row
+void main() {
+  ivec2 sz = ivec2(p.width, p.height), org = ivec2(gl_WorkGroupID.xy) * T - H;
+  ivec2 l = ivec2(gl_LocalInvocationID.xy);
+  for (int k = int(gl_LocalInvocationIndex); k < W * W; k += T * T) {
+    ivec2 at = clamp(org + ivec2(k % W, k / W), ivec2(0), sz - 1);
+    tile[k / W][k % W] = texelFetch(in_, at, 0).x;
+  }
+  barrier();
+  const uint kind = p.pad[1];
+  const int S = int(p.pad[3]);
+  // x pass: column x of the output tile, for halo rows r (clamped source rows are already in the tile).
+  // Taps outside the image clamp to the edge pixel: tile entries beyond the edge already hold it.
+  for (int k = int(gl_LocalInvocationIndex); k < W * T; k += T * T) {
+    int r = k / T, x = k % T;
+    float m = kind == 2u ? 1.0 / 0.0 : 0.0;
+    for (int o = -S; o <= S; ++o) {
+      float v = tile[r][x + H + o];
+      m = kind == 2u ? min(m, v) : m + v;
+    }
+    rowr[r][x] = kind == 0u ? m / float(2 * S + 1) : m;
+  }
+  barrier();
+  ivec2 q = org + H + l;
+  if (any(greaterThanEqual(q, sz))) return;
+  float m = kind == 2u ? 1.0 / 0.0 : 0.0;
+  for (int o = -S; o <= S; ++o) {
+    // y taps clamp to the image: a halo row beyond the edge already holds the edge row.
+    float v = rowr[l.y + H + o][l.x];
+    m = kind == 2u ? min(m, v) : m + v;
+  }
+  if (kind == 0u) m /= float(2 * S + 1);
+  if (p.pad[5] != 0u) m = min(m, 1.0 - texelFetch(cap_, q, 0).x);
+  if (p.mode != 0u) {
+    uint id = uint(q.y) * p.width + uint(q.x);
+    coverage[id] = p.mode == 1u ? m : coverage[id] + m;
+  }
+  imageStore(out_, q, vec4(m * p.alpha));
+}

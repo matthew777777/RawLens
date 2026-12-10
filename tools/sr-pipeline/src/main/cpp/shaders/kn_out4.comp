@@ -1,0 +1,75 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+// kn_out.comp with vec4-packed weights (MobileMerge.knOutPack, 16 output channels = 4 vec4 per (input, tap)) and two
+// horizontally adjacent pixels per invocation: Mali G615 issued ~2700 scalar weight loads per pixel in kn_out.
+// Same sums in the same order as kn_out (parity: identical cov). Packed block at p8 (vec4 units):
+//   fine bias 4 | fine [ic 16][tap 9] 4 | up bias [sub 4] 4 | up [sub 4][k 24] 4 | head [j 3] 4 | head bias 1 | blend 4 | blend bias 1
+// p21: learned blend head (cov.w = sigmoid(blend . features), replaces the guard).
+// p0 gw p1 band rows p2 qw p3 qh p8 packed offset p11 debug dump p12 band row 0 p13 p14 written rows p15 image rows; p30/p31 grid.
+layout(local_size_x = 256) in;
+layout(push_constant) uniform Push { uint p[32]; };
+layout(set = 0, binding = 0) readonly buffer X0 { float x0[]; };
+layout(set = 0, binding = 1) readonly buffer Y { float yb[]; };
+layout(set = 0, binding = 2) readonly buffer W { vec4 wt[]; };
+layout(set = 0, binding = 3, rgba32f) uniform writeonly highp image2D cov_;
+layout(set = 0, binding = 4) writeonly buffer Dbg { float dbg[]; };
+// Periodic-texture guard (period_guard.comp, one weight per 16 px tile) into the 4th channel when p[20] != 0 (merge_app's
+// kernel green fades to the interpolated green there; SRP_PERIOD_GUARD research). Quarter-grid cell = 4 sensor px.
+layout(set = 0, binding = 5) uniform highp sampler2D guard_;
+
+void main() {
+  const uint gw = p[0], gh = p[1], qw = p[2], qh = p[3], o = p[8];
+  const uint n = gw * gh, qn = qw * qh, bw = (gw + 1u) / 2u, items = bw * gh;
+  const uint fineB = o, fine = o + 4u, upB = fine + 16u * 9u * 4u, up = upB + 16u, head = up + 4u * 24u * 4u, headB = head + 12u, blendW = headB + 1u, blendB = blendW + 4u;
+  for (uint i = p[23] + gl_GlobalInvocationID.x + gl_WorkGroupID.y * p[31];  // p23: chunk start (MobileMerge.runGrid)
+  i < items; i += p[30]) {
+    int y = int(i / bw), x = int(i % bw) * 2;
+    if (uint(y) < p[13] || uint(y) >= p[14]) continue;
+    vec4 h[2][4];
+    [[unroll]] for (int q = 0; q < 2; ++q) [[unroll]] for (int c = 0; c < 4; ++c) h[q][c] = wt[fineB + uint(c)];
+    for (uint ic = 0u; ic < 16u; ic++) {
+      [[unroll]] for (int ky = 0; ky < 3; ky++) {
+        int yy = y - 1 + ky;
+        if (yy < 0 || yy >= int(gh)) continue;
+        float v[4];
+        uint rb = ic * n + uint(yy) * gw;
+        [[unroll]] for (int s = 0; s < 4; ++s) { int xx = x - 1 + s; v[s] = (xx >= 0 && xx < int(gw)) ? x0[rb + uint(xx)] : 0.0; }
+        [[unroll]] for (int kx = 0; kx < 3; kx++) {
+          uint wi = fine + (ic * 9u + uint(ky * 3 + kx)) * 4u;
+          vec4 w0 = wt[wi], w1 = wt[wi + 1u], w2 = wt[wi + 2u], w3 = wt[wi + 3u];
+          [[unroll]] for (int q = 0; q < 2; ++q) {
+            float a = v[q + kx];
+            h[q][0] += a * w0; h[q][1] += a * w1; h[q][2] += a * w2; h[q][3] += a * w3;
+          }
+        }
+      }
+    }
+    [[unroll]] for (int q = 0; q < 2; ++q) {
+      int px = x + q;
+      if (px >= int(gw)) break;
+      uint cell = uint(y / 2) * qw + uint(px / 2), sub = uint((y & 1) * 2 + (px & 1));
+      uint ub = up + sub * 24u * 4u;
+      vec4 u0 = wt[upB + sub * 4u], u1 = wt[upB + sub * 4u + 1u], u2 = wt[upB + sub * 4u + 2u], u3 = wt[upB + sub * 4u + 3u];
+      for (uint k = 0u; k < 24u; k++) {
+        float a = yb[k * qn + cell];
+        uint wi = ub + k * 4u;
+        u0 += wt[wi] * a; u1 += wt[wi + 1u] * a; u2 += wt[wi + 2u] * a; u3 += wt[wi + 3u] * a;
+      }
+      vec4 g0 = max(h[q][0] + u0, 0.0), g1 = max(h[q][1] + u1, 0.0), g2 = max(h[q][2] + u2, 0.0), g3 = max(h[q][3] + u3, 0.0);
+      vec4 hb = wt[headB];
+      float oj[3];
+      [[unroll]] for (int j = 0; j < 3; ++j) {
+        uint hw = head + uint(j) * 4u;
+        oj[j] = hb[j] + dot(wt[hw], g0) + dot(wt[hw + 1u], g1) + dot(wt[hw + 2u], g2) + dot(wt[hw + 3u], g3);
+      }
+      float s1 = 3.0 / (1.0 + exp(-oj[0])) + 0.25, s2 = 3.0 / (1.0 + exp(-oj[1])) + 0.25, rho = 0.98 * tanh(oj[2]);
+      int gy = y + int(p[12]);
+      float guard = p[20] != 0u ? texelFetch(guard_, min(ivec2(px, gy) / 4, textureSize(guard_, 0) - 1), 0).x : 0.0;
+      if (p[21] != 0u) guard = 1.0 / (1.0 + exp(-(wt[blendB].x + dot(wt[blendW], g0) + dot(wt[blendW + 1u], g1) + dot(wt[blendW + 2u], g2) + dot(wt[blendW + 3u], g3))));
+      imageStore(cov_, ivec2(px, gy), vec4(s1 * s1, rho * s1 * s2, s2 * s2, guard));
+      if (p[11] != 0u) { uint N = gw * p[15], j = uint(gy) * gw + uint(px); dbg[j] = s1 * s1; dbg[N + j] = rho * s1 * s2; dbg[2u * N + j] = s2 * s2; }
+    }
+  }
+}

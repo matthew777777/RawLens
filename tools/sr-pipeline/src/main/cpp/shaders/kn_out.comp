@@ -12,10 +12,14 @@ layout(set = 0, binding = 1) readonly buffer Y { float yb[]; };
 layout(set = 0, binding = 2) readonly buffer W { float wt[]; };
 layout(set = 0, binding = 3, rgba32f) uniform writeonly highp image2D cov_;
 layout(set = 0, binding = 4) writeonly buffer Dbg { float dbg[]; };   // p11 != 0: also (xx, xy, yy) planar, for parity
+// Periodic-texture guard (period_guard.comp, one weight per 16 px tile) into the 4th channel when p[20] != 0 (merge_app's
+// kernel green fades to the interpolated green there; SRP_PERIOD_GUARD research). Quarter-grid cell = 4 sensor px.
+layout(set = 0, binding = 5) uniform highp sampler2D guard_;
 void main() {
   const uint gw = p[0], gh = p[1], qw = p[2], qh = p[3], fo = p[8], uo = p[9], ho = p[10];
   const uint n = gw * gh, qn = qw * qh;
-  for (uint i = gl_GlobalInvocationID.x + gl_WorkGroupID.y * p[31]; i < n; i += p[30]) {
+  for (uint i = p[23] + gl_GlobalInvocationID.x + gl_WorkGroupID.y * p[31];  // p23: chunk start (MobileMerge.runGrid)
+  i < n; i += p[30]) {
     int x = int(i % gw), y = int(i / gw);
     if (uint(y) < p[13] || uint(y) >= p[14]) continue;
     float h[16];
@@ -50,7 +54,9 @@ void main() {
     }
     float s1 = 3.0 / (1.0 + exp(-o[0])) + 0.25, s2 = 3.0 / (1.0 + exp(-o[1])) + 0.25, rho = 0.98 * tanh(o[2]);
     int gy = y + int(p[12]);
-    imageStore(cov_, ivec2(x, gy), vec4(s1 * s1, rho * s1 * s2, s2 * s2, 0.0));
+    float guard = p[20] != 0u ? texelFetch(guard_, min(ivec2(x, gy) / 4, textureSize(guard_, 0) - 1), 0).x : 0.0;
+    if (p[21] != 0u) { float s = wt[ho + 67u]; for (int c = 0; c < 16; c++) s += wt[ho + 51u + uint(c)] * h[c]; guard = 1.0 / (1.0 + exp(-s)); }
+      imageStore(cov_, ivec2(x, gy), vec4(s1 * s1, rho * s1 * s2, s2 * s2, guard));
     if (p[11] != 0u) { uint N = gw * p[15], j = uint(gy) * gw + uint(x); dbg[j] = s1 * s1; dbg[N + j] = rho * s1 * s2; dbg[2u * N + j] = s2 * s2; }
   }
 }

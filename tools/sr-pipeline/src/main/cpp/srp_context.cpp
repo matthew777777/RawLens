@@ -3,6 +3,7 @@
 
 #include <vulkan/vulkan.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -64,6 +65,7 @@ struct Context {
   // (MFSR's output: 144 MB at 12 MP 1x, 576 MB at 2x) only reaches its first 128 MiB and the
   // rest reads 0 / drops writes. Shaders reach such buffers through device addresses instead.
   uint64_t max_storage_range = 0;
+  uint32_t max_image_dim = 0;   // maxImageDimension2D (flat output images, SrpCreateImage)
   // Buffer device address enabled (only when the limit is small, or SRP_BDA=1 / debug.srp.bda=1):
   // every buffer then carries SHADER_DEVICE_ADDRESS usage.
   bool bda = false;
@@ -125,6 +127,8 @@ struct Context {
     VkImage image = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;
     VkDeviceMemory mem = VK_NULL_HANDLE;
+    uint32_t w = 0, h = 0, texel = 4;   // texel bytes
+    bool alias = false;                  // SrpImageAlias view: owns only the view
   };
   std::map<int64_t, ResidentImg> images;
   VkSampler sampler = VK_NULL_HANDLE;   // nearest, clamp to edge
@@ -260,11 +264,10 @@ Status Create(Context** out_ctx) {
     if (want_bda) device_info.pNext = &bda_features;
   }
 
-  // Merge work runs at LOW global queue priority where the driver offers it, so the live
-  // viewfinder (HIGH EGL / Vulkan contexts) is scheduled ahead of the long merge dispatches
-  // instead of waiting ~60 ms per frame behind them. With nothing else on the GPU the
-  // priority changes nothing, so merge speed is unaffected. debug.srp.qprio=0 turns it off.
-  bool want_low_prio = true;
+  // Merge queue priority: default (2026-12-09, user: LOW slowed the merges). The viewfinder stays ahead through its own
+  // HIGH contexts (EGL_IMG_context_priority / Vulkan VF global priority HIGH) and the merge-light 480p VF, so the merge
+  // itself is not demoted. LOW (2026-12-03: VF 7-11 -> 25-28 fps, merge ~+3-5 %) only with SRP_QPRIO=1 / debug.srp.qprio=1.
+  bool want_low_prio = false;
   if (const char* env = std::getenv("SRP_QPRIO")) want_low_prio = env[0] != '0';
 #ifdef __ANDROID__
   {
@@ -347,6 +350,15 @@ Status Create(Context** out_ctx) {
   ctx->physical = chosen;
   ctx->device = device;
   ctx->max_storage_range = chosen_props.limits.maxStorageBufferRange;
+  // Adreno 830/840 report 2047 MiB, but a storage buffer is only reached for its first 192 MiB: MFSR 2x outputs
+  // (~600 MB) got the merge's writes for the first 2^24 pixels (x 12 B) and read back 0 beyond, on every merge
+  // variant; the same merge through storage images (MobileMerge imgOut) was complete (Test Lab Galaxy S26,
+  // OnePlus 13 / S26 Ultra tester logs, 2026-12-09). Clamp so larger outputs take the image path.
+  constexpr uint64_t kAdrenoStorageBytes = 192ull << 20;
+  if (chosen_props.vendorID == 0x5143 && ctx->max_storage_range > kAdrenoStorageBytes) {
+    ctx->max_storage_range = kAdrenoStorageBytes;
+  }
+  ctx->max_image_dim = chosen_props.limits.maxImageDimension2D;
   // SRP_MAX_STORAGE_MIB=128 (with SRP_BDA=1): desktop emulation of Adreno's 128 MiB descriptor range.
   if (const char* env = std::getenv("SRP_MAX_STORAGE_MIB")) {
     const uint64_t mib = std::strtoull(env, nullptr, 10);
@@ -361,8 +373,10 @@ Status Create(Context** out_ctx) {
     ctx->bda = ctx->get_address != nullptr;
   }
 #ifdef __ANDROID__
-  __android_log_print(ANDROID_LOG_INFO, "srp-native", "maxStorageBufferRange %llu MiB, buffer device address %s",
-                      static_cast<unsigned long long>(ctx->max_storage_range >> 20), ctx->bda ? "on" : "off");
+  __android_log_print(ANDROID_LOG_INFO, "srp-native", "maxStorageBufferRange %llu MiB (reported %llu MiB, vendor 0x%x), buffer device address %s",
+                      static_cast<unsigned long long>(ctx->max_storage_range >> 20),
+                      static_cast<unsigned long long>(chosen_props.limits.maxStorageBufferRange >> 20),
+                      chosen_props.vendorID, ctx->bda ? "on" : "off");
 #endif
   ctx->compute_family = compute_family;
   ctx->subgroup_size = static_cast<uint32_t>(subgroup.subgroupSize);
@@ -511,7 +525,8 @@ Status SrpBatchBegin(Context* ctx, uint32_t slot) {
   if (waited != Status::kOk) return waited;
   Context::Batch& b = ctx->batches[slot];
   VkDevice device = ctx->device;
-  constexpr uint32_t kSets = 64;
+  // 256: MobileMerge.runGrid splits each output pass into <= 32768-group dispatches, one set each.
+  constexpr uint32_t kSets = 256;
   if (b.pool == VK_NULL_HANDLE) {
     VkCommandPoolCreateInfo ci{};
     ci.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
@@ -806,22 +821,27 @@ int64_t SrpCreateImage(Context* ctx, uint32_t w, uint32_t h, uint32_t channels) 
   ii.imageType = VK_IMAGE_TYPE_2D;
   // channels | kSrpImageHalf: 16-bit float storage (MobileMerge intermediates), refused (0) when the
   // device cannot sample and store that format, so the caller can keep 32-bit.
-  const bool half = (channels & 0x100u) != 0;
+  // channels | kSrpImageUint (0x200, 1 channel): R32_UINT (MobileMerge's packed accumulator as a flat image).
+  // channels | 0x400 (1-channel 32-bit): MUTABLE_FORMAT, so SrpImageAlias can add an R32_UINT / R32_SFLOAT view.
+  const bool half = (channels & 0x100u) != 0, uint32 = (channels & 0x200u) != 0, mutableFmt = (channels & 0x400u) != 0;
   channels &= 0xffu;
-  ii.format = half
+  if (w > ctx->max_image_dim || h > ctx->max_image_dim) return 0;
+  ii.format = uint32 ? VK_FORMAT_R32_UINT : half
       ? (channels == 1 ? VK_FORMAT_R16_SFLOAT : channels == 2 ? VK_FORMAT_R16G16_SFLOAT : VK_FORMAT_R16G16B16A16_SFLOAT)
       : (channels == 1 ? VK_FORMAT_R32_SFLOAT : channels == 2 ? VK_FORMAT_R32G32_SFLOAT : VK_FORMAT_R32G32B32A32_SFLOAT);
+  r.w = w; r.h = h; r.texel = (half ? 2u : 4u) * (uint32 ? 1u : (channels == 3 ? 4u : channels));
   if (half) {
     VkFormatProperties fp{};
     vkGetPhysicalDeviceFormatProperties(ctx->physical, ii.format, &fp);
     const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;
     if ((fp.optimalTilingFeatures & need) != need) return 0;
   }
+  if (mutableFmt && !half && channels == 1) ii.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
   ii.extent = {w, h, 1};
   ii.mipLevels = ii.arrayLayers = 1;
   ii.samples = VK_SAMPLE_COUNT_1_BIT;
   ii.tiling = VK_IMAGE_TILING_OPTIMAL;
-  ii.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
+  ii.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
   if (vkCreateImage(device, &ii, nullptr, &r.image) != VK_SUCCESS) return 0;
   VkMemoryRequirements req{};
   vkGetImageMemoryRequirements(device, r.image, &req);
@@ -900,6 +920,34 @@ int64_t SrpCreateImage(Context* ctx, uint32_t w, uint32_t h, uint32_t channels) 
   return handle;
 }
 
+// Second view of a 0x400 image in the other 32-bit format (R32_SFLOAT <-> R32_UINT), same memory: MobileMerge's pyramid
+// evening keeps packed fp16 pairs in den's memory without float stores (denormal flush) or a reallocation.
+// Freed with SrpFreeImage (view only); the owner must outlive it. Returns 0 on failure.
+int64_t SrpImageAlias(Context* ctx, int64_t handle, bool uint32) {
+  if (ctx == nullptr) return 0;
+  Context::ResidentImg r;
+  {
+    std::lock_guard<std::mutex> lock(ctx->mutex);
+    const auto it = ctx->images.find(handle);
+    if (it == ctx->images.end() || it->second.alias || it->second.texel != 4) return 0;
+    r = it->second;
+  }
+  VkImageViewCreateInfo vi{};
+  vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+  vi.image = r.image;
+  vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+  vi.format = uint32 ? VK_FORMAT_R32_UINT : VK_FORMAT_R32_SFLOAT;
+  vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  r.view = VK_NULL_HANDLE;
+  if (vkCreateImageView(ctx->device, &vi, nullptr, &r.view) != VK_SUCCESS) return 0;
+  r.mem = VK_NULL_HANDLE;
+  r.alias = true;
+  std::lock_guard<std::mutex> lock(ctx->mutex);
+  const int64_t out = -ctx->resident_next++;
+  ctx->images[out] = r;
+  return out;
+}
+
 VkImageView SrpImageView(Context* ctx, int64_t handle) {
   std::lock_guard<std::mutex> lock(ctx->mutex);
   const auto it = ctx->images.find(handle);
@@ -907,6 +955,113 @@ VkImageView SrpImageView(Context* ctx, int64_t handle) {
 }
 
 VkSampler SrpSampler(Context* ctx) { return ctx->sampler; }
+
+uint32_t SrpMaxImageDim(Context* ctx) { return ctx == nullptr ? 0 : ctx->max_image_dim; }
+
+// Reads the first [count] 4-byte texels of a 1-channel 32-bit image in row order (MobileMerge's flat output images)
+// through a host-visible staging buffer, band by band (<= 32 MiB each). Call when the GPU work writing it is done.
+Status SrpDownloadImage(Context* ctx, int64_t handle, float* out, size_t count) {
+  if (ctx == nullptr || out == nullptr || count == 0) return Status::kInitFailed;
+  Context::ResidentImg r;
+  {
+    std::lock_guard<std::mutex> lock(ctx->mutex);
+    const auto it = ctx->images.find(handle);
+    if (it == ctx->images.end()) return Status::kInitFailed;
+    r = it->second;
+  }
+  if (r.texel != 4 || static_cast<size_t>(r.w) * r.h < count) return Status::kInitFailed;
+  VkDevice device = ctx->device;
+  const uint32_t band = std::max<uint32_t>(1, std::min<uint32_t>(r.h, (32u << 20) / (r.w * 4u)));
+  const VkDeviceSize bytes = static_cast<VkDeviceSize>(band) * r.w * 4;
+  VkBufferCreateInfo bi{};
+  bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+  bi.size = bytes;
+  bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  VkBuffer buf = VK_NULL_HANDLE;
+  VkDeviceMemory mem = VK_NULL_HANDLE;
+  VkCommandPool pool = VK_NULL_HANDLE;
+  VkFence fence = VK_NULL_HANDLE;
+  void* mapped = nullptr;
+  Status st = Status::kDispatchFailed;
+  do {
+    if (vkCreateBuffer(device, &bi, nullptr, &buf) != VK_SUCCESS) break;
+    VkMemoryRequirements req{};
+    vkGetBufferMemoryRequirements(device, buf, &req);
+    uint32_t index = UINT32_MAX;
+    if (!SrpFindHostMemory(ctx->physical, req.memoryTypeBits, &index)) break;
+    VkMemoryAllocateInfo ai{};
+    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = index;
+    if (vkAllocateMemory(device, &ai, nullptr, &mem) != VK_SUCCESS || vkBindBufferMemory(device, buf, mem, 0) != VK_SUCCESS ||
+        vkMapMemory(device, mem, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS) break;
+    VkCommandPoolCreateInfo pi{};
+    pi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    pi.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    pi.queueFamilyIndex = ctx->compute_family;
+    VkFenceCreateInfo fi{};
+    fi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    if (vkCreateCommandPool(device, &pi, nullptr, &pool) != VK_SUCCESS || vkCreateFence(device, &fi, nullptr, &fence) != VK_SUCCESS) break;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    VkCommandBufferAllocateInfo ca{};
+    ca.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    ca.commandPool = pool;
+    ca.commandBufferCount = 1;
+    if (vkAllocateCommandBuffers(device, &ca, &cmd) != VK_SUCCESS) break;
+    VkQueue queue = VK_NULL_HANDLE;
+    vkGetDeviceQueue(device, ctx->compute_family, 0, &queue);
+    const uint32_t rows_needed = static_cast<uint32_t>((count + r.w - 1) / r.w);
+    bool ok = true;
+    for (uint32_t y0 = 0; y0 < rows_needed && ok; y0 += band) {
+      const uint32_t rows = std::min(band, rows_needed - y0);
+      VkCommandBufferBeginInfo cb{};
+      cb.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+      cb.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+      ok = vkResetCommandBuffer(cmd, 0) == VK_SUCCESS && vkBeginCommandBuffer(cmd, &cb) == VK_SUCCESS;
+      if (!ok) break;
+      VkMemoryBarrier mb{};
+      mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+      mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+      mb.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+      vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+      VkBufferImageCopy region{};
+      region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+      region.imageOffset = {0, static_cast<int32_t>(y0), 0};
+      region.imageExtent = {r.w, rows, 1};
+      vkCmdCopyImageToBuffer(cmd, r.image, VK_IMAGE_LAYOUT_GENERAL, buf, 1, &region);
+      VkMemoryBarrier hb{};
+      hb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+      hb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+      hb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+      vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &hb, 0, nullptr, 0, nullptr);
+      VkSubmitInfo si{};
+      si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+      si.commandBufferCount = 1;
+      si.pCommandBuffers = &cmd;
+      ok = vkEndCommandBuffer(cmd) == VK_SUCCESS && vkResetFences(device, 1, &fence) == VK_SUCCESS &&
+           vkQueueSubmit(queue, 1, &si, fence) == VK_SUCCESS;
+      VkResult w = ok ? VK_TIMEOUT : VK_ERROR_DEVICE_LOST;
+      for (int i = 0; i < 60 && w == VK_TIMEOUT; ++i) w = vkWaitForFences(device, 1, &fence, VK_TRUE, kFenceTimeoutNs);
+      ok = w == VK_SUCCESS;
+      if (!ok) break;
+      VkMappedMemoryRange range{};
+      range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+      range.memory = mem;
+      range.size = VK_WHOLE_SIZE;
+      vkInvalidateMappedMemoryRanges(device, 1, &range);
+      const size_t first = static_cast<size_t>(y0) * r.w;
+      const size_t n = std::min(count - first, static_cast<size_t>(rows) * r.w);
+      std::memcpy(out + first, mapped, n * 4);
+    }
+    if (ok) st = Status::kOk;
+  } while (false);
+  if (fence != VK_NULL_HANDLE) vkDestroyFence(device, fence, nullptr);
+  if (pool != VK_NULL_HANDLE) vkDestroyCommandPool(device, pool, nullptr);
+  if (mapped != nullptr) vkUnmapMemory(device, mem);
+  if (buf != VK_NULL_HANDLE) vkDestroyBuffer(device, buf, nullptr);
+  if (mem != VK_NULL_HANDLE) vkFreeMemory(device, mem, nullptr);
+  return st;
+}
 
 void SrpFreeImage(Context* ctx, int64_t handle) {
   if (ctx == nullptr) return;
@@ -919,6 +1074,7 @@ void SrpFreeImage(Context* ctx, int64_t handle) {
     ctx->images.erase(it);
   }
   vkDestroyImageView(ctx->device, r.view, nullptr);
+  if (r.alias) return;
   vkDestroyImage(ctx->device, r.image, nullptr);
   vkFreeMemory(ctx->device, r.mem, nullptr);
 }
@@ -1023,6 +1179,7 @@ Status SrpDownloadResident(Context* ctx, int64_t handle, float* out,
   if (ctx == nullptr || out == nullptr || count == 0) {
     return Status::kInitFailed;
   }
+  if (handle < 0) return SrpDownloadImage(ctx, handle, out, count);   // flat output image (MobileMerge, no BDA)
   VkDeviceMemory mem = VK_NULL_HANDLE;
   {
     std::lock_guard<std::mutex> lock(ctx->mutex);
@@ -1119,6 +1276,7 @@ uint64_t SrpResidentAddress(Context* ctx, int64_t handle) {
 }
 
 uint64_t SrpMaxStorageRange(Context* ctx) { return ctx == nullptr ? 0 : ctx->max_storage_range; }
+bool SrpHasBda(Context* ctx) { return ctx != nullptr && ctx->bda; }
 
 VkDeviceSize SrpDescriptorRange(Context* ctx, VkBuffer buf) {
   // Whole buffer unless that exceeds the device limit (then the shader must use the address).

@@ -27,6 +27,9 @@ layout(set = 0, binding = 2) readonly buffer KParams {
   // Optional weak-edge noise energy and absolute flat sigma, in that order.
   float experimental[];
 };
+// Periodic-texture guard (period_guard.comp, one weight per 16 px tile), copied into the 4th channel for merge_app's
+// kernel green when pad[0] != 0 (SRP_PERIOD_GUARD research); 0 otherwise (as before).
+layout(set = 0, binding = 3) uniform highp sampler2D guard_;
 
 // get_real_polyroots_2: |r1| >= |r2| ordering, delta clamped at 0.
 void polyroots2(float a, float b, float c, out vec2 roots) {
@@ -55,8 +58,10 @@ void main() {
   uint gradW = p.width - 1u;
   uint gradH = p.height - 1u;
 
+  float guard = 0.0;
+  if (p.pad[0] != 0u) guard = texelFetch(guard_, min(ivec2(ix, iy) / 8, textureSize(guard_, 0) - 1), 0).x;
   if (isIso != 0u) {
-    imageStore(out_, ivec2(ix, iy), vec4(k_detail, 0.0, k_detail, 0.0));
+    imageStore(out_, ivec2(ix, iy), vec4(k_detail, 0.0, k_detail, guard));
     return;
   }
 
@@ -143,5 +148,5 @@ void main() {
   float k2sq = k2 * k2;
   imageStore(out_, ivec2(ix, iy), vec4(k1sq * e1.x * e1.x + k2sq * e2.x * e2.x,
                 k1sq * e1.x * e1.y + k2sq * e2.x * e2.y,
-                k1sq * e1.y * e1.y + k2sq * e2.y * e2.y, 0.0));
+                k1sq * e1.y * e1.y + k2sq * e2.y * e2.y, guard));
 }

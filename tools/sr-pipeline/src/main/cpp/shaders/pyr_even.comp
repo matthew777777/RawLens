@@ -2,6 +2,10 @@
 #version 450
 #extension GL_EXT_control_flow_attributes : require
 // srp:variants cells down gain up - pyr_even_<v>.spv holds only ops 0-5 / 6 / 8-9 / 10 (registers, shared memory).
+// srp:img - pyr_even_i.spv / pyr_even_<v>_i.spv (-DSRP_IMG): image and scratch as MobileMerge's flat R32F storage images
+// (output beyond the usable storage-buffer range: Adreno 830/840 at 2x reach only 192 MiB of a buffer); flat index i at
+// texel (i & (L - 1), i >> log2 L), log2 L in pad[13]. The scratch is an R32UI image (packed fp16 pairs as float bits
+// would be denormals for a zero high half, which drivers may flush).
 #if !defined(SRP_V_CELLS) && !defined(SRP_V_DOWN) && !defined(SRP_V_GAIN) && !defined(SRP_V_UP)
 #define SRP_V_CELLS
 #define SRP_V_DOWN
@@ -44,9 +48,25 @@ struct HmsrPush {
   uint pad[21];
 };
 layout(push_constant) uniform Push { HmsrPush p; };
+#ifdef SRP_IMG
+layout(set = 0, binding = 0, r32f) uniform image2D img_;
+layout(set = 0, binding = 2, r32ui) uniform uimage2D s_;
+ivec2 srpAt(int i) { return ivec2(i & ((1 << int(p.pad[13])) - 1), i >> int(p.pad[13])); }
+float imgLd(int i) { return imageLoad(img_, srpAt(i)).x; }
+void imgSt(int i, float v) { imageStore(img_, srpAt(i), vec4(v)); }
+uint sLd(int i) { return imageLoad(s_, srpAt(i)).x; }
+void sSt(int i, uint v) { imageStore(s_, srpAt(i), uvec4(v)); }
+#else
 layout(set = 0, binding = 0) buffer Img { float img_[]; };
-layout(set = 0, binding = 1) readonly buffer Acc { vec4 acc_[]; };
 layout(set = 0, binding = 2) buffer Scratch { uint s_[]; };
+float imgLd(int i) { return img_[i]; }
+void imgSt(int i, float v) { img_[i] = v; }
+uint sLd(int i) { return s_[i]; }
+void sSt(int i, uint v) { s_[i] = v; }
+#endif
+layout(set = 0, binding = 1) readonly buffer Acc { uvec2 acc_[]; };
+// Packed fp16 sums (noise_acc_img.comp): half2(S1L, S2L), half2(S1C, S2C).
+vec4 accLoad(uint i) { uvec2 u = acc_[i]; return vec4(unpackHalf2x16(u.x), unpackHalf2x16(u.y)); }
 layout(set = 0, binding = 3) buffer Cells { vec2 cell_[]; };
 
 const int NB = 6;
@@ -82,14 +102,14 @@ int baseD(int l) { return 3 * atlasTotal() + ((l & 1) == 1 ? 0 : area(1)); }
 
 uvec2 pk(vec3 v) { return uvec2(packHalf2x16(v.xy), packHalf2x16(vec2(v.z, 0.0))); }
 vec3 uk(uvec2 u) { return vec3(unpackHalf2x16(u.x), unpackHalf2x16(u.y).x); }
-vec3 ld(int i) { return uk(uvec2(s_[2 * i], s_[2 * i + 1])); }
-void st(int i, vec3 v) { uvec2 u = pk(v); s_[2 * i] = u.x; s_[2 * i + 1] = u.y; }
+vec3 ld(int i) { return uk(uvec2(sLd(2 * i), sLd(2 * i + 1))); }
+void st(int i, vec3 v) { uvec2 u = pk(v); sSt(2 * i, u.x); sSt(2 * i + 1, u.y); }
 
 // pyramid level l at q (clamped); level 0 = the image as (L, C_R, C_B)
 vec3 G(int l, ivec2 q) {
   ivec2 n = lvl(l);
   q = clamp(q, ivec2(0), n - 1);
-  if (l == 0) { int i = 3 * (q.y * n.x + q.x); return vec3(img_[i + 1], img_[i], img_[i + 2]); }
+  if (l == 0) { int i = 3 * (q.y * n.x + q.x); return vec3(imgLd(i + 1), imgLd(i), imgLd(i + 2)); }
   return ld(atlasOff(l) + q.y * n.x + q.x);
 }
 vec3 planeAt(int base, int l, ivec2 q) {   // a plane laid out like the pyramid (gain planes: band l at grid l + 1)
@@ -132,8 +152,8 @@ vec4 accAt(vec2 q) {
   q = clamp(q, vec2(0.0), vec2(float(gw - 1u), float(gh - 1u)));
   uvec2 lo = uvec2(q), hi = min(lo + 1u, uvec2(gw - 1u, gh - 1u));
   vec2 f = q - vec2(lo);
-  return mix(mix(acc_[lo.y * gw + lo.x], acc_[lo.y * gw + hi.x], f.x),
-             mix(acc_[hi.y * gw + lo.x], acc_[hi.y * gw + hi.x], f.x), f.y);
+  return mix(mix(accLoad(lo.y * gw + lo.x), accLoad(lo.y * gw + hi.x), f.x),
+             mix(accLoad(hi.y * gw + lo.x), accLoad(hi.y * gw + hi.x), f.x), f.y);
 }
 float noiseE(float c1, float c0, float m, float v) { return v * (c1 * m + c0); }
 
@@ -303,11 +323,11 @@ void main() {
   int i = 3 * (q.y * n.x + q.x);
   if (p.pad[9] != 0u) {   // debug: (C_R, L, C_B) = (m colour, m luma, m_ref luma)
     vec2 fp = vec2(q) + 0.5;
-    img_[i] = cellAt(fp, false).y; img_[i + 1] = cellAt(fp, false).x; img_[i + 2] = cellAt(fp, true).x;
+    imgSt(i, cellAt(fp, false).y); imgSt(i + 1, cellAt(fp, false).x); imgSt(i + 2, cellAt(fp, true).x);
     return;
   }
-  vec3 cc = vec3(img_[i], img_[i + 1], img_[i + 2]);
+  vec3 cc = vec3(imgLd(i), imgLd(i + 1), imgLd(i + 2));
   if (any(isnan(cc)) || any(isinf(cc)) || any(isnan(d)) || any(isinf(d))) return;
-  img_[i] = cc.x + d.y; img_[i + 1] = cc.y + d.x; img_[i + 2] = cc.z + d.z;
+  imgSt(i, cc.x + d.y); imgSt(i + 1, cc.y + d.x); imgSt(i + 2, cc.z + d.z);
 #endif
 }

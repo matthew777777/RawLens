@@ -14,7 +14,8 @@ void main() {
   const uint inC = p[0], outC = p[1], inW = p[2], inH = p[3], outW = p[4], outH = p[5], st = p[6], k = p[7], lo = p[8];
   const uint plane = outW * outH, inPlane = inW * inH, groups = outC / 8u, items = groups * plane, kk = k * k;
   const int pad = int(k / 2u);
-  for (uint i = gl_GlobalInvocationID.x + gl_WorkGroupID.y * p[31]; i < items; i += p[30]) {
+  for (uint i = p[23] + gl_GlobalInvocationID.x + gl_WorkGroupID.y * p[31];  // p23: chunk start (MobileMerge.runGrid)
+  i < items; i += p[30]) {
     uint px = i % plane, g = i / plane;
     int oy = int(px / outW), ox = int(px % outW);
     vec4 a0 = wt[lo + 2u * g], a1 = wt[lo + 2u * g + 1u];

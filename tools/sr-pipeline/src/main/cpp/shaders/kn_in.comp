@@ -4,7 +4,7 @@
 // KernelNet input (research/kernelnet kn.net_inputs) on the half-res grid: plane 0 sqrt(g / sc), plane 1 sqrt(a g + b) /
 // sqrt(sc) * 10, plane 2 frames / 8; g = mean of the 2x2 Bayer cell (normalised raw), sc = the reference's mean grey.
 // Banded: rows y0 = p8 .. y0 + p1 of the half-res grid (MobileMerge.kernelNet).
-// p0 gw p1 band rows p2 sc p3 a p4 b p5 frames/8 p6 planes (3, or 4 = + plane 3 output scale - 1 = p7); p30/p31 grid stride.
+// p0 gw p1 band rows p2 sc p3 a p4 b p5 frames/8 p6 planes (3, or 4 = + plane 3 output scale - 1 = p7); p30/p31 grid stride, p23 first item (MobileMerge.runGrid chunks).
 layout(local_size_x = 256) in;
 layout(push_constant) uniform Push { uint p[32]; };
 layout(set = 0, binding = 0) uniform highp sampler2D raw_;
@@ -12,7 +12,7 @@ layout(set = 0, binding = 1) writeonly buffer Out { float dst[]; };
 void main() {
   uint gw = p[0], n = p[0] * p[1];
   float sc = uintBitsToFloat(p[2]), a = uintBitsToFloat(p[3]), b = uintBitsToFloat(p[4]), fr = uintBitsToFloat(p[5]);
-  for (uint i = gl_GlobalInvocationID.x + gl_WorkGroupID.y * p[31]; i < n; i += p[30]) {
+  for (uint i = p[23] + gl_GlobalInvocationID.x + gl_WorkGroupID.y * p[31]; i < n; i += p[30]) {
     ivec2 q = 2 * ivec2(i % gw, i / gw + p[8]);
     float g = 0.25 * (texelFetch(raw_, q, 0).x + texelFetch(raw_, q + ivec2(1, 0), 0).x +
                       texelFetch(raw_, q + ivec2(0, 1), 0).x + texelFetch(raw_, q + ivec2(1, 1), 0).x);

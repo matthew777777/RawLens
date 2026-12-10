@@ -39,29 +39,50 @@ struct HmsrPush {
   uint pad[21];
 };
 layout(push_constant) uniform Push { HmsrPush p; };
+
+// srp:bda image twin (-DSRP_IMG, <name>_i.spv / _ai): no buffer device address (Zenfone 9 Adreno 730 driver 0615,
+// 2026-12-09) and output past maxStorageBufferRange: the output-sized arrays are R32 storage images (not bound by that
+// limit on Adreno or Mali), the flat float index i at texel (i & (L - 1), i >> log2 L), log2 L in pad[13].
+#ifdef SRP_IMG
+ivec2 srpAt(uint i) { return ivec2(int(i & ((1u << p.pad[13]) - 1u)), int(i >> p.pad[13])); }
+#define SRP_LD(b, i) imageLoad(b, srpAt(i)).x
+#define SRP_ST(b, i, v) imageStore(b, srpAt(i), vec4(v))
+#define SRP_STU(b, i, v) imageStore(b, srpAt(i), uvec4(v))
+#else
+#define SRP_LD(b, i) b[i]
+#define SRP_ST(b, i, v) b[i] = (v)
+#define SRP_STU(b, i, v) b[i] = (v)
+#endif
 // Grid (MobileMerge, pad[20] != 0): a 2D dispatch whose rows hold pad[20] items each and pad[19] items in all,
 // so every invocation takes at most one item: no second grid-stride pass and no gl_NumWorkGroups. On the
 // S26 Ultra (Adreno 840) the 1D grid-stride loop wrote only its first 65535 x 256 items at 2x (black below).
 // pad[20] == 0: the 1D grid-stride loop as before.
-#define SRP_FIRST (p.pad[20] != 0u ? gl_GlobalInvocationID.x + gl_WorkGroupID.y * p.pad[20] : gl_GlobalInvocationID.x)
+// pad[12]: first item of this dispatch (MobileMerge runs the output in <= 32768-group 1D chunks: the OnePlus 13
+// / Adreno 830 wrote only the second y-slice of a 65535 x 4 grid at 2x, logcat 2026-12-09).
+#define SRP_FIRST (p.pad[20] != 0u ? p.pad[12] + gl_GlobalInvocationID.x + gl_WorkGroupID.y * p.pad[20] : gl_GlobalInvocationID.x)
 #define SRP_STRIDE (p.pad[20] != 0u ? p.pad[19] : gl_NumWorkGroups.x * 256u)
 
-#ifndef SRP_BDA
+#if defined(SRP_IMG)
+layout(set = 0, binding = 0, r32f) uniform readonly image2D in_;
+layout(set = 0, binding = 1, r32f) uniform writeonly image2D out_;
+#elif !defined(SRP_BDA)
 layout(set = 0, binding = 0) readonly buffer In { float in_[]; };
 layout(set = 0, binding = 1) writeonly buffer Out { float out_[]; };
 #else
 #define in_ (SrpFloats(SRP_ADDR(0)).v)
 #define out_ (SrpFloats(SRP_ADDR(1)).v)
 #endif
-layout(set = 0, binding = 2) readonly buffer Acc { vec4 acc_[]; };
+layout(set = 0, binding = 2) readonly buffer Acc { uvec2 acc_[]; };
+// Packed fp16 sums (noise_acc_img.comp): half2(S1L, S2L), half2(S1C, S2C).
+vec4 accLoad(uint i) { uvec2 u = acc_[i]; return vec4(unpackHalf2x16(u.x), unpackHalf2x16(u.y)); }
 
 vec4 accAt(vec2 q, uint gw, uint gh) {
   q = clamp(q, vec2(0.0), vec2(float(gw - 1u), float(gh - 1u)));
   uvec2 lo = uvec2(q);
   uvec2 hi = min(lo + 1u, uvec2(gw - 1u, gh - 1u));
   vec2 f = q - vec2(lo);
-  return mix(mix(acc_[lo.y * gw + lo.x], acc_[lo.y * gw + hi.x], f.x),
-             mix(acc_[hi.y * gw + lo.x], acc_[hi.y * gw + hi.x], f.x), f.y);
+  return mix(mix(accLoad(lo.y * gw + lo.x), accLoad(lo.y * gw + hi.x), f.x),
+             mix(accLoad(hi.y * gw + lo.x), accLoad(hi.y * gw + hi.x), f.x), f.y);
 }
 
 float blendFor(float k, float n) {
@@ -80,7 +101,7 @@ void main() {
   int R = int(p.pad[6]);
   float rangeScale = uintBitsToFloat(p.pad[7]);
   for (uint id = SRP_FIRST; id < p.pixelCount; id += SRP_STRIDE) {
-    vec3 c = vec3(in_[id * 3u], in_[id * 3u + 1u], in_[id * 3u + 2u]);
+    vec3 c = vec3(SRP_LD(in_, id * 3u), SRP_LD(in_, id * 3u + 1u), SRP_LD(in_, id * 3u + 2u));
     uint y = id / W, x = id % W;
     // Output pixel centre on the guide grid (half-rate bayer grid, offset).
     vec2 lr = (vec2(float(x), float(y)) + 0.5) / p.scale;
@@ -91,7 +112,7 @@ void main() {
     float kC = neffC > 0.0 ? clamp(fullC / neffC, 1.0, 64.0) : 1.0;
     bool finite = !(any(isnan(c)) || any(isinf(c)));
     if (!finite || (kL < 1.05 && kC < 1.05)) {
-      out_[id * 3u] = c.x; out_[id * 3u + 1u] = c.y; out_[id * 3u + 2u] = c.z;
+      SRP_ST(out_, id * 3u, c.x); SRP_ST(out_, id * 3u + 1u, c.y); SRP_ST(out_, id * 3u + 2u, c.z);
       continue;
     }
     // Merged green noise at this pixel: single-frame (a G + b) over NeffL.
@@ -106,7 +127,7 @@ void main() {
       for (int dx = -R; dx <= R; ++dx) {
         int xx = clamp(int(x) + dx, 0, int(W) - 1);
         uint j = uint(yy) * W + uint(xx);
-        vec3 v = vec3(in_[j * 3u], in_[j * 3u + 1u], in_[j * 3u + 2u]);
+        vec3 v = vec3(SRP_LD(in_, j * 3u), SRP_LD(in_, j * 3u + 1u), SRP_LD(in_, j * 3u + 2u));
         if (any(isnan(v)) || any(isinf(v))) continue;
         float dg = v.y - c.y;
         float w = exp(-float(dx * dx + dy * dy) * invS - dg * dg * invR);
@@ -118,6 +139,6 @@ void main() {
     float aL = blendFor(kL, n);
     float aC = blendFor(kC, n);
     vec3 o = vec3(mix(c.x, s.x, aC), mix(c.y, s.y, aL), mix(c.z, s.z, aC));
-    out_[id * 3u] = o.x; out_[id * 3u + 1u] = o.y; out_[id * 3u + 2u] = o.z;
+    SRP_ST(out_, id * 3u, o.x); SRP_ST(out_, id * 3u + 1u, o.y); SRP_ST(out_, id * 3u + 2u, o.z);
   }
 }

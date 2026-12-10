@@ -94,6 +94,7 @@ int64_t SrpCreateHostResident(Context* ctx, size_t nfloats);
 uint64_t SrpResidentAddress(Context* ctx, int64_t handle);
 // VkPhysicalDeviceLimits::maxStorageBufferRange.
 uint64_t SrpMaxStorageRange(Context* ctx);
+bool SrpHasBda(Context* ctx);
 // Descriptor range for `buf`: VK_WHOLE_SIZE, or the device limit for a bigger resident.
 VkDeviceSize SrpDescriptorRange(Context* ctx, VkBuffer buf);
 const float* SrpMapResident(Context* ctx, int64_t handle, size_t nfloats);
@@ -102,9 +103,14 @@ void SrpUnmapResident(Context* ctx, int64_t handle);
 // Float images (texture-unit reads; negative handles). Binding kinds pack two
 // bits per binding: 0 storage buffer, 1 sampled image, 2 storage image.
 int64_t SrpCreateImage(Context* ctx, uint32_t w, uint32_t h, uint32_t channels);
+int64_t SrpImageAlias(Context* ctx, int64_t handle, bool uint32);
 VkImageView SrpImageView(Context* ctx, int64_t handle);
 VkSampler SrpSampler(Context* ctx);
 void SrpFreeImage(Context* ctx, int64_t handle);
+// maxImageDimension2D of the device (flat output images).
+uint32_t SrpMaxImageDim(Context* ctx);
+// First [count] texels of a 1-channel 32-bit image in row order (MobileMerge's flat output images), via staging.
+Status SrpDownloadImage(Context* ctx, int64_t handle, float* out, size_t count);
 inline VkDescriptorType SrpBindType(uint32_t kinds, uint32_t i) {
   const uint32_t k = (kinds >> (2 * i)) & 3u;
   return k == 0 ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
