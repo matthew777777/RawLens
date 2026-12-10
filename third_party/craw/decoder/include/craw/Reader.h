@@ -54,6 +54,9 @@ public:
     // FRAM chunks itself; opening a file reads no payloads.
     bool crcOk(const ChunkRef& c) const;
     FrameRecord frame(size_t i) const;
+    // The first embedded preview (THMB): an upright sRGB JPEG, valid while the
+    // Reader lives. Empty when the take has none (tools/common/Clip.h renders one).
+    std::string_view thumbnail() const;
 
 private:
     void scan();

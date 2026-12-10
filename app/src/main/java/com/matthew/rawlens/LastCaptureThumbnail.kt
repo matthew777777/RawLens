@@ -108,6 +108,7 @@ class LastCaptureThumbnail(
         // JPEG XL: our own thumbnail written at save time, already upright.
         if (item.mime == "image/jxl") return CaptureThumbCache.load(context, item.uri)
             .also { if (it == null) undecodable += item.uri }
+        if (item.mime == "video/x-craw") return crawPreview(item.uri)
         val platform = runCatching { resolver.loadThumbnail(item.uri, Size(THUMB_PX, THUMB_PX), null) }.getOrNull()
         if (platform == null && item.mime?.startsWith("video/") == true) return videoFrame(item.uri)
         val bitmap = platform ?: if (isImage) {
@@ -155,6 +156,12 @@ class LastCaptureThumbnail(
         } finally {
             retriever.release()
         }
+    }.getOrNull()
+
+    /** The preview embedded in a .craw take, already upright; null for older takes. */
+    private fun crawPreview(uri: Uri): Bitmap? = runCatching {
+        resolver.openInputStream(uri)?.use { CrawPreview.read(it) }
+            ?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
     }.getOrNull()
 
     private fun orientationDegrees(uri: Uri): Int = runCatching {

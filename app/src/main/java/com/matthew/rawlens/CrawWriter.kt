@@ -228,6 +228,38 @@ internal object CrawWriter {
         if (code < 0) throw IllegalStateException("writeShading failed: code=$code")
     }
 
+    /**
+     * Small upright sRGB JPEG of one frame for galleries (~12 ms, so once per
+     * take), or null when it cannot be made. [frameJson] supplies the white
+     * balance; [orientation] is clockwise degrees to upright. Worker-thread safe.
+     */
+    fun previewJpeg(
+        source: ByteBuffer, size: Int, width: Int, stride: Int, cropTop: Int, cropHeight: Int, cfa: Int,
+        chars: android.hardware.camera2.CameraCharacteristics, frameJson: String, orientation: Int = 0
+    ): ByteArray? = runCatching {
+        val levels = DoubleArray(17)
+        for (i in 0 until 4) levels[i] = LapisRootSession.storageBlack(chars, i).toDouble()
+        levels[4] = (LapisRootSession.storageWhite(chars) ?: return null).toDouble()
+        org.json.JSONObject(frameJson).optJSONArray("asShotNeutral")?.let { n ->
+            if (n.length() == 3) for (i in 0 until 3) levels[5 + i] = n.getDouble(i)
+        }
+        daylightMatrix(chars)?.let { m -> for (i in 0 until 9) levels[8 + i] = m.getElement(i % 3, i / 3).toDouble() }
+        val skip = cropTop * stride
+        renderPreview(source, source.position() + skip, size - skip, width, cropHeight, stride, cfa, levels, orientation)
+    }.onFailure { android.util.Log.w("CrawWriter", "preview skipped: ${it.message}") }.getOrNull()
+
+    /** XYZ-to-sensor matrix of the illuminant that is not tungsten (A = 17, tungsten 3, studio 24). */
+    private fun daylightMatrix(chars: android.hardware.camera2.CameraCharacteristics) =
+        chars.get(android.hardware.camera2.CameraCharacteristics.SENSOR_COLOR_TRANSFORM2)?.takeIf {
+            chars.get(android.hardware.camera2.CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1) in listOf(3, 17, 24)
+        } ?: chars.get(android.hardware.camera2.CameraCharacteristics.SENSOR_COLOR_TRANSFORM1)
+
+    /** Store [jpeg] as the take's preview (THMB). Committer thread, before the first frame; failure is only logged. */
+    fun writeThumbnail(handle: Long, timestampNs: Long, jpeg: ByteArray) {
+        val code = containerWriteThumbnail(handle, timestampNs, jpeg)
+        if (code < 0) android.util.Log.w("CrawWriter", "preview not written: code=$code")
+    }
+
     fun writeGyro(handle: Long, timestampsNs: LongArray, axes: FloatArray, count: Int): Int =
         writeMotion(handle, timestampsNs, axes, count, gyro = true)
 
@@ -288,6 +320,13 @@ internal object CrawWriter {
     external fun containerWriteShading(
         handle: Long, timestampNs: Long, id: Int, columns: Int, rows: Int, gains: FloatArray
     ): Int
+
+    private external fun renderPreview(
+        src: ByteBuffer, srcOffset: Int, size: Int, w: Int, h: Int, stride: Int, cfa: Int,
+        levels: DoubleArray, orientation: Int
+    ): ByteArray?
+
+    private external fun containerWriteThumbnail(handle: Long, timestampNs: Long, jpeg: ByteArray): Int
 
     external fun containerClose(handle: Long): Int
 }
