@@ -290,6 +290,18 @@ internal object CrawWriter {
         return written
     }
 
+    /** [bytes] of zeroed memory outside the Java heap, taken page by page as it is written; null when refused. */
+    external fun payloadMap(bytes: Int): ByteBuffer?
+
+    /** Frees a [payloadMap] buffer, which must not be used afterwards. */
+    external fun payloadUnmap(buffer: ByteBuffer)
+
+    /** Allocates disk space behind the end of a file without changing its size ([RecordingSpace]). */
+    external fun reserveSpace(fd: Int, offset: Long, bytes: Long): Boolean
+
+    /** Frees what [reserveSpace] allocated behind the end of the file. */
+    external fun releaseSpace(fd: Int): Boolean
+
     private external fun codecIds(): IntArray
 
     private external fun codecLabel(codec: Int): String

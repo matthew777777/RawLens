@@ -34,14 +34,16 @@ import java.util.concurrent.atomic.AtomicLongArray
  *
  * Pipeline (60fps-ready by design, 30fps sustained on MT6878 Open Gate):
  * - Camera thread acquires, assigns sequence numbers, fans out to the live
- *   Vulkan VF, and queues bounded (cap 6, drop-oldest): cadence over latency.
+ *   Vulkan VF, and queues bounded ([queueLimit], drop-oldest): cadence over latency.
  * - N encode workers ([encodeWorkers], default min(cores, 3), up to 8) encode RAW16
- *   planes concurrently into pooled payload buffers (~10ms effective at 3x).
+ *   planes concurrently into pooled payload buffers ([PayloadPool], deep enough to
+ *   hold about a second of frames while one worker or the storage stalls).
  * - One committer drains a sequence-numbered reorder buffer strictly in
  *   capture order (the container rejects timestamp regressions), plus audio
- *   and motion. A wedged head is skipped after [SKIP_TIMEOUT_MS] so one
- *   slow frame costs a gap, never a stall; a dropped head is skipped
- *   immediately once no stage can deliver it. Footer == encoded - latePurged.
+ *   and motion. A head that is still being encoded is waited for (a worker can lose
+ *   its core for 200 ms and more); only a wedged one is skipped, after
+ *   [SKIP_TIMEOUT_MS]. A dropped head is skipped immediately once no stage can
+ *   deliver it. Footer == encoded - latePurged.
  * - HAL RAW16 plane -> encoder -> container, no per-frame files (this is
  *   the PhotonCamera gap: no thread-per-DNG, no MediaStore churn).
  * - [crop] switches Open Gate / 16:9 / 2.39:1 / 2.00:1 via the encoder's
@@ -85,6 +87,8 @@ internal class RawVideoRecorder(
         val framesAcquired: Int,
         val framesEncoded: Int,
         val framesDropped: Int,
+        /** Frames the camera itself left out (gaps between sensor timestamps), not in [framesDropped]. */
+        val cameraGaps: Int,
         /** Capture gaps (dropped/wedged heads skipped over): committed in-order around them. */
         val commitSkipped: Int,
         /** Encoded but never committed (arrived after its skip): footer == encoded - latePurged. */
@@ -117,6 +121,7 @@ internal class RawVideoRecorder(
         val framesAcquired: Int,
         val framesEncoded: Int,
         val framesDropped: Int,
+        val cameraGaps: Int,
         val commitSkipped: Int,
         val latePurged: Int,
         val queueDepth: Int,
@@ -377,9 +382,15 @@ internal class RawVideoRecorder(
     }
 
     private val encodeQueue = ArrayBlockingQueue<Any>(QUEUE_CAP)
+    /** Raw frames allowed to wait: [QUEUE_CAP], fewer when memory is short or four workers hold images. */
+    @Volatile private var queueLimit = QUEUE_CAP_LOW
     private val audioQueue =
         ArrayBlockingQueue<AudioPcmRecorder.Chunk>(AUDIO_QUEUE_CAP)
-    private lateinit var payloadPool: LazyResourcePool<java.nio.ByteBuffer>
+    private lateinit var payloadPool: PayloadPool
+    private var memoryThread: Thread? = null
+    private var space: RecordingSpace? = null
+    private var spaceFile: android.os.ParcelFileDescriptor? = null // own descriptor of a plain-file take
+    private var freeDiskBytes = 0L // committer thread only
     private val reorder = java.util.TreeMap<Long, PendingFrame>()
     @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
     private val reorderLock = Object()
@@ -393,7 +404,7 @@ internal class RawVideoRecorder(
     }
     private val workerParked = java.util.concurrent.atomic.AtomicIntegerArray(MAX_WORKERS)
     private var nextSeq = 0L // camera thread only
-    private var nextCommitSeq = 0L // committer thread only
+    @Volatile private var nextCommitSeq = 0L // written by the committer thread only
     /**
      * Container timestamp origin: the first queued frame's sensor ts.
      * Written once on the camera thread, read on workers (frame metadata)
@@ -406,6 +417,9 @@ internal class RawVideoRecorder(
     private val acquired = AtomicInteger(0)
     private val encoded = AtomicInteger(0)
     private val dropped = AtomicInteger(0)
+    private val cameraGaps = AtomicInteger(0)
+    private var lastSensorTs = Long.MIN_VALUE // camera thread only
+    @Volatile private var sensorFrameNs = 0L // SENSOR_FRAME_DURATION of the latest result
     private val commitSkipped = AtomicInteger(0)
     private val latePurged = AtomicInteger(0)
     private val audioChunks = AtomicInteger(0)
@@ -456,12 +470,13 @@ internal class RawVideoRecorder(
         val workers = encodeWorkers.coerceIn(1, MAX_WORKERS)
         encodeWorkers = workers
         workerHealth=RawVideoWorkerHealth(MAX_WORKERS,SKIP_TIMEOUT_MS)
+        queueLimit = if (workers > 3) QUEUE_CAP_LOW else QUEUE_CAP
         autoLiveFrames = 0
         if (compressionCodec == CrawWriter.CODEC_AUTO) {
             // Cropped sensor samples, not the binned ones: binning costs time too.
             val height = crop.resolve(frameSize.width, frameSize.height, false).height
             takeCodec = CrawAuto.choose(frameSize.width, height, fps)
-            autoGuard = if (takeCodec == CrawWriter.CODEC_LIVE) null else CrawAuto.QueueGuard(QUEUE_CAP / 2)
+            autoGuard = if (takeCodec == CrawWriter.CODEC_LIVE) null else CrawAuto.QueueGuard(queueLimit - 2)
             Log.i(TAG, "CRAW Auto: ${CrawWriter.codecDisplayName(takeCodec)} for " +
                 "${frameSize.width}x$height at $fps fps (${CrawAuto.describe() ?: "not measured yet"})")
         } else {
@@ -474,6 +489,9 @@ internal class RawVideoRecorder(
         encoded.set(0)
         encodeFailureStreak.set(0)
         dropped.set(0)
+        cameraGaps.set(0)
+        lastSensorTs = Long.MIN_VALUE
+        sensorFrameNs = 0L
         commitSkipped.set(0)
         latePurged.set(0)
         audioChunks.set(0)
@@ -617,13 +635,11 @@ internal class RawVideoRecorder(
         )
         reader = r
         sensorPreview = LapisVideoPreview.create(lapisLease?.spec,handler)
-        // Pooled payload buffers: workers plus two spare so one wedged
-        // worker can never starve the others into a pool deadlock (checkout
-        // below is non-blocking regardless). Sized for the worst case
-        // (near-incompressible frame); overflow drops the frame instead of
-        // growing. Bayer-binned takes size from the encoded (half-res)
-        // extent — the tallest binned window is the % 8-trimmed full height;
-        // RGB-binned takes encode a full-size cell frame (SPEC 3.8).
+        // Pooled payload buffers, sized for the worst case (near-incompressible
+        // frame); overflow drops the frame instead of growing. Bayer-binned
+        // takes size from the encoded (half-res) extent — the tallest binned
+        // window is the % 8-trimmed full height; RGB-binned takes encode a
+        // full-size cell frame (SPEC 3.8).
         val halfBound = binActive && !binRgbActive
         val boundW = if (halfBound) frameSize.width / 2 else frameSize.width
         val boundH =
@@ -632,28 +648,22 @@ internal class RawVideoRecorder(
         val payloadBound =
             (ew.toLong() * boundH * 2 + ew * boundH / 4 + 65536)
                 .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-        // Logs show only 1-2 payloads in flight on a healthy 30 fps take.
-        // Keep the full concurrency ceiling for slow storage/reordering, but
-        // do not allocate five full-resolution buffers before any are needed.
-        payloadPool = LazyResourcePool(workers + 2) {
-            java.nio.ByteBuffer.allocateDirect(payloadBound)
-                .order(java.nio.ByteOrder.nativeOrder())
-        }
-        // Reserve the existing bounded pool before high-rate camera requests begin.
-        if(fps>30) {
-            val warm=ArrayList<java.nio.ByteBuffer>()
-            try { repeat(workers+2) { payloadPool.poll(0,TimeUnit.MILLISECONDS)?.let(warm::add) } }
-            finally { warm.forEach { payloadPool.offer(it) } }
-        }
+        payloadPool = PayloadPool(
+            floor = workers + 2,
+            ceiling = PayloadPool.ceilingFor(workers, android.os.Process.is64Bit()),
+            create = { CrawWriter.payloadMap(payloadBound)?.order(java.nio.ByteOrder.nativeOrder()) },
+            destroy = CrawWriter::payloadUnmap,
+        )
         workerCount = workers
+        updateMemoryBudget()
         for (i in 0 until MAX_WORKERS) {
             inflightSeq.set(i, -1L)
             workerParked.set(i, 0)
         }
         accepting = true
         r.setOnImageAvailableListener({ rd ->
-            // One at a time: outstanding images stay <= QUEUE_CAP + workers in
-            // hand, well under READER_MAX_IMAGES, so backpressure (debug
+            // One at a time: outstanding images stay <= queueLimit + workers in
+            // hand, under READER_MAX_IMAGES with a margin, so backpressure (debug
             // builds, thermal throttle) causes drops — never a reader wedge.
             while (true) {
                 val img = try {
@@ -674,6 +684,7 @@ internal class RawVideoRecorder(
                     if(!verified) { RawImageOwnership.release(img);continue }
                 }
                 acquired.incrementAndGet()
+                countCameraGap(img.timestamp)
                 // Viewfinder fan-out (camera thread, the VF's own contract):
                 // adopt into the shared lease registry, offer EVERY frame for
                 // display (GPU path borrows zero-copy, CPU path samples
@@ -780,7 +791,7 @@ internal class RawVideoRecorder(
                     codec = frameCodec,
                     dctSlot = dctSlot,
                 )
-                if (!encodeQueue.offer(task)) {
+                if (encodeQueue.size >= queueLimit || !encodeQueue.offer(task)) {
                     // Latest-wins for video: drop the oldest queued frame.
                     // (Poison only enters after accepting=false, when nothing
                     // is offered anymore — but never drop it if seen.)
@@ -802,7 +813,9 @@ internal class RawVideoRecorder(
         try {
             device = openCamera(handler)
             session = createSession(handler)
+            space = openSpace()
             commitThread = Thread(::commitLoop, "RawVideoCommit").apply { start() }
+            memoryThread = Thread(::memoryLoop, "RawVideoMemory").apply { start() }
             encodeThreads = Array(workers) { index ->
                 Thread({ workerLoop(index) }, "RawVideoEncode-$index").apply { start() }
             }
@@ -821,6 +834,7 @@ internal class RawVideoRecorder(
                     afTrace.onResult(result)
                     val frameResult = videoRoute.frameResult(result)
                     val ts = frameResult.get(CaptureResult.SENSOR_TIMESTAMP) ?: return
+                    sensorFrameNs = frameResult.get(CaptureResult.SENSOR_FRAME_DURATION) ?: 0L
                     synchronized(resultLock) {
                         captureResults[ts] = frameResult
                         while (captureResults.size > 64) captureResults.pollFirstEntry()
@@ -846,6 +860,66 @@ internal class RawVideoRecorder(
      */
     private fun releaseDct(task: EncodeTask) {
         if (task.dctSlot >= 0) dct?.release(task.dctSlot)
+    }
+
+    /**
+     * Counts frames the camera skipped: gaps of more than one and a half frame
+     * periods. A longer exposure lowers the sensor's frame rate, so its own frame
+     * duration is the measure when it is longer. Camera thread only.
+     */
+    private fun countCameraGap(ts: Long) {
+        val previous = lastSensorTs
+        lastSensorTs = ts
+        if (previous == Long.MIN_VALUE) return
+        val missing = RawVideoPerformance.missingFrames(ts - previous, fps, sensorFrameNs)
+        if (missing > 0) {
+            cameraGaps.addAndGet(missing)
+            Log.w(TAG, "camera left out $missing frame(s) before ts=$ts")
+        }
+    }
+
+    /**
+     * Keeps the stall buffers within the phone's free memory and gives them back when
+     * the take runs smoothly. Own low-priority thread: the system call and the
+     * unmapping must never delay the camera, an encoder or the committer.
+     */
+    private fun memoryLoop() {
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+        var rounds = 0
+        while (accepting) {
+            try { Thread.sleep(MEMORY_CHECK_MS) } catch (_: InterruptedException) { return }
+            updateMemoryBudget()
+            if (++rounds % TRIM_ROUNDS == 0) payloadPool.trim()
+        }
+    }
+
+    private fun openSpace(): RecordingSpace? = try {
+        freeDiskBytes = 0L
+        val fd = directOutput?.descriptor ?: outputFile?.let {
+            android.os.ParcelFileDescriptor.open(it, android.os.ParcelFileDescriptor.MODE_READ_WRITE)
+        }.also { spaceFile = it }
+        fd?.let { RecordingSpace(it.fd) }
+    } catch (e: Exception) {
+        Log.w(TAG, "no disk space reservation: ${e.message}")
+        null
+    }
+
+    /** After the container is closed, so that the reserved rest behind the footer is freed. */
+    private fun closeSpace() {
+        try { space?.release() } catch (e: Exception) { Log.w(TAG, "reserved space not released: ${e.message}") }
+        space = null
+        try { spaceFile?.close() } catch (_: Exception) {}
+        spaceFile = null
+    }
+
+    private fun updateMemoryBudget() {
+        val manager = appContext?.getSystemService(android.app.ActivityManager::class.java)
+        val budget = if (manager == null) 0L else {
+            val info = android.app.ActivityManager.MemoryInfo().also(manager::getMemoryInfo)
+            PayloadPool.budgetFor(info.availMem, info.threshold, info.lowMemory || manager.isLowRamDevice)
+        }
+        payloadPool.setBudget(budget)
+        queueLimit = if (workerCount > 3 || budget < MIN_DEEP_BUDGET) QUEUE_CAP_LOW else QUEUE_CAP
     }
 
     private fun abortPipelineThreads() {
@@ -915,6 +989,7 @@ internal class RawVideoRecorder(
         writerHandle = 0L
         try {
             if (handle != 0L) CrawWriter.close(handle)
+            closeSpace()
         } finally {
             teardown()
         }
@@ -933,12 +1008,13 @@ internal class RawVideoRecorder(
         // stop() runs on the VideoStop thread, so a synchronous PSS sample is safe here.
         MemoryLeakDiagnostics.sample(
             "rawvideo-stop",
-            extra = "acq=${acquired.get()} enc=$encodedCount drop=${dropped.get()} autoLive=$autoLiveFrames"
+            extra = "acq=${acquired.get()} enc=$encodedCount drop=${dropped.get()} camGap=${cameraGaps.get()} autoLive=$autoLiveFrames poolPeak=${payloadPool.peak}"
         )
         return Stats(
             framesAcquired = acquired.get(),
             framesEncoded = encodedCount,
             framesDropped = dropped.get(),
+            cameraGaps = cameraGaps.get(),
             commitSkipped = commitSkipped.get(),
             latePurged = lateCount,
             audioChunks = audioChunks.get(),
@@ -1084,6 +1160,7 @@ internal class RawVideoRecorder(
         framesAcquired = acquired.get(),
         framesEncoded = encoded.get(),
         framesDropped = dropped.get(),
+        cameraGaps = cameraGaps.get(),
         commitSkipped = commitSkipped.get(),
         latePurged = latePurged.get(),
         queueDepth = encodeQueue.size,
@@ -1112,7 +1189,7 @@ internal class RawVideoRecorder(
 
     /** The capture result of this exact exposure; images and results arrive in either order. */
     private fun awaitResult(timestampNs: Long): CaptureResult = synchronized(resultLock) {
-        val deadline = SystemClock.elapsedRealtime() + 100
+        val deadline = SystemClock.elapsedRealtime() + RESULT_WAIT_MS
         while (!captureResults.containsKey(timestampNs)) {
             val remaining = deadline - SystemClock.elapsedRealtime()
             if (remaining <= 0) break
@@ -1149,11 +1226,11 @@ internal class RawVideoRecorder(
             var buf: java.nio.ByteBuffer? = null
             var stage = "payload checkout"
             try {
-                // Non-blocking checkout: if every buffer is pinned behind a
-                // missing head, drop this frame instead of wedging forever.
-                // The committer keeps skipping and the pipeline self-heals.
+                // Bounded wait: meanwhile the raw queue holds the newer frames. The
+                // frame the committer waits for always gets a buffer, so frames
+                // pinned behind it cannot block it. Dropping is the last resort.
                 buf = try {
-                    payloadPool.poll(POOL_WAIT_MS, TimeUnit.MILLISECONDS)
+                    payloadPool.acquire(POOL_WAIT_MS) { task.seq == nextCommitSeq }
                 } catch (_: InterruptedException) {
                     break
                 }
@@ -1190,6 +1267,7 @@ internal class RawVideoRecorder(
                 )
                 val elapsedNs=SystemClock.elapsedRealtimeNanos()-t0
                 cpuHint.report(elapsedNs)
+                payloadPool.wrote(buf, bytes)
                 val ms = elapsedNs / 1e6f
                 // Benign races on stats: worst case a slightly stale overlay.
                 encodeMsAvg =
@@ -1247,7 +1325,7 @@ internal class RawVideoRecorder(
                 if (streak == 1 || streak % 30 == 0) {
                     Log.w(TAG, "frame failed at $stage seq=${task.seq} ts=${task.timestampNs}: ${e.message}", e)
                 }
-                buf?.let { it.clear(); payloadPool.offer(it) }
+                buf?.let(payloadPool::release)
                 if (streak >= 10) {
                     failRecording(java.io.IOException("RAW Video failed at $stage: ${e.message}", e))
                 }
@@ -1279,8 +1357,8 @@ internal class RawVideoRecorder(
      * A missing head with an arrived successor is skipped immediately when
      * no stage can still deliver it ([isHeadMissing]: dropped at the queue
      * or pool, or a failed encode), so one dropped frame costs a gap, never
-     * a stall. A head still queued or in flight may yet arrive: skip after
-     * [SKIP_TIMEOUT_MS] so one slow frame costs a gap, never a spiral.
+     * a stall. A head still queued or in flight will arrive: the pool holds its
+     * successors meanwhile, and [SKIP_TIMEOUT_MS] only ends a wedged encode.
      * Footer frame count == encoded - latePurged.
      */
     private fun commitLoop() {
@@ -1340,8 +1418,7 @@ internal class RawVideoRecorder(
         // nowhere to go — count them late-purged, return their buffers.
         synchronized(reorderLock) {
             for ((_, pend) in reorder) {
-                pend.payload.clear()
-                payloadPool.offer(pend.payload)
+                payloadPool.release(pend.payload)
                 latePurged.incrementAndGet()
             }
             reorder.clear()
@@ -1362,8 +1439,7 @@ internal class RawVideoRecorder(
                 while (it.hasNext()) {
                     val e = it.next()
                     if (e.key < nextCommitSeq) {
-                        e.value.payload.clear()
-                        payloadPool.offer(e.value.payload)
+                        payloadPool.release(e.value.payload)
                         it.remove()
                         latePurged.incrementAndGet()
                     }
@@ -1376,6 +1452,7 @@ internal class RawVideoRecorder(
             val relTs = pend.timestampNs - timeOriginNs
             try {
                 val write0 = SystemClock.elapsedRealtimeNanos()
+                space?.ensure(recordingBytes(), freeDiskBytes - storageReserveBytes)
                 if (!previewStored) {
                     pend.preview?.let { CrawWriter.writeThumbnails(writerHandle, relTs, it) }
                     previewStored = true
@@ -1389,12 +1466,13 @@ internal class RawVideoRecorder(
                 writeMsMax =
                     if (writeMs > writeMsMax) writeMs else writeMsMax * 0.999f + writeMs * 0.001f
                 updateCommitFps(pend.timestampNs)
+                // Catching up after a stall takes many frames; audio must not overflow.
+                drainAudioQueue()
             } catch (e: Exception) {
                 Log.w(TAG, "frame commit failed: ${e.message}")
                 failRecording(e)
             } finally {
-                pend.payload.clear()
-                payloadPool.offer(pend.payload)
+                payloadPool.release(pend.payload)
             }
             synchronized(reorderLock) { reorder.remove(nextCommitSeq) }
             nextCommitSeq++
@@ -1410,8 +1488,7 @@ internal class RawVideoRecorder(
         var late = false
         synchronized(reorderLock) {
             reorder.remove(nextCommitSeq)?.let {
-                it.payload.clear()
-                payloadPool.offer(it.payload)
+                payloadPool.release(it.payload)
                 late = true
             }
         }
@@ -1475,10 +1552,11 @@ internal class RawVideoRecorder(
         if (ts - lastStatsLogTs >= 1_000_000_000L) {
             lastStatsLogTs = ts
             Log.i(TAG, String.format(java.util.Locale.US,
-                "rec acq=%d enc=%d drop=%d skip=%d purged=%d q=%d reorder=%d encMs=%.1f/%.1f " +
+                "rec acq=%d enc=%d drop=%d camGap=%d skip=%d purged=%d q=%d reorder=%d pool=%d/%d/%dMB encMs=%.1f/%.1f " +
                     "writeMs=%.1f/%.1f waitMs=%.1f/%.1f fps=%.1f",
-                acquired.get(), encoded.get(), dropped.get(), commitSkipped.get(), latePurged.get(),
-                encodeQueue.size, synchronized(reorderLock) { reorder.size }, encodeMsAvg, encodeMsMax,
+                acquired.get(), encoded.get(), dropped.get(), cameraGaps.get(), commitSkipped.get(), latePurged.get(),
+                encodeQueue.size, synchronized(reorderLock) { reorder.size }, payloadPool.slots, payloadPool.peak,
+                payloadPool.memoryBytes shr 20, encodeMsAvg, encodeMsMax,
                 writeMsAvg, writeMsMax, resultWaitMsAvg, resultWaitMsMax, fpsEstimate))
         }
     }
@@ -1571,6 +1649,7 @@ internal class RawVideoRecorder(
         val file = outputFile
         val free = try { directOutput?.freeBytes() ?: file?.let(::freeBytes) ?: return }
         catch (e: Exception) { failRecording(e); return }
+        freeDiskBytes = free
         // Direct recording needs only drain/footer headroom, never a second file.
         if (free >= storageReserveBytes) return
         storageLow = true
@@ -1707,9 +1786,13 @@ internal class RawVideoRecorder(
         reader = null
         // Direct payload buffers otherwise remain strongly reachable until the
         // stopped recorder itself is collected. Clear only once all users exited;
-        // a timed-out worker must retain its storage until it finishes.
-        if (encodeThreads.none { it?.isAlive == true } && commitThread?.isAlive != true) {
-            if (::payloadPool.isInitialized) payloadPool.clear()
+        // a timed-out worker must retain its storage until it finishes (the pool
+        // frees that slot when it comes back).
+        memoryThread?.interrupt()
+        memoryThread = null
+        val idle = encodeThreads.none { it?.isAlive == true } && commitThread?.isAlive != true
+        if (::payloadPool.isInitialized) payloadPool.close(abandon = idle)
+        if (idle) {
             synchronized(reorderLock) { reorder.clear() }
             synchronized(resultLock) { captureResults.clear() }
             while (true) {
@@ -1731,6 +1814,7 @@ internal class RawVideoRecorder(
         }
         camThread = null
         camHandler = null
+        closeSpace()
         // If start failed before stop(), never leave a truncated file handle open.
         val handle = writerHandle
         writerHandle = 0L
@@ -1757,20 +1841,25 @@ internal class RawVideoRecorder(
         const val FPS = 30
         const val STORAGE_RESERVE_BYTES = 500L shl 20
         private const val STORAGE_CHECK_MS = 500L
-        // Outstanding Images must stay <= QUEUE_CAP + workers in hand with
+        // Outstanding Images must stay <= queueLimit + workers in hand with
         // margin: the acquire loop drops (never wedges) when encode
         // backpressures. GPU-borrowed frames pin one extra buffer each.
         private const val READER_MAX_IMAGES = 15
-        private const val QUEUE_CAP = 6
+        private const val QUEUE_CAP = 8
+        private const val QUEUE_CAP_LOW = 6
         private const val AUDIO_QUEUE_CAP = 32
         private const val MAX_WORKERS = 8
         private const val PREFER_FLOAT_AUDIO = false
         // Six full-frame workspaces competed with the camera/viewfinder.
         // Device profiling can override this before starting a take.
-        private const val SKIP_TIMEOUT_MS = 250L
+        private const val SKIP_TIMEOUT_MS = 2_000L
         private const val COMMIT_POLL_MS = 10L
-        private const val POOL_WAIT_MS = 100L
+        private const val RESULT_WAIT_MS = 500L
+        private const val POOL_WAIT_MS = 2_000L
         private const val MOTION_BATCH_US = 100_000
+        private const val MEMORY_CHECK_MS = 500L
+        private const val TRIM_ROUNDS = 6 // idle buffers are freed after 3-6 s
+        private const val MIN_DEEP_BUDGET = 128L shl 20
 
         /** Poison pill: ArrayBlockingQueue bans nulls, so a token object marks drain. */
         private object Poison

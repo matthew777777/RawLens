@@ -10,6 +10,15 @@ class RawVideoPerformanceTest {
         assertEquals(3,RawVideoPerformance.workers(60,4))
         assertEquals(1,RawVideoPerformance.workers(60,1))
     }
+    @Test fun missingFramesFollowTheSensorsOwnPace() {
+        val ms=1_000_000L
+        assertEquals(0,RawVideoPerformance.missingFrames(33*ms,30,0))
+        assertEquals(0,RawVideoPerformance.missingFrames(45*ms,30,0))
+        assertEquals(1,RawVideoPerformance.missingFrames(66_660_000L,30,33_330_000L))
+        assertEquals(11,RawVideoPerformance.missingFrames(400*ms,30,0))
+        assertEquals("long exposure",0,RawVideoPerformance.missingFrames(66*ms,30,66*ms))
+        assertEquals(0,RawVideoPerformance.missingFrames(-5*ms,30,0))
+    }
     @Test fun monitoringKeepsEveryOtherSixtyFpsImageDespiteSensorRounding() {
         var last=Long.MIN_VALUE
         val selected=(0..5).filter { i ->
