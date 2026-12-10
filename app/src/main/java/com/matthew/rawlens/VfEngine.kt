@@ -73,9 +73,6 @@ interface VfEngine {
     /** Intentional monitor sleep must not trigger starvation recovery. */
     fun setMonitoringSuspended(active: Boolean) {}
 
-    /** Merge-light: cheap VF frames while a merge runs ([MergeGpuQuiet.light]). Any thread. */
-    fun setMergeLight(active: Boolean) {}
-
     /** System battery-saver throttle. Any thread. */
     fun setPowerSave(active: Boolean)
 
