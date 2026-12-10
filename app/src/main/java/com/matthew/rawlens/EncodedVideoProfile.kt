@@ -60,6 +60,11 @@ enum class EncodedVideoProfile(
             )
         }
 
+    /** True when [codec] at [hevcBitDepth] is 8-bit but this profile only records in 10-bit. */
+    internal fun needs10Bit(codec: VideoCodec, hevcBitDepth: Int): Boolean =
+        (this == SLOG3 || this == HLG) &&
+            (codec == VideoCodec.H264 || (codec == VideoCodec.HEVC && hevcBitDepth == 8))
+
     /** Next profile in HUD cycle order (BT709 -> SLOG3 -> HLG -> ACES -> BT709). */
     fun next(): EncodedVideoProfile {
         val entries = entries

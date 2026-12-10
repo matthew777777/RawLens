@@ -1,6 +1,7 @@
 // Shared device bring-up for initNative (first use) and reinitNative (recovery
 // after the queue wedges or the device is lost mid-session). Requires g == nullptr.
 static int initContext(JNIEnv* env, jbyteArray spv);
+static bool ensureTwinResources(Context* ctx);
 
 // Wait (bounded) for an in-flight viewfinder dispatch. computeNative
 // waits UNLOCKED, so teardown/reset must join it before destroying the
@@ -122,7 +123,7 @@ Java_com_matthew_rawlens_VfVulkan_setPipelineCachePathNative(
                             : nullptr;
     gPipelineCachePath = (chars != nullptr) ? chars : "";
     if (chars != nullptr) env->ReleaseStringUTFChars(path, chars);
-    if (g != nullptr) g->pipelineCachePath = gPipelineCachePath;
+    if (g != nullptr) g->pipelineCachePath = pipelineCachePathFor(recordSessionActive);
 }
 
 // Full teardown + bring-up after persistent submit failures (wedged queue or
@@ -144,7 +145,12 @@ Java_com_matthew_rawlens_VfVulkan_reinitNative(
     return r;
 }
 
-static int initContext(JNIEnv* env, jbyteArray spv) {
+static bool recordHighPriorityForced() {
+    char value[PROP_VALUE_MAX] = {};
+    return __system_property_get("debug.rawlens.recprio", value) > 0 && !std::strcmp(value, "high");
+}
+
+static int createContext(JNIEnv* env, jbyteArray spv, bool record, Context** out) {
     if (!spv || env->GetArrayLength(spv) % 4 != 0) return VFVK_BAD_ARGUMENT;
     jsize bytes = env->GetArrayLength(spv);
     std::vector<uint32_t> code(bytes / 4);
@@ -152,7 +158,7 @@ static int initContext(JNIEnv* env, jbyteArray spv) {
     if (env->ExceptionCheck()) return VFVK_BAD_ARGUMENT;
 
     Context* ctx = new Context();
-    ctx->pipelineCachePath = gPipelineCachePath;
+    ctx->pipelineCachePath = pipelineCachePathFor(record);
     VkApplicationInfo app{};
     app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app.pApplicationName = "RawLensVf";
@@ -292,9 +298,13 @@ static int initContext(JNIEnv* env, jbyteArray spv) {
         devInfo.pNext = &f16Features;
     }
     // HIGH global queue priority (no permission needed, unlike REALTIME) so VF frames are
-    // scheduled ahead of LK-R / MFSR merge dispatches, which run at LOW (srp_context.cpp).
-    // Retried without it if the driver refuses.
-    {
+    // scheduled ahead of LK-R / MFSR merge dispatches. Retried without it if the driver
+    // refuses. Never for the recorder's device (see parkedCtx); debug.rawlens.recprio=high
+    // restores the old behaviour for A/B runs.
+    const bool highPriority = !record || recordHighPriorityForced();
+    LOGI("vf-vk: %s device, %s queue priority", record ? "record" : "viewfinder",
+         highPriority ? "high" : "default");
+    if (highPriority) {
         uint32_t extCount = 0;
         vkEnumerateDeviceExtensionProperties(ctx->gpu, nullptr, &extCount, nullptr);
         std::vector<VkExtensionProperties> exts(extCount);
@@ -386,8 +396,12 @@ static int initContext(JNIEnv* env, jbyteArray spv) {
     VkPhysicalDeviceProperties props{};
     vkGetPhysicalDeviceProperties(ctx->gpu, &props);
     LOGI("vf-vk: device ready: %s", props.deviceName);
-    g = ctx;
+    *out = ctx;
     return VFVK_OK;
+}
+
+static int initContext(JNIEnv* env, jbyteArray spv) {
+    return createContext(env, spv, recordSessionActive, &g);
 }
 
 static bool readSuperpixelParams(JNIEnv* env, jintArray iparams, jfloatArray fparams,
@@ -1345,10 +1359,86 @@ Java_com_matthew_rawlens_VfVulkan_supportsF16MathNative(JNIEnv*, jobject) {
     return (g != nullptr && g->hasF16Math) ? JNI_TRUE : JNI_FALSE;
 }
 
+// Session boundary: drops imports and per-session pipelines; the device stays.
+static void releaseSessionResources(Context* ctx) {
+    if (ctx == nullptr) return;
+    vkDeviceWaitIdle(ctx->device);
+    destroyGrade(ctx);
+    for (auto& entry : ctx->imgInputs) destroyImported(ctx, &entry.second);
+    for (AHardwareBuffer* b : ctx->imgInputOrder) AHardwareBuffer_release(b);
+    ctx->imgInputs.clear();
+    ctx->imgInputOrder.clear();
+    for (auto& entry : ctx->inputs) destroyImportedBuffer(ctx, &entry.second);
+    for (AHardwareBuffer* b : ctx->inputOrder) AHardwareBuffer_release(b);
+    ctx->inputs.clear();
+    ctx->inputOrder.clear();
+    for (auto& entry : ctx->outputs) destroyImported(ctx, &entry.second);
+    for (AHardwareBuffer* b : ctx->outputOrder) AHardwareBuffer_release(b);
+    ctx->outputs.clear();
+    ctx->outputOrder.clear();
+    ctx->output = ImportedImage{};
+    ctx->outputBuffer = nullptr;
+}
+
 extern "C" JNIEXPORT void JNICALL
-Java_com_matthew_rawlens_VfVulkan_setRecordSessionNative(JNIEnv*, jobject, jboolean active) {
-    const std::lock_guard<std::mutex> guard(vkMutex);
-    recordSessionActive = active == JNI_TRUE;
+Java_com_matthew_rawlens_VfVulkan_setRecordSessionNative(JNIEnv*, jobject, jboolean active, jboolean keepPipelines) {
+    std::unique_lock<std::mutex> vkGuard(vkMutex);
+    const bool record = active == JNI_TRUE;
+    if (record == recordSessionActive) return;
+    // Switch roles: drop the outgoing role's buffers, park its device and bring
+    // back the other one (null the first time: initNative creates it).
+    if (joinVfCompute(vkGuard)) {
+        releaseSessionResources(g);
+    } else {
+        // A wedged viewfinder worker still waits on this device; it stays intact while parked.
+        LOGW("vf-vk: role switch with a VF wait in flight; keeping its buffers");
+    }
+    std::swap(g, parkedCtx);
+    vkGeneration.fetch_add(1);
+    recordSessionActive = record;
+    // Prewarmed pipelines are the plain ones; a take with a burned-in LUT builds its own.
+    if (record && keepPipelines != JNI_TRUE) releaseSessionResources(g);
+}
+
+// Builds the recorder's device and pipelines ahead of the first take, outside
+// vkMutex so the viewfinder keeps drawing. Compiled from nothing (first take
+// after an install or update) this takes seconds, which used to block the tap
+// on the record button. [spvs]: device, f16, grade, grade-yuv, fused, monitor.
+extern "C" JNIEXPORT jint JNICALL
+Java_com_matthew_rawlens_VfVulkan_prewarmRecordNative(JNIEnv* env, jobject, jobjectArray spvs) {
+    if (!spvs || env->GetArrayLength(spvs) != 6) return VFVK_BAD_ARGUMENT;
+    {
+        const std::lock_guard<std::mutex> vkGuard(vkMutex);
+        if (recordSessionActive || parkedCtx != nullptr) return VFVK_OK;
+    }
+    std::vector<uint32_t> code[6];
+    for (int i = 1; i < 6; ++i) {
+        auto spv = static_cast<jbyteArray>(env->GetObjectArrayElement(spvs, i));
+        const jsize bytes = spv ? env->GetArrayLength(spv) : 0;
+        if (bytes <= 0 || bytes % 4 != 0) return VFVK_BAD_ARGUMENT;
+        code[i].resize(bytes / 4);
+        env->GetByteArrayRegion(spv, 0, bytes, reinterpret_cast<jbyte*>(code[i].data()));
+        env->DeleteLocalRef(spv);
+        if (env->ExceptionCheck()) return VFVK_BAD_ARGUMENT;
+    }
+    Context* ctx = nullptr;
+    const int r = createContext(env, static_cast<jbyteArray>(env->GetObjectArrayElement(spvs, 0)), true, &ctx);
+    if (r != VFVK_OK) return r;
+    // Same order and fallbacks as the take's own init calls, which skip what exists.
+    bool ok = createLinkedPipeline(ctx, code[1].data(), code[1].size(), &ctx->f16Pipeline) &&
+        createGradePipeline(ctx, code[2].data(), code[2].size()) && ensureTwinResources(ctx) &&
+        createYuvPipeline(ctx, code[3].data(), code[3].size());
+    if (ok && !(createFusedPipeline(ctx, code[4].data(), code[4].size()) && createFusedParams(ctx)))
+        destroyFused(ctx);
+    ok = ok && createPreviewPipeline(ctx, code[5].data(), code[5].size());
+    const std::lock_guard<std::mutex> vkGuard(vkMutex);
+    if (!ok || recordSessionActive || parkedCtx != nullptr) {
+        destroyContext(ctx);
+        return ok ? VFVK_OK : VFVK_PIPELINE_FAILED;
+    }
+    parkedCtx = ctx;
+    LOGI("vf-vk: recorder pipelines ready ahead of the take");
+    return VFVK_OK;
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -1367,23 +1457,6 @@ Java_com_matthew_rawlens_VfVulkan_resetNative(JNIEnv*, jobject) {
         LOGW("vf-vk: reset skipped, VF wait still in flight");
         return;
     }
-    if (g == nullptr) return;
-    vkDeviceWaitIdle(g->device);
-    destroyGrade(g);
-    // Session boundary: drop sampled-image imports only (pipeline stays).
-    for (auto& entry : g->imgInputs) destroyImported(g, &entry.second);
-    for (AHardwareBuffer* b : g->imgInputOrder) AHardwareBuffer_release(b);
-    g->imgInputs.clear();
-    g->imgInputOrder.clear();
-    for (auto& entry : g->inputs) destroyImportedBuffer(g, &entry.second);
-    for (AHardwareBuffer* b : g->inputOrder) AHardwareBuffer_release(b);
-    g->inputs.clear();
-    g->inputOrder.clear();
-    for (auto& entry : g->outputs) destroyImported(g, &entry.second);
-    for (AHardwareBuffer* b : g->outputOrder) AHardwareBuffer_release(b);
-    g->outputs.clear();
-    g->outputOrder.clear();
-    g->output = ImportedImage{};
-    g->outputBuffer = nullptr;
+    releaseSessionResources(g);
 }
 

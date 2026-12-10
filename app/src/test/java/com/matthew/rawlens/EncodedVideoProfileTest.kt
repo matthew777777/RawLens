@@ -83,4 +83,17 @@ class EncodedVideoProfileTest {
         assertEquals(labels.size, labels.toSet().size)
         for (l in labels) assertTrue("HUD label too long: $l", l.length <= 5)
     }
+
+    @Test
+    fun logAndHlgNeedTenBitCodec() {
+        for (p in listOf(EncodedVideoProfile.SLOG3, EncodedVideoProfile.HLG)) {
+            assertEquals(true, p.needs10Bit(VideoCodec.H264, 10))
+            assertEquals(true, p.needs10Bit(VideoCodec.HEVC, 8))
+            assertEquals(false, p.needs10Bit(VideoCodec.HEVC, 10))
+            assertEquals(false, p.needs10Bit(VideoCodec.APV, 8))
+        }
+        for (p in listOf(EncodedVideoProfile.BT709, EncodedVideoProfile.ACES)) {
+            assertEquals(false, p.needs10Bit(VideoCodec.H264, 8))
+        }
+    }
 }

@@ -10091,14 +10091,54 @@ class RawCameraController(
         }
     }
 
+    /**
+     * The running viewfinder session when an Encoded Video take can record
+     * from it unchanged: one plain RAW_SENSOR stream, nothing else bound and
+     * no vendor mode, with no shot in flight. Call under [cameraStateLock].
+     */
+    private fun liveVideoSession(): LiveVideoSession? {
+        val device = camera ?: return null
+        val live = session ?: return null
+        val reader = rawReader ?: return null
+        val blocker = when {
+            !running || opening || configuringSessionGeneration != null -> "session not settled"
+            previewSurface != null || photoStream != null || photoReader != null || companionReader != null -> "more than one stream"
+            xiaomiRaw50Session || rawStillOnlySession || vivoGateHeld || vendorRawReaderActive ||
+                // A Redmi root lease without a spec is the stock sensor mode: nothing to keep.
+                maxResolutionPixelMode || lapisSessionSpec != null -> "vendor sensor mode"
+            !vendorSessionFingerprint.isNullOrEmpty() || (vendorSessionOpmode ?: 0) != 0 -> "vendor session keys"
+            captureInProgress.get() || cameraCaptureSequenceActive -> "shot in flight"
+            !LiveVideoSession.allowed(device.id) -> "failed before on this camera"
+            else -> null
+        }
+        if (blocker != null) {
+            Log.i(LOG_TAG, "Viewfinder session not handed to the recorder: $blocker")
+            return null
+        }
+        return LiveVideoSession(device, live, reader, rawReaderMaxImages, device.id, activePhysicalCameraId)
+    }
+
+    /**
+     * [stop] for an Encoded Video take that hands the streaming session over
+     * instead of closing it, when [liveVideoSession] allows. Its frames are
+     * discarded here until the recorder installs its own listener.
+     */
+    internal fun stopHandingOver(): LiveVideoSession? = stop(handOver = true)
+
     fun stop() {
+        stop(handOver = false)
+    }
+
+    private fun stop(handOver: Boolean): LiveVideoSession? {
+        var live: LiveVideoSession? = null
         scopes.stopPeaking()
         rawExposureAssist.clear()
         rawViewfinder?.invalidateSession()
         bguViewfinder?.invalidateSession()
         rawViewfinderStreaming = false
         synchronized(cameraStateLock) {
-            if (!running && !opening && camera == null) return
+            if (!running && !opening && camera == null) return null
+            if (handOver) live = liveVideoSession()
             running = false
             opening = false
             lifecycleGeneration++
@@ -10124,12 +10164,21 @@ class RawCameraController(
             clearPendingMetering()
             meteringResults.clear()
             pairing.clearForTeardown(ignoreReleaseFailures = true)
-            rawReader?.setOnImageAvailableListener(null, null)
-            session?.let(::closeSessionQuietly)
-            camera?.let(::closeCameraDevice)
+            if (live == null) {
+                rawReader?.setOnImageAvailableListener(null, null)
+                session?.let(::closeSessionQuietly)
+                camera?.let(::closeCameraDevice)
+            } else {
+                rawReader?.setOnImageAvailableListener({ source ->
+                    while (true) {
+                        val image = try { source.acquireNextImage() } catch (_: Exception) { null } ?: break
+                        image.close()
+                    }
+                }, cameraHandler)
+            }
             vivoGate?.release()
             vivoGateHeld = false
-            rawReader?.let(retiredRawReaders::add)
+            if (live == null) rawReader?.let(retiredRawReaders::add)
             closePhotoOutputs()
             closeRetiredRawReaders()
             session = null; camera = null; rawReader = null; previewSurface = null
@@ -10160,6 +10209,7 @@ class RawCameraController(
         val rootKey = lapisLeaseKey
         lapisLeaseKey = null; lapisPreparedMode = null; lapisSessionSpec = null
         rootKey?.let(LapisRootSessionControl::release)
+        return live
     }
 
     fun destroy() {

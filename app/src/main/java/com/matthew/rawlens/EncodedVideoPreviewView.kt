@@ -393,7 +393,8 @@ class EncodedVideoPreviewView @JvmOverloads constructor(context: Context, attrs:
             }
             val ctx = EGL14.eglCreateContext(
                 disp, configs[0], EGL14.EGL_NO_CONTEXT,
-                intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, if (monitorLut != null || technicalAssist) 3 else 2, EGL14.EGL_NONE), 0
+                // High priority like the RAW viewfinder: a 2 ms monitor blit must not wait behind the encode.
+                vfContextAttribs(disp, if (monitorLut != null || technicalAssist) 3 else 2), 0
             )
             check(ctx != EGL14.EGL_NO_CONTEXT) { "eglCreateContext failed" }
             val surf = EGL14.eglCreateWindowSurface(disp, configs[0], target, intArrayOf(EGL14.EGL_NONE), 0)

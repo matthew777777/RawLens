@@ -200,6 +200,8 @@ class MainActivity : Activity() {
     internal var videoRecording = false
     /** Encoded Video take state. Only one of [videoRecorder]/[encodedVideoRecorder] is ever active. */
     internal var encodedVideoRecorder: EncodedVideoRecorder? = null
+    /** The stopping take has given the camera back; only its file is still being finished. */
+    private var encodedVideoCameraFree = false
     /**
      * Last closed Encoded Video take's stats (null while rolling): lets
      * device tests assert take health (drops, over-budget frames,
@@ -1492,7 +1494,7 @@ class MainActivity : Activity() {
         // The recorder owns the camera while video state exists (rolling or
         // stopping): a stills start here would STEAL the session and kill the
         // take silently (no frames, audio keeps running). Never touch it.
-        if (videoRecording || videoRecorder != null || encodedVideoRecorder != null) {
+        if (videoRecording || videoRecorder != null || (encodedVideoRecorder != null && !encodedVideoCameraFree)) {
             Log.i(LOG_TAG, "startCameraWhenReady suppressed: video owns camera")
             return
         }
@@ -2386,6 +2388,7 @@ class MainActivity : Activity() {
         controller.beginVideoPreview()
         recordingTools.show()
         Log.i(LOG_TAG, "video enter from $lastPhotoExposureMode")
+        if (encodedVideoEnabled) RecordPipelinePrewarm.start(applicationContext)
         updateQuickControls()
         closeFloatingPanels()
         guideOverlay.videoCrop = if (encodedVideoEnabled) encodedVideoCrop() else videoCrop
@@ -2670,6 +2673,16 @@ class MainActivity : Activity() {
     }
 
     private fun doStartEncodedVideo(withAudio: Boolean) {
+        // First use after an install: the GPU programs are still compiling. The tap is kept
+        // and the take starts by itself, instead of freezing the app for those seconds.
+        if (RecordPipelinePrewarm.start(applicationContext)) {
+            setStatus("PREPARING VIDEO… (ONCE)")
+            RecordPipelinePrewarm.whenReady {
+                if (isVideoMode && encodedVideoEnabled && activityResumed && !videoRecording &&
+                    encodedVideoRecorder == null) doStartEncodedVideo(withAudio)
+            }
+            return
+        }
         val manager = getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
         val cameraId = videoCameraInfo(manager)?.first ?: run {
             setStatus("NO RAW VIDEO CAMERA")
@@ -2692,8 +2705,30 @@ class MainActivity : Activity() {
                 return
             }
         } else null
+        // S-Log3 and HLG need 10 bits: an 8-bit codec choice records this take as HEVC 10-bit.
+        // Checked before the camera closes, so a phone without it keeps its viewfinder.
+        val upgradeTo10Bit = profile.needs10Bit(videoCodecPref(), videoBitDepthPref())
+        if (upgradeTo10Bit) {
+            val res = encodedVideoResPref()
+            val fps = encodedVideoFpsPref()
+            val available = !EncodedVideoRecorder.Hevc10Quirk.hevc10Broken(this) &&
+                EncodedVideoProbe.encodeCandidates(res.width, res.height).any {
+                    EncodedVideoProbe.supportsMain10At(it.width, it.height, fps) ||
+                        EncodedVideoProbe.preferredForce10EncoderAt(it.width, it.height, fps) != null
+                }
+            if (!available) {
+                setStatus("${profile.hudLabel} NEEDS 10-BIT • NO HEVC 10-BIT HERE • USE 709 OR APV")
+                return
+            }
+            Log.i(LOG_TAG, "encoded-video: ${profile.name} needs 10-bit; ${encodedCodecShortLabel()} -> HEVC 10-bit for this take")
+        }
+        encodedTakeUpgraded = upgradeTo10Bit
+        val takeCodec = if (upgradeTo10Bit) VideoCodec.HEVC else videoCodecPref()
+        val takeBitDepth = if (upgradeTo10Bit) 10 else videoBitDepthPref()
         hideManualControl()
-        val lapisRecordingLease = controller.stopForRawVideo()
+        // The running viewfinder session goes to the recorder when it can record from it.
+        val liveSession = if (encodedVideoFpsPref() <= 30) controller.stopHandingOver() else null
+        val lapisRecordingLease = if (liveSession == null) controller.stopForRawVideo() else null
         val suffix = if (bakedLut != null) "_LUT709" else profile.fileSuffix
         val file = try {
             DirectRecordingOutput.create(this,
@@ -2701,11 +2736,12 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             Log.w(LOG_TAG, "Recording destination unavailable", e)
             lapisRecordingLease?.close()
+            liveSession?.close()
             setStatus("CANNOT RECORD HERE • ${e.message}")
             controller.start()
             return
         }
-        val recorder = EncodedVideoRecorder(manager, cameraId, applicationContext, lapisRecordingLease).apply {
+        val recorder = EncodedVideoRecorder(manager, cameraId, applicationContext, lapisRecordingLease, liveSession).apply {
             captureGps = currentGpsLocation()
             audioEnabled = withAudio
             // Gyro + row-timing sidecar only when a stabilized copy is wanted.
@@ -2729,9 +2765,9 @@ class MainActivity : Activity() {
             val res = encodedVideoResPref()
             width = res.width
             height = res.height
-            val customMbps = if (videoCodecPref() != VideoCodec.APV) videoCustomBitrateMbpsPref() else 0
+            val customMbps = if (takeCodec != VideoCodec.APV) videoCustomBitrateMbpsPref() else 0
             customBitrate = customMbps > 0
-            masterBitrate = !customBitrate && videoCodecPref() == VideoCodec.HEVC && videoBitDepthPref() == 10 &&
+            masterBitrate = !customBitrate && takeCodec == VideoCodec.HEVC && takeBitDepth == 10 &&
                 hevcMasterPref()
             bitrate = EncodedVideoProbe.defaultBitrateFor(res.width, res.height).let {
                 if (customBitrate) customMbps * 1_000_000
@@ -2743,10 +2779,15 @@ class MainActivity : Activity() {
             recordingCrop = encodedVideoCrop()
             videoDemosaic = videoDemosaic()
             dualGreenGuard = videoDualGreenGuardPref()
-            videoCodec = videoCodecPref()
-            force8Bit = videoBitDepthPref() == 8
+            videoCodec = takeCodec
+            force8Bit = takeBitDepth == 8
             apvQuality = apvQualityPref()
             configureVideoManual(videoSnapshot, meteredIso, meteredShutter, meteredFocus, recordLocks)
+            // Same scene meter as the viewfinder. Neutral middle grey: Active D-Lighting's
+            // offset belongs to its photo tone curve, which a take does not use.
+            val look = jpegOutputSettings()
+            autoBrightness = if (look.adaptiveExposureAuto)
+                AdaptiveExposureTuning.fromOutputSettings(look).copy(middleGreyTarget = 0.18) else null
             focusPeakingEnabled = this@MainActivity.focusPeakingEnabled
             onFocusPeaking = this@MainActivity::publishRecordingFocusPeaking
             rawExposureSettings = this@MainActivity.rawExposureSettings
@@ -2783,6 +2824,7 @@ class MainActivity : Activity() {
             controller.start()
             return
         }
+        encodedVideoCameraFree = false
         encodedVideoRecorder = recorder
         recordingDestination = file
         rawExposureOverlay.clear()
@@ -2797,13 +2839,18 @@ class MainActivity : Activity() {
         rawBadge.text = encodedVideoBadgeLabel(recording = true)
         rawBadge.setTextColor(getColor(R.color.danger))
         refreshVideoAudioDescription()
-        setStatus("REC • ${profile.hudLabel} • ${if (videoCodecPref().isApv) "APV10" else videoCodecShort()}")
+        setStatus("REC • ${profile.hudLabel} • ${when {
+            upgradeTo10Bit -> "HEVC10 (${profile.hudLabel} NEEDS 10-BIT)"
+            takeCodec.isApv -> "APV10"
+            else -> videoCodecShort()
+        }}")
         scheduleVideoHud()
         window.decorView.postDelayed({
             if (videoRecording && encodedVideoRecorder === recorder &&
                 recorder.snapshot().framesGraded == 0
             ) {
                 Log.w(LOG_TAG, "encoded-video abort: no frames graded in 2.5s")
+                if (recorder.usesLiveSession) liveSession?.let { LiveVideoSession.reject(it.openCameraId) }
                 stopVideoRecording()
                 setStatus("NO FRAMES • STOPPED")
             }
@@ -2947,6 +2994,17 @@ class MainActivity : Activity() {
         setStatus("FINALIZING…")
         videoDebugRunnable?.let { videoDebugOverlay.removeCallbacks(it) }
         videoDebugRunnable = null
+        // Viewfinder back as soon as the camera is free; the file finishes behind it.
+        // A stabilized copy still needs the GPU after the take, so it keeps the old order.
+        if (rearmPreview && stabOutputMode() == StabOutputMode.OG_ONLY) recorder.onCameraReleased = {
+            runOnUiThread {
+                if (encodedVideoRecorder === recorder) {
+                    encodedVideoCameraFree = true
+                    hideRecordPreview()
+                    startCameraWhenReady()
+                }
+            }
+        }
         Thread({
             val stats = try { recorder.stop() } catch (e: Exception) {
                 Log.w(LOG_TAG, "encoded-video stop failed", e)
@@ -3039,6 +3097,7 @@ class MainActivity : Activity() {
         stabNote: String? = null,
     ) {
         encodedVideoRecorder = null
+        encodedVideoCameraFree = false
         updateQuickControls()
         recordingDestination = null
         lastEncodedVideoStats = stats
@@ -3478,8 +3537,11 @@ class MainActivity : Activity() {
             else -> "APV 10-bit"
         }
 
+    /** The running take was moved from an 8-bit codec to HEVC 10-bit for its profile. */
+    private var encodedTakeUpgraded = false
+
     private fun encodedVideoBadgeLabel(recording: Boolean = false): String =
-        if (recording) "● ${encodedCodecShortLabel()}" else encodedCodecShortLabel()
+        if (recording) "● ${if (encodedTakeUpgraded) "HEVC 10-bit" else encodedCodecShortLabel()}" else encodedCodecShortLabel()
 
     internal fun encodedVideoOutputProfileLabel(): String {
         val profile = encodedVideoProfile()

@@ -227,9 +227,18 @@ internal object VfVulkan {
         shadeGains: ShortArray?,
     ): Int
 
+    /**
+     * Switch between the viewfinder's GPU device and the recorder's own one
+     * (default queue priority, so a take cannot starve the system UI). Every
+     * other call here works on the active one. [keepPipelines] = use what
+     * [prewarmRecordNative] built; false for a take with a burned-in LUT.
+     */
+    external fun setRecordSessionNative(active: Boolean, keepPipelines: Boolean)
+
+    /** Build the recorder's device and pipelines in the background; see [RecordPipelinePrewarm]. */
+    external fun prewarmRecordNative(spvs: Array<ByteArray>): Int
+
     /** Evict all cached imports (session boundary). Keeps device + pipeline. */
-    /** Pin shared GPU resources while a recording take owns them. */
-    external fun setRecordSessionNative(active: Boolean)
     external fun resetNative()
 
     /**
