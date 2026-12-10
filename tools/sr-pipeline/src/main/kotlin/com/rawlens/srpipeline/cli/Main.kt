@@ -588,7 +588,9 @@ private fun merge(plan: Plan) {
     // in process() before any crop. A crop-local SNR (20.9 vs 29.5 dB on
     // the parity burst) changed tile size and every kernel parameter.
     val snr = BurstConfig.estimateSnr(fullRef, alpha, beta)
-    val fin = BurstConfig.finalize(snr)
+    // SRP_TILE=N (debug): force the alignment tile size, e.g. 16 to score flows against 16 px tile labels.
+    val fin = BurstConfig.finalize(snr).let { f ->
+        System.getenv("SRP_TILE")?.toIntOrNull()?.let { t -> f.copy(tileSize = t, tileSizes = listOf(t, t, t, t / 2)) } ?: f }
     val levels = if (plan.alignV2) BurstConfig.alignV2Levels(fin.tileSize, h, w)
         else BurstConfig.AlignLevels(listOf(1, 2, 4, 4), fin.tileSizes, List(4) { if (it == 0) 1 else 4 })
     val factors = levels.factors
@@ -672,6 +674,7 @@ private fun merge(plan: Plan) {
         organicReconstruction = plan.organicReconstruction,
         mobilePolynomial = plan.mobilePolynomial,
         frameEqualize = tuning?.frameEqualize ?: 0f,
+        lowMemory = System.getenv("SRP_LOW_MEM") == "1",
     )
     if (plan.mobilePolynomial) println("sr-pipeline: experimental mobile separable polynomial reconstruction (Vulkan)")
     if (plan.organicReconstruction) println("sr-pipeline: experimental pooled polynomial reconstruction (CPU)")

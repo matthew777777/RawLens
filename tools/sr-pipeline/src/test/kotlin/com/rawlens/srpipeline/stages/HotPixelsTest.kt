@@ -51,4 +51,18 @@ class HotPixelsTest {
         val single = flat(0.1f); single[7][7] = 1f      // isolated pixel still caught
         assertArrayEquals(intArrayOf(7 * 16 + 7), HotPixels.candidates(single))
     }
+
+    /** Parallel banded scan == the per-pixel rule, in row order, on a noisy frame with many candidates. */
+    @Test fun parallelCandidatesMatchPerPixelRule() {
+        val rng = java.util.Random(7)
+        val h = 301; val w = 257
+        val rows = Array(h) { FloatArray(w) { (0.06 + 0.05 * rng.nextGaussian()).toFloat() } }
+        for (k in 0 until 400) rows[rng.nextInt(h)][rng.nextInt(w)] = if (k % 2 == 0) 0.9f else 0.001f
+        val expected = ArrayList<Int>()
+        for (y in 0 until h) for (x in 0 until w) if (HotPixels.isOutlier({ yy, xx -> rows[yy][xx] }, h, w, y, x)) expected += y * w + x
+        val got = HotPixels.candidates(rows)
+        assertArrayEquals(expected.toIntArray(), got)
+        val verify = listOf({ y: Int, x: Int -> rows[y][x] })
+        assertArrayEquals(got, HotPixels.confirm(got, h, w, verify))
+    }
 }

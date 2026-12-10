@@ -6,6 +6,12 @@
 
 #include <algorithm>
 #include <atomic>
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -58,6 +64,7 @@ CaFit FitLateralCa(const float* rgb, int w, int h, float scale) {
     const double r = a * (1 - fy) + b * fy;
     return std::isfinite(r) ? r : nan;
   };
+  const auto t0 = std::chrono::steady_clock::now();
   const int stride = std::max(1, static_cast<int>(std::sqrt(static_cast<double>(w) * h / (kMaxPoints * 8.0))));
   const int rows = h - 2 * m <= 0 ? 0 : (h - 2 * m - 1) / stride + 1;
   std::vector<std::vector<Pt>> rowPts(rows);
@@ -71,6 +78,7 @@ CaFit FitLateralCa(const float* rgb, int w, int h, float scale) {
       if (!std::isnan(d)) rowPts[i].push_back({static_cast<double>(x), static_cast<double>(y), ux, uy, d});
     }
   });
+  const auto tCand = std::chrono::steady_clock::now();
   std::vector<Pt> cand;
   for (auto& r : rowPts) cand.insert(cand.end(), r.begin(), r.end());
   CaFit out;
@@ -90,44 +98,65 @@ CaFit FitLateralCa(const float* rgb, int w, int h, float scale) {
   // Scores a block of neighbouring scales per point (they read the same pixels);
   // every scale still sums the points in order.
   constexpr int kBlock = 6;
-  auto ncc = [&](int ch, const double* ks, int count, double* res) {
-    struct Sum { double gg = 0, pp = 0, gp = 0, g = 0, p = 0; int n = 0; } sum[kBlock];
-    for (const Pt& p : pts) for (int i = 0; i < count; ++i) {
+  // The coarse scan only picks the neighbourhood of the peak: every pStride-th point (>= 10000 points kept),
+  // a quarter of the work; the fine scan uses all points (S26 2x: lateralCa 395 ms -> ~1/2.4).
+  // Partial sums of a block of scales over points [j0, j1) (every pStride-th); the scan splits the points into
+  // kChunks ranges too (the fine scan has only 3 scale blocks: 3 busy cores) and adds the chunks in order.
+  struct Sum { double gg = 0, pp = 0, gp = 0, g = 0, p = 0; int n = 0; };
+  constexpr int kChunks = 8;
+  auto partial = [&](int ch, const double* ks, int count, Sum* sum, size_t j0, size_t j1, size_t pStride) {
+    for (size_t j = j0; j < j1; j += pStride) { const Pt& p = pts[j]; for (int i = 0; i < count; ++i) {
       const double k = ks[i];
       const double qx = cx + (p.x + 0.5 - cx) * (1 + k) - 0.5, qy = cy + (p.y + 0.5 - cy) * (1 + k) - 0.5;
       const double d = bil(ch, qx + step * p.ux, qy + step * p.uy) - bil(ch, qx - step * p.ux, qy - step * p.uy);
       if (std::isnan(d)) continue;
       Sum& s = sum[i];
       s.g += p.d; s.p += d; s.gg += p.d * p.d; s.pp += d * d; s.gp += p.d * d; ++s.n;
-    }
-    for (int i = 0; i < count; ++i) {
-      const Sum& s = sum[i];
-      const int n = s.n;
-      if (n < kMinPoints) { res[i] = 0.0; continue; }
-      const double cov = s.gp / n - s.g / n * s.p / n;
-      const double vg = s.gg / n - (s.g / n) * (s.g / n), vp = s.pp / n - (s.p / n) * (s.p / n);
-      res[i] = vg <= 0 || vp <= 0 ? 0.0 : cov / std::sqrt(vg * vp);
-    }
+    } }
+  };
+  auto nccOf = [&](const Sum& s) {
+    const int n = s.n;
+    if (n < kMinPoints) return 0.0;
+    const double cov = s.gp / n - s.g / n * s.p / n;
+    const double vg = s.gg / n - (s.g / n) * (s.g / n), vp = s.pp / n - (s.p / n) * (s.p / n);
+    return vg <= 0 || vp <= 0 ? 0.0 : cov / std::sqrt(vg * vp);
   };
   auto fit = [&](int ch, float* kOut, float* nOut) {
     const double coarseStep = 8.0 * kStep;
     const int coarseN = static_cast<int>(kMaxK / coarseStep);
     std::vector<double> ks, ns;
-    auto scan = [&] { ns.assign(ks.size(), 0.0); 
-      const int n = static_cast<int>(ks.size());
-      ParallelFor((n + kBlock - 1) / kBlock, [&](int b) {
-        ncc(ch, &ks[b * kBlock], std::min(kBlock, n - b * kBlock), &ns[b * kBlock]);
+    auto scan = [&](size_t pStride) {
+      const int n = static_cast<int>(ks.size()), blocks = (n + kBlock - 1) / kBlock;
+      const size_t np = (pts.size() + pStride - 1) / pStride;   // points visited
+      std::vector<Sum> sums(static_cast<size_t>(n) * kChunks);
+      ParallelFor(blocks * kChunks, [&](int t) {
+        const int b = t / kChunks, c = t % kChunks;
+        const size_t j0 = np * c / kChunks * pStride, j1 = std::min(pts.size(), np * (c + 1) / kChunks * pStride);
+        Sum part[kBlock];
+        const int count = std::min(kBlock, n - b * kBlock);
+        partial(ch, &ks[b * kBlock], count, part, j0, j1, pStride);
+        for (int i = 0; i < count; ++i) sums[static_cast<size_t>(b * kBlock + i) * kChunks + c] = part[i];
       });
-     };
+      ns.assign(n, 0.0);
+      for (int i = 0; i < n; ++i) {
+        Sum t;
+        for (int c = 0; c < kChunks; ++c) {
+          const Sum& q = sums[static_cast<size_t>(i) * kChunks + c];
+          t.g += q.g; t.p += q.p; t.gg += q.gg; t.pp += q.pp; t.gp += q.gp; t.n += q.n;
+        }
+        ns[i] = nccOf(t);
+      }
+    };
     for (int i = -coarseN; i <= coarseN; ++i) ks.push_back(i * coarseStep);
-    scan();
+    scan(std::max<size_t>(1, pts.size() / 10000));
     const double c0 = ks[std::max_element(ns.begin(), ns.end()) - ns.begin()];
     ks.clear();
-    for (int i = -8; i <= 8; ++i) {
+    // +-12 fine steps (coarse step = 8): the subsampled coarse peak may sit one coarse step off.
+    for (int i = -12; i <= 12; ++i) {
       const double k = c0 + i * static_cast<double>(kStep);
       if (std::fabs(k) <= kMaxK + 1e-9) ks.push_back(k);
     }
-    scan();
+    scan(1);
     const int i = static_cast<int>(std::max_element(ns.begin(), ns.end()) - ns.begin());
     double k = ks[i];
     if (i >= 1 && i < static_cast<int>(ks.size()) - 1) {
@@ -138,8 +167,18 @@ CaFit FitLateralCa(const float* rgb, int w, int h, float scale) {
     const float kf = static_cast<float>(k);
     *kOut = *nOut >= kMinNcc && std::fabs(kf) < kMaxK - kStep ? kf : 0.0f;
   };
+  const auto tFit = std::chrono::steady_clock::now();
   fit(0, &out.kR, &out.nR);
   fit(2, &out.kB, &out.nB);
+  {
+    const auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+    const auto t1 = std::chrono::steady_clock::now();
+#ifdef __ANDROID__
+    __android_log_print(ANDROID_LOG_INFO, "SrpCa", "CA_TIME gather %.1f select %.1f fit %.1f", ms(t0, tCand), ms(tCand, tFit), ms(tFit, t1));
+#endif
+    if (getenv("SRP_CA_TIME") != nullptr)
+      fprintf(stderr, "CA_TIME gather %.1f select %.1f fit %.1f\n", ms(t0, tCand), ms(tCand, tFit), ms(tFit, t1));
+  }
   return out;
 }
 
@@ -156,6 +195,23 @@ extern "C" JNIEXPORT jfloatArray JNICALL Java_com_rawlens_srpipeline_SrpBridge_n
   jfloatArray out = env->NewFloatArray(5);
   env->SetFloatArrayRegion(out, 0, 5, v);
   return out;
+}
+
+// nativeLateralCaFit on interleaved RGB already on the host (a direct buffer: MobileMerge's image mode downloads the
+// output first).
+extern "C" JNIEXPORT jfloatArray JNICALL Java_com_rawlens_srpipeline_SrpBridge_nativeLateralCaFitBuffer(
+    JNIEnv* env, jclass, jobject rgbBuf, jint w, jint h, jfloat scale) {
+  const float* rgb = static_cast<const float*>(env->GetDirectBufferAddress(rgbBuf));
+  if (rgb == nullptr || env->GetDirectBufferCapacity(rgbBuf) < 12LL * w * h) return nullptr;
+  const CaFit f = FitLateralCa(rgb, w, h, scale);
+  const float v[5] = {f.kR, f.kB, f.nR, f.nB, static_cast<float>(f.points)};
+  jfloatArray out = env->NewFloatArray(5);
+  env->SetFloatArrayRegion(out, 0, 5, v);
+  return out;
+}
+
+extern "C" JNIEXPORT jint JNICALL Java_com_rawlens_srpipeline_SrpBridge_nativeMaxImageDim(JNIEnv*, jclass, jlong h) {
+  return static_cast<jint>(srp::SrpMaxImageDim(reinterpret_cast<srp::Context*>(h)));
 }
 
 // MotionField.regularize on an interleaved flow (in place).
@@ -259,6 +315,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_rawlens_srpipeline_SrpBridge_nativeUn
 extern "C" JNIEXPORT jlong JNICALL Java_com_rawlens_srpipeline_SrpBridge_nativeCreateImage(JNIEnv*, jclass, jlong h, jint w, jint ht, jint channels) {
   return srp::SrpCreateImage(reinterpret_cast<srp::Context*>(h), static_cast<uint32_t>(w), static_cast<uint32_t>(ht), static_cast<uint32_t>(channels));
 }
+extern "C" JNIEXPORT jlong JNICALL Java_com_rawlens_srpipeline_SrpBridge_nativeImageAlias(JNIEnv*, jclass, jlong h, jlong image, jboolean uint32) {
+  return srp::SrpImageAlias(reinterpret_cast<srp::Context*>(h), image, uint32 == JNI_TRUE);
+}
 extern "C" JNIEXPORT void JNICALL Java_com_rawlens_srpipeline_SrpBridge_nativeFreeImage(JNIEnv*, jclass, jlong h, jlong image) {
   srp::SrpFreeImage(reinterpret_cast<srp::Context*>(h), image);
 }
@@ -267,6 +326,10 @@ extern "C" JNIEXPORT void JNICALL Java_com_rawlens_srpipeline_SrpBridge_nativeFr
 extern "C" JNIEXPORT jlong JNICALL Java_com_rawlens_srpipeline_SrpBridge_nativeResidentAddress(JNIEnv*, jclass, jlong h, jlong res) {
   return static_cast<jlong>(srp::SrpResidentAddress(reinterpret_cast<srp::Context*>(h), res));
 }
+extern "C" JNIEXPORT jboolean JNICALL Java_com_rawlens_srpipeline_SrpBridge_nativeHasBda(JNIEnv*, jclass, jlong h) {
+  return srp::SrpHasBda(reinterpret_cast<srp::Context*>(h)) ? JNI_TRUE : JNI_FALSE;
+}
+
 extern "C" JNIEXPORT jlong JNICALL Java_com_rawlens_srpipeline_SrpBridge_nativeMaxStorageRange(JNIEnv*, jclass, jlong h) {
   return static_cast<jlong>(std::min<uint64_t>(srp::SrpMaxStorageRange(reinterpret_cast<srp::Context*>(h)), INT64_MAX));
 }

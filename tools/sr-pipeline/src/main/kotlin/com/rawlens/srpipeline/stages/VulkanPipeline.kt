@@ -128,6 +128,15 @@ object VulkanPipeline {
     internal val alignNetPasses: Int get() = (System.getenv("SRP_ALIGNNET") ?: System.getProperty("srpipeline.alignnet"))?.toIntOrNull() ?: 0
     /** KernelNet (research/kernelnet) kernels instead of Wronski's. Default ON; SRP_KERNELNET=0 / srpipeline.kernelnet=0 = Wronski. */
     internal val kernelNet: Boolean get() = (System.getenv("SRP_KERNELNET") ?: System.getProperty("srpipeline.kernelnet")) != "0"
+    /** Periodic-texture guard for the 2x kernel green (period_guard.comp; research, SRP_PERIOD_GUARD=1, off by default). */
+    internal val periodGuard: Boolean get() = (System.getenv("SRP_PERIOD_GUARD") ?: System.getProperty("srpipeline.periodGuard")) == "1"
+    /** Sub-pixel coverage floor on the KernelNet blend (blend_floor.comp): on unless SRP_BLEND_FLOOR=0. SRP_BLEND_FLOOR_TH=h0,h1. */
+    internal val blendFloor: Boolean get() = (System.getenv("SRP_BLEND_FLOOR") ?: System.getProperty("srpipeline.blendFloor")) != "0"
+    internal val blendFloorTh: FloatArray get() = ((System.getenv("SRP_BLEND_FLOOR_TH") ?: System.getProperty("srpipeline.blendFloorTh"))
+        ?.split(",")?.mapNotNull { it.trim().toFloatOrNull() }?.takeIf { it.size == 2 } ?: listOf(0.62f, 0.75f)).toFloatArray()
+    /** Merge kernels the last [run] actually used ("KernelNet" / "Wronski"), for capture provenance. */
+    @Volatile var lastKernel: String = "Wronski"
+        internal set
     /** KernelNet convs with vec4-packed weights (kn_conv4.comp); SRP_KN_CONV4=0 = scalar kn_conv. */
     internal val kernelNetConv4: Boolean get() = (System.getenv("SRP_KN_CONV4") ?: System.getProperty("srpipeline.knConv4")) != "0"
     internal val framesDump: String? get() = System.getenv("SRP_FRAMES_DUMP")?.takeIf { it.isNotEmpty() }
@@ -150,7 +159,16 @@ object VulkanPipeline {
     /** Modules of the [MobileMerge] path. */
     class MobileSpirvs(private val modules: Map<String, ByteArray>, private val halfModules: Map<String, ByteArray> = emptyMap(),
                        private val accModules: Map<String, ByteArray> = emptyMap(),
-                       private val bdaModules: Map<String, ByteArray> = emptyMap()) {
+                       private val bdaModules: Map<String, ByteArray> = emptyMap(),
+                       private val imgModules: Map<String, ByteArray> = emptyMap()) {
+        /**
+         * Image twin (`_i`, or `_ai` with packed accumulators) of [name] (-DSRP_IMG): the output-sized arrays as flat
+         * R32 storage images, for GPUs whose output exceeds maxStorageBufferRange without buffer device address
+         * (Zenfone 9 Adreno 730 driver 0615, 2026-12-09). Image size is not bound by that limit (Adreno and Mali).
+         */
+        fun img(name: String, packedAcc: Boolean = false): ByteArray? =
+            imgModules[if (packedAcc && name in ACC_NAMES) name + "_a" else name]
+        fun hasImg(packedAcc: Boolean): Boolean = BDA_NAMES.all { it in imgModules } && (!packedAcc || ACC_NAMES.all { it + "_a" in imgModules })
         /**
          * Device-address twin (`_b`, or `_ab` with packed accumulators) of [name]: reaches the output-sized
          * buffers through push-constant addresses when they exceed maxStorageBufferRange (Adreno 128 MiB).
@@ -174,6 +192,9 @@ object VulkanPipeline {
             val ACC_NAMES = listOf("merge_app", "merge_app_ref", "mfsr_divide")
             /** Shaders touching output-sized buffers: compiled again with -DSRP_BDA (srp:bda). */
             val BDA_NAMES = listOf("merge_app", "merge_app_ref", "mfsr_divide", "mfsr_finish", "noise_even", "ca_warp", "rexture_fit", "zip_gate")
+            /** Image twins only (srp:img, optional): the evening / fallback passes and their per-op variants. */
+            val IMG_ONLY_NAMES = listOf("pyr_even", "pyr_even_cells", "pyr_even_down", "pyr_even_gain", "pyr_even_up",
+                "ref_fallback", "ref_fallback_demosaic", "ref_fallback_blend")
             val HALF_NAMES = listOf("raw_image", "rob_means", "kern_cov", "ref_stats", "ref_hf", "rob_test", "rob_window", "kern_pre")
             val PYR_HALF_NAMES = listOf("colour_diff", "grey_fir_img", "pyr_img", "grey_half_img")
             private val NAMES = listOf("raw_image", "colour_diff", "kern_pre", "kern_cov", "ref_stats", "ref_hf", "motion_field",
@@ -182,13 +203,15 @@ object VulkanPipeline {
                 "pyr_img", "hess_img", "flow_up", "align_l2_img", "align_l2_tie", "align_l2_tie64", "align_l1_img", "align_l1_tie", "ica_img")
             /** From SPIR-V by shader name. */
             /** Optional modules: loaded when present (rexture_fit: Rexturation). */
-            private val OPTIONAL = listOf("flow_cand", "grey_half_img", "rexture_fit", "pyr_even", "pyr_even_cells", "pyr_even_down", "pyr_even_gain", "pyr_even_up", "ref_fallback", "ref_fallback_demosaic", "ref_fallback_blend", "zip_gate", "green_gather2x", "alignnet_in", "alignnet_conv", "alignnet_head", "kn_in", "kn_conv", "kn_conv4", "kn_out")
+            private val OPTIONAL = listOf("flow_cand", "grey_half_img", "rexture_fit", "pyr_even", "pyr_even_cells", "pyr_even_down", "pyr_even_gain", "pyr_even_up", "ref_fallback", "ref_fallback_demosaic", "ref_fallback_blend", "zip_gate", "green_gather2x", "alignnet_in", "alignnet_conv", "alignnet_head", "kn_in", "kn_conv", "kn_conv4", "kn_out", "kn_out4", "rob_window2d", "period_guard", "blend_floor")
             fun load(asset: (String) -> ByteArray) = MobileSpirvs(NAMES.associateWith(asset) +
                 OPTIONAL.mapNotNull { n -> runCatching { asset(n) }.getOrNull()?.let { n to it } },
-                (HALF_NAMES + PYR_HALF_NAMES).mapNotNull { n -> runCatching { asset(n + "_h") }.getOrNull()?.let { n to it } }.toMap(),
+                (HALF_NAMES + PYR_HALF_NAMES + "rob_window2d").mapNotNull { n -> runCatching { asset(n + "_h") }.getOrNull()?.let { n to it } }.toMap(),
                 ACC_NAMES.mapNotNull { n -> runCatching { asset(n + "_a") }.getOrNull()?.let { n to it } }.toMap(),
                 (BDA_NAMES.mapNotNull { n -> runCatching { asset(n + "_b") }.getOrNull()?.let { n to it } } +
-                    ACC_NAMES.mapNotNull { n -> runCatching { asset(n + "_ab") }.getOrNull()?.let { n + "_a" to it } }).toMap())
+                    ACC_NAMES.mapNotNull { n -> runCatching { asset(n + "_ab") }.getOrNull()?.let { n + "_a" to it } }).toMap(),
+                ((BDA_NAMES + IMG_ONLY_NAMES).mapNotNull { n -> runCatching { asset(n + "_i") }.getOrNull()?.let { n to it } } +
+                    ACC_NAMES.mapNotNull { n -> runCatching { asset(n + "_ai") }.getOrNull()?.let { n + "_a" to it } }).toMap())
         }
     }
 
@@ -386,6 +409,7 @@ object VulkanPipeline {
         /** False when the comparison decoders ignore their staging buffer (app): saves 4 B/px on the mobile path. */
         comparisonsUseStaging: Boolean = true,
     ): ByteBuffer = SrpBridge.NativeFloats().use { scratch ->
+        lastKernel = "Wronski"
         runScoped(reference, comparisons, config, handle, alignSpirvs, spirvs, output, scratch, frameObserver, flowTransform, greenFit, outputFactory, comparisonsUseStaging)
     }
 
@@ -542,7 +566,7 @@ object VulkanPipeline {
         val evening = twoBand == null && config.noiseEvening && config.bayer && config.colourDiff != null &&
             spirvs.noiseAcc != null && spirvs.noiseEven != null
         val evenRRes = if (evening) SrpBridge.createResident(handle, (gw * gh).toLong()) else 0L
-        val evenAccRes = if (evening) SrpBridge.createResident(handle, (4L * gw * gh)) else 0L
+        val evenAccRes = if (evening) SrpBridge.createResident(handle, (2L * gw * gh)) else 0L   // packed fp16 sums (noise_acc.comp)
         if (evening) require(evenRRes != 0L && evenAccRes != 0L) { "VulkanPipeline: noise evening alloc failed" }
         var evenFrames = 0
         var evenSumG = 0.0
@@ -886,7 +910,7 @@ object VulkanPipeline {
                     push[8] = java.lang.Float.floatToRawIntBits(greenW)
                     push[10] = if (evenFrames == 0) 1 else 0
                     timed("noiseAcc") { checkRc("noiseAcc", SrpBridge.dispatchRes(handle, spirvs.noiseAcc,
-                        longArrayOf(evenRRes, evenAccRes), longArrayOf((gw * gh).toLong(), 4L * gw * gh), push, (gw * gh).toLong())) }
+                        longArrayOf(evenRRes, evenAccRes), longArrayOf((gw * gh).toLong(), 2L * gw * gh), push, (gw * gh).toLong())) }
                     evenFrames++; evenSumG += greenW; evenSumG2 += greenW.toDouble() * greenW
                 }
             }
@@ -1145,7 +1169,7 @@ object VulkanPipeline {
             push[17] = kotlin.math.round(2f * config.scale).toInt().coerceIn(2, 6)
             push[18] = java.lang.Float.floatToRawIntBits(NOISE_EVEN_RANGE)
             timed("noiseEven") { checkRc("noiseEven", SrpBridge.dispatchRes(handle, spirvs.noiseEven,
-                longArrayOf(numRes, denRes, evenAccRes), longArrayOf(total.toLong(), total.toLong(), 4L * gw * gh),
+                longArrayOf(numRes, denRes, evenAccRes), longArrayOf(total.toLong(), total.toLong(), 2L * gw * gh),
                 push, (outW * outH).toLong())) }
             denRes
         } else numRes

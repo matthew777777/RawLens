@@ -29,14 +29,33 @@ struct HmsrPush {
   uint pad[21];
 };
 layout(push_constant) uniform Push { HmsrPush p; };
+
+// srp:bda image twin (-DSRP_IMG, <name>_i.spv / _ai): no buffer device address (Zenfone 9 Adreno 730 driver 0615,
+// 2026-12-09) and output past maxStorageBufferRange: the output-sized arrays are R32 storage images (not bound by that
+// limit on Adreno or Mali), the flat float index i at texel (i & (L - 1), i >> log2 L), log2 L in pad[13].
+#ifdef SRP_IMG
+ivec2 srpAt(uint i) { return ivec2(int(i & ((1u << p.pad[13]) - 1u)), int(i >> p.pad[13])); }
+#define SRP_LD(b, i) imageLoad(b, srpAt(i)).x
+#define SRP_ST(b, i, v) imageStore(b, srpAt(i), vec4(v))
+#define SRP_STU(b, i, v) imageStore(b, srpAt(i), uvec4(v))
+#else
+#define SRP_LD(b, i) b[i]
+#define SRP_ST(b, i, v) b[i] = (v)
+#define SRP_STU(b, i, v) b[i] = (v)
+#endif
 // Grid (MobileMerge, pad[20] != 0): a 2D dispatch whose rows hold pad[20] items each and pad[19] items in all,
 // so every invocation takes at most one item: no second grid-stride pass and no gl_NumWorkGroups. On the
 // S26 Ultra (Adreno 840) the 1D grid-stride loop wrote only its first 65535 x 256 items at 2x (black below).
 // pad[20] == 0: the 1D grid-stride loop as before.
-#define SRP_FIRST (p.pad[20] != 0u ? gl_GlobalInvocationID.x + gl_WorkGroupID.y * p.pad[20] : gl_GlobalInvocationID.x)
+// pad[12]: first item of this dispatch (MobileMerge runs the output in <= 32768-group 1D chunks: the OnePlus 13
+// / Adreno 830 wrote only the second y-slice of a 65535 x 4 grid at 2x, logcat 2026-12-09).
+#define SRP_FIRST (p.pad[20] != 0u ? p.pad[12] + gl_GlobalInvocationID.x + gl_WorkGroupID.y * p.pad[20] : gl_GlobalInvocationID.x)
 #define SRP_STRIDE (p.pad[20] != 0u ? p.pad[19] : gl_NumWorkGroups.x * 256u)
 
-#ifndef SRP_BDA
+#if defined(SRP_IMG)
+layout(set = 0, binding = 0, r32f) uniform readonly image2D in_;
+layout(set = 0, binding = 1, r32f) uniform writeonly image2D out_;
+#elif !defined(SRP_BDA)
 layout(set = 0, binding = 0) readonly buffer In { float in_[]; };
 layout(set = 0, binding = 1) writeonly buffer Out { float out_[]; };
 #else
@@ -53,8 +72,8 @@ float sampleSum(vec2 q, uint c) {
   vec2 f = q - vec2(lo);
   uint i00 = (lo.y * p.width + lo.x) * 3u, i01 = (lo.y * p.width + hi.x) * 3u;
   uint i10 = (hi.y * p.width + lo.x) * 3u, i11 = (hi.y * p.width + hi.x) * 3u;
-  float v00 = in_[i00 + c] + in_[i00 + 1u], v01 = in_[i01 + c] + in_[i01 + 1u];
-  float v10 = in_[i10 + c] + in_[i10 + 1u], v11 = in_[i11 + c] + in_[i11 + 1u];
+  float v00 = SRP_LD(in_, i00 + c) + SRP_LD(in_, i00 + 1u), v01 = SRP_LD(in_, i01 + c) + SRP_LD(in_, i01 + 1u);
+  float v10 = SRP_LD(in_, i10 + c) + SRP_LD(in_, i10 + 1u), v11 = SRP_LD(in_, i11 + c) + SRP_LD(in_, i11 + 1u);
   return mix(mix(v00, v01, f.x), mix(v10, v11, f.x), f.y);
 }
 
@@ -62,7 +81,7 @@ void main() {
   vec2 c = 0.5 * vec2(float(p.pad[0]), float(p.pad[1]));
   for (uint id = SRP_FIRST; id < p.pixelCount; id += SRP_STRIDE) {
     uint y = id / p.width, x = id % p.width;
-    vec3 v = vec3(in_[id * 3u], in_[id * 3u + 1u], in_[id * 3u + 2u]);
+    vec3 v = vec3(SRP_LD(in_, id * 3u), SRP_LD(in_, id * 3u + 1u), SRP_LD(in_, id * 3u + 2u));
     vec2 raw = (vec2(float(x), float(y)) + 0.5) / p.scale - c;
     vec2 qR = (c + raw * (1.0 + p.alpha)) * p.scale - 0.5;
     vec2 qB = (c + raw * (1.0 + p.beta)) * p.scale - 0.5;
@@ -71,6 +90,6 @@ void main() {
     // Keep NaN/inf pixels (and their neighbours' poison) out of the warp.
     if (isnan(r) || isinf(r)) r = v.x;
     if (isnan(b) || isinf(b)) b = v.z;
-    out_[id * 3u] = r; out_[id * 3u + 1u] = v.y; out_[id * 3u + 2u] = b;
+    SRP_ST(out_, id * 3u, r); SRP_ST(out_, id * 3u + 1u, v.y); SRP_ST(out_, id * 3u + 2u, b);
   }
 }

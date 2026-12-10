@@ -2,6 +2,8 @@
 #version 450
 #extension GL_EXT_control_flow_attributes : require
 // srp:variants demosaic blend - ref_fallback_<v>.spv holds only op 0 / op 1 (registers).
+// srp:img - ref_fallback_i.spv / ref_fallback_<v>_i.spv (-DSRP_IMG): image and fallback scratch as MobileMerge's flat R32F
+// storage images (Adreno 830/840 at 2x: buffers reached for 192 MiB only); log2 row length in pad[13].
 #if !defined(SRP_V_DEMOSAIC) && !defined(SRP_V_BLEND)
 #define SRP_V_DEMOSAIC
 #define SRP_V_BLEND
@@ -29,9 +31,25 @@ struct HmsrPush {
 layout(push_constant) uniform Push { HmsrPush p; };
 // uint, not float: packed fp16 pairs can look like float denormals, which drivers may flush to zero.
 layout(set = 0, binding = 0) readonly buffer Cfa { uint cfa_[]; };
+#ifdef SRP_IMG
+layout(set = 0, binding = 1, r32f) uniform image2D img_;
+layout(set = 0, binding = 3, r32f) uniform image2D fb_;
+ivec2 srpAt(int i) { return ivec2(i & ((1 << int(p.pad[13])) - 1), i >> int(p.pad[13])); }
+float imgLd(int i) { return imageLoad(img_, srpAt(i)).x; }
+void imgSt(int i, float v) { imageStore(img_, srpAt(i), vec4(v)); }
+float fbLd(int i) { return imageLoad(fb_, srpAt(i)).x; }
+void fbSt(int i, float v) { imageStore(fb_, srpAt(i), vec4(v)); }
+#else
 layout(set = 0, binding = 1) buffer Img { float img_[]; };
-layout(set = 0, binding = 2) readonly buffer Acc { vec4 acc_[]; };
 layout(set = 0, binding = 3) buffer Fb { float fb_[]; };
+float imgLd(int i) { return img_[i]; }
+void imgSt(int i, float v) { img_[i] = v; }
+float fbLd(int i) { return fb_[i]; }
+void fbSt(int i, float v) { fb_[i] = v; }
+#endif
+layout(set = 0, binding = 2) readonly buffer Acc { uvec2 acc_[]; };
+// Packed fp16 evening sums (noise_acc_img.comp): half2(S1L, S2L), half2(S1C, S2C).
+vec4 accLoad(uint i) { uvec2 u = acc_[i]; return vec4(unpackHalf2x16(u.x), unpackHalf2x16(u.y)); }
 
 float cfaAt(int i) {
   return p.pad[6] != 0u ? unpackHalf2x16(cfa_[i >> 1])[i & 1] : uintBitsToFloat(cfa_[i]);
@@ -42,7 +60,7 @@ int refl(int t, int n) { return t < 0 ? -t : (t >= n ? 2 * n - 2 - t : t); }   /
 vec3 fbAt(ivec2 t) {
   t = clamp(t, ivec2(0), ivec2(p.width, p.height) - 1);
   int i = 3 * (t.y * int(p.width) + t.x);
-  return vec3(fb_[i], fb_[i + 1], fb_[i + 2]);
+  return vec3(fbLd(i), fbLd(i + 1), fbLd(i + 2));
 }
 vec4 cr(float t) {   // Catmull-Rom weights
   float t2 = t * t, t3 = t2 * t;
@@ -89,9 +107,9 @@ void main() {
       if (evenY) { r = hI; b = vI; } else { b = hI; r = vI; }   // even row: R G R G -> red is the row colour
     }
     int o = 3 * (q.y * W + q.x);
-    fb_[o] = p.alpha * r - g;
-    fb_[o + 1] = g;
-    fb_[o + 2] = p.beta * b - g;
+    fbSt(o, p.alpha * r - g);
+    fbSt(o + 1, g);
+    fbSt(o + 2, p.beta * b - g);
     return;
   }
 #endif
@@ -105,8 +123,8 @@ void main() {
   vec2 g = clamp((rp - 0.5) * 0.5, vec2(0.0), vec2(float(gw - 1u), float(gh - 1u)));
   uvec2 lo = uvec2(g), hi = min(lo + 1u, uvec2(gw - 1u, gh - 1u));
   vec2 f = g - vec2(lo);
-  vec4 a = mix(mix(acc_[lo.y * gw + lo.x], acc_[lo.y * gw + hi.x], f.x),
-               mix(acc_[hi.y * gw + lo.x], acc_[hi.y * gw + hi.x], f.x), f.y);
+  vec4 a = mix(mix(accLoad(lo.y * gw + lo.x), accLoad(lo.y * gw + hi.x), f.x),
+               mix(accLoad(hi.y * gw + lo.x), accLoad(hi.y * gw + hi.x), f.x), f.y);
   float neff = a.y > 0.0 ? a.x * a.x / a.y : 1.0;
   float conf = smoothstep(uintBitsToFloat(p.pad[4]), uintBitsToFloat(p.pad[5]), neff);
   if (conf >= 1.0) return;
@@ -124,9 +142,9 @@ void main() {
     }
   }
   int id = 3 * (q.y * oW + q.x);
-  vec3 m = vec3(img_[id], img_[id + 1], img_[id + 2]);
+  vec3 m = vec3(imgLd(id), imgLd(id + 1), imgLd(id + 2));
   vec3 r = fb + (m - fb) * conf;
   if (any(isnan(r)) || any(isinf(r))) return;
-  img_[id] = r.x; img_[id + 1] = r.y; img_[id + 2] = r.z;
+  imgSt(id, r.x); imgSt(id + 1, r.y); imgSt(id + 2, r.z);
 #endif
 }

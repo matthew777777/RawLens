@@ -185,5 +185,92 @@ class MergeMemoryDeviceTest {
         }
     }
 
+    /**
+     * Several MFSR runs in one instrumentation (one Test Lab device run): `-e mergeVariants "base;halfAcc=0;lowMem=0"`,
+     * each variant a comma list of srpipeline.* properties set for that run only. Logs per variant how much of the
+     * output is finite and non-zero, by thirds of the height (Adreno 2x black, 2026-12-09).
+     * The take is copied through the shell when the app cannot read it (Test Lab --other-files).
+     */
+    @Test fun mfsrVariants() {
+        val args = InstrumentationRegistry.getArguments()
+        val variants = args.getString("mergeVariants")
+        assumeTrue("pass -e mergeVariants", !variants.isNullOrEmpty())
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        var take = File(args.getString("mergeTake") ?: "")
+        if (!take.canRead()) {
+            val copy = File(context.cacheDir, take.name)
+            instrumentation.uiAutomation.executeShellCommand("cat ${take.absolutePath}").use { pfd ->
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input -> copy.outputStream().use { input.copyTo(it) } }
+            }
+            Log.i(TAG, "VARIANT copied ${take.absolutePath} -> ${copy.absolutePath} (${copy.length()} B)")
+            take = copy
+        }
+        check(take.canRead() && take.length() > 0) { "take unreadable: $take" }
+        val maxFrames = args.getString("mergeFrames")?.toIntOrNull() ?: 8
+        val scale2 = args.getString("mergeScale") != "1"
+        System.setProperty("srpipeline.mobile", "true")
+        System.setProperty("srpipeline.halide", "0")
+        val handle = CrawReader.open(take.absolutePath)
+        val nativeBufs = ArrayList<ByteBuffer>()
+        try {
+            val timestamps = checkNotNull(CrawReader.frameTimestamps(handle)).take(maxFrames)
+            val containerJson = checkNotNull(CrawReader.containerMetadata(handle))
+            val frames = timestamps.mapIndexed { i, ts ->
+                val json = org.json.JSONObject(checkNotNull(CrawReader.frameMetadata(handle, ts)))
+                val w = json.getInt("width"); val h = json.getInt("height")
+                val buf = HdrPlusVulkan.allocBuffer(w.toLong() * h * 2).order(ByteOrder.nativeOrder())
+                nativeBufs += buf
+                val off = buf.position()
+                val written = CrawReader.decodeFrame(handle, ts, buf, off, buf.remaining())
+                check(written >= 0) { "decode failed $written" }
+                BurstMergeRunner.prepareDecodedPixels(buf, off, written, w.toLong() * h * 2)
+                val metadata = OfflineBurstMetadata.synthesize(containerJson, json.toString(), i)
+                OfflineBurstFrame(buf, w, h, w * 2, ts, metadata.exposureTimeNanos ?: 0L,
+                    metadata.sensitivityIso ?: 0, metadata, OfflineBurstMetadata.normalizationFor(metadata))
+            }
+            val ordered = checkNotNull(MfsrMerge.prepareDecoded(frames))
+            Log.i(TAG, "VARIANT gpu=${android.os.Build.HARDWARE} ${android.os.Build.MODEL} frames=${ordered.size} 2x=$scale2")
+            // Test Lab accepts only [A-Za-z0-9_-] in values: "base__lowMem-0__halfAcc-0_fb-0" = variants split by "__",
+            // properties by '_', name-value by '-'. Locally "base;lowMem=0,halfAcc=0" also works.
+            val testLab = "__" in variants!!
+            for (variant in variants.split(if (testLab) "__" else ";").map { it.trim() }.filter { it.isNotEmpty() }) {
+                val props = (if (testLab) variant.split('_').map { it.replaceFirst('-', '=') } else variant.split(','))
+                    .filter { '=' in it }.map { "srpipeline." + it.substringBefore('=') to it.substringAfter('=') }
+                // Pseudo-properties: kn=0 = Wronski kernels instead of KernelNet, x=1 / x=2 = scale for this variant.
+                val kn = props.firstOrNull { it.first == "srpipeline.kn" }?.second != "0"
+                val x2 = props.firstOrNull { it.first == "srpipeline.x" }?.second?.let { it == "2" } ?: scale2
+                // noncoherent=1: native SRP_HOST_NONCOHERENT (old output memory type) for this variant.
+                val nonCoherent = props.firstOrNull { it.first == "srpipeline.noncoherent" }?.second == "1"
+                if (nonCoherent) android.system.Os.setenv("SRP_HOST_NONCOHERENT", "1", true)
+                else android.system.Os.unsetenv("SRP_HOST_NONCOHERENT")
+                props.forEach { (k, v) -> System.setProperty(k, v) }
+                try {
+                    val t0 = System.nanoTime()
+                    val merged = runCatching { MfsrMerge.mergeDecoded(context, ordered, MfsrSettings(mfsrFullRes = x2, kernelNet = kn)) }
+                        .onFailure { Log.e(TAG, "VARIANT[$variant] failed", it) }.getOrNull()
+                    val ms = (System.nanoTime() - t0) / 1_000_000
+                    if (merged == null) { Log.i(TAG, "VARIANT[$variant] null in ${ms}ms"); continue }
+                    try {
+                        val f = merged.rgb.duplicate().order(ByteOrder.nativeOrder()).apply { rewind() }.asFloatBuffer()
+                        val w = merged.width; val h = merged.height
+                        val parts = (0 until 3).map { third ->
+                            var finite = 0L; var nonZero = 0L; var sum = 0.0; var n = 0L
+                            for (y in h * third / 3 until h * (third + 1) / 3 step 7) for (x in 0 until w step 7) for (c in 0..2) {
+                                val v = f.get(3 * (y * w + x) + c); n++
+                                if (v.isFinite()) { finite++; sum += v; if (v != 0f) nonZero++ }
+                            }
+                            "finite=%.3f nonzero=%.3f mean=%.5f".format(finite.toDouble() / n, nonZero.toDouble() / n, sum / maxOf(1L, finite))
+                        }
+                        Log.i(TAG, "VARIANT[$variant] ${w}x$h ${ms}ms sha=${digest(merged.rgb)} top[${parts[0]}] mid[${parts[1]}] bottom[${parts[2]}]")
+                    } finally { merged.release() }
+                } finally { props.forEach { (k, _) -> System.clearProperty(k) } }
+            }
+        } finally {
+            nativeBufs.forEach { runCatching { HdrPlusVulkan.freeBuffer(it) } }
+            runCatching { CrawReader.closeReader(handle) }
+        }
+    }
+
     private companion object { const val TAG = "MergeMemDevice" }
 }

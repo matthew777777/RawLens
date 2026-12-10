@@ -15,7 +15,9 @@ struct HmsrPush {
 layout(push_constant) uniform Push { HmsrPush p; };
 
 layout(set = 0, binding = 0) readonly buffer R { float r_[]; };
-layout(set = 0, binding = 1) buffer Acc { vec4 acc_[]; };
+// Packed fp16 (2026-12-09): uvec2 per guide pixel = half2(S1L, S2L), half2(S1C, S2C); added in fp32, rounded once per
+// frame (rawr's fp16 accumulators). 8 B per guide px instead of 16 (MobileMerge -2 B per sensor px at the frame-loop peak).
+layout(set = 0, binding = 1) buffer Acc { uvec2 acc_[]; };
 
 void main() {
   for (uint id = gl_GlobalInvocationID.x; id < p.pixelCount;
@@ -25,6 +27,7 @@ void main() {
     float gr = p.beta * r;
     vec4 v = vec4(gr, gr * gr, r, r * r);
     // p.mode 1 (first frame) initializes instead of accumulating.
-    acc_[id] = p.mode == 1u ? v : acc_[id] + v;
+    if (p.mode != 1u) v += vec4(unpackHalf2x16(acc_[id].x), unpackHalf2x16(acc_[id].y));
+    acc_[id] = uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw));
   }
 }

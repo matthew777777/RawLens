@@ -187,6 +187,8 @@ object SrpBridge {
 
     /** Float image (1, 2 or 4 channels) read by the texture unit: a negative handle for [dispatch2d], 0 on failure. */
     @JvmStatic external fun nativeCreateImage(handle: Long, w: Int, h: Int, channels: Int): Long
+    /** R32_UINT ([uint32]) or R32_SFLOAT view of a 1-channel image made with channels | 0x400 (same memory); free with [nativeFreeImage]. */
+    @JvmStatic external fun nativeImageAlias(handle: Long, image: Long, uint32: Boolean): Long
     @JvmStatic external fun nativeFreeImage(handle: Long, image: Long)
 
     /** Minimum-size entries of [nativeDispatchRes] that bind an image: sampled or storage. */
@@ -199,6 +201,10 @@ object SrpBridge {
 
     /** [kR, kB, nccR, nccB, points] of [stages.LateralCa] on a resident colour-difference image. */
     @JvmStatic external fun nativeLateralCaFit(handle: Long, res: Long, w: Int, h: Int, scale: Float): FloatArray?
+    /** [nativeLateralCaFit] on interleaved RGB floats in a direct buffer (w * h * 3). */
+    @JvmStatic external fun nativeLateralCaFitBuffer(rgb: ByteBuffer, w: Int, h: Int, scale: Float): FloatArray?
+    /** maxImageDimension2D (flat output images when buffer device address is missing). */
+    @JvmStatic external fun nativeMaxImageDim(handle: Long): Int
     /** [stages.MotionField] regularisation on an interleaved flow, in place. */
     @JvmStatic external fun nativeMotionRegularize(flow: FloatArray, weight: FloatArray, w: Int, h: Int, threshold: Float)
     /** Record every following dispatch into batch `slot` (0..3) until [nativeBatchSubmit]; see srp_context.h. */
@@ -211,6 +217,8 @@ object SrpBridge {
     @JvmStatic external fun nativeResidentAddress(handle: Long, res: Long): Long
     /** The device's maxStorageBufferRange in bytes (Adreno: 128 MiB). */
     @JvmStatic external fun nativeMaxStorageRange(handle: Long): Long
+    /** Buffer device address on (the srp:bda twins can reach past [nativeMaxStorageRange]). */
+    @JvmStatic external fun nativeHasBda(handle: Long): Boolean
     /** Host view of a resident until [nativeUnmapResident]; the caller keeps GPU and host access apart. */
     @JvmStatic external fun nativeMapResident(handle: Long, res: Long, count: Long): ByteBuffer?
     @JvmStatic external fun nativeUnmapResident(handle: Long, res: Long)

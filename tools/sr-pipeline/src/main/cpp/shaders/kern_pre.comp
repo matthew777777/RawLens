@@ -29,6 +29,11 @@ void main() {
   ivec2 j = 2 * q;
   vec4 v = vec4(texelFetch(raw_, j, 0).x, texelFetch(raw_, j + ivec2(1, 0), 0).x,
                 texelFetch(raw_, j + ivec2(0, 1), 0).x, texelFetch(raw_, j + ivec2(1, 1), 0).x);
-  v = (2.0 / a) * sqrt(max(a * v + 3.0 / 8.0 * a * a + b, 0.0));
+  vec4 s = sqrt(max(a * v + 3.0 / 8.0 * a * a + b, 0.0));
+  // Read-noise-only channels (fitted alpha = 0, e.g. vehicle_901): 2/a overflows -> inf grey -> NaN covariance -> every
+  // kernel weight 1 (5 x 5 box). There the GAT minus its constant 2 sqrt(b)/a, rationalised: same gradients, finite (v/sqrt(b)
+  // at a = 0). Normal channels keep the exact old formula.
+  vec4 rb = sqrt(max(b, 1e-20));
+  v = mix((2.0 / a) * s, 2.0 * (v + 3.0 / 8.0 * a) / (s + rb), lessThan(a, 1e-3 * rb));
   imageStore(out_, q, vec4((v.x + v.y + v.z + v.w) / 4.0));
 }

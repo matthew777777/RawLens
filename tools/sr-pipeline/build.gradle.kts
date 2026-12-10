@@ -50,6 +50,10 @@ tasks.withType<Test> {
     systemProperty("srpipeline.diag", (findProperty("srpDiag") as String?) ?: "")
     // -PsrpBda=1: device-address shaders + native buffer device address (the Adreno >128 MiB path).
     (findProperty("srpBda") as String?)?.let { systemProperty("srpipeline.bda", it); environment("SRP_BDA", it) }
+    // -PsrpImg=1: output arrays as flat images (MobileMerge imgOut, the no-BDA Adreno path); compare with -PsrpBda=1.
+    (findProperty("srpImg") as String?)?.let { systemProperty("srpipeline.img", it); environment("SRP_IMG", it) }
+    // -PsrpChunkGroups=N: MobileMerge.runGrid dispatch size (small values exercise the multi-chunk path).
+    (findProperty("srpChunkGroups") as String?)?.let { systemProperty("srpipeline.chunkGroups", it) }
     systemProperty("srpipeline.fixtures", (findProperty("srpFixtures") as String?) ?: "parity/fixtures")
     systemProperty("srpipeline.gpuref", (findProperty("srpGpuRef") as String?) ?: "parity/gpu_reference")
     systemProperty("srpipeline.burst", (findProperty("srpBurstDir") as String?) ?: "/Users/monikamalinowska/Downloads/Photos/Photos/IMG_20260927_134544_522")

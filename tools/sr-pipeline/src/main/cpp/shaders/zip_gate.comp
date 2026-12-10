@@ -36,7 +36,24 @@ struct HmsrPush {
 };
 layout(push_constant) uniform Push { HmsrPush p; };
 
-#ifndef SRP_BDA
+// srp:bda image twin (-DSRP_IMG, <name>_i.spv / _ai): no buffer device address (Zenfone 9 Adreno 730 driver 0615,
+// 2026-12-09) and output past maxStorageBufferRange: the output-sized arrays are R32 storage images (not bound by that
+// limit on Adreno or Mali), the flat float index i at texel (i & (L - 1), i >> log2 L), log2 L in pad[13].
+#ifdef SRP_IMG
+ivec2 srpAt(uint i) { return ivec2(int(i & ((1u << p.pad[13]) - 1u)), int(i >> p.pad[13])); }
+#define SRP_LD(b, i) imageLoad(b, srpAt(i)).x
+#define SRP_ST(b, i, v) imageStore(b, srpAt(i), vec4(v))
+#define SRP_STU(b, i, v) imageStore(b, srpAt(i), uvec4(v))
+#else
+#define SRP_LD(b, i) b[i]
+#define SRP_ST(b, i, v) b[i] = (v)
+#define SRP_STU(b, i, v) b[i] = (v)
+#endif
+
+#if defined(SRP_IMG)
+layout(set = 0, binding = 0, r32f) uniform readonly image2D in_;
+layout(set = 0, binding = 1, r32f) uniform writeonly image2D out_;
+#elif !defined(SRP_BDA)
 layout(set = 0, binding = 0) readonly buffer In { float in_[]; };
 layout(set = 0, binding = 1) writeonly buffer Out { float out_[]; };
 #else
@@ -48,7 +65,7 @@ const float ALT_LO = 0.45, ALT_HI = 0.75;
 
 ivec2 S;
 uint at(ivec2 q) { q = clamp(q, ivec2(0), S - 1); return uint(q.y * S.x + q.x) * 3u; }
-vec3 px(ivec2 q) { uint i = at(q); return vec3(in_[i], in_[i + 1u], in_[i + 2u]); }
+vec3 px(ivec2 q) { uint i = at(q); return vec3(SRP_LD(in_, i), SRP_LD(in_, i + 1u), SRP_LD(in_, i + 2u)); }
 float luma(vec3 c) { return c.y + (c.x + c.z) * (1.0 / 3.0); }
 
 float axisGate(ivec2 q, ivec2 a, float y0, float sigma, float K) {
@@ -79,5 +96,5 @@ void main() {
   vec3 sy = 0.25 * px(q - ivec2(0, 1)) + 0.5 * v + 0.25 * px(q + ivec2(0, 1));
   vec3 o = v + gx * (sx - v) + gy * (sy - v);
   uint i = at(q);
-  out_[i] = o.x; out_[i + 1u] = o.y; out_[i + 2u] = o.z;
+  SRP_ST(out_, i, o.x); SRP_ST(out_, i + 1u, o.y); SRP_ST(out_, i + 2u, o.z);
 }

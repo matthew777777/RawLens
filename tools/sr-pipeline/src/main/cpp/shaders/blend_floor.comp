@@ -1,0 +1,34 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+// Sub-pixel coverage floor for the 2x kernel-regression green (2026-12-09). Kernel green only adds detail where the frames
+// sample between each other's green sites; on a still (OIS / tripod) part of a burst every frame lands on the same sites and
+// the narrow kernel turns edges into beads (night 194618). MobileMerge.holeFloor measures, per alignment tile, the largest
+// hole left in the green (quincunx) cell by the reference + the frames merged so far (research/kernelnet/hole.py) and maps it
+// to a floor; this pass writes cov.w = max(learned blend, floor) on the KernelNet cell grid before each frame's merge, so
+// merge_app mixes toward the interpolated green there. Mode 0: save the learned blend (cov.w) to blend_. Mode 1: cov.w =
+// max(blend, floor[tile]). Mode 2 (reference, merged last): also 1 - smoothstep(1, 3, coverage) (few frames kept).
+// Push: p0 p1 cell grid, p2 p3 tile grid, p4 tile px, p5 cell px, p6 mode, p7 p8 coverage (half-res) grid.
+// Bindings: 0 cov (rgba32f), 1 blend copy (r32f), 2 floor per tile, 3 coverage (float, half-res).
+// Mirrors research/kernelnet/kgreen.floor_cells.
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(push_constant) uniform Push { uint p[32]; };
+layout(set = 0, binding = 0, rgba32f) uniform highp image2D cov_;
+layout(set = 0, binding = 1, r32f) uniform highp image2D blend_;
+layout(set = 0, binding = 2) readonly buffer Floor { float floor_[]; };
+layout(set = 0, binding = 3) readonly buffer Coverage { float coverage_[]; };
+
+void main() {
+  ivec2 c = ivec2(gl_GlobalInvocationID.xy);
+  if (uint(c.x) >= p[0] || uint(c.y) >= p[1]) return;
+  vec4 v = imageLoad(cov_, c);
+  if (p[6] == 0u) { imageStore(blend_, c, vec4(v.w)); return; }
+  uint tx = min((p[5] * uint(c.x) + p[5] / 2u) / p[4], p[2] - 1u), ty = min((p[5] * uint(c.y) + p[5] / 2u) / p[4], p[3] - 1u);
+  float f = floor_[ty * p[2] + tx];
+  if (p[6] == 2u) {
+    uint hx = min(2u * uint(c.x) + 1u, p[7] - 1u), hy = min(2u * uint(c.y) + 1u, p[8] - 1u);
+    f = max(f, 1.0 - smoothstep(1.0, 3.0, coverage_[hy * p[7] + hx]));
+  }
+  v.w = max(imageLoad(blend_, c).x, f);
+  imageStore(cov_, c, v);
+}

@@ -56,34 +56,55 @@ object HotPixels {
         return hot || dead
     }
 
-    /** Reference-frame candidates, packed as y * w + x. */
+    /** Reference-frame candidates, packed as y * w + x (row bands in parallel, row order kept). */
     fun candidates(rows: Array<FloatArray>, p: Params = Params()): IntArray {
         val h = rows.size
         val w = rows[0].size
-        val out = ArrayList<Int>()
-        // same rule as isOutlier, inlined on arrays (full frame, hot loop)
-        for (y in 2 until h - 2) {
+        if (h < 5) return IntArray(0)
+        val bands = minOf(64, h - 4)
+        val parts = java.util.stream.IntStream.range(0, bands).parallel().mapToObj { band ->
+            val y0 = 2 + (h - 4) * band / bands
+            val y1 = 2 + (h - 4) * (band + 1) / bands
+            candidateRows(rows, w, y0, y1, p)
+        }.toArray { arrayOfNulls<IntArray>(it) }
+        val out = IntArray(parts.sumOf { it!!.size })
+        var at = 0
+        for (part in parts) { part!!.copyInto(out, at); at += part.size }
+        return out
+    }
+
+    // same rule as isOutlier, inlined on arrays (full frame, hot loop)
+    private fun candidateRows(rows: Array<FloatArray>, w: Int, y0: Int, y1: Int, p: Params): IntArray {
+        var out = IntArray(64)
+        var n = 0
+        fun add(v: Int) { if (n == out.size) out = out.copyOf(2 * n); out[n++] = v }
+        for (y in y0 until y1) {
             val up = rows[y - 2]; val r = rows[y]; val dn = rows[y + 2]
+            val u1 = rows[y - 1]; val d1 = rows[y + 1]
             for (x in 2 until w - 2) {
                 val v = r[x]
                 val a = up[x - 2]; val b = up[x]; val c = up[x + 2]; val d = r[x - 2]
                 val e = r[x + 2]; val f = dn[x - 2]; val g = dn[x]; val k = dn[x + 2]
                 val mx = maxOf(maxOf(maxOf(a, b), maxOf(c, d)), maxOf(maxOf(e, f), maxOf(g, k)))
-                val q0 = rows[y - 1][x]; val q1 = rows[y + 1][x]; val q2 = r[x - 1]; val q3 = r[x + 1]
+                val q0 = u1[x]; val q1 = d1[x]; val q2 = r[x - 1]; val q3 = r[x + 1]
                 if (v > p.threshold && v > p.multiplier * maxOf(mx, 0f) &&
-                    v > p.adjacentMultiplier * maxOf(maxOf(maxOf(q0, q1), maxOf(q2, q3)), 0f)) { out += y * w + x; continue }
+                    v > p.adjacentMultiplier * maxOf(maxOf(maxOf(q0, q1), maxOf(q2, q3)), 0f)) { add(y * w + x); continue }
                 if (mx > p.threshold) {
                     val mn = minOf(minOf(minOf(a, b), minOf(c, d)), minOf(minOf(e, f), minOf(g, k)))
-                    if (v < mn / p.multiplier && v < minOf(minOf(q0, q1), minOf(q2, q3)) / p.adjacentMultiplier) out += y * w + x
+                    if (v < mn / p.multiplier && v < minOf(minOf(q0, q1), minOf(q2, q3)) / p.adjacentMultiplier) add(y * w + x)
                 }
             }
         }
-        return out.toIntArray()
+        return out.copyOf(n)
     }
 
-    /** Keeps the [cands] that are outliers in every verification frame. */
+    /**
+     * Keeps the [cands] that are outliers in every verification frame. Parallel and order-preserving:
+     * the verifiers must be safe to call from several threads (pure reads).
+     */
     fun confirm(cands: IntArray, h: Int, w: Int, verify: List<(Int, Int) -> Float>, p: Params = Params()): IntArray =
-        cands.filter { idx -> verify.all { isOutlier(it, h, w, idx / w, idx % w, p) } }.toIntArray()
+        java.util.Arrays.stream(cands).parallel()
+            .filter { idx -> verify.all { isOutlier(it, h, w, idx / w, idx % w, p) } }.toArray()
 
     /**
      * Replaces each listed pixel by the median of its same-colour neighbours,

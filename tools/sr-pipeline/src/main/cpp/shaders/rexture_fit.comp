@@ -35,6 +35,20 @@ struct HmsrPush {
   uint pad[21];
 };
 layout(push_constant) uniform Push { HmsrPush p; };
+
+// srp:bda image twin (-DSRP_IMG, <name>_i.spv / _ai): no buffer device address (Zenfone 9 Adreno 730 driver 0615,
+// 2026-12-09) and output past maxStorageBufferRange: the output-sized arrays are R32 storage images (not bound by that
+// limit on Adreno or Mali), the flat float index i at texel (i & (L - 1), i >> log2 L), log2 L in pad[13].
+#ifdef SRP_IMG
+ivec2 srpAt(uint i) { return ivec2(int(i & ((1u << p.pad[13]) - 1u)), int(i >> p.pad[13])); }
+#define SRP_LD(b, i) imageLoad(b, srpAt(i)).x
+#define SRP_ST(b, i, v) imageStore(b, srpAt(i), vec4(v))
+#define SRP_STU(b, i, v) imageStore(b, srpAt(i), uvec4(v))
+#else
+#define SRP_LD(b, i) b[i]
+#define SRP_ST(b, i, v) b[i] = (v)
+#define SRP_STU(b, i, v) b[i] = (v)
+#endif
 // alpha/beta = green noise model; pad[1..2] = flow tiles x/y; pad[3] = texture gate (mode 1), pad[4] = its floor (step kept on flat areas).
 layout(set = 0, binding = 0) uniform highp sampler2D tex0_;   // mode 0: green plane, mode 3: colour-diff (raw green at green sites)
 layout(set = 0, binding = 1) uniform highp sampler2D field_;  // mode 3: per-tile flow
@@ -42,7 +56,9 @@ layout(set = 0, binding = 1) uniform highp sampler2D field_;  // mode 3: per-til
 layout(set = 0, binding = 2) buffer FitBg { uint bg_[]; };   // (base, sd), later (step, sd)
 layout(set = 0, binding = 3) buffer FitW { float fw_[]; };    // 1 per half-res cell
 layout(set = 0, binding = 4) buffer FitCenter { uint center_[]; }; // bs, c0
-#ifndef SRP_BDA
+#if defined(SRP_IMG)
+layout(set = 0, binding = 5, r32f) uniform image2D rgb_;    // wbR-G, G, wbB-G
+#elif !defined(SRP_BDA)
 layout(set = 0, binding = 5) buffer Rgb { float rgb_[]; };    // wbR-G, G, wbB-G
 #else
 #define rgb_ (SrpFloats(SRP_ADDR(0)).v)   // wbR-G, G, wbB-G
@@ -117,8 +133,8 @@ void main() {
   }
   if (mode == 1u) {
     float base = H2(bg_, id).x, sd = H2(bg_, id).y;
-    float z0 = rgb_[id * 3u + 1u];
-    #define Z(dx, dy) (rgb_[pix(q + ivec2(dx, dy)) * 3u + 1u] - base)
+    float z0 = SRP_LD(rgb_, id * 3u + 1u);
+    #define Z(dx, dy) (SRP_LD(rgb_, pix(q + ivec2(dx, dy)) * 3u + 1u) - base)
     float c0 = H2(center_, id).y, cE = H2(axial_, id).x, cS = H2(axial_, id).y;
     float cSE = H2(diagonal_, id).x, cSW = H2(diagonal_, id).y;
     float cW = q.x > 0 ? H2(axial_, pix(q - ivec2(1, 0))).x : 0.0;
@@ -138,7 +154,7 @@ void main() {
     if (isnan(dg) || isinf(dg)) dg = 0.0;   // before the bounds: clamp() would turn a NaN into a finite step
     float zmax = 0.0;
     for (int j = -2; j <= 2; ++j)
-      for (int k = -2; k <= 2; ++k) zmax = max(zmax, rgb_[pix(q + ivec2(k, j)) * 3u + 1u]);
+      for (int k = -2; k <= 2; ++k) zmax = max(zmax, SRP_LD(rgb_, pix(q + ivec2(k, j)) * 3u + 1u));
     dg *= 1.0 - smoothstep(CLIP_FADE_LO, CLIP_FADE_HI, zmax);
     float lim = STEP_REL * max(z0, 0.0) + 4.0 * sqrt(max(noiseVar(z0), 1e-12));
     dg = clamp(dg, -lim, lim);
@@ -159,5 +175,5 @@ void main() {
   float smx = 0.25 * D(-1,0) + 0.5 * dg + 0.25 * D(1,0);
   float smy = 0.25 * D(0,-1) + 0.5 * dg + 0.25 * D(0,1);
   dg += gx * (smx - dg) + gy * (smy - dg);
-  rgb_[id * 3u + 1u] += dg;
+  SRP_ST(rgb_, id * 3u + 1u, SRP_LD(rgb_, id * 3u + 1u) + (dg));
 }

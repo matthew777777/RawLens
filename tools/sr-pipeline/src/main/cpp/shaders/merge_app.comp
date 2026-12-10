@@ -33,6 +33,20 @@ struct HmsrPush {
   uint pad[21];
 };
 layout(push_constant) uniform Push { HmsrPush p; };
+
+// srp:bda image twin (-DSRP_IMG, <name>_i.spv / _ai): no buffer device address (Zenfone 9 Adreno 730 driver 0615,
+// 2026-12-09) and output past maxStorageBufferRange: the output-sized arrays are R32 storage images (not bound by that
+// limit on Adreno or Mali), the flat float index i at texel (i & (L - 1), i >> log2 L), log2 L in pad[13].
+#ifdef SRP_IMG
+ivec2 srpAt(uint i) { return ivec2(int(i & ((1u << p.pad[13]) - 1u)), int(i >> p.pad[13])); }
+#define SRP_LD(b, i) imageLoad(b, srpAt(i)).x
+#define SRP_ST(b, i, v) imageStore(b, srpAt(i), vec4(v))
+#define SRP_STU(b, i, v) imageStore(b, srpAt(i), uvec4(v))
+#else
+#define SRP_LD(b, i) b[i]
+#define SRP_ST(b, i, v) b[i] = (v)
+#define SRP_STU(b, i, v) b[i] = (v)
+#endif
 layout(set = 0, binding = 0) uniform highp sampler2D comp_;
 layout(set = 0, binding = 1) uniform highp sampler2D field_;
 layout(set = 0, binding = 2) uniform highp sampler2D cov_;
@@ -41,7 +55,9 @@ layout(set = 0, binding = 6) uniform highp sampler2D green_;
 #ifdef SRP_HALF_ACC
 // srp:halfacc - <name>_a.spv: mean + weight packed as fp16 in one buffer, 3 uints per
 // output pixel (numR numG | numB denR | denG denB); added in fp32, rounded once per frame (rawr).
-#ifndef SRP_BDA
+#if defined(SRP_IMG)
+layout(set = 0, binding = 4, r32ui) uniform uimage2D acc_;
+#elif !defined(SRP_BDA)
 layout(set = 0, binding = 4)  buffer Acc { uint acc_[]; };
 #else
 #define acc_ (SrpUints(SRP_ADDR(0)).v)
@@ -51,16 +67,19 @@ layout(set = 0, binding = 4)  buffer Acc { uint acc_[]; };
 void accStore(uint id, vec3 v, vec3 a, bool init) {
   vec3 m = vec3(0.0), w = vec3(0.0);
   if (!init) {
-    vec2 x = unpackHalf2x16(acc_[id*3u]), y = unpackHalf2x16(acc_[id*3u+1u]), z = unpackHalf2x16(acc_[id*3u+2u]);
+    vec2 x = unpackHalf2x16(SRP_LD(acc_, id*3u)), y = unpackHalf2x16(SRP_LD(acc_, id*3u+1u)), z = unpackHalf2x16(SRP_LD(acc_, id*3u+2u));
     m = vec3(x, y.x); w = exp2(vec3(y.y, z));   // weight stored as log2 (any range); -65504 = 0
   }
   vec3 wn = w + a;
   vec3 mn = mix(m, (m * w + v) / max(wn, vec3(1e-30)), greaterThan(wn, vec3(0.0)));
   wn = mix(vec3(-65504.0), log2(max(wn, vec3(1e-38))), greaterThan(wn, vec3(0.0)));
-  acc_[id*3u] = packHalf2x16(mn.xy); acc_[id*3u+1u] = packHalf2x16(vec2(mn.z, wn.x)); acc_[id*3u+2u] = packHalf2x16(wn.yz);
+  SRP_STU(acc_, id*3u, packHalf2x16(mn.xy)); SRP_STU(acc_, id*3u+1u, packHalf2x16(vec2(mn.z, wn.x))); SRP_STU(acc_, id*3u+2u, packHalf2x16(wn.yz));
 }
 #else
-#ifndef SRP_BDA
+#if defined(SRP_IMG)
+layout(set = 0, binding = 4, r32f) uniform image2D num_;
+layout(set = 0, binding = 5, r32f) uniform image2D den_;
+#elif !defined(SRP_BDA)
 layout(set = 0, binding = 4)  buffer Num { float num_[]; };
 layout(set = 0, binding = 5)  buffer Den { float den_[]; };
 #else
@@ -168,8 +187,8 @@ void splat(uvec2 hr) {
     accStore(id, vec3(0.0), vec3(0.0), true);
 #else
     for (uint ch = 0u; ch < 3u; ++ch) {
-      num_[id * 3u + ch] = 0.0;
-      den_[id * 3u + ch] = 0.0;
+      SRP_ST(num_, id * 3u + ch, 0.0);
+      SRP_ST(den_, id * 3u + ch, 0.0);
     }
 #endif
   }
@@ -204,7 +223,7 @@ void splat(uvec2 hr) {
   float mov_x = lr_x + F.x, mov_y = lr_y + F.y;
   if (!(mov_x >= 0.0 && mov_x < float(lrW) && mov_y >= 0.0 && mov_y < float(lrH))) return;
 
-  float ixx, ixy, iyy, det;
+  float ixx, ixy, iyy, det, guardW = 0.0;
   {
     // pad[6] != 0: one covariance from the reference (KernelNet, kn_out.comp), looked up at the output position.
     float cx = p.pad[6] != 0u ? lr_x : mov_x, cy = p.pad[6] != 0u ? lr_y : mov_y;
@@ -215,8 +234,10 @@ void splat(uvec2 hr) {
     float fx = kj - float(int(kj)), fy = ki - float(int(ki));
     uint x0 = uint(max(int(kj), 0)), y0 = uint(max(int(ki), 0));
     uint x1 = min(x0 + 1u, cgw - 1u), y1 = min(y0 + 1u, cgh - 1u);
-    vec3 c = mix(mix(texelFetch(cov_, ivec2(x0, y0), 0).xyz, texelFetch(cov_, ivec2(x1, y0), 0).xyz, fx),
-                 mix(texelFetch(cov_, ivec2(x0, y1), 0).xyz, texelFetch(cov_, ivec2(x1, y1), 0).xyz, fx), fy);
+    vec4 c4 = mix(mix(texelFetch(cov_, ivec2(x0, y0), 0), texelFetch(cov_, ivec2(x1, y0), 0), fx),
+                  mix(texelFetch(cov_, ivec2(x0, y1), 0), texelFetch(cov_, ivec2(x1, y1), 0), fx), fy);
+    vec3 c = c4.xyz;
+    guardW = c4.w;
     det = c.x * c.z - c.y * c.y;
     bool fallback = p.mode == 2u ||
                     (p.mode == 3u && needsFallback(vec2(lr_x, lr_y), uvec2(gw, gh)));
@@ -274,6 +295,17 @@ void splat(uvec2 hr) {
     float rw = max(local_r * p.beta, 1e-30);
     float sc = pow(1.0 / max(accG / rw, 0.1), 0.5);
     valG *= sc; accG *= sc;
+    if (p.pad[7] != 0u) {
+      // Periodic tiles (alignment may lock a period off): fade this frame's green toward the interpolated green,
+      // numerator and weight together, so a guard of 1 is exactly the cubic path.
+      // The guard rides in the covariance's 4th channel (kern_cov.comp), interpolated with it.
+      float a = guardW;
+      if (a > 0.0 && p.beta > 0.0) {
+        float accI = 3.14159265359 * sqrt(max(det, 0.0)) * local_r * p.beta;
+        valG = mix(valG, accI * interpolateGreen(vec2(mov_x, mov_y)), a);
+        accG = mix(accG, accI, a);
+      }
+    }
   } else if (p.beta > 0.0) {
     accG = 3.14159265359*sqrt(max(det,0.0))*local_r*p.beta;
     valG = accG * interpolateGreen(vec2(mov_x, mov_y));
@@ -306,12 +338,12 @@ void splat(uvec2 hr) {
   accStore(id, vec3(valR, valG, valB), vec3(accR, accG, accB), p.mode == 1u || p.mode == 2u);
 #else
   if (p.mode == 1u || p.mode == 2u) {   // first frame: initialise
-    num_[id*3u] = valR; num_[id*3u+1u] = valG; num_[id*3u+2u] = valB;
-    den_[id*3u] = accR; den_[id*3u+1u] = accG; den_[id*3u+2u] = accB;
+    SRP_ST(num_, id*3u, valR); SRP_ST(num_, id*3u+1u, valG); SRP_ST(num_, id*3u+2u, valB);
+    SRP_ST(den_, id*3u, accR); SRP_ST(den_, id*3u+1u, accG); SRP_ST(den_, id*3u+2u, accB);
     return;
   }
-  num_[id*3u] += valR; num_[id*3u+1u] += valG; num_[id*3u+2u] += valB;
-  den_[id*3u] += accR; den_[id*3u+1u] += accG; den_[id*3u+2u] += accB;
+  SRP_ST(num_, id*3u, SRP_LD(num_, id*3u) + (valR)); SRP_ST(num_, id*3u+1u, SRP_LD(num_, id*3u+1u) + (valG)); SRP_ST(num_, id*3u+2u, SRP_LD(num_, id*3u+2u) + (valB));
+  SRP_ST(den_, id*3u, SRP_LD(den_, id*3u) + (accR)); SRP_ST(den_, id*3u+1u, SRP_LD(den_, id*3u+1u) + (accG)); SRP_ST(den_, id*3u+2u, SRP_LD(den_, id*3u+2u) + (accB));
 #endif
 }
 void main() {

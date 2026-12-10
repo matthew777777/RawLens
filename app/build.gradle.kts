@@ -60,6 +60,19 @@ abstract class CompileSrpShaders : DefaultTask() {
                     )
                 }
             }
+            // Image twins of shaders outside srp:bda (marked "srp:img"): <name>_i.spv and, with per-op variants,
+            // <name>_<v>_i.spv (-DSRP_IMG): output-sized arrays as flat R32F storage images (Adreno 2x, 192 MiB buffers).
+            if (Regex("srp:img\\b").containsMatchIn(text)) {
+                val variants = Regex("srp:variants ([a-z0-9 ]+)").find(text)?.groupValues?.get(1)?.trim()?.split(Regex(" +")).orEmpty()
+                for (v in listOf("") + variants) execOperations.exec {
+                    commandLine(
+                        listOf(compiler.get().asFile.absolutePath, "--target-env=vulkan1.0", "-fshader-stage=compute", "-DSRP_IMG") +
+                            (if (v.isEmpty()) emptyList() else listOf("-DSRP_V_${v.uppercase()}")) +
+                            listOf(source.absolutePath, "-o",
+                                destination.resolve("${source.nameWithoutExtension}${if (v.isEmpty()) "" else "_$v"}_i.spv").absolutePath)
+                    )
+                }
+            }
             // Packed fp16 merge accumulators (rawr-style; shaders marked srp:halfacc).
             if (text.contains("srp:halfacc")) execOperations.exec {
                 commandLine(
@@ -76,6 +89,16 @@ abstract class CompileSrpShaders : DefaultTask() {
                 for ((suffix, defs) in twins) execOperations.exec {
                     commandLine(
                         listOf(compiler.get().asFile.absolutePath, "--target-env=vulkan1.2", "-fshader-stage=compute") +
+                            defs + listOf(source.absolutePath, "-o", destination.resolve("${source.nameWithoutExtension}$suffix.spv").absolutePath)
+                    )
+                }
+                // Image twins (_i, _ai): the same arrays as flat R32 storage images, for GPUs without buffer device
+                // address (old Adreno drivers); Vulkan 1.0 SPIR-V.
+                val imgTwins = mutableListOf("_i" to listOf("-DSRP_IMG"))
+                if (text.contains("srp:halfacc")) imgTwins += "_ai" to listOf("-DSRP_IMG", "-DSRP_HALF_ACC")
+                for ((suffix, defs) in imgTwins) execOperations.exec {
+                    commandLine(
+                        listOf(compiler.get().asFile.absolutePath, "--target-env=vulkan1.0", "-fshader-stage=compute") +
                             defs + listOf(source.absolutePath, "-o", destination.resolve("${source.nameWithoutExtension}$suffix.spv").absolutePath)
                     )
                 }

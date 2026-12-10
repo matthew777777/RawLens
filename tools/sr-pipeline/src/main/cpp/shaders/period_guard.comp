@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+// Periodic-texture guard for the 2x kernel-regression green (SRP_PERIOD_GUARD=1; research, 2026-12-09).
+// On stripes / grids the aligner can lock a tile a period (or a fraction of one) off and robustness keeps it, because
+// the shifted pattern still matches at its half-res test. The interpolated (low-passed) green hides those sub-pixel errors;
+// the narrow kernel green turns them into false lines (repeat scenes -2.4 dB). Measured on the reference only: a tile that
+// looks like itself shifted by d but NOT by d/2 (a dip with a ridge between - periodic) is flagged; an edge (a continuous
+// valley along it, harmless shifts) is not. Per 16 px tile over a 32 px window (stride-2 samples), even shifts d with
+// 2 <= |d|inf <= 8 px:
+//   c(d) = mean (I(x + d) - I(x))^2,  score = max_d (c(d/2) - c(d)) / (c(d/2) + 2 var_noise),  out = smoothstep(lo, hi, score)
+// One workgroup per tile; thread t owns one sample; per-shift sums go through shared memory.
+// Push: width/height = grey size (valid area), alpha/beta = noise model of the grey (var = alpha x + beta), pad[0..1] = lo/hi
+// float bits. Bindings: 0 = reference full-res grey (sampled), 1 = out (r32f, ceil(w/16) x ceil(h/16)).
+layout(local_size_x = 16, local_size_y = 16) in;
+struct HmsrPush {
+  uint width; uint height; uint pixelCount; uint tileCount;
+  uint level; uint tileSize; float scale;
+  float alpha; float beta; float robustness; uint mode;
+  uint pad[21];
+};
+layout(push_constant) uniform Push { HmsrPush p; };
+layout(set = 0, binding = 0) uniform highp sampler2D grey_;
+layout(set = 0, binding = 1, r32f) uniform writeonly highp image2D out_;
+// 9 x 9 even shifts (-8..8 step 2) and 9 x 9 half shifts (-4..4 step 1): 162 sums.
+shared float sums[162];
+shared float red[256];
+float at(ivec2 q) {
+  q = clamp(q, ivec2(0), ivec2(int(p.width), int(p.height)) - 1);
+  return texelFetch(grey_, q, 0).x;
+}
+void main() {
+  ivec2 tileId = ivec2(gl_WorkGroupID.xy);
+  uint t = gl_LocalInvocationIndex;
+  // Sample: the 32 x 32 window centred on the tile, every second pixel.
+  ivec2 s = tileId * 16 - 8 + 2 * ivec2(gl_LocalInvocationID.xy);
+  float v0 = at(s);
+  if (t < 162u) sums[t] = 0.0;
+  red[t] = v0;
+  barrier();
+  // Window mean (for the noise variance).
+  for (uint k = 128u; k > 0u; k >>= 1) { if (t < k) red[t] += red[t + k]; barrier(); }
+  float mean = red[0] / 256.0;
+  barrier();
+  for (int k = 0; k < 162; ++k) {
+    int j = k < 81 ? k : k - 81;
+    ivec2 d = (ivec2(j % 9, j / 9) - 4) * (k < 81 ? 2 : 1);
+    float e = at(s + d) - v0;
+    red[t] = e * e;
+    barrier();
+    for (uint m = 128u; m > 0u; m >>= 1) { if (t < m) red[t] += red[t + m]; barrier(); }
+    if (t == 0u) sums[k] = red[0] / 256.0;
+    barrier();
+  }
+  if (t != 0u) return;
+  float noise = max(p.alpha * mean + p.beta, 0.0);
+  float best = 0.0;
+  for (int j = 0; j < 81; ++j) {
+    ivec2 d = ivec2(j % 9, j / 9) - 4;   // half shift in px; the full shift is 2 d
+    if (max(abs(d.x), abs(d.y)) < 1) continue;
+    float ridge = sums[81 + j], dip = sums[j];
+    best = max(best, (ridge - dip) / (ridge + 2.0 * noise + 1e-12));
+  }
+  imageStore(out_, tileId, vec4(smoothstep(uintBitsToFloat(p.pad[0]), uintBitsToFloat(p.pad[1]), best)));
+}
