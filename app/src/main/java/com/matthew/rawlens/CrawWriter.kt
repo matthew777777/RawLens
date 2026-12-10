@@ -110,25 +110,36 @@ internal object CrawWriter {
     const val CODEC_LIVE = 3
     /** CRAW Live v1 — Legacy: compatibility mode, numeric ID 2. */
     const val CODEC_LIVE_V1 = 2
+    /** CRAW Compact — Offline: far too slow for recording. */
+    private const val CODEC_COMPACT = 4
+    /** CRAW Live VL: lossy, and needs a measured noise model the recorder does not supply. */
+    private const val CODEC_LIVE_VL = 6
 
-    fun normalizeCodec(stored: Int): Int =
-        if (stored == CODEC_FAST || stored == CODEC_LIVE_V1 || stored == CODEC_LIVE) stored else CODEC_LIVE
+    /** ID to display name for every codec of the vendored library (craw::kCodecs). */
+    private val codecs: Map<Int, String> by lazy {
+        if (available) codecIds().toList().zip(codecNames()).toMap() else mapOf(CODEC_LIVE to "CRAW Live")
+    }
+
+    /**
+     * Codec IDs offered for recording, default first. Follows the library: a codec
+     * added by tools/sync_craw.sh appears here unless it is excluded above.
+     */
+    val recordingCodecs: List<Int> by lazy {
+        (codecs.keys - CODEC_COMPACT - CODEC_LIVE_VL).sortedWith(compareBy({ it != CODEC_LIVE }, { it }))
+    }
+
+    fun normalizeCodec(stored: Int): Int = if (stored in recordingCodecs) stored else CODEC_LIVE
 
     /** Legacy serialization names, retained for recorded frame metadata. */
     fun codecName(codec: Int): String = when (codec) {
         CODEC_FAST -> "CRAW-Fast"
         CODEC_LIVE_V1 -> "CRAW-Live v1"
-        else -> "CRAW-Live v2"
+        CODEC_LIVE -> "CRAW-Live v2"
+        else -> codecDisplayName(codec)
     }
 
     /** User-facing labels only; do not serialize these in place of [codecName]. */
-    fun codecDisplayName(codec: Int): String = when (codec) {
-        CODEC_FAST -> "CRAW Balanced"
-        CODEC_LIVE_V1 -> "CRAW Live v1 — Legacy"
-        CODEC_LIVE -> "CRAW Live"
-        4 -> "CRAW Compact — Offline"
-        else -> "Unknown CRAW codec ($codec)"
-    }
+    fun codecDisplayName(codec: Int): String = codecs[codec] ?: "Unknown CRAW codec ($codec)"
 
     /** Bits needed for samples up to [whiteLevel] (Camera2 SENSOR_INFO_WHITE_LEVEL). */
     fun bitDepthFor(whiteLevel: Int?): Int =
@@ -239,6 +250,11 @@ internal object CrawWriter {
         if (written < 0) throw IllegalStateException("writeMotion failed: code=$written")
         return written
     }
+
+    /** craw::kCodecs of the vendored library; same order as [codecNames]. */
+    private external fun codecIds(): IntArray
+
+    private external fun codecNames(): Array<String>
 
     external fun containerOpenFd(fd: Int, metadataJson: String): Long
 

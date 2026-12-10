@@ -445,8 +445,7 @@ internal class RawVideoRecorder(
         val workers = encodeWorkers.coerceIn(1, MAX_WORKERS)
         encodeWorkers = workers
         workerHealth=RawVideoWorkerHealth(MAX_WORKERS,SKIP_TIMEOUT_MS)
-        require(compressionCodec == CrawWriter.CODEC_FAST || compressionCodec == CrawWriter.CODEC_LIVE ||
-            compressionCodec == CrawWriter.CODEC_LIVE_V1)
+        require(compressionCodec in CrawWriter.recordingCodecs) { "Codec $compressionCodec cannot record" }
         takeCodec = compressionCodec
         outputFile = output
         acquired.set(0)
