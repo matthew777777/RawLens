@@ -32,6 +32,14 @@ internal object XiaomiUltraRaw50 {
     fun stillOnly(size: Size?): Boolean =
         supported() && size != null && size.width.toLong() * size.height >= 47_000_000L
 
+    /**
+     * 13 Ultra: named as the camera app, the HAL writes live RAW at 8192x6144 whatever the stream size. A
+     * 4096x3072 buffer then aborts it ("grallocBufferSize 25165824 is less than TotalSize 100663296", phone log
+     * 2026-12-10), so the camera-app keys belong to full-size sessions only.
+     */
+    fun cameraAppKeysAllowed(fullSizeSession: Boolean, device: String? = Build.DEVICE): Boolean =
+        fullSizeSession || !is13Ultra(device)
+
     fun setEnabled(context: Context, enabled: Boolean) {
         preferences(context).edit().putBoolean("enabled", enabled).apply()
     }

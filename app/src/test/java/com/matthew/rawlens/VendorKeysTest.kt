@@ -131,6 +131,12 @@ class VendorKeysTest {
         assertArrayEquals(intArrayOf(65535), still.entries.first { it.name == "xiaomi.app.module" }.parsedValue() as IntArray)
     }
 
+    @Test fun `13 Ultra gets the camera app keys in full-size sessions only`() {
+        assertEquals(false, XiaomiUltraRaw50.cameraAppKeysAllowed(fullSizeSession = false, device = "ishtar"))
+        assertEquals(true, XiaomiUltraRaw50.cameraAppKeysAllowed(fullSizeSession = true, device = "ishtar"))
+        assertEquals(true, XiaomiUltraRaw50.cameraAppKeysAllowed(fullSizeSession = false, device = "aurora"))
+    }
+
     @Test fun `load drops single bad rows but keeps valid keys`() {
         val good = entry().toJson().toString()
         val bad = """{"n":"broken","t":"Nope","s":"request","v":"0","e":true}"""
