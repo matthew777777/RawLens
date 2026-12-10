@@ -237,9 +237,9 @@ class CrawRoundTripDeviceTest {
         assertEquals(listOf(3, 5, 6), CrawWriter.recordingCodecs)
         assertEquals("CRAW Auto", CrawWriter.codecDisplayName(CrawWriter.CODEC_AUTO))
         assertEquals(CrawWriter.CODEC_AUTO, CrawWriter.normalizeCodec(CrawWriter.CODEC_AUTO))
-        assertEquals(CrawWriter.CODEC_LIVE, CrawWriter.normalizeCodec(1))
+        assertEquals(CrawWriter.CODEC_AUTO, CrawWriter.normalizeCodec(1))
         assertEquals("CRAW Dense", CrawWriter.codecDisplayName(5))
-        assertEquals(CrawWriter.CODEC_LIVE, CrawWriter.normalizeCodec(4))
+        assertEquals(CrawWriter.CODEC_AUTO, CrawWriter.normalizeCodec(4))
         val width = 1024
         val height = 768
         val src = syntheticFrame(width, height, 10, 3)

@@ -14,6 +14,8 @@ void put(std::vector<uint8_t>& o, T v) {
     for (size_t i = 0; i < sizeof(T); ++i) o.push_back(static_cast<uint8_t>(uint64_t(v) >> (8 * i)));
 }
 
+constexpr uint32_t kMaxThumbnailEdge = 4096;
+
 void putF32(std::vector<uint8_t>& o, float f) {
     uint32_t u;
     std::memcpy(&u, &f, 4);
@@ -143,13 +145,43 @@ void Writer::addShading(int64_t ts, uint32_t id, uint16_t w, uint16_t h, const f
     putChunk("LSHD", ts, scratch_);
 }
 
-void Writer::addThumbnail(int64_t ts, const uint8_t* jpeg, size_t size) {
-    if (!jpeg || size < 4 || jpeg[0] != 0xFF || jpeg[1] != 0xD8)
-        throw std::invalid_argument("craw::Writer: thumbnail is not a JPEG");
+void Writer::addThumbnail(int64_t ts, const uint8_t* picture, size_t size) {
+    const bool jpeg = picture && size >= 4 && picture[0] == 0xFF && picture[1] == 0xD8;
+    // Payload header: codec, bit depth, CFA.
+    const bool rgb = picture && size >= 4 && picture[0] >= 2 && picture[0] <= 6 && picture[1] == 8 &&
+                     picture[2] == static_cast<uint8_t>(Cfa::RGB);
+    if (!jpeg && !rgb)
+        throw std::invalid_argument("craw::Writer: thumbnail is neither a JPEG nor from encodeThumbnail");
     scratch_.clear();
     put<int64_t>(scratch_, ts);
-    const Part parts[] = {{scratch_.data(), scratch_.size()}, {jpeg, size}};
+    const Part parts[] = {{scratch_.data(), scratch_.size()}, {picture, size}};
     putChunkParts("THMB", ts, parts, 2);
+}
+
+std::vector<uint8_t> encodeThumbnail(const uint8_t* rgb, uint32_t width, uint32_t height) {
+    if (!rgb || !width || !height || width > kMaxThumbnailEdge || height > kMaxThumbnailEdge)
+        throw std::invalid_argument("craw::encodeThumbnail: bad size");
+    // RGB cells (SPEC 3.8): R, G / B, unused.
+    const size_t stride = size_t{2} * width;
+    std::vector<uint16_t> cells(stride * 2 * height);
+    for (uint32_t y = 0; y < height; ++y) {
+        uint16_t* top = cells.data() + 2 * y * stride;
+        for (uint32_t x = 0; x < width; ++x, rgb += 3) {
+            top[2 * x] = rgb[0];
+            top[2 * x + 1] = rgb[1];
+            top[stride + 2 * x] = rgb[2];
+        }
+    }
+    FrameDesc d;
+    d.width = 2 * width;
+    d.height = 2 * height;
+    d.bitDepth = 8;
+    d.cfa = Cfa::RGB;
+    d.codec = 5;
+    d.frameCrc = false;  // the chunk has its own
+    std::vector<uint8_t> out;
+    encodeFrame(cells.data(), stride, d, out);
+    return out;
 }
 
 void Writer::close() {

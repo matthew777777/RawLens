@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Gallery preview of a .CRAW take: one RAW16 frame -> small sRGB JPEG
-// (craw_preview.h), stored by the committer as a THMB chunk.
+// Gallery previews of a .CRAW take: one RAW16 frame -> small sRGB picture
+// (craw_preview.h) as JPEG and as CRAW RGB, stored by the committer as THMB chunks.
 #include <jni.h>
 
 #include "craw_preview.h"
@@ -13,8 +13,8 @@
 extern "C" {
 
 // levels: black[4], white, neutral[3], colorMatrix[9] (zeros = unknown).
-// Returns null when the frame cannot be rendered; a preview is never worth a take.
-JNIEXPORT jbyteArray JNICALL
+// Returns {JPEG, CRAW RGB}, or null when the frame cannot be rendered; a preview is never worth a take.
+JNIEXPORT jobjectArray JNICALL
 Java_com_matthew_rawlens_CrawWriter_renderPreview(JNIEnv* env, jobject, jobject src, jint offset, jint size, jint w,
                                                   jint h, jint stride, jint cfa, jdoubleArray levels, jint orientation) {
     const auto* s = static_cast<const uint8_t*>(env->GetDirectBufferAddress(src));
@@ -33,10 +33,20 @@ Java_com_matthew_rawlens_CrawWriter_renderPreview(JNIEnv* env, jobject, jobject 
         std::copy(v + 5, v + 8, d.neutral.begin());
         std::copy(v + 8, v + 17, d.colorMatrix.begin());
         d.orientation = orientation;
-        const auto jpeg = preview::encodeJpeg(
-            preview::renderPreview(reinterpret_cast<const uint16_t*>(s + offset), static_cast<size_t>(stride / 2), d));
-        jbyteArray out = env->NewByteArray(static_cast<jsize>(jpeg.size()));
-        if (out) env->SetByteArrayRegion(out, 0, static_cast<jsize>(jpeg.size()), reinterpret_cast<const jbyte*>(jpeg.data()));
+        const auto image =
+            preview::renderPreview(reinterpret_cast<const uint16_t*>(s + offset), static_cast<size_t>(stride / 2), d);
+        const std::vector<uint8_t> pictures[2] = {preview::encodeJpeg(image),
+                                                  craw::encodeThumbnail(image.rgb.data(), image.width, image.height)};
+        jclass type = env->FindClass("[B");
+        jobjectArray out = type ? env->NewObjectArray(2, type, nullptr) : nullptr;
+        for (int i = 0; out && i < 2; ++i) {
+            const auto size = static_cast<jsize>(pictures[i].size());
+            jbyteArray bytes = env->NewByteArray(size);
+            if (!bytes) return nullptr;
+            env->SetByteArrayRegion(bytes, 0, size, reinterpret_cast<const jbyte*>(pictures[i].data()));
+            env->SetObjectArrayElement(out, i, bytes);
+            env->DeleteLocalRef(bytes);
+        }
         return out;
     } catch (...) {
         return nullptr;
@@ -45,11 +55,11 @@ Java_com_matthew_rawlens_CrawWriter_renderPreview(JNIEnv* env, jobject, jobject 
 
 JNIEXPORT jint JNICALL
 Java_com_matthew_rawlens_CrawWriter_containerWriteThumbnail(JNIEnv* env, jobject, jlong handle, jlong timestampNs,
-                                                            jbyteArray jpeg) {
+                                                            jbyteArray picture) {
     auto* writer = reinterpret_cast<craw::Writer*>(handle);
-    if (!writer || !jpeg) return -2;
-    std::vector<uint8_t> bytes(static_cast<size_t>(env->GetArrayLength(jpeg)));
-    env->GetByteArrayRegion(jpeg, 0, static_cast<jsize>(bytes.size()), reinterpret_cast<jbyte*>(bytes.data()));
+    if (!writer || !picture) return -2;
+    std::vector<uint8_t> bytes(static_cast<size_t>(env->GetArrayLength(picture)));
+    env->GetByteArrayRegion(picture, 0, static_cast<jsize>(bytes.size()), reinterpret_cast<jbyte*>(bytes.data()));
     try {
         writer->addThumbnail(timestampNs, bytes.data(), bytes.size());
         return 0;

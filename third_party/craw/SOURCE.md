@@ -4,5 +4,5 @@ Apache-2.0. Synced by tools/sync_craw.sh; do not edit here.
 
 | part | repo | commit |
 |------|------|--------|
-| encoder | CinematicRAWStudio-Encoder | 2b324765e8bab9de23e07859a32a05288f322d85 |
-| decoder | CinematicRAWStudio-Decoder | fb1ca6c950e3d187c84dc280c7efb316bae6ec81 |
+| encoder | CinematicRAWStudio-Encoder | 40ed82ebc909db9f7a8b55f293618f4acff92bcd |
+| decoder | CinematicRAWStudio-Decoder | 87319c4871acad1d801aa044470c6123c458d6a4 |
