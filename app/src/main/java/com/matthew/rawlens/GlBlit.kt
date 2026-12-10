@@ -24,6 +24,25 @@ internal object GlBlit {
             .asFloatBuffer().apply { put(v); position(0) }
     }
 
+    /**
+     * [quadBuffer] for an AHB drawn into an encoder input Surface: buffer row 0
+     * is the top of the picture, GL's y = -1 the bottom, so v runs top-down.
+     * With the plain quad the file comes out mirrored vertically (Poco F7, 8-bit HEVC).
+     */
+    fun encoderQuadBuffer(): FloatBuffer {
+        val v = encoderQuad()
+        return ByteBuffer.allocateDirect(v.size * 4).order(ByteOrder.nativeOrder())
+            .asFloatBuffer().apply { put(v); position(0) }
+    }
+
+    /** x,y,u,v triangle strip behind [encoderQuadBuffer]. */
+    internal fun encoderQuad(): FloatArray = floatArrayOf(
+        -1f, -1f, 0f, 1f,
+        1f, -1f, 1f, 1f,
+        -1f, 1f, 0f, 0f,
+        1f, 1f, 1f, 0f
+    )
+
     fun drawQuad(program: Int, quad: FloatBuffer) {
         val pos = GLES20.glGetAttribLocation(program, "aPos")
         val uv = GLES20.glGetAttribLocation(program, "aUV")

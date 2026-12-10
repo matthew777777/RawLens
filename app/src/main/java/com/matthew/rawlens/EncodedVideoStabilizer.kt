@@ -223,8 +223,8 @@ class EncodedVideoStabilizer(private val appContext: Context) {
                     if (!sdrEgl.makeCurrent()) error("egl makeCurrent failed")
                     sdrProgram = GlBlit.buildProgram()
                     sdrTexture = GlBlit.genTexture()
-                    sdrQuad = GlBlit.quadBuffer()
-                    sdrRgb8 = HardwareBufferRef.createRgba8(w, h)
+                    sdrQuad = GlBlit.encoderQuadBuffer()
+                    sdrRgb8 = HardwareBufferRef.createRgba8Any(w, h)
                     // Grade chain first (idempotent): the twin/set
                     // allocator below draws from the grade layouts, same
                     // order as the record path.

@@ -325,6 +325,8 @@ class EncodedVideoRecorder internal constructor(
     private var chars: CameraCharacteristics? = null
     /** Static calibration CCM baked once per start(); null when unavailable. */
     private var staticCcm: FloatArray? = null
+    /** Live HAL transform found to contain white balance; holds for the take so colour never jumps. */
+    private var liveCcmRejected = false
     private var channels: IntArray = intArrayOf(0, 1, 2, 3)
 
     private var codec: MediaCodec? = null
@@ -805,6 +807,7 @@ class EncodedVideoRecorder internal constructor(
                     "[${it.joinToString(", ") { v -> "%.3f".format(v) }}]"
             } ?: "unavailable (no ForwardMatrix pair) -> identity")
         )
+        liveCcmRejected = false
         channels = RawPreviewGeometry.channels(
             c.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT) ?: 0
         )
@@ -1194,7 +1197,7 @@ class EncodedVideoRecorder internal constructor(
                     if (!pusher.makeCurrent()) error("egl makeCurrent failed")
                     sdrProgram = GlBlit.buildProgram()
                     sdrTexture = GlBlit.genTexture()
-                    sdrQuad = GlBlit.quadBuffer()
+                    sdrQuad = GlBlit.encoderQuadBuffer()
                     pusher.unbind()
                     for (s in slots) {
                         s.rgb8 = HardwareBufferRef.createRgba8(cw, ch)
@@ -2551,7 +2554,24 @@ class EncodedVideoRecorder internal constructor(
         val image: Image,
     )
 
-    /** processFrame branch: fused MHC+grade, one dispatch (the record path). Returns the final sync fd, or null on a counted drop. */
+    /** [ccmMatrix] unless the HAL's live transform already holds the WB gains ([EncodedVideoColor.liveCcmUsable]). */
+    private fun takeCcm(result: CaptureResult?): FloatArray {
+        val ccm = ccmMatrix(result, staticCcm)
+        if (result?.get(CaptureResult.COLOR_CORRECTION_TRANSFORM) == null) return ccm
+        if (!liveCcmRejected) {
+            val gains = wbGains(result)
+            val neutral = result.get(CaptureResult.SENSOR_NEUTRAL_COLOR_POINT)
+                ?.let { n -> FloatArray(n.size) { n[it].toFloat() } }
+            val usable = EncodedVideoColor.liveCcmUsable(ccm, gains, neutral)
+            if (graded.get() == 0 || !usable) Log.i(TAG, "live colour usable=$usable gains=${gains.joinToString()} " +
+                "neutral=${neutral?.joinToString()} ccm=${ccm.joinToString()}")
+            if (usable) return ccm
+            liveCcmRejected = true
+            Log.w(TAG, "HAL colour transform tints white; using ${if (staticCcm != null) "calibrated" else "row-normalised"} matrix")
+        }
+        return staticCcm?.copyOf() ?: EncodedVideoColor.whitePreserving(ccm) ?: ccmFromTransform(null)
+    }
+
     private fun submitPhotoRcd(image: Image, f: FrameSubmit): Int? {
         val renderer = checkNotNull(photoRcdRenderer)
         val renderStarted = SystemClock.elapsedRealtimeNanos()
@@ -2574,7 +2594,7 @@ class EncodedVideoRecorder internal constructor(
             return submitFused(f)
         }
         val (dims, parameters) = VfVideoGrade.packGrade(intArrayOf(width, height),
-            wbGains(f.result), ccmMatrix(f.result, staticCcm), exposureEv, false, saturation = saturation, profile = sessionProfile, vibrance = vibrance, brilliance = brilliance)
+            wbGains(f.result), takeCcm(f.result), exposureEv, false, saturation = saturation, profile = sessionProfile, vibrance = vibrance, brilliance = brilliance)
         photoRcdTrace?.record(6, image.timestamp, f.slotIndex.toLong(), SystemClock.elapsedRealtimeNanos() - renderStarted)
         if (photoRcdTrace != null) renderer.frameCosts().forEachIndexed { i, ms -> photoRcdTrace?.record(10+i,image.timestamp,value=(ms*1e6).toLong()) }
         val fd = VfVideoGrade.gradeYuvSubmitNative(rgb, f.p010Buf, dims,
@@ -2599,7 +2619,7 @@ class EncodedVideoRecorder internal constructor(
     /** Frame-global fused path: RCD + grade + P010 in one engine submit. Cube-LUT sessions never come here. */
     private fun submitPhotoRcdFused(renderer: PhotoRcdRenderer, image: Image, f: FrameSubmit, renderStarted: Long): Int? {
         val (_, parameters) = VfVideoGrade.packGrade(intArrayOf(width, height),
-            wbGains(f.result), ccmMatrix(f.result, staticCcm), exposureEv, false, saturation = saturation, profile = sessionProfile, vibrance = vibrance, brilliance = brilliance)
+            wbGains(f.result), takeCcm(f.result), exposureEv, false, saturation = saturation, profile = sessionProfile, vibrance = vibrance, brilliance = brilliance)
         val fd = try {
             renderer.renderP010(image, f.crop.left, f.crop.top, f.crop.width, f.crop.height,
                 channels, f.levels, f.white, wbGains(f.result).copyOf(3), f.shadeD, f.shadeG,
@@ -2656,7 +2676,7 @@ class EncodedVideoRecorder internal constructor(
             crop.width, crop.height, crop.left, crop.top, channels, pitch, levels, white
         )
         val (gidims, gfparams) = VfVideoGrade.packGrade(
-            intArrayOf(width, height), wbGains(result), ccmMatrix(result, staticCcm), exposureEv, false,
+            intArrayOf(width, height), wbGains(result), takeCcm(result), exposureEv, false,
             saturation = saturation, profile = sessionProfile, vibrance = vibrance, brilliance = brilliance
         )
         val fd = submitRaw(f) { input ->
@@ -2700,7 +2720,7 @@ class EncodedVideoRecorder internal constructor(
             return null
         }
         val (gidims, gfparams) = VfVideoGrade.packGrade(
-            intArrayOf(width, height), wbGains(result), ccmMatrix(result, staticCcm), exposureEv, false,
+            intArrayOf(width, height), wbGains(result), takeCcm(result), exposureEv, false,
             saturation = saturation, profile = sessionProfile, vibrance = vibrance, brilliance = brilliance
         )
         val fd = VfVideoGrade.gradeYuvSubmitNative(

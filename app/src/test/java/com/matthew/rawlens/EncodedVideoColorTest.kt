@@ -3,8 +3,10 @@ package com.matthew.rawlens
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -117,5 +119,35 @@ class EncodedVideoColorTest {
         val a = EncodedVideoColor.staticCcm(fmD65, fmStdA, 21, 21, 3000.0)!!
         val b = EncodedVideoColor.staticCcm(fmD65, fmStdA, 21, 21, 9000.0)!!
         assertArrayEquals(a, b, 0f)
+    }
+
+    private val goodCcm = floatArrayOf(1.7f, -.55f, -.15f, -.2f, 1.35f, -.15f, .02f, -.5f, 1.48f)
+    private val warmGains = floatArrayOf(1.16f, 1f, 2.34f, 1f)
+    private val warmNeutral = floatArrayOf(1 / 1.16f, 1f, 1 / 2.34f)
+    private fun balanced(m: FloatArray, w: FloatArray) = FloatArray(9) { m[it] * w[it % 3] }
+
+    @Test
+    fun liveCcmWithWhiteBalanceInsideIsRejected() {
+        assertTrue(EncodedVideoColor.liveCcmUsable(goodCcm, warmGains, warmNeutral))
+        val doubled = balanced(goodCcm, warmGains)
+        assertFalse(EncodedVideoColor.liveCcmUsable(doubled, warmGains, warmNeutral))
+        assertFalse(EncodedVideoColor.liveCcmUsable(doubled, warmGains, null))
+        // Unity gains with the balance in the transform is a valid HAL split.
+        assertTrue(EncodedVideoColor.liveCcmUsable(doubled, floatArrayOf(1f, 1f, 1f, 1f), null))
+        assertTrue(EncodedVideoColor.liveCcmUsable(doubled, floatArrayOf(1f, 1f, 1f, 1f), warmNeutral))
+        assertFalse(EncodedVideoColor.liveCcmUsable(FloatArray(9) { Float.NaN }, warmGains, warmNeutral))
+    }
+
+    @Test
+    fun whitePreservingRowsSumToOne() {
+        val m = EncodedVideoColor.whitePreserving(balanced(goodCcm, warmGains))!!
+        for (r in 0..2) assertEquals(1f, m[r * 3] + m[r * 3 + 1] + m[r * 3 + 2], 1e-5f)
+        assertNull(EncodedVideoColor.whitePreserving(FloatArray(9)))
+    }
+
+    @Test
+    fun encoderQuadPutsBufferTopAtPictureTop() {
+        val q = GlBlit.encoderQuad()
+        for (i in 0 until 4) assertEquals(if (q[i * 4 + 1] > 0f) 0f else 1f, q[i * 4 + 3], 0f)
     }
 }
