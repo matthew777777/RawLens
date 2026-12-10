@@ -11,6 +11,7 @@
 // Audio (PCM16 or float32) and motion entry points are committer-thread-only like writes.
 #include <jni.h>
 
+#include <craw/AutoCodec.h>
 #include <craw/Writer.h>
 
 #include <sched.h>
@@ -600,6 +601,8 @@ void applyNoise(JNIEnv* env, jdoubleArray noise, const uint16_t* raw, size_t str
 bool listedCodec(jint id) {
     for (const craw::CodecInfo& c : craw::kCodecs)
         if (c.id == id) return true;
+    for (const craw::CodecInfo& c : craw::kDeprecatedCodecs)
+        if (c.id == id) return true;
     return false;
 }
 
@@ -607,7 +610,7 @@ bool listedCodec(jint id) {
 
 extern "C" {
 
-// The vendored library's codec list; codecIds and codecNames share one order.
+// Codecs to offer for recording, fastest first (craw::kCodecs).
 JNIEXPORT jintArray JNICALL
 Java_com_matthew_rawlens_CrawWriter_codecIds(JNIEnv* env, jobject) {
     std::vector<jint> ids;
@@ -618,19 +621,39 @@ Java_com_matthew_rawlens_CrawWriter_codecIds(JNIEnv* env, jobject) {
     return out;
 }
 
-JNIEXPORT jobjectArray JNICALL
-Java_com_matthew_rawlens_CrawWriter_codecNames(JNIEnv* env, jobject) {
-    jclass type = env->FindClass("java/lang/String");
-    if (!type) return nullptr;
-    jobjectArray out = env->NewObjectArray(static_cast<jsize>(std::size(craw::kCodecs)), type, nullptr);
-    jsize i = 0;
-    for (const craw::CodecInfo& c : craw::kCodecs) {
-        jstring name = out ? env->NewStringUTF(c.name) : nullptr;
-        if (!name) return nullptr;
-        env->SetObjectArrayElement(out, i++, name);
-        env->DeleteLocalRef(name);
+JNIEXPORT jstring JNICALL
+Java_com_matthew_rawlens_CrawWriter_codecLabel(JNIEnv* env, jobject, jint codec) {
+    if (codec == craw::kAutoCodec.id) return env->NewStringUTF(craw::kAutoCodec.name);
+    return env->NewStringUTF(craw::codecDisplayName(static_cast<uint8_t>(codec)));
+}
+
+// CRAW Auto: {id, MP/s, id, MP/s, ...} measured on `workers` threads that inherit
+// this thread's priority and the encode workers' CPU set. Blocks for about 0.75 s.
+JNIEXPORT jdoubleArray JNICALL
+Java_com_matthew_rawlens_CrawWriter_measureSpeeds(JNIEnv* env, jobject, jint workers) {
+    std::vector<jdouble> flat;
+    try {
+        if (pinWorkers) pinToFastCores();
+        for (const craw::CodecSpeed& s : craw::measureCodecSpeeds(static_cast<unsigned>(std::max<jint>(workers, 1)))) {
+            flat.push_back(s.id);
+            flat.push_back(s.mpPerSecond);
+        }
+    } catch (...) {
+        flat.clear();
     }
+    const auto n = static_cast<jsize>(flat.size());
+    jdoubleArray out = env->NewDoubleArray(n);
+    if (out) env->SetDoubleArrayRegion(out, 0, n, flat.data());
     return out;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_matthew_rawlens_CrawWriter_chooseCodec(JNIEnv* env, jobject, jdoubleArray flat, jint w, jint h, jdouble fps) {
+    std::vector<jdouble> v(static_cast<size_t>(env->GetArrayLength(flat)));
+    env->GetDoubleArrayRegion(flat, 0, static_cast<jsize>(v.size()), v.data());
+    std::vector<craw::CodecSpeed> speeds;
+    for (size_t i = 0; i + 1 < v.size(); i += 2) speeds.push_back({static_cast<uint8_t>(v[i]), v[i + 1]});
+    return craw::chooseCodec(speeds, static_cast<uint32_t>(w), static_cast<uint32_t>(h), fps);
 }
 
 JNIEXPORT jlong JNICALL

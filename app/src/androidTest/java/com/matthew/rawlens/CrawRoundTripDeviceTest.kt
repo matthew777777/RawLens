@@ -234,14 +234,18 @@ class CrawRoundTripDeviceTest {
 
     @Test fun everyRecordingCodecIsListedAndLossless() {
         assumeTrue("craw libraries unavailable", CrawWriter.available && CrawReader.available)
-        assertEquals(listOf(3, 1, 2, 5, 6), CrawWriter.recordingCodecs)
+        assertEquals(listOf(3, 5, 6), CrawWriter.recordingCodecs)
+        assertEquals("CRAW Auto", CrawWriter.codecDisplayName(CrawWriter.CODEC_AUTO))
+        assertEquals(CrawWriter.CODEC_AUTO, CrawWriter.normalizeCodec(CrawWriter.CODEC_AUTO))
+        assertEquals(CrawWriter.CODEC_LIVE, CrawWriter.normalizeCodec(1))
         assertEquals("CRAW Dense", CrawWriter.codecDisplayName(5))
         assertEquals(CrawWriter.CODEC_LIVE, CrawWriter.normalizeCodec(4))
         val width = 1024
         val height = 768
         val src = syntheticFrame(width, height, 10, 3)
         val shorts = ShortArray(width * height).also { src.duplicate().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(it) }
-        for (codec in CrawWriter.recordingCodecs) {
+        // Deprecated codecs are not offered but still encode (1, 2).
+        for (codec in CrawWriter.recordingCodecs + listOf(1, 2)) {
             val file = File(context.cacheDir, "craw-codec.craw").apply { delete() }
             val handle = CrawWriter.open(file.absolutePath, "{}")
             val dst = ByteBuffer.allocateDirect(CrawFormat.payloadBound(width, height))
@@ -363,5 +367,22 @@ class CrawRoundTripDeviceTest {
             CrawReader.closeReader(reader)
             file.delete()
         }
+    }
+
+    @Test fun autoMeasuresThisPhoneAndPicksALosslessCodec() {
+        assumeTrue("craw libraries unavailable", CrawWriter.available)
+        val speeds = CrawWriter.measureSpeeds(3)
+        android.util.Log.i("CrawAuto", "measured ${speeds.joinToString()}")
+        // Lossless codecs only: Auto never picks Live VL.
+        assertEquals(listOf(CrawWriter.CODEC_LIVE, CrawWriter.CODEC_DENSE), speeds.toList().chunked(2).map { it[0].toInt() })
+        assertTrue(speeds.all { it > 0.0 })
+        // 12.5 MP on this phone, idle and with the camera running.
+        for (s in listOf(doubleArrayOf(3.0, 1718.0, 5.0, 749.0), doubleArrayOf(3.0, 1118.0, 5.0, 507.0))) {
+            assertEquals(CrawWriter.CODEC_DENSE, CrawWriter.chooseCodec(s, 4080, 3060, 30.0))
+            assertEquals(CrawWriter.CODEC_LIVE, CrawWriter.chooseCodec(s, 4080, 3060, 60.0))
+        }
+        // Nothing encodes this in time: the fastest codec. A tiny frame: the smallest files.
+        assertEquals(CrawWriter.CODEC_LIVE, CrawWriter.chooseCodec(speeds, 16000, 12000, 240.0))
+        assertEquals(CrawWriter.CODEC_DENSE, CrawWriter.chooseCodec(speeds, 640, 480, 24.0))
     }
 }

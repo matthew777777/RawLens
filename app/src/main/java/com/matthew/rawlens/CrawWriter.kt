@@ -58,7 +58,7 @@ internal object CrawWriter {
     fun encodeFrame(
         source: ByteBuffer, size: Int, width: Int, height: Int, stride: Int,
         cropTop: Int, cropHeight: Int, destination: ByteBuffer,
-        bin: Boolean, cfa: Int, bitDepth: Int = 16, codec: Int = CODEC_FAST,
+        bin: Boolean, cfa: Int, bitDepth: Int = 16, codec: Int = CODEC_LIVE,
         binRgb: Boolean = true, noise: CrawNoiseTracker.Frame? = null
     ): Int {
         checkFrameGeometry(width, height, cropTop, cropHeight, bin, cfa)
@@ -107,31 +107,30 @@ internal object CrawWriter {
         if (written < 0) throw IllegalStateException("writeFrame failed: code=$written")
     }
 
-    /** CRAW Balanced (legacy CRAW-Fast): size/CPU tradeoff; numeric ID stays 1. */
+    /** Menu value for CRAW Auto ([CrawAuto]); never a codec in a file. */
+    const val CODEC_AUTO = 0
+    /** CRAW Balanced (legacy CRAW-Fast): deprecated; numeric ID stays 1. */
     const val CODEC_FAST = 1
     /** CRAW Live (legacy Live v2): current recording mode, numeric ID 3. */
     const val CODEC_LIVE = 3
-    /** CRAW Live v1 — Legacy: compatibility mode, numeric ID 2. */
+    /** CRAW Live v1 — Legacy: deprecated, numeric ID 2. */
     const val CODEC_LIVE_V1 = 2
-    /** CRAW Compact — Offline: far too slow for recording. */
-    private const val CODEC_COMPACT = 4
+    /** CRAW Dense: the smallest lossless files. */
+    const val CODEC_DENSE = 5
     /** CRAW Live VL: visually lossless; rounding follows the noise model of [CrawNoiseTracker]. */
     const val CODEC_LIVE_VL = 6
 
-    /** ID to display name for every codec of the vendored library (craw::kCodecs). */
-    private val codecs: Map<Int, String> by lazy {
-        if (available) codecIds().toList().zip(codecNames()).toMap() else mapOf(CODEC_LIVE to "CRAW Live")
-    }
-
     /**
-     * Codec IDs offered for recording, default first. Follows the library: a codec
-     * added by tools/sync_craw.sh appears here unless it is excluded above.
+     * Codec IDs offered for recording, fastest first: the library's list
+     * (craw::kCodecs), so tools/sync_craw.sh updates the menu.
      */
-    val recordingCodecs: List<Int> by lazy {
-        (codecs.keys - CODEC_COMPACT).sortedWith(compareBy({ it != CODEC_LIVE }, { it }))
-    }
+    val recordingCodecs: List<Int> by lazy { if (available) codecIds().toList() else listOf(CODEC_LIVE) }
 
-    fun normalizeCodec(stored: Int): Int = if (stored in recordingCodecs) stored else CODEC_LIVE
+    /** [recordingCodecs] plus CRAW Auto. */
+    val menuCodecs: List<Int> get() = listOf(CODEC_AUTO) + recordingCodecs
+
+    /** A stored menu value that is still offered, else CRAW Live. */
+    fun normalizeCodec(stored: Int): Int = if (stored in menuCodecs) stored else CODEC_LIVE
 
     /** Legacy serialization names, retained for recorded frame metadata. */
     fun codecName(codec: Int): String = when (codec) {
@@ -142,7 +141,7 @@ internal object CrawWriter {
     }
 
     /** User-facing labels only; do not serialize these in place of [codecName]. */
-    fun codecDisplayName(codec: Int): String = codecs[codec] ?: "Unknown CRAW codec ($codec)"
+    fun codecDisplayName(codec: Int): String = if (available) codecLabel(codec) else "CRAW codec $codec"
 
     /** Bits needed for samples up to [whiteLevel] (Camera2 SENSOR_INFO_WHITE_LEVEL). */
     fun bitDepthFor(whiteLevel: Int?): Int =
@@ -286,10 +285,15 @@ internal object CrawWriter {
         return written
     }
 
-    /** craw::kCodecs of the vendored library; same order as [codecNames]. */
     private external fun codecIds(): IntArray
 
-    private external fun codecNames(): Array<String>
+    private external fun codecLabel(codec: Int): String
+
+    /** CRAW Auto: {id, MP/s, ...} for [workers] threads; blocks for about 0.75 s. */
+    external fun measureSpeeds(workers: Int): DoubleArray
+
+    /** The codec with the smallest files that [speeds] can encode in time. */
+    external fun chooseCodec(speeds: DoubleArray, width: Int, height: Int, fps: Double): Int
 
     external fun containerOpenFd(fd: Int, metadataJson: String): Long
 

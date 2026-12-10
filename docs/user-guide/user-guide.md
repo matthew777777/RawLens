@@ -178,7 +178,7 @@ With baking off, the take monitor uses the selected assist/LUT while the recordi
 
 ### RAW Video
 
-RAW Video writes `.craw` files. **CRAW Live** is the default codec, **CRAW Balanced** trades CPU work for potentially smaller files, and **CRAW Live v1 — Legacy** remains available for compatibility. **CRAW Dense** makes the smallest files and needs about twice the CPU of CRAW Live; check the health display for frame drops. These codecs preserve the input samples. **CRAW Live VL** is visually lossless instead: it measures the sensor noise about once a second and rounds away part of it, so files shrink most at high ISO. In scenes without flat areas it uses a low noise value for the ISO. For all codecs, file size and speed vary with the scene.
+RAW Video writes `.craw` files. **CRAW Live** is the default codec and the fastest. **CRAW Dense** makes smaller files and needs about twice the CPU; check the health display for frame drops. **CRAW Auto** measures how fast this phone encodes and picks the smallest files it can record in time for your frame size and frame rate; if the phone falls behind during a take, it uses CRAW Live until it has caught up. These keep the input samples exactly. **CRAW Live VL** is visually lossless instead: it measures the sensor noise about once a second and rounds away part of it, so files shrink most at high ISO. In scenes without flat areas it uses a low noise value for the ISO. For all codecs, file size and speed vary with the scene.
 
 Select the advertised RAW frame-rate range, crop and optional half-resolution binning. **RGB** binning saves demosaiced colour; **CFA** saves a smaller half-resolution mosaic for later demosaic.
 
