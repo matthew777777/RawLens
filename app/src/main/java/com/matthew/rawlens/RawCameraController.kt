@@ -672,6 +672,8 @@ class RawCameraController(
     private var lastRawImageReceivedMs = 0L
     private var rawStreamImages = 0
     private var rawStreamResults = 0
+    /** Every capture result of the current session (full-size still-only sessions stream no RAW to count). */
+    private var sessionResults = 0
     private var rawStreamFailures = 0
     private var lastSessionPlanLabel = "?"
     /**
@@ -2013,6 +2015,13 @@ class RawCameraController(
 
         if (pinnedPhysicalRoute) return SessionPerformancePlan(configuration(null, null), "DEFAULT (pinned physical)")
 
+        if (xiaomiRaw50Session || rawStillOnlySession) {
+            // Full-size vendor sessions (Qualcomm Quad Res 32777, OPPO full-res, Xiaomi 50 MP): no use-case
+            // hints, like PhotonCamera. OnePlus 13 2026-12-09: with PREVIEW + STILL_CAPTURE hints every 50 MP
+            // still failed at once (reason 0) on cams 0/3/4; the same session untagged (compat) captured fine.
+            return SessionPerformancePlan(configuration(null, null), "DEFAULT (full-size vendor)")
+        }
+
         if (rawStreamCompatMode) {
             // Stillborn-stream fallback (Samsung): no stream-use-case hints at
             // all. Per spec an untagged RAW output already behaves like
@@ -2157,6 +2166,22 @@ class RawCameraController(
                 "oisHidden=${hiddenOis.verdict} oisSent=${oisEnabled && isOisSupported()} oisTrusted=${isOisEnabled()} " +
                 "vendorOisKeys=${vendorOisRequestKeyNames(vendorKeyCharacteristics ?: characteristics)}")
             logAfCapabilities()
+            sessionResults = 0
+            if (rawStillOnlySession && OppoNativeFullRes.enabled(context)) {
+                // OPPO engineer-mode full-size session that never streams: the HAL dies ~9 s later and takes the
+                // camera service with it. Leave first, remember the mode, reopen this lens normally.
+                val lensId = selectedCameraId
+                val mode = OppoNativeFullRes.mode(lensId, characteristics)
+                cameraHandler.postDelayed({
+                    if (isCurrent(generation) && sessionResults == 0 && selectedCameraId == lensId) {
+                        Log.w(LOG_TAG, "Full-res session on $lensId (mode $mode) delivered no result in 3 s; " +
+                            "marking the mode hung and reopening normally")
+                        OppoNativeFullRes.markHung(context, lensId, mode)
+                        onState("50 MP RAW UNAVAILABLE ON THIS LENS")
+                        restartCameraForConfigurationChange()
+                    }
+                }, 3000)
+            }
             onState(when {
                 xiaomiRaw50Session -> "READY • 50 MP RAW"
                 photoStream != null -> "READY • ${photoStream?.megapixels} MP RAW"
@@ -7334,6 +7359,7 @@ class RawCameraController(
                         Log.w(LOG_TAG, "Initial AF request rejected", failure)
                     }
                 }
+                sessionResults++
                 noteMeteringResult(result)
                 noteThreeAProbe(request, result)
                 noteHalAwbVerdict(result)
@@ -9017,6 +9043,37 @@ class RawCameraController(
                 saveRawFrame(image, result, captureLabel, CloseOnceOwner(listOf(view), FullSizeRaw::free), raw = view)
             }
             return
+        }
+        if (xiaomiRaw50Session || rawStillOnlySession) {
+            val repaired = runCatching { FullSizeBinnedGuard.check(RawImageView.of(image)) }.getOrNull()
+            if (repaired != null) {
+                Log.w(LOG_TAG, "Full-size RAW ${image.width}x${image.height} holds a binned " +
+                    "${repaired.width}x${repaired.height} frame (sensor stayed in a binned mode on lens " +
+                    "$selectedCameraId); saving it at that size")
+                cameraHandler.post { onState("SENSOR STAYED BINNED • SAVED ${repaired.width}×${repaired.height}") }
+                saveRawFrame(image, result, captureLabel, CloseOnceOwner(listOf(image), RawImageOwnership::release),
+                    raw = repaired)
+                return
+            }
+            // Quad Res (32777 + IdealRAW keys): packed RAW10 bytes inside the RAW16 buffer (OnePlus 13
+            // ultrawide 2026-12-09: sheared bands, bottom 3/8 black). Unpack to a tight RAW16 copy before
+            // anything samples levels or develops it.
+            val packed = runCatching { PackedInRaw16Guard.detect(RawImageView.of(image)) }.getOrNull()
+            if (packed != null) {
+                val view = try {
+                    PackedInRaw16Guard.unpack(RawImageView.of(image), packed)
+                } catch (failure: Throwable) {
+                    Log.e(LOG_TAG, "Packed-in-RAW16 unpack failed", failure)
+                    RawImageOwnership.release(image)
+                    cameraHandler.post { onState("50 MP RAW UNPACK FAILED") }
+                    return
+                }
+                Log.w(LOG_TAG, "Full-size RAW16 ${view.width}x${view.height} holds packed ${packed.format} " +
+                    "(${packed.rowStride}-byte rows) on lens $selectedCameraId; unpacked")
+                RawImageOwnership.release(image)
+                saveRawFrame(image, result, captureLabel, CloseOnceOwner(listOf(view), PackedInRaw16Guard::free), raw = view)
+                return
+            }
         }
         val binned = photoBinner()?.let { binner ->
             try { binner(RawImageView.of(image)) } catch (failure: Throwable) {
@@ -10737,11 +10794,26 @@ class RawCameraController(
     ): Size? = when {
         photoControlsBeforeVideo != null -> null
         XiaomiUltraRaw50.enabled(context) -> XiaomiUltraRaw50.size(characteristics, map)
-        QualcommQuadRes.enabled(context) -> QualcommQuadRes.size(characteristics, map)
+        QualcommQuadRes.enabled(context) -> QualcommQuadRes.size(characteristics, map).also {
+            Log.i(LOG_TAG, "Quad Res lens $selectedCameraId: size=${it ?: "none (normal session)"} " +
+                "modes=[${OppoNativeFullRes.describeTable(characteristics)}]")
+            if (it == null) cameraHandler.post { onState("50 MP RAW UNAVAILABLE ON THIS LENS") }
+        }
         // OPPO/OnePlus/realme NoRemosaic full-size RAW reuses the Xiaomi full-size reader path.
         OppoNativeFullRes.enabled(context) &&
-            OppoNativeFullRes.mode(selectedCameraId, characteristics) >= 0 ->
-            OppoNativeFullRes.size(characteristics, map)
+            OppoNativeFullRes.mode(selectedCameraId, characteristics).let { m ->
+                m >= 0 && !OppoNativeFullRes.hung(context, selectedCameraId, m).also { hung ->
+                    if (hung) {
+                        Log.i(LOG_TAG, "Full-res lens $selectedCameraId: mode $m hung the HAL before; normal session")
+                        cameraHandler.post { onState("50 MP RAW UNAVAILABLE ON THIS LENS") }
+                    }
+                }
+            } -> {
+            val size = OppoNativeFullRes.size(characteristics, map)
+            Log.i(LOG_TAG, "Full-res lens $selectedCameraId: mode=${OppoNativeFullRes.mode(selectedCameraId, characteristics)} " +
+                "size=$size modes=[${OppoNativeFullRes.describeTable(characteristics)}]")
+            size
+        }
         else -> null
     }
 

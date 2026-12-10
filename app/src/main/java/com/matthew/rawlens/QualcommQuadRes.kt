@@ -66,7 +66,21 @@ internal object QualcommQuadRes {
             if (Build.VERSION.SDK_INT >= 31) {
                 characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION)
                     ?.getOutputSizes(ImageFormat.RAW_SENSOR)?.let { addAll(it) }
+                // PhotonCamera: an ULTRA_HIGH_RESOLUTION sensor's max-resolution active array is the
+                // RAW target even when no stream table lists it.
+                val uhr = characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+                    ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_ULTRA_HIGH_RESOLUTION_SENSOR) == true
+                if (uhr) {
+                    val active = characteristics.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE_MAXIMUM_RESOLUTION)
+                    if (active != null && !active.isEmpty) add(Size(active.width(), active.height()))
+                    else characteristics.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE_MAXIMUM_RESOLUTION)?.let { add(it) }
+                }
             }
+            // Android 16 filters vendor characteristics out of getKeys() and the hidden-API
+            // exemption is denied there, so PhotonCamera's vendor StreamConfigurations scan finds
+            // nothing (OnePlus 13 2026-12-09: Quad Res silently stayed 12.5 MP). The Qualcomm
+            // sensor-mode table is read by name and lists the 50 MP mode (8192x6144 there).
+            OppoNativeFullRes.tableFullSize(characteristics)?.let { add(it) }
             for (key in characteristics.keys) {
                 if (!key.name.contains("StreamConfigurations") && !key.name.contains("raw.size")) continue
                 when (val value = runCatching { characteristics.get(key) }.getOrNull()) {

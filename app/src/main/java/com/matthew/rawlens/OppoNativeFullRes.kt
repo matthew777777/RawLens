@@ -50,6 +50,20 @@ internal object OppoNativeFullRes {
         preferences(context).edit().putBoolean("enabled", enabled).apply()
     }
 
+    /**
+     * A (model, camera, mode) whose full-size session delivered no capture result: OnePlus 13 cam 3/4 with the
+     * table's first full mode (16 / 19) configured "ready", then nothing, then HAL error 4 after ~9 s, taking the
+     * camera service down (other lenses "unknown device" for seconds; logcat 2026-12-09). Remembered per install.
+     */
+    fun hung(context: Context, cameraId: String?, mode: Int): Boolean =
+        preferences(context).getBoolean(hungKey(cameraId, mode), false)
+
+    fun markHung(context: Context, cameraId: String?, mode: Int) {
+        preferences(context).edit().putBoolean(hungKey(cameraId, mode), true).apply()
+    }
+
+    private fun hungKey(cameraId: String?, mode: Int) = "hung_${Build.MODEL}_${cameraId}_$mode"
+
     private fun preferences(context: Context) =
         context.getSharedPreferences("oppo_native_fullres", Context.MODE_PRIVATE)
 
@@ -63,13 +77,40 @@ internal object OppoNativeFullRes {
      * -1 when none applies (the key is then not sent).
      */
     fun mode(cameraId: String?, characteristics: CameraCharacteristics? = null): Int {
-        when (cameraId) {
+        // Measured on the PHY110 only. Camera ids and mode numbers differ per model: on the
+        // OnePlus 13 (CPH2653) camera 4 mode 19 is a binned 12.5 MP mode, which the HAL wrote
+        // into the 50 MP buffer (top quarter data, rest black; logcat 2026-12-09).
+        if (Build.MODEL.equals(MEASURED_MODEL, true)) when (cameraId) {
             "2" -> return 35   // main, IMX06A
             "3" -> return 16   // ultra-wide, IMX882
             "4" -> return 19   // 3x, IMX890
             "5" -> return 17   // 6x, IMX858
         }
         return characteristics?.let { fullModes(table(it))?.firstOrNull() } ?: -1
+    }
+
+    private const val MEASURED_MODEL = "PHY110"
+
+    /** One log line per lens: the sensor-mode table rows (w x h @fps) for field diagnosis. */
+    fun describeTable(characteristics: CameraCharacteristics): String {
+        val t = table(characteristics) ?: return "none"
+        if (t.size < 2) return "short"
+        val count = t[0]; val stride = t[1]
+        if (stride < 3 || t.size < 2 + count * stride) return "malformed"
+        return (0 until count).joinToString(" ") { i ->
+            "$i:${t[2 + i * stride]}x${t[3 + i * stride]}@${t[4 + i * stride]}"
+        }
+    }
+
+    /** The table's largest mode size (>= 30 MP), whether or not a binned twin is listed. */
+    fun tableFullSize(characteristics: CameraCharacteristics): Size? {
+        val t = table(characteristics) ?: return null
+        if (t.size < 2) return null
+        val count = t[0]; val stride = t[1]
+        if (stride < 3 || t.size < 2 + count * stride) return null
+        return (0 until count).map { Size(t[2 + it * stride], t[3 + it * stride]) }
+            .maxByOrNull { it.width.toLong() * it.height }
+            ?.takeIf { it.width.toLong() * it.height >= 30_000_000L }
     }
 
     /** Reads the Qualcomm sensor-mode table characteristic by name; null if absent. */
