@@ -24,7 +24,7 @@ Tap the subject to focus. Move the exposure target to meter another part of the 
 
 Use the histogram or waveform to judge brightness. The SCOPE quick control toggles scopes; hold it to change the graph. RAW zebras, false colour and the RAW exposure meter are enabled under **General**. These measure sensor data before the display look. They can differ from the brightness of the developed image, and sparse measurements may miss tiny clipped highlights.
 
-Grid, level, timer, torch and OIS controls help with framing and capture. Focus peaking highlights detail during manual or tap focus; use it as an aid alongside the preview.
+Grid, level, timer, torch and OIS controls help with framing and capture. Tap GRID to turn the guide on or off, and hold it to choose another one, such as a 4×4 grid, which crosses in the exact middle. Focus peaking highlights detail during manual or tap focus; use it as an aid alongside the preview.
 
 ## 3. Exposure modes
 
