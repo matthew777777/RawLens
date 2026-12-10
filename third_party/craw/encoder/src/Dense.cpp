@@ -50,7 +50,8 @@ struct Plane {
 
 struct Workspace {
     Plane p[4], g, c[4];
-    std::vector<uint16_t> u, magnitude, zero;
+    std::vector<uint16_t> u, magnitude;
+    std::vector<int16_t> fit;
     std::vector<uint8_t> streams;
 };
 
@@ -161,9 +162,27 @@ void surroundGreen(const DenseTile& t, Workspace& ws, int plane) {
 // defines every difference modulo 2^16 as a signed 16-bit value.
 inline int32_t diff(uint16_t a, uint16_t b) { return int16_t(uint16_t(a - b)); }
 
+#ifdef CRAW_DENSE_NEON
+// out[j] += sum of a[x] * b[j][x]; the caller guarantees that 32-bit lanes suffice.
+template <int N>
+void sumProducts(const int16_t* a, int16_t* const* b, uint32_t width, int64_t* out) {
+    int32x4_t lo[N], hi[N];
+    for (int j = 0; j < N; ++j) lo[j] = hi[j] = vdupq_n_s32(0);
+    for (uint32_t x = 0; x < width; x += 8) {
+        const int16x8_t v = vld1q_s16(a + x);
+        for (int j = 0; j < N; ++j) {
+            const int16x8_t w = vld1q_s16(b[j] + x);
+            lo[j] = vmlal_s16(lo[j], vget_low_s16(v), vget_low_s16(w));
+            hi[j] = vmlal_high_s16(hi[j], v, w);
+        }
+    }
+    for (int j = 0; j < N; ++j) out[j] += vaddlvq_s32(lo[j]) + vaddlvq_s32(hi[j]);
+}
+#endif
+
 // Normal equations over one row in kFitStep, solved in plain IEEE double
 // arithmetic: the reference encoder reproduces the same weights.
-void fitWeights(const DenseTile& t, const Workspace& ws, int plane, int8_t* w) {
+void fitWeights(const DenseTile& t, Workspace& ws, int plane, int8_t* w) {
     const int n = tapCount(plane);
     std::fill(w, w + n, int8_t{0});
     w[0] = w[1] = w[2] = 16;  // average of left, up, up-left, up-right
@@ -174,32 +193,40 @@ void fitWeights(const DenseTile& t, const Workspace& ws, int plane, int8_t* w) {
         const Taps tp = tapsFor(ws, plane, t.cfa, y);
         const uint16_t *cur = ws.p[plane].row(y), *up = ws.p[plane].row(ptrdiff_t(y) - 1);
 #ifdef CRAW_DENSE_NEON
-        // At 10 bits a row of products fits 32-bit lanes (2^11 * 2^11 * 2 * width / 8).
-        if (t.bitDepth <= 10 && width <= 512) {
-            int32x4_t acc[(kMaxTaps + 1) * (kMaxTaps + 2) / 2];
-            for (auto& a : acc) a = vdupq_n_s32(0);
-            for (uint32_t x = 1; x <= width; x += 8) {
-                int16x8_t f[kMaxTaps + 1];
-                for (int i = 0; i < n; ++i) f[i] = vreinterpretq_s16_u16(vsubq_u16(vld1q_u16(tp.a[i] + x), vld1q_u16(tp.b[i] + x)));
-                f[n] = vreinterpretq_s16_u16(vsubq_u16(vld1q_u16(cur + x), vld1q_u16(up + x)));
-                int32x4_t* a = acc;
-                for (int i = 0; i <= n; ++i)
-                    for (int j = 0; j <= i; ++j, ++a)
-                        *a = vmlal_high_s16(vmlal_s16(*a, vget_low_s16(f[i]), vget_low_s16(f[j])), f[i], f[j]);
+        // Feature rows first, then one accumulator set per matrix row, so that the sums stay in registers.
+        int16_t* f[kMaxTaps + 1];
+        int16x8_t lo = vdupq_n_s16(0), hi = lo;
+        for (int i = 0; i <= n; ++i) {
+            f[i] = ws.fit.data() + size_t{width} * i;
+            const uint16_t *pa = (i < n ? tp.a[i] : cur) + 1, *pb = (i < n ? tp.b[i] : up) + 1;
+            for (uint32_t x = 0; x < width; x += 8) {
+                const int16x8_t v = vreinterpretq_s16_u16(vsubq_u16(vld1q_u16(pa + x), vld1q_u16(pb + x)));
+                lo = vminq_s16(lo, v);
+                hi = vmaxq_s16(hi, v);
+                vst1q_s16(f[i] + x, v);
             }
-            const int32x4_t* a = acc;
-            for (int i = 0; i <= n; ++i)
-                for (int j = 0; j <= i; ++j) m[i][j] += vaddlvq_s32(*a++);
+        }
+        // A 32-bit lane sums width / 4 products.
+        const int64_t peak = std::max(-int32_t{vminvq_s16(lo)}, int32_t{vmaxvq_s16(hi)});
+        if (peak * peak * (width / 4) <= INT32_MAX) {
+            for (int i = 0; i <= n; ++i) {
+                const int count = std::min(i + 1, n);
+                int j = 0;
+                for (; j + 4 <= count; j += 4) sumProducts<4>(f[i], f + j, width, m[i] + j);
+                if (count - j == 3) sumProducts<3>(f[i], f + j, width, m[i] + j);
+                else if (count - j == 2) sumProducts<2>(f[i], f + j, width, m[i] + j);
+                else if (count - j == 1) sumProducts<1>(f[i], f + j, width, m[i] + j);
+            }
             continue;
         }
-        for (uint32_t x = 1; x <= width; x += 8) {
-            int16x8_t f[kMaxTaps + 1];
-            for (int i = 0; i < n; ++i) f[i] = vreinterpretq_s16_u16(vsubq_u16(vld1q_u16(tp.a[i] + x), vld1q_u16(tp.b[i] + x)));
-            f[n] = vreinterpretq_s16_u16(vsubq_u16(vld1q_u16(cur + x), vld1q_u16(up + x)));
-            for (int i = 0; i <= n; ++i)
-                for (int j = 0; j <= i; ++j)
-                    m[i][j] += vaddvq_s64(vpadalq_s32(vpaddlq_s32(vmull_s16(vget_low_s16(f[i]), vget_low_s16(f[j]))), vmull_high_s16(f[i], f[j])));
-        }
+        for (uint32_t x = 0; x < width; x += 8)
+            for (int i = 0; i <= n; ++i) {
+                const int16x8_t fi = vld1q_s16(f[i] + x);
+                for (int j = 0; j <= i; ++j) {
+                    const int16x8_t fj = vld1q_s16(f[j] + x);
+                    m[i][j] += vaddvq_s64(vpadalq_s32(vpaddlq_s32(vmull_s16(vget_low_s16(fi), vget_low_s16(fj))), vmull_high_s16(fi, fj)));
+                }
+            }
         continue;
 #endif
         for (uint32_t x = 1; x <= width; ++x) {
@@ -240,6 +267,51 @@ inline uint16_t zigzagMod(uint16_t value, uint16_t pred, int shift) {
 
 inline uint16_t magnitude(uint16_t u) { return uint16_t(std::min((u + 1) >> 1, kMagnitudeCap)); }
 
+#ifdef CRAW_DENSE_NEON
+// residualRow at 10 bits from x = 1 on. The residual is needed modulo 2^10 and
+// the weights have 6 fraction bits, so 16-bit lanes that wrap are exact:
+//   e = cur - up - ((sum w * (a - up) + 32) >> 6)
+//     = (64 * cur - sum w * a + (sum w - 64) * up + 31) >> 6   (mod 2^10)
+// The magnitude is at most 512, below the cap.
+template <int kPlane>
+void residualRow10(const Taps& tp, const uint16_t* cur, const uint16_t* up, uint32_t tw, const int8_t* w, uint16_t* u, uint16_t* m) {
+    int16_t c[16] = {};
+    int sum = 0;
+    for (int i = 0; i < tp.n; ++i) {
+        c[i] = int16_t(-w[i]);
+        if (kPlane < 2 || i < 5) sum += w[i];
+    }
+    c[15] = int16_t(sum - 64);
+    const int16x8_t c0 = vld1q_s16(c), c1 = vld1q_s16(c + 8), bias = vdupq_n_s16(31);
+    const uint16_t* a[kMaxTaps];
+    std::copy(tp.a, tp.a + kMaxTaps, a);
+    const uint16_t *gUp = tp.b[5], *gLeft = tp.b[6];
+    for (uint32_t x = 1; x < tw; x += 8) {
+        auto s = [&](const uint16_t* p) { return vreinterpretq_s16_u16(vld1q_u16(p + x)); };
+        int16x8_t v = vaddq_s16(vshlq_n_s16(s(cur), 6), bias);
+        v = vmlaq_laneq_s16(v, s(a[0]), c0, 0);
+        v = vmlaq_laneq_s16(v, s(a[1]), c0, 1);
+        v = vmlaq_laneq_s16(v, s(a[2]), c0, 2);
+        v = vmlaq_laneq_s16(v, s(a[3]), c0, 3);
+        v = vmlaq_laneq_s16(v, s(a[4]), c0, 4);
+        if constexpr (kPlane == 1) {
+            v = vmlaq_laneq_s16(v, s(a[5]), c0, 5);
+            v = vmlaq_laneq_s16(v, s(a[6]), c0, 6);
+            v = vmlaq_laneq_s16(v, s(a[7]), c0, 7);
+            v = vmlaq_laneq_s16(v, s(a[8]), c1, 0);
+        } else if constexpr (kPlane == 2) {
+            const int16x8_t g = s(a[5]);
+            v = vmlaq_laneq_s16(v, vsubq_s16(g, s(gUp)), c0, 5);
+            v = vmlaq_laneq_s16(v, vsubq_s16(g, s(gLeft)), c0, 6);
+        }
+        v = vmlaq_laneq_s16(v, s(up), c1, 7);
+        const int16x8_t e = vshrq_n_s16(v, 6);
+        vst1q_u16(u + x, veorq_u16(vreinterpretq_u16_s16(vaddq_s16(e, e)), vcltzq_s16(e)));
+        vst1q_u16(m + x, vreinterpretq_u16_s16(vabsq_s16(e)));
+    }
+}
+#endif
+
 // Zigzag residuals u of one plane row, modulo 2^bitDepth, and their magnitudes
 // m = min((u + 1) >> 1, cap).
 void residualRow(const DenseTile& t, const Workspace& ws, int plane, uint32_t y, const int8_t* w, uint16_t* u, uint16_t* m) {
@@ -256,6 +328,12 @@ void residualRow(const DenseTile& t, const Workspace& ws, int plane, uint32_t y,
     const Taps tp = tapsFor(ws, plane, t.cfa, y);
     uint32_t x = 1;
 #ifdef CRAW_DENSE_NEON
+    if (t.bitDepth == 10) {
+        if (plane == 0) residualRow10<0>(tp, cur, up, t.tw, w, u, m);
+        else if (plane == 1) residualRow10<1>(tp, cur, up, t.tw, w, u, m);
+        else residualRow10<2>(tp, cur, up, t.tw, w, u, m);
+        return;
+    }
     int16_t w16[16] = {};
     for (int i = 0; i < tp.n; ++i) w16[i] = w[i];
     const int16x8_t wv = vld1q_s16(w16);
@@ -356,65 +434,112 @@ inline void putOne(Writer& w, uint32_t u, int k) {
 
 inline int riceK(uint32_t s) { return std::min(int(std::bit_width(((3 * s + 12) >> 4) | 1)) - 1, 11); }
 
-void codeRow(Writer* w, const uint16_t* u, uint32_t tw, const Context& cx, uint32_t init) {
-    for (uint32_t x0 = 0; x0 < tw; x0 += kBlock) {
-        Writer& out = w[(x0 / kBlock) % kStreams];
-        const uint32_t n = std::min(kBlock, tw - x0);
-        uint32_t i = 0;
-#ifdef CRAW_DENSE_NEON
-        if (n == kBlock && cx.b) {
-            uint16x8_t code[2], len[2];
-            const uint16x8_t one = vdupq_n_u16(1), fifteen = vdupq_n_u16(15), twelve = vdupq_n_u16(12);
-            for (int h = 0; h < 2; ++h) {
-                const uint32_t x = x0 + 8 * h;
-                // rhadd(b, c) = (b + c + 1) >> 1 without overflow
-                const uint16x8_t o = vrhaddq_u16(vld1q_u16(cx.b + x), vld1q_u16(cx.c + x));
-                const uint16x8_t s = vaddq_u16(cx.a ? vld1q_u16(cx.a + x) : o, o);
-                const uint16x8_t v = vshrq_n_u16(vmlaq_n_u16(twelve, s, 3), 4);
-                const int16x8_t k = vreinterpretq_s16_u16(vsubq_u16(fifteen, vclzq_u16(vorrq_u16(v, one))));
-                const uint16x8_t r = vld1q_u16(u + x);
-                const uint16x8_t q = vshlq_u16(r, vnegq_s16(k));
-                const uint16x8_t low = vsubq_u16(r, vshlq_u16(q, k));
-                len[h] = vaddq_u16(vaddq_u16(q, one), vreinterpretq_u16_s16(k));
-                code[h] = vshlq_u16(vorrq_u16(vshlq_n_u16(low, 1), one), vreinterpretq_s16_u16(q));
-            }
-            if (vmaxvq_u16(vmaxq_u16(len[0], len[1])) <= 16) [[likely]] {  // codes fit their lanes
-                for (int h = 0; h < 2; ++h) {
-                    const uint32x4_t c = vreinterpretq_u32_u16(code[h]), l = vreinterpretq_u32_u16(len[h]);
-                    // Register shifts read the low byte of a lane only: no need to mask the lengths.
-                    const uint32x4_t low16 = vdupq_n_u32(0xFFFF);
-                    const uint32x4_t c2 = vorrq_u32(vandq_u32(c, low16), vshlq_u32(vshrq_n_u32(c, 16), vreinterpretq_s32_u32(l)));
-                    const uint32x4_t l2 = vpaddlq_u16(len[h]);
-                    const uint64x2_t c2q = vreinterpretq_u64_u32(c2), low32 = vdupq_n_u64(0xFFFFFFFF);
-                    const uint64x2_t c4 = vorrq_u64(vandq_u64(c2q, low32), vshlq_u64(vshrq_n_u64(c2q, 32), vreinterpretq_s64_u32(l2)));
-                    const uint64x2_t l4 = vpaddlq_u32(l2);
-                    const uint32_t n0 = uint32_t(vgetq_lane_u64(l4, 0)), n1 = uint32_t(vgetq_lane_u64(l4, 1));
-                    if (n0 + n1 <= 56) [[likely]] {  // typical: eight codes in one put
-                        out.put(vgetq_lane_u64(c4, 0) | vgetq_lane_u64(c4, 1) << n0, n0 + n1);
-                    } else if (std::max(n0, n1) <= 56) {
-                        out.put(vgetq_lane_u64(c4, 0), n0);
-                        out.put(vgetq_lane_u64(c4, 1), n1);
-                    } else {
-                        out.put(vgetq_lane_u32(c2, 0), vgetq_lane_u32(l2, 0));
-                        out.put(vgetq_lane_u32(c2, 1), vgetq_lane_u32(l2, 1));
-                        out.put(vgetq_lane_u32(c2, 2), vgetq_lane_u32(l2, 2));
-                        out.put(vgetq_lane_u32(c2, 3), vgetq_lane_u32(l2, 3));
-                    }
-                }
-                continue;
-            }
+// Samples [x0, x1) one by one.
+void codeSamples(Writer& out, const uint16_t* u, uint32_t x0, uint32_t x1, const Context& cx, uint32_t init) {
+    for (uint32_t x = x0; x < x1; ++x) {
+        uint32_t s = init;
+        if (cx.b) {
+            const uint32_t o = (uint32_t{cx.b[x]} + cx.c[x] + 1) >> 1;
+            s = o + (cx.a ? cx.a[x] : o);
         }
-#endif
-        for (; i < n; ++i) {
-            const uint32_t x = x0 + i;
-            uint32_t s = init;
-            if (cx.b) {
-                const uint32_t o = (uint32_t{cx.b[x]} + cx.c[x] + 1) >> 1;
-                s = o + (cx.a ? cx.a[x] : o);
-            }
-            putOne(out, u[x], riceK(s));
-        }
+        putOne(out, u[x], riceK(s));
     }
+}
+
+#ifdef CRAW_DENSE_NEON
+// Eight codes, each at the top of its lane, and their lengths minus the lane
+// width: the shift that moves a code down to the bottom. A length above zero
+// does not fit; `isLong` says so (16-bit samples can wrap the length).
+struct Codes { uint16x8_t code; int16x8_t len; uint16x8_t isLong, q; };
+
+template <bool kOwn>
+inline Codes codesAt(const uint16_t* u, const Context& cx, uint32_t x) {
+    // rhadd(b, c) = (b + c + 1) >> 1 without overflow
+    const uint16x8_t o = vrhaddq_u16(vld1q_u16(cx.b + x), vld1q_u16(cx.c + x));
+    uint16x8_t s = o;
+    if constexpr (kOwn) s = vld1q_u16(cx.a + x);
+    s = vaddq_u16(s, o);
+    // k = 11 - clz((3 * s + 12) | 16)
+    const int16x8_t z = vreinterpretq_s16_u16(vclzq_u16(vorrq_u16(vmlaq_n_u16(vdupq_n_u16(12), s, 3), vdupq_n_u16(16))));
+    const uint16x8_t r = vld1q_u16(u + x);
+    const int16x8_t top = vaddq_s16(z, vdupq_n_s16(4));  // 15 - k
+    const uint16x8_t q = vshlq_u16(r, vsubq_s16(z, vdupq_n_s16(11)));
+    // The 1 bit and the k low bits; the q zeros below them come with the shift.
+    return {vshlq_u16(vorrq_u16(vaddq_u16(r, r), vdupq_n_u16(1)), top),
+            vsubq_s16(vreinterpretq_s16_u16(q), top),  // q + 1 + k - 16
+            vcgtq_u16(q, vreinterpretq_u16_s16(top)), q};
+}
+
+// Eight samples with a code that does not fit 16 bits: pairs in 64-bit lanes.
+[[gnu::noinline]] void codeLong(Writer& out, const uint16_t* u, uint32_t x, const Context& cx) {
+    const Codes c = cx.a ? codesAt<true>(u, cx, x) : codesAt<false>(u, cx, x);
+    // Escapes, and pairs that could exceed one put.
+    if (vmaxvq_u16(c.q) >= kLimit || vmaxvq_s16(c.len) > 28 - 16) return codeSamples(out, u, x, x + 8, cx, 0);
+    const int32x4_t len[2] = {vmovl_s16(vget_low_s16(c.len)), vmovl_high_s16(c.len)};
+    const uint32x4_t code[2] = {vmovl_u16(vget_low_u16(c.code)), vmovl_high_u16(c.code)};
+    const uint64x2_t low = vdupq_n_u64(0xFFFFFFFF);
+    for (int h = 0; h < 2; ++h) {
+        const uint64x2_t v = vreinterpretq_u64_u32(vshlq_u32(code[h], len[h]));
+        const int32x4_t shift = vsubq_s32(len[h], vdupq_n_s32(16));  // length - 32
+        const uint64x2_t pair = vorrq_u64(vandq_u64(v, low), vshlq_u64(vbicq_u64(v, low), vreinterpretq_s64_s32(shift)));
+        const int64x2_t n = vpaddlq_s32(shift);
+        out.put(vgetq_lane_u64(pair, 0), uint32_t(64 + vgetq_lane_s64(n, 0)));
+        out.put(vgetq_lane_u64(pair, 1), uint32_t(64 + vgetq_lane_s64(n, 1)));
+    }
+}
+#endif
+
+#ifdef CRAW_DENSE_NEON
+constexpr int16_t kLongCode = 256;  // stands for any length over 16 bits: sends its word to codeLong
+
+template <bool kOwn, bool kNarrow>
+void codeBlocks(Writer* w, const uint16_t* u, uint32_t width, const Context& cx) {
+    const int16x8_t odd = vreinterpretq_s16_u32(vdupq_n_u32(0xFFFF0000));
+    const uint64x2_t low = vdupq_n_u64(0xFFFFFFFF);
+    for (uint32_t x0 = 0; x0 < width; x0 += kBlock) {
+        Writer& dst = w[(x0 / kBlock) % kStreams];
+        Writer out = dst;
+        for (uint32_t x = x0; x < x0 + kBlock; x += 8) {
+            const Codes c = codesAt<kOwn>(u, cx, x);
+            // Odd codes go to the bottom of their lane, then each pair moves
+            // down by what its even code leaves free; the same again for pairs.
+            const uint32x4_t c1 = vreinterpretq_u32_u16(vshlq_u16(c.code, vandq_s16(c.len, odd)));
+            const uint64x2_t c2 = vreinterpretq_u64_u32(vshlq_u32(c1, vreinterpretq_s32_s16(c.len)));
+            const int32x4_t l2 = vpaddlq_s16(vbslq_s16(c.isLong, vdupq_n_s16(kLongCode), c.len));
+            const uint64x2_t c4 = vorrq_u64(vandq_u64(c2, low), vshlq_u64(vbicq_u64(c2, low), vreinterpretq_s64_s32(l2)));
+            const int64x2_t l4 = vpaddlq_s32(l2);
+            const int64_t n0 = vgetq_lane_s64(l4, 0) + 64, n1 = vgetq_lane_s64(l4, 1) + 64;
+            // Up to 10 bits eight codes nearly always fit one put; above,
+            // trying would cost more in mispredicted branches.
+            if (kNarrow && n0 + n1 <= 56) [[likely]] {
+                out.put(vgetq_lane_u64(c4, 0) | vgetq_lane_u64(c4, 1) << n0, uint32_t(n0 + n1));
+            } else if (std::max(n0, n1) <= 56) [[likely]] {
+                out.put(vgetq_lane_u64(c4, 0), uint32_t(n0));
+                out.put(vgetq_lane_u64(c4, 1), uint32_t(n1));
+            } else {
+                dst = out;
+                codeLong(dst, u, x, cx);
+                out = dst;
+            }
+        }
+        dst = out;
+    }
+}
+#endif
+
+void codeRow(Writer* w, const uint16_t* u, uint32_t tw, const Context& cx, uint32_t init, bool narrow) {
+    uint32_t done = 0;
+#ifdef CRAW_DENSE_NEON
+    if (cx.b) {
+        done = tw & ~(kBlock - 1);
+        if (cx.a) narrow ? codeBlocks<true, true>(w, u, done, cx) : codeBlocks<true, false>(w, u, done, cx);
+        else narrow ? codeBlocks<false, true>(w, u, done, cx) : codeBlocks<false, false>(w, u, done, cx);
+    }
+#else
+    (void)narrow;
+#endif
+    for (uint32_t x = done; x < tw; x += kBlock)
+        codeSamples(w[(x / kBlock) % kStreams], u, x, std::min(x + kBlock, tw), cx, init);
 }
 
 }  // namespace
@@ -431,6 +556,8 @@ size_t denseEncodeTile(const DenseTile& t, uint8_t* out, uint16_t& maxSample) {
     ws.g.resize(t.tw, t.th);
     if (ws.u.size() < t.tw + 32) ws.u.resize(t.tw + 32);
     if (ws.magnitude.size() < t.tw + 32) ws.magnitude.resize(t.tw + 32);
+
+    if (ws.fit.size() < size_t{t.tw} * (kMaxTaps + 1)) ws.fit.resize(size_t{t.tw} * (kMaxTaps + 1));
 
     extract(t, ws, maxSample);
     if (maxSample >> t.bitDepth) return 0;  // the caller rejects the frame
@@ -466,7 +593,7 @@ size_t denseEncodeTile(const DenseTile& t, uint8_t* out, uint16_t& maxSample) {
             residualRow(t, ws, i, y, weights, u, m);
             activityRow(m, t.tw, ws.c[i].row(y));
             // Contexts never look at the row being coded, only at finished rows.
-            codeRow(w, u, t.tw, contextFor(ws, i, t.cfa, y, t.th), t.riceInit);
+            codeRow(w, u, t.tw, contextFor(ws, i, t.cfa, y, t.th), t.riceInit, t.bitDepth <= 10);
         }
     }
     size_t len[kStreams];
