@@ -704,6 +704,14 @@ typedef struct tinydng_write_options {
   uint8_t precompressed;
   uint8_t jxl_effort;       /* 0 => 3 (fast lossless); otherwise 1..9 */
   uint32_t jxl_num_threads; /* 0 => automatic; 1 => serial encoder    */
+  /* Classic TIFF: zero bytes kept free before the first segment, so the
+     directory and an embedded preview can live at the start of the file,
+     where readers that buffer only the start of a stream (Android Skia RAW:
+     100 MB) look. Header-first: the gap follows the IFD and extras.
+     Seekable: the gap follows the 8-byte header; at finish the extras and
+     IFD0 go there when they fit (else at the end, as without it). Free
+     bytes stay zero (callers may put a preview there). 0 => none. RawLens. */
+  uint32_t reserve_head;
 } tinydng_write_options;
 
 typedef struct tinydng_write_image {

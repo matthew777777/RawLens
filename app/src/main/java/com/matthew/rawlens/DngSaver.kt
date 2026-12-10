@@ -282,8 +282,17 @@ class DngSaver(private val context: Context) {
             view.rowStride, view.pixelStride, view.format, normalization,
             byteOrder = ByteOrder.LITTLE_ENDIAN
         )
+        val dngBytes = java.io.ByteArrayOutputStream().also {
+            HdrPlusDngWriter.write(it, cfa, metadata, gps)
+        }.toByteArray()
+        // Galleries show the embedded preview, not the RAW: without one the
+        // GT 7 Pro's packed DNGs looked black. A preview failure never fails the save.
+        val withPreview = runCatching {
+            val (pw, ph, jpeg) = DngPreview.jpeg(cfa, metadata.neutralColorPoint?.toDoubleArray())
+            DngPreview.append(dngBytes, jpeg, pw, ph)
+        }.onFailure { Log.w(LOG_TAG, "DNG preview skipped for $displayName", it) }.getOrDefault(dngBytes)
         context.contentResolver.openOutputStream(uri, "w")?.use { output ->
-            HdrPlusDngWriter.write(output, cfa, metadata, gps)
+            output.write(withPreview)
         } ?: throw IOException("Could not open DNG output stream")
         // The payload is normalized (BlackLevel 4096 / WhiteLevel 65535) and
         // already used the user's levels via [normalization]. Patching those

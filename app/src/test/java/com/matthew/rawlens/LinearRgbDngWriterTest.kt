@@ -585,6 +585,81 @@ class LinearRgbDngWriterTest {
     }
 
     @Test
+    fun losslessJpegDirectoryIsAtTheFront() {
+        // Stream readers (Android Skia RAW: 100 MB buffer) must find IFD0 without reading the tiles.
+        val w = 64; val h = 48
+        val rgb = FloatArray(w * h * 3) { (it % 97) / 97f }
+        val file = java.io.File.createTempFile("ljpeg-front", ".dng").apply { deleteOnExit() }
+        java.io.FileOutputStream(file).use {
+            LinearRgbDngWriter.writeStriped(it, w, h, metadata(), provenance(), stripRows = 16,
+                losslessJpeg = true, extraHead = 1000) { startY, rows, band ->
+                rgb.copyInto(band, 0, startY * w * 3, (startY + rows) * w * 3)
+            }
+        }
+        val bytes = file.readBytes()
+        val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val ifd0 = b.getInt(4)
+        val gapEnd = 8 + TinyDngImageWriter.DIRECTORY_GAP + 1000
+        assertTrue("IFD0 at $ifd0", ifd0 in 8 until gapEnd)
+        val d = Parsed(bytes, ifd0)
+        assertEquals(7, d.entry(259).value)
+        val tiles = d.entry(324)
+        val first = if (tiles.count == 1) tiles.value else b.getInt(tiles.value)
+        assertEquals(gapEnd, first)
+    }
+
+    /** Writes a 64x48 file, embeds a fake preview through [DngPreview.appendTo]; returns (before, after, new IFD0). */
+    private fun previewRoundTrip(lossless: Boolean, extraHead: Int): Triple<ByteArray, ByteArray, Long> {
+        val w = 64; val h = 48
+        val rgb = FloatArray(w * h * 3) { (it % 89) / 89f }
+        val file = java.io.File.createTempFile("preview-gap", ".dng").apply { deleteOnExit() }
+        java.io.FileOutputStream(file).use {
+            LinearRgbDngWriter.writeStriped(it, w, h, metadata(), provenance(), stripRows = 16,
+                losslessJpeg = lossless, extraHead = extraHead) { startY, rows, band ->
+                rgb.copyInto(band, 0, startY * w * 3, (startY + rows) * w * 3)
+            }
+        }
+        val before = file.readBytes()
+        val jpeg = ByteArray(3000) { (it * 7 + 1).toByte() }
+        val ifd0 = java.io.RandomAccessFile(file, "rw").use { raf ->
+            DngPreview.appendTo(raf.length(), { off, n -> ByteArray(n).also { raf.seek(off); raf.readFully(it) } },
+                { off, bytes -> raf.seek(off); raf.write(bytes) }, jpeg, 32, 24)
+        }
+        return Triple(before, file.readBytes(), ifd0)
+    }
+
+    private fun firstDataOffset(bytes: ByteArray, ifd0: Int): Int {
+        val d = Parsed(bytes, ifd0)
+        val e = if (d.has(273)) d.entry(273) else d.entry(324)
+        return if (e.count == 1) e.value else ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getInt(e.value)
+    }
+
+    @Test
+    fun previewGoesIntoTheHeadGapOfBothLayouts() {
+        // Uncompressed (header-first, S26 Ultra x3 40 MP) and lossless JPEG (x5 50 MP 2x): the new IFD0
+        // and the preview must stay before the pixels, and no pixel byte may change.
+        for (lossless in listOf(false, true)) {
+            val (before, after, ifd0) = previewRoundTrip(lossless, DngPreview.tailBytes(3000))
+            val first = firstDataOffset(after, ifd0.toInt())
+            assertTrue("lossless=$lossless IFD0 $ifd0 >= data $first", ifd0 < first)
+            assertEquals("lossless=$lossless file grew", before.size, after.size)
+            assertArrayEquals(before.copyOfRange(first, before.size), after.copyOfRange(first, after.size))
+            val d = Parsed(after, ifd0.toInt())
+            assertEquals(6, d.entry(274).value)   // Orientation kept
+            val preview = Parsed(after, d.entry(330).value)
+            assertEquals(1, preview.entry(254).value)
+            assertTrue(preview.entry(273).value + 3000 <= first)
+        }
+    }
+
+    @Test
+    fun previewWithoutGapIsAppended() {
+        val (before, after, ifd0) = previewRoundTrip(false, 0)
+        assertTrue(ifd0 >= before.size)
+        assertArrayEquals(before.copyOfRange(8, before.size), after.copyOfRange(8, before.size))
+    }
+
+    @Test
     fun hdrWhiteDefaultsToIntegerCappedByNoise() {
         val w = 8; val h = 2
         val rgb = FloatArray(w * h * 3) { it * 10f }

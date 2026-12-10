@@ -47,12 +47,19 @@ class LinearRgbDngSaver(private val context: Context) {
         floatHdr: Boolean = false
     ): String {
         require(rgb.capacity() >= Math.multiplyExact(Math.multiplyExact(width, height), 3)) { "RGB buffer too small" }
-        val losslessJpeg = context.getSharedPreferences(SettingsBackup.STORE_MAIN, Context.MODE_PRIVATE)
+        val chosen = context.getSharedPreferences(SettingsBackup.STORE_MAIN, Context.MODE_PRIVATE)
             .getBoolean(KEY_LOSSLESS_JPEG, false)
-        return publish(captureId, metadata.exifOrientation, seekable = losslessJpeg) { out ->
+        // Float (HDR bracket) files have no lossless JPEG mode; the writer keeps them uncompressed.
+        val losslessJpeg = chosen || (!floatHdr && LargeDngCompression.applies(context, width.toLong() * height, false))
+        // Embedded preview: without one, phone galleries / messengers decode the whole merged file.
+        val preview = runCatching {
+            DngPreview.jpeg(DngPreview.renderLinear(width, height, rgb, metadata.neutralColorPoint?.toDoubleArray(), white))
+        }.onFailure { Log.w(LOG_TAG, "Linear RGB DNG preview render skipped", it) }.getOrNull()
+        return publish(captureId, metadata.exifOrientation, seekable = losslessJpeg, preview = preview) { out ->
             LinearRgbDngWriter.writeStriped(out, width, height, metadata, provenance, gps,
                 noiseProfileOverride = noiseProfileOverride, captureTimeMillis = captureId, white = white,
-                losslessJpeg = losslessJpeg, floatHdr = floatHdr) { startY, rows, band ->
+                losslessJpeg = losslessJpeg, floatHdr = floatHdr,
+                extraHead = preview?.let { DngPreview.tailBytes(it.third.size) } ?: 0) { startY, rows, band ->
                 val src = rgb.duplicate()
                 src.position(startY * width * 3)
                 src.get(band, 0, rows * width * 3)
@@ -64,6 +71,7 @@ class LinearRgbDngSaver(private val context: Context) {
         captureId: Long,
         exifOrientation: Int,
         seekable: Boolean = false,
+        preview: Triple<Int, Int, ByteArray>? = null,
         writeTo: (java.io.OutputStream) -> Unit
     ): String {
         val displayName = CaptureFileNames.linearRgbDng(captureId)
@@ -85,6 +93,11 @@ class LinearRgbDngSaver(private val context: Context) {
                 resolver.openOutputStream(uri, "w")
             } ?: throw IOException("Could not open Linear RGB DNG output stream")
             output.use(writeTo)
+            preview?.let { (pw, ph, jpeg) ->
+                runCatching {
+                    resolver.openFileDescriptor(uri, "rw")?.use { DngPreview.appendToFile(it.fileDescriptor, jpeg, pw, ph) }
+                }.onFailure { Log.w(LOG_TAG, "Linear RGB DNG preview skipped for $displayName", it) }
+            }
             values.clear(); values.put(MediaStore.Images.Media.IS_PENDING, 0)
             if (resolver.update(uri, values, null, null) != 1) throw IOException("Could not publish Linear RGB DNG")
             Log.i(LOG_TAG, "Linear RGB prime DNG saved=$displayName")
