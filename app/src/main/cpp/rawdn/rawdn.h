@@ -65,6 +65,10 @@ void rawdn_destroy(RawdnContext* ctx);
 
 // Blind Poisson-Gaussian estimate from green-pair differences of flat blocks.
 // Returns the number of brightness bins used (0 = no estimate).
+// Same fit, plus bFit = the unclamped intercept and bSe = its standard error: b is measured in this frame when
+// bFit > 0 and bSe < bFit / 2 (bright scenes often have no flat blocks near black: b is then an extrapolation).
+int rawdn_estimate_noise_se(const uint16_t* in, size_t stride, int w, int h, int cfa, const float black[4], float white,
+                            float* a, float* b, float* bFit, float* bSe);
 int rawdn_estimate_noise(const uint16_t* in, size_t stride, int w, int h, int cfa, const float black[4], float white,
                          float* a, float* b);
 // Signal-to-noise ratio at the frame's log-average level (ISO 12232: 10 acceptable, 40 excellent).

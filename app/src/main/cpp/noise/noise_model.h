@@ -42,9 +42,11 @@ constexpr int kMinSamples = 6;
 constexpr int kMinBins = 3;
 constexpr int kWindow = 10;
 
+// b must be measured (> 0): a b = 0 sample was a clamped extrapolation (bright scene, no flat blocks near black,
+// written by older builds) and would hand every merge a zero read-noise prior at that ISO. Dropped on load too.
 inline bool valid(const Sample& s) {
     return std::isfinite(s.iso) && s.iso > 0 && std::isfinite(s.a) && s.a >= 0 &&
-           std::isfinite(s.b) && s.b >= 0 && (s.a > 0 || s.b > 0) &&
+           std::isfinite(s.b) && s.b > 0 &&
            s.bins >= kMinBins && std::isfinite(s.analogIso) && s.analogIso >= 0;
 }
 

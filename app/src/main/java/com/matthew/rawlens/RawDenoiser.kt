@@ -186,10 +186,24 @@ class RawDenoiser(context: Context) : Closeable {
             val measured = nativeEstimate(input, inputStride, w, h, pattern.ordinal, black, normalization.whiteLevel)
             val identity = RawNoiseModel.Source.of(metadata)
             val store = identity?.let { RawNoiseModel.storePath(RawNoiseModel.noiseDir(appContext), it) }
-            // Learned model as prior, this shot as evidence; the shot is recorded only afterwards.
-            val combined = if (identity != null && store != null) RawNoiseModel.combineNoise(store, identity.iso.toFloat(),
-                measured?.get(0) ?: -1f, measured?.get(1) ?: -1f, measured?.get(2)?.toInt() ?: 0) else null
-            if (identity != null && measured != null) RawNoiseModel.record(appContext, identity,
+            // Frozen v1 denoises with this frame's own estimate. The learned model (shared store, 25 % evidence
+            // weight, lower-half fit, old wavelet samples) gave a different a/b: other luma and a biased GAT
+            // inverse in the shadows (colour cast). It is only the fallback when the frame has no estimate.
+            val combined = if (measured == null && identity != null && store != null) RawNoiseModel.combineNoise(store,
+                identity.iso.toFloat(), -1f, -1f, 0) else null
+            // b (read-noise floor) is the fit's intercept: in bright scenes no flat block sits near black, the intercept
+            // is an extrapolation (often clamped to 0). Then only b comes from this sensor's own measured shots at this
+            // ISO (b follows the analog gain, not the scene), else the quantization floor; a always stays the frame's.
+            val bMeasured = measured != null && measured.size > 3 && measured[3] > 0.5f
+            var bSource = "estimate"
+            if (measured != null && !bMeasured) {
+                val prior = store?.let { RawNoiseModel.predictNoise(it, identity.iso.toFloat()) }?.get(1)
+                val quantFloor = 1f / (12f * (normalization.whiteLevel - black.average().toFloat()).let { it * it })
+                if (prior != null && prior > 0f) { measured[1] = prior; bSource = "history" }
+                else { measured[1] = maxOf(measured[1], quantFloor); bSource = "floor" }
+            }
+            // Only a measured b goes into the store all merges (HDR+, MFSR, LK-R) read as their prior.
+            if (identity != null && measured != null && bMeasured) RawNoiseModel.record(appContext, identity,
                 RawNoiseEstimate(measured[0].toDouble(), measured[1].toDouble(), measured[2].toInt(), DoubleArray(0)))
             val noise = combined ?: measured
             val modelAt = System.nanoTime()
@@ -248,7 +262,7 @@ class RawDenoiser(context: Context) : Closeable {
                     normalization.whiteLevel, noise[0], noise[1], wb, bounded.texture, bounded.luma, bounded.chroma, v1Grain, null)
             }
             Log.i(TAG, "RAW denoise ${if (v1Grain) "v1 " else ""}${w}x$h a=${noise[0]} b=${noise[1]} " +
-                "source=${if (combined != null) "model" else "estimate"} bins=${measured?.get(2)?.toInt() ?: 0} " +
+                "source=${if (combined != null) "model" else "estimate"} b=$bSource bins=${measured?.get(2)?.toInt() ?: 0} " +
                 "snr=${stats[1]} grain=${stats[2]} luma=${bounded.luma} chroma=${bounded.chroma} gpu=${"%.0f".format(stats[0])}ms " +
                 "wall=${"%.0f".format((System.nanoTime() - start) / 1e6)}ms " +
                 "[prep ${ms(start, estimateAt)} estimate ${ms(estimateAt, modelAt)} alloc ${ms(allocAt, nativeAt)} native ${"%.0f".format(stats[5])} " +
