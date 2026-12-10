@@ -80,7 +80,7 @@ void accumulate(int k, ivec2 origin, vec2 d, out mat2 A, out vec2 bv, out float 
       float obs = unpackHalf2x16(raw[i >> 1])[i & 1];
       if (!(obs < pc.clip)) continue;
       float p; vec2 g;
-      if (!predict(k, u, bayerChannel(u.y, u.x), d, p, g)) continue;
+      if (!predict(k, u, dataChannel(u.y, u.x), d, p, g)) continue;
       float var = max(vscale * pc.tau * (pc.a * max(obs, 0.0) + pc.b), 1e-12);
       float e = obs - p;
       float r2 = e * e / var;

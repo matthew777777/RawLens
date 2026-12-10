@@ -94,6 +94,53 @@ object LapisHexaDng {
         }
     }
 
+    /**
+     * Original 200 MP readout, no conversion: 16320x12240 10-bit samples with their real 4x4 GBRG
+     * block CFA, stated as an 8x8 CFARepeatPattern (DNG SDK maximum, so Adobe readers open it).
+     * For our own merges (MFSR / LK-R Lite merge these samples directly) and archival.
+     */
+    @JvmStatic
+    fun writeOriginal(file: File, raw16: ByteBuffer, width: Int, height: Int, metadata: Any,
+                      timestampNs: Long, black: Float, index: Int, count: Int) {
+        val m = metadata as RawFrameMetadata
+        require(width % 8 == 0 && height % 8 == 0 && raw16.capacity().toLong() >= width.toLong() * height * 2)
+        val time = System.currentTimeMillis()
+        val description = "Original 200 MP readout ${width}x${height} RAW10, 4x4 GBRG block CFA (8x8 pattern), " +
+            "no remosaic; black=$black, white=1023; frame ${index + 1}/$count, timestamp=$timestampNs ns; " +
+            "lens shading not applied and not stored."
+        val gbrg = arrayOf(intArrayOf(1, 2), intArrayOf(0, 1))
+        val base = HdrPlusDngWriter.buildFields(BayerPattern.GBRG, m, null, DngCompression.UNCOMPRESSED)
+        val skip = setOf(33421, 33422, 50714, 50717, 50713, 50829, 50719, 50720, 51009, 51008, 51022)
+        val fields = TiffFields().apply {
+            base.payloads.forEachIndexed { i, bytes ->
+                val tag = base.descriptors[i * 3]
+                if (tag !in skip) this.tag(tag, base.descriptors[i * 3 + 1], bytes)
+            }
+            ascii(270, description)
+            ascii(306, DngExifDirectory.dateTime(time))
+            shorts(33421, 8, 8)
+            bytes(33422, ByteArray(64) { gbrg[(it / 8 / 4) and 1][(it % 8 / 4) and 1].toByte() })
+            shorts(50713, 1, 1)
+            rationals(50714, doubleArrayOf(black.toDouble()))
+            longs(50717, 1023)
+            longs(50829, 0, 0, height, width)
+            rationals(50719, doubleArrayOf(0.0, 0.0))
+            rationals(50720, doubleArrayOf(width.toDouble(), height.toDouble()))
+        }
+        val rowsPerStrip = 32
+        FileOutputStream(file).use { out ->
+            TinyDngImageWriter.write(out, width, height, 1, 16, 1, 32803, rowsPerStrip,
+                fields, DngExifDirectory.fields(m, time),
+                null, (height + rowsPerStrip - 1) / rowsPerStrip) { strip ->
+                val y = strip * rowsPerStrip
+                val bytes = ByteArray(width * minOf(rowsPerStrip, height - y) * 2)
+                raw16.duplicate().apply { position(y * width * 2); get(bytes) }
+                bytes
+            }
+            out.fd.sync()
+        }
+    }
+
     @JvmStatic
     fun write(file: File, bayer16: ByteBuffer, width: Int, height: Int, metadata: Any,
               timestampNs: Long, black: Float, phaseFit: Boolean) {

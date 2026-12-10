@@ -29,6 +29,7 @@ namespace lkrl {
 using PriorFn = std::function<bool(const float* z, float* x, int H, int W, float sigma, const float* noise_scale)>;
 
 struct SolveParams {
+  const float* start_ref = nullptr;   // block-CFA add-on: Bayer-view reference tile for the start image (LiteParams)
   bool npu_denoise = false;
   bool no_prior = false;
   bool direct_rgb = false;  // Enough distinct Bayer shifts to fit the three planes independently.

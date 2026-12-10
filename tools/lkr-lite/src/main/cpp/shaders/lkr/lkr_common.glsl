@@ -24,6 +24,13 @@ int bayerChannel(int i, int j) {
   return (ei && ej) ? 0 : ((!ei && !ej) ? 2 : 1);
 }
 
+// Block-CFA add-on (same specialization constants as lite_common.glsl, set by Gpu::setCfaBlock): colour of
+// frame sample (i, j) when the frames hold the sensor's own Quad / 4x4 samples. Defaults 0 = bayerChannel.
+layout(constant_id = 900) const int LKR_CFA_SHIFT = 0;
+layout(constant_id = 901) const int LKR_CFA_DX = 0;
+layout(constant_id = 902) const int LKR_CFA_DY = 0;
+int dataChannel(int i, int j) { return bayerChannel((i + LKR_CFA_DY) >> LKR_CFA_SHIFT, (j + LKR_CFA_DX) >> LKR_CFA_SHIFT); }
+
 // Bilinear tap setup for HR pixel-centre coordinate q. Returns false if any
 // tap falls outside (the python 'valid' rule: x0>=0, y0>=0, x0+1<W, y0+1<H).
 bool taps(vec2 q, out ivec2 x0, out vec2 a) {

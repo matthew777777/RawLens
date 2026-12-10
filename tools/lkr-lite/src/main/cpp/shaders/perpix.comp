@@ -39,7 +39,7 @@ float windowChi(int k, int i, int j, vec2 d, out float n) {
       int idx = (k * pc.h + y) * pc.w + x;
       float obs = unpackHalf2x16(raw[idx >> 1])[idx & 1];
       if (!(obs < pc.clip)) continue;
-      int plane = bayerChannel(y, x) * pc.H * pc.W;
+      int plane = dataChannel(y, x) * pc.H * pc.W;
       float p = 0.0;
       bool ok = true;
       for (int oy = 0; oy < pc.s && ok; ++oy)

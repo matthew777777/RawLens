@@ -105,6 +105,7 @@ Gpu::Gpu() {
 }
 
 Gpu::~Gpu() {
+  if (hung_) return;   // vkDeviceWaitIdle / vkDestroyDevice would block on the hung work: leak the device
   if (dev_ != VK_NULL_HANDLE) {
     vkDeviceWaitIdle(dev_);
     if (pcache_) {
@@ -262,8 +263,11 @@ Pipeline Gpu::pipeline(const uint32_t* spv, size_t spv_bytes, uint32_t nbind, ui
   pli.pPushConstantRanges = &pr;
   vkCreatePipelineLayout(dev_, &pli, nullptr, &p.layout);
   VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+  const VkSpecializationMapEntry spec_map[3] = {{900, 0, 4}, {901, 4, 4}, {902, 8, 4}};
+  const VkSpecializationInfo spec{3, spec_map, sizeof(cfa_spec_), cfa_spec_};
+  const bool block = cfa_spec_[0] != 0;
   ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
-              VK_SHADER_STAGE_COMPUTE_BIT, p.mod, "main", nullptr};
+              VK_SHADER_STAGE_COMPUTE_BIT, p.mod, "main", block ? &spec : nullptr};
   ci.layout = p.layout;
   if (vkCreateComputePipelines(dev_, pcache_, 1, &ci, nullptr, &p.pipe) != VK_SUCCESS)
     std::fprintf(stderr, "lkr: pipeline creation failed\n");

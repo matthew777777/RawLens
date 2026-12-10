@@ -182,6 +182,36 @@ internal class PhotoSettingsTab(
                         profile.edit().putBoolean("hexa_phase_fit", checked).apply()
                     }
                 })
+                kit.content.addView(kit.settingsButton("200 MP original DNG: " +
+                    profile.getInt(LapisRootCapture.ORIGINAL_FRAMES_KEY, 0).let { if (it == 0) "Off" else "$it frame${if (it > 1) "s" else ""}" }).apply {
+                    setOnClickListener { button ->
+                        val choices = intArrayOf(0, 1, 4, 8)
+                        AlertDialog.Builder(activity).setTitle("200 MP original DNG")
+                            .setSingleChoiceItems(arrayOf("Off (200→50 MP DNG/JPEG)", "1 frame", "4 frames", "8 frames"),
+                                choices.indexOf(profile.getInt(LapisRootCapture.ORIGINAL_FRAMES_KEY, 0)).coerceAtLeast(0)) { dialog, which ->
+                                profile.edit().putInt(LapisRootCapture.ORIGINAL_FRAMES_KEY, choices[which]).apply()
+                                (button as android.widget.TextView).text = "200 MP original DNG: " +
+                                    if (choices[which] == 0) "Off" else "${choices[which]} frame${if (choices[which] > 1) "s" else ""}"
+                                dialog.dismiss()
+                            }.show()
+                    }
+                })
+                run {
+                    val labels = arrayOf("Original DNGs", "LK-R merge (50 MP)", "Both")
+                    fun label() = "200 MP burst output: " + labels[profile.getInt(LapisRootCapture.ORIGINAL_OUTPUT_KEY, 0).coerceIn(0, 2)]
+                    kit.content.addView(kit.settingsButton(label()).apply {
+                        setOnClickListener { button ->
+                            AlertDialog.Builder(activity).setTitle("200 MP burst output")
+                                .setSingleChoiceItems(labels, profile.getInt(LapisRootCapture.ORIGINAL_OUTPUT_KEY, 0).coerceIn(0, 2)) { dialog, which ->
+                                    profile.edit().putInt(LapisRootCapture.ORIGINAL_OUTPUT_KEY, which).apply()
+                                    (button as android.widget.TextView).text = label()
+                                    dialog.dismiss()
+                                }.show()
+                        }
+                    })
+                    kit.content.addView(kit.sectionDesc("With 4 or 8 frames: LK-R merges the burst on the phone into one 50 MP photo (JPEG and/or linear DNG, from the capture format). Each frame's same-colour 2×2 sums make a 50 MP Quad mosaic and LK-R fits those samples directly (Settings → Merge → \"Quad sensor: merge original samples\"). Takes a few minutes; frames are dropped if memory is short. 1 frame always saves the original DNG."))
+                }
+                kit.content.addView(kit.sectionDesc("200 MP original DNG: the 200→50 MP shutter instead saves the sensor's own 16320×12240 samples (4×4 colour blocks, no conversion), one DNG per frame, ~400 MB each, about 3 frames per second. For merging on a computer; Adobe readers open them, LibRaw-based apps may not. No JPEG in this setting."))
                 kit.content.addView(kit.sectionDesc("Choose 12.5 MP, 50 MP, 200→50 MP, 2× / 4× sensor RAW or DCG14 in the lens switcher. Root must be active and granted to RawLens. Sensor setup is automatic; camera settings are restored when the session closes."))
                 kit.content.addView(kit.sectionDesc("Phase correction accounts for differences in pixel response during 200→50 MP RAW development."))
                 kit.content.addView(kit.sectionDesc("DCG14: 12.5 MP DCG/DSG RAW14 output at 30 fps; automatic exposure is required. Manual ISO/shutter and flash are unavailable in this mode. 50 MP: verified RAW10. 2× / 4×: RAW14 sensor interface, delivered as 10-bit RAW; extra precision is unverified. 200→50 MP: one-shot DNG; the shutter reads the 200 MP sensor mode (about 20 s with camera restarts) and uses rawr same-colour sums + Quad Detail remosaic, saving a 50 MP Bayer CFA DNG. Preview stays at 12.5 MP; burst, HDR and ZSL are unavailable. Camera libraries are hash-checked before every root session; an OTA that changes them disables these modes safely."))

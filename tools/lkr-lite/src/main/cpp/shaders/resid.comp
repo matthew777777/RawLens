@@ -18,7 +18,7 @@ void main() {
   if (j >= pc.w || i >= pc.h) return;
   int o = (k * pc.h + i) * pc.w + j;
   float yv = yv(int(o));
-  int base = bayerChannel(i, j) * pc.H * pc.W;
+  int base = dataChannel(i, j) * pc.H * pc.W;
   float sum = 0.0;
   bool ok = yv < pc.clip;
   if (pc.LB == 1) ok = ok && dloc[pc.K * pc.h * pc.w + o / 2][o & 1] > 0.5;

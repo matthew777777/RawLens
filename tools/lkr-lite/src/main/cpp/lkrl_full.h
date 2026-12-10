@@ -25,10 +25,19 @@ struct RawFrame {
   // > 0: `data` is a staged frame (lkr_pack.h), rows of row_stride_px samples packed at this
   // many bits; 0: plain uint16 samples.
   int packed_bits = 0;
+  // Block-CFA add-on (FullParams::cfa_block > 1): this frame is a Bayer view (remosaic) for alignment,
+  // noise fit and the start image; `original` holds the sensor's own block-CFA samples, the only data the
+  // solve fits. Same size and grid as the view.
+  const RawFrame* original = nullptr;
 };
 
 struct FullParams {
   int s = 1;               // output scale (1 or 2)
+  // Same-colour block of the original frames (RawFrame::original): 1 Bayer (off), 2 Quad, 4 Hexadeca.
+  int cfa_block = 1;
+  // Output divisor (add-on): 2 = each solved tile is averaged 2x2 before blending, so a 1x fit of a
+  // 200 MP block-CFA burst comes out at 50 MP without a full-size intermediate. 1 = as before.
+  int out_div = 1;
   // LR tile edge incl. overlap (even); 0 = auto: 416 at 1x, 320 at 2x (with overlap 16: 1x 88 tiles 12.1-12.3 s). Mali-G615 (2026-11-20, day burst,
   // 8 frames): 512 -> 384 at 1x 14.4 -> 13.6 s, 512 -> 320 at 2x zoom 15.4 -> 11.4 s; 768 / 1024 were
   // 15.9 / 22.2 s (a tile's working set falls out of cache). Image 57-64 dB vs 512, detail unchanged.
@@ -123,6 +132,7 @@ struct FullStats {
   float hdr_white = 1.0f;   // HDR bracket: output level of the clip (divide by it for a 0..1 image); 1 otherwise   // input frame used as the reference (sharpest_ref)   // tile workers actually running (own Vulkan context each)   // sums over tiles: solver wall, tile load + per-tile LK
   float prior_gain = 0, grain = 0;   // look actually used
   float sigma_look = 0;
+  float snr_median = 0;   // reference SNR at its median level (2026-12-08: UNet strength follows it)
   float local_lambda = 0;              // noise level the look was chosen from
   std::string gpu_profile;   // per-shader GPU ms (when Gpu::profile is on)
   GpuStats gpu_stats;        // sums across all tile workers (wall times overlap)

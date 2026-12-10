@@ -39,7 +39,7 @@ void main() {
     int o = k * n + idx;
     float wk = pc.mode == 1 ? (yv(int(o)) < pc.clip ? 1.0 : 0.0) : wt[o];   // mode 1: validity only (taps checked below)
     if (wk != 0.0) {
-      int base = bayerChannel(i, j) * pc.H * pc.W;
+      int base = dataChannel(i, j) * pc.H * pc.W;
       float sf = float(pc.s), invn = 1.0 / (sf * sf);
       float pred = 0.0, gx = 0.0, gy = 0.0;
       bool ok = true;

@@ -499,7 +499,10 @@ class RawCameraController(
      * Binning function for this press, or null when off / not Bayer. CFA and
      * white level are frozen now; vendor 4x4 sums carry their level scale.
      */
-    private fun photoBinner(): ((RawImageView) -> RawImageView?)? {
+    private fun photoBinner(keepOriginal: Boolean = false): ((RawImageView) -> RawImageView?)? {
+        // Quad crop lens add-on: photos and merges get a remosaiced copy instead (binning would
+        // lose the crop's detail). Off for every other lens.
+        QuadCrop.activeOrder.takeIf { it >= 0 }?.let { order -> return { view -> QuadCrop.remosaic(view, order, keepOriginal) } }
         if (!photoBinning) return null
         val c = characteristics ?: return null
         val cfa = photoStream?.colourOrder ?: c.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
@@ -3546,6 +3549,26 @@ class RawCameraController(
             captureSingleWithFlash(outputFormat, orientationSnapshot)
             return
         }
+        // Full-size lens + LK-R merge: N stills one after another, then one merge (FullSizeBurst). No ZSL ring here.
+        // A burst whose first still never came (capture error / timeout) is dropped; one in progress
+        // holds captureInProgress, so a press cannot get here.
+        fullSizeBurst?.let { burst ->
+            if (burst.views.isNotEmpty() && SystemClock.elapsedRealtime() - burst.lastProgressMs < FULL_SIZE_BURST_STALL_MS) {
+                onState("FULL-SIZE BURST ${burst.views.size}/${burst.target}")
+                return
+            }
+            abortFullSizeBurst(burst, null)
+        }
+        val fullSizeFrames = fullSizeBurstFrames(outputFormat)
+        if (fullSizeFrames >= 2) {
+            if (!beginCapture(outputFormat, requiredSaveSlots = 1, orientationSnapshot = orientationSnapshot)) return
+            fullSizeBurst = FullSizeBurst(requireNotNull(photoStream), fullSizeFrames, outputFormat, orientationSnapshot,
+                activeOutputOrientation,
+                mfsrSettings, activeJpegOutputSettings, activeDenoiseSettings, lifecycleGeneration)
+            Log.i(LOG_TAG, "Full-size LK-R burst: $fullSizeFrames stills")
+            captureFrames(1, captureAlreadyStarted = true)
+            return
+        }
         // ZSL purity: when ZSL is requested and usable, reserve the full burst
         // up front. A 30-frame burst needs 30 slots; checking only 1 would lock
         // the shutter, spin the 3s recovery wait with no capacity, then degrade
@@ -3646,6 +3669,148 @@ class RawCameraController(
                 captureFrames(1, captureAlreadyStarted = true)
             }
         }
+    }
+
+    /**
+     * Full-size lenses (vivo X200 / X300 Ultra, OPPO X9 Ultra H lenses) give one still per request. With LK-R as the
+     * merge engine the shutter takes N of them one after another and merges them (Quad stills on their own samples):
+     * [FullSizeBurst]. Off (no full-size lens, merge off, other engine) = the single still as before.
+     */
+    private class FullSizeBurst(
+        val photo: DeviceLensProfiles.Photo, val target: Int, val outputFormat: CaptureFormat,
+        /** Device degrees at the press (for the next still's request) and the EXIF code the DNG / JPEG need. */
+        val orientation: Int, val exifOrientation: Int,
+        val mfsr: MfsrSettings, val jpeg: JpegOutputSettings, val denoise: DenoiseSettings, val generation: Int,
+    ) {
+        val views = ArrayList<RawImageView>()
+        val metadata = ArrayList<RawFrameMetadata>()
+        val captureTime = System.currentTimeMillis()
+        var lastProgressMs = SystemClock.elapsedRealtime()
+    }
+    private var fullSizeBurst: FullSizeBurst? = null
+
+    /** Stills for a full-size LK-R burst at this press, 0 = single still. Bounded by free memory. */
+    private fun fullSizeBurstFrames(outputFormat: CaptureFormat): Int {
+        val photo = photoStream ?: return 0
+        if (!mfsrSettings.enabled || mfsrSettings.engine != MfsrEngine.LKR || hdrPlusSettings.enabled) {
+            Log.i(LOG_TAG, "Full-size LK-R burst off: merge=${mfsrSettings.enabled} engine=${mfsrSettings.engine} " +
+                "hdrPlus=${hdrPlusSettings.enabled} -> single still")
+            return 0
+        }
+        val wanted = zslSelectedFrameCount(outputFormat).coerceIn(2, FULL_SIZE_BURST_MAX)
+        val px = photo.width.toLong() * photo.height / (if (photo.block == 4) 4 else 1)
+        // Per frame: the copy, plus a Bayer view for Quad stills; then the 12 B/px output and LK-R's own budget.
+        val perFrame = px * 2 * (if (photo.block == 2) 2 else 1)
+        val headroom = MergeMemoryBudget.systemHeadroomBytes(context) ?: return wanted
+        val fits = ((headroom - px * 12 - (768L shl 20)) / perFrame).toInt()
+        if (fits < 2) Log.w(LOG_TAG, "Full-size LK-R burst: memory for $fits frames; single still")
+        return if (fits < 2) 0 else minOf(wanted, fits)
+    }
+
+    /** One still of [burst] is in (camera thread): keep it, then take the next or merge. */
+    private fun collectFullSizeBurstFrame(burst: FullSizeBurst, view: RawImageView, result: TotalCaptureResult) {
+        val c = characteristics
+        val meta = try {
+            RawFrameMetadataFactory.capture(selectedCameraId ?: "unknown", view, requireNotNull(c), result, burst.exifOrientation,
+                levelOverrides = dngMetadataOverrides(selectedCameraId).let { levels ->
+                    val scale = burst.photo.levelScale
+                    if (scale == 1.0) levels else levels.copy(
+                        blackLevels = (levels.blackLevels ?: List(4) { 64.0 }).map { it * scale },
+                        whiteLevel = (levels.whiteLevel ?: 1023.0) * scale)
+                },
+                vendorFullResolution = true, boundPhysicalId = activePhysicalCameraId,
+                cfaOverride = burst.photo.colourOrder, wbNeutralOverride = wbNeutralOverride, wbGainsOverride = wbGainsOverride)
+        } catch (failure: Exception) {
+            Log.e(LOG_TAG, "Full-size burst metadata failed", failure)
+            FullSizeRaw.free(view)
+            abortFullSizeBurst(burst, "FULL-SIZE BURST ERROR")
+            return
+        }
+        burst.views += view
+        burst.metadata += meta
+        burst.lastProgressMs = SystemClock.elapsedRealtime()
+        val n = burst.views.size
+        Log.i(LOG_TAG, "Full-size LK-R burst: still $n/${burst.target} ${view.width}x${view.height} quad=${view.quadBayer}")
+        onState("FULL-SIZE BURST $n/${burst.target}")
+        if (n >= burst.target) {
+            fullSizeBurst = null
+            mergeFullSizeBurst(burst)
+            return
+        }
+        // The still's own capture finishes first (photo session restored); then the next one.
+        fun next() {
+            if (fullSizeBurst !== burst) return
+            if (!isCurrent(burst.generation) || !running || destroyed) { abortFullSizeBurst(burst, null); return }
+            if (SystemClock.elapsedRealtime() - burst.lastProgressMs > FULL_SIZE_BURST_STALL_MS) {
+                abortFullSizeBurst(burst, "FULL-SIZE BURST STALLED"); return
+            }
+            if (captureInProgress.get() || photoBusy) { cameraHandler.postDelayed(::next, 30); return }
+            captureFullSizePhoto(burst.photo, false, burst.outputFormat, burst.orientation)
+            if (!captureInProgress.get()) cameraHandler.postDelayed(::next, 200)   // not admitted yet: retry
+        }
+        cameraHandler.post(::next)
+    }
+
+    /** Ends [burst] early: 2+ stills still merge, fewer are dropped. */
+    private fun abortFullSizeBurst(burst: FullSizeBurst, message: String?) {
+        if (fullSizeBurst === burst) fullSizeBurst = null
+        if (burst.views.size >= 2 && isCurrent(burst.generation)) {
+            Log.w(LOG_TAG, "Full-size LK-R burst ended at ${burst.views.size}/${burst.target}: ${message ?: "closed"}; merging those")
+            mergeFullSizeBurst(burst)
+            return
+        }
+        burst.views.forEach(FullSizeRaw::free)
+        burst.views.clear()
+        if (message != null) onState(message)
+    }
+
+    /** LK-R over the collected stills (Quad: the sensor's own samples + a Quad remosaic as view), then DNG / JPEG. */
+    private fun mergeFullSizeBurst(burst: FullSizeBurst) {
+        beginPendingSave()
+        pendingFrameSaveCount.incrementAndGet()
+        if (burst.outputFormat.includesJpeg) beginJpegProcessing()
+        val saveGeneration = lifecycleGeneration
+        fun report(message: String) = cameraHandler.post { if (isCurrent(saveGeneration)) onState(message) }
+        report("LK-R MERGING ${burst.views.size} FULL-SIZE")
+        Thread({
+            val views = ArrayList<RawImageView>()
+            try {
+                val first = burst.views[0]
+                val quad = first.quadBayer
+                val order = burst.photo.colourOrder ?: burst.metadata[0].cfaPattern?.ordinal ?: 0
+                if (quad) for (v in burst.views) views += QuadCrop.remosaic(v, order) ?: error("Quad remosaic failed")
+                // The merge is linear RGB: no Quad mosaic left for the develop / DNG tail.
+                val meta = burst.metadata[0].copy(quadBayer = false)
+                val norm = OfflineBurstMetadata.normalizationFor(meta)
+                val m = burst.mfsr
+                val settings = LkrMerge.Settings(npuDenoise = m.lkrNpuDenoise, noPrior = m.lkrNoPrior,
+                    highlightRecovery = m.lkrHighlightRecovery, denoiseStrength = m.lkrDenoiseStrength,
+                    dctPrior = m.lkrDctPrior, tuning = LkrTuning.overrides(context), blockCfa = m.lkrBlockCfa)
+                val merged = AdpfHint.boosted(context) {
+                    if (quad) LkrMerge.mergeBlockFrames(context, views.map { it.buffer!! }, burst.views.map { it.buffer!! },
+                        2, first.width, first.height, norm, meta, settings)
+                    else LkrMerge.mergeBayerFrames(context, burst.views.map { it.buffer!! }, first.width, first.height,
+                        first.rowStride, norm, meta, settings)
+                } ?: error("LK-R merge failed")
+                views.forEach(PhotoBinning::free); views.clear()
+                burst.views.forEach(FullSizeRaw::free); burst.views.clear()
+                try {
+                    val out = LkrMergeOutput.save(context, merged, m, burst.metadata, "first full-size still",
+                        burst.outputFormat, burst.jpeg, burst.denoise, burst.captureTime, CaptureFileNames.TYPE_LKR)
+                    Log.i(LOG_TAG, "Full-size LK-R burst saved: ${out.joinToString()} (${merged.width}x${merged.height}, merge ${merged.mergeMs} ms)")
+                    report("SAVED LK-R ${merged.width * merged.height / 1_000_000} MP")
+                } finally { merged.release() }
+            } catch (failure: Throwable) {
+                Log.e(LOG_TAG, "Full-size LK-R burst merge failed", failure)
+                report("LK-R FULL-SIZE MERGE FAILED")
+            } finally {
+                views.forEach(PhotoBinning::free)
+                burst.views.forEach(FullSizeRaw::free)
+                if (burst.outputFormat.includesJpeg) endJpegProcessing()
+                endPendingSave()
+                releaseFrameSlot()
+            }
+        }, "RawLensFullSizeLkr").start()
     }
 
     private fun hasMergeCapacity(outputFormat: CaptureFormat): Boolean =
@@ -4146,8 +4311,9 @@ class RawCameraController(
      * them if they could not be staged. keepSourceBurst saves the source
      * DNGs from the live Images, so those bursts are not staged.
      */
-    private fun mergeInputs(selected: List<BufferedRawFrame>, keepSourceBurst: Boolean, outputScale: Int = 1): MergeInputs =
-        MergeInputs(context, selected, mergeInputStager.takeUnless { keepSourceBurst }, outputScale, photoBinner(),
+    private fun mergeInputs(selected: List<BufferedRawFrame>, keepSourceBurst: Boolean, outputScale: Int = 1,
+                            keepOriginal: Boolean = false): MergeInputs =
+        MergeInputs(context, selected, mergeInputStager.takeUnless { keepSourceBurst }, outputScale, photoBinner(keepOriginal),
             HotPixelBurst(
                 key = { v -> hotPixelKey(v.format, v.width, v.height) },
                 period = { v -> hotPixelPeriod(v.width, v.height) },
@@ -4218,7 +4384,9 @@ class RawCameraController(
         pendingMergeCount.incrementAndGet()
         pendingFrameSaveCount.addAndGet(selected.size)
         val inputs = mergeInputs(selected, keepSourceBurst = settings.keepSourceBurst,
-            outputScale = lkrOutputScale(settings))
+            outputScale = lkrOutputScale(settings),
+            // LK-R block-CFA merge (Quad crop lenses): the staged frames also keep the sensor's own samples.
+            keepOriginal = settings.engine == MfsrEngine.LKR && settings.lkrBlockCfa)
         fun releaseInputs() = inputs.release()
         beginPendingSave()
         if (outputFormat.includesJpeg) beginJpegProcessing()
@@ -8788,9 +8956,14 @@ class RawCameraController(
         val photo = photoStream
         if (photo != null || (vivoGateHeld && rawStillOnlySession)) {
             val pixels = characteristics?.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+            // Full-size LK-R burst of RAW10 Quad stills (OPPO X9U H lenses): keep the Quad samples (no remosaic
+            // here); the merge fits them and makes its own Bayer view.
+            val keepQuad = fullSizeBurst != null && photo?.block == 2 && image.format == android.graphics.ImageFormat.RAW10
             val view = try {
                 FullSizeRaw.copy(image, pixels?.width ?: 0, pixels?.height ?: 0,
-                    photo?.block ?: 1, photo?.colourOrder ?: 0)
+                    if (keepQuad) 1 else photo?.block ?: 1, photo?.colourOrder
+                        ?: characteristics?.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT) ?: 0)
+                    .let { if (keepQuad) it.copy(quadBayer = true) else it }
             } catch (failure: Throwable) {
                 Log.e(LOG_TAG, "Full-size RAW copy failed", failure)
                 RawImageOwnership.release(image)
@@ -8801,7 +8974,26 @@ class RawCameraController(
             val sourceSize = "${image.width}x${image.height}"
             RawImageOwnership.release(image)
             Log.i(LOG_TAG, "Full-size RAW $sourceSize block=${photo?.block ?: 1} -> ${view.width}x${view.height}")
-            val binned = photoBinner()?.invoke(view)
+            // S26 Ultra: a sensor left in its binned mode fills only the top quarter of the buffer.
+            val repaired = if (photo?.preview != null) runCatching { FullSizeBinnedGuard.check(view) }.getOrNull() else null
+            if (repaired != null) {
+                Log.w(LOG_TAG, "Full-size RAW holds a binned ${repaired.width}x${repaired.height} frame on lens $selectedCameraId")
+                val burst = fullSizeBurst
+                if (burst != null) {
+                    FullSizeRaw.free(view)
+                    abortFullSizeBurst(burst, "SENSOR STAYED BINNED")
+                    return
+                }
+                cameraHandler.post { onState("SENSOR STAYED BINNED • SAVED ${repaired.width}×${repaired.height}") }
+                saveRawFrame(image, result, captureLabel, CloseOnceOwner(listOf(view), FullSizeRaw::free), raw = repaired)
+                return
+            }
+            fullSizeBurst?.let { burst ->
+                collectFullSizeBurstFrame(burst, view, result)
+                return
+            }
+            // Photo binning is Bayer-only; a quad still keeps its full size.
+            val binned = if (view.quadBayer) null else photoBinner()?.invoke(view)
             if (binned != null) {
                 FullSizeRaw.free(view)
                 saveRawFrame(image, result, captureLabel, CloseOnceOwner(listOf(binned), PhotoBinning::free), raw = binned)
@@ -10197,7 +10389,8 @@ class RawCameraController(
         photo: DeviceLensProfiles.Photo, captureAlreadyStarted: Boolean, outputFormat: CaptureFormat, orientation: Int
     ) {
         if (!captureAlreadyStarted && captureInProgress.get()) return
-        if (pendingFrameSaveCount.get() > 0) {
+        if (pendingFrameSaveCount.get() > 0 && fullSizeBurst?.views.isNullOrEmpty()) {
+            fullSizeBurst = null
             if (captureAlreadyStarted) finishCapture("SAVING PREVIOUS PHOTO") else onState("SAVING PREVIOUS PHOTO")
             return
         }
@@ -10650,6 +10843,9 @@ class RawCameraController(
         private const val LONG_STILL_PREVIEW_CAP_NS = 100_000_000L
         private const val PAIR_TIMEOUT_MS = 5_000L
         private const val FULL_SIZE_PAIR_TIMEOUT_MS = 20_000L
+        /** Full-size LK-R burst: at most this many stills; a still that does not arrive in this long ends the burst. */
+        private const val FULL_SIZE_BURST_MAX = 8
+        private const val FULL_SIZE_BURST_STALL_MS = 45_000L
         private const val FULL_SIZE_DECISION_TIMEOUT_MS = 2_000L
         /** P0 flash precapture: convergence wait ceiling and poll cadence. */
         private const val FLASH_PRECAPTURE_POLL_MS = 100L

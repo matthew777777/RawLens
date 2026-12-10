@@ -272,6 +272,9 @@ public final class LapisRootCameraWorker {
             // Camera and sensor are restored: tell the app it can reopen its preview, then convert.
             ownedJson(new File(job,"camera-released.json"),new JSONObject().put("restored",true));
             finishHexadeca(hexaPending);
+        } else if(!originalPending.isEmpty()) {
+            ownedJson(new File(job,"camera-released.json"),new JSONObject().put("restored",true));
+            finishOriginals();
         }
     }
 
@@ -545,11 +548,20 @@ public final class LapisRootCameraWorker {
             reader=ImageReader.newInstance(width,height,ImageFormat.RAW_SENSOR,1);
             CompletableFuture<Image> arrived=new CompletableFuture<>();
             int[] seen={0};
+            // Debug: job/burst200-request holding N keeps N more original 200 MP frames (merge research).
+            File burstRequest=new File(job,"burst200-request");
+            int burst=burstRequest.isFile()?Math.max(0,Math.min(16,Integer.parseInt(new String(Files.readAllBytes(burstRequest.toPath()),java.nio.charset.StandardCharsets.UTF_8).trim()))):0;
+            // App setting "200 MP original DNG": N original frames, saved as 8x8-CFA DNGs after release.
+            File originalRequest=new File(job,"original200-request");
+            int originals=originalRequest.isFile()?Math.max(1,Math.min(16,Integer.parseInt(new String(Files.readAllBytes(originalRequest.toPath()),java.nio.charset.StandardCharsets.UTF_8).trim()))):0;
+            if(originals>0)burst=originals-1;
+            CameraCharacteristics fullGeometry=originals>0?geometry(c,width,height,true):null;
+            java.util.concurrent.atomic.AtomicReference<CompletableFuture<Image>> next=new java.util.concurrent.atomic.AtomicReference<>(arrived);
             // maxImages 1 (a 200 MP frame is ~400 MB): never acquire again once the chosen frame is held.
-            reader.setOnImageAvailableListener(r->{if(arrived.isDone())return;Image frame;
+            reader.setOnImageAvailableListener(r->{CompletableFuture<Image> want=next.get();if(want==null||want.isDone())return;Image frame;
                 try{frame=r.acquireNextImage();}catch(IllegalStateException busy){return;}
                 if(frame==null)return;
-                if(++seen[0]<skip||!arrived.complete(frame))frame.close();},handler);
+                if(++seen[0]<skip||!want.complete(frame))frame.close();},handler);
             Map<Long,TotalCaptureResult> results=new ConcurrentHashMap<>();
             CaptureRequest.Builder params=device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
             hexaSettings(params,iso,exposure,gains,focus);
@@ -559,6 +571,25 @@ public final class LapisRootCameraWorker {
             CaptureRequest.Builder request=device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);hexaSettings(request,iso,exposure,gains,focus);request.addTarget(reader.getSurface());
             session.setRepeatingRequest(request.build(),new CameraCaptureSession.CaptureCallback(){public void onCaptureCompleted(CameraCaptureSession s,CaptureRequest q,TotalCaptureResult r){Long ts=r.get(CaptureResult.SENSOR_TIMESTAMP);if(ts!=null)results.put(ts,r);}},handler);
             image=arrived.get(20,TimeUnit.SECONDS);
+            if(burst>0) {
+                // Original samples, tight little-endian uint16 16320x12240, plus per-frame metadata.
+                if(originals>0)keepOriginal(0,image,results,fullGeometry,orientation,width,height);
+                else saveBurstFrame(0,image.getPlanes()[0].getBuffer().duplicate(),image.getTimestamp(),results,width,height);
+                image.close();image=null;
+                for(int k=1;k<=burst;k++) {
+                    CompletableFuture<Image> f=new CompletableFuture<>();next.set(f);
+                    Image extra=f.get(20,TimeUnit.SECONDS);
+                    try {
+                        if(originals>0)keepOriginal(k,extra,results,fullGeometry,orientation,width,height);
+                        else saveBurstFrame(k,extra.getPlanes()[0].getBuffer().duplicate(),extra.getTimestamp(),results,width,height);
+                    }
+                    finally { extra.close(); }
+                }
+                next.set(null);
+                session.stopRepeating();
+                report.put("burst200",burst+1);
+                return;
+            }
             session.stopRepeating();
             long deadline=SystemClock.elapsedRealtime()+5000;
             while(!results.containsKey(image.getTimestamp())&&SystemClock.elapsedRealtime()<deadline)Thread.sleep(10);
@@ -599,6 +630,116 @@ public final class LapisRootCameraWorker {
             if(session!=null)session.close();if(reader!=null)reader.close();if(device!=null)device.close();thread.quitSafely();
         }
     }
+    private static final class OriginalPending { File rawFile; Object metadata; float black; long timestamp; }
+    private static final java.util.List<OriginalPending> originalPending=new java.util.ArrayList<>();
+
+    /** Metadata while the Image is open, then a private file copy; the DNG is written after release. */
+    private static void keepOriginal(int index,Image frame,Map<Long,TotalCaptureResult> results,CameraCharacteristics full,
+                                     int orientation,int width,int height)throws Exception {
+        long deadline=SystemClock.elapsedRealtime()+2000;
+        while(!results.containsKey(frame.getTimestamp())&&SystemClock.elapsedRealtime()<deadline)Thread.sleep(10);
+        TotalCaptureResult result=results.get(frame.getTimestamp());
+        if(result==null)throw new IOException("No timestamp-matched result for 200 MP frame "+index);
+        Image.Plane plane=frame.getPlanes()[0];
+        if(plane.getRowStride()!=width*2)throw new IOException("Unexpected 200 MP row stride "+plane.getRowStride());
+        OriginalPending p=new OriginalPending();
+        p.metadata=LapisHexaDng.metadata(frame,full,result,orientation);
+        float[] b=result.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL);
+        p.black=b!=null&&b.length==4?(b[0]+b[1]+b[2]+b[3])/4f:64f;
+        p.timestamp=frame.getTimestamp();
+        p.rawFile=new File(job,String.format(java.util.Locale.ROOT,"original200_%02d.tmp",index));
+        long bytes=(long)width*height*2;
+        try(RandomAccessFile io=new RandomAccessFile(p.rawFile,"rw")) {
+            io.setLength(bytes);
+            ByteBuffer copy=io.getChannel().map(FileChannel.MapMode.READ_WRITE,0,bytes);
+            ByteBuffer from=plane.getBuffer().duplicate();from.limit((int)bytes);copy.put(from);
+        }
+        originalPending.add(p);
+    }
+
+    private static void finishOriginals()throws Exception {
+        final int width=16320,height=12240;
+        int n=originalPending.size();
+        // "original200-output": 0 = original DNGs (default), 1 = LK-R merge only, 2 = both. The merge input is each
+        // frame's same-colour 2x2 sums: a 50 MP Quad (2x2-block) mosaic the app merges on its own samples.
+        File outputFile=new File(job,"original200-output");
+        int output=outputFile.isFile()?Integer.parseInt(new String(Files.readAllBytes(outputFile.toPath())).trim()):0;
+        boolean dngs=output!=1||n<2, merge=output>=1&&n>=2;
+        try {
+            if(dngs)loadDngWriter();
+            for(int k=0;k<n;k++) {
+                OriginalPending p=originalPending.get(k);
+                ByteBuffer raw;
+                try(RandomAccessFile io=new RandomAccessFile(p.rawFile,"r")) {
+                    raw=io.getChannel().map(FileChannel.MapMode.READ_ONLY,0,(long)width*height*2).order(ByteOrder.LITTLE_ENDIAN);
+                }
+                if(merge) {
+                    File quad=new File(job,String.format(java.util.Locale.ROOT,"quad50_%02d.bin",k));
+                    writeQuadSums(raw,width,height,quad);
+                    android.system.Os.chown(quad.getPath(),owner,owner);
+                    if(k==0) {
+                        File meta=new File(job,"merge-metadata.json");
+                        LapisHexaDng.writeDevelopMetadata(meta,p.metadata,width/2,height/2,p.black);
+                        android.system.Os.chown(meta.getPath(),owner,owner);
+                    }
+                }
+                if(dngs) {
+                    File dng=new File(job,String.format(java.util.Locale.ROOT,"original200_%02d.dng",k));
+                    LapisHexaDng.writeOriginal(dng,raw,width,height,p.metadata,p.timestamp,p.black,k,n);
+                    android.system.Os.chown(dng.getPath(),owner,owner);
+                }
+                Files.deleteIfExists(p.rawFile.toPath());
+            }
+            report.put("mode","200mp-original").put("originals",dngs?n:0).put("quad50",merge?n:0)
+                .put("width",width).put("height",height).put("cfa","GBRG").put("sourceBlock",4);
+        } finally {
+            for(OriginalPending p:originalPending)Files.deleteIfExists(p.rawFile.toPath());
+        }
+    }
+
+    /** 4x4-block frame -> same-colour 2x2 sums (w/2 x h/2 RAW16, 2x2 Quad blocks, black x4, white 4092). */
+    private static void writeQuadSums(ByteBuffer raw,int width,int height,File out)throws IOException {
+        int ow=width/2,oh=height/2;
+        java.nio.ShortBuffer in=raw.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();
+        short[] r0=new short[width],r1=new short[width],o=new short[ow];
+        try(RandomAccessFile io=new RandomAccessFile(out,"rw")) {
+            long bytes=(long)ow*oh*2;io.setLength(bytes);
+            java.nio.ShortBuffer dst=io.getChannel().map(FileChannel.MapMode.READ_WRITE,0,bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();
+            for(int y=0;y<oh;y++) {
+                in.position(2*y*width);in.get(r0);in.get(r1);
+                for(int x=0;x<ow;x++)o[x]=(short)((r0[2*x]&0xFFFF)+(r0[2*x+1]&0xFFFF)+(r1[2*x]&0xFFFF)+(r1[2*x+1]&0xFFFF));
+                dst.put(o);
+            }
+        }
+    }
+
+    private static void saveBurstFrame(int index,ByteBuffer plane,long timestamp,Map<Long,TotalCaptureResult> results,int width,int height)throws Exception {
+        long bytes=(long)width*height*2;
+        File out=new File(job,String.format(java.util.Locale.ROOT,"burst200_%02d.raw16",index));
+        try(RandomAccessFile io=new RandomAccessFile(out,"rw")) {
+            io.setLength(bytes);
+            ByteBuffer copy=io.getChannel().map(FileChannel.MapMode.READ_WRITE,0,bytes);
+            plane.limit((int)bytes);copy.put(plane);
+        }
+        android.system.Os.chown(out.getPath(),owner,owner);
+        long deadline=SystemClock.elapsedRealtime()+2000;
+        while(!results.containsKey(timestamp)&&SystemClock.elapsedRealtime()<deadline)Thread.sleep(10);
+        TotalCaptureResult r=results.get(timestamp);
+        JSONObject meta=new JSONObject().put("timestamp",timestamp).put("width",width).put("height",height).put("cfa","GBRG").put("block",4);
+        if(r!=null) {
+            meta.put("iso",r.get(CaptureResult.SENSOR_SENSITIVITY)).put("exposureNanos",r.get(CaptureResult.SENSOR_EXPOSURE_TIME));
+            float[] b=r.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL);
+            if(b!=null)meta.put("black",new org.json.JSONArray(b));
+            Integer w=r.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL);if(w!=null)meta.put("white",w);
+            android.hardware.camera2.params.RggbChannelVector g=r.get(CaptureResult.COLOR_CORRECTION_GAINS);
+            if(g!=null)meta.put("wbGains",new org.json.JSONArray(new float[]{g.getRed(),g.getGreenEven(),g.getGreenOdd(),g.getBlue()}));
+            Float fd=r.get(CaptureResult.LENS_FOCUS_DISTANCE);if(fd!=null)meta.put("focus",fd);
+        }
+        File mf=new File(job,String.format(java.util.Locale.ROOT,"burst200_%02d.json",index));
+        Files.write(mf.toPath(),meta.toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        android.system.Os.chown(mf.getPath(),owner,owner);
+    }
+
     /** rawr reduced RAW: optional phase fit, same-colour sums, Quad Detail remosaic.
      * CFA remains Bayer; source DN scale is multiplied by four by summation. */
     private static void finishHexadeca(HexaPending pending)throws Exception {

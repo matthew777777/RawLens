@@ -23,7 +23,7 @@ void main() {
   if (pc.LB == 1 && dloc[pc.K * pc.h * pc.w + o / 2][o & 1] <= 0.5) return;
   float wk = wt[o], y = yv(o);
   if (wk == 0.0 || y >= pc.clip) return;
-  int base = bayerChannel(i, j) * pc.H * pc.W, ns = pc.s * pc.s;
+  int base = dataChannel(i, j) * pc.H * pc.W, ns = pc.s * pc.s;
   ivec2 lo = ivec2(1 << 28), hi = ivec2(-(1 << 28));
   for (int q = 0; q < ns; ++q) {
     ivec2 x0; vec2 f;

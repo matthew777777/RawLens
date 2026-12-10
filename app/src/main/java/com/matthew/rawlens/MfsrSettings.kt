@@ -76,6 +76,8 @@ data class MfsrSettings(
     val lkrNoPrior: Boolean = false,
     /** LK-R: rebuild clipped highlights (lamps, bulbs, sky) from the neighbours' local colour; off keeps the old neutral rule. */
     val lkrHighlightRecovery: Boolean = true,
+    /** LK-R on Quad / 4x4 sensors (in-sensor crop lenses): fit the sensor's own samples instead of a remosaic. */
+    val lkrBlockCfa: Boolean = true,
     val lkrDenoiseStrength: Float = 0.6f,
     /**
      * LK-R: reference = sharpest of the middle three frames instead of the
@@ -144,6 +146,7 @@ data class MfsrSettings(
         "lkr_npu_denoise" to lkrNpuDenoise,
         "lkr_no_prior" to lkrNoPrior,
         "lkr_highlight_rec" to lkrHighlightRecovery,
+        "lkr_block_cfa" to lkrBlockCfa,
         "lkr_denoise_strength" to lkrDenoiseStrength,
         "lkr_middle_reference" to lkrMiddleReference,
         "lkr_zoom" to lkrZoom.name,
@@ -195,6 +198,7 @@ data class MfsrSettings(
             lkrNpuDenoise = false,
             lkrNoPrior = false,
             lkrHighlightRecovery = values["lkr_highlight_rec"] as? Boolean ?: true,
+            lkrBlockCfa = values["lkr_block_cfa"] as? Boolean ?: true,
             lkrDenoiseStrength = ((values["lkr_denoise_strength"] as? Number)?.toFloat() ?: 0.6f).coerceIn(0.1f, 3f),
             lkrMiddleReference = values["lkr_middle_reference"] as? Boolean ?: true,
             // Legacy FULL_2X (zoom and resolution in one value) splits into 1x + full res.

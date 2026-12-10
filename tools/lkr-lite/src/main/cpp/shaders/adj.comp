@@ -79,7 +79,7 @@ void main() {
   // rpow -2 (HDR bracket): far smaller, the short frames' exposure weights are ~0.01-0.03 there.
   if (pc.rpow < 0.0 && yv(int(o)) >= pc.clip) wk = pc.rpow < -1.5 ? 1e-6 : 1e-3;
   if (wk == 0.0 || (pc.mode != 2 && pc.rpow >= 0.0 && yv(int(o)) >= pc.clip)) return;
-  int base = bayerChannel(i, j) * pc.H * pc.W;
+  int base = dataChannel(i, j) * pc.H * pc.W;
   float invn = 1.0 / float(ADJ_S * ADJ_S);
   // s is 1 or 2: keep the taps of up to 4 sub-samples in registers (no arrays: Mali stack).
   ivec2 x0a, x0b, x0c, x0d; vec2 fa, fb, fc, fd;

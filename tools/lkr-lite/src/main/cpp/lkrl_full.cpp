@@ -408,6 +408,22 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
   if (g.y0 < 0) g.y0 += 2;
   g.w = std::min(rw & ~1, (W - g.x0) & ~1);
   g.h = std::min(rh & ~1, (H - g.y0) & ~1);
+  // Block-CFA add-on: tiles start on multiples of the block period, so each tile's block phase relative
+  // to the grid is one constant (dataChannel offsets).
+  int cfa_block = prm.cfa_block;
+  if (cfa_block > 1 && (hdr || holdout)) {
+    std::fprintf(stderr, "block CFA: HDR / holdout merge the Bayer views\n");
+    cfa_block = 1;
+  }
+  if (cfa_block > 1) {
+    const int period = 2 * cfa_block;
+    if ((cfa_block != 2 && cfa_block != 4) || std::any_of(frames.begin(), frames.end(), [](const RawFrame& f) { return !f.original; })) {
+      if (err) *err = "block CFA needs block 2 or 4 and original frames";
+      return false;
+    }
+    g.w -= g.w % period;
+    g.h -= g.h % period;
+  }
   const int s = prm.s;
 
   // 0) Sharpest frame as the reference (moved to index 0; the rest keep order).
@@ -757,7 +773,7 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
   GreenMap gmap;
   {
     static const bool geq = !(std::getenv("LKRL_GEQ") && std::getenv("LKRL_GEQ")[0] == '0');
-    if (geq && !prm.paper_parity) gmap = BuildGreenMap(frames, Grid{ox, oy, (W - ox) & ~1, (H - oy) & ~1}, black, white);
+    if (geq && !prm.paper_parity && cfa_block == 1) gmap = BuildGreenMap(frames, Grid{ox, oy, (W - ox) & ~1, (H - oy) & ~1}, black, white);
   }
   S.ms_coarse = now_ms() - t;   // wall, noise fit included
 
@@ -766,7 +782,7 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
   const PriorFn prior = !prm.solve.no_prior && make_prior ? make_prior(S.a, S.b, S.sigma, wb) : PriorFn();
   // The DCT x-step needs the solved tile (s * tile) to be a multiple of 4.
   const int tile_target = prm.tile > 0 ? prm.tile : (prm.s == 1 ? 416 : 320);
-  const int tile_align = ((prm.solve.dct_prior || prm.solve.dct_fallback) && prm.s == 1) ? 4 : 2;
+  const int tile_align = cfa_block > 1 ? 2 * cfa_block : ((prm.solve.dct_prior || prm.solve.dct_fallback) && prm.s == 1) ? 4 : 2;
   // Overlap is given in output pixels' worth at 1x: at 2x half as many sensor px give the same 32 px solved blend
   // band (2026-12-02). 2x seam bands stay quieter than tile interiors (flat HF 0.89 vs 0.93 at the old width), and
   // the smaller tiles cut 2x crop -10 %, 2x full -8 % (Mac, car burst). LKRL_OV2_FULL=1: old sensor-px overlap.
@@ -774,7 +790,8 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
   const int overlap = (prm.s == 2 && !ov2_full) ? prm.overlap / 2 : prm.overlap;
   const int tile_req = prm.tile > 0 ? tile_target : AutoTileSize(g.w, g.h, prm.s, overlap, tile_align);
   const int tile = std::min({tile_req, g.w, g.h}) & ~(tile_align - 1);
-  const int ov = std::min(overlap, tile / 4) & ~1;
+  const int ov = cfa_block > 1 ? std::min(overlap, tile / 4) / (2 * cfa_block) * (2 * cfa_block)
+                                : std::min(overlap, tile / 4) & ~1;
   const int step = tile - ov;
   auto starts = [&](int len) {
     std::vector<int> v;
@@ -785,8 +802,13 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
   };
   const std::vector<int> xs = starts(g.w), ys = starts(g.h);
   const int GW = s * g.w, GH = s * g.h;
-  *out_w = s * rw;
-  *out_h = s * rh;
+  const int od = prm.out_div == 2 ? 2 : 1;
+  if (od == 2 && (holdout || std::getenv("LKR_DEBUG_MAPS"))) {
+    if (err) *err = "out_div 2 has no holdout / debug maps";
+    return false;
+  }
+  *out_w = s * rw / od;
+  *out_h = s * rh / od;
   // A caller-owned output (the app hands this straight to Java) avoids a final full-image copy.
   float* const rgb = prm.out_alloc ? prm.out_alloc(*out_w, *out_h) : nullptr;
   if (rgb) rgb_out->clear(); else rgb_out->assign(size_t(*out_w) * *out_h * 3, 0.0f);
@@ -939,6 +961,17 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
     gpus.push_back(own.back().get());
   }
   S.workers = int(gpus.size());
+  // LKRL_BLOCK_VIEW_DATA=1 (research A/B): the solve fits the remosaiced Bayer view instead of the originals.
+  static const bool view_data = std::getenv("LKRL_BLOCK_VIEW_DATA") && std::atoi(std::getenv("LKRL_BLOCK_VIEW_DATA")) != 0;
+  if (cfa_block > 1 && !view_data) {
+    // Block phase at the grid origin: rows / columns since the nearest red block (red at Bayer cell ox, oy).
+    const int period = 2 * cfa_block, sh = cfa_block == 4 ? 2 : 1;
+    const int dx = ((g.x0 - ox * cfa_block) % period + period) % period;
+    const int dy = ((g.y0 - oy * cfa_block) % period + period) % period;
+    for (Gpu* wg : gpus) wg->setCfaBlock(sh, dx, dy);
+  }
+  // Every exit restores Bayer pipelines on the caller's Gpu.
+  struct CfaReset { Gpu* g; ~CfaReset() { g->setCfaBlock(0, 0, 0); } } cfa_reset{gpu};
   S.ms_setup = now_ms() - t_setup;
   std::atomic<size_t> next{0};
   std::mutex mu;
@@ -1477,6 +1510,14 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
       const double ts = now_ms();
       InFlight now_t;
       now_t.ji = ji;
+      std::vector<float> view_ref;
+      if (cfa_block > 1) {
+        // The fit sees only the sensor's own samples; the Bayer view stays as the start image.
+        view_ref.assign(tf.begin(), tf.begin() + size_t(n) * n);
+        if (!view_data)
+          for (int k = 0; k < K; ++k) LoadTile(*frames[size_t(k)].original, g, gx, gy, n, n, black, white, tf.data() + size_t(k) * n * n);
+        spt.start_ref = view_ref.data();
+      }
       now_t.ok = solver.solveBegin(tf.data(), K, n, n, p.data(), spt, prior, &now_t.pend);
       now_t.solve_ms = now_ms() - ts;
       now_t.prep_ms = cur.prep_ms; now_t.load_ms = cur.load_ms;

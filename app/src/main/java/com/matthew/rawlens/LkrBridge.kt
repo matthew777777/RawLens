@@ -94,6 +94,14 @@ internal object LkrBridge {
      */
     @JvmStatic external fun nativeSetExposures(exposures: FloatArray?)
 
+    /**
+     * Block-CFA merge for the NEXT merge on this thread: [block] 2 (Quad) / 4 (4x4) and, per frame in merge
+     * order, a direct buffer with the sensor's own samples laid out and packed like the frames that merge
+     * gets (which are then Bayer views of them). The fit reads only the originals; alignment, noise and the
+     * start image use the views. block 1 / null = off. Keep the buffers alive until that merge returns.
+     */
+    @JvmStatic external fun nativeSetCfaBlock(block: Int, originals: Array<java.nio.ByteBuffer>?)
+
     /** LR tile edge the merge uses for a [w] x [h] frame at [scale] (LK-R HDR Auto: smallest clipped area). */
     @JvmStatic external fun nativeAutoTileSize(w: Int, h: Int, scale: Int): Int
 
