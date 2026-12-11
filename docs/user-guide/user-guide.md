@@ -16,7 +16,7 @@ Microphone permission is requested for video sound. Denying it allows silent rec
 
 ## 2. Viewfinder and quick controls
 
-Use the mode control to select AUTO, PROGRAM, ZSL or MANUAL. Lens buttons switch cameras; only selected lenses appear. The capture-format control chooses which files to save. The preview control chooses how the screen displays the image. Changing the preview does not change the saved file format.
+Use the Photo / Video / Night switcher to pick what you shoot, and the mode wheel to select AUTO, PROGRAM, S, ZSL or MANUAL. The crop button frames the lens as 28, 35, 40, 50 or 75 mm; JPEG and JPEG XL are cropped, DNGs keep the whole sensor. Lens buttons switch cameras; only selected lenses appear. The capture-format control chooses which files to save. The preview control chooses how the screen displays the image. Changing the preview does not change the saved file format.
 
 Tap the ISO, shutter, white-balance or focus chip to open its controls. The quick panel has three tabs: Merge (multi-frame and HDR), Capture and Monitor. Tap the format label or FORMAT tile to change what is saved; hold it to switch between JPEG and JXL. Some controls are unavailable during a save, a recording or on cameras without the required hardware capability.
 
@@ -32,8 +32,10 @@ Grid, level, timer, torch and OIS controls help with framing and capture. Tap GR
 |---|---|---|
 | AUTO | The camera chooses exposure. EV adjusts exposure compensation. | Everyday photos and a starting point on an unfamiliar lens. |
 | PROGRAM | RawLens meters RAW and balances shutter speed against ISO using a per-lens profile. | Control over motion blur, noise and highlights without setting both axes manually. |
+| S | Shutter priority: you set the shutter, RawLens picks ISO. | Freezing or blurring motion. |
 | ZSL | Keeps recent RAW frames ready before the shutter press. | Catching a moment or feeding a burst merge. |
 | MANUAL | You set ISO and shutter speed. | Consistent exposure, tripod work or deliberate motion rendering. |
+| Night | Measures motion and picks the longest shutter that stays sharp, then merges the burst. | Low light without a tripod. |
 
 ### PROGRAM controls
 
@@ -73,10 +75,11 @@ Open **Settings → Photo** for output format and the shared RAW development loo
 | Highlight reconstruction | Attempts to reconstruct clipped colour before demosaic; it cannot recover every fully clipped highlight. |
 | False-color suppression | Reduces colour speckles and moiré using colour-difference cleanup. |
 | Purple defringe | Reduces purple/magenta fringes at high-contrast edges. |
-| AgX look and adjustments | Choose the supplied look and adjust contrast, saturation, purity, hue preservation, highlight/shadow range and gamut compression. |
+| Tone mapper and look | Sigmoid (default), AgX (Base / Punchy), ACES 2.0 or OpenDRT, with contrast, saturation, highlight and shadow controls. |
+| Frames and info cards | Optional border or info card with the capture details on JPEG and JPEG XL. |
 | Adaptive development exposure | Adjusts development brightness from scene statistics. Separate PROGRAM strength controls how much adaptation it receives. |
 
-Headroom, sky protection and shoulder controls shape how bright areas enter the tone mapping. **Reset official AgX Base** restores the supplied base settings.
+Headroom, sky protection and shoulder controls shape how bright areas enter the tone mapping.
 
 Photo look adjustments affect developed files. DNG compression and calibration are separate controls under General.
 
@@ -86,7 +89,7 @@ On supported Redmi Note 15 Pro 5G hardware, Photo may show **Redmi sensor modes*
 
 ## 5. ZSL and burst capture
 
-Open **Settings → Burst** to enable **RAW zero shutter lag** and set the shared burst/merge frame count. The default is **16**; the selectable range is 1–59. Device buffer capacity, RAW resolution and the chosen capture method can reduce the usable count. Larger buffers consume more memory, and very long exposures slow the available history.
+Open **Settings → Burst & ZSL** to enable **RAW zero shutter lag** and set the shared burst/merge frame count. The default is **16**; the selectable range is 1–59. Device buffer capacity, RAW resolution and the chosen capture method can reduce the usable count. Larger buffers consume more memory, and very long exposures slow the available history.
 
 ZSL buffers full-resolution RAW with matching capture metadata. Wait for an active/ready status before relying on pre-shutter frames. A warming status means the buffer is filling; unavailable/fallback means ordinary capture is being used. The camera can also fall back when a stream configuration is refused.
 
@@ -100,24 +103,27 @@ Enable **Save ZSL bursts to .craw for offline merge** to stage a take as `IMG_<t
 
 ## 6. Merge settings
 
-Use the **MFSR**, **LK-R** or **HDR+** quick control to choose a merge, then configure it under **Settings → Merge**. AUTO, PROGRAM and MANUAL capture fresh frames after the shutter; ZSL uses buffered frames, with top-up/reference behavior where enabled. Flash capture uses its supported single-frame path.
+Use the **MFSR**, **LK-R** or **HDR+** quick control to choose a merge, then configure it under **Settings → Multi-frame**. AUTO, PROGRAM and MANUAL capture fresh frames after the shutter; ZSL uses buffered frames, with top-up/reference behavior where enabled. Flash capture uses its supported single-frame path.
 
 Keep the camera steady while frames are being collected. More frames can reduce noise but extend processing and do not guarantee more detail when the subject is moving.
 
 ### MFSR
 
-MFSR means Multi-Frame Super-Resolution and uses kernel-based burst reconstruction. Choose **KernelNet** or **Wronski** reconstruction kernels. **S.3 artefact rejection** helps reject inconsistent high-frequency detail. **Zipper fix (colour-difference merge)** targets coloured edge patterns. **Learned noise model** controls the noise-model option used by the engine.
+MFSR (SABRE 2.0) means Multi-Frame Super-Resolution and uses kernel-based burst reconstruction. **Learned merge kernels** (KernelNet) is on by default; turn it off for Wronski's kernels. **Zipper artefact correction** and **Rexturation detail at 1×** refine edges and detail; **Green fit at 1×** is on by default; **Green fit at 2×** adds detail at 2× for some extra time. **S.3 artefact rejection** rejects inconsistent high-frequency detail, and **Learned noise model** controls the noise model used by the engine. When memory is low, optional stages are skipped instead of refusing the merge.
 
 ### LK-R
 
 LK-R uses Lucas–Kanade alignment and reconstruction. Its viewfinder zoom control cycles **1×, 1.5× and 2×**. The separate resolution button selects sensor-size or 2× reconstruction output and displays the resulting megapixel count. Zoom controls framing; resolution controls output dimensions.
 
-The Merge tab provides:
+The LK-R section provides:
 
-- **LK-R: Network:** colour-only cleanup after merging. Defaults on when an NPU is detected and off otherwise; saved choices are preserved. The GPU fallback adds processing time.
-- **LK-R shadow luma denoise:** optional additional shadow cleanup; off by default.
-- **LK-R reference: middle of the burst:** on by default, collects around the shutter press and chooses a reference near the middle. Turning it off uses pre-press frames and a recent reference.
-- **Show LK-R Lab (expert tuning):** exposes advanced reconstruction settings. These apply to subsequent live and offline LK-R merges. Use **Reset LK-R Lab to defaults** to remove overrides.
+- **Denoise strength:** one slider (default 0.6) for the learned denoiser inside the merge. It follows the measured noise and runs on the NPU on MediaTek and Snapdragon phones, otherwise on the GPU.
+- **Rebuild blown highlights:** rebuilds a clipped colour channel from the ones that still hold detail.
+- **Quad sensor: merge original samples:** on Quad and 4×4 sensors, merges the original samples instead of the phone's remosaic.
+- **Merge 50 MP photos:** full-size bursts queue and merge in the background, so you can keep shooting. Off takes one photo instead.
+- **Exposure bracketing (HDR):** Auto, On or Off (default Off). Adds short frames to keep bright lights.
+- **Burst around shutter press:** on by default; collects around the shutter press and picks a reference near the middle.
+- **Show expert tuning (LK-R Lab):** advanced settings for later live and offline merges. **Reset LK-R Lab to defaults** removes overrides.
 
 The app and desktop launcher share the LK-R Lite engine under `tools/lkr-lite`.
 
@@ -129,7 +135,7 @@ HDR+ burst merging and HDR exposure bracketing are separate features.
 
 ## 7. Offline Merges
 
-1. Open **Settings → Burst → Open merges**.
+1. Open **Settings → Burst & ZSL → Open merges**.
 2. Select a staged burst. Ordinary RAW Video recordings are excluded from this list.
 3. Choose **MFSR**, **LK-R** or **HDR+**, then the available zoom and source-frame options.
 4. Choose DNG, developed output, or both. JPEG is the initial output choice; choose JPEG or JXL as the developed format and set its quality.
@@ -141,17 +147,17 @@ HDR+ burst merging and HDR exposure bracketing are separate features.
 
 Under **Settings → Exposure**, HDR bracketing offers ±2 EV or ±4 EV sequences. Save a merged DNG or choose to keep all three brackets separately. Sequential trio uses 0 / −2 / 0 EV to combine repeated base exposures with a highlight-protecting frame.
 
-**Experimental two-exposure RAW HDR** is a separate, camera-0-only option. Sequential captures can show motion differences; use a steady scene. **Debug → Save debug HDR frames** retains extra source/output files for investigation and uses additional storage.
+**Experimental two-exposure RAW HDR** is a separate, camera-0-only option. Sequential captures can show motion differences; use a steady scene. **Advanced → Save debug HDR frames** retains extra source/output files for investigation and uses additional storage.
 
 ## 9. Denoise and capture sharpening
 
-Open **Settings → Denoise**.
+Open **Settings → Noise & detail**.
 
 **Capture sharpening** restores detail in developed photos. Choose its strength preset here; it does not sharpen the saved sensor DNG.
 
-**RAW denoise** cleans the RAW before demosaicing in JPEG and JPEG XL photos. Strength is automatic, from the noise measured in each photo. **Remove** picks luma and chroma, luma only (fastest, leaves colour noise in) or chroma only (keeps the grain). The Luma and Chroma sliders scale each part, and Texture sets how much fine grain and detail stays. Merged photos and DNGs are not changed.
+**RAW denoise** cleans the RAW before demosaicing in JPEG and JPEG XL photos. **Denoiser** picks Classic or Classic v1 (keeps a film grain). Strength is automatic, from the noise measured in each photo. **Remove** picks luma and chroma, luma only (fastest, leaves colour noise in) or chroma only (keeps the grain). The Luma and Chroma sliders scale each part, and Texture sets how much fine grain and detail stays. Merged photos and DNGs are not changed.
 
-LK-R sliding DCT and RAW Video DCT have separate switches. Changing photo RAW denoise settings does not enable them.
+LK-R denoise strength and RAW Video DCT have separate controls. Changing photo RAW denoise settings does not enable them.
 
 ## 10. Video recording
 
@@ -161,14 +167,14 @@ Choose your recording folder and format before starting. Changes marked for the 
 
 ### Encoded Video
 
-Encoded Video writes **10-bit HEVC MP4**. Choose output profile, frame rate, resolution, crop and demosaic:
+Encoded Video writes MP4 as **HEVC** (8- or 10-bit; Master doubles the bitrate) or **H.264**, or **APV 4:2:2 10-bit** (Android 16+ also offers the Android APV encoder). Choose output profile, frame rate, resolution, crop and demosaic:
 
 - **Rec.709:** conventional developed video.
 - **ACES fitted:** a baked filmic approximation in Rec.709, suitable for normal viewing; it is not ACES scene data.
 - **S-Log3:** S-Gamut3.Cine / S-Log3 for grading. Interpret the recording as video/limited range.
 - **HLG:** HDR output for a compatible editing and display workflow.
 
-**MHC** is the default demosaic. **Super pixel** reduces processing and detail by combining each Bayer quad. Digital gain brightens the encoded image without changing sensor exposure. Rec.709, ACES and HLG takes also follow the automatic brightness you see in the viewfinder; S-Log3 and takes with manual ISO or shutter are recorded as shot, and **Lock exposure** holds the brightness from the start of the take. Saturation and vibrance adjust colour; these grading controls can change during a take.
+**DualGreen** is the default demosaic: edge-aware, with an optional colour-moiré guard. **MHC** is the previous one; **Super pixel** reduces processing and detail by combining each Bayer quad. Digital gain brightens the encoded image without changing sensor exposure. Rec.709, ACES and HLG takes also follow the automatic brightness you see in the viewfinder; S-Log3 and takes with manual ISO or shutter are recorded as shot, and **Lock exposure** holds the brightness from the start of the take. Brilliance, saturation and vibrance adjust the grade; these grading controls can change during a take.
 
 ### LUT monitoring and baking
 
@@ -241,7 +247,7 @@ Photos normally appear under `DCIM/RawLens`. Burst sidecars use the granted phot
 | ZSL is warming or falls back | Wait for fresh frames; reduce buffer depth or RAW resolution if the device cannot sustain the stream. |
 | Exposure seems held | Check MANUAL, PROGRAM axis locks, ETTR and video record locks. |
 | Preview is black | Wake a sleeping recording preview; otherwise check exposure, light and camera status. |
-| RAW and developed previews look different | Check preview mode, white balance, AgX/adaptive exposure and whether ISP preview is active. |
+| RAW and developed previews look different | Check preview mode, white balance, tone mapper / adaptive exposure and whether ISP preview is active. |
 | Merge ghosts or loses detail | Try less subject motion, fewer frames, HDR+ auto strength or reset LK-R Lab overrides. |
 | Recording drops frames | Reduce resolution/frame rate or processing load, check free space and the destination, and let an overheated device cool. |
 | No audio | Check Video sound, microphone permission and microphone availability. |

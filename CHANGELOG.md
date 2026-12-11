@@ -4,6 +4,56 @@
 
 Notable changes to RawLens are documented here. The project follows [Semantic Versioning](https://semver.org/) for public releases.
 
+## [2.4.69] - Unreleased
+
+Draft: [release notes](docs/releases/2.4.69-draft.md).
+
+- Night mode on the Photo / Video / Night switcher; learned exposure and white balance.
+- CRAW Dense (codec 5), CRAW Auto (default) and CRAW Live VL (codec 6, visually lossless).
+- LK-R merges original Quad / 4×4 samples; background 50 MP merges; crop mode 28–75 mm.
+- Encoded Video on its own GPU device with faster start; viewfinder guides, frames and info cards.
+- Fixes: OPPO / OnePlus DNGs, DNG noise profile and preview, vignetting maps scaled below 1.
+
+## [2.4.67] - 2026-12-06
+
+- Learned LK-R: in-loop UNet (NPU or GPU) with one Denoise strength slider and learned rejection.
+- SABRE 2.0 (MFSR) with KernelNet merge kernels, zipper gate, optional 2× green fit, lower memory.
+- DualGreen Encoded Video demosaic by default; true 4:2:2 APV, H.264, 8/10-bit HEVC and HEVC Master.
+
+## [2.4.66] - 2026-12-04
+
+- LK-R HDR brackets −3 / −6 EV for lamps (HDR now Off by default); local HDR highlight compression.
+- Auto white balance taste, calmer gestures and single-state rulers.
+- APV through the Android encoder; viewfinder priority over merges; F-Droid BGU viewfinder and ACES.
+
+## [2.4.65] - 2026-12-03
+
+- Sharper LK-R alignment, Night mode, APV video and photo binning.
+
+## [2.4.64] - 2026-11-29
+
+- Cleaner burst detail, shutter priority (S) and more export options.
+
+## [2.4.58] - 2026-11-26
+
+- LK-R next generation, MFSR "SABRE 2.0" Vulkan port, faster HDR+ and JPEG, CFA DCT denoiser.
+
+## [2.4.20] - 2026-11-21
+
+- LK-R HDR and highlight reconstruction, OpenDRT tone mapper, digital gain past maximum ISO.
+
+## [2.4.9] - 2026-11-19
+
+- Photo tone controls and RAW preview improvements.
+
+## [2.4.5] - 2026-11-18
+
+- LK-R learned colour network on NPU phones, B&W photosite mode, ACES 2.0 tone mapper.
+
+## [2.3.94] - 2026-11-17
+
+- Sigmoid is the default tone mapper; LK-R Lite, MFSR improvements and a DNG development queue.
+
 ## [2.3.43] - 2026-11-15
 
 Changes since the previous published release, **2.2.86**. See the

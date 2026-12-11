@@ -4,7 +4,7 @@ See the [README](../README.md) for a quick start and [current repository state](
 
 ## Requirements
 
-- Android 11 or newer (API 30+; GPU video record needs Android 13+ for half-float buffers)
+- Android 10 or newer (minSdk 29; GPU video record needs Android 13+ for half-float buffers, the Android APV encoder Android 16+)
 - A Camera2 camera advertising `REQUEST_AVAILABLE_CAPABILITIES_RAW`
 - JDK 27 for the pinned Gradle daemon (the project compiles to Java 21), Android SDK 37 (compileSdk 37, targetSdk 35), NDK 27.0.12077973, CMake 3.22.1
 - Gradle 9.8.2 (wrapper), AGP 9.4.1, Kotlin 2.4.21
@@ -70,7 +70,7 @@ Other host tools (shader builders, parity oracles, DNG and LUT checks) are liste
 
 `MainActivity` owns the viewfinder UI and persisted preferences; the settings pages (`Settings*Tab`, `PhotoSettingsTab`), quick/manual controls, overlays and lens discovery are split into separate files. `RawCameraController` owns Camera2 capture and delegates to focused units: `SessionLadder` (session/stream fallback), `FramePairing`, `ZslStreamHealth` / `RawZslBuffer`, `StillChain`, save jobs (`RawFrameSaveJob`, `HdrBracketSaveJob`, `ZslMergeSaveJobs`), `TouchFocus`, and the `ProgramAeLoop` / `EttrLoop` exposure loops.
 
-`RawDevelopmentCoordinator` performs normalized RAW validation, highlight reconstruction, corrected pre-demosaic processing, adaptive exposure analysis, demosaicing, and development; `Gles31JpegOutputProcessor` / `Gles31JxlOutputProcessor` apply AgX and optional Ultra HDR gain maps. Merges live in `HdrPlusMerge`, `MfsrMerge`, `LkrMerge`, `HdrSeqMerge` and `BurstMergeRunner`. `DngSaver` combines each selected `RAW_SENSOR` image with its frozen capture metadata and streams to Android DngCreator or TinyDNG; `TinyDngImageWriter` also serializes merged, linear RGB and float-CFA output. Video is recorded by `RawVideoRecorder` (`.craw` via `CrawWriter`) and `EncodedVideoRecorder` (Vulkan record shaders, optional 3D LUT). All sources are under `app/src/main/java/com/matthew/rawlens`; native code is under `app/src/main/cpp`.
+`RawDevelopmentCoordinator` performs normalized RAW validation, highlight reconstruction, corrected pre-demosaic processing, adaptive exposure analysis, demosaicing, and development; `Gles31JpegOutputProcessor` / `Gles31JxlOutputProcessor` apply AgX and optional Ultra HDR gain maps. Merges live in `HdrPlusMerge`, `MfsrMerge` (SABRE 2.0, learned KernelNet kernels), `LkrMerge` (LK-R Lite with the learned UNet and rejection network), `HdrSeqMerge` and `BurstMergeRunner`; full-size LK-R bursts can be queued to storage and merged in the background. Night stills follow `NightExposure`; `AwbNet` and `SceneExposureModel` supply learned white balance and exposure. `DngSaver` combines each selected `RAW_SENSOR` image with its frozen capture metadata and streams to Android DngCreator or TinyDNG; `TinyDngImageWriter` also serializes merged, linear RGB and float-CFA output. Video is recorded by `RawVideoRecorder` (`.craw` via `CrawWriter`; `CrawNoiseTracker` measures noise for CRAW Live VL) and `EncodedVideoRecorder` (own Vulkan device, DualGreen / MHC / Super pixel demosaic, optional 3D LUT; HEVC, H.264 or APV through `ApvVideoEncoder`). All sources are under `app/src/main/java/com/matthew/rawlens`; native code is under `app/src/main/cpp`.
 
 ## License and acknowledgements
 

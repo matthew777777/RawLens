@@ -1,45 +1,46 @@
 # Current repository state
 
-This overview describes the source on `main` (named `refactor/2.0` until 2026-12-10) reviewed on 2026-11-18.
-The generated app version belongs in `app/version.properties`, release metadata
+This overview describes the source on `main` reviewed against the code on 2026-12-11
+(version 2.4.69 in progress). The generated app version belongs in `app/version.properties`, release metadata
 and tags. It is intentionally not repeated in the README.
 
 ## App behavior
 
-- Camera2 RAW capture, PROGRAM / ETTR / manual exposure, DNG, JPEG, JPEG XL and
-  Ultra HDR development remain supported, subject to camera capabilities.
-- **MFSR** defaults to the Jamy-L-derived Wronski kernel merge with RawLens
-  improvements at native resolution or full-frame 2×. Independent widths use
-  0.85× detail and 1.30× flat-region denoise, with grain retention at 0.50
-  and capture sharpening off. Green detail is interpolated directly from
-  measured Bayer samples, with directional interpolation near strong axial
-  edges. Experimental two-band reconstruction is opt-in.
-  **LK-R** uses `LkrMerge` and `tools/lkr-lite` (LK-R Lite; it replaced `tools/lkr-pipeline` on 2026-11-14). HDR+ remains a separate option.
-  Internal MFSR/LKR identifiers remain unchanged. Earlier releases used the display names KB-SR / LK-SR.
-- B&W capture offers Off, Detail and Clean, with Clean as the default; legacy
-  Auto preferences migrate to Clean. ACES 2.0 joins Basic, AgX and Sigmoid.
-- LK-R uses a colour-only learned network by default when an NPU is detected;
-  saved choices remain authoritative. Without an NPU it defaults off.
+- Camera2 RAW capture from Android 10 (minSdk 29). The mode wheel offers AUTO,
+  PROGRAM, shutter priority (S), ZSL and MANUAL (`CaptureExposureMode`); the
+  Photo / Video / Night switcher adds **Night**, which meters with its own
+  profile and splits stills on a Night Sight style schedule (`NightExposure`).
+- Exposure brightness comes from a small learned model (`SceneExposureModel`);
+  `AwbNet` replaces the white-balance fallback when a lens reports no AWB, and an
+  auto white balance taste (warmth, tint, keep warm light) applies on top.
+- Photo output: DNG, JPEG, JPEG XL and Ultra HDR. Tone mappers are Sigmoid
+  (default), AgX (Base / Punchy), ACES 2.0 and OpenDRT (`PhotoToneMapper`);
+  still demosaic is AMaZE (default) or RCD. B&W offers Off, Clean and Detail.
+  Crop mode frames a lens as 28–75 mm (`OutputCrop`); JPEG / JXL are cropped,
+  DNGs keep the full sensor with DefaultCrop. Frames and info cards are optional.
+- **MFSR** (SABRE 2.0, `MfsrMerge`) uses learned KernelNet merge kernels by
+  default, with zipper correction, Rexturation and green fit at 1×, optional green fit at
+  2×, S.3 rejection and a learned noise model; buffers are half precision and
+  optional stages are dropped when memory is low. AlignNet is built in but off.
+- **LK-R** (`LkrMerge`, `tools/lkr-lite`) runs a learned UNet inside the
+  reconstruction loop (NPU on MediaTek / Snapdragon via LiteRT / QNN, else GPU)
+  with one Denoise strength slider, a learned rejection network, highlight rebuild,
+  Quad / 4×4 original-sample merges, optional exposure bracketing (HDR, Off by
+  default) and full-size 50 MP merges that queue to storage and run in the
+  background. HDR+ remains a separate option with Auto strength.
 - The default ZSL buffer is 16 frames (`MainActivity.DEFAULT_RAW_ZSL_FRAME_COUNT`).
-  Saved preferences, available reader capacity and mode-specific limits still apply.
-- Settings has General, Photo, Video, Exposure, Burst, Merge, Denoise, Lenses,
-  Debug and About pages (`SettingsDialog`). Camera capture pauses behind Settings.
-- Offline Merges starts with JPEG output and offers JPEG / JPEG XL quality
-  controls, burst sharing and MFSR / LK-R / HDR+ (`MergesActivity`). Staged burst
-  loading preserves device orientation (`OfflineBurstFrame`). LK-R output
-  resolution and viewfinder zoom are independent controls.
-- RAW development includes revised histogram-posterior white-balance fallback,
-  two-radius chroma cleanup and lens-shading transport for root RAW / merged DNGs.
-- **Always use ISP viewfinder** is available under General → Viewfinder, including
-  for full-resolution capture on compatible cameras. The separate merge-only
-  ISP option was removed. ISP appearance can differ from the saved RAW develop.
-- RAW Video uses `.craw`, with optional temporal DCT denoise. Encoded Video uses
-  MHC or Super pixel demosaic, offers saturation/vibrance controls and retains
-  the selected demosaic through session fallbacks. Video RCD was removed;
-  still-photo RCD remains available.
-- Gyro stabilization v2 implements L1 camera-path smoothing and self-calibration.
-  Device-specific quality and calibration remain dependent on the available motion
-  and image data; research plans also contain proposals beyond implemented work.
+- Settings is a page list (`SettingsDialog`): Photo, Video, Exposure, Multi-frame,
+  Noise & detail, Burst & ZSL, Lenses, General, Advanced and About. RAW denoise
+  offers Classic and Classic v1 (film grain) GPU engines with automatic strength.
+- Vignetting (lens shading) has a 0–150 % strength, per-lens pre-shaded
+  detection, and maps scaled below 1 are rescaled instead of dropped.
+- RAW Video uses `.craw`: CRAW Auto (default) picks Dense (codec 5) or Live
+  (codec 3) per take; CRAW Live VL (codec 6) rounds by noise measured during the
+  take (`CrawNoiseTracker`). Encoded Video records HEVC 8/10-bit, H.264 or APV
+  4:2:2 10-bit on its own Vulkan device, with DualGreen demosaic by default (MHC
+  and Super pixel remain) and Rec.709, S-Log3, HLG and ACES profiles.
+- Gyro stabilization v2 implements L1 camera-path smoothing and self-calibration;
+  `.craw` takes also get a Gyroflow `.gcsv`.
 
 ## Desktop and research tools
 
