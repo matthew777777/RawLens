@@ -271,6 +271,7 @@ class RawCameraController(
     @Volatile private var outputCropCache: Pair<String?, Float>? = null
     private var outputCropRecorded: Pair<String?, Float>? = null
     private var shadingLensRecorded: Pair<String?, String?>? = null
+    private var shadingMapLogged: Pair<String?, Int?>? = null
 
     private fun vendorKeys(cameraId: String?): VendorKeyProfile = vendorKeysByKey(settingsKey(cameraId))
 
@@ -7556,6 +7557,14 @@ class RawCameraController(
                     if (shadingLens != shadingLensRecorded) {
                         shadingLensRecorded = shadingLens
                         shadingLens.first?.let { LensShadingAuto.record(it, ts, shadingLens.second ?: it) }
+                    }
+                    // Once per lens and AE mode: which vignetting map this camera really returns.
+                    val mapState = shadingLens.second to sensor(CaptureResult.CONTROL_AE_MODE)
+                    if (mapState != shadingMapLogged) sensor(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP)?.let { map ->
+                        shadingMapLogged = mapState
+                        LensShadingAuto.logMap("preview", shadingLens.second ?: "?", map, "mode=$captureExposureMode " +
+                            "ae=${mapState.second} iso=$iso ns=$shutter " +
+                            "dynamicBlack=${sensor(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)?.joinToString()}")
                     }
                     // Crop mode: frames from here on are saved as framed now.
                     val crop = selectedCameraId to (if (photoControlsBeforeVideo == null) outputCropFactor() else 1f)
