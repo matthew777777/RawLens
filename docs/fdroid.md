@@ -12,11 +12,12 @@ The F-Droid build is the `fdroid` product flavor (dimension `distribution`;
 `github` is the default flavor). `./gradlew :app:assembleFdroidRelease`
 produces a **source-only** build:
 
-- The vendored `libncnn.a` / `libglslang.a` archives are ignored
-  (`-DRAWLENS_PREBUILT_NATIVE=OFF`, set by the flavor); `ncnnMl` is compiled
-  against upstream ncnn built from the pinned source archive (CPU-only, same
-  pin as the desktop host build). AI denoise, FlowNet alignment, and the
-  KernelNet MFSR kernel all run — on CPU instead of GPU.
+- The Halide `.a` archives and other prebuilt native code are not used
+  (`-DRAWLENS_PREBUILT_NATIVE=OFF`, set by the flavor). ncnn is no longer part
+  of RawLens.
+- LiteRT (the LK-R UNet on the NPU) and the Hexagon QNN downloader are
+  `github`-only dependencies (`githubImplementation`, `src/githubqnn`), so the
+  F-Droid build contains no Google AI Edge libraries.
 - JPEG XL is built from the `third_party/libjxl` git submodule (libjxl
   v0.12.0, BSD-3-Clause), so the recipe needs `submodules: true`; no
   configure-time download is involved.
@@ -36,12 +37,12 @@ produces a **source-only** build:
   tagged release, and disables ABI splits, so exactly one universal APK lands
   in `app/build/outputs/apk/fdroid/release/` (fdroidserver rejects more).
 - Only `arm64-v8a` + `armeabi-v7a` are packaged; the x86/x86_64 emulator
-  ABIs (and their ~18MB-per-ABI from-source ncnn) stay local-only.
+  ABIs stay local-only.
 
-Everything else — capture, DNG/JPEG/JPEG XL output, HDR+, MFSR, wavelet
-denoise, RAW and Encoded Video video — is identical to the GitHub build. The only
+Everything else (capture, DNG / JPEG / JPEG XL output, HDR+, MFSR, RAW
+denoise, RAW and Encoded Video) is the same as the GitHub build. The only
 build-time downloads are Maven Central / Google Maven artifacts and the
-pinned libjpeg-turbo + ncnn source tarballs (SHA-256 verified in CMake).
+pinned libjpeg-turbo source tarball (SHA-256 verified in CMake).
 
 ## Pre-submission checklist
 
@@ -50,7 +51,7 @@ pinned libjpeg-turbo + ncnn source tarballs (SHA-256 verified in CMake).
 2. Make sure the tagged tree builds from a clean clone with submodules (clone to /tmp and run
    the command above).
 3. Tag the release with a plain version tag matching `VERSION_NAME`, e.g.
-   `2.0.2` (the in-app updater and F-Droid auto-update both expect this
+   `2.4.69` (the in-app updater and F-Droid auto-update both expect this
    scheme; never reuse or move a tag after pushing).
 4. Push the tag. `UpdateCheckMode: Tags` picks up future releases
    automatically once the metadata below is merged.
@@ -59,16 +60,16 @@ pinned libjpeg-turbo + ncnn source tarballs (SHA-256 verified in CMake).
    them on the listing page). Also add a per-release changelog file
    `fastlane/metadata/android/en-US/changelogs/<VERSION_CODE>.txt` — the
    filename must equal the tagged `VERSION_CODE`.
-6. The `56 MB` of ncnn model weights in `app/src/main/assets/models/` ships
-   unused in F-Droid builds (dead weight, harmless). A future optimization is
-   `rm: app/src/main/assets/models` in the recipe after verifying every model
-   load path tolerates missing files.
-
 ## fdroiddata recipe
 
 File: `metadata/com.matthew.rawlens.yml` in a fork of
 `https://gitlab.com/fdroid/fdroiddata`. `commit` is the full hash the
-release tag points to (`git rev-list -n 1 2.0.2`):
+release tag points to on GitHub (`git ls-remote --tags origin 2.4.69`; never
+the local tag). This is the recipe in the open merge request
+[!60393](https://gitlab.com/fdroid/fdroiddata/-/merge_requests/60393)
+(2.4.69, still waiting for review). `Binaries:` and
+`AllowedAPKSigningKeys:` are added back after the signed reference APK is
+uploaded (see the last section):
 
 ```yaml
 Categories:
@@ -85,9 +86,9 @@ RepoType: git
 Repo: https://github.com/matthew777777/RawLens.git
 
 Builds:
-  - versionName: 2.0.2
-    versionCode: 2002
-    commit: <full-hash>
+  - versionName: 2.4.69
+    versionCode: 2469
+    commit: 4573dae51c493952c29f5b1179714c912b662f74
     timeout: 10800
     subdir: app
     submodules: true
@@ -95,28 +96,19 @@ Builds:
       - fdroid
     scanignore:
       - app/src/main/assets/models
-      - tools/sr-pipeline/src/main/resources/kernelnet/kernelnet_aniso_v2_2_params.ncnn.bin
+      - tools/lkr-lite/src/main/resources/prior
     scandelete:
-      - app/src/main/cpp/ncnn
-      - app/src/main/cpp/halide/filters
-      - python/rawnind-train
-      - tools/rcd-baseline
-      - app/src/androidTest/assets/amaze_reference.bin
-      - app/src/test/resources/opposed-opencl-reference.bin
-      - third_party/libjxl/testdata
-      - third_party/libjxl/tools/scripts/test_cost-armhf.zip
-      - third_party/libjxl/tools/scripts/test_cost-i386.zip
-      - third_party/libjxl/tools/scripts/test_cost-x64.zip
-      - third_party/libjxl/third_party/brotli/java
-      - third_party/libjxl/third_party/brotli/js
-      - third_party/libjxl/third_party/brotli/tests/testdata
+      - app/src
+      - python
+      - tools
+      - third_party
     ndk: 27.0.12077973
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
 UpdateCheckData: app/version.properties|VERSION_CODE=(\d+)|.|VERSION_NAME=(.+)
-CurrentVersion: 2.0.2
-CurrentVersionCode: 2002
+CurrentVersion: 2.4.69
+CurrentVersionCode: 2469
 ```
 
 `gradle: [fdroid]` makes fdroidserver run `assembleFdroidRelease`; with
@@ -129,16 +121,12 @@ such as lcms's `.icc` test profiles, do not count).
 
 What the scan entries are:
 
-- `scanignore` (shipped, loaded at runtime): trained ncnn model weights
-  (`.ncnn.bin`, data, not code): the RawNIND denoiser and FlowNet in
-  `app/src/main/assets/models`, and the KernelNet MFSR kernel weights, a
-  classpath resource of `:tools:sr-pipeline`.
-- `scandelete` (never needed by the fdroid build): the vendored prebuilt
-  ncnn/glslang and Halide `.a` archives (the flavor builds from source
-  instead), the desktop training checkpoint, an archived benchmark source
-  tarball, two golden test fixtures, and libjxl's / brotli's test
-  corpora and language bindings (only referenced when `BUILD_TESTING`, which
-  RawLens forces off).
+- `scanignore` (shipped, loaded at runtime): trained network weights (data,
+  not code) in `app/src/main/assets/models` (LK-R UNet and rejection net) and
+  the LK-R Lite prior under `tools/lkr-lite`.
+- `scandelete`: binaries the scanner flags under `app/src`, `python`, `tools`
+  and `third_party` that the fdroid build does not need (prebuilt archives,
+  test fixtures, training data, libjxl / brotli test corpora).
 
 Notes for reviewers (also useful in the merge-request description):
 
@@ -174,15 +162,15 @@ listing shows release notes.
 ```bash
 git clone --recurse-submodules https://github.com/matthew777777/RawLens.git /tmp/rawlens-fdroid
 cd /tmp/rawlens-fdroid
-git checkout 2.0.2  # the release tag
+git checkout 2.4.69  # the release tag
 git submodule update --init --recursive
 ./gradlew :app:assembleFdroidRelease
 ```
 
-Expected: exactly one APK, `app/build/outputs/apk/fdroid/release/RawLens-2.0.2-release.apk`,
+Expected: exactly one APK, `app/build/outputs/apk/fdroid/release/RawLens-2.4.69-release.apk`,
 with `versionCode` equal to the tagged `VERSION_CODE`, no `INTERNET` /
 `REQUEST_INSTALL_PACKAGES` permission, `librawLensBgu.so` present (C++ filters),
-no `rawLensHdrMeter` / `rawLensScopeMeter` `.so` files, and `ncnnMl` built from upstream ncnn sources.
+no `rawLensHdrMeter` / `rawLensScopeMeter` `.so` files and no LiteRT libraries.
 `aapt2 dump badging` on the APK confirms the versions and permissions.
 
 ## Reproducible build (Binaries: / AllowedAPKSigningKeys:)
