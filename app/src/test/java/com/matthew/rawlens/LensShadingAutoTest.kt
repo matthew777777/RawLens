@@ -15,4 +15,10 @@ class LensShadingAutoTest {
         assertEquals("other", LensShadingAuto.lensOf("other", 250))
         assertEquals("t2", LensShadingAuto.lensOf("t2", null))
     }
+
+    @Test fun mapBelowOneKeepsItsShape() {
+        val gains = LensShadingStrength.scale(floatArrayOf(0.8f, 1.6f, 2.4f, 0.8f))
+        org.junit.Assert.assertArrayEquals(floatArrayOf(1f, 2f, 3f, 1f), gains, 1e-5f)
+        org.junit.Assert.assertArrayEquals(floatArrayOf(1f, 2f), LensShadingStrength.scale(floatArrayOf(1f, 2f)), 0f)
+    }
 }

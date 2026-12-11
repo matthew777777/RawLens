@@ -38,6 +38,12 @@ internal object LensShadingStrength {
 
     /** [strength] only, for a frame whose own lens was already checked (it may not be the open one). */
     fun scale(gains: FloatArray): FloatArray {
+        // Camera2 gains are >= 1; a HAL map below that is only normalized differently. Keep its shape
+        // (readers drop or refuse a map with a gain under 1).
+        val min = gains.minOrNull() ?: return gains
+        if (min > 0f && min < 1f && gains.all { it.isFinite() }) {
+            for (i in gains.indices) gains[i] = (gains[i] / min).coerceAtLeast(1f)
+        }
         val s = strength
         if (s == 1f) return gains
         for (i in gains.indices) {
