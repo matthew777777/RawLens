@@ -317,6 +317,9 @@ object RawFrameMetadataFactory {
                 val factors = FloatArray(map.gainFactorCount)
                 map.copyGainFactors(factors, 0)
                 val lens = LensShadingAuto.lensOf(cameraId, result.get(CaptureResult.SENSOR_TIMESTAMP))
+                LensShadingAuto.logMap("still", lens, map, "ae=${result.get(CaptureResult.CONTROL_AE_MODE)} " +
+                    "iso=${sensorKey(CaptureResult.SENSOR_SENSITIVITY)} ns=${sensorKey(CaptureResult.SENSOR_EXPOSURE_TIME)} " +
+                    "black=$black white=$white")
                 // Pre-shaded RAW detection (white corners from a double correction), on the map as returned.
                 if (plane != null && cfaValue != null && black != null && white != null && !image.binned) runCatching {
                     LensShadingAuto.observe(lens, factors, map.rowCount, map.columnCount, plane,

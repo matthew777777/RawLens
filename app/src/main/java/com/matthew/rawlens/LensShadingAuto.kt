@@ -75,6 +75,17 @@ internal object LensShadingAuto {
         return "preShaded=${preShaded(lens)} samples=$n mean=${if (n > 0) p.getFloat("$lens.sum", 0f) / n else 0f}"
     }
 
+    /** One line with the HAL map as returned: green gain in the centre and corners, and its range. */
+    fun logMap(source: String, lens: String, map: android.hardware.camera2.params.LensShadingMap, detail: String) {
+        val r = map.rowCount; val c = map.columnCount
+        val gains = FloatArray(map.gainFactorCount).also { map.copyGainFactors(it, 0) }
+        if (r < 1 || c < 1 || gains.size < r * c * 4) return
+        fun g(y: Int, x: Int) = gains[(y * c + x) * 4 + 1]
+        Log.i(TAG, "%s lens %s %dx%d green centre=%.3f corners=%.3f/%.3f/%.3f/%.3f min=%.3f max=%.3f %s %s".format(
+            java.util.Locale.US, source, lens, c, r, g(r / 2, c / 2), g(0, 0), g(0, c - 1), g(r - 1, 0), g(r - 1, c - 1),
+            gains.min(), gains.max(), detail, describe(lens)))
+    }
+
     /** Identity gains for a pre-shaded lens (in place), else unchanged. */
     fun apply(lens: String, gains: FloatArray): FloatArray {
         if (preShaded(lens)) gains.fill(1f)
