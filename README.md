@@ -6,19 +6,19 @@ RawLens is an open-source Android camera built around a scene-referred RAW pipel
 
 ## Features
 
-- **RAW photos:** DNG, JPEG, JPEG+DNG, JPEG XL and Ultra HDR, with AMaZE / RCD demosaic, AgX looks, highlight reconstruction and denoise.
-- **Exposure controls:** AUTO, PROGRAM, ZSL and MANUAL modes, ETTR, RAW metering, zebras, false colour and focus peaking.
-- **Burst merging:** MFSR, LK-R and HDR+, with zero-shutter-lag capture and offline merges of saved bursts.
-- **RAW Video:** lossless `.craw` recording with audio and motion metadata.
-- **Encoded Video:** Rec.709, S-Log3 / S-Gamut3.Cine, HLG and ACES profiles, custom LUTs and gyro stabilization.
-- **Viewfinder:** histogram / waveform scopes, lens selection, manual controls and optional ISP preview.
+- **RAW photos:** DNG, JPEG, JPEG+DNG, JPEG XL and Ultra HDR, with AMaZE / RCD demosaic, Sigmoid (default), AgX, ACES 2.0 and OpenDRT tone mappers, highlight reconstruction, RAW denoise and B&W photosite mode.
+- **Exposure controls:** AUTO, PROGRAM, shutter priority (S), ZSL and MANUAL modes plus a Night mode, learned scene exposure and white balance, ETTR, RAW metering, zebras, false colour and focus peaking.
+- **Burst merging:** SABRE 2.0 (MFSR) with learned merge kernels, LK-R with a learned in-loop denoiser and rejection network (NPU when available), and HDR+; zero-shutter-lag capture, background 50 MP merges and offline merges of saved bursts.
+- **RAW Video:** `.craw` recording with audio and motion metadata: CRAW Auto (default), Live and Dense are lossless, CRAW Live VL (codec 6) is visually lossless.
+- **Encoded Video:** HEVC (8/10-bit), H.264 and APV 4:2:2 10-bit; Rec.709, S-Log3 / S-Gamut3.Cine, HLG and ACES profiles; DualGreen demosaic, custom LUTs and gyro stabilization.
+- **Viewfinder:** histogram / waveform scopes, composition guides, per-lens crop mode (28–75 mm), lens selection, manual controls and optional ISP preview.
 - **Lens profiles:** export and import ZIP files with vendor keys and lens settings.
 
 See the [feature and controls reference](docs/FEATURES.md) for details.
 
 ## Requirements
 
-Android 11 or newer and a camera exposing Camera2 RAW support. GPU video recording requires Android 13 or newer. Lens availability, capture modes and recording performance depend on the device.
+Android 10 or newer (API 29) and a camera exposing Camera2 RAW support. GPU video recording requires Android 13 or newer. Lens availability, capture modes and recording performance depend on the device.
 
 RawLens processes media locally, with no accounts, advertising or analytics. GitHub builds offer an optional update check; F-Droid builds disable it. See [Privacy](PRIVACY.md).
 

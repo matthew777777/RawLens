@@ -7,19 +7,23 @@ See the [README](../README.md) for a quick start and [current repository state](
 ### Stills
 
 - Full-resolution `RAW_SENSOR` capture saved as DNG, JPEG, JPEG+DNG, or JPEG XL
-- AUTO, PROGRAM, ZSL, and MANUAL exposure modes; single-frame and six-frame (pipelined) burst release
+- AUTO, PROGRAM, shutter priority (S), ZSL and MANUAL exposure modes on the mode wheel, plus **Night** on the Photo / Video / Night switcher (motion-measured longest sharp shutter); single-frame and six-frame (pipelined) burst release
 - Optional RAW zero-shutter-lag capture from a bounded pre-shutter frame buffer
-- **MFSR** handheld multi-frame super-resolution (Wronski et al. 2019 / IPOL reference) as a ZSL shutter merge or an offline merge, with Wronski or KernelNet reconstruction kernels
+- **MFSR (SABRE 2.0)** handheld multi-frame super-resolution (Wronski et al. 2019 / IPOL reference, Vulkan) as a ZSL shutter merge or an offline merge, with learned KernelNet merge kernels on by default (Wronski kernels when off), zipper gate, Rexturation detail, green fit at 1× / 2× and half-precision buffers
 - **HDR+** burst merge, HDR brackets (±2 / ±4 EV, merged or separate DNGs), sequential-DCG trio merge (0 / −2 / 0 EV), and experimental two-exposure RAW HDR
 - Offline merges of staged `IMG_<ts>_BURST.craw` takes from the Merges screen (MFSR, LK-R or HDR+)
-- **LK-R** Lucas–Kanade burst reconstruction, with independent zoom and sensor / 2× output-resolution controls
+- **LK-R** Lucas–Kanade burst reconstruction, with independent zoom and sensor / 2× output-resolution controls, a learned in-loop UNet denoiser (NPU on MediaTek / Snapdragon, otherwise GPU) with one Denoise strength slider, learned rejection, highlight rebuild, Quad / 4×4 sensors merged from their original samples, optional exposure bracketing (HDR) and 50 MP merges queued in the background
 - Offline merges default to JPEG, expose JPEG / JPEG XL quality controls, support burst sharing, and retain the staged take’s device orientation
 - darktable **inpaint-opposed** highlight reconstruction on normalized Bayer data before demosaic
-- RAW development with AMaZE (or RCD) demosaic and AgX Base, Golden, and Punchy looks; contrast, saturation, purity, hue preservation, highlight/shadow range, and gamut-compression controls
+- RAW development with AMaZE (or RCD) demosaic and Sigmoid (default), AgX (Base / Punchy looks), ACES 2.0 or OpenDRT tone mapping; contrast, saturation, purity, hue preservation, highlight/shadow range, and gamut-compression controls
 - **Ultra HDR** JPEG (SDR base + fitted gain map, ISO 21496-1) and Display P3 output
 - **JPEG XL** output (Settings → Photo): the same AgX develop up to 16-bit integer (plus 16/32-bit float) with darktable-style bit depth, quality, effort and decoding-speed options and embedded EXIF/XMP
 - Optional lossless **JPEG XL DNG** (Settings → General → DNG compression, off by default): TinyDNG encodes single-frame RAW16 and 16-bit HDR+ mosaics directly with DNG 1.7 version tags and retained EXIF/GPS. Packed input and float-CFA exports keep their uncompressed paths. See [DNG integration](../docs/tinydng-integration.md)
-- Denoise: RAW-domain denoise (Vulkan) before demosaicing for JPEG and JPEG XL, removing luma and chroma, luma only or chroma only; the DNG is not changed
+- Denoise: RAW-domain denoise (Vulkan; Classic or Classic v1 with film grain) before demosaicing for JPEG and JPEG XL, removing luma and chroma, luma only or chroma only, strength automatic from measured noise; the DNG is not changed
+- B&W photosite mode (Off / Clean / Detail) writing a monochrome DNG plus JPEG / JXL
+- Learned exposure (`SceneExposureModel`) and learned white balance (`AwbNet`, used when the lens reports no AWB), with an auto white balance taste (warmth, tint, keep warm light)
+- Crop mode per lens (28 / 35 / 40 / 50 / 75 mm): viewfinder zoom, cropped JPEG / JPEG XL, DNG keeps the full sensor with DefaultCrop
+- Hot-pixel map, photo frames and info cards, digital gain past the maximum ISO
 - Complete capture metadata (aperture, focal length, focus distance, flash, AE/AWB mode, exposure compensation, zoom, lens spec, composite frame counts) frozen at the shutter press, so delayed and offline writers emit the same EXIF as live saves
 - Per-camera DNG calibration overrides for black/white levels, noise profile, and color/calibration/forward matrices
 - Per-lens vendor keys (OEM request/session keys such as Xiaomi's DCG operating mode)
@@ -38,7 +42,7 @@ See the [README](../README.md) for a quick start and [current repository state](
 
 - **RAW Video** in the `.craw` (Cinematic RAW Studio) container: lossless predictive codecs and one visually lossless codec (CRAW Auto, the default, picks Dense or Live for each take; CRAW Live: codec 3; CRAW Live v1 — Legacy: codec 2; CRAW Balanced/Rice: codec 1; CRAW Dense, smallest lossless files: codec 5; CRAW Live VL, rounding by the sensor noise measured during the take: codec 6), mandatory chunk CRC32C with optional RAW-frame CRC, crash-recoverable streaming, PCM16 audio, gyro/accelerometer in Android axes, rolling-shutter skew, lens-shading maps (LSHD chunk) and a seek index. Float audio is supported by the format, not current capture. See the [CRAW evidence and reproducible JPEG XL comparison](https://github.com/matthew777777/CinematicRAWStudio-Spec/blob/main/BENCHMARKS.md); isolated codec throughput is separate from sustained camera recording.
 - Optional half-resolution binning recorded as demosaiced RGB (best) or CFA (cheap)
-- **Encoded Video** with Rec.709, Sony-exact **S-Gamut3.Cine / S-Log3**, HLG and ACES (BakingLab fit) profiles; MHC (default) or super-pixel demosaic; the former video RCD backend has been removed
+- **Encoded Video** as HEVC (8- or 10-bit, Master at 2× bitrate), H.264, APV 4:2:2 10-bit (Vulkan) or APV 10-bit (Android encoder, Android 16+), with Rec.709, Sony-exact **S-Gamut3.Cine / S-Log3**, HLG and ACES (BakingLab fit) profiles; DualGreen (default, edge-aware with a colour-moiré guard), MHC or super-pixel demosaic; Brilliance, saturation and vibrance grading
 - User `.cube` LUT library (up to 16 imports, `LUT_3D_SIZE` 16–65) for S-Log3 monitoring during a take, optionally baked into the recording as SDR Rec.709 (`_LUT709`)
 - Locks on record (AE / AF / AWB), gyro stabilization v2 with L1 camera-path smoothing and self-calibration, stereo dBFS meters
 - Recording health HUD with recent-drop, pressure, thermal, stalled-output and low-space warnings
@@ -69,19 +73,19 @@ ZSL and PROGRAM custom AE are mutually exclusive (enabling HDR+ pulls the mode i
 
 The viewfinder includes the mode switcher, RAW status, lens switcher, manual control chips, focus/exposure metering targets, scopes, guide overlays, quick controls, and shutter. In PROGRAM, tap an ISO/S chip for that axis's slider (Auto releases both locks); hold a chip to lock that axis and let the other adjust; hold the second locked axis to enter MANUAL.
 
-Settings has General, Photo, Video, Exposure, Burst, Merge, Denoise, Lenses, Debug, and About tabs; swiping left or right on empty space flips between them.
+Settings opens on a list of pages grouped as Capture (Photo, Video, Exposure), Processing (Multi-frame, Noise & detail, Burst & ZSL), Camera (Lenses, General) and app pages (Advanced, About); swipe right to go back.
 
-| Tab | Contents |
+| Page | Contents |
 |---|---|
 | General | RAW capture, DNG backend and compression, location, viewfinder, settings backup |
-| Photo | Photo format, JPEG / JPEG XL quality, Ultra HDR, AgX look, Active D-Lighting, adaptive exposure, highlight handling, demosaic (AMaZE / RCD) |
+| Photo | Photo format, JPEG / JPEG XL quality, Ultra HDR, tone mapper and look, frames and info cards, Active D-Lighting, adaptive exposure, highlight handling, demosaic (AMaZE / RCD) |
 | Video | Encoded Video (profile, resolution, frame rate, demosaic, crop, gain, LUT library), RAW Video (codec, crop, binning, sound), locks on record, stabilization |
-| Exposure | PROGRAM custom AE per lens, ETTR, HDR brackets, two-exposure RAW HDR, face priority |
-| Burst | Offline burst staging, zero shutter lag, burst gyro sidecars |
-| Merge | HDR+, MFSR and LK-R burst merge controls |
-| Denoise | RAW denoise (Vulkan): luma and chroma, luma only, chroma only |
-| Lenses | Lens discovery and per-lens selection |
-| Debug | HDR debug frames, camera diagnostics, app log |
+| Exposure | PROGRAM custom AE per lens, scene brightness, auto white balance taste, ETTR, HDR brackets, two-exposure RAW HDR, face priority |
+| Burst & ZSL | Offline burst staging, zero shutter lag, burst gyro sidecars |
+| Multi-frame | HDR+, MFSR and LK-R burst merge controls |
+| Noise & detail | RAW denoise (Vulkan) and capture sharpening |
+| Lenses | Lens discovery, per-lens selection, crop mode and lens profile export / import |
+| Advanced | HDR debug frames, camera diagnostics, app log |
 | About | Version, licence and open-source notices, update check (GitHub builds) |
 
 The DNG sensor calibration editor is guided by the active camera's declared metadata. Overrides are stored per Camera2 ID and are injected into native DNG metadata without changing the RAW pixel payload. Resetting a camera returns it to device-declared defaults; undeclared tags are not offered as safe overrides.
