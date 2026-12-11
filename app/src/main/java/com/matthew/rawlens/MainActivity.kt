@@ -3752,6 +3752,8 @@ class MainActivity : Activity() {
             val size = chars.get(android.hardware.camera2.CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
                 ?.getOutputSizes(android.graphics.ImageFormat.RAW_SENSOR)
                 ?.maxByOrNull { it.width * it.height }
+                // Hidden-RAW Samsung (M35): the map omits RAW_SENSOR; photo records at the trial size.
+                ?: SamsungRawCompatibility.trialSize(chars)
                 ?: continue
             return id to size
         }

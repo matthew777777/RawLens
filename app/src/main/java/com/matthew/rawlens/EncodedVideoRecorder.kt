@@ -886,6 +886,9 @@ class EncodedVideoRecorder internal constructor(
             ?: c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             ?.getOutputSizes(ImageFormat.RAW_SENSOR)
             ?.toList()
+            ?.takeIf { it.isNotEmpty() }
+            // Hidden-RAW Samsung (M35): the map omits RAW_SENSOR; use the photo trial size.
+            ?: SamsungRawCompatibility.trialSize(c)?.let { listOf(it) }
             ?: error("No RAW_SENSOR sizes")
         Log.i(TAG, "sensor RAW sizes: ${rawSizes.sortedByDescending { it.width * it.height }
             .joinToString { "${it.width}x${it.height}" }}")
@@ -1748,8 +1751,8 @@ class EncodedVideoRecorder internal constructor(
         VideoManualControls.applyToRequest(
             builder, c, frameFps, picked, videoManual, videoLocks,
             videoMeteredIso, videoMeteredShutterNanos, videoMeteredFocus,
-            streamMinFrameDurationNanos = if(lapisLease?.spec?.video==true) 1_000_000_000L/frameFps else c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-                ?.getOutputMinFrameDuration(android.graphics.ImageFormat.RAW_SENSOR, requireNotNull(rawSize)) ?: 0L,
+            streamMinFrameDurationNanos = if(lapisLease?.spec?.video==true) 1_000_000_000L/frameFps else runCatching { c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                ?.getOutputMinFrameDuration(android.graphics.ImageFormat.RAW_SENSOR, requireNotNull(rawSize)) }.getOrNull() ?: 0L,
         )
         // Lens-shading map (LOG needs it; mirrors the stills path).
         try {

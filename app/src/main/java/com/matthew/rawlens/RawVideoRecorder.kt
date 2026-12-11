@@ -1137,8 +1137,8 @@ internal class RawVideoRecorder(
         VideoManualControls.applyToRequest(
             builder, chars, fps, picked, videoManual, videoLocks,
             videoMeteredIso, videoMeteredShutterNanos, videoMeteredFocus,
-            streamMinFrameDurationNanos = if(lapisLease?.spec?.video==true) 1_000_000_000L/fps else chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-                ?.getOutputMinFrameDuration(android.graphics.ImageFormat.RAW_SENSOR, frameSize) ?: 0L,
+            streamMinFrameDurationNanos = if(lapisLease?.spec?.video==true) 1_000_000_000L/fps else runCatching { chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                ?.getOutputMinFrameDuration(android.graphics.ImageFormat.RAW_SENSOR, frameSize) }.getOrNull() ?: 0L,
         )
         lapisLease?.spec?.applyRequest(builder,fps)
     }
