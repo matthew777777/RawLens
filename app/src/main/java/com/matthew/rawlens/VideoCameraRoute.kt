@@ -46,7 +46,9 @@ internal fun resolveVideoCameraRoute(
         it.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
             ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW) == true ||
             it.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.outputFormats
-                ?.contains(android.graphics.ImageFormat.RAW_SENSOR) == true
+                ?.contains(android.graphics.ImageFormat.RAW_SENSOR) == true ||
+            // Hidden-RAW Samsung (M35): same trial size the photo session uses.
+            SamsungRawCompatibility.trialSize(it) != null
     },
     lookup: (String) -> CameraCharacteristics
 ): VideoCameraRoute? {
