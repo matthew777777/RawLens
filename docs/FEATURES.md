@@ -11,7 +11,7 @@ See the [README](../README.md) for a quick start and [current repository state](
 - Optional RAW zero-shutter-lag capture from a bounded pre-shutter frame buffer
 - **MFSR (SABRE 2.0)** handheld multi-frame super-resolution (Wronski et al. 2019 / IPOL reference, Vulkan) as a ZSL shutter merge or an offline merge, with learned KernelNet merge kernels on by default (Wronski kernels when off), zipper gate, Rexturation detail, green fit at 1× / 2× and half-precision buffers
 - **HDR+** burst merge, HDR brackets (±2 / ±4 EV, merged or separate DNGs), sequential-DCG trio merge (0 / −2 / 0 EV), and experimental two-exposure RAW HDR
-- Offline merges of staged `IMG_<ts>_BURST.craw` takes from the Merges screen (MFSR, LK-R or HDR+)
+- Offline merges of staged `IMG_<ts>_BURST.craw` takes from the Merges screen (MFSR, LK-R or HDR+), with automatic discovery of published takes in `DCIM/RawLens/Bursts` (previous installs included) and import of burst files or folders
 - **LK-R** Lucas–Kanade burst reconstruction, with independent zoom and sensor / 2× output-resolution controls, a learned in-loop UNet denoiser (NPU on MediaTek / Snapdragon, otherwise GPU) with one Denoise strength slider, learned rejection, highlight rebuild, Quad / 4×4 sensors merged from their original samples, optional exposure bracketing (HDR) and 50 MP merges queued in the background
 - Offline merges default to JPEG, expose JPEG / JPEG XL quality controls, support burst sharing, and retain the staged take’s device orientation
 - darktable **inpaint-opposed** highlight reconstruction on normalized Bayer data before demosaic

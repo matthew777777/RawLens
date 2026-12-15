@@ -97,7 +97,7 @@ ZSL buffers full-resolution RAW with matching capture metadata. Wait for an acti
 
 ### Save now, merge later
 
-Enable **Save ZSL bursts to .craw for offline merge** to stage a take as `IMG_<timestamp>_BURST.craw`. This saves the buffered take for later processing instead of immediately merging it.
+**Save burst as** (Settings → Burst) controls whether the shutter also keeps its frames as one `IMG_<timestamp>_BURST.craw` take for the Merges screen. **CRAW + photo** saves the merged photo (HDR+, MFSR and LK-R bursts) and archives its exact frames beside it; **CRAW only** saves the buffered take (the whole ZSL ring, or a fresh burst in other modes) instead of merging it now. Single frames and brackets are not archived. Takes publish to the granted photo folder (`DCIM/RawLens/Bursts`) when one is set, otherwise to `Download/RawLens/Bursts`.
 
 **Burst gyro sidecars** stores motion information alongside a DNG burst. Use **Save sidecars next to DNGs (choose photo folder)** to grant or restore the folder permission. Keep `burst.json` and the `gyro/` directory with the DNGs when copying a burst to a desktop tool.
 
@@ -120,7 +120,6 @@ The LK-R section provides:
 - **Denoise strength:** one slider (default 0.6) for the learned denoiser inside the merge. It follows the measured noise and runs on the NPU on MediaTek and Snapdragon phones, otherwise on the GPU.
 - **Rebuild blown highlights:** rebuilds a clipped colour channel from the ones that still hold detail.
 - **Quad sensor: merge original samples:** on Quad and 4×4 sensors, merges the original samples instead of the phone's remosaic.
-- **Merge 50 MP photos:** full-size bursts queue and merge in the background, so you can keep shooting. Off takes one photo instead.
 - **Exposure bracketing (HDR):** Auto, On or Off (default Off). Adds short frames to keep bright lights.
 - **Burst around shutter press:** on by default; collects around the shutter press and picks a reference near the middle.
 - **Show expert tuning (LK-R Lab):** advanced settings for later live and offline merges. **Reset LK-R Lab to defaults** removes overrides.
@@ -142,6 +141,8 @@ HDR+ burst merging and HDR exposure bracketing are separate features.
 5. Use **Fine-tune method** if needed, then start the merge and watch the progress/status display.
 
 **Process all** queues the listed bursts. During batch processing, the stop action finishes the current job before stopping the queue. Burst sharing lets you transfer staged source data for later processing. Keep source bursts until you have checked the result. Staged orientation is retained when the take is loaded.
+
+The Merges screen always lists takes it can see in `DCIM/RawLens/Bursts` (including bursts saved by earlier installs), the granted photo folder, and indexed media. Tap **Import** to add bursts from elsewhere: pick one or more `_BURST.craw` files, or pick a folder (for example a previous install's `DCIM/RawLens/Bursts`) — folder imports are remembered and rescanned on later visits, and imported files are copied to the on-device stage so they merge like staged takes.
 
 ## 8. HDR brackets
 
