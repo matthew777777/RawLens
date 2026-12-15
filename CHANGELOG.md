@@ -11,8 +11,12 @@ Draft: [release notes](docs/releases/2.4.69-draft.md).
 - Night mode on the Photo / Video / Night switcher; learned exposure and white balance.
 - CRAW Dense (codec 5), CRAW Auto (default) and CRAW Live VL (codec 6, visually lossless).
 - LK-R merges original Quad / 4×4 samples; background 50 MP merges; crop mode 28–75 mm.
+- POCO F7 special modes: H1x 50 MP photos (merged LK-R/MFSR bursts too) and a 60 fps lens, plus the 50 MP RAW toggle route.
 - Encoded Video on its own GPU device with faster start; viewfinder guides, frames and info cards.
 - Fixes: OPPO / OnePlus DNGs, DNG noise profile and preview, vignetting maps scaled below 1.
+- Burst archives: **Save burst as** Off / CRAW + photo / CRAW only (PhotonCamera-style), and export fixed on Xiaomi phones whose media store rejected the custom .craw MIME — takes publish via the photo-folder grant (pending-then-rename) or to Download/RawLens/Bursts.
+- Night stills follow PhotonCamera's night exposure curve (dynamic-factor shutter caps, 4-stop ramp, ReduceIso) instead of the old lux/motion hybrid that traded several times too much shutter for gain; the motion meter can now shorten the cap only down to PhotonCamera's cap start, never below.
+- Merge queue: a shutter press taken while a merge runs is now actually queued (projected headroom instead of charging the running merge's working set twice), instead of being refused whenever free memory dipped during the merge.
 
 ## [2.4.67] - 2026-12-06
 
