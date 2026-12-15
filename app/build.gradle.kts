@@ -420,6 +420,9 @@ android {
                 manifestPlaceholders["appLabel"] = "RawLens Portrait"
             }
             if (project.hasProperty("vfCheck")) applicationIdSuffix = ".vfcheck"
+            // Isolated CRAW recording/VF cadence takes (CrawViewfinderTakeDeviceTest):
+            // installs cannot replace the user's normal camera application.
+            if (project.hasProperty("crawCheck")) applicationIdSuffix = ".crawcheck"
             // Isolated MFSR speed bench (MergeMemoryDeviceTest, 8/16-frame bursts headless).
             if (project.hasProperty("mfsrBench")) applicationIdSuffix = ".mfsrbench"
             if (project.hasProperty("stabCheck")) {

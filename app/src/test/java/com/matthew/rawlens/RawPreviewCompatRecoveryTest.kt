@@ -144,6 +144,39 @@ class RawPreviewCompatRecoveryTest {
         ))
     }
 
+    // Regression: fresh Motorola Signature cam 2 persisted the ISP preview
+    // verdict (16 fps probe), then the FULL combo delivered zero RAW buffers
+    // forever (buffered 0/12, ZSL warming) because per-rebuild resets never
+    // reached a terminal rung. The verdict must be refused after disarm/compat.
+    @Test
+    fun previewRemedyRefusedAfterOneRequestRecovery() {
+        assertTrue(SessionRecoveryPolicy.shouldRefusePreviewRemedy(
+            failures = 1, deliveredImages = 0, previewVerdictNeeded = true
+        ))
+    }
+
+    @Test
+    fun previewRemedyFirstStarvationStaysRequestLevel() {
+        assertFalse(SessionRecoveryPolicy.shouldRefusePreviewRemedy(
+            failures = 0, deliveredImages = 0, previewVerdictNeeded = true
+        ))
+    }
+
+    @Test
+    fun previewRemedyFlowingStreamNeverRefused() {
+        assertFalse(SessionRecoveryPolicy.shouldRefusePreviewRemedy(
+            failures = 3, deliveredImages = 12, previewVerdictNeeded = true
+        ))
+    }
+
+    @Test
+    fun previewRemedyWithoutVerdictNeverRefused() {
+        // RAW-only stillborns keep their existing GPU/compat/ladder rungs.
+        assertFalse(SessionRecoveryPolicy.shouldRefusePreviewRemedy(
+            failures = 3, deliveredImages = 0, previewVerdictNeeded = false
+        ))
+    }
+
     @Test
     fun gpuReaderProbeMatchesTrialUsagePlusCameraWrite() {
         // The pre-flight must probe exactly what the trial reader requests

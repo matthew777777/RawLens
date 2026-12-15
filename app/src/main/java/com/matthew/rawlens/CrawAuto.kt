@@ -17,7 +17,10 @@ internal object CrawAuto {
     private const val TAG = "CrawAuto"
     private const val KEY_SPEEDS = "craw_auto_speeds"
     private const val START_DELAY_MS = 4_000L
-    private const val WORKERS = 3
+
+    /** Recorder worker count for the codec Auto may pick (Dense): the speeds must describe the take that uses them. */
+    private val WORKERS: Int
+        get() = RawVideoPerformance.workers(30, Runtime.getRuntime().availableProcessors(), CrawWriter.CODEC_DENSE)
 
     @Volatile private var speeds: DoubleArray? = null
     private var started = false

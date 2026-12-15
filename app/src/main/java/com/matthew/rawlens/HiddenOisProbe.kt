@@ -4,6 +4,7 @@ package com.matthew.rawlens
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraMetadata
 import android.os.Build
@@ -72,14 +73,16 @@ class HiddenOisProbe internal constructor(private val prefs: SharedPreferences) 
     val confirmed: Boolean get() = verdict == Verdict.WORKS
 
     /**
-     * A preview result for a request that asked for OIS ON. Returns true when
-     * the verdict changed (the caller should republish controls / the request).
+     * A preview result, counted by what the HAL returned (PhotonCamera Auto
+     * semantics: under Auto no key is sent, so the returned mode tells whether
+     * the HAL template itself runs OIS). Returns true when the verdict changed
+     * (the caller should republish controls / the request).
      */
     fun onResult(requestedOn: Boolean, returnedMode: Int?): Boolean {
-        if (verdict != Verdict.TRIAL || !requestedOn) return false
+        if (verdict != Verdict.TRIAL) return false
         if (returnedMode == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON) onResults++ else offResults++
         return when {
-            offResults >= MAX_OFF_RESULTS -> refuse("HAL reported ${Camera2Names.oisModeName(returnedMode)} for ON ($offResults results)")
+            offResults >= MAX_OFF_RESULTS -> refuse("HAL reported ${Camera2Names.oisModeName(returnedMode)} ($offResults results)")
             onResults >= CONFIRM_RESULTS -> {
                 verdict = Verdict.WORKS
                 cameraId?.let { save(it, WORKS, "HAL reported ON for $onResults results, off=$offResults failures=$failures") }
@@ -138,4 +141,71 @@ class HiddenOisProbe internal constructor(private val prefs: SharedPreferences) 
                 !modes.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)
         }
     }
+}
+
+/**
+ * Capture-intent/template choice for hidden-OIS lenses. Those HALs re-centre
+ * the OIS lens when the intent changes (tester 2026-12-05, Poco tele id 5:
+ * visible jump and softer non-ZSL stills), so every request on such a lens —
+ * repeating RAW, AF trigger, still — must carry the same PREVIEW intent; any
+ * switch (ZSL→PREVIEW at the capture rebuild, PREVIEW→STILL_CAPTURE at the
+ * still) lands the re-centring inside the exposure. Field logs 2026-12-13
+ * (Motorola cam 5) still jumped with the intent unified, pointing at the
+ * STILL_CAPTURE template's capture shot-type/OIS profile as the remaining
+ * shape change, so stills on those lenses build from TEMPLATE_PREVIEW too
+ * (every capture key is then set explicitly by the caller). Pure, unit-tested.
+ */
+/**
+ * PhotonCamera's per-sensor OIS Mode (CaptureController.applyOisMode): Auto
+ * sends no key and lets the HAL decide (the default), On/Off send the key
+ * explicitly regardless of advertisement, Auto-tripod sends OFF on a tripod
+ * else ON. [sendMode] returns null for "leave unset".
+ */
+enum class OisMode(val prefValue: String, val label: String) {
+    AUTO("auto", "Auto"),
+    ON("on", "On"),
+    AUTO_TRIPOD("auto_tripod", "Auto (tripod)"),
+    OFF("off", "Off");
+
+    fun sendMode(tripodDetected: Boolean): Int? = when (this) {
+        AUTO -> null
+        ON -> CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
+        OFF -> CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF
+        AUTO_TRIPOD -> if (tripodDetected) CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF
+            else CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
+    }
+
+    companion object {
+        fun fromPref(value: String?): OisMode =
+            entries.firstOrNull { it.prefValue == value } ?: AUTO
+    }
+}
+
+internal object OisIntentPolicy {
+
+    /** True when this lens is known to re-centre OIS on an intent switch. */
+    fun recentres(oisMode: OisMode, oisAdvertised: Boolean, hiddenConfirmed: Boolean): Boolean =
+        oisMode != OisMode.OFF && !oisAdvertised && hiddenConfirmed
+
+    /** Intent for forward stills. */
+    fun stillIntent(oisMode: OisMode, oisAdvertised: Boolean, hiddenConfirmed: Boolean): Int =
+        if (recentres(oisMode, oisAdvertised, hiddenConfirmed))
+            CameraMetadata.CONTROL_CAPTURE_INTENT_PREVIEW
+        else CameraMetadata.CONTROL_CAPTURE_INTENT_STILL_CAPTURE
+
+    /** Template for forward stills: preview pipeline on re-centring lenses, still template otherwise. */
+    fun stillTemplate(recentres: Boolean): Int =
+        if (recentres) CameraDevice.TEMPLATE_PREVIEW
+        else CameraDevice.TEMPLATE_STILL_CAPTURE
+
+    /** Intent for repeating RAW requests (app-operated ZSL ring; RAW output unaffected). */
+    fun repeatingIntent(
+        useRawZsl: Boolean,
+        includeRaw: Boolean,
+        profilePreviewIntent: Boolean,
+        recentres: Boolean
+    ): Int =
+        if (useRawZsl && includeRaw && !profilePreviewIntent && !recentres)
+            CameraMetadata.CONTROL_CAPTURE_INTENT_ZERO_SHUTTER_LAG
+        else CameraMetadata.CONTROL_CAPTURE_INTENT_PREVIEW
 }

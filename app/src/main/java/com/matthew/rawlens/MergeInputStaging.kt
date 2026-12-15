@@ -134,6 +134,14 @@ internal object MergeInputStaging {
         outputScale: Int = 1,
         /** Photo binning ([PhotoBinning.bin]); null = plain copy. */
         binning: ((RawImageView) -> RawImageView?)? = null,
+        /**
+         * Headroom to gate against; defaults to today's measured headroom.
+         * The controller passes the projected value (today's headroom plus
+         * the in-flight merge's working set, freed before this merge runs)
+         * so a queued burst stages copies instead of pinning camera buffers
+         * for the whole wait behind a running merge.
+         */
+        headroomBytes: Long? = null,
     ): List<BufferedRawFrame>? {
         if (frames.isEmpty()) return null
         val views = frames.map { RawImageView.of(it.image) }
@@ -142,7 +150,7 @@ internal object MergeInputStaging {
             return null
         }
         val bytes = views.sumOf { it.width.toLong() * it.height * 2 }
-        val headroom = MergeMemoryBudget.systemHeadroomBytes(context)
+        val headroom = headroomBytes ?: MergeMemoryBudget.systemHeadroomBytes(context)
         // The copy is extra memory (reader buffers stay allocated for reuse).
         // After it, free memory must still hold one merge's full working set
         // (same rule as the queue limit); otherwise keep the camera buffers
@@ -225,6 +233,8 @@ internal class MergeInputs(
     binning: ((RawImageView) -> RawImageView?)? = null,
     /** Hot-pixel route of this burst ([HotPixelMap]); null = leave the frames as they arrived. */
     private val hotPixels: HotPixelBurst? = null,
+    /** Projected headroom for the staging gate (see [MergeInputStaging.stage]); null = measured. */
+    private val projectedHeadroomBytes: Long? = null,
     private val onCameraBuffersReturned: () -> Unit,
 ) {
     private var hotPixelsPrepared = false
@@ -233,7 +243,7 @@ internal class MergeInputs(
     private val staging: Future<List<BufferedRawFrame>>? = stager?.let {
         try {
             it.submit(Callable {
-                val staged = MergeInputStaging.stage(context, selected, outputScale, binning) ?: return@Callable selected
+                val staged = MergeInputStaging.stage(context, selected, outputScale, binning, projectedHeadroomBytes) ?: return@Callable selected
                 returnCameraBuffers()
                 staged
             })

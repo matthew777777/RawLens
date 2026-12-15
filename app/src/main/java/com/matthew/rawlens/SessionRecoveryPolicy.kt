@@ -50,6 +50,23 @@ internal object SessionRecoveryPolicy {
         failures >= RAW_PREVIEW_COMPAT_ESCALATION_FAILURES
 
     /**
+     * Preview-remedy refusal: the persisted ISP verdict forced a preview combo,
+     * which then delivered zero RAW buffers (results still flow). The combo the
+     * verdict bought is the broken axis, so drop the verdict and retry raw-only
+     * (terminal, mirrors the plan-time fall-through flip) instead of letting
+     * per-rebuild resets loop the same FULL session forever — field log: fresh
+     * Motorola Signature cam 2 stuck on ZSL warming, buffered 0/12 (2026-12-13).
+     * Fires after the GPU-trial disarm had its rebuild: if the CPU reader also
+     * starves under the preview combo, the verdict itself is refused.
+     */
+    internal fun shouldRefusePreviewRemedy(
+        failures: Int,
+        deliveredImages: Int,
+        previewVerdictNeeded: Boolean
+    ): Boolean = previewVerdictNeeded && deliveredImages == 0 &&
+        failures >= RAW_PREVIEW_COMPAT_ESCALATION_FAILURES
+
+    /**
      * Allocator probe usage for the GPU-reader trial: exactly the trial
      * reader usage plus the camera-write producer bit, so a refusal
      * means the trial allocation itself is unbackable (a looser

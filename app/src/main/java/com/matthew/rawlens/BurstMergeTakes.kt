@@ -33,6 +33,10 @@ internal data class PublishedTake(
 )
 
 internal object BurstMergeTakes {
+    /** Tree-walk bounds for granted/imported folders (DCIM→RawLens→Bursts = 3). */
+    private const val MAX_TREE_DEPTH = 4
+    private const val MAX_TREE_DIRS = 512
+
     fun loadStage(stageDir: File): List<BurstTakeRow> {
         val takes = BurstCrawStore.listTakes(stageDir)
         if (!CrawReader.available) return takes.map { it.toRow(null) }
@@ -41,36 +45,59 @@ internal object BurstMergeTakes {
         }
     }
 
+    /** Published takes visible through any directly readable [dir] (legacy
+     *  `DCIM/RawLens/Bursts` and friends). Rows carry real [File]s, so they
+     *  merge in place like staged takes; inaccessible dirs list nothing. */
+    fun loadDirect(dirs: List<File>): List<BurstTakeRow> =
+        dirs.filter { it.isDirectory }
+            .flatMap { dir -> loadStage(dir) }
+            .distinctBy { it.file.absolutePath }
+
     /**
      * Published burst takes (`DCIM/RawLens/Bursts`, SAF fallback alike),
      * oldest first. These have no local path, so the merge copies the
      * selected one back into the stage dir first ([restage]).
+     *
+     * The Video, generic Files and Downloads collections are queried: a
+     * `.craw` written by an older install (or copied in through a file
+     * manager) may be indexed as a plain file rather than under Video, and
+     * takes published without a folder grant land in Downloads
+     * (`Download/RawLens/Bursts`, see BurstCrawStore.publishToBursts); a
+     * Video-only query then silently misses every take.
      */
     fun loadPublished(
         resolver: ContentResolver,
-        uriFor: (Long) -> android.net.Uri = { id ->
-            android.net.Uri.withAppendedPath(
-                MediaStore.Files.getContentUri("external"), id.toString()
-            )
+        uriFor: (Uri?, Long) -> Uri? = { collection, id ->
+            collection?.let { Uri.withAppendedPath(it, id.toString()) }
         }
+    ): List<PublishedTake> =
+        queryMedia(resolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, uriFor) +
+            queryMedia(resolver, MediaStore.Files.getContentUri("external"), uriFor) +
+            queryMedia(resolver, MediaStore.Downloads.EXTERNAL_CONTENT_URI, uriFor)
+
+    private fun queryMedia(
+        resolver: ContentResolver,
+        collection: Uri?,
+        uriFor: (Uri?, Long) -> Uri?
     ): List<PublishedTake> {
+        val collection = collection ?: return emptyList()   // null only on host-test stubs
         return try {
             resolver.query(
-                MediaStore.Files.getContentUri("external"),
+                collection,
                 arrayOf(
-                    MediaStore.Video.Media._ID,
-                    MediaStore.Video.Media.DISPLAY_NAME,
-                    MediaStore.Video.Media.SIZE,
-                    MediaStore.Video.Media.DATE_MODIFIED
+                    MediaStore.MediaColumns._ID,
+                    MediaStore.MediaColumns.DISPLAY_NAME,
+                    MediaStore.MediaColumns.SIZE,
+                    MediaStore.MediaColumns.DATE_MODIFIED
                 ),
-                "${MediaStore.Video.Media.DISPLAY_NAME} LIKE ?",
+                "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?",
                 arrayOf("%_BURST.craw"),
-                "${MediaStore.Video.Media.DATE_MODIFIED} ASC"
+                "${MediaStore.MediaColumns.DATE_MODIFIED} ASC"
             )?.use { cursor ->
-                val idCol = cursor.getColumnIndex(MediaStore.Video.Media._ID)
-                val nameCol = cursor.getColumnIndex(MediaStore.Video.Media.DISPLAY_NAME)
-                val sizeCol = cursor.getColumnIndex(MediaStore.Video.Media.SIZE)
-                val dateCol = cursor.getColumnIndex(MediaStore.Video.Media.DATE_MODIFIED)
+                val idCol = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+                val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                val dateCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
                 if (idCol < 0 || nameCol < 0) return emptyList()
                 val out = ArrayList<PublishedTake>()
                 while (cursor.moveToNext()) {
@@ -84,11 +111,12 @@ internal object BurstMergeTakes {
                     val modifiedSecs = if (dateCol >= 0) {
                         runCatching { cursor.getLong(dateCol) }.getOrDefault(0L)
                     } else 0L
+                    val itemUri = runCatching { uriFor(collection, id) }.getOrNull() ?: continue
                     out += PublishedTake(
                         displayName = name,
                         sizeBytes = size,
                         lastModified = modifiedSecs * 1000,
-                        uri = uriFor(id)
+                        uri = itemUri
                     )
                 }
                 out
@@ -98,46 +126,60 @@ internal object BurstMergeTakes {
         }
     }
 
-    /** Read the same folder hierarchy used by publishViaTree, without creating folders.
-     * Custom CRAW files need not be indexed by MediaStore at all.
+    /** Read every `_BURST.craw` under a granted tree, without creating folders.
+     * Custom CRAW files need not be indexed by MediaStore at all, and a grant
+     * may point at `DCIM`, `DCIM/RawLens`, `DCIM/RawLens/Bursts` (any case, from
+     * any install), or an arbitrary imported folder — so the walk is recursive
+     * (depth ≤ [MAX_TREE_DEPTH], directory visits capped) and case-insensitive
+     * rather than assuming one fixed hierarchy.
      */
     fun loadPublishedTree(resolver: ContentResolver, treeUri: Uri): List<PublishedTake> {
         return try {
-            var parentId = DocumentsContract.getTreeDocumentId(treeUri)
-            val suffix = parentId.substringAfter(':', "").trimEnd('/')
-            fun children(id: String): List<Pair<String, PublishedTake>> {
+            data class Entry(val id: String, val take: PublishedTake, val isDir: Boolean)
+            fun children(id: String): List<Entry> {
                 return resolver.query(
                     DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, id),
                     arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE,
                         DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED),
                     null, null, null
                 )?.use { cursor ->
                     val idCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
                     val nameCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    val mimeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
                     val sizeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
                     val dateCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
                     buildList {
                         while (cursor.moveToNext()) {
                             val childId = cursor.getString(idCol) ?: continue
                             val name = cursor.getString(nameCol) ?: continue
-                            add(childId to PublishedTake(name,
+                            val isDir = mimeCol >= 0 && cursor.getString(mimeCol) ==
+                                DocumentsContract.Document.MIME_TYPE_DIR
+                            add(Entry(childId, PublishedTake(name,
                                 if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L,
                                 if (dateCol >= 0) cursor.getLong(dateCol) else 0L,
-                                DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)))
+                                DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)), isDir))
                         }
                     }
                 } ?: emptyList()
             }
-            if (suffix == "DCIM" || suffix.endsWith("/DCIM")) {
-                parentId = children(parentId).firstOrNull { it.second.displayName == "RawLens" }
-                    ?.first ?: return emptyList()
+            val rootId = DocumentsContract.getTreeDocumentId(treeUri)
+            val out = ArrayList<PublishedTake>()
+            var visited = 0
+            val queue = ArrayDeque<Pair<String, Int>>()
+            queue.add(rootId to MAX_TREE_DEPTH)
+            while (queue.isNotEmpty() && visited < MAX_TREE_DIRS) {
+                val (dirId, depth) = queue.removeFirst()
+                visited++
+                for (entry in children(dirId)) {
+                    if (entry.isDir) {
+                        if (depth > 0) queue.add(entry.id to depth - 1)
+                    } else if (entry.take.displayName.endsWith("_BURST.craw", ignoreCase = true)) {
+                        out += entry.take
+                    }
+                }
             }
-            if (!suffix.endsWith("Bursts")) {
-                parentId = children(parentId).firstOrNull { it.second.displayName == "Bursts" }
-                    ?.first ?: return emptyList()
-            }
-            children(parentId).map { it.second }
-                .filter { it.displayName.endsWith("_BURST.craw", ignoreCase = true) }
+            out.distinctBy { it.displayName to it.sizeBytes }
                 .sortedBy { it.lastModified }
         } catch (_: Exception) {
             emptyList()
@@ -170,6 +212,23 @@ internal object BurstMergeTakes {
             throw java.io.IOException("Restage produced an empty file")
         }
         return staged
+    }
+
+    /**
+     * Copies one user-picked `_BURST.craw` (file import, Photon-queue style)
+     * into [stageDir] so it merges like a staged take. The picked original
+     * is kept. Throws on a non-burst name or an unreadable/empty copy.
+     */
+    fun importTake(resolver: ContentResolver, uri: Uri, stageDir: File): File {
+        val name = resolver.query(
+            uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null
+        )?.use { if (it.moveToFirst()) runCatching { it.getString(0) }.getOrNull() else null }
+            ?: uri.lastPathSegment ?: throw java.io.IOException("Picked burst has no name")
+        val size = resolver.query(
+            uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null
+        )?.use { if (it.moveToFirst()) runCatching { it.getLong(0) }.getOrDefault(0L) else 0L }
+            ?: 0L
+        return restage(resolver, PublishedTake(name, size, 0L, uri), stageDir)
     }
 
     /**

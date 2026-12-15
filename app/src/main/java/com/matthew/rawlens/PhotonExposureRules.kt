@@ -32,6 +32,7 @@ internal object PhotonExposureRules {
     const val PHOTO_CAP_START_NANOS = 1_000_000_000L / 30
     const val PHOTO_CAP_END_NANOS = 1_000_000_000L / 15
     const val NIGHT_CAP_START_NANOS = 1_000_000_000L / 8
+    const val NIGHT_CAP_END_NANOS = 1_000_000_000L / 3
     const val TRIPOD_CAP_START_NANOS = 1_000_000_000L / 4
     const val TRIPOD_CAP_END_NANOS = 2_000_000_000L
     const val CAP_RAMP_STOPS = 4.0

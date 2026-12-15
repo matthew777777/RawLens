@@ -18,7 +18,11 @@ import android.widget.ProgressBar
 import android.widget.Switch
 import android.widget.SeekBar
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.os.Environment
+import android.provider.DocumentsContract
 import android.view.HapticFeedbackConstants
 import android.view.ViewGroup
 import android.widget.Button
@@ -131,6 +135,10 @@ class MergesActivity : Activity() {
             setPadding(dp(12), 0, 0, 0)
             isAccessibilityHeading = true
         }, LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(optionButton("Import").apply {
+            contentDescription = "Import burst takes from files or a folder"
+            setOnClickListener { if (!mergeRunning.get() && !inspectingFrames) showImportChoices() }
+        }, LinearLayout.LayoutParams(-2, dp(48)))
         header.addView(optionButton("↻").apply {
             contentDescription = "Refresh burst takes"
             setOnClickListener { if (!mergeRunning.get() && !inspectingFrames) reloadTakes() }
@@ -280,21 +288,118 @@ class MergesActivity : Activity() {
     private fun stageDir(): File =
         getExternalFilesDir(BurstCrawStore.STAGE_SUBDIR) ?: File(filesDir, BurstCrawStore.STAGE_SUBDIR)
 
+    /** Folder picked with Import (persisted across installs of this screen's
+     *  prefs), scanned alongside the photo-folder grant on every reload. */
+    private fun importedTreeUri(): Uri? =
+        prefs().getString(KEY_IMPORT_TREE_URI, null)?.let { runCatching { Uri.parse(it) }.getOrNull() }
+
+    /** Public folders previous installs published bursts into. Direct file
+     *  access is best-effort under scoped storage; the tree/import paths
+     *  below cover the rest. Case variants included (Rawlens). */
+    private fun legacyBurstDirs(): List<File> {
+        val roots = listOf(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM),
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        )
+        val out = ArrayList<File>()
+        for (root in roots) {
+            for (app in listOf("RawLens", "Rawlens")) {
+                out += File(root, "$app/Bursts")
+                out += File(root, "$app/bursts")
+                out += File(root, app)
+            }
+        }
+        return out.distinctBy { it.absolutePath }
+    }
+
+    private fun showImportChoices() {
+        RawLensDialogBuilder(this)
+            .setTitle("Import bursts")
+            .setItems(arrayOf("Choose _BURST.craw files…", "Choose folder (e.g. DCIM/RawLens/Bursts)…")) { _, which ->
+                if (which == 0) pickImportFiles() else pickImportFolder()
+            }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun pickImportFiles() {
+        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            type = "*/*"
+            addCategory(Intent.CATEGORY_OPENABLE)
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }, REQUEST_IMPORT_FILES)
+    }
+
+    private fun pickImportFolder() {
+        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+            (SidecarTreeAccess.savedTreeUri(this@MergesActivity) ?: importedTreeUri())?.let {
+                putExtra(DocumentsContract.EXTRA_INITIAL_URI, it)
+            }
+        }, REQUEST_IMPORT_TREE)
+    }
+
+    private fun importPickedFiles(data: Intent) {
+        val uris = data.clipData?.let { clip ->
+            (0 until clip.itemCount).map { clip.getItemAt(it).uri }
+        } ?: listOfNotNull(data.data)
+        if (uris.isEmpty()) return
+        statusLine.text = "Importing bursts…"
+        Thread({
+            var imported = 0
+            var failed = 0
+            for (uri in uris.distinct().take(MAX_IMPORT_FILES)) {
+                runCatching {
+                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    BurstMergeTakes.importTake(contentResolver, uri, stageDir())
+                    imported++
+                }.onFailure { failed++ }
+            }
+            runOnUiThread {
+                statusLine.text = when {
+                    imported == 0 -> "No _BURST.craw files imported"
+                    failed > 0 -> "Imported $imported burst(s) · $failed could not be imported"
+                    else -> "Imported $imported burst(s)"
+                }
+                reloadTakes()
+            }
+        }, "ImportBursts").start()
+    }
+
+    private fun importPickedFolder(treeUri: Uri) {
+        runCatching {
+            contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        prefs().edit().putString(KEY_IMPORT_TREE_URI, treeUri.toString()).apply()
+        statusLine.text = "Importing folder…"
+        Thread({
+            val found = BurstMergeTakes.loadPublishedTree(contentResolver, treeUri)
+            runOnUiThread {
+                statusLine.text = if (found.isEmpty()) "No _BURST.craw takes in that folder"
+                    else "Folder imported: ${found.size} burst(s)"
+                reloadTakes()
+            }
+        }, "ImportBurstFolder").start()
+    }
+
     private fun reloadTakes() {
         val generation = ++loadingGeneration
         detailLine.text = "Loading burst takes…"
         Thread({
             val staged = BurstMergeTakes.loadStage(stageDir())
-            val granted = SidecarTreeAccess.savedTreeUri(this)?.let {
-                BurstMergeTakes.loadPublishedTree(contentResolver, it)
-            }.orEmpty()
+            // Legacy public folders (previous installs): readable on devices/
+            // grants that allow direct access, silently empty where they do not.
+            val direct = BurstMergeTakes.loadDirect(legacyBurstDirs())
+            val trees = listOfNotNull(SidecarTreeAccess.savedTreeUri(this), importedTreeUri())
+                .distinctBy { it.toString() }
+            val granted = trees.flatMap { BurstMergeTakes.loadPublishedTree(contentResolver, it) }
             // Prefer the granted document URI when the same take is also indexed.
             val published = (granted + BurstMergeTakes.loadPublished(contentResolver))
                 .distinctBy { it.displayName to it.sizeBytes }
                 .sortedBy { it.lastModified }
             runOnUiThread {
                 if (isFinishing || isDestroyed || generation != loadingGeneration) return@runOnUiThread
-                rows = staged.filter { local ->
+                rows = (staged + direct).distinctBy { it.file.absolutePath }.filter { local ->
                     published.none { it.displayName == local.file.name && it.sizeBytes == local.file.length() }
                 }
                 publishedRows = published
@@ -315,7 +420,7 @@ class MergesActivity : Activity() {
     private fun renderList() {
         listBox.removeAllViews()
         detailLine.text = if (rows.isEmpty() && publishedRows.isEmpty())
-            "No bursts yet. Save a burst from Settings → Burst to start merging."
+            "No bursts found. Tap Import to add _BURST.craw files or a folder (e.g. DCIM/RawLens/Bursts), or save a burst from Settings → Burst."
         else "${rows.size + publishedRows.size} takes · ${rows.size} on device · ${publishedRows.size} saved"
         rows.forEach { row ->
             addTakeCard(row.file.name, rowText(row), "ON DEVICE", row.file == selected,
@@ -524,6 +629,12 @@ class MergesActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_IMPORT_FILES && resultCode == RESULT_OK && data != null) {
+            importPickedFiles(data)
+        }
+        if (requestCode == REQUEST_IMPORT_TREE && resultCode == RESULT_OK) {
+            data?.data?.let { importPickedFolder(it) }
+        }
         if (requestCode == 43) {
             val source = pendingExport
             pendingExport = null
@@ -1120,6 +1231,10 @@ class MergesActivity : Activity() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     companion object {
+        private const val KEY_IMPORT_TREE_URI = "offline_merge_import_tree_uri"
+        private const val REQUEST_IMPORT_FILES = 44
+        private const val REQUEST_IMPORT_TREE = 45
+        private const val MAX_IMPORT_FILES = 20
         const val KEY_MERGE_METHOD = "burst_merge_method"
         private const val KEY_EXPORT_ROTATION = "offline_export_rotation"
         private const val KEY_MERGE_LKR_ZOOM = "merges_lkr_zoom"

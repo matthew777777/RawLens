@@ -158,8 +158,8 @@ class MainActivity : Activity() {
     internal var mfsrSettings = MfsrSettings()
     internal lateinit var mfsrQuick: TextView
     internal lateinit var lkrQuick: TextView
-    /** Offline-merge switch (Settings → Burst): when on, the shutter saves a _BURST.craw (ZSL ring, or a forward burst in other modes). */
-    internal var burstCrawEnabled = false
+    /** "Save burst as" (Settings → Burst): OFF photo only, CRAW photo + _BURST.craw archive, CRAW_ONLY archive instead of the photo. */
+    internal var burstSaveMode: BurstSaveMode = BurstSaveMode.OFF
     private val burstDumpInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     internal var programHintShown = false
     internal var sidecarSettingsStatus: TextView? = null
@@ -350,9 +350,14 @@ class MainActivity : Activity() {
             }
             hdrEnabled = false
         }
-        // Offline-merge burst switch survives restarts; works in every mode.
-        burstCrawEnabled = lensPreferences().getBoolean(KEY_BURST_CRAW_ENABLED, false) &&
-            CrawWriter.available
+        // Offline-merge burst selector survives restarts; works in every mode.
+        // The stored string wins; the legacy boolean meant burst-only, so an
+        // old `burst_craw_enabled=true` migrates to CRAW_ONLY.
+        burstSaveMode = (
+            lensPreferences().getString(KEY_BURST_SAVE_MODE, null)?.let { BurstSaveMode.parse(it) }
+                ?: BurstSaveMode.fromLegacyBoolean(
+                    lensPreferences().getBoolean(KEY_BURST_CRAW_ENABLED, false))
+            ).takeIf { CrawWriter.available } ?: BurstSaveMode.OFF
         // Capture mode is now the single source of truth for ZSL.  Keeping the legacy flag in
         // sync also makes a process restart reproduce exactly what the mode button shows.
         lensPreferences().edit()
@@ -613,7 +618,7 @@ class MainActivity : Activity() {
             },
             { selectedLensIds() },
             { lensPreferences().getString(KEY_LAST_CAMERA_ID, null) },
-            true,
+            initialOisMode(),
             lensPreferences().getBoolean(KEY_RAW_ZSL, false),
             lensPreferences().getInt(KEY_RAW_ZSL_FRAME_COUNT, DEFAULT_RAW_ZSL_FRAME_COUNT),
             dynamicExposureSettings(),
@@ -792,6 +797,7 @@ class MainActivity : Activity() {
         controller.setCaptureExposureMode(captureExposureMode, storedShutterPriorityNanos())
         controller.setZslReactionLatencyMs(lensPreferences().getInt(KEY_ZSL_REACTION_LATENCY_MS, 0))
         controller.setZslHybridTopup(lensPreferences().getBoolean(KEY_ZSL_HYBRID_TOPUP, true))
+        controller.setBurstSaveMode(burstSaveMode)
         applyIspPreviewSettings()
         controller.setCaptureFormat(captureFormat)
         controller.setJpegOutputSettings(jpegOutputSettings())
@@ -1007,12 +1013,6 @@ class MainActivity : Activity() {
         findViewById<QuickControlTileView>(R.id.cropQuick).apply {
             showsChoice = true
             setOnClickListener { cycleOutputCrop() }
-        }
-        findViewById<View>(R.id.fullSizeMergeQuick).setOnClickListener {
-            if (!mfsrSettings.isOn(MfsrEngine.LKR)) setStatus("50 MP merge works with LK-R • turn LK-R on")
-            else if (applyMfsrSettings(mfsrSettings.copy(lkrFullSizeMerge = !mfsrSettings.lkrFullSizeMerge))) {
-                setStatus(if (mfsrSettings.lkrFullSizeMerge) "50 MP: MERGE" else "50 MP: SINGLE PHOTO")
-            }
         }
         lkrQuick.setOnLongClickListener { tile ->
             tile.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -2240,9 +2240,11 @@ class MainActivity : Activity() {
             controller.captureDualRaw()
             return
         }
-        // Offline-merge switch owns the shutter: one tap dumps the whole
-        // ZSL ring to _BURST.craw instead of any immediate merge or save.
-        if (burstCrawEnabled) {
+        // CRAW only owns the shutter: one tap dumps the whole ZSL ring to
+        // _BURST.craw instead of any immediate merge or save. CRAW + photo
+        // falls through to the normal capture below; the merge jobs archive
+        // the same frames beside the photo.
+        if (burstSaveMode == BurstSaveMode.CRAW_ONLY) {
             captureBurstCraw()
             return
         }
@@ -2266,25 +2268,37 @@ class MainActivity : Activity() {
     }
 
     // ------------------------------------------------------------------
-    // Offline-merge burst switch (Settings → Burst): ON dumps the whole
-    // ZSL ring to IMG_<ts>_BURST.craw (recordingType=BURST, staged under
-    // raw-bursts, published to DCIM/RawLens/Bursts); OFF restores normal
-    // merging. Like the merger tiles it needs ZSL, so enabling pulls the
-    // mode into ZSL and disabling restores the previous mode.
+    // "Save burst as" (Settings → Burst), after PhotonCamera's dev-branch
+    // BurstSaveMode: CRAW_ONLY dumps the whole ZSL ring to
+    // IMG_<ts>_BURST.craw instead of merging (recordingType=BURST, staged
+    // under raw-bursts, published via BurstCrawStore.publishAnywhere);
+    // CRAW keeps the normal merged photo and archives its exact inputs
+    // beside it (see RawCameraController.exportBurstArchiveAlongside);
+    // OFF is plain merging with no archive.
     // ------------------------------------------------------------------
-    @JvmName("applyBurstCrawEnabled")
-    internal fun setBurstCrawEnabled(enabled: Boolean) {
-        if (enabled && !CrawWriter.available) {
+    @JvmName("applyBurstSaveMode")
+    internal fun setBurstSaveMode(mode: BurstSaveMode) {
+        if (mode != BurstSaveMode.OFF && !CrawWriter.available) {
             setStatus("BURST: CRAW NOT AVAILABLE")
             return
         }
-        if (enabled == burstCrawEnabled) return
-        burstCrawEnabled = enabled
-        lensPreferences().edit().putBoolean(KEY_BURST_CRAW_ENABLED, enabled).apply()
-        // Works in every mode: ZSL dumps the ring, other modes capture a
-        // fresh forward burst (see captureBurstCraw).
-        setStatus(if (enabled) "BURST CRAW ON" else "BURST CRAW OFF")
-        Log.i(LOG_TAG, "BurstCraw enabled=$enabled")
+        if (mode == burstSaveMode) return
+        burstSaveMode = mode
+        lensPreferences().edit()
+            .putString(KEY_BURST_SAVE_MODE, mode.value)
+            .remove(KEY_BURST_CRAW_ENABLED)
+            .apply()
+        controller.setBurstSaveMode(mode)
+        // Works in every mode: CRAW_ONLY dumps the ZSL ring in ZSL mode and
+        // captures a fresh forward burst in other modes (see captureBurstCraw).
+        setStatus(
+            when (mode) {
+                BurstSaveMode.CRAW -> "BURST CRAW + PHOTO"
+                BurstSaveMode.CRAW_ONLY -> "BURST CRAW ONLY"
+                BurstSaveMode.OFF -> "BURST CRAW OFF"
+            }
+        )
+        Log.i(LOG_TAG, "BurstSaveMode=$mode")
     }
 
     /** Offline burst-merge screen: staged takes only, never RAW video. */
@@ -2351,33 +2365,18 @@ class MainActivity : Activity() {
         getExternalFilesDir(BurstCrawStore.STAGE_SUBDIR) ?: File(filesDir, BurstCrawStore.STAGE_SUBDIR)
 
     /**
-     * Publishes one closed burst take: MediaStore first
-     * (`DCIM/RawLens/Bursts`), granted-folder SAF fallback when the custom
-     * MIME is rejected. The staged source survives any failure.
+     * Publishes one closed burst take via [BurstCrawStore.publishAnywhere]:
+     * granted photo folder (DCIM/RawLens/Bursts, pending-then-rename) first,
+     * MediaStore Downloads fallback. The staged source survives any failure;
+     * each route's failure is logged there with its own stack.
      */
-    private fun tryExportBurst(source: File): RawVideoSaver.Saved? {
+    private fun tryExportBurst(source: File): RawVideoSaver.Saved? =
         try {
-            val saved = BurstCrawStore.publishToBursts(applicationContext.contentResolver, source)
-            Log.i(LOG_TAG, "burst exported uri=${saved.uri} sourceRemoved=${saved.sourceRemoved}")
-            return saved
-        } catch (mediaStoreFailure: Exception) {
-            Log.w(LOG_TAG, "burst MediaStore export failed, trying granted folder", mediaStoreFailure)
-            val tree = SidecarTreeAccess.savedTreeUri(applicationContext)
-            if (tree != null && SidecarTreeAccess.hasWriteAccess(applicationContext, tree)) {
-                try {
-                    val saved = BurstCrawStore.publishViaTree(applicationContext, tree, source)
-                    Log.i(LOG_TAG, "burst exported via tree uri=${saved.uri} sourceRemoved=${saved.sourceRemoved}")
-                    return saved
-                } catch (treeFailure: Exception) {
-                    mediaStoreFailure.addSuppressed(treeFailure)
-                    Log.e(LOG_TAG, "burst export failed; original retained at ${source.absolutePath}", mediaStoreFailure)
-                }
-            } else {
-                Log.e(LOG_TAG, "burst export failed; original retained at ${source.absolutePath} (grant photo folder under Settings for SAF fallback)", mediaStoreFailure)
-            }
-            return null
+            BurstCrawStore.publishAnywhere(applicationContext, source)
+        } catch (failure: Exception) {
+            Log.w(LOG_TAG, "burst export failed; original retained at ${source.absolutePath}", failure)
+            null
         }
-    }
 
     // ------------------------------------------------------------------
     // RAW Video mode: Blackmagic-style full-bleed HUD (stats strip with
@@ -2742,7 +2741,9 @@ class MainActivity : Activity() {
         val takeBitDepth = if (upgradeTo10Bit) 10 else videoBitDepthPref()
         hideManualControl()
         // The running viewfinder session goes to the recorder when it can record from it.
-        val liveSession = if (encodedVideoFpsPref() <= 30) controller.stopHandingOver() else null
+        // A Redmi root lease (DCG14 / DSG / 60 fps) is never handed over as a live session, and
+        // stopHandingOver() would release it; stopForRawVideo() below transfers it to the recorder.
+        val liveSession = if (encodedVideoFpsPref() <= 30 && !controller.holdsRootVideoLease()) controller.stopHandingOver() else null
         val lapisRecordingLease = if (liveSession == null) controller.stopForRawVideo() else null
         val suffix = if (bakedLut != null) "_LUT709" else profile.fileSuffix
         val file = try {
@@ -4722,6 +4723,13 @@ class MainActivity : Activity() {
 
     internal fun lensPreferences() = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    /** PhotonCamera-style OIS Mode; migrates the old boolean (false = Off, else Auto). */
+    internal fun initialOisMode(): OisMode {
+        val prefs = lensPreferences()
+        prefs.getString(KEY_OIS_MODE, null)?.let { return OisMode.fromPref(it) }
+        return if (prefs.contains(KEY_OIS) && !prefs.getBoolean(KEY_OIS, true)) OisMode.OFF else OisMode.AUTO
+    }
+
     /** Debug: HDR shutter captures the LK-R HDR bracket (up to 8 frames: 0 EV frames, 2 x -2, 1 x +1.5 EV). */
     internal fun lkrHdrDebugBracket(): Boolean = lensPreferences().getBoolean(KEY_LKR_HDR_DEBUG, false)
 
@@ -5214,16 +5222,6 @@ class MainActivity : Activity() {
             contentDescription = if (lkrOn) "LK-R HDR: ${hdrMode.label}. Tap to change."
                 else "LK-R HDR: needs LK-R. Turn LK-R on to use HDR."
         }
-        findViewById<TextView>(R.id.fullSizeMergeQuick).apply {
-            val lkrOn = mfsrSettings.isOn(MfsrEngine.LKR)
-            val merge = lkrOn && mfsrSettings.lkrFullSizeMerge
-            setTextIfChanged(if (merge) "50 MP\nMERGE" else "50 MP\nSINGLE")
-            setQuickTileState(this, merge)
-            alpha = if (lkrOn) 1f else 0.5f
-            visibility = if (isVideoMode) View.GONE else View.VISIBLE
-            contentDescription = if (lkrOn) "50 MP lenses: ${if (merge) "merge several photos" else "one photo"}. Tap to change."
-                else "50 MP merge: needs LK-R. Turn LK-R on to use it."
-        }
         findViewById<TextView>(R.id.cropQuick).apply {
             val c = controllerIfReady
             val choices = c?.outputCropChoices().orEmpty()
@@ -5360,6 +5358,7 @@ class MainActivity : Activity() {
         const val KEY_PREVIEW_PANEL_SWIPE = "preview_panel_swipe"
         const val KEY_FOCUS_PEAKING_COLOR = "focus_peaking_color"
         const val KEY_OIS = "optical_image_stabilization"
+        const val KEY_OIS_MODE = "optical_image_stabilization_mode"
         const val KEY_RAW_ZSL = "raw_zero_shutter_lag"
         const val KEY_RAW_ZSL_FRAME_COUNT = "raw_zsl_frame_count"
         // Removed burst fusion: stale per-lens keys are migrated off once
@@ -5391,6 +5390,7 @@ class MainActivity : Activity() {
         const val KEY_DNG_COMPRESSION = "dng_compression"
         const val KEY_BURST_RELEASE = "burst_release"
         const val KEY_BURST_CRAW_ENABLED = "burst_craw_enabled"
+        const val KEY_BURST_SAVE_MODE = "burst_save_mode"
         const val KEY_RELEASE_MODE = "release_mode"
         const val KEY_HDR_ENABLED = "hdr_enabled"
         const val KEY_HDR_BRACKET_STOPS = "hdr_bracket_stops"

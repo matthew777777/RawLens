@@ -102,6 +102,24 @@ class BurstMergesTest {
         assertEquals(BayerPattern.BGGR, OfflineBurstMetadata.cfaFrom("bggr"))
     }
 
+    @Test fun loadDirectFindsLegacyPublishedBursts() {
+        // Previous-install layout: DCIM/RawLens/Bursts/*.craw next to a raw
+        // video take and a subfolder that must not be descended into.
+        val root = Files.createTempDirectory("rawlens-legacy").toFile()
+        val bursts = File(root, "RawLens/Bursts").apply { mkdirs() }
+        stagedBurst(bursts, "IMG_20260926_010000_000_BURST.craw", frames = 6)
+            .setLastModified(1000L)
+        stagedBurst(bursts, "IMG_20260926_020000_000_BURST.craw", frames = 4)
+            .setLastModified(2000L)
+        stagedBurst(bursts, "IMG_20260926_030000_000_VID.craw", frames = 9)
+        val nested = File(bursts, "nested").apply { mkdirs() }
+        stagedBurst(nested, "IMG_20260926_040000_000_BURST.craw", frames = 3)
+        val rows = BurstMergeTakes.loadDirect(listOf(File(root, "RawLens/Bursts"), File(root, "missing")))
+        assertEquals(2, rows.size)
+        assertEquals(6, rows[0].frameCount)
+        assertEquals(4, rows[1].frameCount)
+    }
+
     private fun stagedBurst(dir: File, name: String, frames: Int): File {
         val file = File(dir, name)
         file.writeBytes(CrawFormat.closedStub(frames, ByteArray(64) { it.toByte() }))

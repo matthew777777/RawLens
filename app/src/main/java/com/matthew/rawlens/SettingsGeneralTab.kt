@@ -13,6 +13,7 @@ import com.matthew.rawlens.MainActivity.Companion.LOCATION_PERMISSION
 import com.matthew.rawlens.MainActivity.Companion.KEY_DNG_COMPRESSION
 
 import com.matthew.rawlens.MainActivity.Companion.KEY_DNG_WRITER_BACKEND
+import com.matthew.rawlens.MainActivity.Companion.KEY_OIS_MODE
 
 
 import android.Manifest
@@ -117,6 +118,25 @@ internal fun MainActivity.showGeneralSettings(p: SettingsPage) {
         content.addView(strengthSlider)
         content.addView(sectionDesc("One vibration per photo or burst. 0% disables vibration. On phones without intensity control, strength adjusts pulse length."))
         content.addView(sectionTitle("RAW capture"))
+        content.addView(Button(this).apply {
+            fun refresh() { text = "OIS Mode: ${initialOisMode().label}" }
+            refresh()
+            setOnClickListener {
+                val entries = OisMode.entries.toTypedArray()
+                RawLensDialogBuilder(this@showGeneralSettings)
+                    .setTitle("OIS Mode")
+                    .setSingleChoiceItems(entries.map { it.label }.toTypedArray(), initialOisMode().ordinal) { dialog, which ->
+                        val selected = entries[which]
+                        lensPreferences().edit().putString(KEY_OIS_MODE, selected.prefValue).apply()
+                        controller.setOisMode(selected)
+                        refresh()
+                        dialog.dismiss()
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        })
+        content.addView(sectionDesc("PhotonCamera-style OIS Mode. Auto sends no OIS key and lets the HAL decide (default); On/Off send the key explicitly; Auto (tripod) disables OIS on a tripod/night stillness to prevent drift. Applies immediately; lenses without OIS ignore it."))
         content.addView(p.kit.navRow("DNG sensor calibration", "Black and white levels, noise and color") {
             showDngMetadataOverrideEditor()
         })

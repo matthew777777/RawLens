@@ -53,12 +53,15 @@ class BurstPublishedTest {
             listOf(1000L, 2000L),
             listOf(100L, 200L)
         )
-        val rows = BurstMergeTakes.loadPublished(resolverWith(cursor)) { mock(Uri::class.java) }
-        assertEquals(2, rows.size)
-        assertEquals("IMG_20260926_010000_000_BURST.craw", rows[0].displayName)
-        assertEquals(1000L, rows[0].sizeBytes)
-        assertEquals(100_000L, rows[0].lastModified)
-        assertEquals(2000L, rows[1].sizeBytes)
+        org.mockito.Mockito.mockStatic(MediaStore.Files::class.java).use { media ->
+            media.`when`<Uri> { MediaStore.Files.getContentUri("external") }.thenReturn(mock(Uri::class.java))
+            val rows = BurstMergeTakes.loadPublished(resolverWith(cursor)) { _, _ -> mock(Uri::class.java) }
+            assertEquals(2, rows.size)
+            assertEquals("IMG_20260926_010000_000_BURST.craw", rows[0].displayName)
+            assertEquals(1000L, rows[0].sizeBytes)
+            assertEquals(100_000L, rows[0].lastModified)
+            assertEquals(2000L, rows[1].sizeBytes)
+        }
     }
 
     @Test fun publishedQueriesFilesCollectionForNonVideoCraw() {
@@ -67,7 +70,7 @@ class BurstPublishedTest {
             media.`when`<Uri> { MediaStore.Files.getContentUri("external") }.thenReturn(filesUri)
             val resolver = resolverWith(cursorFor(
                 listOf("IMG_20260926_010000_000_BURST.craw"), listOf(1000L), listOf(100L)))
-            val rows = BurstMergeTakes.loadPublished(resolver) { mock(Uri::class.java) }
+            val rows = BurstMergeTakes.loadPublished(resolver) { _, _ -> mock(Uri::class.java) }
             assertEquals(1, rows.size)
             org.mockito.Mockito.verify(resolver).query(
                 org.mockito.ArgumentMatchers.eq(filesUri),
@@ -112,9 +115,12 @@ class BurstPublishedTest {
             listOf(10L, 1000L),
             listOf(1L, 100L)
         )
-        val rows = BurstMergeTakes.loadPublished(resolverWith(cursor)) { mock(Uri::class.java) }
-        assertEquals(1, rows.size)
-        assertEquals("IMG_20260926_010000_000_BURST.craw", rows[0].displayName)
+        org.mockito.Mockito.mockStatic(MediaStore.Files::class.java).use { media ->
+            media.`when`<Uri> { MediaStore.Files.getContentUri("external") }.thenReturn(mock(Uri::class.java))
+            val rows = BurstMergeTakes.loadPublished(resolverWith(cursor)) { _, _ -> mock(Uri::class.java) }
+            assertEquals(1, rows.size)
+            assertEquals("IMG_20260926_010000_000_BURST.craw", rows[0].displayName)
+        }
     }
 
     @Test fun publishedEmptyWhenQueryFails() {

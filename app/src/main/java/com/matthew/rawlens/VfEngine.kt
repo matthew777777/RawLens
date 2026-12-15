@@ -32,6 +32,15 @@ interface VfEngine {
     /** Encoded Video record throttle. Any thread. */
     fun setRecordMode(active: Boolean)
 
+    /**
+     * RAW Video take in progress: keep this engine's render threads on the
+     * fast cores (their work must hold the take's frame rate alongside the
+     * encoders). Unlike [setRecordMode] this does not throttle resolution
+     * or rate. Default no-op for engines whose threads already run boosted.
+     * Any thread.
+     */
+    fun setRecordingPriorityBoost(active: Boolean) {}
+
     /** Sensor cadence hint for the starvation watchdog. Any thread. */
     fun expectFrameInterval(nanos: Long)
 

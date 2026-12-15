@@ -32,6 +32,32 @@ class MeteringGeometryTest {
         }
     }
 
+    @Test fun cropIntersectsActiveAndReportedInOneSpace() {
+        val reported = SensorActiveArray(600, 700, 3600, 2700)
+        assertEquals(reported, MeteringGeometry.crop(active, reported))
+        assertEquals(active, MeteringGeometry.crop(active, null))
+        // A reported crop larger than the active array clips to the array.
+        assertEquals(active, MeteringGeometry.crop(active, SensorActiveArray(0, 0, 5000, 4000)))
+    }
+
+    @Test fun cropRejectsSliverIntersectionsFromMismatchedSpaces() {
+        // Galaxy S26 Ultra 2.9x (0/6): every tap region collapsed to (0,0,1,1)
+        // because the logical result's crop was intersected with an array from
+        // another coordinate space. A usable reported crop wins over a sliver.
+        val reported = SensorActiveArray(0, 0, 4080, 3060)
+        assertEquals(reported, MeteringGeometry.crop(SensorActiveArray(0, 0, 1, 1), reported))
+        val offset = SensorActiveArray(4079, 3059, 8159, 6119)
+        assertEquals(offset, MeteringGeometry.crop(reported, offset))
+        // No overlap at all is the same mismatch, not an empty metering area.
+        val disjoint = SensorActiveArray(5000, 4000, 9000, 7000)
+        assertEquals(disjoint, MeteringGeometry.crop(reported, disjoint))
+    }
+
+    @Test fun cropFallsBackToActiveWhenReportedIsTheSliver() {
+        assertEquals(active, MeteringGeometry.crop(active, SensorActiveArray(0, 0, 1, 1)))
+        assertEquals(active, MeteringGeometry.crop(active, SensorActiveArray(2000, 1500, 2000, 4000)))
+    }
+
     @Test fun edgeTapsRemainNonemptyAndInsideTheVisibleCrop() {
         for (crop in listOf(active, SensorActiveArray(10, 20, 11, 21))) {
             for (x in listOf(0f, 1f)) for (y in listOf(0f, 1f)) {

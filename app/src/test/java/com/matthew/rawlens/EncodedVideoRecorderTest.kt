@@ -149,6 +149,29 @@ class EncodedVideoRecorderTest {
     }
 
     @Test
+    fun windowedMuxedFpsTracksTrailingRateNotCumulativeAverage() {
+        val window = 3_000_000_000L
+        // Steady 30 fps muxing for 10 s, evaluated at t=10s: trailing window reads 30.
+        val steady = LongArray(300) { i -> 33_333_333L * i }
+        val now = 33_333_333L * 299
+        val fps = EncodedVideoRecorder.windowedMuxedFps(steady, steady.size, now, window)
+        assertEquals(30.0f, fps, 0.05f)
+        // Sustained drop to 20 fps for the last 3 s (after 7 s at 30): the window
+        // reads ~20, where the cumulative average still reads ~27.
+        val stepped = LongArray(293) { i ->
+            if (i < 210) 33_333_333L * i else 33_333_333L * 209 + 50_000_000L * (i - 209)
+        }
+        val steppedNow = stepped[stepped.lastIndex]
+        val steppedFps = EncodedVideoRecorder.windowedMuxedFps(stepped, stepped.size, steppedNow, window)
+        assertEquals(20.0f, steppedFps, 0.05f)
+        // A mux stall longer than the window decays to zero, not a frozen 30.
+        assertEquals(0f, EncodedVideoRecorder.windowedMuxedFps(steady, steady.size, now + window + 1, window), 0f)
+        // Fewer than two samples in the window: no rate yet.
+        assertEquals(0f, EncodedVideoRecorder.windowedMuxedFps(steady, 1, now, window), 0f)
+        assertEquals(0f, EncodedVideoRecorder.windowedMuxedFps(steady, 0, now, window), 0f)
+    }
+
+    @Test
     fun muxedFpsExcludesStartupDeadTime() {
         // Same take on an 8s wall clock: naive samples/wall reads 194/8 = 24.3fps;
         // anchored at the first muxed sample it reads the true muxed rate.

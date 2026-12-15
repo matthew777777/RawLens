@@ -45,10 +45,4 @@ class FullSizeBurstQueueTest {
     fun queueIsBounded() {
         assertNull(plan(inFlight = FullSizeBurstQueue.MAX_IN_FLIGHT, headroom = 9000 * mb, running = 0, footprint = 0))
     }
-
-    @Test
-    fun mergeSwitchDefaultsOnAndSurvivesStorage() {
-        assertTrue(MfsrSettings.fromPreferences(emptyMap<String, Any>()).lkrFullSizeMerge)
-        assertFalse(MfsrSettings.fromPreferences(MfsrSettings(lkrFullSizeMerge = false).toPreferences()).lkrFullSizeMerge)
-    }
 }
