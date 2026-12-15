@@ -47,13 +47,25 @@ def main():
     ap.add_argument('--motion', type=float, default=0.5, help='share of scenes with a moving, non-rigid subject')
     ap.add_argument('--s', type=int, default=2)
     ap.add_argument('--min-free-gb', type=float, default=4.0)
+    ap.add_argument('--min-bytes', type=int, default=1_000_000, help='min source photo size (primary pool)')
+    ap.add_argument('--sources2', default='', help='second source pool (e.g. Open Images), mixed per pair')
+    ap.add_argument('--frac2', type=float, default=0.5, help='share of pairs drawn from --sources2')
+    ap.add_argument('--min-bytes2', type=int, default=20_000, help='min source photo size (second pool)')
+    ap.add_argument('--read-max', type=float, default=0.1, help='max read-noise share b/a (uniform 0.02..this); night sensors run higher')
     a = ap.parse_args()
     a.sources, a.template, a.out = (os.path.abspath(os.path.expanduser(v)) for v in (a.sources, a.template, a.out))
     os.makedirs(a.out, exist_ok=True)
     srcs = sorted(glob.glob(os.path.join(a.sources, '**', '*.jpg'), recursive=True) +
                   glob.glob(os.path.join(a.sources, '**', '*.png'), recursive=True))
-    srcs = [s for s in srcs if os.path.getsize(s) > 1_000_000]
+    srcs = [s for s in srcs if os.path.getsize(s) > a.min_bytes]
     print(len(srcs), 'source photos', flush=True)
+    srcs2 = []
+    if a.sources2:
+        s2 = os.path.abspath(os.path.expanduser(a.sources2))
+        srcs2 = sorted(glob.glob(os.path.join(s2, '**', '*.jpg'), recursive=True) +
+                       glob.glob(os.path.join(s2, '**', '*.png'), recursive=True))
+        srcs2 = [s for s in srcs2 if os.path.getsize(s) > a.min_bytes2]
+        print(len(srcs2), f'second-pool photos (frac {a.frac2})', flush=True)
     rng = np.random.default_rng(a.seed)
     n = 0; T = 512; HR = T * a.s
     from PIL import Image
@@ -62,12 +74,13 @@ def main():
         i = n + a.seed * 100000
         base = os.path.join(a.out, f'pair_{i:06d}')
         if os.path.exists(base + '.meta.npy'): n += 1; continue
-        src = srcs[rng.integers(len(srcs))]
+        pool = srcs2 if (srcs2 and rng.random() < a.frac2) else srcs
+        src = pool[rng.integers(len(pool))]
         W, H = Image.open(src).size
         if W < 1100 or H < 1100: continue
         sx, sy = int(rng.integers(0, W - 1024)), int(rng.integers(0, H - 1024))
         nl = float(np.exp(rng.uniform(np.log(a.noise[0]), np.log(a.noise[1]))))
-        nb = nl * float(rng.uniform(0.02, 0.1))   # read-noise share varies (sensors / ISO)
+        nb = nl * float(rng.uniform(0.02, a.read_max))   # read-noise share varies (sensors / ISO)
         frames = int(rng.choice([8, 12, 16]))
         moving = bool(rng.random() < a.motion)
         args = [sys.executable, '-I', SYN, a.template, src, None, '--frames', str(frames), '--size', str(T),
