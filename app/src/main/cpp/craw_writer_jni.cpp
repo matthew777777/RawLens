@@ -574,12 +574,14 @@ void pinToFastCores() {
 }
 
 // Codec 6 rounding for this frame. noise is CrawNoiseTracker.Frame.native:
-// black, white, gain, readVar, capGain, capReadVar, measure; out: ok, gain, readVar.
+// black, white, gain, readVar, capGain, capReadVar, measure; out: ok, gain, readVar;
+// then (13 entries) out: applied, gain, readVar of the step table's model (SPEC 2.1).
 // Negative = unknown; without a model the frame stays lossless.
 void applyNoise(JNIEnv* env, jdoubleArray noise, const uint16_t* raw, size_t stride, craw::FrameDesc& desc) {
-    if (!noise || env->GetArrayLength(noise) != 10) return;
-    double v[10];
-    env->GetDoubleArrayRegion(noise, 0, 10, v);
+    const jsize n = noise ? env->GetArrayLength(noise) : 0;
+    if (n < 10) return;
+    double v[13] = {};
+    env->GetDoubleArrayRegion(noise, 0, std::min<jsize>(n, 13), v);
     const double black = v[0];
     const auto white = static_cast<uint16_t>(std::clamp(v[1], 1.0, double((1u << desc.bitDepth) - 1)));
     craw::NoiseModel model{v[2], v[3]};
@@ -599,6 +601,12 @@ void applyNoise(JNIEnv* env, jdoubleArray noise, const uint16_t* raw, size_t str
     if (v[4] >= 0) model.gain = std::min(model.gain, v[4]);
     if (v[5] >= 0) model.readVar = std::min(model.readVar, v[5]);
     craw::setNoiseSteps(desc, model, black, white);
+    if (n >= 13 && desc.stepCount > 0) {
+        v[10] = 1;
+        v[11] = model.gain;
+        v[12] = model.readVar;
+        env->SetDoubleArrayRegion(noise, 10, 3, v + 10);
+    }
 }
 
 bool listedCodec(jint id) {
