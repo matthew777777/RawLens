@@ -78,16 +78,26 @@ internal object MergeMemoryBudget {
 
     /**
      * How many merges may be in flight (running + queued), from measured
-     * headroom instead of a fixed count. Merges run one at a time, so free
-     * memory has to cover one merge's full working set (the next one to run
-     * may not have allocated yet) and every extra queued burst costs only its
-     * staged copy: limit = in flight now + (headroom - working set) / copy.
-     * At least 1, so an idle camera always admits a shot (the merge's own gate
-     * still decides); unknown headroom keeps the old fixed 3.
+     * headroom instead of a fixed count. Merges run one at a time on the
+     * serial writer, so at most one working set is live at any moment:
+     * when a merge is already in flight its working set is allocated out
+     * of today's headroom and frees before a queued merge runs, so it
+     * must not be charged twice. Projected headroom adds it back, and
+     * every queued burst then costs only its staged copy against it:
+     * limit = in flight now + (projected - working set) / copy, where
+     * projected = headroom + (working set if a merge is in flight).
+     * (Charging today's headroom for a second working set refused every
+     * press taken while a merge ran — headroom is lowest exactly then;
+     * logcat 2026-12-14: limit 1 at 885 MB headroom with the running
+     * merge holding the rest.) At least 1, so an idle camera always
+     * admits a shot (the merge's own gate still decides); unknown
+     * headroom keeps the old fixed 3.
      */
     fun mergeQueueLimit(headroomBytes: Long?, pendingJobs: Int, px: Long, frames: Int, outputScale: Int = 1): Int {
         if (headroomBytes == null || px <= 0 || frames <= 0) return FALLBACK_MERGE_QUEUE
-        val extra = (headroomBytes - mergeWorkingSetBytes(px, frames, outputScale)) / stagedBurstBytes(px, frames)
+        val working = mergeWorkingSetBytes(px, frames, outputScale)
+        val projected = headroomBytes + if (pendingJobs > 0) working else 0
+        val extra = (projected - working) / stagedBurstBytes(px, frames)
         return maxOf(1, pendingJobs + extra.coerceIn(0, Int.MAX_VALUE.toLong()).toInt())
     }
 

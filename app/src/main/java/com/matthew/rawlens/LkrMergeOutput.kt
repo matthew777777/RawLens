@@ -3,12 +3,13 @@ package com.matthew.rawlens
 
 import android.content.Context
 
-/** DNG / JPEG tail for LK-R merges outside the ZSL and offline-take paths (200 MP and full-size bursts). */
+/** DNG / JPEG tail for sharp merges outside the ZSL and offline-take paths (200 MP and full-size bursts). */
 internal object LkrMergeOutput {
     fun save(context: Context, merged: MfsrMerge.MfsrResult, mfsr: MfsrSettings, frames: List<RawFrameMetadata>,
              referenceSelection: String, outputFormat: CaptureFormat, jpeg: JpegOutputSettings,
-             denoise: DenoiseSettings, captureTime: Long, typeSuffix: String): List<String> {
-        val provenance = sharpMergeProvenance(merged, mfsr.copy(engine = MfsrEngine.LKR), frames.size, frames, referenceSelection)
+             denoise: DenoiseSettings, captureTime: Long, typeSuffix: String,
+             provenanceEngine: MfsrEngine = MfsrEngine.LKR): List<String> {
+        val provenance = sharpMergeProvenance(merged, mfsr.copy(engine = provenanceEngine), frames.size, frames, referenceSelection)
         val out = ArrayList<String>()
         if (outputFormat.includesDng) {
             merged.rgb.rewind()

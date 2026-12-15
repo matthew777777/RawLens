@@ -35,7 +35,8 @@ import java.util.concurrent.atomic.AtomicLongArray
  * Pipeline (60fps-ready by design, 30fps sustained on MT6878 Open Gate):
  * - Camera thread acquires, assigns sequence numbers, fans out to the live
  *   Vulkan VF, and queues bounded ([queueLimit], drop-oldest): cadence over latency.
- * - N encode workers ([encodeWorkers], default min(cores, 3), up to 8) encode RAW16
+ * - N encode workers ([encodeWorkers], default min(cores, 3); Dense on
+ *   8+-core phones takes 4, see RawVideoPerformance) encode RAW16
  *   planes concurrently into pooled payload buffers ([PayloadPool], deep enough to
  *   hold about a second of frames while one worker or the storage stalls).
  * - One committer drains a sequence-numbered reorder buffer strictly in
@@ -137,10 +138,10 @@ internal class RawVideoRecorder(
     /** Requested capture rate, selected before recording starts. */
     var fps: Int = FPS
 
-    /** Frame-level parallelism; three workers limit retained RAW/payload memory. */
+    /** Frame-level parallelism; three workers limit retained RAW/payload memory (Dense takes four, see RawVideoPerformance). */
     private var requestedWorkers: Int? = null
     var encodeWorkers: Int
-        get() = requestedWorkers ?: RawVideoPerformance.workers(fps,Runtime.getRuntime().availableProcessors())
+        get() = requestedWorkers ?: RawVideoPerformance.workers(fps,Runtime.getRuntime().availableProcessors(),takeCodec)
         set(value) { requestedWorkers=value }
     private var lastPreviewOfferNs=Long.MIN_VALUE
     private var workerHealth=RawVideoWorkerHealth(MAX_WORKERS)
@@ -216,8 +217,13 @@ internal class RawVideoRecorder(
     private var vfChars: CameraCharacteristics? = null
     private var vfLevels = DngMetadataOverrides()
 
+    /** True from [startInternal] until [teardown]: the attached viewfinder's render threads run boosted. */
+    @Volatile private var recordingActive = false
+
     fun attachViewfinder(view: VfEngine?) {
         vfView = view
+        // A route change mid-take attaches a fresh engine: boost it like the one it replaces.
+        view?.setRecordingPriorityBoost(recordingActive)
     }
 
     /** Set false before [start] to record silent video without asking for the mic. */
@@ -440,7 +446,12 @@ internal class RawVideoRecorder(
     @Volatile private var writeMsMax = 0f
     @Volatile private var hasAudioStream = false
     @Volatile private var hasMotionStream = false
-    private var lastFrameTs = -1L // committer thread only
+    // Trailing committed-timestamp ring for the HUD/health fps estimate
+    // (committer thread only; readers see the volatile fpsEstimate floats).
+    private val fpsWindow = LongArray(FPS_WINDOW_FRAMES)
+    private val fpsIntervalScratch = LongArray(FPS_WINDOW_FRAMES - 1)
+    private var fpsWindowHead = 0
+    private var fpsWindowCount = 0
     private var lastStatsLogTs = 0L // committer thread only
 
     fun start(output: File, containerMetadataJson: String) {
@@ -467,22 +478,24 @@ internal class RawVideoRecorder(
         recordingErrorSent.set(false)
         lastSpaceCheckMs = 0L
         lastStatsLogTs = 0L
+        // Resolve the take codec first: the worker count depends on it
+        // (Dense gets a fourth worker on 8+-core phones, see RawVideoPerformance).
+        if (compressionCodec == CrawWriter.CODEC_AUTO) {
+            // Cropped sensor samples, not the binned ones: binning costs time too.
+            val height = crop.resolve(frameSize.width, frameSize.height, false).height
+            takeCodec = CrawAuto.choose(frameSize.width, height, fps)
+            Log.i(TAG, "CRAW Auto: ${CrawWriter.codecDisplayName(takeCodec)} for " +
+                "${frameSize.width}x$height at $fps fps (${CrawAuto.describe() ?: "not measured yet"})")
+        } else {
+            takeCodec = compressionCodec
+        }
         val workers = encodeWorkers.coerceIn(1, MAX_WORKERS)
         encodeWorkers = workers
         workerHealth=RawVideoWorkerHealth(MAX_WORKERS,SKIP_TIMEOUT_MS)
         queueLimit = if (workers > 3) QUEUE_CAP_LOW else QUEUE_CAP
         autoLiveFrames = 0
-        if (compressionCodec == CrawWriter.CODEC_AUTO) {
-            // Cropped sensor samples, not the binned ones: binning costs time too.
-            val height = crop.resolve(frameSize.width, frameSize.height, false).height
-            takeCodec = CrawAuto.choose(frameSize.width, height, fps)
-            autoGuard = if (takeCodec == CrawWriter.CODEC_LIVE) null else CrawAuto.QueueGuard(queueLimit - 2)
-            Log.i(TAG, "CRAW Auto: ${CrawWriter.codecDisplayName(takeCodec)} for " +
-                "${frameSize.width}x$height at $fps fps (${CrawAuto.describe() ?: "not measured yet"})")
-        } else {
-            takeCodec = compressionCodec
-            autoGuard = null
-        }
+        autoGuard = if (compressionCodec == CrawWriter.CODEC_AUTO && takeCodec != CrawWriter.CODEC_LIVE)
+            CrawAuto.QueueGuard(queueLimit - 2) else null
         outputFile = output
         acquired.set(0)
         previewFramesOffered = 0
@@ -500,6 +513,9 @@ internal class RawVideoRecorder(
         gyroSamples.set(0)
         accelSamples.set(0)
         fpsEstimate = 0f
+        intervalMsEstimate = 0f
+        fpsWindowHead = 0
+        fpsWindowCount = 0
         lastPreviewOfferNs=Long.MIN_VALUE
         encodeMsAvg = 0f
         encodeMsMax = 0f
@@ -509,7 +525,6 @@ internal class RawVideoRecorder(
         closeMsMax = 0f
         writeMsAvg = 0f
         writeMsMax = 0f
-        lastFrameTs = -1L
         lastShading = null
         lastShadingId = 0
         previewStored = false
@@ -660,6 +675,9 @@ internal class RawVideoRecorder(
             inflightSeq.set(i, -1L)
             workerParked.set(i, 0)
         }
+        recordingActive = true
+        vfView?.setRecordingPriorityBoost(true)
+        vfView?.expectFrameInterval(1_000_000_000L / fps)
         accepting = true
         r.setOnImageAvailableListener({ rd ->
             // One at a time: outstanding images stay <= queueLimit + workers in
@@ -692,7 +710,12 @@ internal class RawVideoRecorder(
                 // release the camera ref after encoding; native close fires
                 // when the GPU lease (if any) also returns. Never blocks,
                 // never copies.
-                vfView?.takeUnless { monitoringSuspended || !RawVideoPerformance.offerPreview(lastPreviewOfferNs,img.timestamp,fps) }?.let { view ->
+                // Recording first when the encode queue is saturated: the
+                // viewfinder offer runs on this (camera) thread, and spending
+                // its milliseconds sampling while frames are being dropped
+                // delays the next acquisition. The preview is latest-only, so
+                // it resumes at full rate as soon as the queue drains.
+                vfView?.takeUnless { monitoringSuspended || encodeQueue.size >= queueLimit || !RawVideoPerformance.offerPreview(lastPreviewOfferNs,img.timestamp,fps) }?.let { view ->
                     lastPreviewOfferNs=img.timestamp
                     try {
                         RawImageOwnership.adopt(img, rd)
@@ -1129,15 +1152,19 @@ internal class RawVideoRecorder(
         // Exact (FPS, FPS) whenever advertised, so every device that worked
         // before gets the identical request; otherwise the narrowest range
         // containing FPS instead of an unadvertised fixed range.
-        val picked = EncodedVideoProbe.fixedFpsRange(
-            fps,
-            chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
-                ?.map { it.lower to it.upper } ?: emptyList()
-        ) ?: (fps to fps)
+        val available = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            ?.map { it.lower to it.upper } ?: emptyList()
+        val picked = EncodedVideoProbe.fixedFpsRange(fps, available) ?: (fps to fps)
+        // When the HAL advertises an exact fixed (fps, fps) range, the frame
+        // duration is the requested period: the static stream minimum is a
+        // worst-case guarantee across modes (50 ms for full-res RAW on
+        // MT6878, which still advertises and delivers [30,30]), and honoring
+        // it here would cap manual/locked takes at 20 fps.
+        val exactAdvertised = available.any { it.first == fps && it.second == fps }
         VideoManualControls.applyToRequest(
             builder, chars, fps, picked, videoManual, videoLocks,
             videoMeteredIso, videoMeteredShutterNanos, videoMeteredFocus,
-            streamMinFrameDurationNanos = if(lapisLease?.spec?.video==true) 1_000_000_000L/fps else runCatching { chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            streamMinFrameDurationNanos = if(lapisLease?.spec?.video==true || exactAdvertised) 1_000_000_000L/fps else runCatching { chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
                 ?.getOutputMinFrameDuration(android.graphics.ImageFormat.RAW_SENSOR, frameSize) }.getOrNull() ?: 0L,
         )
         lapisLease?.spec?.applyRequest(builder,fps)
@@ -1204,7 +1231,15 @@ internal class RawVideoRecorder(
         // default-priority threads to little cores where the same encode
         // runs ~10x slower — one exiled worker then poisons every commit
         // head while the other starves on pool checkout.
-        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY)
+        // Dense is the exception: the native encoder pins those workers to
+        // the fast cluster, so exile cannot happen and priority only orders
+        // big-core contention — keep them below the camera/committer threads
+        // (URGENT_DISPLAY) so frame acquisition is never timesliced behind
+        // saturated encoders. Unpinned codecs keep URGENT_DISPLAY.
+        android.os.Process.setThreadPriority(
+            if (takeCodec == CrawWriter.CODEC_DENSE) android.os.Process.THREAD_PRIORITY_DISPLAY
+            else android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY
+        )
         // ADPF at every fps (30 fps under heat is where workers get exiled).
         // Each worker owns every Nth frame, so its budget is N frame periods;
         // the measured span includes the GPU DCT wait for that frame.
@@ -1539,15 +1574,29 @@ internal class RawVideoRecorder(
     }
 
     private fun updateCommitFps(ts: Long) {
-        if (lastFrameTs > 0) {
-            val dtMs = (ts - lastFrameTs) / 1e6f
-            if (dtMs > 0) {
-                intervalMsEstimate = if (intervalMsEstimate == 0f) dtMs
-                else intervalMsEstimate * 0.9f + dtMs * 0.1f
-                fpsEstimate = 1000f / intervalMsEstimate
+        // Median interval over the trailing window (see RawVideoPerformance.medianNs):
+        // robust to the sensor's occasional single omitted frames, which made the
+        // old EMA flicker to ~27-29 fps ("not locked") while nothing was dropped.
+        // Cost per committed frame: one ring write plus sorting <=89 intervals
+        // (~1-2 us) on this thread, whose frame budget is dominated by the write.
+        fpsWindow[fpsWindowHead] = ts
+        fpsWindowHead = (fpsWindowHead + 1) % FPS_WINDOW_FRAMES
+        if (fpsWindowCount < FPS_WINDOW_FRAMES) fpsWindowCount++
+        if (fpsWindowCount >= 3) {
+            val oldest = (fpsWindowHead - fpsWindowCount + FPS_WINDOW_FRAMES) % FPS_WINDOW_FRAMES
+            var prev = fpsWindow[oldest]
+            var n = 0
+            for (i in 1 until fpsWindowCount) {
+                val cur = fpsWindow[(oldest + i) % FPS_WINDOW_FRAMES]
+                fpsIntervalScratch[n++] = cur - prev
+                prev = cur
+            }
+            val medianNs = RawVideoPerformance.medianNs(fpsIntervalScratch, n)
+            if (medianNs > 0.0) {
+                intervalMsEstimate = (medianNs / 1e6).toFloat()
+                fpsEstimate = (1e9 / medianNs).toFloat()
             }
         }
-        lastFrameTs = ts
         // Once per second of sensor time: where frames go (camera -> encode -> commit).
         if (ts - lastStatsLogTs >= 1_000_000_000L) {
             lastStatsLogTs = ts
@@ -1765,6 +1814,8 @@ internal class RawVideoRecorder(
 
     private fun teardown() {
         accepting = false
+        recordingActive = false
+        vfView?.setRecordingPriorityBoost(false)
         recordingPeaking.close()
         recordingExposure.close()
         try {
@@ -1847,6 +1898,8 @@ internal class RawVideoRecorder(
         private const val READER_MAX_IMAGES = 15
         private const val QUEUE_CAP = 8
         private const val QUEUE_CAP_LOW = 6
+        /** Trailing committed frames behind the HUD fps estimate: ~3 s at 30 fps, ~1.5 s at 60 fps. */
+        private const val FPS_WINDOW_FRAMES = 90
         private const val AUDIO_QUEUE_CAP = 32
         private const val MAX_WORKERS = 8
         private const val PREFER_FLOAT_AUDIO = false

@@ -7,6 +7,23 @@ internal object MeteringGeometry {
                     supportsDistortion: Boolean, correctionOff: Boolean): SensorActiveArray =
         if (supportsDistortion && correctionOff) preCorrection ?: active else active
 
+    /**
+     * Sensor crop to meter in: the intersection of the active array with the
+     * result's reported crop. When the intersection collapses to a sliver the
+     * two rectangles are not in the same coordinate space (a logical result's
+     * crop against a physical sensor's array on composite routes): trust
+     * whichever rectangle is usable on its own instead of metering a 1x1 box
+     * the HAL ignores.
+     */
+    fun crop(active: SensorActiveArray, reported: SensorActiveArray?): SensorActiveArray {
+        if (reported == null) return active
+        val inter = SensorActiveArray(
+            maxOf(active.left, reported.left), maxOf(active.top, reported.top),
+            minOf(active.right, reported.right), minOf(active.bottom, reported.bottom))
+        if (inter.width >= 2 && inter.height >= 2) return inter
+        return if (reported.width >= 2 && reported.height >= 2) reported else active
+    }
+
     /** Additional center crop used by a processed output with a different aspect ratio. */
     fun streamCrop(crop: SensorActiveArray, width: Int, height: Int): SensorActiveArray {
         if (width <= 0 || height <= 0 || crop.width <= 0 || crop.height <= 0) return crop

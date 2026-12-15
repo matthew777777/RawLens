@@ -631,6 +631,38 @@ class EncodedVideoRecorder internal constructor(
      * permanent ~20% fps deficit on the overlay.
      */
     @Volatile private var firstOutNs = 0L
+
+    /**
+     * Trailing muxed-sample timestamps (elapsedRealtimeNanos) for the HUD
+     * output-fps estimate: the drain thread appends per muxed sample, [snapshot]
+     * copies out under the same lock. A cumulative average since the first
+     * sample dilutes a sustained slowdown more every minute (a take that
+     * drops to 20 fps at minute three still reads ~29); the trailing-window
+     * rate tracks the current cadence and decays honestly when muxing stalls.
+     */
+    private val muxTimesLock = Any()
+    private val muxTimes = LongArray(MUX_TIMES_CAP)
+    private var muxTimesHead = 0
+    private var muxTimesCount = 0
+
+    /** Drain-thread record of one muxed video sample at [w1] (after writeSampleData). */
+    private fun recordMuxedSample(w1: Long) {
+        if (firstOutNs == 0L) firstOutNs = w1
+        synchronized(muxTimesLock) {
+            muxTimes[muxTimesHead] = w1
+            muxTimesHead = (muxTimesHead + 1) % MUX_TIMES_CAP
+            if (muxTimesCount < MUX_TIMES_CAP) muxTimesCount++
+        }
+        outBufs.incrementAndGet()
+    }
+
+    /** Chronological copy of the trailing mux timestamps, for [snapshot]. */
+    private fun muxTimesSnapshot(): LongArray = synchronized(muxTimesLock) {
+        val out = LongArray(muxTimesCount)
+        val oldest = (muxTimesHead - muxTimesCount + MUX_TIMES_CAP) % MUX_TIMES_CAP
+        for (i in 0 until muxTimesCount) out[i] = muxTimes[(oldest + i) % MUX_TIMES_CAP]
+        out
+    }
     private var outputFile: File? = null
     private var directOutput: DirectRecordingOutput? = null
     @Volatile private var writeFailure: Exception? = null
@@ -825,6 +857,7 @@ class EncodedVideoRecorder internal constructor(
         }
         startCopyWorker()
         outBufs.set(0); outBytes.set(0); firstOutNs = 0L
+        synchronized(muxTimesLock) { muxTimesHead = 0; muxTimesCount = 0 }
         audioChunks.set(0); audioFrames.set(0); audioDropped.set(0); audioOutBufs.set(0)
         audioRequired = false; hasAudioStream = false; aacBytesOut = 0L
         audioTrack = -1
@@ -1600,7 +1633,7 @@ class EncodedVideoRecorder internal constructor(
         val profile: String,
         /** Session demosaic path label (MHC/SUPER). */
         val demosaic: String,
-        /** Encoded output rate (muxed samples since the first muxed sample; 0 until 2+). */
+        /** Encoded output rate (trailing 3 s of muxed samples; 0 until 2+ in window). */
         val outputFps: Float,
         /** IO busy %: P010 copy + muxer write vs the frame budget. */
         val ioBusyPct: Int,
@@ -1641,9 +1674,10 @@ class EncodedVideoRecorder internal constructor(
                 useFused -> if (fusedDualGreen) "DUALGREEN" else "MHC"
                 else -> "SUPER"
             },
-            outputFps = muxedFps(
-                outBufs.get(), firstOutNs, android.os.SystemClock.elapsedRealtimeNanos()
-            ),
+            outputFps = run {
+                val times = muxTimesSnapshot()
+                windowedMuxedFps(times, times.size, android.os.SystemClock.elapsedRealtimeNanos(), MUX_FPS_WINDOW_NS)
+            },
             ioBusyPct = busyPct(copyMsAvg + muxWriteMsAvg),
             encBusyPct = busyPct(encLatencyMsAvg),
             memPct = memPct.coerceIn(0, 100),
@@ -1748,10 +1782,16 @@ class EncodedVideoRecorder internal constructor(
                 "no AE fps range covers ${frameFps}fps " +
                     "(available ${availableRanges.joinToString { "${it.first}-${it.second}" }})"
             )
+        // Exact (fps, fps) advertised: the frame duration is the requested
+        // period. The static stream minimum is a worst-case guarantee across
+        // modes (50 ms for full-res RAW on MT6878, which still advertises and
+        // delivers [30,30]); honoring it would cap manual/locked takes at
+        // 20 fps. Mirrors the RAW recorder.
+        val exactAdvertised = availableRanges.any { it.first == frameFps && it.second == frameFps }
         VideoManualControls.applyToRequest(
             builder, c, frameFps, picked, videoManual, videoLocks,
             videoMeteredIso, videoMeteredShutterNanos, videoMeteredFocus,
-            streamMinFrameDurationNanos = if(lapisLease?.spec?.video==true) 1_000_000_000L/frameFps else runCatching { c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            streamMinFrameDurationNanos = if(lapisLease?.spec?.video==true || exactAdvertised) 1_000_000_000L/frameFps else runCatching { c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
                 ?.getOutputMinFrameDuration(android.graphics.ImageFormat.RAW_SENSOR, requireNotNull(rawSize)) }.getOrNull() ?: 0L,
         )
         // Lens-shading map (LOG needs it; mirrors the stills path).
@@ -2784,14 +2824,19 @@ class EncodedVideoRecorder internal constructor(
      */
     private fun submitRaw(f: FrameSubmit, importFailure: Int = -VfVulkan.INPUT_IMPORT_FAILED, submit: (android.hardware.HardwareBuffer) -> Int): Int =
         rawImportFallback.submit(importFailure, { submit(f.hb) }) {
-            if (f.s.rawUpload == null) Log.w(TAG, "RAW GPU import unavailable; using RAW plane upload slot=${f.slotIndex}")
             val plane = f.image.planes[0]
             val bytes = Math.multiplyExact(plane.rowStride, f.image.height)
             val src = plane.buffer.duplicate().apply { rewind() }.slice()
             val required = (f.image.height - 1L) * plane.rowStride + f.image.width * 2L
             check(src.isDirect && src.remaining() >= required) { "RAW plane too short for upload" }
+            // Stage 3: copy only the rows the shaders can read. The crop origin/dims bound every
+            // tap (mhcyuv mirrors within the crop, taps reach +-2px), so rows past the crop
+            // bottom plus margin are never read — skip their memcpy. Staging keeps full geometry.
+            val copyBytes = planeUploadCopyBytes(plane.rowStride, f.image.height, f.crop.top, f.crop.height)
             var staging = f.s.rawUpload
             if (staging == null) {
+                Log.w(TAG, "RAW GPU import unavailable; using RAW plane upload slot=${f.slotIndex} " +
+                    "copyBytes=$copyBytes of $bytes")
                 staging = HardwareBufferRef(android.hardware.HardwareBuffer.create(
                     bytes, 1, android.hardware.HardwareBuffer.BLOB, 1,
                     android.hardware.HardwareBuffer.USAGE_CPU_WRITE_OFTEN or
@@ -2800,7 +2845,7 @@ class EncodedVideoRecorder internal constructor(
             }
             check(staging.buffer.width == bytes) { "RAW upload geometry changed during recording" }
             // Camera2 may omit padding after the final row. Shaders only read active pixels.
-            check(VfEglImport.blitBytesToBlob(staging.buffer, src, minOf(bytes, src.remaining())) == 0) {
+            check(VfEglImport.blitBytesToBlob(staging.buffer, src, minOf(copyBytes, src.remaining())) == 0) {
                 "RAW plane upload failed"
             }
             submit(staging.buffer)
@@ -3104,6 +3149,10 @@ class EncodedVideoRecorder internal constructor(
     }
 
     private fun copyLoop() {
+        // Sustained feed thread: the camera thread joins each slot's copy job
+        // (~19 ms of ~100 ms slot slack when healthy), so a worker exiled to
+        // little cores under GPU/camera load stalls acquisition itself.
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY)
         while (true) {
             val job = try {
                 copyQueue.poll(15, TimeUnit.MILLISECONDS)
@@ -3767,6 +3816,11 @@ class EncodedVideoRecorder internal constructor(
     }
 
     private fun drainLoop() {
+        // Sustained feed thread (encoder drain + muxer writes + audio ride here):
+        // at default priority a little-core exile backs up encoder output,
+        // then input slots, then drops frames. Same protection as the camera
+        // and copy threads.
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY)
         if (apvMode) { apvDrainLoop(); return }
         val mc = codec ?: return
         val info = MediaCodec.BufferInfo()
@@ -3826,11 +3880,10 @@ class EncodedVideoRecorder internal constructor(
                             val w0 = android.os.SystemClock.elapsedRealtimeNanos()
                             muxer?.writeSampleData(videoTrack, mc.getOutputBuffer(idx)!!, info)
                             val w1 = android.os.SystemClock.elapsedRealtimeNanos()
-                            if (firstOutNs == 0L) firstOutNs = w1
+                            recordMuxedSample(w1)
                             val writeMs = (w1 - w0) / 1e6f
                             muxWriteMsAvg = if (muxWriteMsAvg == 0f) writeMs
                             else muxWriteMsAvg * 0.9f + writeMs * 0.1f
-                            outBufs.incrementAndGet()
                             photoRcdTrace?.record(5, identity = info.presentationTimeUs, value = info.size.toLong())
                             outBytes.addAndGet(info.size.toLong())
                         }
@@ -3894,10 +3947,9 @@ class EncodedVideoRecorder internal constructor(
                             data.position(0); data.limit(sample.size)
                             muxer?.writeSampleData(videoTrack, data, info)
                             val w1 = android.os.SystemClock.elapsedRealtimeNanos()
-                            if (firstOutNs == 0L) firstOutNs = w1
+                            recordMuxedSample(w1)
                             val writeMs = (w1 - w0) / 1e6f
                             muxWriteMsAvg = if (muxWriteMsAvg == 0f) writeMs else muxWriteMsAvg * 0.9f + writeMs * 0.1f
-                            outBufs.incrementAndGet()
                             outBytes.addAndGet(sample.size.toLong())
                         } else {
                             Log.w(TAG, "APV sample before muxer start; dropped pts=${sample.ptsUs}")
@@ -4165,6 +4217,10 @@ class EncodedVideoRecorder internal constructor(
          * slots leave headroom for stalls mid-catch-up.
          */
         private const val QUEUE_DEPTH = 6
+        /** Trailing mux timestamps kept for the HUD rate: >3 s at 60 fps, >6 s at 30 fps. */
+        private const val MUX_TIMES_CAP = 192
+        /** Trailing window (ns) behind the HUD output-fps estimate. */
+        private const val MUX_FPS_WINDOW_NS = 3_000_000_000L
         private const val READER_IMAGES_BASE = 8
         /** APV sample buffers in flight: two copy workers + one at the muxer. */
         private const val APV_POOL_BUFFERS = 3
@@ -4189,6 +4245,24 @@ class EncodedVideoRecorder internal constructor(
             if (samples > 1 && firstOutNs > 0L && nowNs > firstOutNs)
                 samples * 1e9f / (nowNs - firstOutNs)
             else 0f
+
+        /**
+         * Trailing-window muxed rate in fps from chronological mux timestamps
+         * [times] (first [count] entries): intervals between the samples inside
+         * ([nowNs] - [windowNs], [nowNs]], measured to [nowNs] so a mux stall
+         * decays the reading instead of freezing it. Needs 2+ samples in the
+         * window (0f otherwise — none yet, or stalled beyond the window).
+         */
+        fun windowedMuxedFps(times: LongArray, count: Int, nowNs: Long, windowNs: Long): Float {
+            if (count < 2 || windowNs <= 0L) return 0f
+            val from = nowNs - windowNs
+            var first = 0
+            while (first < count && times[first] < from) first++
+            val inWindow = count - first
+            if (inWindow < 2) return 0f
+            val spanNs = nowNs - times[first]
+            return if (spanNs > 0L) (inWindow - 1) * 1e9f / spanNs else 0f
+        }
 
         /**
          * Constant-frame-rate PTS in microseconds: frame [frameIndex]
@@ -4393,6 +4467,19 @@ internal class HardwareBufferRef(val buffer: android.hardware.HardwareBuffer) {
         }
     }
 }
+
+/**
+ * Bytes the plane-upload fallback must copy: full-pitch rows through the crop bottom plus a
+ * margin for the shaders' edge taps (mhcyuv mirrors within the crop, taps reach -2..+2px;
+ * the superpixel path steps quads over the crop). Rows past that are never read, so copying
+ * them only burns memcpy bandwidth at 60 fps. Pure + unit-tested.
+ */
+internal fun planeUploadCopyBytes(rowStride: Int, height: Int, cropTop: Int, cropHeight: Int): Int {
+    val rows = (cropTop + cropHeight + PLANE_UPLOAD_MARGIN_ROWS).coerceIn(1, height)
+    return Math.multiplyExact(rowStride, rows)
+}
+
+private const val PLANE_UPLOAD_MARGIN_ROWS = 16
 
 /** Import errors happen before dispatch; other failures must never retry GPU work. */
 internal class EncodedRawImportFallback {

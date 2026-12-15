@@ -128,6 +128,7 @@ internal fun MainActivity.pickDeviceLensProfile(onApplied: () -> Unit) {
                 controller.reloadLenses()
                 setStatus("${profile.name.uppercase()} LENSES LOADED")
                 onApplied()
+                if (profile.probeNativeQuad) probeNativeQuadLens(profile)
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -138,6 +139,36 @@ internal fun MainActivity.pickDeviceLensProfile(onApplied: () -> Unit) {
         .setItems(profiles.map { it.name }.toTypedArray()) { _, which -> confirm(profiles[which]) }
         .setNegativeButton("Cancel", null)
         .show()
+}
+
+/**
+ * After a profile load: take one unsaved still on the no-remosaic row ([DeviceLensProfiles.nativeQuadLens]).
+ * Only a native Quad verdict earns the extra lens; Bayer/inconclusive leaves the profile as loaded.
+ */
+internal fun MainActivity.probeNativeQuadLens(profile: DeviceLensProfiles.Profile) {
+    val lens = DeviceLensProfiles.nativeQuadLens(profile) ?: return
+    val photo = lens.photo ?: return
+    setStatus("PROBING 50 MP WITHOUT REMOSAIC • HOLD STILL")
+    controller.probeNativeQuad(photo) { verdict ->
+        runOnUiThread {
+            when (verdict) {
+                true -> {
+                    DeviceLensProfiles.applyNativeQuadLens(this, profile)
+                    controller.reloadLenses()
+                    setStatus("${profile.name.uppercase()} NATIVE QUAD LENS ADDED")
+                    RawLensDialogBuilder(this)
+                        .setTitle("50 MP without remosaic works")
+                        .setMessage("The second full-res sensor row delivers the sensor's native Quad mosaic " +
+                            "on this phone, so a ${lens.name} lens (50 MP, no remosaic) was added to the switcher. " +
+                            "RawLens remosaics it itself; merges fit the Quad samples directly.")
+                        .setPositiveButton("OK", null)
+                        .show()
+                }
+                false -> setStatus("${profile.name.uppercase()} ROW 1 ALSO REMOSAICS • NO EXTRA LENS")
+                null -> setStatus("50 MP QUAD PROBE INCONCLUSIVE • HOLD STILL IN GOOD LIGHT AND RELOAD THE PROFILE")
+            }
+        }
+    }
 }
 
 /** Overlay pages are modal: the back key must not escape onboarding. */
@@ -206,6 +237,7 @@ internal fun MainActivity.showLensSelection(lenses: List<DiscoveredLens>, firstR
     }
     // Everything scrolls as one list: the summary and quick actions sit
     // above the lens cards, rarely used actions in "More" below them.
+    var closeSelectionLater: () -> Unit = {}
     val top = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     val more = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     top.addView(TextView(this).apply {
@@ -220,6 +252,42 @@ internal fun MainActivity.showLensSelection(lenses: List<DiscoveredLens>, firstR
         textSize = 12f
         setPadding(0, dp(4), 0, dp(8))
     })
+    // A profile made for this phone outranks manual route picking: offer it first, in the
+    // same card style as the lens rows below, instead of a text link buried in "More".
+    val matchingProfiles = DeviceLensProfiles.matching()
+    if (matchingProfiles.isNotEmpty()) {
+        val profileCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.control_chip)
+            setPadding(dp(12), dp(10), dp(12), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+        profileCard.addView(TextView(this).apply {
+            text = if (matchingProfiles.size == 1) "Recommended for this phone: ${matchingProfiles[0].name}"
+                else "Device profiles for this phone"
+            setTextColor(getColor(R.color.text_primary))
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+        })
+        profileCard.addView(TextView(this).apply {
+            text = matchingProfiles.joinToString("\n") { profile ->
+                "${profile.lenses.joinToString(" · ") { it.name }} — one tap sets up these lenses " +
+                    "(names, RAW sizes/formats, vendor keys)."
+            }
+            setTextColor(getColor(R.color.text_secondary))
+            textSize = 12f
+            setPadding(0, dp(2), 0, dp(8))
+        })
+        profileCard.addView(Button(this).apply {
+            text = if (matchingProfiles.size == 1) "Load ${matchingProfiles[0].name} profile"
+                else "Load device profile"
+            RawLensUi.styleButton(this, true)
+            setOnClickListener { pickDeviceLensProfile { closeSelectionLater() } }
+        })
+        top.addView(profileCard)
+    }
     // Switcher label style: zoom factors (0.6×, 1×, 3×) or 35 mm-equivalent focal lengths.
     val zoomTitles = mutableListOf<Pair<TextView, DiscoveredLens>>()
     top.addView(SettingsSwitch(this).apply {
@@ -290,16 +358,6 @@ internal fun MainActivity.showLensSelection(lenses: List<DiscoveredLens>, firstR
         gravity = Gravity.CENTER
         setPadding(0, dp(2), 0, dp(10))
     }
-    var closeSelectionLater: () -> Unit = {}
-    if (DeviceLensProfiles.matching().isNotEmpty()) more.addView(TextView(this).apply {
-        text = "Load device profile"
-        setTextColor(getColor(R.color.accent))
-        textSize = 12f
-        typeface = Typeface.DEFAULT_BOLD
-        gravity = Gravity.CENTER
-        setPadding(0, dp(2), 0, dp(10))
-        setOnClickListener { pickDeviceLensProfile { closeSelectionLater() } }
-    }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, wrapContent()))
     more.addView(TextView(this).apply {
         text = "Viewfinder order & names"
         setTextColor(getColor(R.color.accent))

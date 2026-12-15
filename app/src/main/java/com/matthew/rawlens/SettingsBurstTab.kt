@@ -79,17 +79,23 @@ internal fun MainActivity.showBurstSettings(p: SettingsPage) {
                 "to DNG, JPEG, or both. RAW Video never lists."
         ))
         content.addView(p.kit.navRow("Merges", "Develop saved bursts") { openMerges() })
-        content.addView(SettingsSwitch(this).apply {
-            text = "Save bursts for later merging"
-            setTextColor(getColor(R.color.text_primary))
-            isChecked = burstCrawEnabled
-            setOnCheckedChangeListener { _, enabled ->
-                if (enabled != burstCrawEnabled) setBurstCrawEnabled(enabled)
+        content.addView(Button(this).apply {
+            fun refresh() { text = "Save burst as: ${burstSaveMode.label}" }
+            refresh()
+            setOnClickListener {
+                p.kit.chooseEnum("Save burst as", burstSaveMode, { it.label }) { picked ->
+                    setBurstSaveMode(picked)
+                    refresh()
+                }
             }
         })
         content.addView(sectionDesc(
-            "When on, the shutter saves one IMG_<ts>_BURST.craw instead of merging " +
-                "immediately: the whole ring in ZSL, a fresh burst of the selected frame count in other modes."
+            "CRAW + photo saves the merged photo (HDR+/MFSR/LK-R bursts) and keeps its " +
+                "exact frames as one IMG_<ts>_BURST.craw for a later offline merge. " +
+                "CRAW only saves that burst and skips the photo: the whole ring in ZSL, " +
+                "a fresh burst of the selected frame count in other modes. Single frames " +
+                "and brackets are not archived. Takes publish to the granted photo folder " +
+                "(DCIM/RawLens/Bursts) or Download/RawLens/Bursts."
         ))
         content.addView(sectionTitle("Zero shutter lag"))
         content.addView(SettingsSwitch(this).apply {

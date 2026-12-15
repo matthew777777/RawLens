@@ -15,15 +15,30 @@ internal object XiaomiUltraRaw50 {
 
     fun is13Ultra(device: String? = Build.DEVICE): Boolean = device.equals("ishtar", ignoreCase = true)
 
-    /** 14 Ultra (aurora) and 13 Ultra (ishtar: no session mode, but its own request keys, [XiaomiRawRequestKeys]). */
-    fun supported(device: String? = Build.DEVICE): Boolean = device?.lowercase() in setOf("aurora", "ishtar")
+    /** POCO F7 (onyx): 50 MP main sensor only. No session mode — the full-res readout is selected
+     * per still by [VendorSensorModePolicy.CURRENT_MODE] row 0 (PhotonCamera/rawr Xiaomi recipe);
+     * mode 0 without that key configured the stream but left the sensor binned (2026-12-13). */
+    fun isPocoF7(device: String? = Build.DEVICE): Boolean = device.equals("onyx", ignoreCase = true)
 
-    /** Session mode the phone needs, or [fallback] (the lens's own). The 13 Ultra must not get the 14 Ultra's mode. */
+    /**
+     * 14 Ultra (aurora: [SESSION_MODE] required, field-proven), 13 Ultra (ishtar: no session mode,
+     * its own request keys, [XiaomiRawRequestKeys]) and POCO F7 (onyx: no session mode, row key).
+     */
+    fun supported(device: String? = Build.DEVICE): Boolean = device?.lowercase() in setOf("aurora", "ishtar", "onyx")
+
+    /** Session mode the phone needs, or [fallback] (the lens's own). Only the 14 Ultra gets [SESSION_MODE]. */
     fun sessionMode(fallback: Int, device: String? = Build.DEVICE): Int = when {
         device.equals("aurora", ignoreCase = true) -> SESSION_MODE
-        is13Ultra(device) && fallback == SESSION_MODE -> 0
-        else -> fallback
+        else -> withoutUltraMode(fallback, device)
     }
+
+    /** Only aurora refuses to configure without [SESSION_MODE]. */
+    fun requiresSessionMode(device: String? = Build.DEVICE): Boolean =
+        device.equals("aurora", ignoreCase = true)
+
+    /** [fallback] with the 14 Ultra's mode removed on phones that must not get it (13 Ultra, POCO F7). */
+    fun withoutUltraMode(fallback: Int, device: String? = Build.DEVICE): Int =
+        if ((is13Ultra(device) || isPocoF7(device)) && fallback == SESSION_MODE) 0 else fallback
 
     fun enabled(context: Context): Boolean =
         supported() && preferences(context).getBoolean("enabled", false)
@@ -68,7 +83,10 @@ internal object XiaomiUltraRaw50 {
         return sizes.filter { it.width > 0 && it.height > 0 && it.width.toLong() * it.height in 47_000_000L..52_000_000L }
             .maxByOrNull { it.width.toLong() * it.height }
             // The Ultra accepts this reader even where no table lists it (PlainCamX field report).
-            ?: Size(8192, 6144)
+            // POCO F7: cam0's sensor-mode table lists 8192x6144 (modes 0/1) but its 8 MP ultra-wide
+            // does not, so there the fallback is a table-listed >= 30 MP mode only — the ultra-wide
+            // keeps its normal session.
+            ?: if (isPocoF7()) OppoNativeFullRes.tableFullSize(characteristics) else Size(8192, 6144)
     }
 
 }
@@ -97,6 +115,8 @@ internal object XiaomiRawRequestKeys {
     fun previewKeys(ultraPreset: Boolean, device: String? = Build.DEVICE): VendorKeyProfile = when {
         !ultraPreset -> previewKeys
         XiaomiUltraRaw50.is13Ultra(device) -> ultra13Preview
+        // POCO F7: named as the camera app on the preview, no module key.
+        XiaomiUltraRaw50.isPocoF7(device) -> previewKeys
         else -> VendorKeyProfile()
     }
 
@@ -106,7 +126,15 @@ internal object XiaomiRawRequestKeys {
     fun genericStillKeys(): VendorKeyProfile = remosaic
 
     fun stillKeys(ultraPreset: Boolean, device: String? = Build.DEVICE): VendorKeyProfile {
-        if (ultraPreset) return if (XiaomiUltraRaw50.is13Ultra(device)) ultra13Still else ultra
+        if (ultraPreset) return when {
+            XiaomiUltraRaw50.is13Ultra(device) -> ultra13Still
+            // POCO F7: generic Qualcomm set + the sensor-mode row that selects the full-res
+            // readout (without it the sensor stays binned in the 8192 buffer, 2026-12-13).
+            XiaomiUltraRaw50.isPocoF7(device) -> VendorKeyProfile(qualcommStill.entries +
+                VendorKeyEntry(VendorSensorModePolicy.CURRENT_MODE, VendorKeyType.INT_ARRAY,
+                    VendorKeyScope.REQUEST, "0"))
+            else -> ultra
+        }
         val soc = if (Build.VERSION.SDK_INT >= 31) Build.SOC_MANUFACTURER else ""
         return when {
             soc.equals("MediaTek", ignoreCase = true) ||

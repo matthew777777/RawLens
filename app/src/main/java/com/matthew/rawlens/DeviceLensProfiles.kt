@@ -11,7 +11,9 @@ import android.os.Build
  * revision b6c05a0). Only lenses RawLens can run today are included: plain
  * routes and session sensor-mode keys with fixed levels. vivo's
  * full-size H/F lenses are from revision e01fb01; OPPO X9U's H lenses from 77ad87e. Galaxy S26 Ultra
- * is from the rawr fork patch "s26-ultra-on-debug" (base 88d77f5b, profile version 14).
+ * is from the rawr fork patch "s26-ultra-on-debug" (base 88d77f5b, profile version 14). The POCO F7
+ * entry is dump-based (f7 cam0 characteristics) on the Xiaomi 17 Ultra recipe (PhotonCamera/rawr:
+ * current_mode row 0 + remosaic on the still, photo use-case 0x80103, operating mode 0).
  *
  * Applying a profile writes the same per-lens stores the Lenses page edits;
  * a second lens on one camera ID becomes a virtual lens on that route.
@@ -37,10 +39,18 @@ internal object DeviceLensProfiles {
         val quad: Boolean = false,
         /** Drained stream beside the RAW-only viewfinder (S26 Ultra ultra-wide, routed through camera 20). */
         val companion: PrivateStream? = null,
+        /** Fixed RAW preview FPS for this lens (0 = the camera's default policy). */
+        val rawPreviewFps: Int = 0,
+        /** Vendor session operating mode of this lens's session (0 = default). */
+        val operatingMode: Int = 0,
     )
 
     /** GPU-only stream nobody reads; [useCase] is a Camera2 (vendor) stream use case. */
-    data class PrivateStream(val width: Int, val height: Int, val useCase: Long)
+    data class PrivateStream(
+        val width: Int, val height: Int, val useCase: Long,
+        /** Reader format; PRIVATE (GPU-drained dummy) unless a real stream is needed (Xiaomi AF). */
+        val format: Int = android.graphics.ImageFormat.PRIVATE,
+    )
 
     /** rawr's full-size photo stream: the viewfinder stays binned, stills fill a second RAW16 output. */
     data class Photo(
@@ -76,6 +86,8 @@ internal object DeviceLensProfiles {
          * came out blurred (X200 Ultra testers, rawr too). Refused by the HAL = the separate session.
          */
         val live: Boolean = false,
+        /** Save a buffer the HAL filled from a binned mode at its real (quarter) size, never as full-size (POCO F7 H stills). */
+        val binnedGuard: Boolean = false,
     ) {
         val cpuReadable: Boolean get() = format == android.graphics.ImageFormat.RAW10
         val megapixels: Int get() = Math.round(width.toLong() * height / 1e6 / 10).toInt() * 10
@@ -120,6 +132,34 @@ internal object DeviceLensProfiles {
             VendorKeyEntry("com.oplus.is.from.extension", VendorKeyType.INT, VendorKeyScope.SESSION, "1"),
         ))
 
+    /**
+     * POCO F7 (onyx) full-size still on the recipe PhotonCamera (bjzhou, Xiaomi 17 Ultra
+     * Ultra-HD) and rawr (xiaomi_17_ultra / xiaomi_15_ultra profiles) both use: operating mode 0,
+     * the photo stream tagged with the full-resolution RAW use case (0x80103), a small drained
+     * companion stream in the still session, and on the still itself the sensor-mode row
+     * ([VendorSensorModePolicy.CURRENT_MODE] = [0], the dump's first 8192x6144@15 row) plus
+     * remosaic so the HAL returns an ordinary Bayer frame. Mode 0 without the row key configured
+     * the stream but left the sensor binned (2026-12-13). The still runs in a session of its own
+     * (PhotonCamera's shape): in the mixed session the sensor latched into row 0 after the still
+     * and starved the binned RAW preview until the HAL errored (logcat 2026-12-13). A HAL that
+     * still stays binned is caught by [binnedGuard].
+     */
+    private fun pocoPhoto() = Photo(8192, 6144, separateSession = true,
+        buffers = 2, block = 1, vivoStill = false, binnedGuard = true,
+        useCase = XIAOMI_FULL_RES_RAW_USE_CASE,
+        // YUV companion (PhotonCamera's shape): AF converges in the photo session itself —
+        // a PRIVATE dummy stream never produced a converged state on MiCam (2026-12-13 log).
+        // Settle is a max wait; the still fires early once AF converges (1500 ms cap).
+        preview = PrivateStream(640, 480, 0L, android.graphics.ImageFormat.YUV_420_888), settleMs = 1500L,
+        stillEntries = listOf(
+            VendorKeyEntry(VendorSensorModePolicy.CURRENT_MODE, VendorKeyType.INT_ARRAY,
+                VendorKeyScope.REQUEST, "0"),
+            VendorKeyEntry("xiaomi.remosaic.enabled", VendorKeyType.BYTE, VendorKeyScope.REQUEST, "1"),
+        ))
+
+    /** Xiaomi full-resolution RAW stream use case (PhotonCamera/rawr photo streams). */
+    private const val XIAOMI_FULL_RES_RAW_USE_CASE = 0x80103L
+
     private const val SAMSUNG_RAW_USE_CASE = 131072L
     private const val SAMSUNG_PREVIEW_USE_CASE = 65536L
     private val SAMSUNG_COMPANION = PrivateStream(1920, 1440, SAMSUNG_PREVIEW_USE_CASE)
@@ -147,6 +187,10 @@ internal object DeviceLensProfiles {
         val name: String,
         val description: String,
         val models: Set<String>,
+        /** Build.DEVICE codenames the profile is made for (model strings vary by region). */
+        val devices: Set<String> = emptySet(),
+        /** Probe a no-remosaic twin of the first photo lens on load; add it only if it delivers Quad. */
+        val probeNativeQuad: Boolean = false,
         val lenses: List<Lens>,
         /**
          * Live RAW requests say PREVIEW, not ZERO_SHUTTER_LAG (rawr "minimal" request defaults). OPPO's HAL holds
@@ -255,6 +299,22 @@ internal object DeviceLensProfiles {
             ),
         ),
         Profile(
+            id = "poco_f7",
+            name = "POCO F7",
+            description = "Main camera sensor modes: 1x = 12.5 MP binned, H1x = 50 MP (8192x6144) photos " +
+                "beside the live viewfinder (single, or merged LK-R/MFSR bursts when a merge engine is on), " +
+                "60fps = 4096x2304 at 60 fps (sensor mode 9). HDR+ takes single photos on H1x. " +
+                "Main camera only: re-enable the ultra-wide and selfie in the lens picker after loading.",
+            models = setOf("25053PCD1G", "25053PCD1I"),
+            devices = setOf("onyx"),
+            probeNativeQuad = true,
+            lenses = listOf(
+                Lens("1x", "0", rawSize = "4096x3072"),
+                Lens("H1x", "0", rawSize = "4096x3072", photo = pocoPhoto()),
+                Lens("60fps", "0", rawSize = "4096x2304", rawPreviewFps = 60),
+            ),
+        ),
+        Profile(
             id = "samsung_s26_ultra",
             name = "Galaxy S26 Ultra",
             description = "Ultra-wide, main, 3x and 5x lenses, and H = 50 MP single photos on the ultra-wide, " +
@@ -278,9 +338,9 @@ internal object DeviceLensProfiles {
 
     private const val OPPO_MODE = "com.oplus.engineercamera.agingtest.mode.select"
 
-    /** Profiles made for this phone model. */
-    fun matching(model: String = Build.MODEL): List<Profile> =
-        all.filter { model.trim() in it.models }
+    /** Profiles made for this phone model, or for its device codename when given. */
+    fun matching(model: String = Build.MODEL, device: String? = Build.DEVICE): List<Profile> =
+        all.filter { model.trim() in it.models || device?.trim()?.lowercase() in it.devices }
 
     /** The mode-selected stream can be absent from the default Camera2 map. */
     fun vivoUltraStream(
@@ -299,9 +359,17 @@ internal object DeviceLensProfiles {
      * Full-size lens for a route: the profile's own H/F lens, or the one a plain
      * [customSize] on the same camera asks for (its keys then come along by themselves).
      */
-    fun photoLens(cameraId: String?, key: String?, customSize: String?, model: String = Build.MODEL): Lens? {
-        val lenses = matching(model).flatMap(::plan).filter { (lens, _) -> lens.photo != null && lens.cameraId == cameraId }
+    fun photoLens(
+        cameraId: String?, key: String?, customSize: String?, model: String = Build.MODEL, device: String? = Build.DEVICE
+    ): Lens? {
+        val lenses = matching(model, device).flatMap(::plan).filter { (lens, _) -> lens.photo != null && lens.cameraId == cameraId }
         lenses.firstOrNull { it.second == key }?.let { return it.first }
+        // The native-Quad twin added by a successful probe: not in the static plan.
+        matching(model, device).firstNotNullOfOrNull { profile ->
+            nativeQuadLens(profile)?.takeIf {
+                it.cameraId == cameraId && VirtualLens.settingsKeyOf(virtualId(profile, it)) == key
+            }
+        }?.let { return it }
         val (w, h) = customSize?.split('x')?.mapNotNull(String::toLongOrNull)?.takeIf { it.size == 2 } ?: return null
         return lenses.map { it.first }.firstOrNull { lens ->
             val pixels = lens.photo!!.width.toLong() * lens.photo.height
@@ -334,6 +402,42 @@ internal object DeviceLensProfiles {
 
     fun virtualId(profile: Profile, lens: Lens) = "$VIRTUAL_PREFIX${profile.id}_${lens.name}"
 
+    /**
+     * The no-remosaic twin of [profile]'s first photo lens: sensor-mode row 1 (the dump's second
+     * 8192x6144 row), no remosaic key, native Quad samples (block 2, app remosaics). Exists only
+     * as a probe target until [NativeQuadProbe] proves the row delivers Quad mosaic; [apply]
+     * deletes it with the other profile virtuals and the load-time probe re-adds it on success.
+     */
+    fun nativeQuadLens(profile: Profile): Lens? {
+        val base = profile.lenses.firstOrNull { it.photo != null } ?: return null
+        val photo = base.photo!!.copy(
+            block = 2,
+            stillEntries = listOf(
+                VendorKeyEntry(VendorSensorModePolicy.CURRENT_MODE, VendorKeyType.INT_ARRAY,
+                    VendorKeyScope.REQUEST, "1"),
+            ),
+        )
+        return base.copy(name = (base.name + "Q").take(5), photo = photo)
+    }
+
+    /** Persists the probed native-Quad lens as a virtual lens on its base route. Caller reloads. */
+    fun applyNativeQuadLens(context: Context, profile: Profile) {
+        val lens = nativeQuadLens(profile) ?: return
+        val key = VirtualLens.settingsKeyOf(virtualId(profile, lens))
+        VirtualLensStore(context).save(VirtualLens(virtualId(profile, lens), lens.cameraId,
+            zoom = lens.name.take(VirtualLens.MAX_ZOOM), tag = "",
+            description = "${profile.name} · ${lens.name} (50 MP without remosaic)"))
+        RawSizePreferenceStore(context).set(key, lens.rawSize)
+        RawFormatPreferenceStore(context).set(key, lens.rawFormat)
+        VendorKeyStore(context).clear(key)
+        val levels = DngMetadataOverrideStore(context)
+        val current = levels.get(key)
+        levels.save(key, current.copy(
+            blackLevels = lens.black?.let { b -> List(4) { b } },
+            whiteLevel = lens.white,
+        ))
+    }
+
     /** Writes [profile] into the lens stores. The caller reloads the camera. */
     fun apply(context: Context, profile: Profile) {
         val virtuals = VirtualLensStore(context)
@@ -353,12 +457,13 @@ internal object DeviceLensProfiles {
             }
             sizes.set(key, lens.rawSize)
             formats.set(key, lens.rawFormat)
-            if (lens.sessionKeys.isEmpty() && lens.requestKeys.isEmpty()) vendor.clear(key)
+            if (lens.sessionKeys.isEmpty() && lens.requestKeys.isEmpty() &&
+                lens.rawPreviewFps == 0 && lens.operatingMode == 0) vendor.clear(key)
             else vendor.save(key, VendorKeyProfile(lens.sessionKeys.map { (tag, value) ->
                 VendorKeyEntry(tag, VendorKeyType.INT, VendorKeyScope.SESSION, value.toString())
             } + lens.requestKeys.map { (tag, value) ->
                 VendorKeyEntry(tag, VendorKeyType.INT, VendorKeyScope.REQUEST, value.toString())
-            }))
+            }, operatingMode = lens.operatingMode, rawPreviewFps = lens.rawPreviewFps))
             val current = levels.get(key)
             levels.save(key, current.copy(
                 blackLevels = lens.black?.let { b -> List(4) { b } },

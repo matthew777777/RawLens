@@ -41,10 +41,18 @@ class HiddenOisProbeTest {
         assertEquals(HiddenOisProbe.Verdict.REFUSED, HiddenOisProbe(prefs).apply { bind("4", true) }.verdict)
     }
 
-    @Test fun resultsForOffRequestsAreIgnored() {
+    @Test fun returnedModeGovernsRegardlessOfRequest() {
+        // PhotonCamera Auto semantics: no key is sent, so OFF results mean the
+        // HAL template itself leaves OIS off — the trial refuses on those.
         val p = HiddenOisProbe(FakePrefs()).apply { bind("4", true) }
-        repeat(20) { assertFalse(p.onResult(false, OFF)) }
-        assertEquals(HiddenOisProbe.Verdict.TRIAL, p.verdict)
+        repeat(HiddenOisProbe.MAX_OFF_RESULTS - 1) { assertFalse(p.onResult(false, OFF)) }
+        assertTrue(p.onResult(false, OFF))
+        assertEquals(HiddenOisProbe.Verdict.REFUSED, p.verdict)
+        // And ON results under an unset key confirm the template runs OIS.
+        val q = HiddenOisProbe(FakePrefs()).apply { bind("4", true) }
+        repeat(HiddenOisProbe.CONFIRM_RESULTS - 1) { assertFalse(q.onResult(false, ON)) }
+        assertTrue(q.onResult(false, ON))
+        assertEquals(HiddenOisProbe.Verdict.WORKS, q.verdict)
     }
 
     @Test fun failedFramesAndRejectedRequestRefuse() {

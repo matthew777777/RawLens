@@ -9,14 +9,17 @@ import android.content.Context
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureResult
 import android.net.Uri
+import android.os.FileUtils
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.util.Log
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.UUID
 
 /**
  * Offline-merge burst takes: one shutter tap dumps the whole ZSL ring to
@@ -29,8 +32,18 @@ import java.nio.ByteOrder
  * file size, never a full decode.
  */
 internal object BurstCrawStore {
+    private const val TAG = "RawLensCamera"
     const val RECORDING_TYPE_BURST = "BURST"
     const val STAGE_SUBDIR = "raw-bursts"
+
+    /**
+     * MIME for every burst publish. MediaStore.Video rejects the custom
+     * `video/x-craw` type on Xiaomi and other providers ("Unsupported MIME
+     * type video/x-craw", logcat 2026-12-13); PhotonCamera's dev-branch
+     * `BurstArchiveStore` likewise publishes `.craw` archives as
+     * `application/octet-stream` through the folder grant.
+     */
+    const val MIME_TYPE = "application/octet-stream"
 
     data class BurstDumpStats(
         val framesWritten: Int,
@@ -91,9 +104,15 @@ internal object BurstCrawStore {
 
     /**
      * Encodes [frames] (timestamp order) into [output] as a BURST container.
-     * Transfers image ownership: every frame image is released exactly once,
-     * on success or failure. Timestamps must be unique (the ZSL ring dedups);
-     * a regression aborts the dump rather than writing an unreadable file.
+     * Pixels come from `frame.view()` (the staged copy when present, else
+     * the live Image), so the same writer serves burst-only dumps and the
+     * archive-alongside-a-photo export from merge inputs. With
+     * [releaseImages] (the burst-only paths) image ownership transfers:
+     * every frame image is released exactly once, on success or failure.
+     * Without it the caller keeps ownership (the merge job reads/releases
+     * the frames itself) and this only reads them. Timestamps must be
+     * unique (the ZSL ring dedups); a regression aborts the dump rather
+     * than writing an unreadable file.
      */
     fun writeZslRingToCraw(
         frames: List<BufferedRawFrame>,
@@ -101,7 +120,8 @@ internal object BurstCrawStore {
         realtimeTimestamps: Boolean,
         output: File,
         deviceOrientationDegrees: Int = 0,
-        boundPhysicalId: String? = null
+        boundPhysicalId: String? = null,
+        releaseImages: Boolean = true
     ): BurstDumpStats {
         require(frames.isNotEmpty()) { "Empty ZSL ring" }
         val cfa = characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
@@ -109,9 +129,8 @@ internal object BurstCrawStore {
         require(cfa != null && cfa in 0..3) { "CRAW requires a Bayer sensor" }
         val ordered = frames.sortedBy { it.timestampNanos }
         val originNs = ordered.first().timestampNanos
-        val first = ordered.first()
-        val width = first.image.width
-        val height = first.image.height
+        val width = ordered.first().view().width
+        val height = ordered.first().view().height
         require(width % 2 == 0 && height % 4 == 0) {
             "Encoder requires even width and height % 4 == 0, got ${width}x$height"
         }
@@ -145,12 +164,11 @@ internal object BurstCrawStore {
                 .order(ByteOrder.nativeOrder())
             for (frame in ordered) {
                 try {
-                    val image = frame.image
-                    require(image.width == width && image.height == height) {
-                        "Mixed burst geometry ${image.width}x${image.height} != ${width}x$height"
+                    val view = frame.view()
+                    require(view.width == width && view.height == height) {
+                        "Mixed burst geometry ${view.width}x${view.height} != ${width}x$height"
                     }
-                    val plane = image.planes[0]
-                    require(plane.pixelStride == 2) {
+                    require(view.pixelStride == 2 && view.buffer != null) {
                         "Packed RAW10 ZSL plane unsupported for BURST dump"
                     }
                     val absTs: Long = frame.result.get(CaptureResult.SENSOR_TIMESTAMP)
@@ -163,21 +181,21 @@ internal object BurstCrawStore {
                         "\"codec\":\"${CrawWriter.codecName(CrawWriter.CODEC_DENSE)}\",\"timestamp\":$absTs,\"crop\":\"FULL\"$shadingJson}"
                     val frameJson = CrawMetadata.frame(baseJson, frame.result, originNs)
                     dst.clear()
-                    val src = plane.buffer
+                    val src = requireNotNull(view.buffer)
                     val bytes = CrawWriter.encodeFrame(
-                        src, src.remaining(), width, height, plane.rowStride,
+                        src, src.remaining(), width, height, view.rowStride,
                         0, height, dst, false, cfa, bitDepth, CrawWriter.CODEC_DENSE
                     )
                     dst.flip()
                     if (written == 0) CrawWriter.previewPictures(
-                        src, src.remaining(), width, plane.rowStride, 0, height, cfa, characteristics, frameJson,
+                        src, src.remaining(), width, view.rowStride, 0, height, cfa, characteristics, frameJson,
                         when (exifOrientation) { 6 -> 90; 3 -> 180; 8 -> 270; else -> 0 }
                     )?.let { CrawWriter.writeThumbnails(handle, relTs, it) }
                     CrawWriter.writeFrame(handle, dst, bytes, relTs, frameJson)
                     lastRel = relTs
                     written++
                 } finally {
-                    RawImageOwnership.release(frame.image)
+                    if (releaseImages) RawImageOwnership.release(frame.image)
                 }
             }
         } catch (failure: Exception) {
@@ -218,28 +236,33 @@ internal object BurstCrawStore {
     }
 
     /**
-     * Publishes one closed burst take to `DCIM/RawLens/Bursts` (never the
-     * video folder). Stage source is deleted on success and always
-     * retained on failure, mirroring [RawVideoSaver.save].
+     * Publishes one closed burst take to `Download/RawLens/Bursts` via
+     * MediaStore Downloads with an octet-stream MIME, mirroring
+     * [RawVideoSaver.save]: MediaStore.Video rejects the custom
+     * `video/x-craw` MIME ("Unsupported MIME type video/x-craw" on Xiaomi,
+     * logcat 2026-12-13), and DCIM is unreachable without the folder grant
+     * (see [publishViaTree], the PhotonCamera-style primary route). Stage
+     * source is deleted on success and always retained on failure.
      */
     fun publishToBursts(resolver: ContentResolver, source: File): RawVideoSaver.Saved {
         val expected = source.length()
         require(source.isFile && expected > 0) { "Missing or empty burst take" }
         require(isBurstFile(source)) { "Not a burst take: ${source.name}" }
         val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, source.name)
-            put(MediaStore.Video.Media.MIME_TYPE, "video/x-craw")
-            put(MediaStore.Video.Media.RELATIVE_PATH, "DCIM/RawLens/Bursts")
-            put(MediaStore.Video.Media.IS_PENDING, 1)
+            put(MediaStore.Downloads.DISPLAY_NAME, source.name)
+            put(MediaStore.Downloads.MIME_TYPE, MIME_TYPE)
+            put(MediaStore.Downloads.RELATIVE_PATH, "Download/RawLens/Bursts")
+            put(MediaStore.Downloads.IS_PENDING, 1)
         }
-        val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-            ?: throw IOException("Could not create burst take in DCIM/RawLens/Bursts")
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: throw IOException("Could not create burst take in Download/RawLens/Bursts")
         try {
             val descriptor = resolver.openFileDescriptor(uri, "w")
                 ?: throw IOException("Could not open burst destination")
             ParcelFileDescriptor.AutoCloseOutputStream(descriptor).use { output ->
                 FileInputStream(source).use { input ->
-                    val copied = input.copyTo(output)
+                    // Kernel-assisted copy (userspace pumping is too slow here).
+                    val copied = FileUtils.copy(input.fd, output.fd)
                     if (copied != expected || source.length() != expected) {
                         throw IOException("Incomplete burst copy ($copied/$expected)")
                     }
@@ -252,7 +275,7 @@ internal object BurstCrawStore {
                 }
             }
             values.clear()
-            values.put(MediaStore.Video.Media.IS_PENDING, 0)
+            values.put(MediaStore.Downloads.IS_PENDING, 0)
             if (resolver.update(uri, values, null, null) != 1) {
                 throw IOException("Could not publish burst take")
             }
@@ -265,8 +288,14 @@ internal object BurstCrawStore {
     }
 
     /**
-     * SAF fallback for the burst publish above, reusing the photo-folder
-     * tree grant. Lands under `RawLens/Bursts/` next to the DNGs.
+     * Publishes one closed burst take through the granted photo-folder
+     * tree, PhotonCamera dev-branch style (`BurstArchiveStore.publish`):
+     * the copy lands as an octet-stream `.burst-<uuid>.pending` document
+     * and is renamed to its final `_BURST.craw` name only after the copy
+     * is synced and size-checked, so interrupted exports never show up
+     * as takes. Lands under `RawLens/Bursts/` next to the DNGs. Name
+     * collisions get a `_<n>` infix before `_BURST` so the result still
+     * passes [isBurstFile].
      */
     fun publishViaTree(context: Context, treeUri: Uri, source: File): RawVideoSaver.Saved {
         val expected = source.length()
@@ -296,7 +325,7 @@ internal object BurstCrawStore {
         val fileUri = try {
             DocumentsContract.createDocument(
                 resolver, DocumentsContract.buildDocumentUriUsingTree(treeUri, dirId),
-                "video/x-craw", source.name
+                MIME_TYPE, ".burst-${UUID.randomUUID()}.pending"
             ) ?: throw IOException("Could not create burst take in granted folder")
         } catch (failure: IOException) {
             throw failure
@@ -308,7 +337,8 @@ internal object BurstCrawStore {
                 ?: throw IOException("Could not open granted-folder destination")
             ParcelFileDescriptor.AutoCloseOutputStream(descriptor).use { output ->
                 FileInputStream(source).use { input ->
-                    val copied = input.copyTo(output)
+                    // Kernel-assisted copy like [publishToBursts].
+                    val copied = FileUtils.copy(input.fd, output.fd)
                     if (copied != expected || source.length() != expected) {
                         throw IOException("Incomplete burst copy ($copied/$expected)")
                     }
@@ -320,13 +350,59 @@ internal object BurstCrawStore {
                     throw IOException("Burst size mismatch")
                 }
             }
+            // Publish only now that the copy is durable: rename the pending
+            // document to its final name (collisions keep the _BURST ending).
+            var name = source.name
+            var suffix = 1
+            val stem = source.nameWithoutExtension.removeSuffix("_BURST")
+            while (findChildId(resolver, treeUri, dirId, name) != null) {
+                name = "${stem}_${suffix}_BURST.craw"
+                suffix++
+            }
+            val published = DocumentsContract.renameDocument(resolver, fileUri, name)
+                ?: throw IOException("Could not publish burst take in granted folder")
+            return RawVideoSaver.Saved(published, source.delete())
         } catch (failure: Exception) {
             try { DocumentsContract.deleteDocument(resolver, fileUri) } catch (_: Exception) {
             }
             if (failure is IOException) throw failure
             throw IOException("Granted-folder burst copy failed", failure)
         }
-        return RawVideoSaver.Saved(fileUri, source.delete())
+    }
+
+    /**
+     * Publishes one closed burst take wherever it can land, in order:
+     * the granted photo folder via SAF ([publishViaTree], landing in
+     * `DCIM/RawLens/Bursts` next to the DNGs like PhotonCamera), then
+     * MediaStore Downloads ([publishToBursts]) when no grant exists or
+     * the tree refuses. The staged source is deleted only after a
+     * verified copy; when both routes fail the caller keeps the staged
+     * original, which the Merges screen still lists.
+     */
+    fun publishAnywhere(context: Context, source: File): RawVideoSaver.Saved {
+        val tree = SidecarTreeAccess.savedTreeUri(context)
+        if (tree != null) {
+            try {
+                val saved = publishViaTree(context, tree, source)
+                Log.i(TAG, "burst exported via tree uri=${saved.uri} sourceRemoved=${saved.sourceRemoved}")
+                return saved
+            } catch (failure: Exception) {
+                Log.w(TAG, "burst tree export failed, trying Downloads", failure)
+            }
+        }
+        try {
+            val saved = publishToBursts(context.contentResolver, source)
+            Log.i(TAG, "burst exported uri=${saved.uri} sourceRemoved=${saved.sourceRemoved}")
+            return saved
+        } catch (failure: Exception) {
+            Log.w(
+                TAG,
+                "burst export failed; original retained at ${source.absolutePath} " +
+                    "(grant photo folder under Settings for SAF fallback)",
+                failure
+            )
+            throw failure
+        }
     }
 
     private fun findOrCreateDir(

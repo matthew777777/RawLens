@@ -92,11 +92,108 @@ class DeviceLensProfilesTest {
         assertEquals(8192 to 6144, FullSizeRaw.cropSize(8192, 6144, 0, 0))
     }
 
+    @Test fun pocoF7MatchesByModelAndDevice() {
+        assertEquals(listOf("poco_f7"), DeviceLensProfiles.matching("25053PCD1G").map { it.id })
+        assertEquals(listOf("poco_f7"), DeviceLensProfiles.matching("25053PCD1I", null).map { it.id })
+        assertEquals(listOf("poco_f7"), DeviceLensProfiles.matching("unknown-model", "onyx").map { it.id })
+        assertEquals(listOf("poco_f7"), DeviceLensProfiles.matching("unknown-model", "ONYX").map { it.id })
+        assertTrue(DeviceLensProfiles.matching("unknown-model", null).isEmpty())
+    }
+
+    @Test fun pocoF7MainLensesAndFullSizePhotoRoute() {
+        val profile = DeviceLensProfiles.all.first { it.id == "poco_f7" }
+        val keys = DeviceLensProfiles.plan(profile).associate { (lens, key) -> lens.name to key }
+        assertEquals("0", keys["1x"])
+        assertEquals("virtual:dp_poco_f7_H1x", keys["H1x"])
+        assertEquals("virtual:dp_poco_f7_60fps", keys["60fps"])
+        val byName = profile.lenses.associateBy { it.name }
+        assertEquals("4096x3072", byName["1x"]?.rawSize)
+        assertEquals("4096x2304", byName["60fps"]?.rawSize)
+        assertEquals(60, byName["60fps"]?.rawPreviewFps)
+        assertEquals(0, byName["H1x"]?.operatingMode)
+        // H1x: 50 MP still beside the binned live viewfinder, HAL-remosaiced Bayer (block 1).
+        val lens = DeviceLensProfiles.photoLens("0", "virtual:dp_poco_f7_H1x", null, "25053PCD1G")
+        assertEquals("H1x", lens?.name)
+        assertEquals("H1x", DeviceLensProfiles.photoLens("0", "virtual:dp_poco_f7_H1x", null, "unknown", "onyx")?.name)
+        assertNull(DeviceLensProfiles.photoLens("0", "0", null, "25053PCD1G"))
+        val photo = lens!!.photo!!
+        assertEquals(8192, photo.width)
+        assertEquals(6144, photo.height)
+        assertEquals(1, photo.block)
+        // Separate still session (PhotonCamera shape): the mixed session starved the binned
+        // preview once the sensor latched into row 0 (logcat 2026-12-13, camera error 4).
+        assertTrue(photo.separateSession)
+        assertFalse(photo.vivoStill)
+        assertTrue(photo.binnedGuard)
+        assertEquals(0x80103L, photo.useCase)
+        assertEquals(640, photo.preview?.width)
+        assertEquals(480, photo.preview?.height)
+        assertEquals(1500L, photo.settleMs)
+        assertEquals(android.graphics.ImageFormat.YUV_420_888, photo.preview?.format)
+        // No session keys of its own; the still selects sensor-mode row 0 + remosaic (17U recipe).
+        assertTrue(photo.sessionKeyNames.isEmpty())
+        assertTrue(photo.profile().sessionEntries().isEmpty())
+        val still = photo.scoped(VendorKeyScope.REQUEST)
+        assertEquals(
+            listOf(VendorSensorModePolicy.CURRENT_MODE, "xiaomi.remosaic.enabled"),
+            still.entries.map { it.name })
+        assertEquals(VendorKeyType.INT_ARRAY, still.entries[0].type)
+        assertEquals("0", still.entries[0].value)
+        assertEquals(VendorKeyType.BYTE, still.entries[1].type)
+        assertEquals("1", still.entries[1].value)
+        photo.profile().validate()
+        still.validate()
+    }
+
+    @Test fun pocoF7NativeQuadTwinIsRow1WithoutRemosaic() {
+        val profile = DeviceLensProfiles.all.first { it.id == "poco_f7" }
+        assertTrue(profile.probeNativeQuad)
+        // Not in the static plan: it only joins the switcher after a successful probe.
+        assertNull(profile.lenses.firstOrNull { it.name == "H1xQ" })
+        val twin = DeviceLensProfiles.nativeQuadLens(profile)!!
+        assertEquals("H1xQ", twin.name)
+        assertEquals("0", twin.cameraId)
+        val photo = twin.photo!!
+        assertEquals(2, photo.block)
+        assertTrue(photo.separateSession)
+        assertEquals(0x80103L, photo.useCase)
+        assertEquals(8192, photo.width)
+        val still = photo.scoped(VendorKeyScope.REQUEST)
+        assertEquals(listOf(VendorSensorModePolicy.CURRENT_MODE), still.entries.map { it.name })
+        assertEquals(VendorKeyType.INT_ARRAY, still.entries.single().type)
+        assertEquals("1", still.entries.single().value)
+        photo.profile().validate()
+        still.validate()
+        // Resolvable by its virtual key once the probe has added it.
+        assertEquals("H1xQ", DeviceLensProfiles.photoLens(
+            "0", "virtual:dp_poco_f7_H1xQ", null, "25053PCD1G")?.name)
+        assertEquals("H1xQ", DeviceLensProfiles.photoLens(
+            "0", "virtual:dp_poco_f7_H1xQ", null, "unknown", "onyx")?.name)
+        assertEquals(2, DeviceLensProfiles.photoLens(
+            "0", "virtual:dp_poco_f7_H1xQ", null, "25053PCD1G")?.photo?.block)
+    }
+
     @Test fun xiaomi13UltraHasTheSwitchWithoutTheMode() {
         assertTrue(XiaomiUltraRaw50.supported("ishtar"))
         assertEquals(0, XiaomiUltraRaw50.sessionMode(0, "ishtar"))
         assertEquals(0, XiaomiUltraRaw50.sessionMode(XiaomiUltraRaw50.SESSION_MODE, "ishtar"))
         assertEquals(36890, XiaomiUltraRaw50.sessionMode(0, "aurora"))
         assertFalse(XiaomiUltraRaw50.supported("husky"))
+    }
+
+    @Test fun pocoF7UsesNoSessionModeRowKeyInstead() {
+        assertTrue(XiaomiUltraRaw50.isPocoF7("onyx"))
+        assertTrue(XiaomiUltraRaw50.isPocoF7("ONYX"))
+        assertFalse(XiaomiUltraRaw50.isPocoF7("aurora"))
+        assertTrue(XiaomiUltraRaw50.supported("onyx"))
+        // PhotonCamera/rawr Xiaomi recipe: operating mode 0, sensor-mode row per still.
+        // A stale 36890 from an earlier profile build is stripped like the 13 Ultra's.
+        assertEquals(0, XiaomiUltraRaw50.sessionMode(0, "onyx"))
+        assertEquals(0, XiaomiUltraRaw50.sessionMode(XiaomiUltraRaw50.SESSION_MODE, "onyx"))
+        assertEquals(0, XiaomiUltraRaw50.withoutUltraMode(XiaomiUltraRaw50.SESSION_MODE, "onyx"))
+        assertTrue(XiaomiUltraRaw50.requiresSessionMode("aurora"))
+        assertFalse(XiaomiUltraRaw50.requiresSessionMode("onyx"))
+        assertFalse(XiaomiUltraRaw50.requiresSessionMode("ishtar"))
+        assertEquals(36890, XiaomiUltraRaw50.SESSION_MODE)
     }
 }

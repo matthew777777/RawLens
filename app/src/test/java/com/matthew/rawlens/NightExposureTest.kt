@@ -10,8 +10,8 @@ import org.junit.Test
 class NightExposureTest {
     private val sec = 1_000_000_000L
 
-    private fun split(iso: Int, ns: Long, tripod: Boolean = false, scale: Double = 1.0) =
-        NightExposure.split(iso, ns, 50, 6400, 10_000L, 4 * sec, tripod, scale)
+    private fun split(iso: Int, ns: Long, tripod: Boolean = false, factor: Double = 1.0) =
+        NightExposure.split(iso, ns, 50, 6400, 10_000L, 4 * sec, tripod, factor)
 
     @Test fun brightSceneKeepsEnergyAtBaseIso() {
         // ISO 400 x 1/100 s at f/1.8 = ~200 lux: above 100 lux gain stays minimal.
@@ -32,10 +32,11 @@ class NightExposureTest {
         val p = split(iso, ns)
         assertTrue(p.exposureNanos < NightExposure.HANDHELD_CAP_END_NANOS)
         assertTrue(p.exposureNanos > ns)
-        // Never shorter than PhotonCamera's night ramp (1/8 s -> 1/3 s over 4 stops).
+        // The PhotonCamera curve itself (1/8 s -> 1/3 s over 4 stops), within
+        // the sub-1% the integer-ISO ceiling truncation (exposure = energy/iso) costs.
         val photon = PhotonExposureRules.rampCap(iso.toDouble() * ns, 50,
             PhotonExposureRules.NIGHT_CAP_START_NANOS, NightExposure.HANDHELD_CAP_END_NANOS)
-        assertTrue(p.exposureNanos >= photon.toLong() - 1)
+        assertTrue(p.exposureNanos >= (photon * 0.99).toLong())
         // Darker scene -> longer time.
         val darker = split(iso, ns * 4)
         assertTrue(darker.exposureNanos > p.exposureNanos)
@@ -56,8 +57,9 @@ class NightExposureTest {
     }
 
     @Test fun tripodGoesToTwoSeconds() {
+        // At the 2 s cap, modulo the energy/iso truncation PhotonCamera also takes.
         val p = split(51200, sec / 15, tripod = true)
-        assertEquals(2 * sec, p.exposureNanos)
+        assertTrue(p.exposureNanos in (2 * sec - 2_000_000L)..(2 * sec))
     }
 
     @Test fun tripodReduceIsoDoublesPastTheCapWhenStill() {
@@ -73,13 +75,33 @@ class NightExposureTest {
 
     @Test fun teleLensShortensCap() {
         val wide = split(51200, sec / 15)
-        val tele = split(51200, sec / 15, scale = NightExposure.focalScale(70f))
+        val tele = split(51200, sec / 15,
+            factor = PhotonExposureRules.dynamicFactor(70.0, 1.0, false, null))
         assertTrue(tele.exposureNanos < wide.exposureNanos)
     }
 
-    @Test fun neverShortensProgramShutter() {
+    @Test fun dynamicFactorScalesHandheldCapsDown() {
+        // Shaky hand: PhotonCamera factor 0.25 -> caps 1/32 s -> 1/12 s.
+        val shaky = split(51200, sec / 15, factor = 0.25)
+        assertEquals(83_333_333L, shaky.exposureNanos)
+        // A factor above 1 never extends handheld night caps (PhotonCamera clamp).
+        val steady = split(51200, sec / 15, factor = 2.0)
+        assertEquals(NightExposure.HANDHELD_CAP_END_NANOS, steady.exposureNanos)
+    }
+
+    @Test fun curveCanShortenPreviewPair() {
+        // PhotonCamera re-splits freely: a long low-ISO preview pair lands on the curve.
         val p = split(100, sec / 2)
-        assertEquals(sec / 2, p.exposureNanos)
+        assertTrue(p.exposureNanos < sec / 2)
+        assertTrue(p.iso > 100)
+    }
+
+    @Test fun reduceIsoDoublesShutterWhenStillHandheld() {
+        // Needs ISO 12800 at the 1/3 s cap = 2x analog max: ReduceIso -> 2/3 s at ISO 6400.
+        val p = NightExposure.split(51200, sec / 12, 50, 6400, 10_000L, 4 * sec, tripod = false,
+            motionCapNanos = Long.MAX_VALUE)
+        assertEquals(6400, p.iso)
+        assertEquals(666_666_666L, p.exposureNanos)
     }
 
     private fun feed(d: NightExposure.TripodDetector, from: Long, to: Long, rate: Float) {
@@ -105,17 +127,19 @@ class NightExposureTest {
         assertTrue(d.isTripod(2 * sec + 3 * sec / 10))
     }
 
-    @Test fun motionCapReplacesTheRampBothWays() {
-        // ~30 lux scene (ISO 400 x 1/15 s): both static ramps stop short of the cap.
+    @Test fun motionCapShortensOnlyDownToPhotonCapStart() {
+        // ~30 lux scene (ISO 400 x 1/15 s): the curve stops short of the cap.
         val ramp = NightExposure.split(400, 66_666_666L, 100, 6400, 10_000L, 2 * sec, tripod = false)
         val still = NightExposure.split(400, 66_666_666L, 100, 6400, 10_000L, 2 * sec, tripod = false,
             motionCapNanos = Long.MAX_VALUE)
         val moving = NightExposure.split(400, 66_666_666L, 100, 6400, 10_000L, 2 * sec, tripod = false,
             motionCapNanos = 30_000_000L)
         assertTrue(ramp.exposureNanos < NightExposure.HANDHELD_CAP_END_NANOS)
-        assertTrue(still.exposureNanos > ramp.exposureNanos)
-        assertEquals("still: base ISO", 100, still.iso)
-        assertEquals(30_000_000L, moving.exposureNanos)
-        assertTrue(moving.iso > 400)
+        assertEquals(ramp.exposureNanos, still.exposureNanos)
+        // A finite motion cap stops at PhotonCamera's cap start (1/8 s), never below:
+        // unbounded, it traded several times too much shutter for gain on-device.
+        assertTrue(moving.exposureNanos <= PhotonExposureRules.NIGHT_CAP_START_NANOS)
+        assertTrue(moving.exposureNanos > PhotonExposureRules.NIGHT_CAP_START_NANOS - 2_000_000L)
+        assertTrue(moving.iso > ramp.iso)
     }
 }

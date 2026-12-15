@@ -121,6 +121,14 @@ class VendorKeysTest {
         assertEquals(listOf("xiaomi.remosaic.enabled"), names(XiaomiRawRequestKeys.stillKeys(true, "aurora")))
     }
 
+    @Test fun `Poco F7 preset - camera app name on preview and still, remosaic on still`() {
+        val names = { p: VendorKeyProfile -> p.activeEntries().map { it.name } }
+        assertEquals(listOf("com.xiaomi.sessionparams.clientName"), names(XiaomiRawRequestKeys.previewKeys(true, "onyx")))
+        assertEquals(listOf("com.xiaomi.sessionparams.clientName", "xiaomi.remosaic.enabled",
+            VendorSensorModePolicy.CURRENT_MODE),
+            names(XiaomiRawRequestKeys.stillKeys(true, "onyx")))
+    }
+
     @Test fun `13 Ultra names the camera app on preview and still`() {
         val names = { p: VendorKeyProfile -> p.activeEntries().map { it.name } }
         val identity = listOf("com.xiaomi.sessionparams.clientName", "xiaomi.app.module")

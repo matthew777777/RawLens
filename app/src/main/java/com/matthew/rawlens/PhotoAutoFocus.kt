@@ -314,10 +314,24 @@ internal class PhotoAutoFocus(private val host: Host) {
         } else "FOCUS NOT LOCKED")
         if (!indefinite) {
             val currentRun = runId
-            release = Runnable {
-                release = null
-                if (currentRun == runId) releaseToContinuous()
-            }.also { host.handler.postDelayed(it, if (sharp) LOCK_HOLD_MS else FAILURE_HOLD_MS) }
+            val releaser = object : Runnable {
+                override fun run() {
+                    if (currentRun != runId) return
+                    // A still in flight owns the session queue: releasing now would
+                    // submit an AF CANCEL capture and rebuild the repeating
+                    // request underneath it (field log 2026-12-13: the 10 s lock
+                    // hold expired mid-capture). Defer until the capture ends;
+                    // the run check above still voids stale timers.
+                    if (host.captureBusy()) {
+                        host.handler.postDelayed(this, RELEASE_DEFER_MS)
+                        return
+                    }
+                    release = null
+                    releaseToContinuous()
+                }
+            }
+            release = releaser
+            host.handler.postDelayed(releaser, if (sharp) LOCK_HOLD_MS else FAILURE_HOLD_MS)
         }
     }
 
@@ -390,6 +404,7 @@ internal class PhotoAutoFocus(private val host: Host) {
         private const val TAG = "RawLensCamera"
         const val LOCK_HOLD_MS = 10_000L
         const val FAILURE_HOLD_MS = 1_500L
+        const val RELEASE_DEFER_MS = 250L
         const val SCAN_TIMEOUT_MS = 3_500L
 
         internal fun isContinuousProbeFrame(requestedMode: Int?, reportedMode: Int?): Boolean =
@@ -405,5 +420,50 @@ internal class PhotoAutoFocus(private val host: Host) {
         fun tapMode(modes: IntArray): Int = listOf(CONTROL_AF_MODE_AUTO,
             CONTROL_AF_MODE_MACRO, CONTROL_AF_MODE_CONTINUOUS_PICTURE,
             CONTROL_AF_MODE_CONTINUOUS_VIDEO).firstOrNull { it in modes } ?: CONTROL_AF_MODE_OFF
+    }
+}
+
+/**
+ * Stable-settled focus distance for still freezes. Some HALs cycle
+ * PASSIVE_FOCUSED for a single result at a pinned distance (e.g. 0.02 D at
+ * infinity) between scans (Motorola Signature cam 5, 2026-12-13): freezing
+ * that transient pins every forward still to infinity while ZSL frames keep
+ * HAL AF. Only a distance reported settled on [REQUIRED_RUN] consecutive
+ * results (within [EPSILON_D] dioptres) counts, and only while fresh.
+ */
+internal class SettledFocusTracker {
+    private var distance: Float? = null
+    private var run = 0
+    private var lastMs = 0L
+
+    fun onResult(afState: Int?, focusDistance: Float?, nowMs: Long) {
+        val settled = afState == CONTROL_AF_STATE_PASSIVE_FOCUSED ||
+            afState == CONTROL_AF_STATE_FOCUSED_LOCKED
+        val dist = focusDistance?.takeIf { it.isFinite() && it >= 0f }
+        if (!settled || dist == null) {
+            distance = null
+            run = 0
+            return
+        }
+        val prev = distance
+        run = if (prev != null && kotlin.math.abs(prev - dist) <= EPSILON_D) run + 1 else 1
+        distance = dist
+        lastMs = nowMs
+    }
+
+    /** The stable settled distance while fresh (1 s), else null. */
+    fun settled(nowMs: Long): Float? =
+        distance?.takeIf { run >= REQUIRED_RUN && nowMs - lastMs in 0..MAX_AGE_MS }
+
+    fun reset() {
+        distance = null
+        run = 0
+        lastMs = 0L
+    }
+
+    companion object {
+        const val REQUIRED_RUN = 3
+        const val EPSILON_D = 0.05f
+        const val MAX_AGE_MS = 1_000L
     }
 }

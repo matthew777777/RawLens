@@ -342,6 +342,29 @@ class BguViewfinder @JvmOverloads constructor(
     private val fitThread = Thread(::fitLoop, "BguFit").apply { isDaemon = true }
     private val renderThread = Thread(::renderLoop, "BguRender").apply { isDaemon = true }
 
+    /**
+     * RAW Video takes run pinned, urgent-display encoders on the fast cores;
+     * at default priority these threads can be exiled to little cores, where
+     * the look/fit/render chain slows several-fold and the preview (and the
+     * reader buffers its leases pin) falls behind the take. While a take is
+     * active they run at DISPLAY priority; the loops apply/restore it
+     * themselves because setThreadPriority acts on the calling thread.
+     */
+    @Volatile private var recordingBoost = false
+
+    override fun setRecordingPriorityBoost(active: Boolean) {
+        recordingBoost = active
+    }
+
+    private fun applyRecordingBoost(applied: Boolean): Boolean {
+        if (recordingBoost == applied) return applied
+        android.os.Process.setThreadPriority(
+            if (recordingBoost) android.os.Process.THREAD_PRIORITY_DISPLAY
+            else android.os.Process.THREAD_PRIORITY_DEFAULT
+        )
+        return recordingBoost
+    }
+
     init {
         holder.setFormat(PixelFormat.RGBX_8888)
         // Above the ISP preview SurfaceView (still below the window's overlays/controls).
@@ -1447,7 +1470,9 @@ class BguViewfinder @JvmOverloads constructor(
     // Latest-only: slow fits skip stale frames instead of queueing latency.
 
     private fun fitLoop() {
+        var boostApplied = false
         while (true) {
+            boostApplied = applyRecordingBoost(boostApplied)
             val job = try {
                 fitQueue.take()
             } catch (_: InterruptedException) {
@@ -1518,7 +1543,9 @@ class BguViewfinder @JvmOverloads constructor(
     private val fpsWindow = BguFpsWindow()
 
     private fun renderLoop() {
+        var boostApplied = false
         while (true) {
+            boostApplied = applyRecordingBoost(boostApplied)
             val job = try {
                 renderQueue.poll(250, TimeUnit.MILLISECONDS)
             } catch (_: InterruptedException) {

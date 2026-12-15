@@ -165,6 +165,21 @@ class PhotoAutoFocusTest {
         assertTrue(af.aeLockIndefinite)
         assertTrue(host.delayed.isEmpty())
     }
+    @Test fun lockReleaseDefersWhileCaptureInFlight() {
+        val run = tap(); af.onStartFrame(run, 100); result(100, focused)
+        host.busy = true
+        host.fire(PhotoAutoFocus.LOCK_HOLD_MS)
+        // A still owns the session queue: no CANCEL capture or repeating rebuild
+        // underneath it; the release re-arms instead.
+        assertTrue(af.active)
+        assertEquals(2, host.triggers.size)
+        assertTrue(host.hasPending(PhotoAutoFocus.RELEASE_DEFER_MS))
+        assertFalse(host.hasPending(PhotoAutoFocus.LOCK_HOLD_MS))
+        host.busy = false
+        host.fire(PhotoAutoFocus.RELEASE_DEFER_MS)
+        assertFalse(af.active); assertNull(host.afRegion)
+        assertEquals(CameraMetadata.CONTROL_AF_TRIGGER_CANCEL, host.triggers.last().first)
+    }
     @Test fun failureReleasesAfterExistingShortHold() {
         val run = tap(); af.onStartFrame(run, 100); result(100, missed)
         host.fire(PhotoAutoFocus.FAILURE_HOLD_MS)
