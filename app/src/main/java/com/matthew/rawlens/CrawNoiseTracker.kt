@@ -32,14 +32,33 @@ internal class CrawNoiseTracker(
     inner class Frame internal constructor(
         private val gainRef: Double, private val readRef: Double, capGain: Double, capReadVar: Double,
         gain: Double, readVar: Double, val measure: Boolean,
+        /** [gain] and [readVar] follow a model measured earlier in this take. */
+        private val fromMeasurement: Boolean = false,
     ) {
-        /** black, white, gain, readVar, capGain, capReadVar, measure; then out: ok, gain, readVar. Negative = unknown. */
+        /**
+         * black, white, gain, readVar, capGain, capReadVar, measure; then out: ok, gain, readVar;
+         * then out: applied, gain, readVar of the step table's model. Negative = unknown.
+         */
         val native = doubleArrayOf(
-            black, white.toDouble(), gain, readVar, capGain, capReadVar, if (measure) 1.0 else 0.0, 0.0, 0.0, 0.0)
+            black, white.toDouble(), gain, readVar, capGain, capReadVar, if (measure) 1.0 else 0.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0)
 
         /** Call once after encoding, also when encoding failed. */
         fun finish() {
             if (measure) measured(native[7] > 0, native[8], native[9], gainRef, readRef)
+        }
+
+        /**
+         * CRAW SPEC 2.1 `noise_model` of the step table the encoder used, in stored codes;
+         * null when the frame was coded lossless. Valid after encoding.
+         */
+        fun modelJson(): String? {
+            val gain = native[11]
+            val readVar = native[12]
+            if (native[10] <= 0 || !(gain >= 0 && gain.isFinite()) || !(readVar >= 0 && readVar.isFinite())) return null
+            val source = if (fromMeasurement || (measure && native[7] > 0)) "estimated" else "platform"
+            return String.format(java.util.Locale.US, "{\"read_var\":%.6g,\"gain\":%.6g,\"black\":%.6g,\"source\":\"%s\"}",
+                readVar, gain, black, source)
         }
     }
 
@@ -79,7 +98,7 @@ internal class CrawNoiseTracker(
             gainRef, readRef, capGain, capRead,
             if (known) m!!.gain * minOf(1.0, gainRef / m.gainRef) else if (guess) cleanGain / 2 else -1.0,
             if (known) m!!.readVar * minOf(1.0, if (m.readRef > 0) readRef / m.readRef else 1.0) else if (guess) cleanRead / 2 + ADC_VAR else -1.0,
-            measure)
+            measure, known)
     }
 
     @Synchronized private fun measured(ok: Boolean, gain: Double, readVar: Double, gainRef: Double, readRef: Double) {

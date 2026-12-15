@@ -52,4 +52,19 @@ class CrawMetadataTest {
             CrawMetadata.frameValues("{}", 999L, 900L, null, null, emptyMap())
         }
     }
+
+    @Test fun `hot pixels follow the stored crop`() {
+        val width = 100
+        val indices = intArrayOf(5, 1 * width + 7, 3 * width + 2, 3 * width + 9, 9 * width)
+        assertEquals("[[7,0],[2,2],[9,2]]", CrawMetadata.hotPixels(indices, width, top = 1, height = 3))
+        assertEquals(null, CrawMetadata.hotPixels(indices, width, top = 20, height = 3))
+        assertEquals("over the limit: not listed", null, CrawMetadata.hotPixels(indices, width, 0, 10, limit = 4))
+    }
+
+    @Test fun `members are appended once`() {
+        assertEquals("""{"a":1,"k":[1]}""", CrawMetadata.withMember("""{"a":1}""", "k", "[1]"))
+        assertEquals("""{"k":2}""", CrawMetadata.withMember("{}", "k", "2"))
+        assertEquals("""{"k":0}""", CrawMetadata.withMember("""{"k":0}""", "k", "2"))
+        assertEquals("{}", CrawMetadata.withMember("{}", "k", null))
+    }
 }

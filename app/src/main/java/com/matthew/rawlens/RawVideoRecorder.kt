@@ -359,6 +359,21 @@ internal class RawVideoRecorder(
     /** CRAW Live VL only: this take's noise model, shared by the workers. */
     private var noiseTracker: CrawNoiseTracker? = null
 
+    /** This take's calibrated [HotPixelMap] in buffer coordinates; null when none or binned. */
+    private var hotPixelEntry: HotPixelMap.Entry? = null
+    /** Last (cropTop shl 32 or cropHeight) to `hot_pixels` JSON; workers share it. */
+    @Volatile private var hotPixelCache: Pair<Long, String?>? = null
+
+    /** CRAW SPEC 2.2 frame `hot_pixels` for the stored rows [top] until [top] + [height]. */
+    private fun hotPixelsJson(top: Int, height: Int): String? {
+        val entry = hotPixelEntry ?: return null
+        val key = (top.toLong() shl 32) or (height.toLong() and 0xffffffffL)
+        hotPixelCache?.let { (k, json) -> if (k == key) return json }
+        val json = CrawMetadata.hotPixels(entry.indices, entry.width, top, height)
+        hotPixelCache = key to json
+        return json
+    }
+
     // Committer thread only: the LSHD chunk the next frames refer to.
     private var lastShading: CrawLensShading.Grid? = null
     private var lastShadingId = 0
@@ -568,6 +583,16 @@ internal class RawVideoRecorder(
                 (workers + 2).coerceAtMost(5))
             Log.i(TAG, "dct denoise ${if (dct != null) "on" else "UNAVAILABLE"} " +
                 "${frameSize.width}x${dctCrop.height}@${dctCrop.top}")
+        }
+        hotPixelCache = null
+        hotPixelEntry = if (binActive) null else listOfNotNull(
+            HotPixelMap.key(videoRoute.openCameraId, videoRoute.physicalCameraId,
+                android.graphics.ImageFormat.RAW_SENSOR, frameSize.width, frameSize.height),
+            videoRoute.physicalCameraId?.let {
+                HotPixelMap.key(it, null, android.graphics.ImageFormat.RAW_SENSOR, frameSize.width, frameSize.height)
+            }
+        ).firstNotNullOfOrNull { key ->
+            HotPixelMap.lookup(key)?.takeIf { it.width == frameSize.width && it.height == frameSize.height }
         }
         noiseTracker = LapisRootSession.storageWhite(chars)?.takeIf { takeCodec == CrawWriter.CODEC_LIVE_VL }?.let {
             CrawNoiseTracker(
@@ -1325,7 +1350,7 @@ internal class RawVideoRecorder(
                         result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW)?.let { g.rollingShutterSkewNs = it }
                     }
                 }
-                val frameJson =
+                val baseFrameJson =
                     CrawMetadata.frame(task.frameJson, result, timeOriginNs) {
                         val chars = videoRoute.characteristics
                         val cfa = chars.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
@@ -1338,6 +1363,11 @@ internal class RawVideoRecorder(
                                 FloatArray(4) { black.getOffsetForIndex(it % 2, it / 2).toFloat() },
                                 white.toFloat(), RawWhiteBalanceFallback.locusFor(chars))
                     }
+                // CRAW SPEC 2.1 / 2.2: the model behind a codec 6 step table, and the
+                // calibrated hot pixels inside this frame's crop (full-resolution takes).
+                val frameJson = CrawMetadata.withMember(
+                    CrawMetadata.withMember(baseFrameJson, "noise_model", noise?.modelJson()),
+                    "hot_pixels", if (binActive) null else hotPixelsJson(task.cropTop, task.cropHeight))
                 val preview = if (previewStored) null else CrawWriter.previewPictures(
                     encSrc, encSize, task.width, encStride, encTop, task.cropHeight, binCfa,
                     videoRoute.characteristics, frameJson)

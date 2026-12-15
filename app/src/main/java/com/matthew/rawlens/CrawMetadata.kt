@@ -104,6 +104,38 @@ internal object CrawMetadata {
             })
     }
 
+    /** More hot pixels than this is not a defect list worth repeating in every frame. */
+    const val MAX_HOT_PIXELS = 16384
+
+    /**
+     * CRAW SPEC 2.2 `hot_pixels` of a stored frame: sorted buffer [indices] (y * width + x)
+     * of the rows [top] until [top] + [height], as `[[x, y - top], ...]`. Null when none
+     * fall inside, or when there are more than [limit].
+     */
+    fun hotPixels(indices: IntArray, width: Int, top: Int, height: Int, limit: Int = MAX_HOT_PIXELS): String? {
+        if (width <= 0) return null
+        val out = StringBuilder("[")
+        var n = 0
+        for (index in indices) {
+            val y = index / width - top
+            if (index < 0 || y < 0 || y >= height) continue
+            if (++n > limit) return null
+            if (n > 1) out.append(',')
+            out.append('[').append(index % width).append(',').append(y).append(']')
+        }
+        return if (n == 0) null else out.append(']').toString()
+    }
+
+    /** [json] (an object) with `"key": value` appended; unchanged when [value] is null or [key] is present. */
+    fun withMember(json: String, key: String, value: String?): String {
+        if (value == null) return json
+        val open = json.indexOf('{')
+        val end = json.lastIndexOf('}')
+        if (open < 0 || end < open || json.contains("\"$key\"")) return json
+        val sep = if (json.substring(open + 1, end).isBlank()) "" else ","
+        return json.substring(0, end) + sep + "\"" + key + "\":" + value + json.substring(end)
+    }
+
     internal fun frameValues(base: String, timestamp: Long?, originNs: Long,
                              halNeutral: DoubleArray?, gains: FloatArray?,
                              optional: Map<String, Any?>,

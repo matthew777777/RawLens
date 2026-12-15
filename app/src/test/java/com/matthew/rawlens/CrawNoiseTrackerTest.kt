@@ -90,4 +90,17 @@ class CrawNoiseTrackerTest {
         }
         assertTrue("$tries tries in 20 s", tries in 7..9)
     }
+
+    @Test fun recordsTheModelBehindTheStepTable() {
+        val first = tracker.next(0, 400, null)
+        assertEquals("lossless frame has no model", null, first.modelJson())
+        first.native[10] = 1.0; first.native[11] = 0.1; first.native[12] = 2.0
+        answer(first, 0.1, 2.0)
+        assertEquals("""{"read_var":2.00000,"gain":0.100000,"black":64.0000,"source":"estimated"}""", first.modelJson())
+        val guess = CrawNoiseTracker(64.0, 1023).next(0, 400, null)
+        guess.native[10] = 1.0; guess.native[11] = 0.01; guess.native[12] = 1.0
+        assertTrue(guess.modelJson()!!.endsWith("\"source\":\"platform\"}"))
+        guess.native[11] = Double.NaN
+        assertEquals(null, guess.modelJson())
+    }
 }
