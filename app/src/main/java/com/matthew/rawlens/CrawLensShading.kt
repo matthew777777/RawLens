@@ -113,6 +113,10 @@ internal object CrawLensShading {
         return Grid(cols, rows, out)
     }
 
+    /** True when [a] repeats [b], so frames can keep referring to the same LSHD chunk. */
+    fun sameMap(a: Grid, b: Grid?): Boolean = b != null && a.columns == b.columns && a.rows == b.rows &&
+        a.gains.contentEquals(b.gains)
+
     /**
      * Serialize a grid to the `"lensShadingMapWidth": ..., ...` triplet for
      * splicing into the frame JSON, mirroring `buildLensShadingJson()`.

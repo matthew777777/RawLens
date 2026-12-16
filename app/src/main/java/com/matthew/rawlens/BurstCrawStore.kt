@@ -165,7 +165,8 @@ internal object BurstCrawStore {
         val containerJson = PhotonBurstFields.container(CrawMetadata.container(
             baseJson, characteristics, realtimeTimestamps,
             audioRate = 0, audioChannels = 0, motion = false,
-            orientation = orientation, recordingType = RECORDING_TYPE_BURST
+            orientation = orientation, recordingType = RECORDING_TYPE_BURST,
+            storedWidth = width, storedHeight = height, cameraId = boundPhysicalId
         ), frameCount = ordered.size, captureMillis = captureTimeMillis, anchor = PhotonBurstFields.exposure(anchor)).let { json ->
             runCatching {
                 PhotonBurstFields.photonSensor(json, characteristics, anchor, width, height, cfa,
@@ -177,6 +178,9 @@ internal object BurstCrawStore {
         val handle = CrawWriter.open(output.absolutePath, containerJson)
         var lastRel = Long.MIN_VALUE
         var written = 0
+        // The LSHD chunk (CRAW SPEC 4) the next frames refer to.
+        var lastShading: CrawLensShading.Grid? = null
+        var lastShadingId = 0
         try {
             val dst = ByteBuffer.allocateDirect(payloadBound(width, height))
                 .order(ByteOrder.nativeOrder())
@@ -194,7 +198,12 @@ internal object BurstCrawStore {
                     val relTs = maxOf(0L, absTs - originNs)
                     require(relTs > lastRel) { "Non-increasing burst timestamp" }
                     val shading = shadingArea?.let { frameShading(frame, boundPhysicalId, cfa, it) }
-                    val shadingJson = shading?.let { ",${CrawLensShading.toFrameJson(it)}" }.orEmpty()
+                    if (shading != null && !CrawLensShading.sameMap(shading, lastShading)) {
+                        CrawWriter.writeShading(handle, relTs, lastShadingId + 1, shading)
+                        lastShadingId++
+                        lastShading = shading
+                    }
+                    val shadingJson = if (shading != null) ",\"lshd_ref\":$lastShadingId" else ""
                     val baseJson = "{\"width\":$width,\"height\":$height," +
                         "\"codec\":\"${CrawWriter.codecName(CrawWriter.CODEC_DENSE)}\",\"timestamp\":$absTs,\"crop\":\"FULL\"$shadingJson}"
                     val frameJson = PhotonBurstFields.frame(CrawMetadata.frame(baseJson, frame.result, originNs),
