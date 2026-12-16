@@ -14,6 +14,7 @@
 #include "vf_vulkan_vf_pipelines.inc"  // Compute pipeline creation for every stage (superpixel, grade, YUV, preview, RGB8, RCD, MHC, fused).
 #include "vf_vulkan_vf_shade_lut.inc"  // Lens-shading images, stage teardown and the grade LUT; closes the anonymous namespace.
 #include "vf_vulkan_vf_viewfinder.inc"  // Context lifecycle and the RAW viewfinder superpixel dispatch (buffer, image, bridge).
+#include "vf_vulkan_vf_raw_stage.inc"  // Encoded Video RAW staging when the camera AHB cannot be imported.
 #include "vf_vulkan_vf_grade_twins.inc"  // Phase-B grade stage and the Encoded Video wait-free submit twins.
 #include "vf_vulkan_vf_p010_preview.inc"  // True-10-bit P010 stage and the record-preview monitor.
 #include "vf_vulkan_vf_rcd.inc"  // RCD demosaic and the fused RCD finalize + grade.

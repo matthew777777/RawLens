@@ -59,7 +59,7 @@ class DeviceLensProfilesTest {
 
     @Test fun x200UltraTakes50MpBesideThePreview() {
         val photos = DeviceLensProfiles.matching("V2454DA").single().lenses.mapNotNull { l -> l.photo?.let { l.name to it } }.toMap()
-        assertEquals(setOf("H14", "H35", "H85"), photos.filterValues { it.live }.keys)
+        assertEquals(setOf("H14", "H35", "Q35", "H85"), photos.filterValues { it.live }.keys)
         // The separate session stays as the fallback, and the live session gets no session keys.
         assertTrue(photos.values.all { it.separateSession && it.sessionKeyNames.isEmpty() })
         assertTrue(DeviceLensProfiles.templateOis("V2454DA") && DeviceLensProfiles.previewIntent("V2454DA"))
@@ -195,5 +195,61 @@ class DeviceLensProfilesTest {
         assertFalse(XiaomiUltraRaw50.requiresSessionMode("onyx"))
         assertFalse(XiaomiUltraRaw50.requiresSessionMode("ishtar"))
         assertEquals(36890, XiaomiUltraRaw50.SESSION_MODE)
+    }
+
+    @Test fun rawrXiaomiProfilesAreValid() {
+        for ((model, device, id) in listOf(
+            Triple("25128PNA1G", "nezha", "xiaomi_17_ultra"),
+            Triple("25010PN30G", "xuanyuan", "xiaomi_15_ultra"),
+            Triple("24129PN74G", "dada", "xiaomi_15"),
+        )) {
+            val profile = DeviceLensProfiles.matching(model, device).single()
+            assertEquals(id, profile.id)
+            val names = profile.lenses.map { it.name }
+            assertEquals(names.size, names.toSet().size)
+            assertTrue(names.all { it.length <= 5 })
+            profile.lenses.forEach { lens ->
+                VendorKeyProfile(lens.entries).validate()
+                lens.photo?.scoped(VendorKeyScope.REQUEST)?.validate()
+            }
+        }
+        val tele = DeviceLensProfiles.photoLens("4", "dp_xiaomi_17_ultra_F4.3".let(VirtualLens::settingsKeyOf),
+            null, "25128PNA1G", "nezha")
+        assertEquals(4, tele?.photo?.block)
+        assertEquals("F1x", DeviceLensProfiles.photoLens("2", VirtualLens.settingsKeyOf("dp_oppo_x9u_standard_F1x"),
+            null, "CPH2841")?.name)
+    }
+
+    @Test fun oppoX7UltraFullSizeStillsAreQuadInTheirOwnVendorSession() {
+        assertEquals(listOf("oppo_x7u"), DeviceLensProfiles.matching("PHY120", null).map { it.id })
+        assertEquals(listOf("oppo_x7u"), DeviceLensProfiles.matching("unknown", "OP565FL1").map { it.id })
+        val x7 = DeviceLensProfiles.all.first { it.id == "oppo_x7u" }
+        assertEquals("com.meitu.meiyancamera", x7.callerPackage)
+        val modes = mapOf("H0.6" to 16, "H1x" to 35, "H3x" to 19, "H6x" to 17)
+        val orders = mapOf("H0.6" to 0, "H1x" to 0, "H3x" to 2, "H6x" to 1)
+        modes.forEach { (name, mode) ->
+            val photo = x7.lenses.first { it.name == name }.photo!!
+            assertTrue(photo.separateSession && photo.previewRequests && photo.cpuReadable)
+            assertEquals(0x9002, photo.sessionMode)
+            assertEquals(2, photo.block)
+            assertEquals(orders[name], photo.colourOrder)
+            assertEquals(8192 to 6144, photo.width to photo.height)
+            VendorKeyScope.entries.forEach { scope ->
+                val entry = photo.scoped(scope).entries.single()
+                assertEquals(VendorKeyType.BYTE, entry.type)
+                assertEquals("$mode", entry.value)
+            }
+        }
+    }
+
+    @Test fun oppoX8UltraWideAndX9UltraSessionModes() {
+        val x8 = DeviceLensProfiles.all.first { it.id == "oppo_x8u" }.lenses.first { it.name == "H0.6" }
+        assertEquals("3", x8.cameraId)
+        assertEquals(1, x8.photo!!.block)
+        assertEquals(66_666_667L, x8.photo.minFrameNs)
+        assertEquals("17", x8.photo.scoped(VendorKeyScope.SESSION).entries.single().value)
+        val x9 = DeviceLensProfiles.all.first { it.id == "oppo_x9u_standard" }.lenses
+        x9.filter { it.name.startsWith("H") }.forEach { assertEquals(it.name, 0x8009, it.operatingMode) }
+        assertEquals(1023.0, x9.first { it.name == "H3x" }.white!!, 0.0)
     }
 }

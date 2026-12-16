@@ -77,10 +77,10 @@ internal object OppoNativeFullRes {
      * -1 when none applies (the key is then not sent).
      */
     fun mode(cameraId: String?, characteristics: CameraCharacteristics? = null): Int {
-        // Measured on the PHY110 only. Camera ids and mode numbers differ per model: on the
+        // Measured on the Find X7 Ultra only. Camera ids and mode numbers differ per model: on the
         // OnePlus 13 (CPH2653) camera 4 mode 19 is a binned 12.5 MP mode, which the HAL wrote
         // into the 50 MP buffer (top quarter data, rest black; logcat 2026-12-09).
-        if (Build.MODEL.equals(MEASURED_MODEL, true)) when (cameraId) {
+        if (measured()) when (cameraId) {
             "2" -> return 35   // main, IMX06A
             "3" -> return 16   // ultra-wide, IMX882
             "4" -> return 19   // 3x, IMX890
@@ -89,7 +89,16 @@ internal object OppoNativeFullRes {
         return characteristics?.let { fullModes(table(it))?.firstOrNull() } ?: -1
     }
 
-    private const val MEASURED_MODEL = "PHY110"
+    /** Find X7 Ultra, both model numbers. */
+    private val MEASURED_MODELS = setOf("PHY110", "PHY120")
+
+    private fun measured(): Boolean = Build.MODEL.trim().uppercase() in MEASURED_MODELS
+
+    /**
+     * Operating mode of the full-size session: the X7 Ultra's measured modes run in vendor session mode
+     * 0x9002; elsewhere the lens's own (refused = the opener's mode-0 fallback).
+     */
+    fun sessionMode(fallback: Int): Int = if (fallback == 0 && measured()) 0x9002 else fallback
 
     /** One log line per lens: the sensor-mode table rows (w x h @fps) for field diagnosis. */
     fun describeTable(characteristics: CameraCharacteristics): String {

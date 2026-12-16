@@ -43,6 +43,8 @@ internal object DeviceLensProfiles {
         val rawPreviewFps: Int = 0,
         /** Vendor session operating mode of this lens's session (0 = default). */
         val operatingMode: Int = 0,
+        /** Typed vendor keys of any type and scope (rawr Xiaomi float zoom code, byte arrays). */
+        val entries: List<VendorKeyEntry> = emptyList(),
     )
 
     /** GPU-only stream nobody reads; [useCase] is a Camera2 (vendor) stream use case. */
@@ -88,8 +90,16 @@ internal object DeviceLensProfiles {
         val live: Boolean = false,
         /** Save a buffer the HAL filled from a binned mode at its real (quarter) size, never as full-size (POCO F7 H stills). */
         val binnedGuard: Boolean = false,
+        /** Separate session only: vendor operating mode of the photo session (0 = regular; refused = regular retry). */
+        val sessionMode: Int = 0,
+        /** Separate session only: session parameters and the still use the PREVIEW template and intent. */
+        val previewRequests: Boolean = false,
+        /** Shortest frame duration of the still (0 = path default), e.g. a full-size mode capped at 15 fps. */
+        val minFrameNs: Long = 0L,
+        /** Photo reader with CPU read usage whatever its format (OPPO RAW16 full-size modes). */
+        val cpuUsage: Boolean = false,
     ) {
-        val cpuReadable: Boolean get() = format == android.graphics.ImageFormat.RAW10
+        val cpuReadable: Boolean get() = format == android.graphics.ImageFormat.RAW10 || cpuUsage
         val megapixels: Int get() = Math.round(width.toLong() * height / 1e6 / 10).toInt() * 10
         /** 2x2 sums multiply the levels. */
         val levelScale: Double get() = if (block == 4) 4.0 else 1.0
@@ -124,9 +134,12 @@ internal object DeviceLensProfiles {
      * rawr oppo_x9u_50mp_native_raw (77ad87e): 50 MP native Quad RAW10 still in the viewfinder
      * session, no preview/companion, engineer-camera mode on the still, remosaiced by us.
      */
-    private fun oppoPhoto(width: Int, height: Int, mode: Int) = Photo(width, height, separateSession = false,
-        stillKeys = listOf(OPPO_MODE to mode), buffers = 2, block = 2,
-        format = android.graphics.ImageFormat.RAW10, vivoStill = false,
+    private fun oppoPhoto(
+        width: Int, height: Int, mode: Int?, block: Int = 2,
+        format: Int = android.graphics.ImageFormat.RAW10,
+    ) = Photo(width, height, separateSession = false,
+        stillKeys = listOfNotNull(mode?.let { OPPO_MODE to it }), buffers = 2, block = block,
+        format = format, vivoStill = false,
         sessionEntries = listOf(
             VendorKeyEntry("com.oplus.is.sdk.camera.package", VendorKeyType.BYTE, VendorKeyScope.SESSION, "1"),
             VendorKeyEntry("com.oplus.is.from.extension", VendorKeyType.INT, VendorKeyScope.SESSION, "1"),
@@ -156,6 +169,60 @@ internal object DeviceLensProfiles {
                 VendorKeyScope.REQUEST, "0"),
             VendorKeyEntry("xiaomi.remosaic.enabled", VendorKeyType.BYTE, VendorKeyScope.REQUEST, "1"),
         ))
+
+    /**
+     * OPPO Find X7 / X8 Ultra full-size still: a photo session of its own in the vendor operating mode
+     * [OPPO_FULL_SIZE_SESSION], the engineer-camera sensor mode (a byte) on the session and on the still,
+     * PREVIEW template and intent, CPU-readable reader. [block] 2 = the sensor's own Quad mosaic in
+     * [order] (Camera2 CFA code), remosaiced by RawLens; 1 = Bayer from the HAL.
+     */
+    private fun oppoEngineerPhoto(
+        mode: Int, block: Int, order: Int?, format: Int = android.graphics.ImageFormat.RAW_SENSOR,
+        minFrameNs: Long = 0L,
+    ) = Photo(8192, 6144, separateSession = true, buffers = 2, block = block, colourOrder = order,
+        format = format, vivoStill = false, sessionMode = OPPO_FULL_SIZE_SESSION, previewRequests = true,
+        minFrameNs = minFrameNs, cpuUsage = true,
+        stillEntries = listOf(
+            VendorKeyEntry(OPPO_MODE, VendorKeyType.BYTE, VendorKeyScope.SESSION, "$mode"),
+            VendorKeyEntry(OPPO_MODE, VendorKeyType.BYTE, VendorKeyScope.REQUEST, "$mode"),
+        ))
+
+    /** OPPO vendor session mode of the X7 / X8 Ultra full-size sensor modes (0x9002). */
+    private const val OPPO_FULL_SIZE_SESSION = 0x9002
+
+    /** OPPO vendor session mode of the X9 Ultra binned-viewfinder + full-size photo session (0x8009). */
+    private const val OPPO_X9U_PHOTO_SESSION = 0x8009
+
+    /**
+     * rawr Xiaomi photo lens (xiaomi_15 / 15_ultra / 17_ultra profiles, utalpt fork 13f4868): the full-size
+     * output sits in the viewfinder session with the full-res use case, and the still alone carries the
+     * sensor-mode row ([mode]) and, when [remosaic], xiaomi.remosaic.enabled = 1.
+     */
+    private fun xiaomiPhoto(
+        width: Int, height: Int, mode: Int?, remosaic: Boolean, block: Int = 1,
+        format: Int = android.graphics.ImageFormat.RAW_SENSOR, useCase: Boolean = true,
+        remosaicOffLive: Boolean = false,
+    ) = Photo(width, height, separateSession = false, buffers = 2, block = block, format = format,
+        vivoStill = false, binnedGuard = block == 1, useCase = if (useCase) XIAOMI_FULL_RES_RAW_USE_CASE else 0L,
+        stillEntries = listOfNotNull(
+            mode?.let { VendorKeyEntry(VendorSensorModePolicy.CURRENT_MODE, VendorKeyType.INT_ARRAY, VendorKeyScope.REQUEST, "$it") },
+            VendorKeyEntry(XIAOMI_REMOSAIC, VendorKeyType.BYTE, VendorKeyScope.REQUEST, "1").takeIf { remosaic },
+        ))
+
+    private const val XIAOMI_REMOSAIC = "xiaomi.remosaic.enabled"
+
+    /** Request-scope sensor-mode row (rawr "request" current_mode: DCG, in-sensor zoom). */
+    private fun xiaomiMode(mode: Int) =
+        VendorKeyEntry(VendorSensorModePolicy.CURRENT_MODE, VendorKeyType.INT_ARRAY, VendorKeyScope.REQUEST, "$mode")
+
+    /** 17 Ultra tele: rawr pins the HAL zoom code at 4.3 on every tele request. */
+    private val XIAOMI_17U_TELE = listOf(
+        VendorKeyEntry("xiaomi.zoomRatio.debug.zoomRatioDebugEnable", VendorKeyType.INT, VendorKeyScope.REQUEST, "1"),
+        VendorKeyEntry("xiaomi.zoomRatio.debug.setZoomRatioCode", VendorKeyType.FLOAT, VendorKeyScope.REQUEST, "4.3"),
+    )
+
+    /** 17 Ultra 200 MP tele (rawr "200>50"): RAW10 4x4 photo, opMode 36868, private companion, remosaic still-only. */
+    private val XIAOMI_17U_200_COMPANION = PrivateStream(1440, 1080, 0L)
 
     /** Xiaomi full-resolution RAW stream use case (PhotonCamera/rawr photo streams). */
     private const val XIAOMI_FULL_RES_RAW_USE_CASE = 0x80103L
@@ -199,6 +266,8 @@ internal object DeviceLensProfiles {
         val previewIntent: Boolean = false,
         /** Lenses that do not advertise OIS keep the template's OIS value (PhotonVidCam): no key, no hidden-OIS trial. */
         val templateOis: Boolean = false,
+        /** "Open camera as" package set on load when it is off (hidden lenses listed to that caller only). */
+        val callerPackage: String? = null,
     )
 
     /** Virtual lenses created by a profile carry this id prefix, so reloading replaces them. */
@@ -251,6 +320,7 @@ internal object DeviceLensProfiles {
                 Lens("85", "5", null, "4080x3072", emptyList(), 64.0, 1023.0),
                 Lens("H14", "4", null, null, emptyList(), 64.0, 1023.0, x200Photo(8192, 6144, 0)),
                 Lens("H35", "3", null, "4080x3064", emptyList(), 64.0, 1023.0, x200Photo(8192, 6144, 13)),
+                Lens("Q35", "3", null, "4080x3064", emptyList(), 64.0, 1023.0, x200Photo(8192, 6144, 4, block = 2, order = 3)),
                 Lens("H85", "5", null, "4080x3072", photo = x200Photo(8160, 6144, 1, block = 2, order = 3)),
                 Lens("F85", "5", null, "4080x3072", emptyList(), 64.0, 1023.0,
                     x200Photo(16320, 12288, 0, block = 4, order = 3)),
@@ -270,19 +340,28 @@ internal object DeviceLensProfiles {
                 Lens("1x", "2", "RAW10", "4080x3064"),
                 Lens("3x", "4", "RAW10", "4096x3072"),
                 Lens("10x", "5", "RAW10", "4096x3072"),
-                Lens("H0.6", "3", "RAW10", "4096x3072", photo = oppoPhoto(8192, 6144, 5)),
-                Lens("H1x", "2", "RAW10", "4080x3064", photo = oppoPhoto(8160, 6128, 13)),
-                Lens("H3x", "4", "RAW10", "4096x3072", photo = oppoPhoto(8192, 6144, 8)),
-                Lens("H10x", "5", "RAW10", "4096x3072", photo = oppoPhoto(8192, 6144, 25)),
+                // The binned viewfinder + full-size photo output run in vendor session mode 0x8009
+                // (refused = the opener's mode-0 fallback). The 3x still's white level is 1023.
+                Lens("H0.6", "3", "RAW10", "4096x3072", photo = oppoPhoto(8192, 6144, 5),
+                    operatingMode = OPPO_X9U_PHOTO_SESSION),
+                Lens("H1x", "2", "RAW10", "4080x3064", photo = oppoPhoto(8160, 6128, 13),
+                    operatingMode = OPPO_X9U_PHOTO_SESSION),
+                Lens("H3x", "4", "RAW10", "4096x3072", white = 1023.0, photo = oppoPhoto(8192, 6144, 8),
+                    operatingMode = OPPO_X9U_PHOTO_SESSION),
+                Lens("H10x", "5", "RAW10", "4096x3072", photo = oppoPhoto(8192, 6144, 25),
+                    operatingMode = OPPO_X9U_PHOTO_SESSION),
                 // rawr in-sensor crops: Quad frames, remosaiced by QuadCrop. RAW10 (rawr RAW16) so
                 // the viewfinder remosaics its own unpacked copy.
                 Lens("2x", "2", "RAW10", "4080x3064", requestKeys = listOf(OPPO_MODE to 15), quad = true),
                 Lens("6x", "4", "RAW10", "4096x3072", requestKeys = listOf(OPPO_MODE to 45), quad = true),
                 Lens("20x", "5", "RAW10", "4096x3072", requestKeys = listOf(OPPO_MODE to 9), quad = true),
+                // rawr oppo_x9u_200mp: 200 MP 4x4 photos, stored as 2x2 sums (50 MP).
+                Lens("F1x", "2", "RAW10", "4080x3064", photo = oppoPhoto(16320, 12256, null, block = 4)),
+                Lens("F3x", "4", "RAW10", "4096x3072", photo = oppoPhoto(16384, 12288, null, block = 4)),
             ),
             previewIntent = true,
         ),
-        // rawr oppo_x8u (26e9ff1). F1x (needs mirror) and H1x (50 MP photo stream) left out.
+        // rawr oppo_x8u (26e9ff1, rechecked 22cbde2). F1x front left out (needs a vertical mirror).
         Profile(
             id = "oppo_x8u",
             name = "OPPO Find X8 Ultra",
@@ -296,7 +375,34 @@ internal object DeviceLensProfiles {
                 Lens("2x", "2", "RAW10", "4096x3072", requestKeys = listOf(OPPO_MODE to 5)),
                 Lens("6x", "4", "RAW10", "4096x3072", requestKeys = listOf(OPPO_MODE to 22)),
                 Lens("12x", "5", "RAW10", "4096x3072", requestKeys = listOf(OPPO_MODE to 5)),
+                Lens("H1x", "0", rawSize = "4096x3072", black = 64.0, white = 1023.0,
+                    photo = oppoPhoto(8192, 6144, 32, block = 1, format = android.graphics.ImageFormat.RAW_SENSOR)),
+                // 50 MP ultra-wide: sensor mode 17, RAW10 Bayer, the mode runs at 10-15 fps.
+                Lens("H0.6", "3", "RAW10", "4096x3072", photo = oppoEngineerPhoto(17, block = 1, order = null,
+                    format = android.graphics.ImageFormat.RAW10, minFrameNs = 66_666_667L)),
             ),
+        ),
+        Profile(
+            id = "oppo_x7u",
+            name = "OPPO Find X7 Ultra",
+            description = "Standard lenses plus H = 50 MP RAW16 single photos of the sensor's own Quad mosaic " +
+                "(before any remosaic), remosaiced by RawLens. Telephotos need \"Open camera as\" " +
+                "(set to ${OppoNativeFullRes.TELE_PACKAGE} on load when off). No root needed.",
+            models = setOf("PHY110", "PHY120"),
+            devices = setOf("op565fl1", "op5660l1"),
+            callerPackage = OppoNativeFullRes.TELE_PACKAGE,
+            lenses = listOf(
+                Lens("0.6x", "3"),
+                Lens("1x", "2"),
+                Lens("3x", "4"),
+                Lens("6x", "5"),
+                // Sensor modes and Quad colour orders per lens: main / ultra-wide RGGB, 3x GBRG, 6x GRBG.
+                Lens("H0.6", "3", photo = oppoEngineerPhoto(16, block = 2, order = 0)),
+                Lens("H1x", "2", photo = oppoEngineerPhoto(35, block = 2, order = 0)),
+                Lens("H3x", "4", photo = oppoEngineerPhoto(19, block = 2, order = 2)),
+                Lens("H6x", "5", photo = oppoEngineerPhoto(17, block = 2, order = 1)),
+            ),
+            previewIntent = true,
         ),
         Profile(
             id = "poco_f7",
@@ -328,6 +434,94 @@ internal object DeviceLensProfiles {
                 Lens("H0.6", "20/58", rawSize = "4080x3060", photo = samsungPhoto(), companion = SAMSUNG_COMPANION),
                 Lens("H1x", "0", rawSize = "4080x3060", photo = samsungMainPhoto()),
                 Lens("H5x", "20/54", rawSize = "4080x3060", photo = samsungPhoto(), companion = SAMSUNG_COMPANION),
+            ),
+        ),
+        // rawr utalpt fork 13f4868 xiaomi_17_ultra v3 (verified on 25128PNA1G there). Left out: 50>25 "half"
+        // outputs, LOFIC (custom stream layout), front mirror, phase fit.
+        Profile(
+            id = "xiaomi_17_ultra",
+            name = "Xiaomi 17 Ultra",
+            description = "Standard lenses, D = DCG/DSG 14-bit sensor modes, H = 50 MP photos (Q = native Quad, " +
+                "remosaiced by RawLens), IZ = in-sensor zoom, F4.3 = 200 MP tele saved at 50 MP.",
+            models = setOf("25128PNA1G", "25128PNA1C", "2512BPNDAG", "2512BPNDAC", "2512BPNDAI"),
+            devices = setOf("nezha"),
+            lenses = listOf(
+                Lens("0.6x", "3"),
+                Lens("0.6D", "3", entries = listOf(xiaomiMode(3))),
+                Lens("H0.6", "3", rawSize = "4096x3072", photo = xiaomiPhoto(8192, 6144, 0, remosaic = true)),
+                Lens("1x", "2"),
+                Lens("1xD", "2", black = 1024.0, white = 16383.0, entries = listOf(xiaomiMode(4))),
+                Lens("H1x", "2", rawSize = "4096x3072", photo = xiaomiPhoto(8192, 6144, 0, remosaic = true)),
+                Lens("H1xQ", "2", rawSize = "4096x3072",
+                    photo = xiaomiPhoto(8192, 6144, 11, remosaic = true, block = 2)),
+                Lens("1xIZ", "2", rawSize = "4096x3072", quad = true, entries = listOf(xiaomiMode(2))),
+                Lens("4.3x", "4", entries = XIAOMI_17U_TELE),
+                Lens("4.3D", "4", black = 1024.0, white = 16383.0, entries = listOf(xiaomiMode(6)) + XIAOMI_17U_TELE),
+                Lens("H4.3", "4", rawSize = "4080x3072", entries = XIAOMI_17U_TELE,
+                    photo = xiaomiPhoto(8160, 6144, 1, remosaic = false)),
+                Lens("H4.3Q", "4", rawSize = "4080x3072", entries = XIAOMI_17U_TELE,
+                    photo = xiaomiPhoto(8160, 6144, 2, remosaic = false, block = 2)),
+                Lens("F4.3", "4", "RAW10", "4080x3072", black = 64.0, white = 1023.0, operatingMode = 36868,
+                    companion = XIAOMI_17U_200_COMPANION,
+                    entries = XIAOMI_17U_TELE + VendorKeyEntry(XIAOMI_REMOSAIC, VendorKeyType.BYTE, VendorKeyScope.REQUEST, "0"),
+                    photo = xiaomiPhoto(16320, 12288, null, remosaic = true, block = 4,
+                        format = android.graphics.ImageFormat.RAW10)),
+                Lens("4.3IZ", "4", quad = true, entries = listOf(xiaomiMode(9)) + XIAOMI_17U_TELE),
+                Lens("SELF", "1", "RAW10"),
+                Lens("SELFD", "1", rawSize = "4096x2304", black = 1024.0, white = 16383.0, entries = listOf(xiaomiMode(3))),
+            ),
+        ),
+        // rawr utalpt fork 13f4868 xiaomi_15_ultra v1. Left out: live 50 MP viewfinder lenses (highResLive), the
+        // 23 mm DCG4 (512 padded rows, needs edge crop), 50>25 "half" output, phase fit.
+        Profile(
+            id = "xiaomi_15_ultra",
+            name = "Xiaomi 15 Ultra",
+            description = "14 / 23 / 69 / 95 mm, H23 = 50 MP photos, F95 = 200 MP tele photos (Q = native Quad), " +
+                "D95 = DCG HDR tele, IZ = 46 / 200 / 380 mm in-sensor zoom.",
+            models = setOf("25010PN30G", "25010PN30I", "25010PN30C"),
+            devices = setOf("xuanyuan"),
+            lenses = listOf(
+                Lens("14mm", "3", "RAW10", "4096x3072"),
+                Lens("23mm", "2", "RAW10", "4096x3072"),
+                Lens("H23", "2", rawSize = "4096x3072", photo = xiaomiPhoto(8192, 6144, 0, remosaic = false)),
+                Lens("46IZ", "2", "RAW10", "4096x3072", entries = listOf(xiaomiMode(3))),
+                Lens("69mm", "4", "RAW10", "4096x3072"),
+                Lens("95mm", "5", "RAW10", "4080x3072"),
+                Lens("F95", "5", "RAW10", "4080x3072", operatingMode = 36868, companion = XIAOMI_17U_200_COMPANION,
+                    photo = xiaomiPhoto(16320, 12288, 1, remosaic = false, format = android.graphics.ImageFormat.RAW10)),
+                Lens("F95Q", "5", "RAW10", "4080x3072", operatingMode = 36868, companion = XIAOMI_17U_200_COMPANION,
+                    photo = xiaomiPhoto(16320, 12288, null, remosaic = false, block = 2,
+                        format = android.graphics.ImageFormat.RAW10)),
+                Lens("D95", "5", rawSize = "4080x3072", rawPreviewFps = 30, entries = listOf(
+                    xiaomiMode(10),
+                    VendorKeyEntry("org.quic.camera.hdrfeaturemode.HDRFeatureMode", VendorKeyType.INT, VendorKeyScope.REQUEST, "1"),
+                    VendorKeyEntry("org.quic.camera.hdrfeaturemode.NumberOfExpFrames", VendorKeyType.INT, VendorKeyScope.REQUEST, "2"),
+                    VendorKeyEntry("com.qti.chi.rawcbinfo.IdealRaw", VendorKeyType.BYTE_ARRAY, VendorKeyScope.REQUEST, "1,0,0,0,0,0,0,0"),
+                    VendorKeyEntry("com.qti.chi.rawcbinfo.RawSize", VendorKeyType.BYTE_ARRAY, VendorKeyScope.REQUEST, "240,15,0,0,0,12,0,0"),
+                )),
+                Lens("200IZ", "5", "RAW10", "4080x3072", entries = listOf(xiaomiMode(38))),
+                Lens("380IZ", "5", "RAW10", "4080x3072", entries = listOf(xiaomiMode(39))),
+                Lens("SELF", "1", "RAW10", "3264x2448"),
+            ),
+        ),
+        // rawr utalpt fork 13f4868 xiaomi_15 v6. Left out: 23 mm DCG (512 padded rows), 59 mm ISZ (needs a CFA
+        // override), front mirror.
+        Profile(
+            id = "xiaomi_15",
+            name = "Xiaomi 15",
+            description = "14 / 23 / 59 mm and front, H = 50 MP photos (H14 native Quad), H32 = 32 MP front photos.",
+            models = setOf("24129PN74G", "24129PN74I", "24129PN74C"),
+            devices = setOf("dada"),
+            lenses = listOf(
+                Lens("14mm", "3", "RAW10", "4080x3072"),
+                Lens("H14", "3", rawPreviewFps = 10,
+                    photo = xiaomiPhoto(8160, 6144, 0, remosaic = false, block = 2, useCase = false)),
+                Lens("23mm", "2", "RAW10", "4096x3072"),
+                Lens("H23", "2", rawSize = "4096x3072", photo = xiaomiPhoto(8192, 6144, 0, remosaic = false)),
+                Lens("59mm", "0/4", "RAW10", "4096x3072"),
+                Lens("H59", "4", rawSize = "4096x3072", photo = xiaomiPhoto(8192, 6144, 0, remosaic = true)),
+                Lens("SELF", "1", "RAW10", "3264x2448"),
+                Lens("H32", "1", rawSize = "3264x2448", photo = xiaomiPhoto(6528, 4896, 0, remosaic = true)),
             ),
         ),
     )
@@ -457,19 +651,20 @@ internal object DeviceLensProfiles {
             }
             sizes.set(key, lens.rawSize)
             formats.set(key, lens.rawFormat)
-            if (lens.sessionKeys.isEmpty() && lens.requestKeys.isEmpty() &&
+            if (lens.sessionKeys.isEmpty() && lens.requestKeys.isEmpty() && lens.entries.isEmpty() &&
                 lens.rawPreviewFps == 0 && lens.operatingMode == 0) vendor.clear(key)
             else vendor.save(key, VendorKeyProfile(lens.sessionKeys.map { (tag, value) ->
                 VendorKeyEntry(tag, VendorKeyType.INT, VendorKeyScope.SESSION, value.toString())
             } + lens.requestKeys.map { (tag, value) ->
                 VendorKeyEntry(tag, VendorKeyType.INT, VendorKeyScope.REQUEST, value.toString())
-            }, operatingMode = lens.operatingMode, rawPreviewFps = lens.rawPreviewFps))
+            } + lens.entries, operatingMode = lens.operatingMode, rawPreviewFps = lens.rawPreviewFps))
             val current = levels.get(key)
             levels.save(key, current.copy(
                 blackLevels = lens.black?.let { b -> List(4) { b } },
                 whiteLevel = lens.white,
             ))
         }
+        profile.callerPackage?.let { if (PackageSpoof.packageName(context).isEmpty()) PackageSpoof.setPackageName(context, it) }
         val routes = profile.lenses.map { it.cameraId }.distinct()
         names.setOrder(routes)
         context.getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE).edit()

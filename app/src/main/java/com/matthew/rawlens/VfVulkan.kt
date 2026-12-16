@@ -217,6 +217,24 @@ internal object VfVulkan {
      * [shadeGains] the Camera2-order HAL map (rows*cols*4 fp16 bits),
      * hardware-bilinear sampled; per-quad-channel, pre-WB like the VF.
      */
+    /**
+     * Encoded Video RAW staging when the camera AHB cannot be imported. Stages
+     * [src] (the Image plane, direct) for [slot]'s next [computeSubmitNative] /
+     * fusedYuvSubmitNative of [key] (the camera AHB, identity only). Tier 1
+     * imports the plane's CPU mapping (VK_EXT_external_memory_host, zero copy;
+     * only when [allowHost]); tier 2 copies [copyBytes] on several threads into
+     * a persistently mapped buffer of [totalBytes]. Returns 1 / 2 for the tier
+     * used, negative on failure (keep the BLOB upload). The caller must have
+     * joined the slot's previous job. Recorder device only.
+     */
+    external fun stageRawInputNative(
+        key: HardwareBuffer, src: java.nio.ByteBuffer, copyBytes: Int, totalBytes: Int,
+        slot: Int, allowHost: Boolean,
+    ): Int
+
+    /** Drops [slot]'s tier-1 import once its fence passed ([proven]), before the Image closes. */
+    external fun releaseRawStageHostNative(slot: Int, proven: Boolean)
+
     external fun computeSubmitNative(
         inputBuffer: HardwareBuffer,
         expBuffer: HardwareBuffer,

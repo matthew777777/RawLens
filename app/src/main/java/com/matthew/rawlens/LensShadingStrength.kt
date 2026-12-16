@@ -21,6 +21,17 @@ internal object LensShadingStrength {
 
     @Volatile var strength: Float = 1f
 
+    /** Per-lens strength key (settings key, virtual lenses included); falls back to the global value. */
+    fun keyFor(lens: String) = "$PREFERENCE_KEY:$lens"
+
+    fun percentFor(prefs: android.content.SharedPreferences, lens: String?): Int =
+        (lens?.let { prefs.getInt(keyFor(it), -1) }?.takeIf { it >= 0 }
+            ?: prefs.getInt(PREFERENCE_KEY, DEFAULT_PCT)).coerceIn(0, MAX_PCT)
+
+    /** Called when a lens opens: its own strength becomes the live one. */
+    fun loadFor(context: android.content.Context, lens: String?) =
+        setPercent(percentFor(context.getSharedPreferences(SettingsBackup.STORE_MAIN, android.content.Context.MODE_PRIVATE), lens))
+
     fun setPercent(pct: Int) {
         strength = pct.coerceIn(0, MAX_PCT) / 100f
     }

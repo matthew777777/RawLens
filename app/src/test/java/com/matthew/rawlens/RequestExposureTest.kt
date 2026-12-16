@@ -64,4 +64,15 @@ class RequestExposureTest {
         assertNull(RequestExposure.forPhotoMerge(null, null, 0, 0L, true))
     }
 
+    @Test fun handheldCapTradesShutterForIso() {
+        val capped = RequestExposure.capHandheld(SensorExposure(1000, 50_000_000L), 12_500_000L, 6400)
+        assertEquals(SensorExposure(4000, 12_500_000L), capped)
+    }
+
+    @Test fun handheldCapKeepsShortShutterAndStopsAtIsoMax() {
+        val short = SensorExposure(200, 5_000_000L)
+        assertEquals(short, RequestExposure.capHandheld(short, 12_500_000L, 6400))
+        assertEquals(SensorExposure(6400, 12_500_000L),
+            RequestExposure.capHandheld(SensorExposure(6000, 50_000_000L), 12_500_000L, 6400))
+    }
 }

@@ -137,11 +137,8 @@ internal fun MainActivity.showGeneralSettings(p: SettingsPage) {
             }
         })
         content.addView(sectionDesc("PhotonCamera-style OIS Mode. Auto sends no OIS key and lets the HAL decide (default); On/Off send the key explicitly; Auto (tripod) disables OIS on a tripod/night stillness to prevent drift. Applies immediately; lenses without OIS ignore it."))
-        content.addView(p.kit.navRow("DNG sensor calibration", "Black and white levels, noise and color") {
-            showDngMetadataOverrideEditor()
-        })
-        content.addView(p.kit.navRow("Vendor keys", "Per-lens session and request settings") {
-            showVendorKeysEditor()
+        content.addView(p.kit.navRow("Lens settings", "Per lens: RAW size, format, black/white levels, DNG calibration, vendor keys") {
+            showLensDiscovery(firstRun = false)
         })
         content.addView(Button(this).apply {
             fun refresh() { text = "DNG writer backend: ${dngWriterBackend().label}" }

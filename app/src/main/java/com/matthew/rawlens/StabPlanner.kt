@@ -110,6 +110,12 @@ internal object StabPlanner {
          * ([StabCalib.lowBand]) and this to the remainder. Null = one band.
          */
         val rateMatrixHigh: DoubleArray? = null,
+        /**
+         * Picture-measured shake the gyro does not see (walking bob, hidden
+         * OIS; [StabVision]), added to the track as an extra body rotation.
+         * Null = gyro only.
+         */
+        val vision: StabVision.Shake? = null,
     )
 
     /** Lens in RAW-buffer pixel coordinates. */
@@ -644,6 +650,10 @@ internal object StabPlanner {
                     q[i] = cur
                     prev = w
                     prevT = ti
+                }
+                cal.vision?.let { v ->
+                    val tmp = DoubleArray(2)
+                    for (i in q.indices) q[i] = Quat.normalize(Quat.mul(q[i]!!, Quat.exp(v.rotationAt(t[i], tmp))))
                 }
                 @Suppress("UNCHECKED_CAST")
                 return OrientationTrack(t, q as Array<DoubleArray>)

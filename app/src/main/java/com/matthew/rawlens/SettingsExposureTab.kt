@@ -77,14 +77,6 @@ internal fun MainActivity.showExposureSettings(p: SettingsPage) {
         sidecarSettingsStatus = null
         content.removeAllViews()
         content.addView(sectionTitle("Manual exposure"))
-        content.addView(p.kit.settingsCheck("Extended shutter range",
-            controller.extendedManualShutterEnabled()).apply {
-            setOnCheckedChangeListener { _, checked ->
-                controller.setExtendedManualShutter(checked)
-                updateQuickControls()
-            }
-        })
-        content.addView(sectionDesc("Extends manual shutter times up to 30 seconds for this lens in Photo mode. Uses Camera2 without root. Exposure times above the advertised range depend on the phone; preview uses a shorter exposure while the saved still uses the selected shutter. Photo mode only; DCG/DSG keeps automatic exposure."))
         val tintPref = lensPreferences().getFloat(ManualWhiteBalance.KEY_TINT, 0f)
         fun tintText(v: Int) = "White balance trim (Green / Magenta): $v"
         val tintLabel = TextView(this).apply {

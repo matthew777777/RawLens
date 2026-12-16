@@ -58,4 +58,9 @@ class OisIntentPolicyTest {
         assertEquals(preview, OisIntentPolicy.repeatingIntent(useRawZsl = true, includeRaw = true, profilePreviewIntent = true, recentres = false))
         assertEquals(preview, OisIntentPolicy.repeatingIntent(useRawZsl = false, includeRaw = true, profilePreviewIntent = false, recentres = true))
     }
+
+    @Test fun recentringLensesKeepPreviewAfForStills() {
+        assertFalse(OisIntentPolicy.freezeStillFocus(recentres = true))
+        assertTrue(OisIntentPolicy.freezeStillFocus(recentres = false))
+    }
 }

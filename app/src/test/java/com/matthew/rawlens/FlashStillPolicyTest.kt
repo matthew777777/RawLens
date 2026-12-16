@@ -159,4 +159,22 @@ class FlashStillPolicyTest {
         assertEquals(RawCameraController.FlashStillMode.AUTO, FlashStillPolicy.nextMode(RawCameraController.FlashStillMode.ON, true))
     }
 
+
+    @Test
+    fun fillFlashHalvesAmbientAndKeepsIso() {
+        val out = FlashStillPolicy.fillFlashExposure(SensorExposure(283, 15_600_000L), 23_000_000L, 10_000L)
+        assertEquals(SensorExposure(283, 7_800_000L), out)
+    }
+
+    @Test
+    fun fillFlashCapsLongShutterAtHandheldLimit() {
+        val out = FlashStillPolicy.fillFlashExposure(SensorExposure(72, 52_000_000L), 23_000_000L, 10_000L)
+        assertEquals(SensorExposure(72, 23_000_000L), out)
+    }
+
+    @Test
+    fun fillFlashNeverGoesBelowSensorMinimum() {
+        val out = FlashStillPolicy.fillFlashExposure(SensorExposure(50, 30_000L), 23_000_000L, 20_000L)
+        assertEquals(SensorExposure(50, 20_000L), out)
+    }
 }

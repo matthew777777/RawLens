@@ -402,8 +402,10 @@ Java_com_matthew_rawlens_VfVulkan_computeSubmitNative(
     AHardwareBuffer* buf = AHardwareBuffer_fromHardwareBuffer(env, inputBuffer);
     if (!buf) return VFVK_BAD_ARGUMENT;
 
+    // This slot's staged plane (camera AHB not importable), else the shared import.
+    const ImportedBuffer* staged = takeStagedInput(g, buf, slot);
     auto it = g->inputs.find(buf);
-    if (it == g->inputs.end()) {
+    if (staged == nullptr && it == g->inputs.end()) {
         ImportedBuffer imported;
         int r = importInputBuffer(g, buf, &imported);
         if (r != VFVK_OK) return VFVK_INPUT_IMPORT_FAILED;
@@ -415,7 +417,7 @@ Java_com_matthew_rawlens_VfVulkan_computeSubmitNative(
         g->inputOrder.push_back(buf);
         it = g->inputs.find(buf);
     }
-    const ImportedBuffer& input = it->second;
+    const ImportedBuffer& input = staged != nullptr ? *staged : it->second;
 
     SuperpixelParams params{};
     jint ipairs[10];

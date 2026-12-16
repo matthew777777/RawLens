@@ -357,17 +357,21 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
     }
     std::rotate(frames.begin() + prm.holdout, frames.begin() + prm.holdout + 1, frames.end());
   }
+  // HDR + holdout (2026-12-15, v2 gate on real brackets): the exposures move with their frames, so the held-out
+  // frame is last there too; it is scored in reference units with its own gain (see the holdout variance).
+  std::vector<float> expo = prm.exposure;
+  if (holdout && int(expo.size()) == K) std::rotate(expo.begin() + prm.holdout, expo.begin() + prm.holdout + 1, expo.end());
   // HDR bracket: exposure of each frame relative to the reference (frame 0).
   std::vector<float> erel(size_t(K), 1.0f);
   bool hdr = false;
-  if (!prm.exposure.empty()) {
-    if (int(prm.exposure.size()) != K || holdout) {
-      if (err) *err = "exposure needs one value per frame and no holdout";
+  if (!expo.empty()) {
+    if (int(expo.size()) != K) {
+      if (err) *err = "exposure needs one value per frame";
       return false;
     }
     for (int k = 0; k < K; ++k) {
-      if (!(prm.exposure[size_t(k)] > 0.0f)) { if (err) *err = "exposure must be > 0"; return false; }
-      erel[size_t(k)] = prm.exposure[size_t(k)] / prm.exposure[0];
+      if (!(expo[size_t(k)] > 0.0f)) { if (err) *err = "exposure must be > 0"; return false; }
+      erel[size_t(k)] = expo[size_t(k)] / expo[0];
       if (std::fabs(erel[size_t(k)] - 1.0f) > 0.02f) hdr = true;
     }
     if (!hdr) std::fill(erel.begin(), erel.end(), 1.0f);
@@ -478,6 +482,10 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
     NoiseAB(c.data(), g.h, g.w, &S.a, &S.b, &bins);
     sig.join();
     if (const char* v = std::getenv("LKRL_SIGMA")) S.sigma = float(std::atof(v));   // diagnostics
+    if (const char* v = std::getenv("LKRL_NOISE_AB")) {   // diagnostics: force the noise model "a,b" (real_tiles.py stats)
+      float fa = 0, fb = 0;
+      if (std::sscanf(v, "%f,%f", &fa, &fb) == 2) { S.a = fa; S.b = fb; }
+    }
     S.fit_a = S.a;
     S.fit_b = S.b;
     // Learned per-device model (app): prior mixed with this burst's fit by its
@@ -502,6 +510,7 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
       for (size_t i = 0; i < n; i += step) smp.push_back(c[i]);
       std::nth_element(smp.begin(), smp.begin() + smp.size() / 2, smp.end());
       const float m = std::max(smp[smp.size() / 2], 1e-5f);
+      S.median_level = m;
       S.snr_median = m / std::sqrt(std::max(S.a * m + S.b, 1e-12f));
     }
     // Highlight reconstruction colour (SolveParams::hl_ratio): white-balanced rim colour (G = 1), summed over the reference's 2x2 cells in the soft-clip band (brightest channel in
@@ -878,6 +887,7 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
     sp.unet_gain = gv ? (std::atof(gv) > 0 ? float(std::atof(gv)) : 1.0f) : std::clamp(std::sqrt(40.0f / snr), 1.0f, 2.5f);
   }
   sp.noise_b = S.b;
+  sp.image_level = S.median_level;
   if (hdr) { sp.clip = hdr_clip; sp.exposure = erel; }
   sp.holdout = holdout;
   if (holdout) {
@@ -1482,6 +1492,8 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
       if (const char* trace = std::getenv("LKRL_TRACE_PREFIX"); trace &&
           ji == size_t(std::getenv("LKRL_TRACE_TILE") ? std::atoi(std::getenv("LKRL_TRACE_TILE")) : 0))
         spt.debug_prefix = std::string(trace) + "_tile_" + std::to_string(gx) + "_" + std::to_string(gy);
+      if (const char* dd = std::getenv("LKRV2_DUMP_DIR"); dd && *dd)
+        spt.dump_prefix = std::string(dd) + "/tile_" + std::to_string(g.x0 + gx) + "_" + std::to_string(g.y0 + gy);
 
       if (dense_dir || raw_trace_dir) {
         const std::string tile = "/tile_" + std::to_string(gx) + "_" + std::to_string(gy);

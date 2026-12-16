@@ -34,6 +34,7 @@ object PackageSpoof {
     val presets = listOf("" to "Off", "com.android.camera" to "com.android.camera (Xiaomi camera)",
         "com.xiaomi.scanner" to "com.xiaomi.scanner (Xiaomi scanner)",
         "com.meitu.meiyancamera" to "com.meitu.meiyancamera (OPPO telephotos)",
+        "com.fintech.life" to "com.fintech.life (OPPO Find X7 Ultra lenses)",
         "com.ss.android.ugc.aweme" to "com.ss.android.ugc.aweme (OnePlus/realme ultra-wide)")
 
     fun packageName(context: Context): String =

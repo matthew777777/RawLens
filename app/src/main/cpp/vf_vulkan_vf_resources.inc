@@ -168,6 +168,18 @@ void destroyImportedBuffer(Context* ctx, ImportedBuffer* buf) {
     *buf = ImportedBuffer{};
 }
 
+// Recorder RAW staging teardown (caller has idled the device or the queue).
+void destroyRawStages(Context* ctx) {
+    for (auto& st : ctx->rawStage) {
+        destroyImportedBuffer(ctx, &st.host);
+        if (st.mappedPtr != nullptr && st.mapped.memory != VK_NULL_HANDLE) {
+            vkUnmapMemory(ctx->device, st.mapped.memory);
+        }
+        destroyImportedBuffer(ctx, &st.mapped);
+        st = Context::RawStage{};
+    }
+}
+
 void destroyBridge(Context* ctx) {
     if (ctx->bridgeView != VK_NULL_HANDLE) vkDestroyImageView(ctx->device, ctx->bridgeView, nullptr);
     if (ctx->bridgeImage != VK_NULL_HANDLE) vkDestroyImage(ctx->device, ctx->bridgeImage, nullptr);

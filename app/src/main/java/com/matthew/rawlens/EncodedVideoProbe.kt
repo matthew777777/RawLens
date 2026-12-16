@@ -122,7 +122,7 @@ object EncodedVideoProbe {
      * MediaFormat itself is unmockable on JVM (createVideoFormat returns
      * null under isReturnDefaultValues), so unit tests assert this map.
      */
-    fun formatKeys(t: Target = Target()): Map<String, Int> = buildMap {
+    fun formatKeys(t: Target = Target(), realtime: Boolean = false): Map<String, Int> = buildMap {
         put(MediaFormat.KEY_WIDTH, t.width)
         put(MediaFormat.KEY_HEIGHT, t.height)
         put(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
@@ -134,12 +134,17 @@ object EncodedVideoProbe {
         put(MediaFormat.KEY_COLOR_STANDARD, t.colorStandard)
         put(MediaFormat.KEY_COLOR_TRANSFER, t.colorTransfer)
         put(MediaFormat.KEY_COLOR_RANGE, t.colorRange)
+        if (realtime) {
+            put(MediaFormat.KEY_OPERATING_RATE, t.fps)
+            put(MediaFormat.KEY_PRIORITY, REALTIME_PRIORITY)
+        }
     }
 
     /** Thin wrapper — device only. All keys set here are asserted in unit test via [formatKeys]. */
     fun toMediaFormat(
         t: Target = Target(),
         colorFormat: Int = MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface,
+        realtime: Boolean = false,
     ): MediaFormat =
         MediaFormat.createVideoFormat(t.mime, t.width, t.height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat)
@@ -161,7 +166,35 @@ object EncodedVideoProbe {
                 setInteger(MediaFormat.KEY_COLOR_TRANSFER, t.colorTransfer)
                 setInteger(MediaFormat.KEY_COLOR_RANGE, t.colorRange)
             }
+            // Realtime hints (API 23+): operating-rate is the rate the driver
+            // clocks for, priority 0 marks the session realtime. Without them a
+            // Qualcomm HEVC encoder can stay in a low clock state and fall
+            // behind at 4K60 (utalpt/rawr 0fed4149).
+            if (realtime && Build.VERSION.SDK_INT >= 23) {
+                setInteger(MediaFormat.KEY_OPERATING_RATE, t.fps)
+                setInteger(MediaFormat.KEY_PRIORITY, REALTIME_PRIORITY)
+            }
         }
+
+    /**
+     * Configure [codec] for a recording with the realtime hints; a codec that
+     * refuses them is reset and configured again without them. Throws only
+     * when the plain configure fails too. Returns whether the hints took.
+     */
+    fun configureRecording(codec: MediaCodec, t: Target, colorFormat: Int): Boolean {
+        try {
+            codec.configure(toMediaFormat(t, colorFormat, realtime = true), null, null,
+                MediaCodec.CONFIGURE_FLAG_ENCODE)
+            Log.i(TAG, "encoder realtime operatingRate=${t.fps} priority=$REALTIME_PRIORITY " +
+                "codec=${codec.name} ${t.width}x${t.height}")
+            return true
+        } catch (e: Exception) {
+            Log.w(TAG, "encoder realtime refused codec=${codec.name} (${e.message}); configuring without")
+        }
+        codec.reset()
+        codec.configure(toMediaFormat(t, colorFormat), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        return false
+    }
 
     /**
      * Full device probe: enumerate HEVC encoders, pick hardware Main10 +
@@ -932,4 +965,6 @@ object EncodedVideoProbe {
     private const val FALLBACK_MAX_MBPS = 100
 
     private const val TAG = "EncodedVideoProbe"
+    /** MediaFormat KEY_PRIORITY: 0 = realtime, 1 = best effort. */
+    const val REALTIME_PRIORITY = 0
 }
