@@ -17,7 +17,7 @@ class MonoModeTest {
         assertEquals(MonoMode.DETAIL, MonoMode.fromPreference("DETAIL"))
     }
     @Test fun cycleContainsOnlyExplicitModes() {
-        assertEquals(listOf(MonoMode.OFF, MonoMode.DETAIL, MonoMode.CLEAN), MonoMode.entries.toList())
-        assertEquals(MonoMode.OFF, MonoMode.CLEAN.next())
+        assertEquals(listOf(MonoMode.OFF, MonoMode.DETAIL, MonoMode.CLEAN, MonoMode.QUINCUNX), MonoMode.entries.toList())
+        assertEquals(MonoMode.OFF, MonoMode.QUINCUNX.next())
     }
 }

@@ -15,7 +15,7 @@ class AmazePipelineContractTest {
         val budget = 640L * 1024 * 1024
         // The unfused path fits the default budget too since the tile scratch was halved.
         assertTrue(AmazePipelineContract.evaluate(limits(), 8160, 6120, 768L * 1024 * 1024) is AmazeCapability.Supported)
-        assertTrue(AmazePipelineContract.evaluate(limits(), 8160, 6120, budget) is AmazeCapability.Unsupported)
+        assertTrue(AmazePipelineContract.evaluate(limits(), 8160, 6120, budget) is AmazeCapability.Supported)
         assertTrue(AmazePipelineContract.evaluate(limits(), 8160, 6120, budget,
             fusedOutput = true, gainmap = true) is AmazeCapability.Supported)
         val raw = AmazePipelineContract.estimatedGpuBytes(8160, 6120)
@@ -133,7 +133,8 @@ class AmazePipelineContractTest {
     fun memoryBudgetIncludesFixedScratchAndFullFrameTextures() {
         // RawTherapee's AMaZE intermediates are float. RawLens therefore uses RGBA32F vector
         // scratch rather than PhotonCamera's lower-precision RGBA16F adaptation.
-        val scratch = 1120L * 1120L * (4L + 4L * 16L + 3L * 2L + 2L * 8L)
+        // Tile scratch halved (2026-11-25): vector planes RGBA16F, pairs RG16F.
+        val scratch = 1120L * 1120L * (4L + 4L * 8L + 3L * 2L + 2L * 4L)
         val fullFrame = 8000L * 6000L * 12L
         assertEquals(scratch + fullFrame, AmazePipelineContract.estimatedGpuBytes(8000, 6000))
     }
