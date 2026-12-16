@@ -1,0 +1,7 @@
+RawLens 2.4.70
+- Burst merges replay the shutter's frames and reference
+- Opens PhotonCamera bursts in Merges
+- Encoded Video: no freezes or dark starts
+- PhotonCamera-style OIS mode
+- Focus peaking loupe, picture-based stabilisation
+- Lens detail page and new lens profiles
