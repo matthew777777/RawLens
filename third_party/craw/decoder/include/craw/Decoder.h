@@ -39,6 +39,9 @@ FrameInfo probeFrame(const uint8_t* payload, size_t size);
 // Decodes into `out` (width * height samples, row-major) and verifies the
 // frame CRC (codec 6: CRC of the decoded samples, which differ from the
 // sensor samples by design). Throws DecodeError on malformed or corrupt input.
+// threads > 1 decodes tiles in parallel on a process-wide pool of workers that
+// stay alive between frames (a call that finds the pool busy starts its own
+// threads); the frame CRC is then checksummed in parallel bands too.
 FrameInfo decodeFrame(const uint8_t* payload, size_t size, std::vector<uint16_t>& out,
                       unsigned threads = 1);
 

@@ -44,7 +44,7 @@ public:
         if (end_ - p_ >= 8) {
             uint64_t v;
             std::memcpy(&v, p_, 8);
-            if constexpr (std::endian::native == std::endian::little) v = __builtin_bswap64(v);
+            if constexpr (std::endian::native == std::endian::little) v = byteswap64(v);
             acc_ |= v >> n_;
             const int bytes = (63 - n_) >> 3;
             p_ += bytes;

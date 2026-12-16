@@ -140,7 +140,7 @@ public:
     explicit WideBitWriter(uint8_t* out) : p_(out), begin_(out) {}
     inline void put(uint64_t value, uint32_t bits) {  // 1..56, value < 2^bits
         acc_ |= value << (64 - n_ - bits);
-        const uint64_t be = std::endian::native == std::endian::little ? __builtin_bswap64(acc_) : acc_;
+        const uint64_t be = std::endian::native == std::endian::little ? byteswap64(acc_) : acc_;
         std::memcpy(p_, &be, 8);
         n_ += bits;
         p_ += n_ >> 3;

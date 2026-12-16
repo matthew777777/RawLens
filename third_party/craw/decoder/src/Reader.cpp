@@ -10,7 +10,9 @@
 #include <string>
 
 #if defined(_WIN32)
+#ifndef NOMINMAX  // the TUI defines it for every file
 #define NOMINMAX
+#endif
 #include <windows.h>
 #define CRAW_HAVE_WIN32_MAP 1
 #elif defined(__unix__) || defined(__APPLE__)
