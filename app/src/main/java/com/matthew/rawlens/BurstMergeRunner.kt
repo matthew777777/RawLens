@@ -88,7 +88,9 @@ internal class BurstMergeRunner(private val appContext: Context) {
                     HdrPlusMerge.MAX_NATIVE_FRAMES
                 )
             }
-            val sourceIndices = inputs.frameSelection.resolve(timestamps.size, poolCap)
+            val mergeIndices = timestamps.map { PhotonBurstFields.mergeIndex(CrawReader.frameMetadata(handle, it)) }
+            val sourceIndices = inputs.frameSelection.resolve(timestamps.size, poolCap,
+                mergeIndices.takeIf { list -> list.any { it >= 0 } })
             val pool = sourceIndices
                 .map { timestamps[it] }
             require(pool.size >= 2) { "Take holds fewer than 2 frames" }
@@ -115,14 +117,19 @@ internal class BurstMergeRunner(private val appContext: Context) {
                     inBytes, null))
                 OfflineBurstFrame(buf, w, h, w * 2, ts,
                     metadata.exposureTimeNanos ?: 0L,
-                    metadata.sensitivityIso ?: 0, metadata, norm)
+                    metadata.sensitivityIso ?: 0, metadata, norm, mergeIndices[sourceIndices[i]])
             }
             listener.onProgress(Progress(Stage.MERGE, 0, 1,
                 SystemClock.elapsedRealtime() - t0, null, inBytes, null))
+            // Live merge order (reference first) when every chosen frame has one.
+            val liveOrder = frames.all { it.mergeIndex >= 0 } &&
+                frames.map { it.mergeIndex }.distinct().size == frames.size
+            val mergeOrdered = if (liveOrder) frames.sortedBy { it.mergeIndex } else frames
             val completed = when (method) {
-                Method.MFSR -> runMfsr(take, frames, format, inputs, t0, listener)
+                Method.MFSR -> runMfsr(take, mergeOrdered, format, inputs, t0, listener, liveOrder)
+                // HDR+ takes capture order and the middle frame, as live.
                 Method.HDRPLUS -> runHdrPlus(take, frames, format, inputs, t0, listener)
-                Method.LKR -> runLkr(take, frames, format, inputs, t0, listener)
+                Method.LKR -> runLkr(take, mergeOrdered, format, inputs, t0, listener)
             }
             listener.onProgress(Progress(Stage.SAVE, 1, 1,
                 SystemClock.elapsedRealtime() - t0, 0L, inBytes,
@@ -144,10 +151,11 @@ internal class BurstMergeRunner(private val appContext: Context) {
         format: CaptureFormat,
         inputs: Inputs,
         t0: Long,
-        listener: Listener
+        listener: Listener,
+        keepOrder: Boolean = false
     ): Completed {
         val captureId = take.lastModified()
-        val ordered = MfsrMerge.prepareDecoded(frames)
+        val ordered = MfsrMerge.prepareDecoded(frames, keepOrder)
             ?: throw IllegalStateException("No usable frames for MFSR")
         val tMerge = SystemClock.elapsedRealtime()
         val merged = AdpfHint.boosted(appContext) { MfsrMerge.mergeDecoded(appContext, ordered, inputs.mfsr) }

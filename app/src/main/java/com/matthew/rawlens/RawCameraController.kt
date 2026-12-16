@@ -4531,7 +4531,8 @@ class RawCameraController(
         characteristics: CameraCharacteristics,
         captureTimeMillis: Long,
         deviceOrientationDegrees: Int,
-        boundPhysicalId: String?
+        boundPhysicalId: String?,
+        mergeOrder: List<BufferedRawFrame>
     ) {
         if (frames.size < 2) return
         // Only plain full-size RAW16 inputs archive faithfully; binned or
@@ -4554,7 +4555,8 @@ class RawCameraController(
         try {
             val stats = BurstCrawStore.writeZslRingToCraw(
                 frames, characteristics, rawZslRealtimeTimestamps, file,
-                deviceOrientationDegrees, boundPhysicalId, releaseImages = false
+                deviceOrientationDegrees, boundPhysicalId, releaseImages = false,
+                mergeOrder = mergeOrder, captureTimeMillis = captureTimeMillis
             )
             Log.i(
                 LOG_TAG,
@@ -4609,8 +4611,11 @@ class RawCameraController(
             try {
                 val mergeFrames = inputs.frames()
                 if (archiveBurst) {
+                    // HDR+ merges every frame with the middle one as reference.
+                    val ref = mergeFrames.getOrNull(mergeFrames.size / 2)
                     exportBurstArchiveAlongside(
-                        mergeFrames, c, captureTimeMillis, burstOrientation, burstPhysicalId
+                        mergeFrames, c, captureTimeMillis, burstOrientation, burstPhysicalId,
+                        listOfNotNull(ref) + mergeFrames.filter { it !== ref }
                     )
                 }
                 HdrPlusZslSaveJob(context, zslMergeJobHost(saveGeneration, ::releaseInputs)).run(
@@ -4801,15 +4806,15 @@ class RawCameraController(
         val job = OwnedCaptureJob(releasedOwnership) {
             try {
                 val mergeFrames = inputs.frames()
-                if (archiveBurst) {
-                    exportBurstArchiveAlongside(
-                        mergeFrames, c, captureTimeMillis, burstOrientation, burstPhysicalId
-                    )
-                }
                 MfsrZslSaveJob(context, zslMergeJobHost(saveGeneration, ::releaseInputs)).run(
                     mergeFrames, settings, c, orientation, cameraId,
                     outputFormat, outputSettings, captureDenoiseSettings,
-                    captureTimeMillis, captureGps = captureGps, saveSettings = saveSettings, hdrTail = hdrTail
+                    captureTimeMillis, captureGps = captureGps, saveSettings = saveSettings, hdrTail = hdrTail,
+                    onMergeOrder = if (!archiveBurst) null else { order ->
+                        exportBurstArchiveAlongside(
+                            mergeFrames, c, captureTimeMillis, burstOrientation, burstPhysicalId, order
+                        )
+                    }
                 )
             } catch (failure: Exception) {
                 Log.e(LOG_TAG, "${settings.label} save failed", failure)

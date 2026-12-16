@@ -619,7 +619,7 @@ internal object MfsrMerge {
      * Offline prepare: unpacks decoded frames and plans the merge with the
      * same [BurstSharpness] rule as the live path.
      */
-    fun prepareDecoded(frames: List<OfflineBurstFrame>): List<MfsrDecodedFrame>? {
+    fun prepareDecoded(frames: List<OfflineBurstFrame>, keepOrder: Boolean = false): List<MfsrDecodedFrame>? {
         if (frames.size < MfsrSettings.MIN_MERGE_FRAMES) return null
         val unpacked = frames.mapIndexedNotNull { index, frame ->
             try {
@@ -639,6 +639,8 @@ internal object MfsrMerge {
             }
         }
         if (unpacked.size < MfsrSettings.MIN_MERGE_FRAMES) return null
+        // keepOrder: frames already arrive in the live merge order (reference first).
+        if (keepOrder) return unpacked
         val refOrder = selectSharpestDecoded(unpacked) ?: return null
         val ordered = refOrder.map { unpacked[it] }
         // C19: no lens shading here any more; it is applied to the merged
