@@ -42,11 +42,11 @@ class ZslSelectedFrameCountTest {
         assertEquals(2, selected(hdrPlus = hdrOn, configured = 2, format = CaptureFormat.JPEG_DNG))
     }
 
-    @Test fun mfsrFollowsZslUpTo16InEveryOutputFormat() {
+    @Test fun mfsrFollowsZslUpToMergeCapInEveryOutputFormat() {
         val mfsr = MfsrSettings(enabled = true)
         for (format in CaptureFormat.entries) {
-            for (count in listOf(2, 4, 8, 12, 15, 16, 24, 30)) {
-                assertEquals(minOf(count, 16), ZslPolicy.zslSelectedFrameCountFor(
+            for (count in listOf(2, 4, 8, 12, 15, 16, 24, 30, 40)) {
+                assertEquals(minOf(count, MfsrSettings.MAX_MERGE_FRAMES), ZslPolicy.zslSelectedFrameCountFor(
                     hdrOff, count, format, mfsr))
                 assertEquals(1, ZslPolicy.availabilitySlotCountFor(hdrOff, count, format, mfsr))
             }

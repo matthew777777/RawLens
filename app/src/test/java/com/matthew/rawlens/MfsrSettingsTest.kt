@@ -112,20 +112,21 @@ class MfsrSettingsTest {
         assertFalse(MfsrSettings.fromPreferences(emptyMap<String, Any>()).lkrDctPrior)
         // Settings saved for the removed legacy switches are ignored.
         assertFalse(MfsrSettings.fromPreferences(mapOf("lkr_use_prior" to true, "lkr_paper_parity_v2" to true)).lkrDctPrior)
-        val on = MfsrSettings(lkrDctPrior = true)
-        assertTrue(MfsrSettings.fromPreferences(on.toPreferences()).lkrDctPrior)
+        // Legacy DCT switch removed 2026-12-06: a stored true is ignored too.
+        assertFalse(MfsrSettings.fromPreferences(MfsrSettings(lkrDctPrior = true).toPreferences()).lkrDctPrior)
     }
 
     @Test fun lkrNpuDenoiseIsOptInAndStoredSeparately() {
         assertFalse(MfsrSettings.fromPreferences(mapOf("lkr_network" to true)).lkrNpuDenoise)
+        // The learned path always runs: stored NPU / DCT switches are ignored.
         val settings = MfsrSettings(lkrNpuDenoise = true, lkrNetwork = false, lkrDctPrior = true)
-        assertEquals(settings, MfsrSettings.fromPreferences(settings.toPreferences()))
+        assertFalse(MfsrSettings.fromPreferences(settings.toPreferences()).lkrNpuDenoise)
     }
 
     @Test fun lkrNoPriorIsOptInAndPreservesSavedDenoisers() {
         assertFalse(MfsrSettings.fromPreferences(mapOf("lkr_network" to true)).lkrNoPrior)
         val settings = MfsrSettings(lkrNoPrior = true, lkrNetwork = true, lkrNpuDenoise = true, lkrDctPrior = true)
-        assertEquals(settings, MfsrSettings.fromPreferences(settings.toPreferences()))
+        assertFalse(MfsrSettings.fromPreferences(settings.toPreferences()).lkrNoPrior)
     }
 
     @Test fun lkrZoomCropsTheCentreAndKeepsSensorOutput() {

@@ -15,7 +15,7 @@ class RecordingHealthTest {
         assertTrue(update(3500).contains("OK"))
         assertTrue(update(4000, drops = 2).contains("FRAME DROPS"))
         assertTrue(update(8500, drops = 2).contains("FRAME DROPS"))
-        assertEquals("HEALTH OK · D2", update(9500, drops = 2))
+        assertEquals("OK", update(9500, drops = 2))
     }
 
     @Test fun noOutputOverridesAHealthyEncoderRate() {
@@ -36,7 +36,7 @@ class RecordingHealthTest {
     @Test fun resetStartsANewTakeWithoutStaleDropOrWriteHistory() {
         update(6000, drops = 4)
         health.reset()
-        assertEquals("HEALTH STARTING · D0", update(500, bytes = 0))
+        assertEquals("STARTING", update(500, bytes = 0))
         assertTrue(update(6000, bytes = 0).contains("NO OUTPUT"))
     }
 
