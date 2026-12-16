@@ -7,11 +7,15 @@ import android.hardware.camera2.params.ColorSpaceTransform
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** CRAW metadata spelling and nesting are part of the on-disk contract. */
+/**
+ * CRAW metadata spelling and nesting are part of the on-disk contract: the
+ * specification's keys ([CrawSpecFields]) plus RawLens's older flat ones.
+ */
 internal object CrawMetadata {
     fun container(base: String, chars: CameraCharacteristics, realtime: Boolean,
                   audioRate: Int, audioChannels: Int, motion: Boolean, orientation: Int,
-                  recordingType: String = "VIDEO", audioFloat: Boolean = false): String {
+                  recordingType: String = "VIDEO", audioFloat: Boolean = false,
+                  storedWidth: Int, storedHeight: Int, cameraId: String? = null, fps: Int? = null): String {
         val json = JSONObject(base)
         val cfa = chars.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
         require(cfa != null && cfa in 0..3) { "CRAW requires a Bayer sensor" }
@@ -64,6 +68,33 @@ internal object CrawMetadata {
         extra.put("useAccurateTimestamp", realtime)
         extra.put("mediaLayout", "embedded")
         json.put("extraData", extra)
+        val white = requireNotNull(LapisRootSession.storageWhite(chars))
+        fun rationals(key: CameraCharacteristics.Key<ColorSpaceTransform>) = chars.get(key)?.let { m ->
+            List(9) { m.getElement(it % 3, it / 3).let { r -> listOf(r.numerator, r.denominator) } }
+        }
+        CrawSpecFields.writeTo(json, CrawSpecFields.container(
+            generator = "${json.optString("encoder", "").ifEmpty { "RawLens" }} ${BuildConfig.VERSION_NAME}",
+            make = android.os.Build.MANUFACTURER, model = android.os.Build.MODEL, cameraId = cameraId,
+            sensor = CrawSpecFields.Sensor(
+                storedWidth, storedHeight, CrawWriter.bitDepthFor(white), cfa,
+                List(4) { LapisRootSession.storageBlack(chars, it) }, white,
+                mapOf(
+                    "color_matrix1" to rationals(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1),
+                    "color_matrix2" to rationals(CameraCharacteristics.SENSOR_COLOR_TRANSFORM2),
+                    "forward_matrix1" to rationals(CameraCharacteristics.SENSOR_FORWARD_MATRIX1),
+                    "forward_matrix2" to rationals(CameraCharacteristics.SENSOR_FORWARD_MATRIX2),
+                    "calibration1" to rationals(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM1),
+                    "calibration2" to rationals(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM2)),
+                chars.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1)?.toInt(),
+                chars.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2)?.toInt(), realtime),
+            facing = when (chars.get(CameraCharacteristics.LENS_FACING)) {
+                CameraCharacteristics.LENS_FACING_FRONT -> "FRONT"
+                CameraCharacteristics.LENS_FACING_EXTERNAL -> "EXTERNAL"
+                else -> "BACK"
+            },
+            focalLengths = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.toList(),
+            apertures = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)?.toList(),
+            fps = fps, audioRate = audioRate, audioChannels = audioChannels, audioFloat = audioFloat))
         return json.toString()
     }
 
@@ -97,6 +128,7 @@ internal object CrawMetadata {
                     result.get(CaptureResult.CONTROL_ZOOM_RATIO) else null,
                 "rollingShutterSkew" to result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW)
             ), estimateNeutral = estimateNeutral,
+            frameDurationNs = result.get(CaptureResult.SENSOR_FRAME_DURATION),
             // Camera2 SENSOR_NOISE_PROFILE, flattened (S0,O0,S1,O1,...) in CFA-layout
             // order as the HAL reports it; offline MFSR maps it like the live path.
             noiseProfile = result.get(CaptureResult.SENSOR_NOISE_PROFILE)?.let { pairs ->
@@ -140,6 +172,7 @@ internal object CrawMetadata {
                              halNeutral: DoubleArray?, gains: FloatArray?,
                              optional: Map<String, Any?>,
                              noiseProfile: DoubleArray? = null,
+                             frameDurationNs: Long? = null,
                              estimateNeutral: () -> DoubleArray? = { null }): String {
         val json = JSONObject(base)
         require(timestamp != null && timestamp == json.getLong("timestamp")) { "Mismatched RAW capture metadata" }
@@ -157,6 +190,8 @@ internal object CrawMetadata {
             json.remove(name)
             if (value != null && (value !is Number || value.toDouble().isFinite())) json.put(name, value)
         }
+        CrawSpecFields.writeTo(json, CrawSpecFields.frame(optional["exposureTime"], frameDurationNs,
+            optional["focusDistanceDiopters"], gains, noiseProfile))
         val rel = maxOf(0L, timestamp - originNs).toString()
         json.put("metadataTimestamp", rel)
         json.put("metadataMatched", true)

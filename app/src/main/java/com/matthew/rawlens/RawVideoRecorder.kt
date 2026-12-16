@@ -385,10 +385,7 @@ internal class RawVideoRecorder(
      */
     private fun shadingRef(pend: PendingFrame, relTs: Long): String {
         val grid = pend.shading ?: return pend.frameJson
-        val last = lastShading
-        if (last == null || last.columns != grid.columns || last.rows != grid.rows ||
-            !last.gains.contentEquals(grid.gains)
-        ) {
+        if (!CrawLensShading.sameMap(grid, lastShading)) {
             try {
                 CrawWriter.writeShading(writerHandle, relTs, lastShadingId + 1, grid)
                 lastShadingId++
@@ -647,10 +644,14 @@ internal class RawVideoRecorder(
             }
         }
         writerHandle = try {
+            val stored = crop.resolve(frameSize.width, frameSize.height, binActive)
             val meta = CrawMetadata.container(
                 containerMetadataJson, chars, realtime, audioRate,
                 audioChannels, hasMotionStream, orientation,
-                audioFloat = audio?.isFloat == true
+                audioFloat = audio?.isFloat == true,
+                storedWidth = if (binActive) frameSize.width / 2 else frameSize.width,
+                storedHeight = if (binActive) stored.height / 2 else stored.height,
+                cameraId = videoRoute.physicalCameraId ?: videoRoute.openCameraId, fps = fps
             )
             directOutput?.let { CrawWriter.openFd(it.descriptor.fd, meta) }
                 ?: CrawWriter.open(requireNotNull(output).absolutePath, meta)
