@@ -121,7 +121,15 @@ internal object BurstCrawStore {
         output: File,
         deviceOrientationDegrees: Int = 0,
         boundPhysicalId: String? = null,
-        releaseImages: Boolean = true
+        releaseImages: Boolean = true,
+        /**
+         * The frames in the order the merge used them, reference first
+         * (PhotonCamera `photon_merge_index`). Frames are still stored in
+         * timestamp order; each records its merge index (-1 = not merged) so
+         * an offline replay restores the live merge. Null: plain ring dump.
+         */
+        mergeOrder: List<BufferedRawFrame>? = null,
+        captureTimeMillis: Long = System.currentTimeMillis()
     ): BurstDumpStats {
         require(frames.isNotEmpty()) { "Empty ZSL ring" }
         val cfa = characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
@@ -150,11 +158,15 @@ internal object BurstCrawStore {
         val baseJson = "{\"UniqueCameraModel\":\"${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}\"," +
             "\"width\":$width,\"height\":$height," +
             "\"crop\":\"FULL\",\"sensorOrientation\":$orientation,\"exifOrientation\":$exifOrientation,\"deviceOrientationDegrees\":$deviceOrientationDegrees,\"encoder\":\"RawLens-Burst\"}"
-        val containerJson = CrawMetadata.container(
+        val mergeIndex = mergeOrder?.let { order ->
+            ordered.associateWith { frame -> order.indexOfFirst { it === frame } }
+        }
+        val anchor = mergeOrder?.firstOrNull() ?: ordered.first()
+        val containerJson = PhotonBurstFields.container(CrawMetadata.container(
             baseJson, characteristics, realtimeTimestamps,
             audioRate = 0, audioChannels = 0, motion = false,
             orientation = orientation, recordingType = RECORDING_TYPE_BURST
-        )
+        ), frameCount = ordered.size, captureMillis = captureTimeMillis, anchor = PhotonBurstFields.exposure(anchor))
         val startedMs = System.currentTimeMillis()
         val handle = CrawWriter.open(output.absolutePath, containerJson)
         var lastRel = Long.MIN_VALUE
@@ -179,7 +191,8 @@ internal object BurstCrawStore {
                     val shadingJson = shading?.let { ",${CrawLensShading.toFrameJson(it)}" }.orEmpty()
                     val baseJson = "{\"width\":$width,\"height\":$height," +
                         "\"codec\":\"${CrawWriter.codecName(CrawWriter.CODEC_DENSE)}\",\"timestamp\":$absTs,\"crop\":\"FULL\"$shadingJson}"
-                    val frameJson = CrawMetadata.frame(baseJson, frame.result, originNs)
+                    val frameJson = PhotonBurstFields.frame(CrawMetadata.frame(baseJson, frame.result, originNs),
+                        frame, originNs, mergeIndex?.get(frame))
                     dst.clear()
                     val src = requireNotNull(view.buffer)
                     val bytes = CrawWriter.encodeFrame(

@@ -23,7 +23,9 @@ internal data class OfflineBurstFrame(
     val exposureNanos: Long,
     val sensitivityIso: Int,
     val metadata: RawFrameMetadata,
-    val normalization: RawNormalization
+    val normalization: RawNormalization,
+    /** Position in the live merge (reference = 0), -1 when unknown or not merged. */
+    val mergeIndex: Int = -1
 )
 
 internal object OfflineBurstMetadata {

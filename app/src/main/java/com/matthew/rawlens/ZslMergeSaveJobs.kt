@@ -363,14 +363,16 @@ internal class MfsrZslSaveJob(private val context: Context, private val host: Hd
         captureGps: GpsLocation?,
         saveSettings: ZslMergeSaveSettings,
         /** LK-R HDR: the last [hdrTail] frames of [selected] are the short / long bracket frames. */
-        hdrTail: Int = 0
+        hdrTail: Int = 0,
+        /** Called once with the frames in merge order (reference first), before the merge. */
+        onMergeOrder: ((List<BufferedRawFrame>) -> Unit)? = null
     ) {
         // The save tail develops the merged frame in a fresh shared developer (host.developer()). At 50 MP its GL
         // context keeps ~1.8 GB of Adreno driver pool after the save (S26 Ultra log 2026-12-09: gfx 2.3 GB held
         // while the user was in the gallery, which then stalled for minutes). Drop it as soon as the merge is saved.
         try {
             runMerge(selected, settings, c, orientation, cameraId, outputFormat, outputSettings, denoise,
-                captureTimeMillis, captureGps, saveSettings, hdrTail)
+                captureTimeMillis, captureGps, saveSettings, hdrTail, onMergeOrder)
         } finally {
             host.releaseDevelopCaches()
         }
@@ -388,7 +390,8 @@ internal class MfsrZslSaveJob(private val context: Context, private val host: Hd
         captureTimeMillis: Long,
         captureGps: GpsLocation?,
         saveSettings: ZslMergeSaveSettings,
-        hdrTail: Int
+        hdrTail: Int,
+        onMergeOrder: ((List<BufferedRawFrame>) -> Unit)?
     ) {
         val developedFormat = saveSettings.developedFormat
         val jxlSettings = saveSettings.jxl
@@ -449,6 +452,11 @@ internal class MfsrZslSaveJob(private val context: Context, private val host: Hd
             host.reportSaveState("${settings.label} ERROR")
             host.releaseInputs()
             return
+        }
+        onMergeOrder?.let { archive ->
+            try { archive(ordered.map { it.frame }) } catch (failure: Exception) {
+                Log.w(LOG_TAG, "burst archive failed; photo unaffected", failure)
+            }
         }
         host.releaseDevelopCaches()
         val merged = try {
