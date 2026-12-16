@@ -24,8 +24,14 @@ internal object StabCalibPass {
     /** Max standard error of an accepted pair shift, luma px (≈2 encode px at 4K/320). */
     private const val MAX_SE_LUMA_PX = 0.25
 
-    fun measure(context: android.content.Context, source: android.net.Uri, take: StabSidecar.Take): List<StabCalib.PairShift> {
+    /** Calibration pairs (first [MAX_FRAMES]) and, when [vision], picture strips over the whole take. */
+    class Measurement(val pairs: List<StabCalib.PairShift>, val strips: StabVision.Strips?)
+
+    fun measure(context: android.content.Context, source: android.net.Uri, take: StabSidecar.Take,
+                vision: Boolean = false): Measurement {
         val out = ArrayList<StabCalib.PairShift>()
+        var meter: StabVision.Meter? = null
+        var visionStep = 1
         var extractor: MediaExtractor? = null
         var decoder: MediaCodec? = null
         try {
@@ -38,9 +44,9 @@ internal object StabCalibPass {
                     break
                 }
             }
-            if (track < 0) return out
+            if (track < 0) return Measurement(out, null)
             val format = extractor.getTrackFormat(track)
-            val mime = format.getString(MediaFormat.KEY_MIME) ?: return out
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: return Measurement(out, null)
             val w = format.getInteger(MediaFormat.KEY_WIDTH)
             val h = format.getInteger(MediaFormat.KEY_HEIGHT)
             val name = EncodedVideoProbe.preferredHwDecoder(mime, w, h)
@@ -55,6 +61,15 @@ internal object StabCalibPass {
             val scale = w.toDouble() / lw // encode px per luma px
             val fps = take.header.fps
             val frames = take.frameTimestampsNs.size
+            if (vision) {
+                visionStep = maxOf(1, w / StabVision.TARGET_W)
+                val vw = w / visionStep
+                val vh = h / visionStep
+                if (vw >= StabVision.FW && vh >= 3 * StabVision.FH) {
+                    meter = StabVision.Meter(vw, vh, w.toDouble() / vw) { take.frameTimestampsNs[it.coerceIn(0, frames - 1)] }
+                } else Log.i(TAG, "vision off: luma ${vw}x$vh too small")
+            }
+            val decodeLimit = if (meter != null) Int.MAX_VALUE else MAX_FRAMES
             var rejected = 0
             var prev: FloatArray? = null
             var prevIdx = -1
@@ -62,7 +77,7 @@ internal object StabCalibPass {
             var inEos = false
             val info = MediaCodec.BufferInfo()
             var stall = 0
-            while (decoded < MAX_FRAMES && stall < 2000) {
+            while (decoded < decodeLimit && stall < 2000) {
                 var progress = false
                 if (!inEos) {
                     val inIdx = decoder.dequeueInputBuffer(1_000)
@@ -85,12 +100,14 @@ internal object StabCalibPass {
                     val eos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                     if (info.size > 0) {
                         val img = decoder.getOutputImage(outIdx)
-                        val luma = img?.let { lumaOf(it, lw, lh, step) }
-                        img?.close()
+                        val calib = decoded < MAX_FRAMES
+                        val luma = if (calib) img?.let { lumaOf(it, lw, lh, step) } else null
                         val idx = EncodedVideoStabilizer.frameIndexForPts(info.presentationTimeUs, fps, frames)
+                        meter?.let { m -> img?.let { stripsOf(it, m, visionStep) }?.let { m.offer(idx, it) } }
+                        img?.close()
                         decoded++
                         val p = prev
-                        if (luma != null && p != null && idx == prevIdx + 1) {
+                        if (calib && luma != null && p != null && idx == prevIdx + 1) {
                             val s = StabCalib.GlobalShift.measure(p, luma, lw, lh)
                             // Keep pairs whose shift is known to < MAX_SE_LUMA_PX
                             // (≈2 encode px at 320 wide); weight 1/se² (normalised).
@@ -101,8 +118,10 @@ internal object StabCalibPass {
                                 rejected++
                             }
                         }
-                        prev = luma
-                        prevIdx = idx
+                        if (calib) {
+                            prev = luma
+                            prevIdx = idx
+                        }
                     }
                     decoder.releaseOutputBuffer(outIdx, false)
                     if (eos) break
@@ -110,7 +129,8 @@ internal object StabCalibPass {
                 stall = if (progress) 0 else stall + 1
             }
             Log.i(TAG, "measured pairs=${out.size} rejected=$rejected decoded=$decoded luma=${lw}x$lh " +
-                "seMedianPx=${out.map { MAX_SE_LUMA_PX / sqrt(it.weight) }.sorted().getOrNull(out.size / 2)}")
+                "seMedianPx=${out.map { MAX_SE_LUMA_PX / sqrt(it.weight) }.sorted().getOrNull(out.size / 2)}" +
+                (meter?.let { " vision pairs=${it.pairs.size} rejected=${it.rejected} luma=${it.lumaW}x${it.lumaH}" } ?: ""))
         } catch (e: Exception) {
             Log.w(TAG, "calibration pass stopped (${e.message}); pairs=${out.size}")
         } finally {
@@ -118,7 +138,43 @@ internal object StabCalibPass {
             try { decoder?.release() } catch (_: Exception) {}
             try { extractor?.release() } catch (_: Exception) {}
         }
-        return out
+        return Measurement(out, meter?.result())
+    }
+
+    private fun code10(buf: java.nio.ByteBuffer, p: Int): Int =
+        ((buf.get(p).toInt() and 0xFF) or ((buf.get(p + 1).toInt() and 0xFF) shl 8)) ushr 6
+
+    /** The meter's three FW×FH strips at 1/[step] scale (2x2 box per luma px), codes 0..1. */
+    private fun stripsOf(img: android.media.Image, m: StabVision.Meter, step: Int): Array<FloatArray>? {
+        val plane = img.planes.firstOrNull() ?: return null
+        val buf = plane.buffer
+        val rs = plane.rowStride
+        val ps = plane.pixelStride
+        val tenBit = EncodedVideoStabilizer.isTenBitOutput(ps)
+        val o0 = step / 4
+        val o1 = (3 * step) / 4
+        val norm = if (tenBit) 1f / (1023f * 4f) else 1f / (255f * 4f)
+        val fw = StabVision.FW
+        return Array(3) { s ->
+            val out = FloatArray(fw * StabVision.FH)
+            for (y in 0 until StabVision.FH) {
+                val ly = (m.stripTop[s] + y) * step
+                for (x in 0 until fw) {
+                    val lx = (m.x0 + x) * step
+                    val r0 = (ly + o0) * rs
+                    val r1 = (ly + o1) * rs
+                    val c0 = (lx + o0) * ps
+                    val c1 = (lx + o1) * ps
+                    out[y * fw + x] = if (tenBit) {
+                        (code10(buf, r0 + c0) + code10(buf, r0 + c1) + code10(buf, r1 + c0) + code10(buf, r1 + c1)) * norm
+                    } else {
+                        ((buf.get(r0 + c0).toInt() and 0xFF) + (buf.get(r0 + c1).toInt() and 0xFF) +
+                            (buf.get(r1 + c0).toInt() and 0xFF) + (buf.get(r1 + c1).toInt() and 0xFF)) * norm
+                    }
+                }
+            }
+            out
+        }
     }
 
     /** Box-filtered (3x3 samples per cell) luma at 1/[step] scale, codes normalised to 0..1. */

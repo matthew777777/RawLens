@@ -18,6 +18,7 @@ import android.graphics.RectF
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.PixelCopy
 import android.view.SurfaceView
@@ -72,6 +73,43 @@ internal object FocusPeakingLoupeGeometry {
 }
 
 /**
+ * Age gate for display peaking masks (pure, unit-testable).
+ *
+ * A mask is computed from a preview copy that is already on screen, so it
+ * reaches the display one copy + mask + draw later. While the camera turns,
+ * the picture has moved on by then and the outline trails the subject
+ * ("dragging" edges). The gate drops a mask once the gyro says the picture
+ * moved further than the outline is wide, instead of drawing it misplaced.
+ */
+internal object FocusPeakingMotionGate {
+    /** Display latency of a delivered mask: it is drawn on the next vsync. */
+    const val DRAW_LATENCY_NANOS = 16_700_000L
+
+    /** Image-centre drift (px) after [ageNanos] at [rateRadPerSec] for a focal of [focalPx]. */
+    fun driftPx(rateRadPerSec: Float, ageNanos: Long, focalPx: Float): Float =
+        rateRadPerSec * (ageNanos.coerceAtLeast(0L) / 1e9f) * focalPx
+
+    /**
+     * True when the mask no longer lines up with the picture. Unknown motion
+     * (no gyro) or unknown focal keeps the mask: never hide peaking blind.
+     */
+    fun stale(rateRadPerSec: Float?, ageNanos: Long, focalPx: Float, tolerancePx: Float): Boolean {
+        if (rateRadPerSec == null || !rateRadPerSec.isFinite() || focalPx <= 0f || tolerancePx <= 0f) return false
+        return driftPx(rateRadPerSec, ageNanos, focalPx) > tolerancePx
+    }
+
+    /**
+     * Tolerance from the mask geometry: the dilated outline is ~3 mask px
+     * (core + halo); allow two of them in view px, i.e. the outline still
+     * touches the edge it marks.
+     */
+    fun tolerancePx(viewWidth: Float, maskWidth: Int): Float =
+        if (maskWidth <= 0 || viewWidth <= 0f) 0f else 2f * OUTLINE_MASK_PX * viewWidth / maskWidth
+
+    private const val OUTLINE_MASK_PX = 3f
+}
+
+/**
  * Focus highlights on the active preview with an optional grayscale loupe.
  * Touches go to the metering overlay. The tap/manual-focus policy owns visibility.
  */
@@ -82,6 +120,7 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
     var peakingColor: FocusPeakingColor = FocusPeakingColor.GREEN
         set(value) {
             field = value
+            maskPaint.color = value.argb
             maskPaint.colorFilter = PorterDuffColorFilter(value.argb, PorterDuff.Mode.SRC_IN)
             contentDescription = "Focus peaking ${value.label.lowercase()}"
             invalidate()
@@ -100,6 +139,12 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
         }
 
     internal var previewSource: (() -> SurfaceView?)? = null
+
+    /** Mean gyro rate (rad/s) over [from, to] elapsedRealtime nanos, or null. */
+    internal var motionSource: ((Long, Long) -> Float?)? = null
+
+    /** Active lens focal length / sensor width (0 = unknown); see [FocusPeakingMotionGate]. */
+    internal var focalPerSensorWidth: (() -> Float)? = null
     internal var magnifierEnabled = false
         set(value) {
             if (field == value) return
@@ -122,16 +167,24 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
         colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
     }
     // No bitmap filtering: a filtered upscale smears the 1 px mask into a faint glow.
+    // Masks are ALPHA_8: drawn in the paint colour, tinted again by SRC_IN.
     private val maskPaint = Paint().apply {
+        color = peakingColor.argb
         colorFilter = PorterDuffColorFilter(peakingColor.argb, PorterDuff.Mode.SRC_IN)
     }
     private val uiPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private var targetX = Float.NaN
     private var targetY = Float.NaN
+    /** View the target fraction belongs to (the metering overlay); resolved live. */
+    private var targetView: View? = null
+    private val targetLocation = IntArray(2)
     private var insetBitmap: Bitmap? = null
     private var spareBitmap: Bitmap? = null
     private var loupeMask: Bitmap? = null
     private var previewMask: Bitmap? = null
+    /** Off-screen mask buffers the next result is written into (double-buffering). */
+    private var spareMask: Bitmap? = null
+    private var spareLoupeMask: Bitmap? = null
     private val previewBounds = RectF()
     private var currentSource: SurfaceView? = null
     private var copyPending = false
@@ -151,20 +204,29 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
      * arrive). Only the fraction is kept (see [FocusPeakingLoupeGeometry]):
      * this overlay may be GONE at tap time, in which case its width/location
      * are unset or stale and the old tap-time conversion dropped the tap or
-     * aimed the loupe at the frame centre.
+     * aimed the loupe at the frame centre. The fraction is resolved against
+     * [source]'s live window rect, not the preview surface's: the two only
+     * coincide while the surface spans the metering overlay exactly.
+     *
+     * Retargeting keeps the loupe on screen. Every loupe result draws its own
+     * sampled rect, so a result still in flight for the previous point stays
+     * truthful; blanking and discarding it instead made the loupe vanish on
+     * each tap and never update during a continuous drag.
      */
     internal fun setTarget(x: Float, y: Float, source: View) {
         val fraction = FocusPeakingLoupeGeometry.targetFraction(x, y, source.width, source.height)
             ?: return
+        val moved = fraction.first != targetX || fraction.second != targetY
         targetX = fraction.first
         targetY = fraction.second
-        clearLoupe()
-        scheduleKick(0)
+        targetView = source
+        if (moved && !loupePending) scheduleKick(0)
     }
 
     internal fun resetTarget() {
         targetX = Float.NaN
         targetY = Float.NaN
+        targetView = null
         clear()
     }
 
@@ -272,17 +334,30 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
             val sourceRect = surfaceRect(visible)
             if (!sourceRect.isEmpty) {
                 val generation = copyGeneration
+                val requestedNanos = SystemClock.elapsedRealtimeNanos()
                 copyPending = true
                 val accepted = copyPreview(source, sourceRect, MAX_PREVIEW_EDGE) { image, mask ->
                     spareBitmap = image
                     copyPending = false
                     if (mask != null && generation == copyGeneration && isShown &&
                         stillCurrent(source, visible)) {
-                        previewMask = mask
-                        previewBounds.set(visible)
-                        removeCallbacks(expirePreview)
-                        postDelayed(expirePreview, MASK_TIMEOUT_MS)
-                        invalidate()
+                        if (maskOutrun(requestedNanos, visible.width(), mask.width)) {
+                            // The picture moved past the outline width since this copy:
+                            // drop it, and the older mask still on screen with it.
+                            spareMask = mask
+                            previewMask = null
+                            removeCallbacks(expirePreview)
+                            invalidate()
+                        } else {
+                            previewMask?.let { spareMask = it }
+                            previewMask = mask
+                            previewBounds.set(visible)
+                            removeCallbacks(expirePreview)
+                            postDelayed(expirePreview, MASK_TIMEOUT_MS)
+                            invalidate()
+                        }
+                    } else if (mask != null) {
+                        spareMask = mask
                     }
                     scheduleKick(REFRESH_INTERVAL_MS)
                 }
@@ -293,6 +368,20 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
         if (magnifierEnabled) requestLoupe(source, visible, offsetX.toFloat(), offsetY.toFloat(), ::surfaceRect)
     }
 
+    /** [FocusPeakingMotionGate] for a copy requested at [requestedNanos]. */
+    private fun maskOutrun(requestedNanos: Long, viewWidth: Float, maskWidth: Int): Boolean {
+        val motion = motionSource ?: return false
+        val now = SystemClock.elapsedRealtimeNanos()
+        val rate = motion(requestedNanos, now)
+        val cover = contentTransform
+        val frameLong = if (cover != null) maxOf(cover.width(), cover.height())
+            else maxOf(width, height).toFloat()
+        val focalPx = (focalPerSensorWidth?.invoke() ?: 0f) * frameLong
+        val age = now - requestedNanos + FocusPeakingMotionGate.DRAW_LATENCY_NANOS
+        return FocusPeakingMotionGate.stale(rate, age, focalPx,
+            FocusPeakingMotionGate.tolerancePx(viewWidth, maskWidth))
+    }
+
     private var loupePending = false
     private var spareLoupeBitmap: Bitmap? = null
 
@@ -301,9 +390,21 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
         surfaceRect: (RectF) -> Rect
     ) {
         if (loupePending) return
-        // Resolve the stored source fraction against the live source rect.
-        val tx = if (targetX.isNaN()) Float.NaN else offsetX + targetX * source.width
-        val ty = if (targetY.isNaN()) Float.NaN else offsetY + targetY * source.height
+        // Resolve the stored fraction against the tapped view's live rect
+        // (falls back to the preview surface when none was given).
+        var originX = offsetX
+        var originY = offsetY
+        var spanX = source.width.toFloat()
+        var spanY = source.height.toFloat()
+        targetView?.takeIf { it.width > 0 && it.height > 0 }?.let { tapped ->
+            tapped.getLocationInWindow(targetLocation)
+            originX = (targetLocation[0] - overlayLocation[0]).toFloat()
+            originY = (targetLocation[1] - overlayLocation[1]).toFloat()
+            spanX = tapped.width.toFloat()
+            spanY = tapped.height.toFloat()
+        }
+        val tx = if (targetX.isNaN()) Float.NaN else originX + targetX * spanX
+        val ty = if (targetY.isNaN()) Float.NaN else originY + targetY * spanY
         val placing = FocusPeakingLoupeGeometry.loupe(
             FocusPeakingLoupeGeometry.Box(visible.left, visible.top, visible.right, visible.bottom),
             tx, ty, density
@@ -323,6 +424,7 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
                 isShown && stillCurrent(source, visible)) {
                 spareLoupeBitmap = insetBitmap
                 insetBitmap = image
+                loupeMask?.let { spareLoupeMask = it }
                 loupeMask = mask
                 sampledArea.set(crop)
                 inset.set(destination)
@@ -331,6 +433,7 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
                 invalidate()
             } else {
                 spareLoupeBitmap = image
+                if (mask != null) spareLoupeMask = mask
             }
             scheduleKick(REFRESH_INTERVAL_MS)
         }
@@ -350,9 +453,13 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
         val spare = if (loupe) spareLoupeBitmap else spareBitmap
         val buffer = spare?.takeIf { it.width == width && it.height == height }
             ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        // Take the off-screen mask buffer now (main thread): the worker owns
+        // it until the result comes back, so nothing draws it meanwhile.
+        val reuseMask = if (loupe) spareLoupeMask.also { spareLoupeMask = null }
+            else spareMask.also { spareMask = null }
         return try {
             PixelCopy.request(source, rect, buffer, { result ->
-                val mask = if (result == PixelCopy.SUCCESS) NativeFocusPeaking.displayMask(buffer) else null
+                val mask = if (result == PixelCopy.SUCCESS) NativeFocusPeaking.displayMask(buffer, reuseMask) else null
                 handler.post { onResult(buffer, mask) }
             }, peakingWorker)
             true
@@ -398,8 +505,12 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
     private companion object {
         const val MAX_PREVIEW_EDGE = 640
         const val MAX_LOUPE_EDGE = 144
-        /** Delay after a copy completes before the next refresh (see [kick]). */
-        const val REFRESH_INTERVAL_MS = 32L
+        /**
+         * Delay after a copy completes before the next refresh (see [kick]):
+         * one vsync, so the mask just delivered is drawn before its old
+         * buffer is rewritten and the next copy is as fresh as possible.
+         */
+        const val REFRESH_INTERVAL_MS = 16L
         /**
          * How long a delivered mask may stay on screen. Kept near the
          * refresh cadence: a mask older than this trails the moving preview

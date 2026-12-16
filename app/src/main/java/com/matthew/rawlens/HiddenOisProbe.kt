@@ -193,6 +193,17 @@ internal object OisIntentPolicy {
             CameraMetadata.CONTROL_CAPTURE_INTENT_PREVIEW
         else CameraMetadata.CONTROL_CAPTURE_INTENT_STILL_CAPTURE
 
+    /**
+     * May a still/bracket switch AF to OFF + a frozen distance? Not on
+     * re-centring lenses: ZSL frames (repeating requests, AF untouched) were
+     * the only stills without the jump (moto cam 5, 2026-12-14/15), while every
+     * forward mode froze AF OFF and jumped, and the 12-13 template/intent
+     * unification did not help. The AF-mode switch re-drives the shared
+     * AF/OIS actuator, so those lenses keep the preview's AF mode with
+     * trigger IDLE (AUTO holds its lock; CONT_PICTURE holds when settled).
+     */
+    fun freezeStillFocus(recentres: Boolean): Boolean = !recentres
+
     /** Template for forward stills: preview pipeline on re-centring lenses, still template otherwise. */
     fun stillTemplate(recentres: Boolean): Int =
         if (recentres) CameraDevice.TEMPLATE_PREVIEW

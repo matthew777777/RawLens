@@ -108,12 +108,21 @@ object VideoManualPolicy {
     }
 
     /**
-     * Clamp shutter to the sensor range and the frame budget (1/fps).
-     * Video exposure can never exceed one frame; longer photo shutters
-     * clamp to the frame duration instead of failing the request.
+     * Sensor blanking margin under the frame period. A shutter as long as
+     * the frame makes the sensor stretch the frame by its blanking: 1/60 s
+     * at 60 fps ran 16.78 ms frames (59.6 fps, one frame lost every 2.5 s;
+     * utalpt/rawr e190542b). 300 us is -0.03 EV at 60 fps.
+     */
+    const val FRAME_BLANKING_MARGIN_NS = 300_000L
+
+    /**
+     * Clamp shutter to the sensor range and the frame budget (1/fps minus
+     * [FRAME_BLANKING_MARGIN_NS]). Video exposure can never exceed one
+     * frame; longer photo shutters clamp to the frame budget instead of
+     * failing the request.
      */
     fun clampShutter(shutterNanos: Long, min: Long, max: Long, fps: Int): Long {
-        val frameBudget = if (fps > 0) 1_000_000_000L / fps else max
+        val frameBudget = if (fps > 0) 1_000_000_000L / fps - FRAME_BLANKING_MARGIN_NS else max
         val cappedMax = minOf(max, frameBudget).coerceAtLeast(min)
         return shutterNanos.coerceIn(min, cappedMax)
     }

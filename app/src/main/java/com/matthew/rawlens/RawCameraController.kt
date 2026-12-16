@@ -1140,6 +1140,7 @@ class RawCameraController(
                 val callback = deviceCallback(generation)
                 val shadingLens = settingsKey(id) ?: id
                 LensShadingAuto.currentLens = shadingLens
+                LensShadingStrength.loadFor(context, shadingLens)
                 Log.i(LOG_TAG, "Lens shading $shadingLens: ${LensShadingAuto.describe(shadingLens)}")
                 PackageSpoof.cameraManager(context, cameraManager).openCamera(openCameraId, callback, cameraHandler)
                 pendingDeviceOpen = callback
@@ -5207,6 +5208,7 @@ class RawCameraController(
                     if (manualSeed) seed.get(CaptureRequest.SENSOR_EXPOSURE_TIME) else null,
                     lastIso, lastExposureNanos,
                     manualSensorUsable())
+                    ?.let { metered -> if (manualSeed) metered else hiddenOisHandheldCap(metered) }
                     ?: run {
                         // Hidden-RAW devices (Samsung M35) omit MANUAL_SENSOR
                         // from capabilities. Merge still works with frames
@@ -5237,7 +5239,8 @@ class RawCameraController(
                     // no result or image for 8 s until the watchdog). Pin the locked
                     // distance, as the DCG still does, so no AF state machine gates
                     // the still. A manual-focus hold already carries its distance.
-                    if (touchFocus.active && selectedFocusDistanceDiopters == null) {
+                    val freezeFocus = OisIntentPolicy.freezeStillFocus(hiddenOisRecentres())
+                    if (freezeFocus && touchFocus.active && selectedFocusDistanceDiopters == null) {
                         val locked = latestPreviewResult?.get(
                             CaptureResult.LENS_FOCUS_DISTANCE)
                         if (locked != null && locked.isFinite() && locked >= 0f) {
@@ -5250,8 +5253,10 @@ class RawCameraController(
                     // bursts: CONTINUOUS_PICTURE hunts through the exposure on low-contrast
                     // scenes (focus travel = lateral jump + blur; merge frames must not
                     // refocus between frames either). HDR brackets freeze again below.
-                    if (selectedFocusDistanceDiopters == null && !touchFocus.active &&
-                        (hiddenOisRecentres() || frameCount > 1)
+                    // Re-centring hidden-OIS lenses are exempt: the AF-OFF switch itself
+                    // moved the OIS (OisIntentPolicy.freezeStillFocus).
+                    if (freezeFocus && selectedFocusDistanceDiopters == null && !touchFocus.active &&
+                        frameCount > 1
                     ) {
                         settledFocusDistance(SystemClock.elapsedRealtime())?.let { dist ->
                             set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
@@ -5469,8 +5474,10 @@ class RawCameraController(
         // DSLR-style exposure bracketing changes shutter only. Freeze the last settled focus
         // position and AWB state so focus breathing or per-frame colour adaptation cannot become
         // false motion/chroma between bracket frames.
+        // Re-centring hidden-OIS lenses keep the preview AF mode (OisIntentPolicy.freezeStillFocus).
         val focus = selectedFocusDistanceDiopters
             ?: latestSensorValue(CaptureResult.LENS_FOCUS_DISTANCE)
+                ?.takeIf { OisIntentPolicy.freezeStillFocus(hiddenOisRecentres()) }
         if (focus != null && focus.isFinite()) {
             builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
             builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, focus)
@@ -6005,8 +6012,10 @@ class RawCameraController(
 
     private fun rawLensAutoExposureOwnsCapture(): Boolean = !isAutoFlashAvailable()
 
+    // A no-HAL-AE route (X200U 35 mm, 2026-12-15) has no AE to run a flash
+    // precapture: it timed out after 2 s every press. The RAW loop owns it.
     fun isAutoFlashAvailable(): Boolean = FlashStillPolicy.allowsAutoFlash(
-        captureExposureMode.usesProgramAe || dynamicExposureSettings.enabled,
+        captureExposureMode.usesProgramAe || dynamicExposureSettings.enabled || autoRawAeActive(),
         ettr.settings.enabled && ettrModeAvailable()
     )
 
@@ -6052,7 +6061,6 @@ class RawCameraController(
                 .filter { it.contains('.') && !it.startsWith("android.") && it.contains("ois", ignoreCase = true) }
         }.getOrDefault(emptyList())
 
-    /** OIS is on and trusted (advertised, or hidden but confirmed): only then do blur limits relax. */
     /**
      * Hidden-OIS lenses re-centre the OIS on intent switches (see
      * [OisIntentPolicy]): stills keep the PREVIEW intent, and the repeating
@@ -6077,7 +6085,26 @@ class RawCameraController(
      */
     fun isOisEnabled(): Boolean =
         oisMode.sendMode(nightTripodDetected()) != CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF &&
-            (oisAdvertised() || hiddenOis.confirmed || oisActiveInResults)
+            oisAdvertised()
+
+    /**
+     * Probe-found OIS (not advertised) is still sent, but an echoed ON in the
+     * results does not prove the lens holds through a still: moto tele id 5
+     * HAL AE froze 50-60 ms and stills blurred only with OIS on. Cap the
+     * frozen Auto merge pair at the no-OIS handheld limit.
+     */
+    private fun hiddenOisHandheldCap(metered: SensorExposure): SensorExposure {
+        if (oisAdvertised() || !hiddenOis.confirmed) return metered
+        if (oisMode.sendMode(nightTripodDetected()) == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF) return metered
+        val sensorMax = characteristics?.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.upper
+            ?: return metered
+        val cap = resolveDynamicShutterLimit(DynamicExposureSettings(enabled = true), sensorMax)
+        val isoMax = characteristics?.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.upper
+        val capped = RequestExposure.capHandheld(metered, cap, isoMax)
+        if (capped != metered) Log.i(LOG_TAG, "Hidden-OIS handheld cap: ${metered.iso}/${metered.exposureNanos}ns -> " +
+            "${capped.iso}/${capped.exposureNanos}ns (cap ${cap}ns, isoMax $isoMax)")
+        return capped
+    }
 
     fun toggleOis() {
         if (!isOnCameraThread()) {
@@ -6994,6 +7021,7 @@ class RawCameraController(
         // profile may carry: those phones select the full-res mode per still, not by session mode.
         !xiaomiRaw50Session -> XiaomiUltraRaw50.withoutUltraMode(lensMode)
         QualcommQuadRes.enabled(context) -> QualcommQuadRes.sessionMode(lensMode)
+        OppoNativeFullRes.enabled(context) && rawStillOnlySession -> OppoNativeFullRes.sessionMode(lensMode)
         else -> XiaomiUltraRaw50.sessionMode(lensMode)
     }
 
@@ -7032,14 +7060,19 @@ class RawCameraController(
     }
 
     /** Camera-provided values shown in the guided DNG override editor. */
-    fun dngMetadataDefaults(): DngMetadataDefaults {
-        val camera = settingsCharacteristics()
+    fun dngMetadataDefaults(settingsKey: String? = null): DngMetadataDefaults {
+        val active = settingsKey == null || settingsKey == activeSettingsKey()
+        val baseId = settingsKey?.let { key ->
+            VirtualLens.idFromReadout(key)?.let { virtualLensStore.get(it)?.baseCameraId } ?: key
+        }
+        val camera = if (active) settingsCharacteristics()
+            else runCatching { cameraManager.getCameraCharacteristics(baseId!!) }.getOrNull()
         fun transform(key: CameraCharacteristics.Key<ColorSpaceTransform>): List<Double>? =
             camera?.get(key).toImmutableDoubles()?.toRowMajorList()
         val black = camera?.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)?.let { pattern ->
             IntArray(4).also { pattern.copyTo(it, 0) }.map(Int::toDouble)
         }
-        val noise = latestPreviewResult?.get(CaptureResult.SENSOR_NOISE_PROFILE)?.flatMap {
+        val noise = latestPreviewResult?.takeIf { active }?.get(CaptureResult.SENSOR_NOISE_PROFILE)?.flatMap {
             listOf(it.first, it.second)
         }
         return DngMetadataDefaults(
@@ -7136,6 +7169,13 @@ class RawCameraController(
     private val extendedShutterPreferences = context.getSharedPreferences("rawlens_extended_shutter", Context.MODE_PRIVATE)
 
     fun extendedManualShutterEnabled(): Boolean = extendedShutterPreferences.getBoolean(selectedCameraId, false)
+
+    fun extendedManualShutterEnabled(cameraId: String): Boolean = extendedShutterPreferences.getBoolean(cameraId, false)
+
+    fun setExtendedManualShutter(cameraId: String, enabled: Boolean) {
+        if (cameraId == selectedCameraId) { setExtendedManualShutter(enabled); return }
+        extendedShutterPreferences.edit().putBoolean(cameraId, enabled).apply()
+    }
 
     fun setExtendedManualShutter(enabled: Boolean) {
         if (!isOnCameraThread()) {
@@ -7267,6 +7307,29 @@ class RawCameraController(
 
     /** Gyro rate for the night "hold still" level indicator (rad/s). */
     fun currentShakeRadPerSec(): Float = motionTracker.currentMotion()
+
+    /**
+     * Mean gyro rate (rad/s) over [fromNanos, toNanos] in the elapsedRealtime
+     * domain; the smoothed live rate when the window is shorter than the
+     * sensor period; null when the tracker is stopped (no gyroscope).
+     * The display focus-peaking overlay uses it to age its masks.
+     */
+    fun meanShakeRadPerSec(fromNanos: Long, toNanos: Long): Float? =
+        if (motionTracker.isRunning())
+            motionTracker.meanMotion(fromNanos, toNanos) ?: motionTracker.currentMotion()
+        else null
+
+    /**
+     * Active lens focal length over the sensor's physical width (unitless):
+     * times a full-frame width in pixels gives the focal length in those
+     * pixels. 0 when unknown.
+     */
+    fun focalPerSensorWidth(): Float {
+        val c = characteristics ?: return 0f
+        val focal = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: return 0f
+        val width = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)?.width ?: return 0f
+        return if (width > 0f) focal / width else 0f
+    }
 
     /** rawr: an OIS lens holds 1/15 s (and night 1/3 s) handheld at any focal length. */
     private fun lensHasOis(): Boolean =
@@ -8444,6 +8507,26 @@ class RawCameraController(
             CaptureRequest.FLASH_MODE,
             resolveStillFlashModeForRequest(manualExposure)
         )
+        applyFillFlashExposure(builder, manualExposure)
+    }
+
+    /** RawLens-metered flash still (not user-manual ISO/shutter): [FlashStillPolicy.fillFlashExposure]. */
+    private fun applyFillFlashExposure(builder: CaptureRequest.Builder, manualExposure: Boolean) {
+        if (!manualExposure || selectedIso != null || selectedExposureNanos != null) return
+        val iso = builder.get(CaptureRequest.SENSOR_SENSITIVITY) ?: return
+        val time = builder.get(CaptureRequest.SENSOR_EXPOSURE_TIME) ?: return
+        val range = characteristics?.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+        val focal = characteristics?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: 4.75f
+        val width = characteristics?.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)?.width ?: 7.1f
+        val efl = (36f / width.coerceAtLeast(0.1f)) * focal
+        val cap = PhotonExposureRules.photoCaps(PhotonExposureRules.dynamicFactor(efl.toDouble(), 1.0, false, null)).first
+        val flash = FlashStillPolicy.fillFlashExposure(SensorExposure(iso, time), cap, range?.lower ?: 1L)
+        builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, flash.exposureNanos)
+        val gain = DigitalGain.autoGain
+        // Develop gain would brighten the unmetered flash light too.
+        DigitalGain.autoGain = 1f
+        Log.i(LOG_TAG, "Fill flash ISO $iso ${formatExposure(time)} -> ${formatExposure(flash.exposureNanos)} " +
+            "(no-OIS cap ${formatExposure(cap)}, gain $gain -> 1)")
     }
 
     private fun resolveStillAeMode(manualExposure: Boolean, aeModes: IntArray): Int {
@@ -11366,14 +11449,18 @@ class RawCameraController(
     private fun fullSizeStill(
         device: CameraDevice, photo: DeviceLensProfiles.Photo, seed: CaptureRequest.Builder,
         iso: Int, exposureNs: Long, captureId: Int
-    ): CaptureRequest = createSensorRequest(device, OisIntentPolicy.stillTemplate(hiddenOisRecentres())).apply {
+    ): CaptureRequest = createSensorRequest(device,
+        if (photo.previewRequests && photo.separateSession) CameraDevice.TEMPLATE_PREVIEW
+        else OisIntentPolicy.stillTemplate(hiddenOisRecentres())).apply {
         addTarget(checkNotNull(photoReader ?: rawReader).surface)
         // rawr includePreview=false on OPPO: the still fills the photo stream only.
         if (!photo.separateSession && photo.vivoStill) addTarget(checkNotNull(rawReader).surface)
         setTag(CaptureTag(captureId, 1, 1))
         val minimumFrame = if (photo.separateSession && photo.width.toLong() * photo.height > 100_000_000L) 142_857_143L
-            else 33_333_333L
-        set(CaptureRequest.CONTROL_CAPTURE_INTENT, stillCaptureIntent())
+            else maxOf(33_333_333L, photo.minFrameNs)
+        set(CaptureRequest.CONTROL_CAPTURE_INTENT,
+            if (photo.previewRequests && photo.separateSession) CaptureRequest.CONTROL_CAPTURE_INTENT_PREVIEW
+            else stillCaptureIntent())
         set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
         set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposureNs)
         set(CaptureRequest.SENSOR_SENSITIVITY, iso)
@@ -11460,7 +11547,18 @@ class RawCameraController(
             }
         }
         val started = SystemClock.elapsedRealtime()
-        val configuration = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, cameraExecutor,
+        // The HAL picks the sensor mode when the streams are configured.
+        val sessionParameters = vendorKeyCharacteristics?.let { chars ->
+            val (params, report) = VendorKeyApply.buildSessionParameters(device,
+                fullSizeVendorKeys(vendorKeys(selectedCameraId)).mergedWith(photo.scoped(VendorKeyScope.SESSION)), chars,
+                log = { Log.i(LOG_TAG, it) },
+                template = if (photo.previewRequests) CameraDevice.TEMPLATE_PREVIEW else CameraDevice.TEMPLATE_STILL_CAPTURE)
+            Log.i(LOG_TAG, "Photo session keys applied=${report.applied} skipped=${report.skipped}")
+            params
+        }
+        val requestedMode = photo.sessionMode.takeIf { it >= VendorSessionAttempt.VENDOR_START }
+            ?: SessionConfiguration.SESSION_REGULAR
+        fun configuration(mode: Int): SessionConfiguration = SessionConfiguration(mode, outputs, cameraExecutor,
             object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(configured: CameraCaptureSession) {
                     if (!live()) {
@@ -11513,22 +11611,27 @@ class RawCameraController(
                 }
 
                 override fun onConfigureFailed(failed: CameraCaptureSession) {
-                    if (live()) finishCapture("${photo.megapixels} MP SESSION REFUSED")
+                    if (!live()) return
+                    if (mode != SessionConfiguration.SESSION_REGULAR) {
+                        // A vendor mode the HAL refuses: same outputs and keys in a regular session.
+                        Log.w(LOG_TAG, "Photo session mode $mode refused; retrying regular")
+                        try {
+                            device.createCaptureSession(configuration(SessionConfiguration.SESSION_REGULAR))
+                        } catch (failure: Exception) {
+                            Log.e(LOG_TAG, "Photo session retry failed", failure)
+                            finishCapture("${photo.megapixels} MP SESSION REFUSED")
+                        }
+                        return
+                    }
+                    finishCapture("${photo.megapixels} MP SESSION REFUSED")
                 }
-            })
-        // The HAL picks the sensor mode when the streams are configured.
-        vendorKeyCharacteristics?.let { chars ->
-            val (params, report) = VendorKeyApply.buildSessionParameters(device,
-                fullSizeVendorKeys(vendorKeys(selectedCameraId)).mergedWith(photo.scoped(VendorKeyScope.SESSION)), chars,
-                log = { Log.i(LOG_TAG, it) }, template = CameraDevice.TEMPLATE_STILL_CAPTURE)
-            Log.i(LOG_TAG, "Photo session keys applied=${report.applied} skipped=${report.skipped}")
-            params?.let(configuration::setSessionParameters)
-        }
+            }).apply { sessionParameters?.let(::setSessionParameters) }
         photoSessionOpen = true
         session?.let(::closeSessionQuietly)
         session = null
         refreshCaptureAvailability()
-        device.createCaptureSession(configuration)
+        if (requestedMode != SessionConfiguration.SESSION_REGULAR) Log.i(LOG_TAG, "Photo session operating mode $requestedMode")
+        device.createCaptureSession(configuration(requestedMode))
     }
 
     /** Back to the viewfinder after a full-size still, whatever its outcome. */

@@ -409,9 +409,11 @@ Java_com_matthew_rawlens_VfVideoGrade_fusedYuvSubmitNative(
     // After the uploader (it zeroes sDims.w): the output profile word.
     params.sDims[3] = outMode | (gChroma422 ? 16 : 0);
 
-    // CFA bytes in (shared input-buffer import, byte-exact).
+    // CFA bytes in: this slot's staged plane (camera AHB not importable), else
+    // the shared input-buffer import (byte-exact).
+    const ImportedBuffer* staged = takeStagedInput(g, cfaBuf, slot);
     auto it = g->inputs.find(cfaBuf);
-    if (it == g->inputs.end()) {
+    if (staged == nullptr && it == g->inputs.end()) {
         ImportedBuffer imported;
         int r = importInputBuffer(g, cfaBuf, &imported);
         if (r != VFVK_OK) return -VFVK_INPUT_IMPORT_FAILED;
@@ -423,7 +425,7 @@ Java_com_matthew_rawlens_VfVideoGrade_fusedYuvSubmitNative(
         g->inputOrder.push_back(cfaBuf);
         it = g->inputs.find(cfaBuf);
     }
-    const ImportedBuffer& input = it->second;
+    const ImportedBuffer& input = staged != nullptr ? *staged : it->second;
     // P010 bytes out (shared tight validation; -20 aborts loudly).
     ImportedBuffer dstImg;
     {

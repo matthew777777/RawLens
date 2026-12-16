@@ -486,6 +486,9 @@ class MainActivity : Activity() {
         focusPeakingOverlay.previewSource = {
             focusPreviewSources.firstOrNull { it.isShown && it.holder.surface.isValid }
         }
+        // Gyro age gate: drop masks the picture has already moved past.
+        focusPeakingOverlay.motionSource = { from, to -> controllerIfReady?.meanShakeRadPerSec(from, to) }
+        focusPeakingOverlay.focalPerSensorWidth = { controllerIfReady?.focalPerSensorWidth() ?: 0f }
         focusPeakingOverlay.visibility = View.GONE
         scopeMode = ScopeMode.fromPreference(lensPreferences().getString(KEY_SCOPE_MODE, null))
         histogramView.setAgxApplied(scopeAgxApplied())
@@ -1072,6 +1075,8 @@ class MainActivity : Activity() {
             val (bx, by) = warpTapToBox(x, y, viewfinder)
             controller.setAfPoint(bx, by)
         }
+        // The loupe follows the AF square live; the camera retargets on lift.
+        meteringOverlay.onAfDragging = { x, y -> focusPeakingOverlay.setTarget(x, y, meteringOverlay) }
         meteringOverlay.onAeDragged = { x, y ->
             val (bx, by) = warpTapToBox(x, y, viewfinder)
             controller.setAePoint(bx, by)

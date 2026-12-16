@@ -379,7 +379,12 @@ class EncodedVideoStabilizer(private val appContext: Context) {
             var cal = StabPlanner.Calibration()
             if (mode != "nocalib") {
                 val t = android.os.SystemClock.elapsedRealtime()
-                val shifts = StabCalibPass.measure(appContext, source, take)
+                val visionOn = try {
+                    Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
+                        .invoke(null, "debug.rawlens.stab_vision") != "0"
+                } catch (_: Throwable) { true }
+                val measured = StabCalibPass.measure(appContext, source, take, vision = visionOn)
+                val shifts = measured.pairs
                 val r = StabCalib.calibrate(take, shifts)
                 if (r != null) {
                     cal = StabPlanner.Calibration(
@@ -388,6 +393,12 @@ class EncodedVideoStabilizer(private val appContext: Context) {
                         rateMatrix = r.calibration.rateMatrix, rateOffset = r.calibration.rateOffset,
                         rateMatrixHigh = r.calibration.rateMatrixHigh,
                     )
+                }
+                measured.strips?.let { strips ->
+                    val shake = StabVision.shake(take, cal, strips)
+                    if (shake != null) cal = cal.copy(vision = shake)
+                    Log.i(TAG, "stab vision pairs=${strips.pairs.size} rejected=${strips.rejected} " +
+                        "samples=${shake?.t?.size ?: 0} rmsPx=${shake?.rms()} applied=${shake != null}")
                 }
                 Log.i(TAG, "stab calib pairs=${r?.pairsUsed ?: shifts.size} offsetMs=${cal.gyroOffsetNs / 1e6} " +
                     "accepted=${r?.offsetAccepted} seMs=${r?.offsetStdErrNs?.div(1e6)} bias=${cal.biasX},${cal.biasY} " +

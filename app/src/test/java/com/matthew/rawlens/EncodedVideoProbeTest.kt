@@ -81,6 +81,18 @@ class EncodedVideoProbeTest {
     }
 
     @Test
+    fun realtimeFormatKeysCarryOperatingRateAndPriority() {
+        val t = EncodedVideoProbe.target().copy(fps = 60)
+        val keys = EncodedVideoProbe.formatKeys(t, realtime = true)
+        assertEquals(60, keys[MediaFormat.KEY_OPERATING_RATE])
+        assertEquals(EncodedVideoProbe.REALTIME_PRIORITY, keys[MediaFormat.KEY_PRIORITY])
+        // Plain keys (probes, refused-realtime fallback) carry neither.
+        val plain = EncodedVideoProbe.formatKeys(t)
+        assertEquals(null, plain[MediaFormat.KEY_OPERATING_RATE])
+        assertEquals(null, plain[MediaFormat.KEY_PRIORITY])
+    }
+
+    @Test
     fun formatKeysHonorOverriddenProfile() {
         val t = EncodedVideoProbe.target()
             .copy(profile = MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10)

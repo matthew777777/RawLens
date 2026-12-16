@@ -2,8 +2,9 @@ RawLens LK-R Lite
 Copyright 2026 The RawLens Authors
 
 Licensed under the Apache License, Version 2.0, except where a file's
-SPDX-License-Identifier says otherwise (shaders/rcd_start.comp is
-GPL-3.0-or-later: RCD demosaic, Luis Sanz Rodriguez and RawTherapee).
+SPDX-License-Identifier says otherwise (shaders/rcd_start.comp and its CPU
+twin src/main/cpp/lkrl_rcd.cpp are GPL-3.0-or-later: RCD demosaic, Luis Sanz
+Rodriguez and RawTherapee).
 
 Algorithms reimplemented from published work (no code copied):
 - Lecouat et al., "Lucas-Kanade Reloaded" (2021) and the 2022 HDR+SR paper.

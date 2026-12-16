@@ -87,7 +87,7 @@ if(NOT ANDROID)
   find_path(LKRL_VULKAN_INCLUDE vulkan/vulkan.h HINTS /opt/homebrew/include /usr/local/include REQUIRED)
 endif()
 
-add_library(lkrl_core STATIC lkrl_gpu.cpp lkrl_solver.cpp lkrl_host.cpp lkrl_mhc.cpp lkrl_image.cpp lkrl_finish.cpp lkrl_adapter.cpp lkrl_full.cpp lkrl_lfc.cpp lkrl_blocksearch.cpp lkrl_patchseed.cpp lkrl_gpulk.cpp lkrl_prior.cpp lkrl_unet.cpp lkrl_phase.cpp)
+add_library(lkrl_core STATIC lkrl_gpu.cpp lkrl_solver.cpp lkrl_host.cpp lkrl_mhc.cpp lkrl_rcd.cpp lkrl_image.cpp lkrl_finish.cpp lkrl_adapter.cpp lkrl_full.cpp lkrl_lfc.cpp lkrl_blocksearch.cpp lkrl_patchseed.cpp lkrl_gpulk.cpp lkrl_prior.cpp lkrl_unet.cpp lkrl_phase.cpp)
 add_dependencies(lkrl_core lkrl_shaders)
 target_include_directories(lkrl_core PUBLIC "${LKRL_DIR}" "${SRP_DIR}" "${LKRL_GEN}" ${LKRL_VULKAN_INCLUDE})
 target_compile_features(lkrl_core PUBLIC cxx_std_17)
@@ -125,7 +125,7 @@ target_link_libraries(lkrl_core PUBLIC srpipeline ${LKRL_VULKAN_LIB})
 if(NOT ANDROID)
   # CPU-only numerical audit: can run even when Vulkan has no usable device.
   add_executable(lkrl_update_stability_check "${LKRL_DIR}/../../../research/update_stability.cpp"
-                 lkrl_image.cpp lkrl_mhc.cpp)
+                 lkrl_image.cpp lkrl_mhc.cpp lkrl_rcd.cpp)
   target_include_directories(lkrl_update_stability_check PRIVATE "${LKRL_DIR}")
   target_compile_features(lkrl_update_stability_check PRIVATE cxx_std_17)
   target_compile_options(lkrl_update_stability_check PRIVATE -O3 -ffp-contract=off -fno-fast-math)

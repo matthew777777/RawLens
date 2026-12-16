@@ -43,6 +43,7 @@ add_library(rawLensFocusPeaking SHARED focus_peaking_jni.cpp monitor/overlays/cp
 target_compile_features(rawLensFocusPeaking PRIVATE cxx_std_17)
 target_compile_options(rawLensFocusPeaking PRIVATE -O3 -fno-fast-math -ffp-contract=off)
 target_link_options(rawLensFocusPeaking PRIVATE "-Wl,-z,max-page-size=16384")
+target_link_libraries(rawLensFocusPeaking jnigraphics)
 
 
 # Source-only builds (F-Droid): -DRAWLENS_PREBUILT_NATIVE=OFF ignores the

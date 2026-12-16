@@ -51,7 +51,14 @@ static double DngExposure(const std::string& path) {
 void BlockBayerView(uint16_t* px, int w, int h, int block, int order);   // host/block_view.cpp (GPL, rawr)
 #endif
 
+#ifdef LKRV2_HOOK
+namespace lkrv2 { void InstallFromEnv(); }   // tools/lkr-v2 lkrv2_full_run: LK-R Lite v2 tile solver (LKRV2_MODEL)
+#endif
+
 int main(int argc, char** argv) {
+#ifdef LKRV2_HOOK
+  lkrv2::InstallFromEnv();
+#endif
   if (const char* pc = std::getenv("LKRL_PCACHE")) lkrl::Gpu::SetPipelineCacheFile(pc);   // app-like warm pipelines
 #ifdef LKRL_APP_MODELS
   // Same networks as the app (2026-12-05): models from app/src/main/assets/models unless LKRL_APP_MODELS=0;

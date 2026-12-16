@@ -510,46 +510,6 @@ internal fun MainActivity.showLensSelection(lenses: List<DiscoveredLens>, firstR
         return card
     }
 
-    fun showRawFormatChoice(lens: DiscoveredLens, formatRow: TextView) {
-        val formats = lens.packedFormats
-        val items = (listOf("Auto (RAW_SENSOR)") + formats).toTypedArray()
-        val stored = rawFormatPreferenceStore.get(lens.id)
-        val checked = stored?.let { formats.indexOf(it) + 1 }?.takeIf { it > 0 } ?: 0
-        RawLensDialogBuilder(this)
-            .setTitle("RAW format · ID ${lens.id}")
-            .setSingleChoiceItems(items, checked) { dialog, which ->
-                val picked = if (which == 0) null else formats[which - 1]
-                rawFormatPreferenceStore.set(lens.id, picked)
-                setStatus(if (picked == null) "RAW FORMAT AUTO" else "RAW FORMAT $picked")
-                formatRow.text = "RAW format: ${picked ?: "Auto"} ▾"
-                controller.reopenCamera()
-                dialog.dismiss()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    fun showRawSizeChoice(lens: DiscoveredLens, sizeRow: TextView) {
-        val sizes = lens.rawSizes
-        val items = (listOf("Auto (largest)") + sizes).toTypedArray()
-        val stored = rawSizePreferenceStore.get(lens.id)
-        val checked = stored?.let { wanted ->
-            sizes.indexOfFirst { RawSizePreferenceStore.normalizeSize(it) == wanted } + 1
-        }?.takeIf { it > 0 } ?: 0
-        RawLensDialogBuilder(this)
-            .setTitle("RAW size · ID ${lens.id}")
-            .setSingleChoiceItems(items, checked) { dialog, which ->
-                val picked = if (which == 0) null else sizes[which - 1]
-                rawSizePreferenceStore.set(lens.id, picked)
-                setStatus(if (picked == null) "RAW SIZE AUTO" else "RAW SIZE $picked")
-                sizeRow.text = "RAW size: ${picked ?: "Auto"} ▾"
-                controller.reopenCamera()
-                dialog.dismiss()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
     var firstGroup = true
     groups.forEach { group ->
         listBody.addView(TextView(this).apply {
@@ -569,32 +529,15 @@ internal fun MainActivity.showLensSelection(lenses: List<DiscoveredLens>, firstR
                     setPadding(0, 0, 0, dp(8))
                 })
             }
-            if (head.rawSizes.size > 1) {
-                val stored = rawSizePreferenceStore.get(head.id)
-                val sizeRow = TextView(this).apply {
-                    text = "RAW size: ${stored ?: "Auto"} ▾"
+            if (head.kind != LensRouteKind.UNAVAILABLE) {
+                listBody.addView(TextView(this).apply {
+                    text = "Lens settings · size, format, levels, vendor keys ›"
                     setTextColor(getColor(R.color.accent))
                     textSize = 12f
                     typeface = Typeface.DEFAULT_BOLD
                     setPadding(0, 0, 0, dp(8))
-                }
-                sizeRow.setOnClickListener { showRawSizeChoice(head, sizeRow) }
-                listBody.addView(sizeRow)
-            }
-            // Packed capture is strictly opt-in: the row appears only
-            // where the map lists packed formats, defaulting to Auto
-            // (RAW_SENSOR) like every fresh install.
-            if (head.packedFormats.isNotEmpty()) {
-                val stored = rawFormatPreferenceStore.get(head.id)
-                val formatRow = TextView(this).apply {
-                    text = "RAW format: ${stored ?: "Auto"} ▾"
-                    setTextColor(getColor(R.color.accent))
-                    textSize = 12f
-                    typeface = Typeface.DEFAULT_BOLD
-                    setPadding(0, 0, 0, dp(8))
-                }
-                formatRow.setOnClickListener { showRawFormatChoice(head, formatRow) }
-                listBody.addView(formatRow)
+                    setOnClickListener { showLensDetailPage(head, zoomOf(head)) }
+                })
             }
         }
     }

@@ -119,6 +119,7 @@ class Gpu {
   // Block-CFA data (Quad: shift 1, 4x4: shift 2): pipelines created after this read each sample's colour
   // from its block (lite_common.glsl dataChannel). 0, 0, 0 = Bayer (no specialization, as before).
   void setCfaBlock(int shift, int dx, int dy) { cfa_spec_[0] = shift; cfa_spec_[1] = dx; cfa_spec_[2] = dy; }
+  int cfaShift() const { return cfa_spec_[0]; }
  private:   // seeded from / saved to a process-wide blob
   VkPhysicalDeviceMemoryProperties memprops_{};
   bool recording_ = false;

@@ -50,6 +50,22 @@ internal object RequestExposure {
         return if (iso > 0 && exposure > 0L) SensorExposure(iso, exposure) else null
     }
 
+    /**
+     * Hidden-OIS lenses (HAL lists OIS OFF only, probe says ON is echoed): the
+     * HAL's preview AE sees OIS ON and stretches the shutter (moto tele id 5:
+     * 50-60 ms at ~230 mm), but the echo does not prove the lens holds through
+     * a still. Cap the frozen metered pair at the no-OIS handheld [capNanos],
+     * keeping brightness with ISO up to [isoMax]; any shortfall past isoMax is
+     * accepted (sharp and darker beats blurred). Null [isoMax] keeps ISO.
+     */
+    fun capHandheld(metered: SensorExposure, capNanos: Long, isoMax: Int?): SensorExposure {
+        if (capNanos <= 0L || metered.exposureNanos <= capNanos) return metered
+        val wanted = metered.iso.toDouble() * metered.exposureNanos / capNanos
+        val iso = (isoMax?.let { minOf(wanted, it.toDouble()) } ?: metered.iso.toDouble())
+            .toInt().coerceAtLeast(metered.iso)
+        return SensorExposure(iso, capNanos)
+    }
+
     fun resolve(i: Inputs): SensorExposure? {
         val manualExposure = i.selectedIso != null || i.selectedExposureNanos != null
         val programLive = !manualExposure && i.programCustomActive &&

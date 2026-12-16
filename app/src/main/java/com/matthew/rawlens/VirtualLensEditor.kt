@@ -76,6 +76,20 @@ internal fun MainActivity.virtualLensSection(
                         setPadding(0, dp(4), 0, 0)
                     })
                 }
+                if (base != null) addView(TextView(context).apply {
+                    text = "Lens settings · size, levels, vendor keys, vignetting ›"
+                    setTextColor(getColor(R.color.accent))
+                    textSize = 12f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setPadding(0, dp(6), 0, 0)
+                    setOnClickListener {
+                        val label = virtual.copy(zoom = virtual.zoom.ifBlank { zoomOf(base) }).switcherLabel
+                        showLensDetailPage(
+                            base.copy(id = virtual.settingsKey, title = "${virtual.tag.ifBlank { label }} on ${base.title}",
+                                details = virtual.description.ifBlank { base.details }),
+                            label, label, cameraId = base.id)
+                    }
+                })
                 isClickable = true
                 setOnClickListener { showVirtualLensEditor(virtual, bases, zoomOf) { rebuild() } }
             })

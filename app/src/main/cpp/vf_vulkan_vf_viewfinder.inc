@@ -70,6 +70,7 @@ static void destroyContext(Context* ctx) {
     destroyShadeSampler(ctx);
     destroyGradeLut(ctx);
     destroyRecordCube(ctx);
+    destroyRawStages(ctx);
     for (auto& entry : ctx->inputs) destroyImportedBuffer(ctx, &entry.second);
     for (AHardwareBuffer* b : ctx->inputOrder) AHardwareBuffer_release(b);
     ctx->inputs.clear();
@@ -185,6 +186,7 @@ static int createContext(JNIEnv* env, jbyteArray spv, bool record, Context** out
     // unconditionally stranded Adreno devices whose first GPU lacks AHB.
     bool hasExternalMem = false, hasAhb = false, hasForeign = false;
     bool hasSem = false, hasSemFd = false, hasF16 = false;
+    bool hasHostMem = false;
     bool anyQueue = false;
     for (uint32_t i = 0; i < n && ctx->gpu == VK_NULL_HANDLE; ++i) {
         VkPhysicalDeviceProperties devProps{};
@@ -210,7 +212,7 @@ static int createContext(JNIEnv* env, jbyteArray spv, bool record, Context** out
             VK_SUCCESS)
             continue;
         bool extMem = false, ahb = false, foreign = false, sem = false, semFd = false,
-             f16 = false;
+             f16 = false, hostMem = false;
         uint32_t cap = extCount > 256 ? 256 : extCount;
         std::vector<VkExtensionProperties> exts(cap);
         if (vkEnumerateDeviceExtensionProperties(gpus[i], nullptr, &cap, exts.data()) ==
@@ -232,6 +234,9 @@ static int createContext(JNIEnv* env, jbyteArray spv, bool record, Context** out
                 if (!std::strcmp(exts[e].extensionName,
                                  VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME))
                     f16 = true;
+                if (!std::strcmp(exts[e].extensionName,
+                                 VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME))
+                    hostMem = true;
             }
         }
         if (!extMem || !ahb || !foreign) continue;
@@ -243,6 +248,7 @@ static int createContext(JNIEnv* env, jbyteArray spv, bool record, Context** out
         hasSem = sem;
         hasSemFd = semFd;
         hasF16 = f16;
+        hasHostMem = hostMem;
         LOGI("vf-vk: selected device %s (gpu %u family %u)", devProps.deviceName, i, family);
     }
     if (ctx->gpu == VK_NULL_HANDLE) {
@@ -279,6 +285,10 @@ static int createContext(JNIEnv* env, jbyteArray spv, bool record, Context** out
         wantF16 = f16Features.shaderFloat16 == VK_TRUE;
     }
     if (wantF16) devExt.push_back(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME);
+    // Recorder RAW staging tier 1 (import the Image plane's CPU mapping).
+    // Requested on the record device only; the viewfinder never stages.
+    const bool wantHostMem = record && hasHostMem;
+    if (wantHostMem) devExt.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
     VkPhysicalDeviceFeatures supportedCore{};
     vkGetPhysicalDeviceFeatures(ctx->gpu, &supportedCore);
     VkPhysicalDeviceFeatures enabledCore{};
@@ -354,6 +364,21 @@ static int createContext(JNIEnv* env, jbyteArray spv, bool record, Context** out
         ctx->hasSemaphoreFd = (ctx->getSemFd != nullptr);
         LOGI("vf-vk: semaphore-fd export %s", ctx->hasSemaphoreFd ? "ready" : "unavailable");
     }
+    if (wantHostMem) {
+        ctx->getHostPtrProps = reinterpret_cast<PFN_vkGetMemoryHostPointerPropertiesEXT>(
+            vkGetDeviceProcAddr(ctx->device, "vkGetMemoryHostPointerPropertiesEXT"));
+        VkPhysicalDeviceExternalMemoryHostPropertiesEXT hostProps{};
+        hostProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT;
+        VkPhysicalDeviceProperties2 props2{};
+        props2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        props2.pNext = &hostProps;
+        vkGetPhysicalDeviceProperties2(ctx->gpu, &props2);
+        ctx->hostImportAlign = hostProps.minImportedHostPointerAlignment;
+        ctx->hasHostMemImport = ctx->getHostPtrProps != nullptr && ctx->hostImportAlign != 0;
+    }
+    LOGI("vf-vk: host-pointer import %s (align %llu)",
+         ctx->hasHostMemImport ? "ready" : (record ? "unavailable" : "not requested"),
+         (unsigned long long)ctx->hostImportAlign);
     ctx->hasF16Math = wantF16;
     LOGI("vf-vk: float16 math %s", wantF16 ? "ready" : "unavailable (fp32 fallback)");
     if (!createPipeline(ctx, code.data(), code.size())) {
@@ -1368,6 +1393,7 @@ static void releaseSessionResources(Context* ctx) {
     for (AHardwareBuffer* b : ctx->imgInputOrder) AHardwareBuffer_release(b);
     ctx->imgInputs.clear();
     ctx->imgInputOrder.clear();
+    destroyRawStages(ctx);
     for (auto& entry : ctx->inputs) destroyImportedBuffer(ctx, &entry.second);
     for (AHardwareBuffer* b : ctx->inputOrder) AHardwareBuffer_release(b);
     ctx->inputs.clear();

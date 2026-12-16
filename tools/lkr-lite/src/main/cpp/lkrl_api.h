@@ -136,6 +136,7 @@ struct SolveParams {
   float robust_tau = 0.1f;      // edge tolerance (LR px misregistration): 0.3 let moving-car edges ghost, 0 rejects static edges
   int robust_start = 0;        // from the start: late rejection leaves ghost colour at unsampled sites
   float noise_a = 0.0f, noise_b = 0.0f;
+  float image_level = 0.0f;   // reference median of the whole image (0 = unknown); read by the v2 tile hook only
   float unet_gain = 1.0f;   // in-loop UNet pull multiplier from the scene SNR (MergeFull, 2026-12-08)
   // Local motion (wind, moving objects that can be tracked): per-frame
   // translation per local_block x local_block LR block on top of the tile
@@ -179,6 +180,7 @@ struct SolveParams {
   // finished image and compared with it; SolveStats::ho_r / ho_valid receive the result.
   bool holdout = false;
   std::string debug_prefix; // opt-in per-tile trace, unique path owned by MergeFull
+  std::string dump_prefix;  // LKRV2_DUMP_DIR: every tile's v2 inputs + held-out frame (real-tile training data)
   std::string dense_field_path;  // Optional per-tile research replay.
   bool debug_maps = false;   // fill SolveStats::dbg (LKR_DEBUG_MAPS)
   bool notch = true;           // remove Bayer-period (zipper/maze) structure from colour + grain
@@ -251,6 +253,16 @@ constexpr int kDebugMaps = 5;
 struct PendingTile;
 struct PendingDeleter { void operator()(PendingTile* p) const; };
 using PendingPtr = std::unique_ptr<PendingTile, PendingDeleter>;
+
+// LK-R Lite v2 (tools/lkr-v2, opt-in research path, 2026-12-15): when a hook is installed it replaces
+// LiteSolver::solve for the tiles it accepts; *declined = true leaves a tile to Lite. Its z is final (its own
+// learned prior): the tile skips Lite's DCT / UNet / post-fit prior and lost-frame chroma, then finishes as usual.
+// Not installed (default, the app) = Lite unchanged.
+struct TileSolveArgs { Gpu* gpu; const float* frames; int K, h, w; float* p; const SolveParams* prm; };
+// wt (may be null): K x h x w per-frame weights in the Lite solve's convention (robust kept fraction in [0, 1] x
+// e_k^2 / max e^2 on brackets), so RefFallback / LostFrameChroma / the noise map work on hooked tiles too.
+using TileSolverHook = bool (*)(const TileSolveArgs& a, std::vector<float>* z, std::vector<float>* wt, bool* declined, std::string* err);
+void SetTileSolverHook(TileSolverHook hook);
 
 class Solver {
  public:

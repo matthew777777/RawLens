@@ -24,6 +24,8 @@
 #include "lkrl_api.h"
 
 namespace lkrl {
+static std::atomic<TileSolverHook> g_tile_hook{nullptr};   // LK-R Lite v2 (opt-in), nullptr = Lite
+void SetTileSolverHook(TileSolverHook hook) { g_tile_hook.store(hook); }
 
 namespace {
 double now_ms() {
@@ -177,6 +179,13 @@ void ScoreHoldout(const float* image, int h, int w, int scale, float clip,
 // Catmull-Rom upsampled: z = fb + (z - fb) conf, conf = smoothstep(lo, hi, I), I = information merged in
 // reference-frame units: 1 + sum_k r_k e_k (r_k = frame k's robust weight without the HDR exposure factor,
 // e_k its exposure / the reference's). Static, merged areas (I >= hi) are untouched.
+// Exposure bracket (spread past 1.4x): the Lite solve's noise map has its own HDR formula there.
+bool bracketed_tile(const std::vector<float>& expo) {
+  float emin = 1.0f, emax = 1.0f;
+  for (float e : expo) { emin = std::min(emin, e); emax = std::max(emax, e); }
+  return !(emin > 0.0f) || emax > 1.4f * emin;
+}
+
 void RefFallback(const float* raw, int h, int w, int s, const std::vector<float>& wt, int K,
                  const std::vector<float>& expo, float lo, float hi, float na, float nb, std::vector<float>* z, std::vector<float>* ns) {
   const int H = s * h, W = s * w;
@@ -380,7 +389,9 @@ bool Solver::solveBegin(const float* frames, int Kall, int h, int w, float* p, c
   lp.unet_gain = prm.unet_gain;
   lp.noise_b = prm.noise_b;
   lp.clip = prm.clip;
-  if (!prm.holdout && int(prm.exposure.size()) == K) lp.exposure = prm.exposure;
+  if (int(prm.exposure.size()) == K) lp.exposure = prm.exposure;
+  else if (prm.holdout && int(prm.exposure.size()) == Kall)   // held-out frame last: merge the others' exposures
+    lp.exposure.assign(prm.exposure.begin(), prm.exposure.begin() + K);
   lp.robust_k = prm.robust ? prm.robust_k : 0.0f;
   lp.robust_pow = prm.robust_pow;
   lp.robust_tau = prm.robust_tau;
@@ -420,7 +431,7 @@ bool Solver::solveBegin(const float* frames, int Kall, int h, int w, float* p, c
   //  --fallback 0 / LKRL_FB=0 = no DCT pass at all. LK-R's old full-image x-step is gone (no gain vs truth).
   const char* fb = std::getenv("LKRL_FB");
   // In-loop UNet (UnetDefaultOn, 2026-12-05) replaces the DCT pass: no DCT unless LKRL_FB=1 asks for it.
-  const bool unet_on = UnetDefaultOn(prm.s);
+  bool unet_on = UnetDefaultOn(prm.s);
   if (unet_on) UnetReleaseOther(prm.s);   // one NPU model resident during the merge + develop
   if (!prm.no_prior && !prior && (fb ? std::atoi(fb) != 0 : !unet_on && prm.dct_fallback && (denoise || !lp.direct_rgb || prm.dct_prior))) {
     lp.dct = true; lp.dct_fallback = true; lp.dct_chroma_all = true;
@@ -488,9 +499,43 @@ bool Solver::solveBegin(const float* frames, int Kall, int h, int w, float* p, c
     fb_lo = 0; fb_hi = 0;
     if (std::sscanf(v, "%f,%f", &fb_lo, &fb_hi) != 2) fb_hi = 0;
   }
-  const bool reffb = fb_hi > fb_lo && K > 1;
-  if (!lite_.solve(frames, K, h, w, pv, dloc, lp, &z, &ls, &err, &nscale, msmooth ? &rr : nullptr,
-                   (msmooth || prm.debug_maps || reffb) ? &wt : nullptr, (lp.dct && !reffb) ? &xd : nullptr)) {
+  bool reffb = fb_hi > fb_lo && K > 1;
+  bool v2 = false;   // LK-R Lite v2 hook (SetTileSolverHook): its z is final
+  if (const TileSolverHook hk = g_tile_hook.load()) {
+    bool declined = false;
+    const TileSolveArgs ta{gpu_, frames, K, h, w, pv.data(), &prm};
+    // LKRV2_LITEFIX=0: v2 tiles without Lite's few-frame fallback / lost-frame chroma / noise map (A/B)
+    static const bool litefix = !(std::getenv("LKRV2_LITEFIX") && std::getenv("LKRV2_LITEFIX")[0] == '0');
+    if (hk(ta, &z, litefix ? &wt : nullptr, &declined, &err)) {
+      v2 = true; unet_on = false; T.npu_denoise = false;
+      if (!litefix || wt.size() != size_t(K) * h * w) { reffb = false; wt.clear(); }
+      else if (!bracketed_tile(lp.exposure)) {   // noise map as the Lite solve's: ns = sqrt(0.8 / kept fraction)
+        const int Hs = prm.s * h, Ws = prm.s * w;
+        const size_t hw = size_t(h) * w;
+        nscale.assign(size_t(Hs) * Ws, 1.0f);
+        for (int Y = 0; Y < Hs; ++Y)
+          for (int X = 0; X < Ws; ++X) {
+            const size_t i = size_t(Y / prm.s) * w + X / prm.s;
+            double kept = 1.0;
+            for (int k = 1; k < K; ++k) kept += wt[size_t(k) * hw + i];
+            const float rho = float(std::min(kept / K, 1.0));
+            nscale[size_t(Y) * Ws + X] = std::min(std::sqrt(std::max(0.8f / std::max(rho, 1e-3f), 1.0f)), std::sqrt(float(K)));
+          }
+      }
+      // LKRV2_POSTDCT=1 (diagnostic, 2026-12-15 category gate): Lite's DCT denoiser on the v2 fit, as after RefFallback
+      static const bool postdct = std::getenv("LKRV2_POSTDCT") && std::getenv("LKRV2_POSTDCT")[0] == '1';
+      if (!(postdct && lp.dct)) lp.dct = false;
+      else if (!lite_.denoiseDct(z, prm.s * h, prm.s * w, lp, nullptr, &xd, &ls, &err)) {
+        std::fprintf(stderr, "lkr-lite: %s\n", err.c_str());
+        return false;
+      }
+    } else if (!declined) {
+      std::fprintf(stderr, "lkr-v2: %s\n", err.c_str());
+      return false;
+    }
+  }
+  if (!v2 && !lite_.solve(frames, K, h, w, pv, dloc, lp, &z, &ls, &err, &nscale, msmooth ? &rr : nullptr,
+                          (msmooth || prm.debug_maps || reffb) ? &wt : nullptr, (lp.dct && !reffb) ? &xd : nullptr)) {
     std::fprintf(stderr, "lkr-lite: %s\n", err.c_str());
     return false;
   }
@@ -569,7 +614,7 @@ bool Solver::solveBegin(const float* frames, int Kall, int h, int w, float* p, c
   }
   {
     static const bool lostc = !(std::getenv("LKRL_LOSTC") && std::getenv("LKRL_LOSTC")[0] == '0');
-    if (lostc && unet_on && !lp.dct)
+    if (lostc && (unet_on || v2) && !lp.dct && !nscale.empty())
       LostFrameChroma(z, nscale, prm.s * h, prm.s * w, prm.s, lp.noise_a, lp.noise_b, K);
   }
   if (prm.holdout) {
@@ -584,9 +629,10 @@ bool Solver::solveBegin(const float* frames, int Kall, int h, int w, float* p, c
   // Self-supervised training data (research/prior/selfsup): in holdout mode with tracing, also save the
   // held-out frame's raw tile and its motion to the reference (front-end affine + 16 px block offsets),
   // so the merged image can be re-sampled at that frame's positions and Bayer pattern.
-  if (prm.holdout && !prm.debug_prefix.empty() && Kall > K) {
+  const std::string& hpre = prm.dump_prefix.empty() ? prm.debug_prefix : prm.dump_prefix;
+  if (prm.holdout && !hpre.empty() && Kall > K) {
     auto dump = [&](const char* tag, const void* d, size_t bytes) {
-      if (FILE* f = std::fopen((prm.debug_prefix + "-" + tag).c_str(), "wb")) { std::fwrite(d, 1, bytes, f); std::fclose(f); }
+      if (FILE* f = std::fopen((hpre + "-" + tag).c_str(), "wb")) { std::fwrite(d, 1, bytes, f); std::fclose(f); }
     };
     dump("holdout-raw.f32", frames + size_t(K) * h * w, size_t(h) * w * 4);
     dump("holdout-affine.f32", p + size_t(K) * 6, 6 * 4);
@@ -626,7 +672,7 @@ bool Solver::solveBegin(const float* frames, int Kall, int h, int w, float* p, c
         S.dbg[size_t(H) * W + size_t(Y) * W + X] = inf;   // plane 1: information in reference frames (RefFallback's I)
       }
   }
-  if (prior) {
+  if (prior && !v2) {
     const double started = now_ms();
     T.xd.resize(T.z.size());
     if (!prior(T.z.data(), T.xd.data(), H, W, prm.sigma_end * prm.prior_gain,
@@ -636,7 +682,7 @@ bool Solver::solveBegin(const float* frames, int Kall, int h, int w, float* p, c
     }
     S.prior_ms += now_ms() - started;
     ++S.prior_calls;
-  } else if (T.npu_denoise || (!prm.no_prior && !denoise && PriorEnabled() && PriorNpuAvailable())) {
+  } else if (!v2 && (T.npu_denoise || (!prm.no_prior && !denoise && PriorEnabled() && PriorNpuAvailable()))) {
     PendingTile* tp = &T;
     if (tp->dct) tp->delta.assign(tp->z.size(), 0.0f);
     tp->prior = std::async(std::launch::async, [tp]() {

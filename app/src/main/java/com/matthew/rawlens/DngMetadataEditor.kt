@@ -54,14 +54,14 @@ import kotlin.math.abs
 
 // Per-lens DNG calibration overrides (levels, noise, matrices). Moved verbatim from MainActivity.
 
-internal fun MainActivity.showDngMetadataOverrideEditor() {
-    val cameraId = controller.activeSettingsKey()
+internal fun MainActivity.showDngMetadataOverrideEditor(settingsKey: String? = null) {
+    val cameraId = settingsKey ?: controller.activeSettingsKey()
     if (cameraId == null) {
         setStatus("WAIT FOR CAMERA")
         return
     }
     val current = dngMetadataOverrideStore.get(cameraId)
-    val defaults = controller.dngMetadataDefaults()
+    val defaults = controller.dngMetadataDefaults(cameraId)
     val configured = listOf(
         current.blackLevels != null || current.whiteLevel != null,
         current.noiseProfile != null,
@@ -102,7 +102,7 @@ internal fun MainActivity.showDngMetadataOverrideEditor() {
     row("PROGRAM AE limits", "ISO/shutter bounds for this lens",
         programAeProfileStore.hasProfile(cameraId)) { showProgramPanel() }
     row("Vendor keys", "Session + request tags for this lens",
-        vendorKeyStore.get(cameraId).activeEntries().isNotEmpty()) { showVendorKeysEditor() }
+        vendorKeyStore.get(cameraId).activeEntries().isNotEmpty()) { showVendorKeysEditor(cameraId) }
     RawLensDialogBuilder(this).setTitle("RAW DNG calibration").asPage()
         .setView(ScrollView(this).apply { addView(content) })
         .setNeutralButton("Reset all", null).setNegativeButton("Close", null)

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Display-preview mask and native RAW detail detection.
 #include <jni.h>
+#include <android/bitmap.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -9,24 +10,26 @@
 #include <vector>
 #include "monitor/overlays/cpu_reference.h"
 
-extern "C" JNIEXPORT void JNICALL
-Java_com_matthew_rawlens_NativeFocusPeaking_displayMaskNative(
-        JNIEnv* env, jobject, jintArray bitmapPixels, jint width, jint height) {
+namespace {
+/**
+ * Display-preview peaking mask. [rgba] is an ARGB_8888 bitmap in memory
+ * order (R, G, B, A bytes), [out] receives one alpha byte per pixel.
+ */
+void displayMask(const uint8_t* rgba, uint32_t rgbaStride, int width, int height,
+                 uint8_t* out, uint32_t outStride) {
     using namespace monitoring_overlays;
     const int count = width * height;
-    static thread_local std::vector<jint> pixels;
     static thread_local std::vector<float> luma, clean, core, mask;
-    pixels.resize(count);
-    env->GetIntArrayRegion(bitmapPixels, 0, count, pixels.data());
-    if (env->ExceptionCheck()) return;
-
     luma.resize(count);
     core.resize(count);
     mask.resize(count);
-    for (int i = 0; i < count; ++i) {
-        const auto rgb = static_cast<uint32_t>(pixels[i]);
-        luma[i] = (0.2126f * ((rgb >> 16) & 255) + 0.7152f * ((rgb >> 8) & 255) +
-                   0.0722f * (rgb & 255)) / 255.0f;
+    for (int y = 0; y < height; ++y) {
+        const uint8_t* row = rgba + size_t(y) * rgbaStride;
+        float* dst = luma.data() + size_t(y) * width;
+        for (int x = 0; x < width; ++x) {
+            const uint8_t* p = row + x * 4;
+            dst[x] = (0.2126f * p[0] + 0.7152f * p[1] + 0.0722f * p[2]) / 255.0f;
+        }
     }
     clean = luma;
     for (int y = 1; y < height - 1; ++y) {
@@ -65,10 +68,38 @@ Java_com_matthew_rawlens_NativeFocusPeaking_displayMaskNative(
     // continuous 2-3 px line once the mask is scaled up to the screen.
     for (int i = 0; i < count; ++i) core[i] = std::min(1.0f, core[i] * 2.0f);
     cpu_reference::dilateFocusAlpha(core.data(), mask.data(), width, height, 0.7f);
-    for (int i = 0; i < count; ++i) {
-        pixels[i] = static_cast<jint>(static_cast<uint32_t>(mask[i] * 255.0f + 0.5f) << 24);
+    for (int y = 0; y < height; ++y) {
+        uint8_t* dst = out + size_t(y) * outStride;
+        const float* src = mask.data() + size_t(y) * width;
+        for (int x = 0; x < width; ++x) dst[x] = static_cast<uint8_t>(src[x] * 255.0f + 0.5f);
     }
-    env->SetIntArrayRegion(bitmapPixels, 0, count, pixels.data());
+}
+}  // namespace
+
+/**
+ * [source] ARGB_8888 preview copy -> [target] ALPHA_8 mask of the same size,
+ * both locked in place: no Java arrays, no per-frame allocation.
+ */
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_matthew_rawlens_NativeFocusPeaking_displayMaskBitmapNative(
+        JNIEnv* env, jobject, jobject source, jobject target) {
+    AndroidBitmapInfo in{}, out{};
+    if (AndroidBitmap_getInfo(env, source, &in) != ANDROID_BITMAP_RESULT_SUCCESS ||
+        AndroidBitmap_getInfo(env, target, &out) != ANDROID_BITMAP_RESULT_SUCCESS) return JNI_FALSE;
+    if (in.format != ANDROID_BITMAP_FORMAT_RGBA_8888 || out.format != ANDROID_BITMAP_FORMAT_A_8 ||
+        in.width != out.width || in.height != out.height || in.width == 0 || in.height == 0) return JNI_FALSE;
+    void* src = nullptr;
+    void* dst = nullptr;
+    if (AndroidBitmap_lockPixels(env, source, &src) != ANDROID_BITMAP_RESULT_SUCCESS || !src) return JNI_FALSE;
+    if (AndroidBitmap_lockPixels(env, target, &dst) != ANDROID_BITMAP_RESULT_SUCCESS || !dst) {
+        AndroidBitmap_unlockPixels(env, source);
+        return JNI_FALSE;
+    }
+    displayMask(static_cast<const uint8_t*>(src), in.stride, int(in.width), int(in.height),
+                static_cast<uint8_t*>(dst), out.stride);
+    AndroidBitmap_unlockPixels(env, target);
+    AndroidBitmap_unlockPixels(env, source);
+    return JNI_TRUE;
 }
 
 namespace {

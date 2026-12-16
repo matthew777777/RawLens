@@ -8,25 +8,26 @@ import java.nio.ByteBuffer
 internal object NativeFocusPeaking {
     private val available = try { System.loadLibrary("rawLensFocusPeaking"); true }
         catch (_: LinkageError) { false } catch (_: SecurityException) { false }
-    private val displayPixels = ThreadLocal<IntArray>()
-
-    fun displayMask(preview: Bitmap): Bitmap? {
-        if (!available) return null
-        val width = preview.width
-        val height = preview.height
-        val count = width * height
-        val pixels = displayPixels.get()?.takeIf { it.size >= count }
-            ?: IntArray(count).also(displayPixels::set)
-        preview.getPixels(pixels, 0, width, 0, 0, width, height)
+    /**
+     * Peaking mask of an ARGB_8888 [preview] as an ALPHA_8 bitmap of the same
+     * size. [reuse] (matching size, ALPHA_8, mutable, not on screen) is
+     * overwritten instead of allocating: the overlay double-buffers, so the
+     * live refresh allocates nothing per frame.
+     */
+    fun displayMask(preview: Bitmap, reuse: Bitmap? = null): Bitmap? {
+        if (!available || preview.config != Bitmap.Config.ARGB_8888) return null
+        val target = reuse?.takeIf {
+            it.isMutable && !it.isRecycled && it.config == Bitmap.Config.ALPHA_8 &&
+                it.width == preview.width && it.height == preview.height
+        } ?: Bitmap.createBitmap(preview.width, preview.height, Bitmap.Config.ALPHA_8)
         return try {
-            displayMaskNative(pixels, width, height)
-            Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+            if (displayMaskBitmapNative(preview, target)) target else null
         } catch (_: LinkageError) {
             null
         }
     }
 
-    private external fun displayMaskNative(pixels: IntArray, width: Int, height: Int)
+    private external fun displayMaskBitmapNative(source: Bitmap, target: Bitmap): Boolean
 
     fun sample(raw: ByteBuffer, width: Int, height: Int, rowStride: Int, pixelStride: Int,
                packedBits: Int, cfa: Int, black: FloatArray, white: Float,

@@ -132,6 +132,7 @@ struct FullStats {
   float hdr_white = 1.0f;   // HDR bracket: output level of the clip (divide by it for a 0..1 image); 1 otherwise   // input frame used as the reference (sharpest_ref)   // tile workers actually running (own Vulkan context each)   // sums over tiles: solver wall, tile load + per-tile LK
   float prior_gain = 0, grain = 0;   // look actually used
   float sigma_look = 0;
+  float median_level = 0;   // reference median (white = 1): LK-R Lite v2 data-weight level, one value per image
   float snr_median = 0;   // reference SNR at its median level (2026-12-08: UNet strength follows it)
   float local_lambda = 0;              // noise level the look was chosen from
   std::string gpu_profile;   // per-shader GPU ms (when Gpu::profile is on)

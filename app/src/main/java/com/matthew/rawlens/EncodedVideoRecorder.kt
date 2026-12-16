@@ -515,6 +515,14 @@ class EncodedVideoRecorder internal constructor(
     )
     private val slots = arrayOf(Slot(), Slot(), Slot())
     private var rawImportFallback = EncodedRawImportFallback()
+    // RAW staging tiers under the plane-upload fallback (camera AHB not
+    // importable, e.g. Adreno 825): 1 = GPU reads the Image plane's own CPU
+    // mapping, 2 = multi-threaded copy into a mapped GPU buffer. 0 = not yet
+    // staged this take; rawStageOff = both failed, use the BLOB upload.
+    private var rawStageOff = false
+    private var rawStageTier = 0
+    /** Tier 1 in use: each job drops its import at its fence, before the Image closes. */
+    @Volatile private var rawStageHost = false
     // OUR P010 staging layout (allocator-described, submit-validated).
     private var ourYStrideB: Int = 0
     private var ourUvStrideB: Int = 0
@@ -595,6 +603,15 @@ class EncodedVideoRecorder internal constructor(
     private val previewSkipped = AtomicInteger(0)
     /** Session preview state (decided in start; disabled gracefully on any failure). */
     private var previewEnabled = false
+    /**
+     * Above 30 fps the monitor shows every other graded frame (the file
+     * keeps every frame): half the preview dispatches and GL presents
+     * beside a record kernel that fills most of the 16.7 ms budget
+     * (utalpt/rawr 674076c4). debug.rawlens.rec_monitor_all=1 shows every frame.
+     */
+    private var monitorEveryOther = false
+    private var monitorTick = 0L
+    private val monitorThrottled = AtomicInteger(0)
     private var previewWidth = 0
     private var previewHeight = 0
     private var previewBox = VfRecordPreview.PREVIEW_BOX
@@ -836,6 +853,7 @@ class EncodedVideoRecorder internal constructor(
         ourYStrideB = 0; ourUvStrideB = 0
         p010Size = 0; frameCounter = 0L
         rawImportFallback = EncodedRawImportFallback()
+        rawStageOff = false; rawStageTier = 0; rawStageHost = false
         lastQueuedPts = Long.MIN_VALUE; queues = 0
         copyMsAvg = 0f
         copyMsMax = 0f
@@ -1157,12 +1175,7 @@ class EncodedVideoRecorder internal constructor(
                 val configured = MediaCodec.createByCodecName(directTry)
                 var directOk = false
                 try {
-                    configured.configure(
-                        EncodedVideoProbe.toMediaFormat(
-                            colors, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUVP010
-                        ),
-                        null, null, MediaCodec.CONFIGURE_FLAG_ENCODE
-                    )
+                    EncodedVideoProbe.configureRecording(configured, colors, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUVP010)
                     // Some Qualcomm drivers (ASUS AI2202, c2.qti.hevc) accept
                     // the P010 configure but fail start() with NO_MEMORY
                     // ("Converter init failed"): start here so that refusal
@@ -1187,12 +1200,7 @@ class EncodedVideoRecorder internal constructor(
                 val configured = MediaCodec.createByCodecName(surfaceTry)
                 var surface: Surface? = null
                 try {
-                    configured.configure(
-                        EncodedVideoProbe.toMediaFormat(
-                            colors, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
-                        ),
-                        null, null, MediaCodec.CONFIGURE_FLAG_ENCODE
-                    )
+                    EncodedVideoProbe.configureRecording(configured, colors, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                     // Lint-visible API-33 guard (ImageWriter.Builder is
                     // API 33+): writerAllowed above already excludes
                     // older releases, so this never fires.
@@ -1223,9 +1231,7 @@ class EncodedVideoRecorder internal constructor(
                     if (requestGpuWriter && directTry != null) {
                         val direct = MediaCodec.createByCodecName(directTry)
                         try {
-                            direct.configure(EncodedVideoProbe.toMediaFormat(colors,
-                                MediaCodecInfo.CodecCapabilities.COLOR_FormatYUVP010),
-                                null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                            EncodedVideoProbe.configureRecording(direct, colors, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUVP010)
                             attempt = direct
                             codecName = directTry
                             inputMode = EncodedVideoProbe.EncoderInputMode.DIRECT_P010
@@ -1283,12 +1289,7 @@ class EncodedVideoRecorder internal constructor(
                 var surface: Surface? = null
                 var pusher: EglPusher? = null
                 try {
-                    configured.configure(
-                        EncodedVideoProbe.toMediaFormat(
-                            colors, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
-                        ),
-                        null, null, MediaCodec.CONFIGURE_FLAG_ENCODE
-                    )
+                    EncodedVideoProbe.configureRecording(configured, colors, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                     surface = configured.createInputSurface()
                     pusher = EglPusher(surface)
                     if (!pusher.makeCurrent()) error("egl makeCurrent failed")
@@ -1405,8 +1406,7 @@ class EncodedVideoRecorder internal constructor(
                 profile = MediaCodecInfo.CodecProfileLevel.APVProfile422_10)
             val mc = MediaCodec.createByCodecName(info.name)
             try {
-                mc.configure(EncodedVideoProbe.toMediaFormat(colors, p010), null, null,
-                    MediaCodec.CONFIGURE_FLAG_ENCODE)
+                EncodedVideoProbe.configureRecording(mc, colors, p010)
             } catch (e: Exception) {
                 tried += "${info.name}: ${e.message}"
                 runCatching { mc.release() }
@@ -1551,6 +1551,10 @@ class EncodedVideoRecorder internal constructor(
         // Above 30 fps the result lag spans more frames (measured ~115-130 ms at 60 on MT6878); four extra buffers
         // (~75 MB at 9.4 MP) let the measured hold grow without starving GPU work.
         readerImages = if (fps > 30) READER_IMAGES_HIGH_RATE else READER_IMAGES_BASE
+        monitorEveryOther = fps > 30 && !monitorAllFramesProp()
+        monitorTick = 0L
+        monitorThrottled.set(0)
+        if (monitorEveryOther) Log.i(TAG, "monitor every other frame at ${fps} fps")
         val live = liveSession?.takeIf { lapisLease == null && fps <= 30 && it.fits(videoRoute, size.width, size.height, readerImages) }
         if (live == null) liveSession?.close()
         liveSession = null
@@ -2237,7 +2241,8 @@ class EncodedVideoRecorder internal constructor(
             0L
         }
         teardown()
-        Log.i(TAG, "stop completed durationMs=${SystemClock.elapsedRealtime() - stopStartedMs}")
+        Log.i(TAG, "stop completed durationMs=${SystemClock.elapsedRealtime() - stopStartedMs} " +
+            "monitor shown=${previewCount.get()} skipped=${previewSkipped.get()} everyOther=${monitorThrottled.get()}")
         EncodedVideoBreadcrumb.clear(appContext)
         writeFailure?.let { throw java.io.IOException("Recording destination failed", it) }
         // Async: the PSS sample takes ~200 ms and the viewfinder waits for this return.
@@ -2833,6 +2838,23 @@ class EncodedVideoRecorder internal constructor(
             // tap (mhcyuv mirrors within the crop, taps reach +-2px), so rows past the crop
             // bottom plus margin are never read — skip their memcpy. Staging keeps full geometry.
             val copyBytes = planeUploadCopyBytes(plane.rowStride, f.image.height, f.crop.top, f.crop.height)
+            if (!rawStageOff) {
+                // Tier 1 tries the zero-copy import; it latches off natively after one refusal.
+                val tier = VfVulkan.stageRawInputNative(f.hb, src, minOf(copyBytes, src.remaining()),
+                    src.remaining(), f.slotIndex, allowHost = true)
+                if (tier > 0) {
+                    if (tier != rawStageTier) {
+                        Log.w(TAG, "RAW GPU import unavailable; staging tier $tier (" +
+                            (if (tier == 1) "zero-copy plane import" else "mapped parallel copy") +
+                            ") slot=${f.slotIndex} copyBytes=$copyBytes of $bytes")
+                        rawStageTier = tier
+                    }
+                    if (tier == 1) rawStageHost = true
+                    return@submit submit(f.hb)
+                }
+                Log.w(TAG, "RAW staging failed ($tier); BLOB plane upload")
+                rawStageOff = true
+            }
             var staging = f.s.rawUpload
             if (staging == null) {
                 Log.w(TAG, "RAW GPU import unavailable; using RAW plane upload slot=${f.slotIndex} " +
@@ -2922,6 +2944,11 @@ class EncodedVideoRecorder internal constructor(
         return fd
     }
 
+    private fun monitorAllFramesProp(): Boolean = try {
+        Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
+            .invoke(null, "debug.rawlens.rec_monitor_all") == "1"
+    } catch (_: Throwable) { false }
+
     /**
      * Monitor preview for one graded frame (camera thread): a tiny
      * P010->RGBA8 dispatch, same-queue ordered behind the encode
@@ -2934,6 +2961,11 @@ class EncodedVideoRecorder internal constructor(
     private fun submitPreview(s: Slot, slotIndex: Int,
         source: android.hardware.HardwareBuffer? = null, sourceStrides: IntArray? = null): Int {
         if (!previewEnabled || monitoringSuspended) return -1
+        // Camera thread only: no sync needed on the tick.
+        if (monitorEveryOther && (monitorTick++ and 1L) != 0L) {
+            monitorThrottled.incrementAndGet()
+            return -1
+        }
         // This frame's latch once replaced (counted down here if the
         // offer never takes it; countDown is idempotent, so a racing
         // view release double-counts harmlessly).
@@ -3221,6 +3253,7 @@ class EncodedVideoRecorder internal constructor(
      */
     private fun awaitGpuFence(job: CopyJob): Boolean {
         if (job.gpuComplete) {
+            releaseRawStageHost(job, proven = true)
             try { job.rawLease.close() } catch (_: Exception) {}
             return true
         }
@@ -3244,6 +3277,8 @@ class EncodedVideoRecorder internal constructor(
                 if(slots[job.slot].fd==job.fd) slots[job.slot].fd=-1
                 failRecording(IllegalStateException("Encoder writer GPU completion unproved; resources retained"))
             }
+            // Unproved: the import stays until the slot's next stage idles the queue.
+            releaseRawStageHost(job, proven = false)
             Log.w(TAG, "copy job: GPU fence failed or timed out")
             return false
         }
@@ -3254,8 +3289,17 @@ class EncodedVideoRecorder internal constructor(
         // finished READING the sensor buffer, so return it to the HAL
         // pool NOW — before the 50ms dequeue grace and the ~25ms copy
         // widen pool pressure. Idempotent with the job-finally backstop.
+        // A zero-copy staged plane is dropped first: its import must not outlive the mapping.
+        releaseRawStageHost(job, proven = true)
         try { job.rawLease.close() } catch (_: Exception) {}
         return true
+    }
+
+    private fun releaseRawStageHost(job: CopyJob, proven: Boolean) {
+        if (!rawStageHost) return
+        try { VfVulkan.releaseRawStageHostNative(job.slot, proven) } catch (e: Exception) {
+            Log.w(TAG, "RAW stage release failed", e)
+        }
     }
 
     private fun processCopyJob(job: CopyJob): ReadyQueue? {

@@ -358,6 +358,29 @@ struct Context {
     std::string pipelineCachePath;  // empty = in-memory cache only
     std::map<AHardwareBuffer*, ImportedBuffer> inputs;
     std::vector<AHardwareBuffer*> inputOrder;
+    // Encoded Video RAW staging, per recorder slot, for HALs whose camera AHB
+    // cannot be imported (Adreno 825: -1000072003 on every tier). Tier 1
+    // imports the CPU mapping of the Image plane (VK_EXT_external_memory_host,
+    // zero copy); tier 2 is a persistently mapped host-visible buffer filled
+    // by a multi-threaded copy (no per-frame AHB lock/unlock cache flush).
+    // `key` is the camera AHB this slot's next submit stands in for; the
+    // submit consumes it (one shot), so a stale entry never shadows a real
+    // import. Pointer identity only, no AHB reference held.
+    struct RawStage {
+        AHardwareBuffer* key = nullptr;
+        ImportedBuffer host;          // tier 1: imported Image mapping
+        bool hostNeedsIdle = false;   // released without a proven fence
+        ImportedBuffer mapped;        // tier 2: owned, persistently mapped
+        void* mappedPtr = nullptr;
+        VkDeviceSize mappedSize = 0;
+        bool mappedCoherent = true;
+        bool useHost = false;         // which buffer `key` resolves to
+    };
+    RawStage rawStage[3];
+    bool hasHostMemImport = false;
+    VkDeviceSize hostImportAlign = 0;
+    PFN_vkGetMemoryHostPointerPropertiesEXT getHostPtrProps = nullptr;
+    bool hostImportFailed = false;    // latched for this device after one failure
     // Sampled-image zero-copy (Adreno-safe primary): the HAL
     // buffer imported as an R16_UINT VkImage, fetched via usampler2D. Own
     // pipeline/layout/set because binding 0 is a combined sampler, not an

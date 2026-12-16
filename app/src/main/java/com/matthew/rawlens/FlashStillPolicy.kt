@@ -77,6 +77,21 @@ internal object FlashStillPolicy {
     }
 
     /**
+     * Fill-flash pair for an unmetered SINGLE under RawLens AE. The metered
+     * pair exposes the ambient fully, so the flash lands on top: the wall
+     * comes out bright and a hand move during the shutter leaves a second,
+     * ambient copy beside the flash-frozen one (X200U 2026-12-15: 15.6 ms
+     * ISO 283 + flash = double edges). Ambient goes 1 EV under (half the
+     * shutter, same ISO) and the shutter never passes the no-OIS handheld
+     * cap, so the flash dominates and the ghost stays faint.
+     */
+    internal fun fillFlashExposure(metered: SensorExposure, handheldCapNanos: Long, minExposureNanos: Long): SensorExposure {
+        var time = metered.exposureNanos / 2
+        if (handheldCapNanos > 0L) time = minOf(time, handheldCapNanos)
+        return SensorExposure(metered.iso, time.coerceAtLeast(minExposureNanos.coerceAtLeast(1L)))
+    }
+
+    /**
      * Precapture gate (P0/P3, pure for unit tests). Metering precapture is
      * only meaningful for AE-driven flash on a full-capability HAL: manual
      * exposure fires an unmetered SINGLE, LEGACY HALs meter best-effort

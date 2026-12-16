@@ -61,10 +61,21 @@ class VideoManualPolicyTest {
 
     @Test
     fun shutterClampsToFrameBudget() {
-        // 30fps budget is ~33.3ms: a 1s photo shutter clamps to the frame.
-        assertEquals(33_333_333L, VideoManualPolicy.clampShutter(1_000_000_000L, 100L, 1_000_000_000L, 30))
+        // 30fps budget is ~33.3ms minus the 300us blanking margin: a 1s photo shutter clamps there.
+        assertEquals(33_033_333L, VideoManualPolicy.clampShutter(1_000_000_000L, 100L, 1_000_000_000L, 30))
         // Inside range passes through.
         assertEquals(10_000_000L, VideoManualPolicy.clampShutter(10_000_000L, 100L, 1_000_000_000L, 30))
+    }
+
+    @Test
+    fun shutterEqualToFramePeriodLeavesBlankingMargin() {
+        // 1/60 s at 60 fps would stretch the sensor frame past 16.67 ms (59.6 fps).
+        val shutter = VideoManualPolicy.clampShutter(16_666_666L, 100L, 1_000_000_000L, 60)
+        assertEquals(16_666_666L - VideoManualPolicy.FRAME_BLANKING_MARGIN_NS, shutter)
+        // The frame duration then stays at the period.
+        assertEquals(16_666_666L, VideoManualPolicy.frameDuration(60, shutter, 0L, null))
+        // A sensor whose minimum is above the budget keeps its minimum.
+        assertEquals(16_600_000L, VideoManualPolicy.clampShutter(16_666_666L, 16_600_000L, 1_000_000_000L, 60))
     }
 
     @Test

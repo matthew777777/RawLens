@@ -44,6 +44,12 @@ class FocusMeteringOverlay @JvmOverloads constructor(
     var onAeDragged: ((Float, Float) -> Unit)? = null
     /** Joint drag of both squares when they overlap. Defaults to [onTapBoth]. */
     var onBothDragged: ((Float, Float) -> Unit)? = null
+    /**
+     * AF square position on every move of a live drag (AF or joint), before
+     * the lift commits it. UI-only followers (the focus loupe) aim here; the
+     * camera is still retargeted once, on lift.
+     */
+    var onAfDragging: ((Float, Float) -> Unit)? = null
     var onTargetsCleared: (() -> Unit)? = null
     var onOverlayTouched: (() -> Unit)? = null
     internal var onPanelSwipe: ((PreviewPanelSwipe.Action) -> Unit)? = null
@@ -319,6 +325,7 @@ class FocusMeteringOverlay @JvmOverloads constructor(
                     }
                     if (dragging) {
                         moveDraggedPoints(event.x, event.y)
+                        if (dragMode != DragAe) onAfDragging?.invoke(afPoint.x, afPoint.y)
                         invalidate()
                     }
                     return true
