@@ -166,7 +166,13 @@ internal object BurstCrawStore {
             baseJson, characteristics, realtimeTimestamps,
             audioRate = 0, audioChannels = 0, motion = false,
             orientation = orientation, recordingType = RECORDING_TYPE_BURST
-        ), frameCount = ordered.size, captureMillis = captureTimeMillis, anchor = PhotonBurstFields.exposure(anchor))
+        ), frameCount = ordered.size, captureMillis = captureTimeMillis, anchor = PhotonBurstFields.exposure(anchor)).let { json ->
+            runCatching {
+                PhotonBurstFields.photonSensor(json, characteristics, anchor, width, height, cfa,
+                    LapisRootSession.storageWhite(characteristics) ?: 1023,
+                    when (exifOrientation) { 6 -> 90; 3 -> 180; 8 -> 270; else -> 0 }, boundPhysicalId)
+            }.getOrElse { Log.w(TAG, "PhotonCamera sensor block skipped", it); json }
+        }
         val startedMs = System.currentTimeMillis()
         val handle = CrawWriter.open(output.absolutePath, containerJson)
         var lastRel = Long.MIN_VALUE
