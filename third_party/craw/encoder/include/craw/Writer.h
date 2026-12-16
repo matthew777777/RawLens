@@ -74,4 +74,14 @@ private:
 // in the decoder returns the same values. Throws std::invalid_argument when empty.
 std::vector<uint8_t> encodeThumbnail(const uint8_t* rgb, uint32_t width, uint32_t height);
 
+// SPEC 2.2 hot-pixel list: `count` x, y pairs as JSON [[x,y],...], sorted by
+// row, then column, without duplicates. Store it as META "sensor": {"hot_pixels"}
+// (every frame) or as a frame's "hot_pixels" (that frame only).
+std::string hotPixelsJson(const uint32_t* xy, size_t count);
+
+// `objectJson` (a JSON object such as frame metadata) with `"key": valueJson`
+// appended. Leaves it unchanged when `valueJson` is empty, when it is not an
+// object, or when it already names `key` at any level. Does not validate.
+std::string jsonWithMember(std::string_view objectJson, std::string_view key, std::string_view valueJson);
+
 }  // namespace craw

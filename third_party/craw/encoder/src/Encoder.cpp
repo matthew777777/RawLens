@@ -10,10 +10,16 @@
 #include <cstring>
 #include <memory>
 #include <stdexcept>
+#include <condition_variable>
+#include <mutex>
+#include <exception>
 #include <thread>
 
 #if defined(__ARM_NEON) && defined(__aarch64__)
 #include <arm_neon.h>
+#endif
+#if defined(_MSC_VER)
+#include <stdlib.h>  // _byteswap_uint64(), used by byteswap64() below
 #endif
 #ifdef CRAW_PROFILE
 #include <chrono>
@@ -23,6 +29,20 @@ namespace craw {
 namespace {
 
 struct StepTable;  // NoiseLive.h
+
+// Byte-swap `v`. __builtin_bswap64() is a GCC/Clang intrinsic that MSVC does
+// not have, so call sites go through here instead (error C3861 on Windows).
+inline uint64_t byteswap64(uint64_t v) {
+#if defined(_MSC_VER)
+    return _byteswap_uint64(v);
+#elif defined(__GNUC__) || defined(__clang__)
+    return __builtin_bswap64(v);
+#else
+    return (v >> 56) | ((v >> 40) & 0xFF00ull) | ((v >> 24) & 0xFF0000ull) | ((v >> 8) & 0xFF000000ull) |
+           ((v << 8) & 0xFF00000000ull) | ((v << 24) & 0xFF0000000000ull) | ((v << 40) & 0xFF000000000000ull) |
+           (v << 56);
+#endif
+}
 
 constexpr int kRiceLimit = 24;
 constexpr int kEscapeBits = 24;
@@ -430,6 +450,16 @@ inline void packAny(LiveBits& lb, const T* q, uint32_t n, int w) {
     if constexpr (sizeof(T) == 2) {
         packBlock(lb, q, n, w);
     } else {
+#if defined(__ARM_NEON) && defined(__aarch64__)
+        // Every value of a w <= 16 block fits 16 bits: narrowing changes no bit,
+        // and packBlock writes what the put loop below would.
+        if (n == kBlock && w <= 16) {
+            uint16_t narrow[kBlock];
+            for (int i = 0; i < 4; ++i) vst1_u16(narrow + 4 * i, vmovn_u32(vld1q_u32(q + 4 * i)));
+            packBlock(lb, narrow, n, w);
+            return;
+        }
+#endif
         for (uint32_t i = 0; i < n; ++i) lb.put(q[i], w);
         lb.align();
     }
@@ -452,7 +482,16 @@ inline void pforRow(LiveBits& lb, NibbleWriter& nw, const T* u, uint32_t tw, boo
                 mx = vmaxvq_u16(vmaxq_u16(va, vb));
             }
         }
-        if (!vec)
+        const bool vec32 = sizeof(T) == 4 && n == kBlock;
+        uint32x4_t w0 = vdupq_n_u32(0), w1 = w0, w2 = w0, w3 = w0;
+        if constexpr (sizeof(T) == 4) {
+            if (vec32) {
+                const uint32_t* q32 = reinterpret_cast<const uint32_t*>(q);
+                w0 = vld1q_u32(q32); w1 = vld1q_u32(q32 + 4); w2 = vld1q_u32(q32 + 8); w3 = vld1q_u32(q32 + 12);
+                mx = vmaxvq_u32(vmaxq_u32(vmaxq_u32(w0, w1), vmaxq_u32(w2, w3)));
+            }
+        }
+        if (!vec && !vec32)
 #endif
             for (uint32_t i = 0; i < n; ++i) mx = std::max<uint32_t>(mx, q[i]);
         auto countAtLeast = [&](uint32_t t) -> int {
@@ -461,6 +500,11 @@ inline void pforRow(LiveBits& lb, NibbleWriter& nw, const T* u, uint32_t tw, boo
                 const uint16x8_t th = vdupq_n_u16(static_cast<uint16_t>(t));
                 const uint16x8_t c = vaddq_u16(vshrq_n_u16(vcgeq_u16(va, th), 15), vshrq_n_u16(vcgeq_u16(vb, th), 15));
                 return vaddvq_u16(c);
+            }
+            if (vec32) {
+                const uint32x4_t th = vdupq_n_u32(t);
+                const uint32x4_t c = vaddq_u32(vaddq_u32(vcgeq_u32(w0, th), vcgeq_u32(w1, th)), vaddq_u32(vcgeq_u32(w2, th), vcgeq_u32(w3, th)));
+                return -static_cast<int>(vaddvq_u32(c));  // each true lane is all ones (-1)
             }
 #endif
             int c = 0;
@@ -525,9 +569,48 @@ size_t encodeTileLive2(const TileJob& j, uint32_t tx, uint32_t ty, uint32_t tw, 
             auto at = [&](const uint16_t* row, uint32_t x, int px) { return int32_t{row[2 * x + px]}; };
             if (!narrow) {
                 // 16-bit samples: 17-bit residuals, scalar 32-bit path.
-                thread_local std::vector<uint32_t> w32;
-                w32.resize(tw);
+                thread_local std::vector<uint32_t> w32, w32b;
+                w32.resize(tw); w32b.resize(tw);
                 auto zz32 = [](int32_t e) { return e >= 0 ? 2u * uint32_t(e) : 2u * uint32_t(-e) - 1u; };
+#if defined(__ARM_NEON) && defined(__aarch64__)
+                if (y > 0 && tw > 9) {
+                    // Interior cells (x + 1 < tw): the 4-neighbour mean of 16-bit
+                    // samples fits 16 bits; the residual needs 32.
+                    uint32_t* const out32[2] = {w32.data(), w32b.data()};
+                    auto zzw = [](uint16x4_t v, uint16x4_t pr) {
+                        const int32x4_t e = vreinterpretq_s32_u32(vsubl_u16(v, pr));
+                        return vreinterpretq_u32_s32(veorq_s32(vshlq_n_s32(e, 1), vshrq_n_s32(e, 31)));
+                    };
+                    const uint32x4_t two = vdupq_n_u32(2);
+                    for (int px = 0; px < 2; ++px) out32[px][0] = zz32(at(src, 0, px) - at(up, 0, px));
+                    uint32_t x = 1;
+                    for (; x + 8 < tw; x += 8) {
+                        const uint16x8x2_t cur = vld2q_u16(src + 2 * x), l = vld2q_u16(src + 2 * x - 2);
+                        const uint16x8x2_t uu = vld2q_u16(up + 2 * x), ul = vld2q_u16(up + 2 * x - 2), ur = vld2q_u16(up + 2 * x + 2);
+                        for (int c = 0; c < 2; ++c) {
+                            const uint32x4_t sl = vaddq_u32(vaddq_u32(vaddl_u16(vget_low_u16(l.val[c]), vget_low_u16(uu.val[c])),
+                                                                      vaddl_u16(vget_low_u16(ul.val[c]), vget_low_u16(ur.val[c]))), two);
+                            const uint32x4_t sh = vaddq_u32(vaddq_u32(vaddl_high_u16(l.val[c], uu.val[c]), vaddl_high_u16(ul.val[c], ur.val[c])), two);
+                            vst1q_u32(out32[c] + x, zzw(vget_low_u16(cur.val[c]), vshrn_n_u32(sl, 2)));
+                            vst1q_u32(out32[c] + x + 4, zzw(vget_high_u16(cur.val[c]), vshrn_n_u32(sh, 2)));
+                        }
+                    }
+                    for (; x < tw; ++x)
+                        for (int px = 0; px < 2; ++px) {
+                            const int32_t U = at(up, x, px);
+                            const int32_t pred = (at(src, x - 1, px) + U + at(up, x - 1, px) + (x + 1 < tw ? at(up, x + 1, px) : U) + 2) >> 2;
+                            out32[px][x] = zz32(at(src, x, px) - pred);
+                        }
+                    pforRow(lb, nw, w32.data(), tw, j.d->pfor);
+                    pforRow(lb, nw, w32b.data(), tw, j.d->pfor);
+                    uint16x8_t vmx = vdupq_n_u16(mx);
+                    uint32_t i = 0;
+                    for (; i + 8 <= 2 * tw; i += 8) vmx = vmaxq_u16(vmx, vld1q_u16(src + i));
+                    mx = vmaxvq_u16(vmx);
+                    for (; i < 2 * tw; ++i) mx = std::max(mx, src[i]);
+                    continue;
+                }
+#endif
                 for (int px = 0; px < 2; ++px) {
                     for (uint32_t x = 0; x < tw; ++x) {
                         int32_t pred;
@@ -946,6 +1029,58 @@ void putSteps(std::vector<uint8_t>& o, const FrameDesc& d) {  // SPEC 3.11
     }
 }
 
+// Workers kept between frames, as in the decoder: starting and joining threads
+// costs about half a millisecond per thread on phones, and a new thread starts
+// on a slow core. One frame uses the pool at a time; a frame that finds it busy
+// (recorders encode from several threads) starts its own threads as before.
+// Never destroyed: workers sleep until the process ends.
+class Pool {
+public:
+    static constexpr unsigned kMax = 16;
+    static Pool& get() { static Pool* pool = new Pool; return *pool; }
+    // Runs task(ctx, id) for id = 0..n-1 at once, id 0 on the calling thread.
+    // Returns false, running nothing, when the pool is busy or n is too large.
+    bool run(unsigned n, void (*task)(void*, unsigned), void* ctx) {
+        if (n < 2 || n > kMax) return false;
+        std::unique_lock job(job_, std::try_to_lock);
+        if (!job) return false;
+        {
+            std::lock_guard lock(m_);
+            try {
+                for (; started_ < n - 1; ++started_) std::thread([this, id = started_ + 1] { loop(id); }).detach();
+            } catch (...) {
+                return false;
+            }
+            task_ = task; ctx_ = ctx; active_ = n; pending_ = n - 1; ++generation_;
+        }
+        wake_.notify_all();
+        task(ctx, 0);
+        std::unique_lock lock(m_);
+        done_.wait(lock, [this] { return pending_ == 0; });
+        return true;
+    }
+private:
+    void loop(unsigned id) {
+        uint64_t seen = 0;
+        std::unique_lock lock(m_);
+        for (;;) {
+            wake_.wait(lock, [&] { return generation_ != seen; });
+            seen = generation_;
+            if (id >= active_) continue;
+            lock.unlock();
+            task_(ctx_, id);
+            lock.lock();
+            if (--pending_ == 0) done_.notify_one();
+        }
+    }
+    std::mutex job_, m_;
+    std::condition_variable wake_, done_;
+    void (*task_)(void*, unsigned) = nullptr;
+    void* ctx_ = nullptr;
+    unsigned started_ = 0, active_ = 0, pending_ = 0;
+    uint64_t generation_ = 0;
+};
+
 // Encodes all tiles; `emit(header, tiles)` assembles the payload.
 template <typename Emit>
 void encodeTiles(const uint16_t* raw, size_t stride, const FrameDesc& d, unsigned threads, Emit&& emit) {
@@ -988,7 +1123,9 @@ void encodeTiles(const uint16_t* raw, size_t stride, const FrameDesc& d, unsigne
     std::vector<uint32_t> bandCrc(tilesY);
     std::vector<uint16_t> maxSample(threads ? threads : 1, 0);
     std::atomic<uint32_t> next{0};
-    auto worker = [&](unsigned id) {
+    std::exception_ptr error;
+    std::mutex errorLock;
+    auto work = [&](unsigned id) {
         thread_local Workspace ws;
         auto& planes = ws.planes;
         auto& u = ws.u;
@@ -1009,12 +1146,22 @@ void encodeTiles(const uint16_t* raw, size_t stride, const FrameDesc& d, unsigne
                        planes, u, sums, scratch, tiles[t], maxSample[id]);
         }
     };
+    // A failing tile stops the other workers and is rethrown on the caller.
+    auto worker = [&](unsigned id) {
+        try { work(id); }
+        catch (...) { std::lock_guard lock(errorLock); if (!error) error = std::current_exception(); next = tilesY + count; }
+    };
     threads = std::clamp(threads, 1u, count);
     maxSample.assign(threads, 0);
-    std::vector<std::thread> pool;
-    for (unsigned i = 1; i < threads; ++i) pool.emplace_back(worker, i);
-    worker(0);
-    for (auto& t : pool) t.join();
+    if (threads == 1) {
+        worker(0);
+    } else if (!Pool::get().run(threads, [](void* w, unsigned id) { (*static_cast<decltype(worker)*>(w))(id); }, &worker)) {
+        std::vector<std::thread> pool;
+        for (unsigned i = 1; i < threads; ++i) pool.emplace_back(worker, i);
+        worker(0);
+        for (auto& t : pool) t.join();
+    }
+    if (error) std::rethrow_exception(error);
 
     if (*std::max_element(maxSample.begin(), maxSample.end()) >= (1u << d.bitDepth))
         throw std::invalid_argument("craw::encodeFrame: sample exceeds bit depth");

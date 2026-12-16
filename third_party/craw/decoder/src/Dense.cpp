@@ -16,6 +16,14 @@
 #define CRAW_DENSE_NEON 1
 #endif
 
+#if defined(_MSC_VER)
+#define CRAW_ALWAYS_INLINE __forceinline
+#define CRAW_NOINLINE __declspec(noinline)
+#else
+#define CRAW_ALWAYS_INLINE inline __attribute__((always_inline))
+#define CRAW_NOINLINE __attribute__((noinline))
+#endif
+
 namespace craw::detail {
 namespace {
 
@@ -51,15 +59,17 @@ struct Bits {
     const uint8_t* base;
     size_t bytes;
 
-    uint64_t window(uint64_t pos) const {  // at least 57 valid bits
+    CRAW_ALWAYS_INLINE uint64_t window(uint64_t pos) const {  // at least 57 valid bits
         const size_t at = size_t(pos >> 3);
-        uint64_t w = 0;
-        if (std::endian::native == std::endian::little && at + 8 <= bytes) [[likely]] {
-            std::memcpy(&w, base + at, 8);
-        } else {
-            for (size_t i = at; i < bytes && i < at + 8; ++i) w |= uint64_t{base[i]} << (8 * (i - at));
-        }
+        uint64_t w;
+        if (std::endian::native == std::endian::little && at + 8 <= bytes) [[likely]] std::memcpy(&w, base + at, 8);
+        else w = tail(at);
         return w >> (pos & 7);
+    }
+    CRAW_NOINLINE uint64_t tail(size_t at) const {  // the last bytes, or a big-endian host
+        uint64_t w = 0;
+        for (size_t i = at; i < bytes && i < at + 8; ++i) w |= uint64_t{base[i]} << (8 * (i - at));
+        return w;
     }
 };
 
@@ -74,8 +84,15 @@ inline uint32_t next(const Bits& b, uint64_t& pos, int k) {
     return uint32_t(w >> (kLimit + 1)) & 0xFFFF;
 }
 
+// Takes and returns the position by value, so that the caller's stays in a register.
+CRAW_NOINLINE uint64_t next4Slow(const Bits& b, uint64_t pos, const uint8_t* k, uint16_t* u) {
+    for (int i = 0; i < 4; ++i) u[i] = uint16_t(next(b, pos, k[i]));
+    return pos;
+}
+
 // Four codes from one window; codes that do not fit are read one by one.
-inline void next4(const Bits& b, uint64_t& pos, const uint8_t* k, uint16_t* u) {
+// Inlined: readRow keeps the four stream positions in registers.
+CRAW_ALWAYS_INLINE void next4(const Bits& b, uint64_t& pos, const uint8_t* k, uint16_t* u) {
     uint64_t w = b.window(pos);
     uint32_t used = 0;
     for (int i = 0; i < 4; ++i) {
@@ -93,7 +110,7 @@ inline void next4(const Bits& b, uint64_t& pos, const uint8_t* k, uint16_t* u) {
         pos += used;
         return;
     }
-    for (int i = 0; i < 4; ++i) u[i] = uint16_t(next(b, pos, k[i]));
+    pos = next4Slow(b, pos, k, u);
 }
 
 inline int riceK(uint32_t s) { return std::min(int(std::bit_width(((3 * s + 12) >> 4) | 1)) - 1, 11); }
@@ -229,36 +246,63 @@ Chain planeRow(Scratch& sc, int plane, int cfa, int bitDepth, uint32_t y, uint32
     return {cur, base, up, w[0], w[4]};
 }
 
+// Left-to-right pass of four rows at up to 14 bits. The tap on v[x-2] and the
+// row's own base are summed a step early, so only one multiply-add and the
+// shift/mask sit on each chain's loop-carried path. BD > 0 makes the mask a
+// constant (one bit-field extract); BD = 0 takes it at run time.
+template <int BD>
+void runChains14(const Chain (&c)[4], uint32_t mask, uint32_t tw) {
+    if constexpr (BD > 0) mask = (1u << BD) - 1;
+    uint16_t *o0 = c[0].out, *o1 = c[1].out, *o2 = c[2].out, *o3 = c[3].out;
+    const int32_t *b0 = c[0].base, *b1 = c[1].base, *b2 = c[2].base, *b3 = c[3].base;
+    const int32_t a0 = c[0].w0, a1 = c[1].w0, a2 = c[2].w0, a3 = c[3].w0;
+    const int32_t z0 = c[0].w1, z1 = c[1].w1, z2 = c[2].w1, z3 = c[3].w1;
+    int32_t l0 = o0[0], l1 = o1[0], l2 = o2[0], l3 = o3[0];
+    // base has slack: reading base[tw] at the last step is harmless.
+    int32_t p0 = b0[1] + z0 * l0, p1 = b1[1] + z1 * l1, p2 = b2[1] + z2 * l2, p3 = b3[1] + z3 * l3;
+    for (uint32_t x = 1; x < tw; ++x) {
+        const int32_t v0 = int32_t(uint32_t((p0 + a0 * l0) >> 6) & mask);
+        const int32_t v1 = int32_t(uint32_t((p1 + a1 * l1) >> 6) & mask);
+        const int32_t v2 = int32_t(uint32_t((p2 + a2 * l2) >> 6) & mask);
+        const int32_t v3 = int32_t(uint32_t((p3 + a3 * l3) >> 6) & mask);
+        p0 = b0[x + 1] + z0 * l0;
+        p1 = b1[x + 1] + z1 * l1;
+        p2 = b2[x + 1] + z2 * l2;
+        p3 = b3[x + 1] + z3 * l3;
+        o0[x] = uint16_t(l0 = v0);
+        o1[x] = uint16_t(l1 = v1);
+        o2[x] = uint16_t(l2 = v2);
+        o3[x] = uint16_t(l3 = v3);
+    }
+}
+
 // Runs the left-to-right pass of up to four rows of different planes at once:
 // each is a serial dependency chain, so they overlap in the pipeline.
 void runChains(const Chain (&c)[4], int bitDepth, uint32_t tw) {
     const uint32_t mask = (1u << bitDepth) - 1;
+    switch (bitDepth) {
+        case 10: return runChains14<10>(c, mask, tw);
+        case 12: return runChains14<12>(c, mask, tw);
+        case 14: return runChains14<14>(c, mask, tw);
+        default:
+            if (bitDepth <= 14) return runChains14<0>(c, mask, tw);
+    }
     uint32_t l[4], m[4];
     for (int i = 0; i < 4; ++i) l[i] = m[i] = c[i].out[0];
-    if (bitDepth <= 14) {
-        uint32_t l0 = l[0], l1 = l[1], l2 = l[2], l3 = l[3], m0 = l0, m1 = l1, m2 = l2, m3 = l3;
-        const Chain c0 = c[0], c1 = c[1], c2 = c[2], c3 = c[3];
-        auto step = [mask](const Chain& k, uint32_t x, uint32_t& left, uint32_t& left2) {
-            const int32_t s = k.base[x] + k.w1 * int32_t(left2) + k.w0 * int32_t(left);
-            left2 = left;
-            k.out[x] = uint16_t(left = uint32_t(s >> 6) & mask);
-        };
-        for (uint32_t x = 1; x < tw; ++x) {
-            step(c0, x, l0, m0);
-            step(c1, x, l1, m1);
-            step(c2, x, l2, m2);
-            step(c3, x, l3, m3);
-        }
-        return;
+    // 15/16 bits: differences are taken modulo 2^16. The four chains are
+    // independent: step them together so their latencies overlap.
+    auto run = [mask](const Chain& k, uint32_t x, uint32_t& left, uint32_t& left2) {
+        const int32_t s = k.up ? k.w0 * wrap(uint16_t(left), k.up[x]) + k.w1 * wrap(uint16_t(left2), k.up[x])
+                               : k.w0 * int32_t(left);
+        left2 = left;
+        k.out[x] = uint16_t(left = uint32_t((k.base[x] + s) >> 6) & mask);
+    };
+    for (uint32_t x = 1; x < tw; ++x) {
+        run(c[0], x, l[0], m[0]);
+        run(c[1], x, l[1], m[1]);
+        run(c[2], x, l[2], m[2]);
+        run(c[3], x, l[3], m[3]);
     }
-    for (int i = 0; i < 4; ++i)  // 15/16 bits: differences are taken modulo 2^16
-        for (uint32_t x = 1; x < tw; ++x) {
-            const Chain& k = c[i];
-            const int32_t s = k.up ? k.w0 * wrap(uint16_t(l[i]), k.up[x]) + k.w1 * wrap(uint16_t(m[i]), k.up[x])
-                                   : k.w0 * int32_t(l[i]);
-            m[i] = l[i];
-            k.out[x] = uint16_t(l[i] = uint32_t((k.base[x] + s) >> 6) & mask);
-        }
 }
 
 void padRow(Grid& g, uint32_t y, uint32_t tw, uint32_t th) {
@@ -283,7 +327,17 @@ void surroundGreen(Scratch& sc, int plane, int cfa, uint32_t y, uint32_t tw) {
             else n[2 * i + 1] = sc.sample[i].at(ptrdiff_t(y) + ((at >> 1) ? -1 : 1));
         }
         uint16_t* out = sc.green[plane - 2].at(y);
-        for (uint32_t x = 0; x < tw; ++x)
+        uint32_t x = 0;
+#ifdef CRAW_DENSE_NEON
+        for (; x < tw; x += 8) {  // rows have slack
+            const uint16x8_t a = vld1q_u16(n[0] + x), b = vld1q_u16(n[1] + x);
+            const uint16x8_t c = vld1q_u16(n[2] + x), d = vld1q_u16(n[3] + x);
+            const uint32x4_t lo = vaddq_u32(vaddl_u16(vget_low_u16(a), vget_low_u16(b)), vaddl_u16(vget_low_u16(c), vget_low_u16(d)));
+            const uint32x4_t hi = vaddq_u32(vaddl_high_u16(a, b), vaddl_high_u16(c, d));
+            vst1q_u16(out + x, vcombine_u16(vrshrn_n_u32(lo, 1), vrshrn_n_u32(hi, 1)));
+        }
+#endif
+        for (; x < tw; ++x)
             out[x] = uint16_t((uint32_t{n[0][x]} + n[1][x] + n[2][x] + n[3][x] + 1) >> 1);
     }
 }
@@ -375,7 +429,11 @@ const char* denseDecodeTile(const uint8_t* d, size_t len, int bitDepth, int cfa,
         for (int py = 0; py < 2; ++py) {
             uint16_t* dst = out + (2 * size_t{y} + py) * stride;
             const uint16_t *a = cell[2 * py], *b = cell[2 * py + 1];
-            for (uint32_t x = 0; x < tw; ++x) {
+            uint32_t x = 0;
+#ifdef CRAW_DENSE_NEON
+            for (; x + 8 <= tw; x += 8) vst2q_u16(dst + 2 * x, (uint16x8x2_t{{vld1q_u16(a + x), vld1q_u16(b + x)}}));
+#endif
+            for (; x < tw; ++x) {
                 dst[2 * x] = a[x];
                 dst[2 * x + 1] = b[x];
             }

@@ -3,8 +3,10 @@
 
 #include "Crc32c.h"
 
+#include <algorithm>
 #include <cstring>
 #include <stdexcept>
+#include <utility>
 
 namespace craw {
 namespace {
@@ -203,6 +205,31 @@ void Writer::close() {
     const bool closed = std::fclose(f_) == 0;
     f_ = nullptr;
     if (!ok || !closed) throw std::runtime_error("craw::Writer: close failed");
+}
+
+std::string hotPixelsJson(const uint32_t* xy, size_t count) {
+    std::vector<std::pair<uint32_t, uint32_t>> p;  // (y, x): row-major order
+    p.reserve(count);
+    for (size_t i = 0; xy && i < count; ++i) p.emplace_back(xy[2 * i + 1], xy[2 * i]);
+    std::sort(p.begin(), p.end());
+    p.erase(std::unique(p.begin(), p.end()), p.end());
+    std::string out = "[";
+    for (const auto& [y, x] : p) {
+        if (out.size() > 1) out += ',';
+        out += '[' + std::to_string(x) + ',' + std::to_string(y) + ']';
+    }
+    return out + ']';
+}
+
+std::string jsonWithMember(std::string_view json, std::string_view key, std::string_view value) {
+    std::string out(json);
+    const size_t open = out.find_first_not_of(" \t\r\n"), close = out.find_last_not_of(" \t\r\n");
+    if (value.empty() || open == std::string::npos || out[open] != '{' || out[close] != '}') return out;
+    const std::string quoted = '"' + std::string(key) + '"';
+    if (out.find(quoted) != std::string::npos) return out;
+    const bool empty = out.find_first_not_of(" \t\r\n", open + 1) == close;
+    out.insert(close, (empty ? "" : ",") + quoted + ':' + std::string(value));
+    return out;
 }
 
 }  // namespace craw

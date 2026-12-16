@@ -5,7 +5,7 @@
 # (Apache-2.0) into third_party/craw. Run after updating the sibling repos.
 #   tools/video/sync_craw.sh [encoder-repo] [decoder-repo]
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 ENC="${1:-$HOME/CinematicRAWStudio-Encoder}"
 DEC="${2:-$HOME/CinematicRAWStudio-Decoder}"
 DST=third_party/craw
