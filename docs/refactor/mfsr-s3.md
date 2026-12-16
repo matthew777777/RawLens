@@ -21,7 +21,7 @@ In the threshold op, R = 0 where hf and the tile's strength is s1 (M > Mt,
 op 6), before the 5x5 minimum (the paper's morphology). The paper gives no
 numbers: rho = 0.1, K = 16 (RobustnessParams.s3Rho/s3K, default on).
 
-## Evidence (tools/sr-pipeline/parity/s3)
+## Evidence (tools/merge/sr-pipeline/parity/s3)
 - Synthetic grating chart (periods 2.1-3 px, zone plate, edges; 8-frame
   shifted burst with Poisson-Gaussian noise): without S.3 the gratings
   break into tile-shaped blocks of different phase (paper Fig. 27); with

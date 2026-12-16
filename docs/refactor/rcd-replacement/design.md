@@ -143,7 +143,7 @@ reduce sample bytes. FP16 and output fusion remain later numerical gates.
 
 ## Packing/scheduling experiment and internal app route
 
-Generators in tools/photo-rcd/build_variants.py derive only from baseline.comp.
+Generators in tools/demosaic/photo-rcd/build_variants.py derive only from baseline.comp.
 Packed input cell=(x/2,y/2), lane=(y&1)*2+(x&1), pitch=ceil(width/2).
 All four samples retain FP32; incomplete odd cells have zero unused lanes.
 Packing has its own dispatch/barrier and its cost is included in timing.

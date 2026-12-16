@@ -9,7 +9,7 @@ import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 
-/** Opt-in integration fixture; see tools/hdrplus-auto/README.md. Uses the
+/** Opt-in integration fixture; see tools/merge/hdrplus-auto/README.md. Uses the
  * production estimator, fallback meter and selector, not a Python reimplementation. */
 class HdrPlusLocalBurstTest {
     @Test fun evaluateDecodedLocalBursts() {

@@ -1,6 +1,6 @@
 {
  "version": 1,
- "source": "tools/lapis-profile 200 MP Bayer readout (force mode 11, CBN4 resource route, metastore full-RAW v6)",
+ "source": "tools/device/lapis-profile 200 MP Bayer readout (force mode 11, CBN4 resource route, metastore full-RAW v6)",
  "libraries": [
   {
    "path": "/vendor/lib64/mt6878/libmtkcam_metastore.so",

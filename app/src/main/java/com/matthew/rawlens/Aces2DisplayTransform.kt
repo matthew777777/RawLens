@@ -7,7 +7,7 @@ import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.sign
 
-/** ACES 2.0, 100 nit SDR output, baked using OpenColorIO (see tools/aces2).
+/** ACES 2.0, 100 nit SDR output, baked using OpenColorIO (see tools/color/aces2).
  * Signed log AP1 LUT: -0.255 .. 16777.215, 65 cubed, encoded RGB8 nodes.
  * This is a LUT approximation of the complete perceptual output transform.
  */

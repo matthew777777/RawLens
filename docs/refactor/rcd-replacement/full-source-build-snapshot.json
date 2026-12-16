@@ -16,6 +16,6 @@
     "app/src/main/java/com/matthew/rawlens/PhotoRcdWriterProbe.kt": "84cdd1734dcf834c714d45cc096f83e03abeb4d987635a73d0f22f81d30c5000",
     "app/src/main/java/com/matthew/rawlens/EncodedVideoRecorder.kt": "edb81b454a10132a752c85a91c38738af04ef155c1443ec5884e5eb96f77ae07",
     "app/src/androidTest/java/com/matthew/rawlens/PhotoRcdCorrectnessDeviceTest.kt": "1096cd18f0341e0c2bd3c16df94239a1be2b1fcb5c235122696aa32c37a79a42",
-    "tools/photo-rcd/requirements_input_shaders.py": "72e959987605a7559c618245799d134b219fd909dade88e9daa3365d856cde55"
+    "tools/demosaic/photo-rcd/requirements_input_shaders.py": "72e959987605a7559c618245799d134b219fd909dade88e9daa3365d856cde55"
   }
 }

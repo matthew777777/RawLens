@@ -45,7 +45,7 @@ object VulkanHub {
         val stream = VulkanHub::class.java.getResourceAsStream(resource)
             ?: throw UnsatisfiedLinkError(
                 "srvulkan: $resource missing from the classpath " +
-                    "(build tools/sr-vulkan/src/main/cpp with cmake, then pass -Dsrvulkan.lib=<path>)"
+                    "(build tools/merge/sr-vulkan/src/main/cpp with cmake, then pass -Dsrvulkan.lib=<path>)"
             )
         val tmp = File.createTempFile("libsrvulkan-", "-$file").apply { deleteOnExit() }
         stream.use { input -> tmp.outputStream().use { input.copyTo(it) } }

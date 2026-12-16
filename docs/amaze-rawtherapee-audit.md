@@ -65,7 +65,7 @@ all GPU executions are correct.
 
 ## Verification
 
-- `python3 tools/verify_amaze_scalar.py` — passed. Extracts and executes actual
+- `python3 tools/demosaic/verify_amaze_scalar.py` — passed. Extracts and executes actual
   production GLSL scalar snippets as C++: edge/corner coordinates, parity-safe
   small-image reflection, and each clipping trigger plus the unclipped branch.
   It does not compile a GLES shader or execute the full algorithm.
@@ -100,10 +100,10 @@ algorithm differences by allowing a large tolerance.
 
 ## Ordered GLES reference parity — 2026-09-12
 
-`tools/generate_amaze_gles_reference.py` generates
+`tools/demosaic/generate_amaze_gles_reference.py` generates
 `app/src/main/assets/shaders/amaze/ordered_reference.glsl`: the pinned scalar
 body, serial tile order, per-tile buffers, `precise` everywhere. The host oracle
-(`tools/build_amaze_reference.py` + `tools/amaze_reference_host.cpp`, same
+(`tools/demosaic/build_amaze_reference.py` + `tools/demosaic/amaze_reference_host.cpp`, same
 pinned source, checksum-pinned) produces the 24 fixtures in
 `app/src/androidTest/assets/amaze_reference.bin` (4 Bayer phases x 64x66,
 130x134, 258x262 scenes). `/tmp/host_verify_ordered.py` (throwaway probe, not
@@ -136,7 +136,7 @@ Mobile-GPU accommodations (exact on x86, required on Mali-class dividers):
   edge tiles, which read previous-tile leftovers past their fresh range.
 
 2026-09-12, measured on 25080RABDG (Mali-G615 MC2, GLES 3.2 r44p1):
-- An FP sweep (65536 operand triples; `tools/fp_sweep.py` reproduces the
+- An FP sweep (65536 operand triples; `tools/gpu/fp_sweep.py` reproduces the
   host references) showed Mali `+,-,*,fma` bit-exact vs host, but `/` wrong
   on ~20% of inputs (usually 1 ulp; reciprocal-path flush on
   subnormal/overflow scales) and `sqrt`/`inversesqrt` wrong on ~19%.
@@ -151,5 +151,5 @@ Mobile-GPU accommodations (exact on x86, required on Mali-class dividers):
   CFA, denoise off: **~2.1-2.4 s/frame** end-to-end (prepareCpu ~40 ms,
   submitCpu ~50 ms, GPU ~2.0-2.3 s). Photo-develop rate, not viewfinder
   rate; the oracle shader's serial 1-wide dispatch is parity-only tooling,
-  not a performance path. Temp probe files removed; `tools/fp_sweep.py`
+  not a performance path. Temp probe files removed; `tools/gpu/fp_sweep.py`
   kept as the divider-characterization harness.

@@ -33,7 +33,7 @@ layout(push_constant) uniform Params {
 // 95-code black pedestal. Anchors: 0 -> 95, 0.01125 -> ~171.21,
 // 18% gray -> 420, 90% white -> ~597.9. The toe meets the log branch
 // at the cut, so the curve is continuous. CPU golden is VfVideoGrade.sonySlog3.
-// BEGIN generated Sony gamut (tools/generate_sgamut3_cine.py)
+// BEGIN generated Sony gamut (tools/video/generate_sgamut3_cine.py)
 vec3 srgbToSgamut3Cine(vec3 v) {
     return vec3(dot(v, vec3(0.6456794776, 0.2591145470, 0.0952059754)),
         dot(v, vec3(0.0875299915, 0.7596995626, 0.1527704459)),

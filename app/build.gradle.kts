@@ -110,7 +110,7 @@ abstract class CompileSrpShaders : DefaultTask() {
 // Use the pinned Android NDK's compiler: a fresh checkout needs neither
 // a desktop Vulkan SDK nor precompiled files in the host proof build tree.
 val compileSrpShaders = tasks.register<CompileSrpShaders>("compileSrpShaders") {
-    shaderDirectory.set(rootProject.layout.projectDirectory.dir("tools/sr-pipeline/src/main/cpp/shaders"))
+    shaderDirectory.set(rootProject.layout.projectDirectory.dir("tools/merge/sr-pipeline/src/main/cpp/shaders"))
     val host = when {
         System.getProperty("os.name").startsWith("Mac", ignoreCase = true) -> "darwin-x86_64"
         System.getProperty("os.name").startsWith("Windows", ignoreCase = true) -> "windows-x86_64"
@@ -149,20 +149,20 @@ abstract class CompilePhotoRcdShader : DefaultTask() {
     }
 }
 val compilePhotoRcdShader = tasks.register<CompilePhotoRcdShader>("compilePhotoRcdShader") {
-    source.set(rootProject.layout.projectDirectory.file("tools/photo-rcd/baseline.comp"))
-    upstreamLicense.set(rootProject.layout.projectDirectory.file("tools/photo-rcd/upstream/RawTherapee/LICENSE"))
-    notice.set(rootProject.layout.projectDirectory.file("tools/photo-rcd/NOTICE.txt"))
-    generators.from("${rootProject.projectDir}/tools/photo-rcd/write_app_shaders.py",
-        "${rootProject.projectDir}/tools/photo-rcd/build_variants.py",
-        "${rootProject.projectDir}/tools/photo-rcd/requirements_input_shaders.py",
-        "${rootProject.projectDir}/tools/photo-rcd/tile_local.py",
-        "${rootProject.projectDir}/tools/photo-rcd/frame_global/generate.py",
-        "${rootProject.projectDir}/tools/photo-rcd/frame_global/unroll.py",
-        "${rootProject.projectDir}/tools/photo-rcd/frame_global/rcd_frame_walk.comp.in",
-        "${rootProject.projectDir}/tools/photo-rcd/raw_cell_pack.comp",
-        "${rootProject.projectDir}/tools/photo-rcd/build_oracle.py",
-        "${rootProject.projectDir}/tools/photo-rcd/prepare_recording_candidate.py",
-        "${rootProject.projectDir}/tools/rcd-baseline/fast-20261026/vf_rcd_measured_200ms.comp")
+    source.set(rootProject.layout.projectDirectory.file("tools/demosaic/photo-rcd/baseline.comp"))
+    upstreamLicense.set(rootProject.layout.projectDirectory.file("tools/demosaic/photo-rcd/upstream/RawTherapee/LICENSE"))
+    notice.set(rootProject.layout.projectDirectory.file("tools/demosaic/photo-rcd/NOTICE.txt"))
+    generators.from("${rootProject.projectDir}/tools/demosaic/photo-rcd/write_app_shaders.py",
+        "${rootProject.projectDir}/tools/demosaic/photo-rcd/build_variants.py",
+        "${rootProject.projectDir}/tools/demosaic/photo-rcd/requirements_input_shaders.py",
+        "${rootProject.projectDir}/tools/demosaic/photo-rcd/tile_local.py",
+        "${rootProject.projectDir}/tools/demosaic/photo-rcd/frame_global/generate.py",
+        "${rootProject.projectDir}/tools/demosaic/photo-rcd/frame_global/unroll.py",
+        "${rootProject.projectDir}/tools/demosaic/photo-rcd/frame_global/rcd_frame_walk.comp.in",
+        "${rootProject.projectDir}/tools/demosaic/photo-rcd/raw_cell_pack.comp",
+        "${rootProject.projectDir}/tools/demosaic/photo-rcd/build_oracle.py",
+        "${rootProject.projectDir}/tools/demosaic/photo-rcd/prepare_recording_candidate.py",
+        "${rootProject.projectDir}/tools/demosaic/rcd-baseline/fast-20261026/vf_rcd_measured_200ms.comp")
     compiler.set(compileSrpShaders.flatMap { it.compiler })
     outputDirectory.set(layout.buildDirectory.dir("generated/photo-rcd-assets"))
 }
@@ -618,7 +618,7 @@ tasks.matching { it.name == "preGithubReleaseBuild" || it.name == "preFdroidRele
 dependencies {
     implementation("com.google.android.material:material:1.14.0")
     // Unified SR pipeline (Kotlin stages + SrpBridge JNI facade, single
-    // truth with tools/sr-pipeline; its native half builds as
+    // truth with tools/merge/sr-pipeline; its native half builds as
     // libsrpipeline.so from the same sources via app CMake).
     implementation(project(":tools:sr-pipeline"))
     implementation("androidx.media3:media3-muxer:1.10.0")
@@ -693,7 +693,7 @@ configurations.all {
 }
 
 // Host librawLensDng for JVM unit tests (built by :app:buildDngNativeHost
-// via tools/build_dng_native.sh; tests receive it through the
+// via tools/dng/build_dng_native.sh; tests receive it through the
 // rawlens.dnglib system property above when the file exists). The script
 // compiles the pinned TinyDNG sources plus the JNI bridge for the host.
 val hostOsName = System.getProperty("os.name").lowercase()
@@ -725,7 +725,7 @@ tasks.register<Exec>("buildDngNativeHost") {
         else -> "linux"
     }
     commandLine(
-        "bash", rootDir.resolve("tools/build_dng_native.sh").absolutePath,
+        "bash", rootDir.resolve("tools/dng/build_dng_native.sh").absolutePath,
         dngTestLibFile.get().asFile.absolutePath,
         "$javaHome/include", "$javaHome/include/$plat"
     )

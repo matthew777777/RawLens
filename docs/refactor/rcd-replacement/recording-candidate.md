@@ -41,7 +41,7 @@ An elevated `adb devices -l` returned no devices during this preparation.
 Consequently there is no new phone timing, recording or Android correctness pass.
 
 The preserved source is
-`tools/rcd-baseline/fast-20261026/vf_rcd_measured_200ms.comp`, SHA-256
+`tools/demosaic/rcd-baseline/fast-20261026/vf_rcd_measured_200ms.comp`, SHA-256
 `79c7896d38d2d91d3034b7c94731475a27692d4f03d7ddc10b72153c20b015d8`.
 Its README reports 200.7 ms at 4080×2294 on Xiaomi 25080RABDG/Mali-G615 MC2,
 four stages 55.1/41.9/53.2/50.4 ms. That is historical demosaic evidence,
@@ -60,7 +60,7 @@ binary was disassembled or used as an oracle.
 
 ## Prepared adaptation
 
-`tools/photo-rcd/prepare_recording_candidate.py` checks the preserved source hash,
+`tools/demosaic/photo-rcd/prepare_recording_candidate.py` checks the preserved source hash,
 then emits a separately named Vulkan candidate and compiler/hash manifest.
 It retains reconstruction expressions and epsilon constants. Explicit changes:
 
@@ -85,7 +85,7 @@ outside application assets and cannot silently ship as the default backend.
 Reproduce compilation and SPIR-V validation:
 
 ```sh
-python3 tools/photo-rcd/prepare_recording_candidate.py \
+python3 tools/demosaic/photo-rcd/prepare_recording_candidate.py \
   --out /tmp/rawlens-200ms-recording-candidate
 ```
 

@@ -36,7 +36,7 @@ old packed expected pixels, disassembly, median or ratio-grid design. Prior
 exposure is acknowledged; this is an attributed public-source port with a
 requirements-derived layout, not a strict clean-room claim.
 
-The executable specification is `tools/photo-rcd/requirements_layout.py`.
+The executable specification is `tools/demosaic/photo-rcd/requirements_layout.py`.
 Its report is requirements-layout-validation.json. It models input/guide
 addressing and ownership only, not interpolation accuracy or GPU speed.
 

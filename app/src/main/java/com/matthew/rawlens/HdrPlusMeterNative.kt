@@ -11,7 +11,7 @@ import java.nio.ByteOrder
  *
  * One call meters a frame pair: stride-16 ratio/MAD/texture maps and
  * the hot fraction — bitwise identical to [HdrPlusMotionMeter] (host
- * gate in tools/halide) — plus full-res dense MAD/texture maps per
+ * gate in tools/gpu/halide) — plus full-res dense MAD/texture maps per
  * 32px cell, which Kotlin cannot afford (hundreds of ms per burst)
  * and which catch the sub-sample jitter that actually ghosts.
  * All buffers are direct (zero-copy); outputs are native-order f64.

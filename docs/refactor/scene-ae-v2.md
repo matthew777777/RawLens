@@ -30,7 +30,7 @@ from a low-key day frame. It guessed with histogram shape plus the SNR gate.
 Every capture carries its absolute exposure (ISO, shutter, f-number), so
 v2 gives the meter the frame's absolute level, EV100.
 
-## Data: synthetic, physically scaled scenes (`tools/scene-ae`)
+## Data: synthetic, physically scaled scenes (`tools/models/scene-ae`)
 
 * `scenes.py`: 20 scene types: sunny, overcast, backlit, snow/beach, low-key
   day, shade portrait, indoor bright/dim/window, dusk, sunset, night street,
@@ -161,7 +161,7 @@ Iteration log, each round found by a test:
 
 ## Real-photo check against the user's own edits (2026-12-08)
 
-`tools/scene-ae`: `eval_all.py` measured 1,538 real captures on the Mac
+`tools/models/scene-ae`: `eval_all.py` measured 1,538 real captures on the Mac
 (Redmi Note 15 Pro, iPhone 11, Pixel 4a, Galaxy S8, HDR+ set, RawLens
 bursts), one frame each. Labels come from the user's darktable work. The
 `.dng.xmp` sidecars (`xmp_labels.py`) list each edit, and darktable-cli

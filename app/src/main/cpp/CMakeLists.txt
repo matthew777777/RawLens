@@ -56,9 +56,9 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(AMAZE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../..")
 set(AMAZE_GENERATED "${CMAKE_CURRENT_BINARY_DIR}/amaze_reference.cpp")
 add_custom_command(OUTPUT "${AMAZE_GENERATED}"
-    COMMAND "${Python3_EXECUTABLE}" "${AMAZE_ROOT}/tools/build_amaze_reference.py"
+    COMMAND "${Python3_EXECUTABLE}" "${AMAZE_ROOT}/tools/demosaic/build_amaze_reference.py"
         "${AMAZE_ROOT}/references/RawTherapee/amaze_demosaic_RT.cc" "${AMAZE_GENERATED}"
-    DEPENDS "${AMAZE_ROOT}/tools/build_amaze_reference.py"
+    DEPENDS "${AMAZE_ROOT}/tools/demosaic/build_amaze_reference.py"
         "${AMAZE_ROOT}/references/RawTherapee/amaze_demosaic_RT.cc")
 add_library(rawTherapeeAmaze SHARED "${AMAZE_GENERATED}"
     amaze_reference_api.cpp amaze_reference_jni.cpp)
@@ -76,7 +76,7 @@ target_link_options(rawTherapeeAmaze PRIVATE "-Wl,-z,max-page-size=16384")
 include(FetchContent)
 include(ExternalProject)
 set(LIBJPEG_TURBO_VERSION "3.2.0")
-# Source releases (tools/make_source_release.sh) carry the pinned tarball in
+# Source releases (tools/release/make_source_release.sh) carry the pinned tarball in
 # third_party/libjpeg-turbo/, so the complete corresponding source builds
 # offline. Same SHA-256 either way.
 set(_rawlens_jpeg_tarball
@@ -257,10 +257,10 @@ if(RAWLENS_ENABLE_JXL AND NOT _rawlens_jxl_src STREQUAL "")
 endif()
 
 # Unified srvulkan compute backend: the SAME sources the desktop build
-# compiles (tools/sr-vulkan/src/main/cpp), referenced by path so the file
+# compiles (tools/merge/sr-vulkan/src/main/cpp), referenced by path so the file
 # is literally shared. Serves the app's VkRawSrProcessor through the
 # com.matthew.rawlens.VulkanHub JNI facade (same package, same symbols).
-set(SRVK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/sr-vulkan/src/main/cpp")
+set(SRVK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/merge/sr-vulkan/src/main/cpp")
 if(EXISTS "${SRVK_DIR}/srvk_compute.cpp")
     add_library(srvulkan SHARED
         "${SRVK_DIR}/srvk_compute.cpp"
@@ -282,7 +282,7 @@ add_library(rawLensNoise SHARED noise/noise_jni.cpp)
 set_target_properties(rawLensNoise PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_link_options(rawLensNoise PRIVATE "-Wl,-z,max-page-size=16384")
 
-# Single-frame RAW-domain denoiser (Vulkan); SPIR-V in assets spirv/rawdn, built by tools/raw-denoise/vulkan/build.sh.
+# Single-frame RAW-domain denoiser (Vulkan); SPIR-V in assets spirv/rawdn, built by tools/models/raw-denoise/vulkan/build.sh.
 find_library(RAWDN_VULKAN_LIB vulkan REQUIRED)
 find_library(RAWDN_LOG_LIB log REQUIRED)
 find_library(RAWDN_ANDROID_LIB android REQUIRED)
@@ -293,9 +293,9 @@ set_target_properties(rawLensRawDn PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUI
 target_link_options(rawLensRawDn PRIVATE "-Wl,-z,max-page-size=16384")
 
 # APV 422-10 video encoder (Vulkan compute, RFC 9924). Encoder library in
-# tools/apv-vk, referenced by path; SPIR-V in assets spirv/apv, built by
-# tools/apv-vk/build_app_spv.sh.
-set(APV_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/apv-vk")
+# tools/video/apv-vk, referenced by path; SPIR-V in assets spirv/apv, built by
+# tools/video/apv-vk/build_app_spv.sh.
+set(APV_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/video/apv-vk")
 add_library(rawLensApv SHARED apv/apv_jni.cpp "${APV_DIR}/apv_encoder.cpp")
 target_include_directories(rawLensApv PRIVATE "${APV_DIR}")
 target_compile_options(rawLensApv PRIVATE -O2 -Wall -Werror=return-type)
@@ -359,20 +359,20 @@ if(TARGET jxl)
     target_link_libraries(tinydng_v3 PUBLIC jxl jxl_threads)
 endif()
 
-# sr-pipeline native backend (tools/sr-pipeline): Vulkan compute context +
+# sr-pipeline native backend (tools/merge/sr-pipeline): Vulkan compute context +
 # merge-accumulate dispatch + unified TinyDNG v3 DNG writer, exposed to
 # Kotlin through SrpBridge. The module builds its own srp_tinydng_v3 static
 # lib from these same vendored sources, so desktop and Android emit
 # identical DNG files.
-add_subdirectory("../../../../tools/sr-pipeline/src/main/cpp" srpipeline)
+add_subdirectory("../../../../tools/merge/sr-pipeline/src/main/cpp" srpipeline)
 
-# LK-SR burst super-resolution = LK-R Lite (tools/lkr-lite, replaced tools/lkr-pipeline on
+# LK-SR burst super-resolution = LK-R Lite (tools/merge/lkr-lite, replaced tools/lkr-pipeline on
 # 2026-11-14): builds liblkrpipeline.so with the same JNI symbols, so LkrBridge is unchanged.
 # Links srpipeline for the shared Vulkan context / DNG I/O.
-add_subdirectory("../../../../tools/lkr-lite/src/main/cpp" lkrlite)
+add_subdirectory("../../../../tools/merge/lkr-lite/src/main/cpp" lkrlite)
 
 # Cinematic RAW Studio (.CRAW) RAW video / burst container (vendored,
-# Apache-2.0; see third_party/craw/SOURCE.md, refresh with tools/sync_craw.sh).
+# Apache-2.0; see third_party/craw/SOURCE.md, refresh with tools/video/sync_craw.sh).
 # Encoder and decoder are separate libraries: they are independent
 # implementations of the spec and share type names.
 set(CRAW_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/craw")
@@ -409,25 +409,25 @@ foreach(craw_lib rawLensCraw rawLensCrawReader)
 endforeach()
 
 # BGU viewfinder spike: JNI bridge to Halide AOT filters. The .a archives are
-# prebuilt per ABI by tools/halide/build_aot.sh and checked in (ncnn precedent).
+# prebuilt per ABI by tools/gpu/halide/build_aot.sh and checked in (ncnn precedent).
 # Source-only builds skip this library; BguSpike/BguFit/BguLook report
 # unavailable and the viewfinder fails over to the legacy engine.
 if(RAWLENS_PREBUILT_NATIVE)
 set(BGU_FILTER_LIB "${CMAKE_CURRENT_SOURCE_DIR}/halide/filters/${ANDROID_ABI}/bgu_spike_downsample.a")
 if(NOT EXISTS "${BGU_FILTER_LIB}")
-    message(FATAL_ERROR "Halide spike filter missing for ${ANDROID_ABI}; run tools/halide/build_aot.sh")
+    message(FATAL_ERROR "Halide spike filter missing for ${ANDROID_ABI}; run tools/gpu/halide/build_aot.sh")
 endif()
 add_library(halide_bgu_spike STATIC IMPORTED GLOBAL)
 set_target_properties(halide_bgu_spike PROPERTIES IMPORTED_LOCATION "${BGU_FILTER_LIB}")
 set(BGU_FIT_LIB "${CMAKE_CURRENT_SOURCE_DIR}/halide/filters/${ANDROID_ABI}/bgu_fit.a")
 if(NOT EXISTS "${BGU_FIT_LIB}")
-    message(FATAL_ERROR "Halide fit filter missing for ${ANDROID_ABI}; run tools/halide/build_aot.sh")
+    message(FATAL_ERROR "Halide fit filter missing for ${ANDROID_ABI}; run tools/gpu/halide/build_aot.sh")
 endif()
 add_library(halide_bgu_fit STATIC IMPORTED GLOBAL)
 set_target_properties(halide_bgu_fit PROPERTIES IMPORTED_LOCATION "${BGU_FIT_LIB}")
 set(BGU_LOOK_LIB "${CMAKE_CURRENT_SOURCE_DIR}/halide/filters/${ANDROID_ABI}/bgu_look.a")
 if(NOT EXISTS "${BGU_LOOK_LIB}")
-    message(FATAL_ERROR "Halide look filter missing for ${ANDROID_ABI}; run tools/halide/build_aot.sh")
+    message(FATAL_ERROR "Halide look filter missing for ${ANDROID_ABI}; run tools/gpu/halide/build_aot.sh")
 endif()
 add_library(halide_bgu_look STATIC IMPORTED GLOBAL)
 set_target_properties(halide_bgu_look PROPERTIES IMPORTED_LOCATION "${BGU_LOOK_LIB}")
@@ -437,7 +437,7 @@ target_link_libraries(rawLensBgu PRIVATE halide_bgu_spike halide_bgu_fit halide_
 target_link_options(rawLensBgu PRIVATE "-Wl,-z,max-page-size=16384")
 else()
 # Source-only builds: same rawLensBgu JNI surface on the portable C++
-# filters (bgu_cpu.cpp, Halide parity: tools/halide/check_bgu_cpu.sh).
+# filters (bgu_cpu.cpp, Halide parity: tools/gpu/halide/check_bgu_cpu.sh).
 add_library(rawLensBgu SHARED bgu_cpu_jni.cpp bgu_cpu.cpp)
 target_include_directories(rawLensBgu PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_options(rawLensBgu PRIVATE -O3)
@@ -452,7 +452,7 @@ endif()
 if(RAWLENS_PREBUILT_NATIVE)
 set(METER_FILTER_LIB "${CMAKE_CURRENT_SOURCE_DIR}/halide/filters/${ANDROID_ABI}/hdrplus_meter.a")
 if(NOT EXISTS "${METER_FILTER_LIB}")
-    message(FATAL_ERROR "Halide meter filter missing for ${ANDROID_ABI}; run tools/halide/build_aot.sh")
+    message(FATAL_ERROR "Halide meter filter missing for ${ANDROID_ABI}; run tools/gpu/halide/build_aot.sh")
 endif()
 add_library(halide_hdrplus_meter STATIC IMPORTED GLOBAL)
 set_target_properties(halide_hdrplus_meter PROPERTIES IMPORTED_LOCATION "${METER_FILTER_LIB}")
@@ -470,7 +470,7 @@ endif()
 if(RAWLENS_PREBUILT_NATIVE)
 set(SCOPE_FILTER_LIB "${CMAKE_CURRENT_SOURCE_DIR}/halide/filters/${ANDROID_ABI}/scope_meter.a")
 if(NOT EXISTS "${SCOPE_FILTER_LIB}")
-    message(FATAL_ERROR "Halide scope filter missing for ${ANDROID_ABI}; run tools/halide/build_aot.sh")
+    message(FATAL_ERROR "Halide scope filter missing for ${ANDROID_ABI}; run tools/gpu/halide/build_aot.sh")
 endif()
 add_library(halide_scope_meter STATIC IMPORTED GLOBAL)
 set_target_properties(halide_scope_meter PROPERTIES IMPORTED_LOCATION "${SCOPE_FILTER_LIB}")
@@ -483,11 +483,11 @@ message(STATUS "rawlens: source-only build, rawLensScopeMeter skipped")
 endif()
 
 # MFSR CPU tile aligner (HalideAligner.kt): PhotonCamera's Halide burst aligner
-# (tools/halide/generators/photon_align, AOT by tools/halide/build_aot.sh
+# (tools/gpu/halide/generators/photon_align, AOT by tools/gpu/halide/build_aot.sh
 # photon_align) + phase recovery. arm64 only; elsewhere MFSR aligns on the GPU.
 if(RAWLENS_PREBUILT_NATIVE AND ANDROID_ABI STREQUAL "arm64-v8a")
 set(PHOTON_ALIGN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/halide/photon_align/arm64-v8a")
-add_library(rawlens_halide_align SHARED "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/halide/burst_alignment_probe.cpp")
+add_library(rawlens_halide_align SHARED "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/gpu/halide/burst_alignment_probe.cpp")
 target_include_directories(rawlens_halide_align PRIVATE "${PHOTON_ALIGN_DIR}")
 target_compile_options(rawlens_halide_align PRIVATE -O3)
 set_target_properties(rawlens_halide_align PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
@@ -559,22 +559,22 @@ set(MHC_GREEN_GENERATED "${CMAKE_CURRENT_BINARY_DIR}/mhc-green")
 file(MAKE_DIRECTORY "${MHC_GREEN_GENERATED}")
 add_custom_command(OUTPUT "${MHC_GREEN_GENERATED}/vf_mhc_green_spv.h"
     COMMAND "${GLSLC}" --target-env=vulkan1.1 -fshader-stage=compute "${MHC_GREEN_SOURCE}" -o "${MHC_GREEN_GENERATED}/vf_mhc_green.spv"
-    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/mhc-highlights/embed_spirv.py" "${MHC_GREEN_GENERATED}/vf_mhc_green.spv" "${MHC_GREEN_GENERATED}/vf_mhc_green_spv.h"
-    DEPENDS "${MHC_GREEN_SOURCE}" "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/mhc-highlights/embed_spirv.py"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/demosaic/mhc-highlights/embed_spirv.py" "${MHC_GREEN_GENERATED}/vf_mhc_green.spv" "${MHC_GREEN_GENERATED}/vf_mhc_green_spv.h"
+    DEPENDS "${MHC_GREEN_SOURCE}" "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/demosaic/mhc-highlights/embed_spirv.py"
     VERBATIM)
 # DualGreen video demosaic prepass (vf_dualgreen.comp), same recipe.
 set(DUALGREEN_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../assets/shaders/vf/vf_dualgreen.comp")
 add_custom_command(OUTPUT "${MHC_GREEN_GENERATED}/vf_dualgreen_spv.h"
     COMMAND "${GLSLC}" --target-env=vulkan1.1 -fshader-stage=compute "${DUALGREEN_SOURCE}" -o "${MHC_GREEN_GENERATED}/vf_dualgreen.spv"
-    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/mhc-highlights/embed_spirv.py" "${MHC_GREEN_GENERATED}/vf_dualgreen.spv" "${MHC_GREEN_GENERATED}/vf_dualgreen_spv.h" kDualGreenSpv
-    DEPENDS "${DUALGREEN_SOURCE}" "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/mhc-highlights/embed_spirv.py"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/demosaic/mhc-highlights/embed_spirv.py" "${MHC_GREEN_GENERATED}/vf_dualgreen.spv" "${MHC_GREEN_GENERATED}/vf_dualgreen_spv.h" kDualGreenSpv
+    DEPENDS "${DUALGREEN_SOURCE}" "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/demosaic/mhc-highlights/embed_spirv.py"
     VERBATIM)
 # DualGreen colour-moire guard area pass (vf_dg_moire.comp), same recipe.
 set(DG_MOIRE_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../assets/shaders/vf/vf_dg_moire.comp")
 add_custom_command(OUTPUT "${MHC_GREEN_GENERATED}/vf_dg_moire_spv.h"
     COMMAND "${GLSLC}" --target-env=vulkan1.1 -fshader-stage=compute "${DG_MOIRE_SOURCE}" -o "${MHC_GREEN_GENERATED}/vf_dg_moire.spv"
-    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/mhc-highlights/embed_spirv.py" "${MHC_GREEN_GENERATED}/vf_dg_moire.spv" "${MHC_GREEN_GENERATED}/vf_dg_moire_spv.h" kDgMoireSpv
-    DEPENDS "${DG_MOIRE_SOURCE}" "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/mhc-highlights/embed_spirv.py"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/demosaic/mhc-highlights/embed_spirv.py" "${MHC_GREEN_GENERATED}/vf_dg_moire.spv" "${MHC_GREEN_GENERATED}/vf_dg_moire_spv.h" kDgMoireSpv
+    DEPENDS "${DG_MOIRE_SOURCE}" "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/demosaic/mhc-highlights/embed_spirv.py"
     VERBATIM)
 add_custom_target(rawLensMhcGreenSpirv DEPENDS "${MHC_GREEN_GENERATED}/vf_mhc_green_spv.h" "${MHC_GREEN_GENERATED}/vf_dualgreen_spv.h" "${MHC_GREEN_GENERATED}/vf_dg_moire_spv.h")
 foreach(_mhc_target rawLensVfEgl rawLensDualRaw)

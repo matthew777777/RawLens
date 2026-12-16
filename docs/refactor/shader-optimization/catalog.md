@@ -12,11 +12,11 @@ Tools: malioc 2026.5.0 (Mali-G615, Mali-G720), AOC 7.0.26 / E17.52.18.00 (A750, 
 
 | Source set | Command (repo root) | Report dir (`build/shader-analysis/…`) |
 |---|---|---|
-| Packaged SPIR-V (77) | `python3 tools/shader-analysis/analyze.py --backend both --adreno-core a750 --core Mali-G615 --core Mali-G720 --output build/shader-analysis/before-2026-11-17` | `before-2026-11-17` |
+| Packaged SPIR-V (77) | `python3 tools/gpu/shader-analysis/analyze.py --backend both --adreno-core a750 --core Mali-G615 --core Mali-G720 --output build/shader-analysis/before-2026-11-17` | `before-2026-11-17` |
 | `vf_rcd*` per stage (app sets spec const 0 = stage; analyze.py does not) | `spirv-opt --set-spec-const-default-value "0:K" --freeze-spec-const X.spv -o build/shader-analysis/specialized/before/X_sK.spv`, then analyze.py on that dir | `before-2026-11-17-specialized` |
 | Build-time / native SPIR-V: capture sharpening (`glslc --target-env=vulkan1.1 -O -I…`), rawdn, mon/scopes (`glslangValidator -V --target-env vulkan1.1`), `app/build/generated/{photo-rcd-assets,srpspv}` copies | into `build/shader-analysis/catalog-spv/`, then analyze.py | `catalog-nonpackaged-before` |
-| Runtime GLES compute (AMaZE, quad, rcd_final, preprocess, AgX JPEG/JXL, merged develop, RapidRAW modes) | `python3 tools/shader-analysis/gles.py --backend both --core Mali-G615 --core Mali-G720 --adreno-core a750 --output build/shader-analysis/gles-before` | `gles-before` |
-| Table below | `python3 tools/shader-analysis/catalog.py before-2026-11-17 before-2026-11-17-specialized catalog-nonpackaged-before gles-before` | — |
+| Runtime GLES compute (AMaZE, quad, rcd_final, preprocess, AgX JPEG/JXL, merged develop, RapidRAW modes) | `python3 tools/gpu/shader-analysis/gles.py --backend both --core Mali-G615 --core Mali-G720 --adreno-core a750 --output build/shader-analysis/gles-before` | `gles-before` |
+| Table below | `python3 tools/gpu/shader-analysis/catalog.py before-2026-11-17 before-2026-11-17-specialized catalog-nonpackaged-before gles-before` | — |
 
 Mali "cyc" = the largest pipeline's total cycles per invocation (the bound).
 Compare a shader only against its own baseline; per-invocation cycles are not
@@ -27,7 +27,7 @@ weighted by dispatch size or frequency, which is why stage order (not table rank
 - `BguSlice.kt` (BGU slice, GLES 3.0 vertex+fragment), `VfGpuImport.kt` (VF import fragment), `EncodedVideoMonitorGl.kt` (monitor blit): Kotlin string shaders — need extraction → `malioc --fragment` / AOC `-fs`. Belong to stage B.
 - `shaders/record_cube.glsl`: include for the `_cube` variants (covered through those).
 - FlowNet `flownetcorrfused` / `flownetupsample`: need the ncnn shader preprocessor.
-- `tools/lkr-lite`, `tools/sr-pipeline` sources outside `sr_spv`: standalone tools, not in the app.
+- `tools/merge/lkr-lite`, `tools/merge/sr-pipeline` sources outside `sr_spv`: standalone tools, not in the app.
 - `mon/` and `scopes_*` have no host references in `app/src/main` (possibly dead); scopes `*_measure` need `shared/common.glsl`, which is not in the repo.
 
 ## Field testing (Adreno or any phone without our dev setup)

@@ -25,15 +25,15 @@ The 2021 work motivates reference-domain fitting through the CFA measurement mod
 Build the native targets. Preserve an executable from before a change to compare the full pipeline independently.
 
 ```sh
-cmake -S tools/lkr-lite/src/main/cpp -B tools/lkr-lite/build/host -DCMAKE_BUILD_TYPE=Release
-cmake --build tools/lkr-lite/build/host --target lkrl_full_run lkrl_run lkrl_motion_check
+cmake -S tools/merge/lkr-lite/src/main/cpp -B tools/merge/lkr-lite/build/host -DCMAKE_BUILD_TYPE=Release
+cmake --build tools/merge/lkr-lite/build/host --target lkrl_full_run lkrl_run lkrl_motion_check
 ```
 
 The reference benchmark needs Python with PyTorch, Pillow and NumPy. Use your platform’s Vulkan loader configuration. On the test Mac, it used MoltenVK from Homebrew.
 
 ```sh
 python python/lkr/benchmark_geometry.py \
-  --native-runner tools/lkr-lite/build/host/lkrl_run \
+  --native-runner tools/merge/lkr-lite/build/host/lkrl_run \
   --seeds 907 1201 2027 --output /tmp/rawlens-alignment-holdout
 ```
 
@@ -44,10 +44,10 @@ Reconstructive controls use the same 1× CFA forward and transpose operators, in
 For the full native RAW A/B, run the following on the output of `lkr_synth_burst.py` or a real burst. A real held-out frame is excluded from fusion. Its registration uses the front-end affine and available local seed. The residual therefore scores reconstruction and that registration together.
 
 ```sh
-bash tools/lkr-lite/research/alignment_ab.sh \
-  tools/lkr-lite/build/host/lkrl_full_run BURST_DIR OUTPUT_DIR \
+bash tools/merge/lkr-lite/research/alignment_ab.sh \
+  tools/merge/lkr-lite/build/host/lkrl_full_run BURST_DIR OUTPUT_DIR \
   --frames 8 --crop 512 512 --at 1536 1024 --s 1 --workers 3 --prior 0 --hdr 0
-python tools/lkr-lite/research/score_alignment_ab.py BURST_DIR/labels.npz OUTPUT_DIR
+python tools/merge/lkr-lite/research/score_alignment_ab.py BURST_DIR/labels.npz OUTPUT_DIR
 ```
 
 The full native benchmark reads and writes DNG plus linear RGB sidecars. The native scoring script needs NumPy and SciPy. Add `--holdout 7` on real equal-exposure comparisons. The existing HDR interface does not combine bracket mode with holdout.
@@ -118,7 +118,7 @@ The optional Vulkan large-displacement search needs tile dimensions divisible by
 On the moving DNG crop, the search improved high-pass detail RMSE from 0.044019 to 0.043387 and moving-region luma RMSE from 0.068481 to 0.068263. The combined seed retained those gains and was bit-identical to the default seed on the static crop. The search increased submissions from 24 to 108 across the four synthetic tiles. Real RAW holdout results were mixed. Car P90 was 2.641 in all three modes, while night P90 was 5.216 with the default seed, 4.927 with the previous search, and 5.434 with the combined seed. This is a narrow correction to the opt-in path. These results do not justify enabling search by default or claiming a broad real-world quality gain.
 
 ```sh
-tools/lkr-lite/build/host/lkrl_full_run BURST_DIR OUT.dng \
+tools/merge/lkr-lite/build/host/lkrl_full_run BURST_DIR OUT.dng \
   --frames 8 --crop 512 512 --at 1536 1024 --tile 320 --s 2 \
   --workers 3 --prior 0 --hdr 0 --bsearch 1
 ```

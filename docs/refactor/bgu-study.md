@@ -154,7 +154,7 @@ those earlier tests alone did **not** establish image parity.
 Host commands:
 
 ```sh
-bash tools/halide/check_bgu.sh
+bash tools/gpu/halide/check_bgu.sh
 ./gradlew :app:testDebugUnitTest --tests 'com.matthew.rawlens.Bgu*' --console=plain
 ```
 
@@ -264,7 +264,7 @@ different exposure as proof.
 Replay (the directory must contain the original **linear-guide** pairs):
 
 ```sh
-bash tools/halide/replay_bgu.sh /path/to/frozen/pairs /tmp/bgu-replay
+bash tools/gpu/halide/replay_bgu.sh /path/to/frozen/pairs /tmp/bgu-replay
 ```
 
 `curve_alpha` is a host-probe generator specialization; its default zero keeps

@@ -166,7 +166,7 @@ equal to `f41e6c2`, are listed in `spirv/hdrplus/UPSTREAM.md`):
 
 ## Evidence
 
-- `tools/hdrplus-parity` (shipped host + recorder on desktop Vulkan,
+- `tools/merge/hdrplus-parity` (shipped host + recorder on desktop Vulkan,
   Apple M1, 2026-10-06): ALL CHECKS PASSED — Fast identity 159.7 dB,
   denoise +5.8 dB, shift 159.8 dB; HQ identity 56.0 dB, denoise +5.3 dB,
   shift 55.6 dB; HQ-perpass identity 56.0 dB, shift 55.6 dB;

@@ -16,10 +16,10 @@ runtime replacement is integrated by M1.
 | `Gles31AmazeProcessor` | Actual photo caller: uploads CFA, submits RCD, imports result; reads `vf_rcd.spv` in initialization. Current recorder does not select retired RCD. |
 | `rcd/rcd_final.glsl` | Preserve photo negative clip / white-desaturation / camera matrix / wavelet output. Treat as separate product behavior. |
 | Shared grade/LUT/P010/scaling/fences | Independently audit before integration. Existing removal does not prove every surviving integration component suitable for reuse. |
-| `tools/rcd-baseline/fast-20261026/*` | Paths inventoried only; source/binary bodies not read or used. Origin unresolved; exclude as implementation/benchmark oracle. |
-| `tools/photo-rcd/upstream/RawTherapee/*` | New pinned public evidence; compile only explicit algorithm/helper/border closure. Not Android assets. |
-| `tools/photo-rcd/upstream/LuisSR/*` | Historical public provenance evidence; not compiled, no downloaded upstream binaries. |
-| `tools/photo-rcd/{build_oracle.py,oracle_*,validate.py}` | New host tooling, public-source-derived oracle. Generated code/binaries in explicit /tmp work directory. |
+| `tools/demosaic/rcd-baseline/fast-20261026/*` | Paths inventoried only; source/binary bodies not read or used. Origin unresolved; exclude as implementation/benchmark oracle. |
+| `tools/demosaic/photo-rcd/upstream/RawTherapee/*` | New pinned public evidence; compile only explicit algorithm/helper/border closure. Not Android assets. |
+| `tools/demosaic/photo-rcd/upstream/LuisSR/*` | Historical public provenance evidence; not compiled, no downloaded upstream binaries. |
+| `tools/demosaic/photo-rcd/{build_oracle.py,oracle_*,validate.py}` | New host tooling, public-source-derived oracle. Generated code/binaries in explicit /tmp work directory. |
 
 Replacement interface starts from normalized CFA + explicit sensor phase/crop,
 returns camera-linear RGB and completion ownership; baseline SSBOs and immutable

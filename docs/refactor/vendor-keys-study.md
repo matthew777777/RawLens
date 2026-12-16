@@ -125,7 +125,7 @@ characteristics remain calibration settings, never request writes.
 - All phone checks used that full release APK through its UI. The unminified
   deviceTest APK was built but **never installed or used as device evidence**.
   The initially prepared direct-app framework test was removed in favor of
-  `tools/vendor_release_smoke.py`, which verifies the installed release checksum.
+  `tools/release/vendor_release_smoke.py`, which verifies the installed release checksum.
 - Shipping discovery resolved `android.control.aeMode` to `0x10003`. A profile
   with that numeric request and the named early session control round-tripped.
 - At 19:33:21 local time the release logged parameter attachment, submitted

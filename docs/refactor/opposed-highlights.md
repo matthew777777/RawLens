@@ -147,10 +147,10 @@ preserves reconstructed values above sensor white through either demosaic backen
 
 ## Verification and reproduction
 
-- `python3 tools/verify_opposed_reference.py` compiles the pinned OpenCL kernel
+- `python3 tools/highlights/verify_opposed_reference.py` compiles the pinned OpenCL kernel
   bodies as a scalar C++ oracle with FP contraction disabled. It regenerates
   `app/src/test/resources/opposed-opencl-reference.bin` (little-endian IEEE float).
-- `sh tools/build_opposed_shader.sh` compiles and validates SPIR-V for Vulkan 1.0.
+- `sh tools/highlights/build_opposed_shader.sh` compiles and validates SPIR-V for Vulkan 1.0.
 - `OpposedHighlightsTest`: 7 tests, including strict bit equality against 27,648
   source-derived output floats. `VulkanPipelineCacheTest`: 5 tests.
 - `OpposedHighlightsDeviceTest`: 5 tests covering 20 strict bit-parity fixtures,

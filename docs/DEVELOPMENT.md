@@ -42,13 +42,13 @@ Build properties:
 
 DNG output uses Android DngCreator or the checked-in C11 TinyDNG v3 writer. The TinyDNG backend owns TIFF layout, checked metadata fields, EXIF/GPS directories, lens-shading opcode transport and optional native lossless JPEG XL encoding. RawLens supplies frozen Camera2 metadata and RAW pixels through a small JNI bridge. Host tests detect installed libjxl and libjxl_threads >=0.8 through pkg-config; custom installations use `PKG_CONFIG_PATH`. TinyDNG's standalone CMake option is `TINYDNG_ENABLE_JXL=ON`. See [integration and verification](../docs/tinydng-integration.md) for details.
 
-The `.craw` encoder and decoder are vendored from the Apache-2.0 Cinematic RAW Studio repositories under `third_party/craw`; `tools/sync_craw.sh` refreshes them.
+The `.craw` encoder and decoder are vendored from the Apache-2.0 Cinematic RAW Studio repositories under `third_party/craw`; `tools/video/sync_craw.sh` refreshes them.
 
 Release builds are shrunk with R8; the mapping for each version is archived under `release-mappings/`. To create a distributable release, configure your own Android signing key and build a signed release APK or App Bundle. Signing credentials and keystores must never be committed.
 
 ## Desktop super-resolution (no device)
 
-`tools/sr-pipeline` is the desktop JVM CLI for the MFSR engine (DNG burst directory in, `merged.dng` out) on Linux and macOS (Apple Silicon included), with CPU and Vulkan backends. Start at [tools/sr-pipeline/README.md](../tools/sr-pipeline/README.md):
+`tools/merge/sr-pipeline` is the desktop JVM CLI for the MFSR engine (DNG burst directory in, `merged.dng` out) on Linux and macOS (Apple Silicon included), with CPU and Vulkan backends. Start at [tools/merge/sr-pipeline/README.md](../tools/merge/sr-pipeline/README.md):
 
 ```bash
 ./gradlew :tools:sr-pipeline:installDist

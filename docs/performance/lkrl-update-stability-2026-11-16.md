@@ -53,10 +53,10 @@ sensor residuals after every update. This is a CPU mechanism audit, not an
 execution of the shader or the full image pipeline.
 
 ```sh
-cmake -S tools/lkr-lite/src/main/cpp -B tools/lkr-lite/build/host
-cmake --build tools/lkr-lite/build/host --target lkrl_update_stability_check
-tools/lkr-lite/build/host/lkrl_update_stability_check
-tools/lkr-lite/build/host/lkrl_update_stability_check --baseline
+cmake -S tools/merge/lkr-lite/src/main/cpp -B tools/merge/lkr-lite/build/host
+cmake --build tools/merge/lkr-lite/build/host --target lkrl_update_stability_check
+tools/merge/lkr-lite/build/host/lkrl_update_stability_check
+tools/merge/lkr-lite/build/host/lkrl_update_stability_check --baseline
 ```
 
 The corrected audit exits 0; `--baseline` intentionally exits 1. Data loss
@@ -197,7 +197,7 @@ in the real burst has this cause or that the captured seed is true detail.
 Reproduction (numpy/scipy/Pillow required):
 
 ```sh
-python tools/lkr-lite/research/noise_amplification.py TRACE_PREFIX OUTPUT_DIR
+python tools/merge/lkr-lite/research/noise_amplification.py TRACE_PREFIX OUTPUT_DIR
 ```
 
 The trace must be an eight-frame 512x512 2x tile. Retained outputs are in
@@ -231,7 +231,7 @@ is rejected as a general fix. A favourable low-frequency subset would have
 missed this failure. Car-geometry probe results are also retained.
 
 ```sh
-python tools/lkr-lite/research/detail_transfer.py TRACE_PREFIX OUTPUT_DIR
+python tools/merge/lkr-lite/research/detail_transfer.py TRACE_PREFIX OUTPUT_DIR
 ```
 
 Results: `results/lkrl-detail-transfer/{ridge,car}.json`. These are CPU
@@ -353,7 +353,7 @@ change was made. Results and all convergence statuses are retained in
 `results/lkrl-axis-transfer/{ridge,car}.json`.
 
 ```sh
-python tools/lkr-lite/research/detail_transfer.py TRACE_PREFIX OUTPUT_DIR \
+python tools/merge/lkr-lite/research/detail_transfer.py TRACE_PREFIX OUTPUT_DIR \
   --luma-operator axes --penalty .014,.1 --angles --max-iterations 480
 ```
 
@@ -385,7 +385,7 @@ offset together with the warped scene is a distinct source-level hypothesis
 to test; no RAW subtraction or production model change is yet justified.
 
 ```sh
-python tools/lkr-lite/research/raw_noise_covariance.py TRACE_PREFIX OUTPUT.json \
+python tools/merge/lkr-lite/research/raw_noise_covariance.py TRACE_PREFIX OUTPUT.json \
   --sky-roi 20,32,100,448
 ```
 

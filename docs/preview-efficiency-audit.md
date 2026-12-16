@@ -42,7 +42,7 @@ the host; the follow-up below also uses the connected MT6878 phone.
   `RawPreview*Test` (GithubDebug).
 - Added independent scalar comparisons for sampling at odd/even strides and crop
   origins, and multidimensional grid packing. Added LUT key-ownership/change tests.
-- `python3 tools/preview-efficiency/test_native_lut.py`: passed. Compiles the
+- `python3 tools/color/preview-efficiency/test_native_lut.py`: passed. Compiles the
   production JNI upload function against fake JNI/Vulkan, checking identical
   contents, changed contents in the same input array, growth, shrink tails,
   coherent/noncoherent memory, failed-flush retries and context reset. It does not
@@ -71,8 +71,8 @@ or resolve a reported 1100 mA drain.
 Reproduce after compiling GithubDebug:
 
 ```sh
-python3 tools/preview-efficiency/benchmark.py
-python3 tools/preview-efficiency/test_native_lut.py
+python3 tools/color/preview-efficiency/benchmark.py
+python3 tools/color/preview-efficiency/test_native_lut.py
 ./gradlew :app:testGithubDebugUnitTest \
   --tests 'com.matthew.rawlens.Bgu*Test' \
   --tests 'com.matthew.rawlens.RawPreview*Test' \
@@ -271,7 +271,7 @@ Validation of the retained implementation:
   `git diff --check` passed. The isolated test activity is in `src/deviceTest` and
   is excluded from release builds.
 
-Reproduce with `tools/preview-efficiency/isolated.init.gradle` and
+Reproduce with `tools/color/preview-efficiency/isolated.init.gradle` and
 `run_device_checks.py`; this runner now executes five checks. Final reports and
 the rejected candidate's measurements are archived in
 `docs/refactor/results/preview-quality-tradeoff-2026-10-30/`. The daily installed

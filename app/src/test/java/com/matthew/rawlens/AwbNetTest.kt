@@ -9,7 +9,7 @@ import org.junit.Test
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/** Kotlin AwbNet == tools/awb-net (numpy/torch) on a real Redmi mosaic crop. */
+/** Kotlin AwbNet == tools/models/awb-net (numpy/torch) on a real Redmi mosaic crop. */
 class AwbNetTest {
     private fun resource(name: String) = requireNotNull(javaClass.classLoader!!.getResourceAsStream("awb-net/$name")).readBytes()
 

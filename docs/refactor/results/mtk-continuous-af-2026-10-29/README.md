@@ -56,7 +56,7 @@ Build:
 Run with a nearby, detailed, well-lit subject:
 
 ```sh
-python3 tools/autofocus-probe/run_probe.py \
+python3 tools/device/autofocus-probe/run_probe.py \
   --app-apk app/build/outputs/apk/github/deviceTest/RawLens-2.0.7-deviceTest-arm64-v8a.apk \
   --test-apk app/build/outputs/apk/androidTest/github/deviceTest/app-github-deviceTest-androidTest.apk \
   --warm --ae 0 --strategies region,cancel,off-reset,auto-cancel,video-reset,ae-pulse \

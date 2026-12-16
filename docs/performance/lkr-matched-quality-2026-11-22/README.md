@@ -2,7 +2,7 @@
 
 ## Matched solver comparison
 
-The Mac full LK-R and Lite CLI runs used identical eight-frame RAW inputs, output scale, and crop. The two ground-truth fixtures use `tools/lkr-lite/research/lkr_synth_burst.py` with a 512×512 RAW crop at (1536, 1024). The static burst uses seed 11 with no subject or rails. The motion burst uses seed 14 with rails and subject speed 1.6 pixels/frame. Both used the car DNG template, and the motion burst drew its texture from the night DNG. Evaluation excluded a 32 RAW-pixel perimeter and neighborhoods around saturated values, and restored Lite's linear exposure scale using its reported HDR white even with bracket mode off.
+The Mac full LK-R and Lite CLI runs used identical eight-frame RAW inputs, output scale, and crop. The two ground-truth fixtures use `tools/merge/lkr-lite/research/lkr_synth_burst.py` with a 512×512 RAW crop at (1536, 1024). The static burst uses seed 11 with no subject or rails. The motion burst uses seed 14 with rails and subject speed 1.6 pixels/frame. Both used the car DNG template, and the motion burst drew its texture from the night DNG. Evaluation excluded a 32 RAW-pixel perimeter and neighborhoods around saturated values, and restored Lite's linear exposure scale using its reported HDR white even with bracket mode off.
 
 Detail error is RMS of the sigma-1 Gaussian high-pass luma error over stationary, textured pixels. Moving-region error is luma RMSE over the dilated union of subject masks. Lower error is better. RGB PSNR has a unit peak.
 

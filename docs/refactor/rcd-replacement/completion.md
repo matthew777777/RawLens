@@ -51,12 +51,12 @@ product replacement or its required release acceptance.
 
 Actual additions:
 
-- `tools/photo-rcd/upstream/`: pinned RawTherapee/original-RCD public evidence,
+- `tools/demosaic/photo-rcd/upstream/`: pinned RawTherapee/original-RCD public evidence,
   source hashes/Git blobs, original notices and license texts.
-- `tools/photo-rcd/`: reproducible scalar extraction, FP32 host Vulkan baseline,
+- `tools/demosaic/photo-rcd/`: reproducible scalar extraction, FP32 host Vulkan baseline,
   synthetic/invalid-input checks, real RAW import/checks and Kotlin photo
   compatibility adapter. Still-photo behavior and default recording choices remain unchanged; an internal validation switch selects the new recording route.
-- `tools/photo-rcd/fixtures/`: three verified CC0 CFA crops, provenance/normalization
+- `tools/demosaic/photo-rcd/fixtures/`: three verified CC0 CFA crops, provenance/normalization
   manifest and official CC0 text. Full DNG/PGM remain outside the repository.
 - Reports and contracts here, including preserved failed exploratory comparisons
   and a reviewable oracle adaptation patch.

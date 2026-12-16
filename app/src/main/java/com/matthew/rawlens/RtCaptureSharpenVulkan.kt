@@ -30,7 +30,7 @@ internal object RtCaptureSharpenVulkan {
     data class Stats(val radius: Float, val kernelRadius: Int, val contrastThreshold: Float,
                      val gpuMs: Long, val cpuMs: Long)
 
-    /** RT kernel class -> (shader radius, tile, border); see tools/build_rtcs_shader.sh. */
+    /** RT kernel class -> (shader radius, tile, border); see tools/denoise-sharpen/build_rtcs_shader.sh. */
     private fun variant(sigma: Float): Triple<Int, Int, Int> = when {
         sigma < 0.6f -> Triple(1, 32, 5)
         sigma <= 0.84f -> Triple(2, 32, 5)

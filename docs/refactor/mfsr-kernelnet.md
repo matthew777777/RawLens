@@ -11,7 +11,7 @@ the noise sigma. `MfsrSettings.kernel` / CLI `--kernel` select it
 (default KERNELNET in the app; Wronski stays for IPOL parity and fallback).
 
 ## What is 1:1 with PhotonCamera
-- Model files verbatim (tools/sr-pipeline/src/main/resources/kernelnet).
+- Model files verbatim (tools/merge/sr-pipeline/src/main/resources/kernelnet).
 - Inputs: in0 = sqrt(clamp(2x2 quad mean, 0, 1)) (singleluma.glsl), in1 =
   sigma = sqrt(S*0.5 + O), S/O = mean R,G,B noise model (ESD4D, noiseMpy 1),
   zero-padded like any ncnn input channel. Sensor orientation (the merge's
@@ -47,7 +47,7 @@ the noise sigma. `MfsrSettings.kernel` / CLI `--kernel` select it
 
 ## Verification
 - Engine map vs an exact float64 evaluation of the .bin: max 5e-4 (fp16
-  output rounding), tools/sr-pipeline/parity/kernelnet_parity.py. The python
+  output rounding), tools/merge/sr-pipeline/parity/kernelnet_parity.py. The python
   ncnn wheel was not trustworthy as a reference (see the script).
 - Engine vs python harness (fork CPU pipeline + same KernelNet kernels),
   bright burst crop: 101.5 dB.

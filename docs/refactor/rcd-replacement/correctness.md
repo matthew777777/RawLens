@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | Pinned scalar oracle, synthetic corpus | 1,152 cases passed; exact output/stage bytes at O0, O2 and ASan+UBSan | host-validation.json |
 | Invalid input contract | Nine cases rejected with exit 2, no sanitizer diagnostics | host-validation.json |
-| Licensed real CFA | Three Ricoh GR III crops passed, exact O0/O2/ASan+UBSan output/stage bytes | real-host-validation.json; tools/photo-rcd/fixtures/manifest.json |
+| Licensed real CFA | Three Ricoh GR III crops passed, exact O0/O2/ASan+UBSan output/stage bytes | real-host-validation.json; tools/demosaic/photo-rcd/fixtures/manifest.json |
 | FP32 GPU versus scalar oracle | 267 cases passed unchanged diagnostic budgets; final RGB, border, native-sample and all captured-stage max/mean absolute errors **zero** | gpu-host-validation.json |
 | GPU determinism | 24 noise cases repeated with identical GPU RGBA bytes | gpu-host-validation.json |
 | Current Kotlin photo compatibility | Twelve comparisons recorded; meaningful interior differences, no equivalence claim | photo-comparison.json |
@@ -55,7 +55,7 @@ comparison remains deferred with device tests.
 
 ## Reproduction and limits
 
-Run commands in [the tool README](../../../tools/photo-rcd/README.md). Host GPU
+Run commands in [the tool README](../../../tools/demosaic/photo-rcd/README.md). Host GPU
 access may need an unsandboxed run on macOS; no script invokes adb. The saved
 [adaptation patch](oracle-adaptation.patch) is reproduced by build_oracle.py.
 

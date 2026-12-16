@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 RawLens contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// JNI bridge to the Halide AOT motion meter (tools/halide/generators/
+// JNI bridge to the Halide AOT motion meter (tools/gpu/halide/generators/
 // hdrplus_meter.cpp). Zero-copy: packed frames and map outputs travel
 // as direct ByteBuffers addressed in place; the filter's stride-16
 // outputs are bitwise identical to HdrPlusMotionMeter (host gate),

@@ -68,12 +68,12 @@
     "docs/refactor/rcd-replacement/recordings-photo-candidate/3840x2160-24-photo-candidate/recording.mp4": "60c2b457f1791aa1a22b8fe5adf25afe30f3e333837f3fc99247796385a3e1a8",
     "docs/refactor/rcd-replacement/recordings-photo-candidate/analysis-summary.json": "12dc1cb83b3dde278631429ce9285ad40a995f7c09d50d69b980938ada270b51",
     "docs/refactor/rcd-replacement/recordings-photo-candidate/runs.json": "961e600997c430cfd2a9e1732ea91ed601acea17aadd07128f016debe1f24ca0",
-    "tools/photo-rcd/engine_host.cc": "4d6693707144d997315859ea8635b9962bad211de422a2f70111e46d60f9b319",
-    "tools/photo-rcd/inspect_packages.py": "1036108a5134f1bb5c91731f8ed29538c0d6477d7174873cec4115456dfa8227",
-    "tools/photo-rcd/prepare_recording_candidate.py": "27ddc3e946f4d90b89f78172a15de26b6ae8605bb3f9af1c15efc8167231df58",
-    "tools/photo-rcd/run_android_correctness.py": "06cf696c4cb47b4ac954b876a30e2711fab77dbf4d84d25cf5babedc2ecb4cad",
-    "tools/photo-rcd/run_android_recordings.py": "08b239b45f6702cf09d4c23e988e05820a0456c486466e65ad62ae569225dda9",
-    "tools/photo-rcd/validate_recording_candidate.py": "fc0ebd6186bffdfade22aa0f44cadaa0e97cc5b01e85912fee8eaae97738532b",
-    "tools/photo-rcd/write_app_shaders.py": "bb26b5dba4a586f0e8538cd93d2289dda4d3439da645c8109dbe5beeb919423d"
+    "tools/demosaic/photo-rcd/engine_host.cc": "4d6693707144d997315859ea8635b9962bad211de422a2f70111e46d60f9b319",
+    "tools/demosaic/photo-rcd/inspect_packages.py": "1036108a5134f1bb5c91731f8ed29538c0d6477d7174873cec4115456dfa8227",
+    "tools/demosaic/photo-rcd/prepare_recording_candidate.py": "27ddc3e946f4d90b89f78172a15de26b6ae8605bb3f9af1c15efc8167231df58",
+    "tools/demosaic/photo-rcd/run_android_correctness.py": "06cf696c4cb47b4ac954b876a30e2711fab77dbf4d84d25cf5babedc2ecb4cad",
+    "tools/demosaic/photo-rcd/run_android_recordings.py": "08b239b45f6702cf09d4c23e988e05820a0456c486466e65ad62ae569225dda9",
+    "tools/demosaic/photo-rcd/validate_recording_candidate.py": "fc0ebd6186bffdfade22aa0f44cadaa0e97cc5b01e85912fee8eaae97738532b",
+    "tools/demosaic/photo-rcd/write_app_shaders.py": "bb26b5dba4a586f0e8538cd93d2289dda4d3439da645c8109dbe5beeb919423d"
   }
 }

@@ -24,7 +24,7 @@ The texture allocation cache also tracks the CPU frame format: the first frame c
 ## Validation
 
 - 115 focused JVM tests passed, including all BGU tests, VF shader generation and CPU sampler contract tests. The new low-frame regression proves that adjacent 12-bit sensor levels survive even when all would round to the same byte. CFA/crop/stride parity checks exercise the float sampler too.
-- `tools/vf-precision/check.cpp` exhaustively compares the production portable half conversion against host IEEE half over 65,536 normalized sensor codes. Its synthetic inverse-colored-shading flat field reports RGB RMS error **0.00170587 -> 0.00000515** relative to the sensor reference (331.3x lower), and maximum added chroma **0.00742024 -> 0.00001974**. This isolates preview quantization from sensor quantization.
+- `tools/color/vf-precision/check.cpp` exhaustively compares the production portable half conversion against host IEEE half over 65,536 normalized sensor codes. Its synthetic inverse-colored-shading flat field reports RGB RMS error **0.00170587 -> 0.00000515** relative to the sensor reference (331.3x lower), and maximum added chroma **0.00742024 -> 0.00001974**. This isolates preview quantization from sensor quantization.
 - The regenerated Halide look passes 12 host cases covering RAW, JPEG, Punchy and colored lens maps. Fixtures include fractional 12-bit input levels. All four ABI archives were regenerated.
 - Both new Vulkan shaders compiled with the NDK shader compiler. Generated production ESSL1 and ESSL3 fragment shaders passed glslang validation; the ESSL3 program passed vertex/fragment linkage validation.
 - Android native builds passed for arm64-v8a and armeabi-v7a. Device-test Kotlin compilation passed, including a new packed/generic CPU half-output test across all CFA patterns.
@@ -36,9 +36,9 @@ Intermediate quad storage increases from four to eight bytes per pixel; BGU low 
 ## Reproduce
 
 ```sh
-c++ -std=c++17 -O2 tools/vf-precision/check.cpp -o /tmp/rawlens-vf-precision
+c++ -std=c++17 -O2 tools/color/vf-precision/check.cpp -o /tmp/rawlens-vf-precision
 /tmp/rawlens-vf-precision
-tools/halide/build_aot.sh bgu_look
+tools/gpu/halide/build_aot.sh bgu_look
 ./gradlew :app:testGithubDebugUnitTest --tests 'com.matthew.rawlens.VfGpuImportTest' --tests 'com.matthew.rawlens.VfCpuNeonTest' --tests 'com.matthew.rawlens.Bgu*Test'
 ./gradlew :app:compileGithubDeviceTestAndroidTestKotlin :app:externalNativeBuildGithubDebug
 ```

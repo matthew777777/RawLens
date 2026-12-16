@@ -18,12 +18,12 @@ class VfSpirvFreshTest {
 
     @Test
     fun committedSpirvMatchesItsSource() {
-        val rows = File(root, "tools/shader-analysis/vf_spv_manifest.txt").readLines().map { it.split(" ") }
+        val rows = File(root, "tools/gpu/shader-analysis/vf_spv_manifest.txt").readLines().map { it.split(" ") }
         val stale = rows.filter { row ->
             val sources = row.drop(3).map { File(shaders, it).readBytes() }.reduce(ByteArray::plus)
             sha256(File(shaders, row[0]).readBytes()) != row[1] || sha256(sources) != row[2]
         }.map { it[0] }
-        assertEquals("Stale SPIR-V: run tools/shader-analysis/build_vf_spv.sh", emptyList<String>(), stale)
+        assertEquals("Stale SPIR-V: run tools/gpu/shader-analysis/build_vf_spv.sh", emptyList<String>(), stale)
         assertEquals(
             shaders.list().orEmpty().filter { it.endsWith(".spv") }.sorted(),
             rows.map { it[0] }.sorted(),

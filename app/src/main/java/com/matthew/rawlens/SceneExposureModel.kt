@@ -18,12 +18,12 @@ import kotlin.math.min
  * A small MLP maps meter features of the camera-linear frame (log histogram,
  * 8x6 zone grid, percentiles, clip fraction, absolute scene level from the
  * capture's EV100, optional focus point) to the scene-linear correction EV
- * applied before the display transform. It is trained in tools/scene-ae on
+ * applied before the display transform. It is trained in tools/models/scene-ae on
  * synthetic, physically scaled scenes whose labels come from an incident-light
  * oracle (grey card under the key illuminant -> middle grey, night keeps a
  * darker key, broad highlights keep gradation); see docs/refactor/scene-ae-v2.md.
  *
- * [features] MUST stay in step with tools/scene-ae/features.py: the parity
+ * [features] MUST stay in step with tools/models/scene-ae/features.py: the parity
  * test feeds both the same samples.
  */
 object SceneExposureModel {
@@ -179,7 +179,7 @@ object SceneExposureModel {
     private val GEO_INDEX = HIST_BINS + GRID_X * GRID_Y + 1
     private const val MIDDLE_GREY_LOG2 = -2.473931188332412
 
-    /** Night depth the weights were trained with (tools/scene-ae camera.NIGHT_DEPTH). */
+    /** Night depth the weights were trained with (tools/models/scene-ae camera.NIGHT_DEPTH). */
     const val NIGHT_DEPTH = 0.75
 
     /**

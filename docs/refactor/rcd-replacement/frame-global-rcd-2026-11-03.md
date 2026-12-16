@@ -9,7 +9,7 @@ GPU 61.7 °C at measurement). Phone: Xiaomi 25080RABDG, Mali-G615 MC2.
 ## Provenance
 
 Equations and step order come from the approved public port
-`tools/photo-rcd/baseline.comp` (RawTherapee b2ee504c `rcd_demosaic.cc`,
+`tools/demosaic/photo-rcd/baseline.comp` (RawTherapee b2ee504c `rcd_demosaic.cc`,
 Luis Sanz Rodriguez / Ingo Weyrich, canonical border Gabor Horvath,
 GPL-3.0-or-later). No disputed archive, Unspektrawesome material, prior
 packed shader bodies or codex-session shader code were read or used.
@@ -25,7 +25,7 @@ half samples per frame, occasionally overflowing FP16. 8×16 had the same
 collision; 16×16 (app default), 16×8 and 32×8 were unaffected.
 
 Fix: two-phase placeholder substitution with per-array assertions
-(`tools/photo-rcd/tile_local.py`). 16×16 text is byte-identical to before.
+(`tools/demosaic/photo-rcd/tile_local.py`). 16×16 text is byte-identical to before.
 On-phone 4K check: all five shapes are deterministic and bit-identical to
 each other (FNV hash `25ec6a7cd74a82bc`), no FP16 flag. Earlier 8×8/8×16
 timings were of broken shaders. Corrected sweep:
@@ -37,7 +37,7 @@ six 7-tap responses per VH/PQ value), not `precise` or the retained-VH scan.
 
 ## 2. Frame-global recording kernel (option A)
 
-`tools/photo-rcd/frame_global/rcd_frame_strip.comp` (+ `unroll.py`, which must
+`tools/demosaic/photo-rcd/frame_global/rcd_frame_strip.comp` (+ `unroll.py`, which must
 be run before glslang). The frame is one RCD domain: no 194/176 tiles, no
 retained-scratch emulation. Same equations, same order, same odd-column
 diagonal-response convention, same 4/9-pixel domains and canonical border.
@@ -110,7 +110,7 @@ SPIR-V SHA256 of measured kernel:
 
 ## Session 2 (same day): subgroup walker, engine integration, real recordings
 
-### Kernel: `tools/photo-rcd/frame_global/rcd_frame_walk.comp.in` (+ `generate.py`)
+### Kernel: `tools/demosaic/photo-rcd/frame_global/rcd_frame_walk.comp.in` (+ `generate.py`)
 
 Further Mali probes: texture fetch is *slower* than shared vec4 loads (20 vs
 15 ms for 32/thread) and does not overlap with load/store; subgroup shuffles

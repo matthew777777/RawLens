@@ -19,7 +19,7 @@ import java.nio.ByteOrder
  * libjxl proof inputs, encoded on device by the shipping encoders
  * ([NativeJxlEncoder] for stills, [TinyDngImageWriter.writeCompressed] for
  * DNG 1.7 JXL tiles). Writes each deterministic input next to its encoded
- * file plus a timing/size report; tools/jxl_proof/verify.py decodes them on
+ * file plus a timing/size report; tools/dng/jxl_proof/verify.py decodes them on
  * the host with libjxl's djxl/jxlinfo and checks lossless pixels,
  * orientation, PQ transfer and intensity target. Opt-in:
  * `-e rawlensJxlProof <label>` (output: files/jxl-proof-<label>/).

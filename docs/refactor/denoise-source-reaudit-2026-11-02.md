@@ -94,7 +94,7 @@ Line locations below refer to the pinned darktable revision above.
 
 ### Existing oracle limitation
 
-`tools/wavelet-parity/denoiseprofile_oracle.py:154` explicitly copies RAWR's
+`tools/denoise-sharpen/wavelet-parity/denoiseprofile_oracle.py:154` explicitly copies RAWR's
 exp2/tail-cutoff behavior. It is not an independent execution of darktable's
 CPU/OpenCL implementation. Its frozen noise-mapping commentary also predates
 the Camera2 units correction. Prior oracle tolerances establish agreement
@@ -111,6 +111,6 @@ of the four inspected darktable source files. No old GPU result was reused.
 Reproduce the RAWR proof with:
 
 ```sh
-PATH=/usr/bin:/bin:/opt/homebrew/bin python3 tools/wavelet-parity/prove_rawr_parity.py \
+PATH=/usr/bin:/bin:/opt/homebrew/bin python3 tools/denoise-sharpen/wavelet-parity/prove_rawr_parity.py \
   --reference /tmp/rawlens-denoise-rawr-current --out /tmp/rawlens-denoise-reaudit-current
 ```

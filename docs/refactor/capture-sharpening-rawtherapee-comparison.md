@@ -111,9 +111,9 @@ in [the RAWR parity report](capture-sharpening-rawr-parity.md). Then:
 ```sh
 git clone https://github.com/RawTherapee/RawTherapee /tmp/rt-reference
 git -C /tmp/rt-reference checkout b2ee504c47e5e6d5e054395aa12bf1fe43bd1c3c
-python tools/capture-sharpening-parity/build_rawtherapee_reference.py \
+python tools/denoise-sharpen/capture-sharpening-parity/build_rawtherapee_reference.py \
   --reference /tmp/rt-reference --out /tmp/rt-proof/rt_harness
-python tools/capture-sharpening-parity/compare_rawtherapee.py \
+python tools/denoise-sharpen/capture-sharpening-parity/compare_rawtherapee.py \
   --gpu-proof /tmp/rawlens-capsharp-proof \
   --rt-reference /tmp/rt-proof/rt_harness/cs_ref \
   --rt-checkout /tmp/rt-reference --out /tmp/rt-proof/direct

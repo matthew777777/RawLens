@@ -25,7 +25,7 @@ import java.nio.ByteBuffer
 
 /**
  * ZSL sharp-merge orchestration: sharpest-first burst merge at native
- * sensor resolution through the shared SR engine (tools/sr-pipeline,
+ * sensor resolution through the shared SR engine (tools/merge/sr-pipeline,
  * scale 1) instead of the HDR+ merge. HDR+ files are pattern reference
  * only (shutter discipline, settings shape, DNG/JPEG tail); nothing
  * HDR+ merges here.
@@ -1096,7 +1096,7 @@ internal object MfsrMerge {
         return plan
     }
 
-    // Peak bytes per CFA pixel of the mobile path (tools/sr-pipeline MobileMerge, SRP_MEM_LOG=1 on the Mac,
+    // Peak bytes per CFA pixel of the mobile path (tools/merge/sr-pipeline MobileMerge, SRP_MEM_LOG=1 on the Mac,
     // 12 MP bursts 0543 / 194618, 2026-12-04) with fp16 RAW images + upload buffers, fp16 alignment pyramid and
     // colour difference, fp16 quarter-res maps and packed fp16 accumulators (all current Adreno / Mali store
     // R16F/RGBA16F): frame loop at 1x without Rexturation / green fit 40.1 (was 47 with fp32 RAW + pyramid).

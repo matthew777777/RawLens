@@ -13,7 +13,7 @@ all seven sources byte-identical, 10/10 GPU cases byte-identical.
 
 ## Optimized RAWR mode (output byte-identical to RAWR)
 Source identity with RAWR is intentionally given up; output identity is kept and
-gated by `tools/wavelet-parity/compare_optimization.py` (RAWR reference build vs
+gated by `tools/denoise-sharpen/wavelet-parity/compare_optimization.py` (RAWR reference build vs
 ours, same GPU): 10/10 cases byte-identical, see
 `results/wavelet-wiener-2026-11-03/rawr-bit-parity-optimized.json`.
 
@@ -50,7 +50,7 @@ Synthetic results below were measured with the earlier additive guide; with
 the final multiplicative guide synthetic chroma-edge error is about RAWR's.
 
 Quality (synthetic Poisson-Gaussian noise on low-ISO DNGs, 2x binned ground truth,
-`tools/wavelet-parity/rawlens_denoise_proto.py`): vs RAWR at defaults, chroma edge
+`tools/denoise-sharpen/wavelet-parity/rawlens_denoise_proto.py`): vs RAWR at defaults, chroma edge
 error -28..-45%, chroma detail retained 0.96-0.98 (RAWR 0.89-0.99), flat chroma
 noise equal or lower, luma error equal or lower with finer residual.
 GPU output matches the prototype (mean |diff| 3e-4, fp16 storage); 256 and 1536
@@ -235,7 +235,7 @@ Night DNG (IMG_20261102_181122_683), production chain clip01 -> RCD oracle -> de
 - Open: estimator cost (moved to step 6); max analog ISO (dGain^2 term).
 
 ## Step 5: RawLens vs PhotonCamera ESD3D2 (2026-11-03, Mac)
-`tools/wavelet-parity/esd3d2_port.py` ports ESD3D2 to NumPy: the default
+`tools/denoise-sharpen/wavelet-parity/esd3d2_port.py` ports ESD3D2 to NumPy: the default
 "steered" shader, the scale-down colour pass and the guided upsample, with
 default tunables. It gets the same noise a/b as RawLens.
 `esd3d2_compare.py` drives the chain clip01 -> RCD oracle -> {RAWR, RawLens
@@ -289,7 +289,7 @@ byte-identical (10/10).
   and the mid-noise chroma gap (low-res chroma gate 0.04-0.10).
 
 ### Beat-ESD3D2 scorecard (2026-11-03, in progress)
-`tools/wavelet-parity/esd3d2_compare.py` prints `SCORE` per crop. RawLens has
+`tools/denoise-sharpen/wavelet-parity/esd3d2_compare.py` prints `SCORE` per crop. RawLens has
 to win or tie ESD3D2 on all four: chromaticity noise on flat areas (std of
 log R/G, log B/G; the brightness-independent version, since grain on a
 coloured surface faked colour noise), texture fidelity min(t, 1/t) (ESD3D2
@@ -339,7 +339,7 @@ every image.
   not been updated for steps 5d/6 (GPU only so far).
 
 ## RawLens v2 (from scratch, luminance/colour split): prototype (2026-11-03)
-`tools/wavelet-parity/rawlens_v2_proto.py`; scorecard: `RL_V2=1 RL_V2_PRM='{...}'`
+`tools/denoise-sharpen/wavelet-parity/rawlens_v2_proto.py`; scorecard: `RL_V2=1 RL_V2_PRM='{...}'`
 (v2 replaces the RawLens column; the current GPU path shows as "RawLens v1").
 - Pipeline: WB'd linear -> L = sum q_c wb_c x_c (analytic aL, bL with WB +
   RCD kappa) -> single-channel GAT -> B3 a-trous Wiener (leave-one-out,

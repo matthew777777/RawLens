@@ -82,16 +82,16 @@ overhead nor a 33.3 ms frame. No source detail/FOV was changed to get these numb
 ## Reproduce
 
 ```sh
-python3 tools/photo-rcd/validate_raw_cell_pack.py \
+python3 tools/demosaic/photo-rcd/validate_raw_cell_pack.py \
   --work /tmp/rawlens-raw-cell-pack-gpu \
   --report docs/refactor/rcd-replacement/raw-cell-pack-gpu-validation.json
-python3 tools/photo-rcd/validate_requirements_input.py \
+python3 tools/demosaic/photo-rcd/validate_requirements_input.py \
   --work /tmp/rawlens-requirements-compact-input \
   --report docs/refactor/rcd-replacement/requirements-gpu-input-validation.json
-python3 tools/photo-rcd/run_android_requirements_input.py \
+python3 tools/demosaic/photo-rcd/run_android_requirements_input.py \
   --serial fe79feha9lmb6hhi --work /tmp/rawlens-android-requirements-input-compact \
   --out docs/refactor/rcd-replacement/android-requirements-input-compact
-python3 tools/photo-rcd/benchmark_android_raw_pack.py \
+python3 tools/demosaic/photo-rcd/benchmark_android_raw_pack.py \
   --serial fe79feha9lmb6hhi --work /tmp/rawlens-android-raw-pack-benchmark \
   --out docs/refactor/rcd-replacement/android-raw-pack-diagnostic
 ```

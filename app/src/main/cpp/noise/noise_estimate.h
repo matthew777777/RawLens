@@ -229,7 +229,7 @@ inline float lumaScaleFor(float a, float b, float medianX) {
 }
 
 // Noise-dependent switches (mirrors noise_gates() in
-// tools/wavelet-parity/rawlens_denoise_proto.py). Relative noise at the median
+// tools/denoise-sharpen/wavelet-parity/rawlens_denoise_proto.py). Relative noise at the median
 // exposure: low-res chroma fades in over 0.04..0.10 (it only costs edge colour
 // at low noise), the isolated-speck filter (4 sigma) runs from 0.10 (below
 // that, fine real detail also passes a 3-4 sigma test).

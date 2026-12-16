@@ -44,7 +44,7 @@ One run cannot qualify another lens, RAW mode, lighting condition or recording p
 ## Reproduce
 
 Build :app:assembleGithubDeviceTestAndroidTest, then use
-`tools/autofocus-probe/run_probe.py --manual-latency` with app/test APK paths,
+`tools/device/autofocus-probe/run_probe.py --manual-latency` with app/test APK paths,
 `--camera-id 0` and an output JSONL path. The runner repackages test/runtime DEX
 into the isolated probe package. Analyze with `analyze_manual_latency.py`.
 

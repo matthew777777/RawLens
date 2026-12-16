@@ -104,7 +104,7 @@ A user guide lives in [docs/user-guide/user-guide.md](../docs/user-guide/user-gu
 | 6 | **CRAW Live VL — Visually Lossless** (lossy) | — |
 
 The app reads this list from the vendored library (`craw::kCodecs`), so the
-recording menu follows `tools/sync_craw.sh`; `CrawWriter.recordingCodecs` leaves
+recording menu follows `tools/video/sync_craw.sh`; `CrawWriter.recordingCodecs` leaves
 out codec 4.
 
 These are display names. Codec IDs, encoded bytes, saved numeric preferences

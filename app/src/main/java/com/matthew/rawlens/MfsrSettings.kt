@@ -6,7 +6,7 @@ package com.matthew.rawlens
 /**
  * Sharp-merge mode: takes a fresh Photo burst or the ZSL ring, reorders sharpest-first,
  * and merges at native sensor resolution through the shared SR engine
- * (tools/sr-pipeline, scale 1) instead of the HDR+ merge. Output is
+ * (tools/merge/sr-pipeline, scale 1) instead of the HDR+ merge. Output is
  * linear RGB: one linear DNG plus one developed JPEG (Amaze bypassed —
  * the merge output is already RGB — through the shared AGX/JPEG tail).
  *
@@ -62,7 +62,7 @@ data class MfsrSettings(
     val twoBand: Boolean = false,
     /**
      * Merge engine behind the same shutter / ZSL / save path: Wronski MFSR
-     * (sr-pipeline) or LK-Reloaded (tools/lkr-lite = LK-R Lite, after Lecouat et al. 2021).
+     * (sr-pipeline) or LK-Reloaded (tools/merge/lkr-lite = LK-R Lite, after Lecouat et al. 2021).
      * Each engine has its own quick tile (MFSR, LK-R); turning one on
      * switches the shared sharp-merge path to that engine.
      */

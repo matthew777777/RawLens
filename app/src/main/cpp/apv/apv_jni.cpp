@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // JNI bridge for com.matthew.rawlens.ApvVideoEncoder: APV 422-10 Vulkan
-// compute encoder (tools/apv-vk, RFC 9924). Input is the recorder's own
+// compute encoder (tools/video/apv-vk, RFC 9924). Input is the recorder's own
 // tight P010 staging (BLOB AHardwareBuffer, CPU-readable); output is one MP4
 // sample (au_size + access unit) written into a direct ByteBuffer.
 #include <android/asset_manager_jni.h>
