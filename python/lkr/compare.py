@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Side-by-side: bicubic ref | RawLens MFSR | LK-Reloaded, same crop, same tone.
 
-  python -I compare.py --mfsr-dir tools/sr-pipeline/build/c13a --tag mb_<burst>_<place> \
+  python -I compare.py --mfsr-dir tools/merge/sr-pipeline/build/c13a --tag mb_<burst>_<place> \
       --lkr out/lkr_x2_drunet_T8.npy --wb 1.879 1 1.49 --out cmp.png [--x 0 --y 0 --n 384 --zoom 2]
 
 MFSR .f32 dumps come from MultiBurst2xTest (SRP_DUMP=1): [y][x][c] float32.

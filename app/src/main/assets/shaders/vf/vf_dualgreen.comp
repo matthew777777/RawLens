@@ -12,7 +12,7 @@
 // Video metric vs the MHC path (Y full res, CbCr 4:2:0, 3 real RAWs,
 // clean/noisy): Y +1.1 dB, CbCr +0.16/+0.32 dB, luma zipper 10.1->3.0 % /
 // 17.9->7.7 %, Pixel perforated-panel moire 25.6->13.8.
-// Prototype: tools/dualgreen-proto (green4.eg, video.cd_bilinear, guard.py).
+// Prototype: tools/demosaic/dualgreen-proto (green4.eg, video.cd_bilinear, guard.py).
 //
 // One invocation per 2x2 cell. Mali-G615 is load-instruction bound: the
 // cell loads only the 28 code words its cross-shaped window needs (rows
@@ -240,7 +240,7 @@ CELL_BODY(E)
 // reduced per block in shared memory. Two words per block: (R, g4R) with g4R
 // negated when flagged, (B, g4B); plane after the green plane (and after the
 // diff planes on downscale takes). Border / unaligned cells add nothing
-// (their blocks keep a neutral ratio). Prototype: tools/dualgreen-proto
+// (their blocks keep a neutral ratio). Prototype: tools/demosaic/dualgreen-proto
 // guard.py guard_blockN (B 8, T 0.08).
 const float MO_NF = 0.002;
 const float MO_H = 0.1;

@@ -253,7 +253,7 @@ vec3 srgbToBt2020(vec3 v) {
         dot(v, vec3(0.0163916, 0.0880132, 0.8955950)));
 }
 
-// BEGIN generated Sony gamut (tools/generate_sgamut3_cine.py)
+// BEGIN generated Sony gamut (tools/video/generate_sgamut3_cine.py)
 vec3 srgbToSgamut3Cine(vec3 v) {
     return vec3(dot(v, vec3(0.6456794776, 0.2591145470, 0.0952059754)),
         dot(v, vec3(0.0875299915, 0.7596995626, 0.1527704459)),

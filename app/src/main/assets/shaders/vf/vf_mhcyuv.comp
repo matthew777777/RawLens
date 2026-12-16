@@ -339,7 +339,7 @@ vec3 srgbToBt2020(vec3 v) {
 
 // Sony S-Log3, normalized (same mapping as vf_videograde.comp):
 // divisor 0.19, 95-code black pedestal.
-// BEGIN generated Sony gamut (tools/generate_sgamut3_cine.py)
+// BEGIN generated Sony gamut (tools/video/generate_sgamut3_cine.py)
 vec3 srgbToSgamut3Cine(vec3 v) {
     return vec3(dot(v, vec3(0.6456794776, 0.2591145470, 0.0952059754)),
         dot(v, vec3(0.0875299915, 0.7596995626, 0.1527704459)),

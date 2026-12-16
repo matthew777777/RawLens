@@ -22,7 +22,7 @@ and tags. It is intentionally not repeated in the README.
   default, with zipper correction, Rexturation and green fit at 1×, optional green fit at
   2×, S.3 rejection and a learned noise model; buffers are half precision and
   optional stages are dropped when memory is low. AlignNet is built in but off.
-- **LK-R** (`LkrMerge`, `tools/lkr-lite`) runs a learned UNet inside the
+- **LK-R** (`LkrMerge`, `tools/merge/lkr-lite`) runs a learned UNet inside the
   reconstruction loop (NPU on MediaTek / Snapdragon via LiteRT / QNN, else GPU)
   with one Denoise strength slider, a learned rejection network, highlight rebuild,
   Quad / 4×4 original-sample merges, optional exposure bracketing (HDR, Off by
@@ -46,8 +46,8 @@ and tags. It is intentionally not repeated in the README.
 
 | Component | Current role |
 |---|---|
-| [sr-pipeline](../tools/sr-pipeline/README.md) | JVM MFSR CLI, CPU and Vulkan; `run.sh` builds the required components. DNGs without NoiseProfile use a scene-noise estimate. |
-| [lkr-lite](../tools/lkr-lite/README.md) | LK-R engine (LK-R Lite), host CLI and app native integration (liblkrpipeline.so). |
+| [sr-pipeline](../tools/merge/sr-pipeline/README.md) | JVM MFSR CLI, CPU and Vulkan; `run.sh` builds the required components. DNGs without NoiseProfile use a scene-noise estimate. |
+| [lkr-lite](../tools/merge/lkr-lite/README.md) | LK-R engine (LK-R Lite), host CLI and app native integration (liblkrpipeline.so). |
 | [Tools index](../tools/README.md) | Shader builders, format checks, numerical oracles and device validation utilities. |
 
 Mobile MFSR optimizations, guide-based LK-R rejection and foliage experiments

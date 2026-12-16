@@ -62,10 +62,10 @@ separate recovered benefit; it does not prove the RGB bridge exists.
 Reproduction (matching isolated headless APKs built with `-PphotoRcdHeadless`):
 
 ```sh
-python3 tools/photo-rcd/run_android_recordings.py --serial fe79feha9lmb6hhi \
+python3 tools/demosaic/photo-rcd/run_android_recordings.py --serial fe79feha9lmb6hhi \
   --requirements-input --reconstruction-scale 4 --gpu-writer --seconds 30 \
   --label writer-final --out docs/refactor/rcd-replacement/recordings-independent-writer-final
-python3 tools/photo-rcd/analyze_recordings.py \
+python3 tools/demosaic/photo-rcd/analyze_recordings.py \
   docs/refactor/rcd-replacement/recordings-independent-writer-final
 ```
 

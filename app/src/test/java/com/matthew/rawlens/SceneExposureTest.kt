@@ -12,7 +12,7 @@ import org.junit.Test
 
 /**
  * Learned scene-referred meter (docs/refactor/scene-ae-v2.md).
- * Parity: Kotlin features + prediction == tools/scene-ae (fixture written by make_dngs.py).
+ * Parity: Kotlin features + prediction == tools/models/scene-ae (fixture written by make_dngs.py).
  * Behaviour: physical invariants the oracle encodes.
  */
 class SceneExposureTest {

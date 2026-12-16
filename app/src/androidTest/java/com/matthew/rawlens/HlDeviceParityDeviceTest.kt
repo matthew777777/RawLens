@@ -17,7 +17,7 @@ import java.util.concurrent.Executors
  * Production HL (Vulkan path, 4-worker pool like RawDevelopmentCoordinator)
  * on every `<name>_<W>x<H>.f16` (RGBA half, normalized tap) in
  * /data/local/tmp/rawlens_hl. Writes files/hl-device/<name>.f32 (RGB) for
- * comparison with the RawTherapee oracle (tools/hl_oracle) and between
+ * comparison with the RawTherapee oracle (tools/highlights/hl_oracle) and between
  * builds; logs wall time. Opt-in: `-e rawlensHlDevice true`.
  */
 class HlDeviceParityDeviceTest {

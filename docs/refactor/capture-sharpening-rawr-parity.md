@@ -63,7 +63,7 @@ Fresh evidence: `results/capture-sharpening-rawr-parity-2026-11-03/`:
 Additional reproduction after running the core proof:
 
 ```sh
-python tools/capture-sharpening-parity/prove_bridge.py \
+python tools/denoise-sharpen/capture-sharpening-parity/prove_bridge.py \
   --reference /path/to/rawr --proof /tmp/rawlens-capsharp-proof
 ```
 
@@ -142,7 +142,7 @@ Evidence: `results/capture-sharpening-rawr-parity-2026-11-01/`.
 Host proof (macOS, MoltenVK, NumPy, NDK glslc):
 
 ```sh
-python tools/capture-sharpening-parity/prove_parity.py \
+python tools/denoise-sharpen/capture-sharpening-parity/prove_parity.py \
   --reference /path/to/rawr --out /tmp/rawlens-capsharp-proof \
   --glslc /path/to/ndk/shader-tools/darwin-x86_64/glslc
 ```
@@ -150,9 +150,9 @@ python tools/capture-sharpening-parity/prove_parity.py \
 Build the separate phone test package, preserving the daily app:
 
 ```sh
-./gradlew -PfreezeVersion -I tools/capture-sharpening-parity/isolated.init.gradle \
+./gradlew -PfreezeVersion -I tools/denoise-sharpen/capture-sharpening-parity/isolated.init.gradle \
   :app:assembleGithubDeviceTest :app:assembleGithubDeviceTestAndroidTest
-python tools/capture-sharpening-parity/prove_device.py \
+python tools/denoise-sharpen/capture-sharpening-parity/prove_device.py \
   --reference /path/to/rawr --out /tmp/rawlens-capsharp-proof \
   --ndk /path/to/ndk --adb /path/to/adb \
   --apk /path/to/arm64-deviceTest.apk --test-apk /path/to/androidTest.apk

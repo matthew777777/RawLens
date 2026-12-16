@@ -8,7 +8,7 @@
     "-fno-fast-math",
     "-I/opt/homebrew/include",
     "-I/Users/monikamalinowska/AndroidStudioProjects/RawLens/app/src/main/cpp/photo_rcd",
-    "/Users/monikamalinowska/AndroidStudioProjects/RawLens/tools/photo-rcd/engine_host.cc",
+    "/Users/monikamalinowska/AndroidStudioProjects/RawLens/tools/demosaic/photo-rcd/engine_host.cc",
     "/Users/monikamalinowska/AndroidStudioProjects/RawLens/app/src/main/cpp/photo_rcd/photo_rcd_engine.cpp",
     "-L/opt/homebrew/lib",
     "-lvulkan",

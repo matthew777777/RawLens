@@ -14,7 +14,7 @@ Build from the repository root with an Android NDK arm64 compiler. The program q
 
 ```sh
 aarch64-linux-android29-clang++ -std=c++17 -O3 -static-libstdc++ \
-  tools/lkr-lite/research/prior/resunet_nnapi_bench.cpp \
+  tools/merge/lkr-lite/research/prior/resunet_nnapi_bench.cpp \
   -lneuralnetworks -o /tmp/resunet-nnapi
 adb push /tmp/resunet-nnapi /data/local/tmp/resunet-nnapi
 adb shell chmod 755 /data/local/tmp/resunet-nnapi
@@ -25,7 +25,7 @@ adb shell /data/local/tmp/resunet-nnapi confidence 1248 84 mtk-mdla_shim
 
 The modeled tile grid leaves 112 pixels on each side as halo. The graph's maximum input dependency radius is 97 pixels and its downsampling phase repeats every eight pixels. A square 1248-pixel graph tile therefore covers a 1024-pixel core. The grid is 4×3, and the sustained test repeats the three graphs for the resulting invocation counts. It reuses a fixed synthetic input tensor per graph. Real tile extraction, edge padding, stitching, stage dependencies and output equivalence were outside this timing test.
 
-For Lite, build the checkout's `lkrl_core` and `srpipeline` arm64 Release CMake targets and link `tools/lkr-lite/host/lkrl_full_run.cpp` against them, Vulkan, NNAPI, Android and log. Run with `--s 1 --workers 3 --frames 8 --prior 0` for the color-only DCT case, and `--prior 1` for the luma DCT check. Use the same existing eight-frame car burst at `/data/local/tmp/lkrl/car`. Lite's `TOTAL(merge)` excludes DNG input and output. The checkout was based on `b8de711d` and included pre-existing local edits to the Lite solver.
+For Lite, build the checkout's `lkrl_core` and `srpipeline` arm64 Release CMake targets and link `tools/merge/lkr-lite/host/lkrl_full_run.cpp` against them, Vulkan, NNAPI, Android and log. Run with `--s 1 --workers 3 --frames 8 --prior 0` for the color-only DCT case, and `--prior 1` for the luma DCT check. Use the same existing eight-frame car burst at `/data/local/tmp/lkrl/car`. Lite's `TOTAL(merge)` excludes DNG input and output. The checkout was based on `b8de711d` and included pre-existing local edits to the Lite solver.
 
 ## Results
 

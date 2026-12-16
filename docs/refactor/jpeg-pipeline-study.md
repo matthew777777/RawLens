@@ -57,7 +57,7 @@ shoulder applied to samples so the meter sees what AgX sees.
 ## AMaZE: PASS (production verified against RawTherapee)
 
 references/RawTherapee/amaze_demosaic_RT.cc is byte-identical to upstream
-RawTherapee dev @b2ee504c. tools/build_amaze_reference.py strips includes
+RawTherapee dev @b2ee504c. tools/demosaic/build_amaze_reference.py strips includes
 and applies two patches; both fix real upstream undefined behaviour:
 the last-tile pad loops write up to 15 rows past rgbgreen into the next
 region of the same calloc block (rrmax can reach ts-1 while the loop writes
@@ -96,7 +96,7 @@ crop phase; same-colour border clamp checked.
 
 references/RawTherapee/hilite_recon.cc is byte-identical to upstream @b2ee504c.
 The existing HL test goldens were "machine-generated" from an oracle kept
-in /tmp (not in the repo, unreproducible). New oracle: tools/hl_oracle
+in /tmp (not in the repo, unreproducible). New oracle: tools/highlights/hl_oracle
 builds the verbatim HLRecovery_inpaint body (blur 2 = HLBL_DEFAULT, with
 guided filter, box blur, LUT, sleef, rescale, array2D from RT at the
 pinned commit, SHA-256 checked) and a driver that converts/packs exactly

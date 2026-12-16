@@ -52,6 +52,6 @@ HQ 6 has higher reference agreement on all eight subset scenes. Auto improves on
 
 ## Reproduction and artifacts
 
-See `tools/hdrplus-auto/README.md`, `results.json`, `google-metrics.json`, individual decisions/native logs, and `build/reports/hdrplus-scene-auto/index.html` for local comparison sheets. Full generated DNGs remain under `/tmp/rawlens-scene-bursts` and `/tmp/rawlens-scene-subset`; source folders were read-only.
+See `tools/merge/hdrplus-auto/README.md`, `results.json`, `google-metrics.json`, individual decisions/native logs, and `build/reports/hdrplus-scene-auto/index.html` for local comparison sheets. Full generated DNGs remain under `/tmp/rawlens-scene-bursts` and `/tmp/rawlens-scene-subset`; source folders were read-only.
 
 Reference dataset: https://hdrplusdata.org/dataset.html (Hasinoff et al.; CC-BY-SA). Research and implementation policy details: `docs/refactor/hdrplus-scene-auto.md`.

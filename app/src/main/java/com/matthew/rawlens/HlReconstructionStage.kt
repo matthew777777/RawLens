@@ -11,7 +11,7 @@
 //
 // PATH TODAY: CPU ([HlVulkanRecon.reconstructCpu], fully parity-gated).
 // The Vulkan dispatches ([HlVulkanRecon.runVulkan]) are proven on-device
-// by tools/hlmeasure and plug into [HlVulkanRecon.run] once a
+// by tools/highlights/hlmeasure and plug into [HlVulkanRecon.run] once a
 // long-lived hub session exists on the develop worker thread; until then
 // the switch below means "reconstruct on CPU", never "fail the capture".
 // The stage returns the caller's buffer in every case: untouched when

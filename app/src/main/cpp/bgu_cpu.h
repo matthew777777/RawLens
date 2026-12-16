@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Portable C++ versions of the three Halide BGU viewfinder filters
-// (tools/halide/generators/bgu_spike_downsample.cpp, bgu_fit.cpp,
+// (tools/gpu/halide/generators/bgu_spike_downsample.cpp, bgu_fit.cpp,
 // bgu_look.cpp). Source-only builds (F-Droid, RAWLENS_PREBUILT_NATIVE=OFF)
 // cannot link the prebuilt Halide archives; these keep the BGU viewfinder
 // available there. Same math, same buffer layouts (planar, x fastest, then y,
 // then channel), same parameter order as the Halide entry points.
-// Parity against the Halide AOT host build: tools/halide/bgu_cpu_parity.cpp.
+// Parity against the Halide AOT host build: tools/gpu/halide/bgu_cpu_parity.cpp.
 #pragma once
 
 #include <cstdint>

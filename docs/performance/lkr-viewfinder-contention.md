@@ -131,7 +131,7 @@ stable 30 fps during merging.
 From the repository root:
 
 ```sh
-python3 tools/shader-analysis/analyze.py --backend both --adreno-core a750 \
+python3 tools/gpu/shader-analysis/analyze.py --backend both --adreno-core a750 \
   --core Mali-G615 --core Mali-G720 --output build/shader-analysis/NAME
 # Existing shader recipe, also recorded at the top of its source:
 glslangValidator -V --target-env vulkan1.1 \
@@ -143,7 +143,7 @@ spirv-opt --set-spec-const-default-value '0:true' --freeze-spec-const -O \
   app/src/main/assets/shaders/vf/vf_superpixel_linear.spv -o ALIGNED.spv
 ```
 
-`tools/shader-analysis/parity/superpixel_parity.cpp` contains host/Android
+`tools/gpu/shader-analysis/parity/superpixel_parity.cpp` contains host/Android
 build commands. It tests all CFA layouts, odd/even origins and pitches,
 steps 2/3/8, 10/12/14-bit values, shading, odd dispatch extents, and native-
 equivalent specialization selection. Its benchmark uses single-dispatch

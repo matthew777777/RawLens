@@ -659,7 +659,7 @@ object HlVulkanRecon {
     /**
      * Stages the exact device inputs (same uploads [runVulkan] performs),
      * runs the JVM twin for the expected outputs, and returns both. The
-     * C++ harness in tools/hlmeasure executes [plan] over [inputs] and its
+     * C++ harness in tools/highlights/hlmeasure executes [plan] over [inputs] and its
      * outputs are diffed against [twinMerged]/[twinMask]/[twinGuide].
      */
     fun measureBundle(

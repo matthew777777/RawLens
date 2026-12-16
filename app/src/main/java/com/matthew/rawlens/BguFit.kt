@@ -8,7 +8,7 @@ import kotlin.math.round
 /**
  * Fitted bilateral grid of 3x4 affine matrices from [BguFit.fit].
  *
- * Geometry contract (shared with tools/halide/generators/bgu_fit.cpp):
+ * Geometry contract (shared with tools/gpu/halide/generators/bgu_fit.cpp):
  * cell (x, y, z) centers on low-res (x*s, y*s) and luma z*r. Storage is the
  * default Halide output layout (x stride 1, channel outermost):
  * index = x + gw * (y + gh * (z + gz * ch)), ch = row * 4 + col.

@@ -62,7 +62,7 @@ RAW captures with independently measured residuals remain necessary for claims
 about sensor-wide accuracy and final photo quality. Per-channel and correlated
 post-merge noise are outside this comparison.
 
-Reproduction and scope: [validation harness](../../tools/noise-model-validation/README.md).
+Reproduction and scope: [validation harness](../../tools/denoise-sharpen/noise-model-validation/README.md).
 Machine-readable evidence: [model-comparison.json](results/noise-model-photon-2026-11-04/model-comparison.json).
 
 Validation completed: the final isolated GitHub device-test build passed for both

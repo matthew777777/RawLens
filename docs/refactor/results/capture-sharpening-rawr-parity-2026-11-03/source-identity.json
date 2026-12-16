@@ -122,7 +122,7 @@
       "handle_type_adaptation": false
     },
     {
-      "path": "capture_sharpening/tools/parity.py",
+      "path": "capture_sharpening/tools/color/parity.py",
       "sha256": "39e5e451f41cb01110518eb0c642f9bc8ff5b6a653406180f36a0606e70188ba",
       "identical": true,
       "handle_type_adaptation": false

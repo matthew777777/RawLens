@@ -12,7 +12,7 @@ with independent Vulkan storage/scheduling and Android integration. Public video
 choices remain MHC and Super pixel while Android acceptance is deferred. Packing
 experiments were measured including overhead; no mobile performance is claimed.
 Still-photo development is preserved. Source/license records and numerical reports
-are under docs/refactor/rcd-replacement/ and tools/photo-rcd/.
+are under docs/refactor/rcd-replacement/ and tools/demosaic/photo-rcd/.
 
 ## Publication checklist when acceptance is complete
 

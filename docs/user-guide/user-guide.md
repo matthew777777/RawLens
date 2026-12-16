@@ -124,7 +124,7 @@ The LK-R section provides:
 - **Burst around shutter press:** on by default; collects around the shutter press and picks a reference near the middle.
 - **Show expert tuning (LK-R Lab):** advanced settings for later live and offline merges. **Reset LK-R Lab to defaults** removes overrides.
 
-The app and desktop launcher share the LK-R Lite engine under `tools/lkr-lite`.
+The app and desktop launcher share the LK-R Lite engine under `tools/merge/lkr-lite`.
 
 ### HDR+
 

@@ -6,7 +6,7 @@
       "-V",
       "--target-env",
       "vulkan1.1",
-      "/Users/monikamalinowska/AndroidStudioProjects/RawLens/tools/photo-rcd/baseline.comp",
+      "/Users/monikamalinowska/AndroidStudioProjects/RawLens/tools/demosaic/photo-rcd/baseline.comp",
       "-o",
       "/private/tmp/rawlens-photo-rcd-m1/gpu-validation/baseline.spv"
     ],
@@ -21,7 +21,7 @@
       "-std=c++17",
       "-O2",
       "-I/opt/homebrew/include",
-      "/Users/monikamalinowska/AndroidStudioProjects/RawLens/tools/photo-rcd/vulkan_host.cc",
+      "/Users/monikamalinowska/AndroidStudioProjects/RawLens/tools/demosaic/photo-rcd/vulkan_host.cc",
       "-L/opt/homebrew/lib",
       "-lvulkan",
       "-Wl,-rpath,/opt/homebrew/lib",

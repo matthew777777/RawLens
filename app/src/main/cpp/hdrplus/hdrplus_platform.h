@@ -3,7 +3,7 @@
 //
 // Platform shims for the hdrplus host: Android NDK (AAssetManager +
 // android/log) vs desktop (fopen + stdio). The Android path is the
-// production path; desktop exists only for tools/hdrplus-parity
+// production path; desktop exists only for tools/merge/hdrplus-parity
 // (MoltenVK parity runs of the same host + recorder sources).
 #pragma once
 

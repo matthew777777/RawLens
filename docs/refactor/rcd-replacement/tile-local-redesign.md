@@ -7,7 +7,7 @@ branch refactor/2.0. Unrelated working-tree changes preserved. No AGENTS.md was
 found. The Xiaomi was initially disconnected and subsequently reconnected.
 No disputed shader/archive/expected pixels were used.
 
-The new source is `tools/photo-rcd/tile_local.py`, generated from the approved
+The new source is `tools/demosaic/photo-rcd/tile_local.py`, generated from the approved
 RawTherapee baseline adapter. A 16×16 owned output core uses a 38×38 FP32 CFA
 halo, 28×28 VH, 30×30 lowpass, 24×24 diagonal guide, 26×26 green and 22×22
 missing-color arrays: 19,456 bytes of workgroup-local storage. All invocations

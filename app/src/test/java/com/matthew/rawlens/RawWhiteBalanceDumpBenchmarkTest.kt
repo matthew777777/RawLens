@@ -10,9 +10,9 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * Runs [RawWhiteBalanceFallback] over mosaics dumped by tools/awb-net/dump_raw.py
+ * Runs [RawWhiteBalanceFallback] over mosaics dumped by tools/models/awb-net/dump_raw.py
  * (env WB_DUMP_DIR with manifest.tsv) and writes the camera-space neutral per
- * file to WB_DUMP_DIR/fallback.tsv; tools/awb-net/compare.py scores it against
+ * file to WB_DUMP_DIR/fallback.tsv; tools/models/awb-net/compare.py scores it against
  * the darktable labels next to the AWB network. Skipped without the env var.
  */
 class RawWhiteBalanceDumpBenchmarkTest {

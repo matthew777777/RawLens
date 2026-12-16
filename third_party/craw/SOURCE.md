@@ -1,6 +1,6 @@
 # Cinematic RAW Studio (.CRAW) — vendored sources
 
-Apache-2.0. Synced by tools/sync_craw.sh; do not edit here.
+Apache-2.0. Synced by tools/video/sync_craw.sh; do not edit here.
 
 | part | repo | commit |
 |------|------|--------|

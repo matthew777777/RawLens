@@ -1,6 +1,6 @@
 -- Configuring done (0.1s)
 -- Generating done (0.1s)
--- Build files have been written to: /Users/monikamalinowska/AndroidStudioProjects/RawLens/tools/sr-pipeline/build/host
+-- Build files have been written to: /Users/monikamalinowska/AndroidStudioProjects/RawLens/tools/merge/sr-pipeline/build/host
 [ 62%] Built target srp_tinydng_host
 [100%] Built target srpipeline_jni
 [100%] Built target srp_merge_accumulate_spv

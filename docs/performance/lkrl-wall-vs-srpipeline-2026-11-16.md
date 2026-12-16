@@ -1,6 +1,6 @@
 # Wall reconstruction: LK-R versus SR-pipeline — unresolved
 
-The owner's comparison is that MFSR (`tools/sr-pipeline`) renders the wall
+The owner's comparison is that MFSR (`tools/merge/sr-pipeline`) renders the wall
 correctly while LK-R Lite loses fine wall texture and produces waviness.
 The target is `IMG_20261112_125318_179`, native resolution, especially sensor
 rectangle x=2100..2700, y=260..800. Do not substitute the car zipper issue.

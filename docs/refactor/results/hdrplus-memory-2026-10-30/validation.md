@@ -45,7 +45,7 @@ arm64-v8a and armeabi-v7a native builds and release lint. APKs are under
 version). This build includes the user's pre-existing workspace changes.
 
 Comparison builds and logs: `/tmp/rawlens-hdr-memory-compare`.
-See `tools/hdrplus-parity/README.md` for the reusable sensor test and
+See `tools/merge/hdrplus-parity/README.md` for the reusable sensor test and
 `HDRPLUS_PARITY_OUTPUT` export mechanism.
 
 The affected Xiaomi was not connected. The connected device reports model

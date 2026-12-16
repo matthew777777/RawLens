@@ -4,7 +4,7 @@ package com.matthew.rawlens
 
 /**
  * Flexible exposure-bracket planning shared by Android capture and desktop
- * tooling (phone + `tools/sr-vulkan` parity).
+ * tooling (phone + `tools/merge/sr-vulkan` parity).
  *
  * The classic handheld bracket is 3 frames at (-2, 0, +2) EV around the
  * metered base exposure (shutter-only, DSLR-style). This planner generalizes

@@ -18,7 +18,7 @@
 // Planes (after the green plane, and after the site planes on downscale
 // takes): input (2 * bw * bh words) | guard (2 * bw * bh words),
 // bw = (cDims.x + 7) / 8, bh = (cDims.y + 7) / 8 blocks.
-// Prototype and numbers: tools/dualgreen-proto/guard.py (guard_blockN B 8,
+// Prototype and numbers: tools/demosaic/dualgreen-proto/guard.py (guard_blockN B 8,
 // T 0.08, rb 3, rc 1: chroma 33.39/32.44 dB, panel moire 13.0, false colour
 // 2.55 vs MHC 33.23/32.13, 25.6, 6.1).
 //

@@ -25,13 +25,13 @@ before-record preview limitation is explicit.
 
 | Rule | Primary reference | Implementation and decision |
 |---|---|---|
-| S-Gamut3.Cine chromaticities | [Sony Technical Summary v1.00](https://www.sony.jp/ls-camera/knowledge/pdf/TechnicalSummary_for_S-Gamut3Cine_S-Gamut3_S-Log3_V1_00.pdf), final page, visually inspected | R (.766,.275), G (.225,.800), B (.089,-.087), D65 (.3127,.3290). `tools/generate_sgamut3_cine.py` derives RGB-to-XYZ, solves primary scales against D65, inverts and composes with the published sRGB/709 primaries. No CAT between identical D65 whites. |
+| S-Gamut3.Cine chromaticities | [Sony Technical Summary v1.00](https://www.sony.jp/ls-camera/knowledge/pdf/TechnicalSummary_for_S-Gamut3Cine_S-Gamut3_S-Log3_V1_00.pdf), final page, visually inspected | R (.766,.275), G (.225,.800), B (.089,-.087), D65 (.3127,.3290). `tools/video/generate_sgamut3_cine.py` derives RGB-to-XYZ, solves primary scales against D65, inverts and composes with the published sRGB/709 primaries. No CAT between identical D65 whites. |
 | Sony curve and inverse | Same Sony summary, appendix | `VfVideoGrade.sonySlog3` / `invSonySlog3`; all seven GLSL paths. Toe extends linearly below zero, as Sony's lower branch specifies. No intermediate nonnegative clamp after CCM or gamut conversion. |
 | Rec.709 source primaries/OETF/YUV | [ITU-R BT.709-6](https://www.itu.int/dms_pubrec/itu-r/rec/bt/R-REC-BT.709-6-201506-I!!PDF-E.pdf), tables 1 and 2 | Retain existing developed-linear-sRGB input, BT.709 YUV coefficients, and legal-range pack. No change to BT709/HLG/ACES rendering. |
 | File code range | Sony summary FAQ Q4 and appendix | Sony describes full/extended-range files. RawLens intentionally retains its existing limited-range HEVC pipeline for device compatibility. Differences and exact interpretation below. |
 | `.cube` syntax/order | [OpenColorIO v2.5.2 IridasCube format description](https://github.com/AcademySoftwareFoundation/OpenColorIO/blob/v2.5.2/src/OpenColorIO/fileformats/FileFormatIridasCube.cpp), introductory format comment | Independently written Kotlin, no copied parser. RGB triples, red-fastest lattice, domain defaults [0,1], optional TITLE/DOMAIN_MIN/DOMAIN_MAX. App policy: size 16–65, 32 MiB import limit, 8192-character lines, exact row count, finite half-float-representable outputs, no mixed/1D LUT or unknown extension accepted. |
 | LUT texture interpolation | [OpenGL ES 3.0 specification](https://registry.khronos.org/OpenGL/specs/es/3.0/es_spec_3.0.pdf), texture filtering | Optional GLES3 RGB16F 3D texture, GL_LINEAR (trilinear), clamp to edge. Coordinates map lattice endpoints to texel centers. CPU golden uses the same interpolation. Not tetrahedral. |
-| Independent render | [FFmpeg lut3d](https://ffmpeg.org/ffmpeg-filters.html#lut3d-1) | `tools/check_encoded_video_lut.py` compares device CPU/GPU exports against explicitly trilinear FFmpeg output. Supply float-planar input normalized exactly as GLES UNORM8; FFmpeg 9.0.2 swscale RGB8-to-float conversion was measured to bias those inputs. |
+| Independent render | [FFmpeg lut3d](https://ffmpeg.org/ffmpeg-filters.html#lut3d-1) | `tools/video/check_encoded_video_lut.py` compares device CPU/GPU exports against explicitly trilinear FFmpeg output. Supply float-planar input normalized exactly as GLES UNORM8; FFmpeg 9.0.2 swscale RGB8-to-float conversion was measured to bias those inputs. |
 | Official monitoring LUTs | [Sony LUT guide](https://helpguide.sony.net/di/pp/v1/en/contents/TP1000756721.html), [Sony LUT downloads](https://sony-cinematography.com/resources/luts/), [BURANO LUTs](https://pro.sony/en_DJ/technology/cinealta-burano-luts) | User imports matching S-Gamut3.Cine/S-Log3-to-709 cubes. Sony files used for testing stay outside the repo/APK. Creative tints are preserved. |
 | S-Cinetone | [Sony white paper](https://sony-cinematography.com/articles/s-cinetone-whitepaper-version-1/) | Qualitative characteristics do not supply a complete numeric tone/gamut transform. Do not claim proprietary rendering parity without the required reference. |
 
@@ -48,7 +48,7 @@ The matrix rows are:
 ```
 
 One generator owns the primary definitions and emits `SonyGamut.kt` plus
-marked GLSL blocks. Regenerate with `python3 tools/generate_sgamut3_cine.py`.
+marked GLSL blocks. Regenerate with `python3 tools/video/generate_sgamut3_cine.py`.
 Rebuild affected SPIR-V using glslangValidator `-V --target-env vulkan1.1`,
 then spirv-val with the same target. Assets rebuilt/validated: grade-YUV,
 MHC fp32/fp16, RCD-output fp32/fp16, Packed RCD output, and probe loggrade.
@@ -210,7 +210,7 @@ J1 now also provides **optional recorded LUT baking for S-Log3 input**:
 * A separate descriptor set is shared by split grade, fused MHC, legacy RCD
   and Packed RCD output stages. The cube is sampled in the existing output
   dispatch after Sony encoding. LUT-off uses the original shader variant.
-  Rebuild optional assets with `bash tools/build_record_cube_shaders.sh`.
+  Rebuild optional assets with `bash tools/video/build_record_cube_shaders.sh`.
 * Settings exposes the baking checkbox; other source profiles ignore it.
   Baking requires an imported S-Gamut3.Cine/S-Log3-to-SDR-Rec.709 cube; Off
   and the technical monitor assist cannot be baked. Bad selections fail before

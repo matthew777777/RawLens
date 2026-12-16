@@ -149,7 +149,7 @@ learned prior + hallucination risk (teeth metric is the guardrail).
 ## C13a results (2026-11-03): alignment precision, measured
 
 Harness (test-only, opt-in with `-PsrpDiag=1`):
-`tools/sr-pipeline/src/test/kotlin/com/rawlens/srpipeline/diag/C13aAlignmentDiagTest.kt`
+`tools/merge/sr-pipeline/src/test/kotlin/com/rawlens/srpipeline/diag/C13aAlignmentDiagTest.kt`
 (synthetic 1/f scene, analytic shifts, 4x4 pixel-aperture integration) and
 `C13aRealBurstDiagTest.kt` (real 8-frame burst IMG_20260929_170823_957,
 REDMI Note 15 Pro, ISO 50, 512 px crops at centre (1785,1274), (801,600),
@@ -207,14 +207,14 @@ Verdict for the gate:
 
 ## C13a merge leg + Z1 (2026-11-03): sample density and the zipper
 
-Harness: `tools/sr-pipeline/src/test/kotlin/com/rawlens/srpipeline/diag/C13aMergeDiagTest.kt`
+Harness: `tools/merge/sr-pipeline/src/test/kotlin/com/rawlens/srpipeline/diag/C13aMergeDiagTest.kt`
 (opt-in, `-PsrpDiag=1`). Same burst, 512 crops (1785,1274) and (801,600).
 CPU Kotlin merge with the CLI config: SNR 27.45 dB, tile 16, kDetail 0.258,
 kDenoise 3.21, Wronski S.1 kernels with GAT, scale 1, robustness without
 noise LUT. Per output pixel and channel: W = sum w, and n_eff = W^2 / sum w^2.
 sum w^2 is exact: the same merge with cov/2 and r^2. Zipper fingerprint:
 3x3 high-pass RMS split by output Bayer site, plus Nyquist checker amplitudes.
-PNGs (4x): `tools/sr-pipeline/build/c13a/`.
+PNGs (4x): `tools/merge/sr-pipeline/build/c13a/`.
 
 Facts:
 1. One frame: the R/B high-pass differs 2-3x between sites (R-site n_eff 1,
@@ -333,7 +333,7 @@ edges; stretching along edges only reduces it.
      +8 to +16 %: G_hat noise enters R/B. Needs tuning before shipping
      (e.g. smoother G_hat for the difference, or merge G first and use the
      merged G at each sample position: two-pass).
-   PNGs: `tools/sr-pipeline/build/c13a/c801_600_*_{base,colourdiff}.png`.
+   PNGs: `tools/merge/sr-pipeline/build/c13a/c801_600_*_{base,colourdiff}.png`.
 
 ## Goal restated (owner, 2026-11-03)
 MFSR 2.0 targets **2x output with real added detail** (proper super-resolution),
@@ -429,7 +429,7 @@ accuracy. Suspects (real-data only): estimated-flow error hitting the sparse
 R/B samples, the robustness-weight path (not exercised in synthetic),
 uncorrected lens shading/black. Next: inject estimated flows + robustness into
 the synthetic truth run to reproduce, then fix.
-PNGs: tools/sr-pipeline/build/c13a/real2x_c801_600_*.png
+PNGs: tools/merge/sr-pipeline/build/c13a/real2x_c801_600_*.png
 
 ### Green cast: root-caused and fixed (2026-11-03, Sr2xTruthTest.greenCastDiag)
 Greenness = mean white-balanced G - (R+B)/2 on the darkest 10 % (girders):
@@ -533,13 +533,13 @@ Fixes, in order (before any further tuning):
 4. Evaluation on content-aware crops, with a visual A/C/E sheet per crop.
 
 ## App merge on the Mac's Vulkan: all bursts (2026-11-03, VulkanBurstCheckTest)
-Desktop JNI library built from tools/sr-pipeline/src/main/cpp (CMake now has a
+Desktop JNI library built from tools/merge/sr-pipeline/src/main/cpp (CMake now has a
 non-Android branch: JDK JNI headers, MoltenVK loader, no Android log library), with the
 app's compiled .spv. Configured like MfsrMerge.runEngine: frames flipped to RGGB like the app,
 DNG noise profile, full-frame SNR tiles, NoiseLutGen LUT + S.3, HotPixels, KernelNet
 on the full flipped reference, ColourDiff with AsShotNeutral. 5 bursts x 4 crops
 (tl, c, br, most-textured; night burst 1024 crops for its 32 px tiles).
-Detail sheets: tools/sr-pipeline/build/vkcheck/*.png (single | Wronski off | on |
+Detail sheets: tools/merge/sr-pipeline/build/vkcheck/*.png (single | Wronski off | on |
 KernelNet off | on, most detailed 128 px window, 4x).
 - Zipper (R/B edge site ratio; green's own ratio in brackets = no-zipper level),
   fix off -> on: Wronski e.g. sea br 2.77 -> 1.55 (1.24), 184641 tl 2.72 -> 2.05
@@ -573,4 +573,4 @@ Mechanism: merge_splat gathers 3x3. Kernels wider than that make every output an
 equal-weight average of 1, 2 or 4 same-colour samples depending on the Bayer site
 (site-periodic noise = checker in flats); kernels narrower than ~0.9 px pick one
 lattice (checker in texture). Wronski's own widths sit inside this window. Sheets:
-tools/sr-pipeline/build/vkcheck/knfloor_*.png.
+tools/merge/sr-pipeline/build/vkcheck/knfloor_*.png.

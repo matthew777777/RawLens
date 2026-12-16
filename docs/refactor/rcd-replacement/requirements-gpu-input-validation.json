@@ -40,7 +40,7 @@
       "-std=c++17",
       "-O2",
       "-I/opt/homebrew/include",
-      "/Users/monikamalinowska/AndroidStudioProjects/RawLens/tools/photo-rcd/requirements_input_host.cc",
+      "/Users/monikamalinowska/AndroidStudioProjects/RawLens/tools/demosaic/photo-rcd/requirements_input_host.cc",
       "-L/opt/homebrew/lib",
       "-lvulkan",
       "-Wl,-rpath,/opt/homebrew/lib",

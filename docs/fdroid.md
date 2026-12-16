@@ -23,7 +23,7 @@ produces a **source-only** build:
   configure-time download is involved.
 - The Halide AOT `.a` filters are ignored. `rawLensBgu` is built from the
   portable C++ BGU filters instead (`bgu_cpu.cpp`, Halide parity checked by
-  `tools/halide/check_bgu_cpu.sh`), so the BGU viewfinder works there too.
+  `tools/gpu/halide/check_bgu_cpu.sh`), so the BGU viewfinder works there too.
   `rawLensHdrMeter` and `rawLensScopeMeter` are not built; the HDR/scope
   meters use their Kotlin fallbacks.
 - The in-app GitHub update check is compiled out (`BuildConfig.ENABLE_UPDATE_CHECK
@@ -96,7 +96,7 @@ Builds:
       - fdroid
     scanignore:
       - app/src/main/assets/models
-      - tools/lkr-lite/src/main/resources/prior
+      - tools/merge/lkr-lite/src/main/resources/prior
     scandelete:
       - app/src
       - python
@@ -123,7 +123,7 @@ What the scan entries are:
 
 - `scanignore` (shipped, loaded at runtime): trained network weights (data,
   not code) in `app/src/main/assets/models` (LK-R UNet and rejection net) and
-  the LK-R Lite prior under `tools/lkr-lite`.
+  the LK-R Lite prior under `tools/merge/lkr-lite`.
 - `scandelete`: binaries the scanner flags under `app/src`, `python`, `tools`
   and `third_party` that the fdroid build does not need (prebuilt archives,
   test fixtures, training data, libjxl / brotli test corpora).
@@ -196,7 +196,7 @@ So the reference APK is **F-Droid's own build**, signed by us:
 
 1. Tag and push the release, then open or update the fdroiddata MR
    **without** the `Binaries:` line. CI builds the unsigned APK.
-2. `RAWLENS_KEYSTORE=… RAWLENS_KEY_ALIAS=… tools/fdroid/sign-reference.sh <job id> <versionName> <versionCode>`
+2. `RAWLENS_KEYSTORE=… RAWLENS_KEY_ALIAS=… tools/release/fdroid/sign-reference.sh <job id> <versionName> <versionCode>`
    (job id of the MR's "fdroid build" job). It signs the artifact
    unchanged (v2 only) and checks the certificate.
 3. `gh release upload <tag> RawLens-<v>-fdroid.apk --clobber`, then add

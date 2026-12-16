@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // JNI bridge to the Halide AOT fused scope+meter sampler
-// (tools/halide/generators/scope_meter.cpp). Zero-copy: the HAL Bayer
+// (tools/gpu/halide/generators/scope_meter.cpp). Zero-copy: the HAL Bayer
 // plane (with its real row stride) and all eight outputs travel as
 // direct ByteBuffers addressed in place. Scalar params ride packed
 // arrays (BguLook style); see ScopeMeterNative.IP_* for the layout.

@@ -1,5 +1,5 @@
 {
-  "candidate": "tools/rcd-baseline/fast-20261026/vf_rcd_measured_200ms.comp",
+  "candidate": "tools/demosaic/rcd-baseline/fast-20261026/vf_rcd_measured_200ms.comp",
   "candidate_sha256": "79c7896d38d2d91d3034b7c94731475a27692d4f03d7ddc10b72153c20b015d8",
   "outputs": {
     "recording_candidate_fp32.comp": "d2147315bce6e04fe91b0435a031c74ada97d39e0ddbe2a7ef9fc177777ec21f",
@@ -40,7 +40,7 @@
     " M app/version.properties",
     " M docs/refactor/wavelet-rawr-parity.md",
     " M docs/refactor/xiaomi-20261101-memory-investigation.md",
-    " M tools/tinydng_roundtrip.c",
+    " M tools/dng/tinydng_roundtrip.c",
     "?? app/src/androidTest/assets/photo_rcd_reference/",
     "?? app/src/androidTest/java/com/matthew/rawlens/PhotoRcdCorrectnessDeviceTest.kt",
     "?? app/src/androidTest/java/com/matthew/rawlens/PhotoRcdRecordingDeviceTest.kt",
@@ -120,7 +120,7 @@
     "?? docs/refactor/rcd-replacement/specialization-benchmark.json",
     "?? docs/refactor/rcd-replacement/specialization-validation.json",
     "?? docs/refactor/xiaomi-20261101-123748-followup.md",
-    "?? tools/photo-rcd/"
+    "?? tools/demosaic/photo-rcd/"
   ],
   "available_devices": [],
   "device_evidence": "Elevated adb devices -l returned an empty device list, 2026-11-01.",

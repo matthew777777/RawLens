@@ -11,7 +11,7 @@
     "-classpath",
     "/Users/monikamalinowska/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-stdlib/2.2.21/fa374a986e128314c3db00a20aae55f72a258511/kotlin-stdlib-2.2.21.jar",
     "/Users/monikamalinowska/AndroidStudioProjects/RawLens/app/src/main/java/com/matthew/rawlens/RcdReference.kt",
-    "/Users/monikamalinowska/AndroidStudioProjects/RawLens/tools/photo-rcd/PhotoComparison.kt",
+    "/Users/monikamalinowska/AndroidStudioProjects/RawLens/tools/demosaic/photo-rcd/PhotoComparison.kt",
     "-d",
     "/private/tmp/rawlens-photo-rcd-m1/photo-comparison/photo.jar"
   ],

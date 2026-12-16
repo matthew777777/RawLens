@@ -4,7 +4,7 @@
     "name": "RawLens",
     "license": "GPL-3.0-only AND AGPL-3.0-only",
     "copyright": "Copyright © 2026 RawLens contributors",
-    "summary": "RawLens's own code is GPL-3.0-or-later; tools/sr-pipeline and tools/lkr-lite are Apache-2.0 except where a file says otherwise. The app as distributed also contains GPL-3.0-only code from rawr and an AGPL-3.0 port from RapidRAW, so the combined work is distributed under GPL-3.0 with the additional AGPL-3.0 section 13 terms for the RapidRAW-derived code. Corresponding source: https://github.com/matthew777777/RawLens (each release tag).",
+    "summary": "RawLens's own code is GPL-3.0-or-later; tools/merge/sr-pipeline and tools/merge/lkr-lite are Apache-2.0 except where a file says otherwise. The app as distributed also contains GPL-3.0-only code from rawr and an AGPL-3.0 port from RapidRAW, so the combined work is distributed under GPL-3.0 with the additional AGPL-3.0 section 13 terms for the RapidRAW-derived code. Corresponding source: https://github.com/matthew777777/RawLens (each release tag).",
     "texts": ["LICENSE"]
   },
   "components": [

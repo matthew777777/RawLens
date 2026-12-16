@@ -124,7 +124,7 @@ internal object CrawWriter {
 
     /**
      * Codec IDs offered for recording, fastest first: the library's list
-     * (craw::kCodecs), so tools/sync_craw.sh updates the menu.
+     * (craw::kCodecs), so tools/video/sync_craw.sh updates the menu.
      */
     val recordingCodecs: List<Int> by lazy { if (available) codecIds().toList() else listOf(CODEC_LIVE) }
 

@@ -61,7 +61,7 @@ output is wrong there. Upstream bug report candidates (not filed).
 ## Leg 2: RawLens sr-pipeline vs the reference
 
 Engine-level, identical float inputs (`C9ReferenceE2eTest`, opt-in diag;
-Python side `tools/sr-pipeline/parity/c9/c9_export.py` exports the burst crop, the reference's
+Python side `tools/merge/sr-pipeline/parity/c9/c9_export.py` exports the burst crop, the reference's
 effective SNR-tuned config and its output). RawLens config: Python-exact
 (edgeExtendFlow off, kMin 0, no colour-diff, S.3 off, noise correction off;
 hot pixels / shading are outside EndToEnd). Burst IMG_20260921_194618_520

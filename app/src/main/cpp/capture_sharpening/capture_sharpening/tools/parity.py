@@ -1,7 +1,7 @@
 """Parity test: capsharp_reference.py vs the RawTherapee reference harness (tools/rt_harness).
 
 Build the RT harness first (tools/rt_harness/build.sh), then:
-    uv run --with numpy python native/capture_sharpening/tools/parity.py
+    uv run --with numpy python native/capture_sharpening/tools/color/parity.py
 Synthetic Bayer scenes cover every kernel size, auto radius/contrast, iteration-stop
 check, corner offset, clipped highlights, Y > 65535 and non-multiple-of-tile sizes.
 """

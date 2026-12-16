@@ -100,7 +100,7 @@ row-repacking buffer retain their existing ownership. Graphics import caches,
 reader limits, and recording queue sizes are unchanged: reducing those blindly
 could harm cadence or increase imports without evidence of a leak.
 
-Host regression (`python3 tools/verify_tinydng.py`, ASan + UBSan) exercises the
+Host regression (`python3 tools/dng/verify_tinydng.py`, ASan + UBSan) exercises the
 same streaming helper used by JNI. A 4096x2305 RAW16 fixture covers multiple
 strips and a partial final strip. Peak allocations tracked by the TinyDNG
 context during writing are 34,081,616 bytes for the old memory writer versus

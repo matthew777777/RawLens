@@ -18,11 +18,11 @@ No release, commit, installation or version bump was made for a complete fix.
 ## Reproduce and inspect
 
 ```sh
-cmake -S tools/lkr-lite/src/main/cpp -B tools/lkr-lite/build/host
-cmake --build tools/lkr-lite/build/host --target lkrl_full_run lkrl_run lkrl_denoise_check -j 4
-tools/lkr-lite/build/host/lkrl_denoise_check
+cmake -S tools/merge/lkr-lite/src/main/cpp -B tools/merge/lkr-lite/build/host
+cmake --build tools/merge/lkr-lite/build/host --target lkrl_full_run lkrl_run lkrl_denoise_check -j 4
+tools/merge/lkr-lite/build/host/lkrl_denoise_check
 
-LKRL_TRACE_PREFIX=/tmp/ridge tools/lkr-lite/build/host/lkrl_full_run \
+LKRL_TRACE_PREFIX=/tmp/ridge tools/merge/lkr-lite/build/host/lkrl_full_run \
   /Users/monikamalinowska/Downloads/My/Bursts/IMG_20260919_184641_979 \
   /tmp/ridge.dng --s 2 --prior 0 --crop 512 512 --at 1280 1536 \
   --noise 0.00000821 0.00000161 --workers 1
@@ -130,7 +130,7 @@ hard-coded trace paths. No background jobs from these experiments remain.
 
 Durable detailed record: `lkrl-update-stability-2026-11-16.md` and `results/`
 in this directory. Additional earlier record: `lkrl-residual-maze-2026-11-16.md`.
-Portable research scripts are under `tools/lkr-lite/research/` and have CLI
+Portable research scripts are under `tools/merge/lkr-lite/research/` and have CLI
 help. Core source: `lkrl_solver.cpp`, `lkrl_adapter.cpp`, `shaders/adj.comp`,
 `zupd.comp`, `jac.comp`, `jacblk.comp`, `hyb.comp`.
 

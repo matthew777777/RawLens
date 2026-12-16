@@ -19,7 +19,7 @@ Measured so far:
 
 Next trace should compare resolution settings with actual input/crop/output dimensions and per-frame timestamps for camera arrival, queue wait, Vulkan mutex wait, GPU submission/completion, P010 copy, codec input/output, and muxed PTS. Determine which work overlaps and which serializes; do not add overlapping averages as though they were independent elapsed times. Check preview contention, stale frame handling, queue depth, and thermal state. Report both steady-state frame interval and actual muxed fps.
 
-Preserve image quality. Encoded Video's RCD option uses Packed RCD; still photos retain the existing RCD. Keep the original approximately 200 ms baseline in `tools/rcd-baseline/fast-20261026/` intact. The 33.3 ms goal has not yet been achieved.
+Preserve image quality. Encoded Video's RCD option uses Packed RCD; still photos retain the existing RCD. Keep the original approximately 200 ms baseline in `tools/demosaic/rcd-baseline/fast-20261026/` intact. The 33.3 ms goal has not yet been achieved.
 
 ## Optimizations and measurements on 2026-10-27
 

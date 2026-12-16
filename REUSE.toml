@@ -21,21 +21,21 @@ SPDX-FileCopyrightText = "2026 RawLens contributors"
 SPDX-License-Identifier = "GPL-3.0-or-later"
 
 [[annotations]]
-path = ["tools/sr-pipeline/**", "tools/lkr-lite/**", "tools/raw-denoise/**"]
+path = ["tools/merge/sr-pipeline/**", "tools/merge/lkr-lite/**", "tools/models/raw-denoise/**"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 RawLens contributors"
 SPDX-License-Identifier = "Apache-2.0"
 
-# Own trained weights (training code in tools/raw-denoise/pmrid, private
+# Own trained weights (training code in tools/models/raw-denoise/pmrid, private
 # training photographs not distributed).
 [[annotations]]
-path = ["tools/lkr-lite/src/main/resources/prior/**",
+path = ["tools/merge/lkr-lite/src/main/resources/prior/**",
         "python/rawnind-train/**"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 RawLens contributors"
 SPDX-License-Identifier = "Apache-2.0"
 
-# Device hook blobs: built from tools/lapis-profile/metadata-hook.S by build_hook.py.
+# Device hook blobs: built from tools/device/lapis-profile/metadata-hook.S by build_hook.py.
 [[annotations]]
 path = "app/src/main/assets/device-profiles/**"
 precedence = "aggregate"
@@ -82,7 +82,7 @@ precedence = "closest"
 SPDX-FileCopyrightText = "2026 The Cinematic RAW Studio Authors"
 SPDX-License-Identifier = "Apache-2.0"
 
-# Halide AOT filters: RawLens generators (tools/halide) + embedded Halide runtime.
+# Halide AOT filters: RawLens generators (tools/gpu/halide) + embedded Halide runtime.
 [[annotations]]
 path = ["app/src/main/cpp/halide/filters/**"]
 precedence = "override"
@@ -91,8 +91,8 @@ SPDX-License-Identifier = "GPL-3.0-or-later AND MIT"
 
 # Upstream reference excerpts kept verbatim for audit / oracles.
 [[annotations]]
-path = ["references/RawTherapee/**", "tools/photo-rcd/upstream/RawTherapee/**", "tools/rt-fringe/upstream/**",
-        "tools/photo-rcd/upstream/LuisSR/**", "tools/photo-rcd/rcd_demosaic.cc", "tools/photo-rcd/demosaic_algos.cc", "tools/photo-rcd/rcd_demosaicing.c", "tools/photo-rcd/rt_math.h"]
+path = ["references/RawTherapee/**", "tools/demosaic/photo-rcd/upstream/RawTherapee/**", "tools/rt-fringe/upstream/**",
+        "tools/demosaic/photo-rcd/upstream/LuisSR/**", "tools/demosaic/photo-rcd/rcd_demosaic.cc", "tools/demosaic/photo-rcd/demosaic_algos.cc", "tools/demosaic/photo-rcd/rcd_demosaicing.c", "tools/demosaic/photo-rcd/rt_math.h"]
 precedence = "override"
 SPDX-FileCopyrightText = ["2004-2010 Gabor Horvath", "2008-2011 Emil Martinec", "2017-2020 Luis Sanz Rodriguez and Ingo Weyrich", "RawTherapee contributors"]
 SPDX-License-Identifier = "GPL-3.0-or-later"
@@ -118,19 +118,19 @@ SPDX-License-Identifier = "CC0-1.0"
 
 # Research-only portrait models (not packaged in releases).
 [[annotations]]
-path = "tools/portrait-models/depth_anything_v2_fp16.tflite"
+path = "tools/models/portrait-models/depth_anything_v2_fp16.tflite"
 precedence = "override"
 SPDX-FileCopyrightText = "Depth Anything V2 authors (Small variant)"
 SPDX-License-Identifier = "Apache-2.0"
 
 [[annotations]]
-path = "tools/portrait-models/midas_w8a8.tflite"
+path = "tools/models/portrait-models/midas_w8a8.tflite"
 precedence = "override"
 SPDX-FileCopyrightText = "Intel ISL (MiDaS)"
 SPDX-License-Identifier = "MIT"
 
 [[annotations]]
-path = "tools/portrait-models/mediapipe_selfie.tflite"
+path = "tools/models/portrait-models/mediapipe_selfie.tflite"
 precedence = "override"
 SPDX-FileCopyrightText = "Google LLC (MediaPipe)"
 SPDX-License-Identifier = "Apache-2.0"

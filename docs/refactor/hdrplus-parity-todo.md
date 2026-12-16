@@ -4,7 +4,7 @@
 
 Oracle: headless runner built from Burst Photo's own Swift + Metal sources
 (hdr-plus-swift @ 69cb057, Metal compiled at runtime, only DNG I/O replaced),
-compared with tools/hdrplus-burst on the same 1024^2 crops.
+compared with tools/merge/hdrplus-burst on the same 1024^2 crops.
 
 ## Measured (exposure control "Off", the mode PARITY.md assumed)
 - Fast: 58.1 dB; with upstream hot-pixel detection disabled 177.9 dB (exact).

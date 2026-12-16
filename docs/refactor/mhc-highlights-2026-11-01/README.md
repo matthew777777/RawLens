@@ -12,7 +12,7 @@ This is a new MHC-family candidate, **not an exact RCD implementation**. Its gre
 
 ## Controlled comparison
 
-The supplied frame is 4080x2040 GBRG, black 64, white 1023. The independent oracle is built from the pinned, checksum-verified RawTherapee RCD source in `tools/photo-rcd`. `tools/mhc-highlights/compare_reconstruction.py INPUT.dng ORACLE OUTPUT` applies identical WB/CCM/709 development to standard MHC, the candidate, and RCD; no additional neutralization or creative look is used. It excludes crop borders from numeric comparisons.
+The supplied frame is 4080x2040 GBRG, black 64, white 1023. The independent oracle is built from the pinned, checksum-verified RawTherapee RCD source in `tools/demosaic/photo-rcd`. `tools/demosaic/mhc-highlights/compare_reconstruction.py INPUT.dng ORACLE OUTPUT` applies identical WB/CCM/709 development to standard MHC, the candidate, and RCD; no additional neutralization or creative look is used. It excludes crop borders from numeric comparisons.
 
 In the water crop, normalized RGB mean absolute difference from RCD falls from 0.00356339 for standard MHC to 0.00180171 for coherent-green differences. This is reference agreement, not an objective ground-truth quality score. The attached `coherent-green-difference-vs-RCD.png` shows candidate left and RCD right, at identical coordinates and magnification. The screenshot supplied by the user was a qualitative target, not used as numerical pixel ground truth.
 
@@ -22,7 +22,7 @@ In the water crop, normalized RGB mean absolute difference from RCD falls from 0
 
 Headless tests use isolated package `com.matthew.rawlens.mhccheck` (`-PmhcHeadless`). `MhcHighlightDeviceTest#sustainedHeadlessFrameBudgets` measures 1,000 frames per requested mode after 30 warmups. The final harness uses the real recording geometry: 4080x3060 input, 3840x2160 crop at (120,450), scaling to the requested output. It includes CPU submit/fence polling, not Vulkan timestamp queries. It excludes camera/codec/lens shading/preview.
 
-`tools/mhc-highlights/run_headless.py --precision fp32` additionally runs three 60-second headless camera/encoder takes with strict zero-recorder-drop assertions and minimum frame count/duration. Packet timestamps alone cannot establish sensor cadence: the existing recorder manufactures CFR timestamps from frame index, so a slow acquisition path can still emit perfectly spaced timestamps. Actual duration and frame-count checks are therefore mandatory. Earlier 4K runs with the previous algorithm failed duration despite zero recorder drops; those results must not be reported as a pass.
+`tools/demosaic/mhc-highlights/run_headless.py --precision fp32` additionally runs three 60-second headless camera/encoder takes with strict zero-recorder-drop assertions and minimum frame count/duration. Packet timestamps alone cannot establish sensor cadence: the existing recorder manufactures CFR timestamps from frame index, so a slow acquisition path can still emit perfectly spaced timestamps. Actual duration and frame-count checks are therefore mandatory. Earlier 4K runs with the previous algorithm failed duration despite zero recorder drops; those results must not be reported as a pass.
 
 Final device reports are stored alongside this document after the run completes. No universal zero-drop or temporal-quality guarantee follows from a finite run on one device.
 

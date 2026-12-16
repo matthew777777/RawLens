@@ -6,7 +6,7 @@ Scope: current RawLens working tree, including uncommitted changes. Source revie
 
 ## What already exists
 
-`RawVideoRecorder.kt` already has bounded queues, pooled compressed payloads, parallel encoding, timestamp-matched capture results, capture-order commitment, slow-worker parking, PCM audio, gyro/accelerometer recording, RAW preview fan-out, storage guards, and lossless full-resolution encoding. Direct destination recording is documented in `tools/direct-recording/README.md`. CRAW already has chunk checksums, an index and a reader that scans unfinished files. Replacing these is not a priority.
+`RawVideoRecorder.kt` already has bounded queues, pooled compressed payloads, parallel encoding, timestamp-matched capture results, capture-order commitment, slow-worker parking, PCM audio, gyro/accelerometer recording, RAW preview fan-out, storage guards, and lossless full-resolution encoding. Direct destination recording is documented in `tools/video/direct-recording/README.md`. CRAW already has chunk checksums, an index and a reader that scans unfinished files. Replacing these is not a priority.
 
 The October 31 RawRec/VidUltra study remains useful, but its temporal processing suggestions largely concern Encoded Video. For CRAW, preserve full-resolution sensor samples and make development choices reversible.
 

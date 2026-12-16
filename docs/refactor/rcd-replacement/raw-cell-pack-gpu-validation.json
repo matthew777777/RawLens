@@ -8,7 +8,7 @@
       "-Os",
       "--target-env",
       "vulkan1.1",
-      "/Users/monikamalinowska/AndroidStudioProjects/RawLens/tools/photo-rcd/raw_cell_pack.comp",
+      "/Users/monikamalinowska/AndroidStudioProjects/RawLens/tools/demosaic/photo-rcd/raw_cell_pack.comp",
       "-o",
       "/private/tmp/rawlens-raw-cell-pack-gpu/pack.spv"
     ],
@@ -23,7 +23,7 @@
       "-std=c++17",
       "-O2",
       "-I/opt/homebrew/include",
-      "/Users/monikamalinowska/AndroidStudioProjects/RawLens/tools/photo-rcd/raw_cell_pack_host.cc",
+      "/Users/monikamalinowska/AndroidStudioProjects/RawLens/tools/demosaic/photo-rcd/raw_cell_pack_host.cc",
       "-L/opt/homebrew/lib",
       "-lvulkan",
       "-Wl,-rpath,/opt/homebrew/lib",

@@ -265,7 +265,7 @@ class HlVulkanReconTest {
     }
 
     /**
-     * Writes the device measurement bundle for tools/hlmeasure: plan.json
+     * Writes the device measurement bundle for tools/highlights/hlmeasure: plan.json
      * plus one little-endian float32 .bin per staged input and twin output.
      * Directory from -Dhl.measure.dir (default /tmp/hlmeasure/bundle).
      */

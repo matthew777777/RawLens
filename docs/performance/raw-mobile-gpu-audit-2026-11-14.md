@@ -68,7 +68,7 @@ GLES AMaZE, GLES merged development, Vulkan highlight/denoise/merge components,
 CPU preparations and output consumers. Backend transitions and copies need
 to be profiled as well as shader arithmetic.
 
-`tools/sr-pipeline/.../VulkanPipeline.kt` keeps substantial data resident and
+`tools/merge/sr-pipeline/.../VulkanPipeline.kt` keeps substantial data resident and
 uploads frames once, but the native common dispatch helper in
 `srp_pipeline.cpp` submits and waits for a fence after each invocation. Keeping
 buffers resident does not remove these CPU/GPU synchronization gaps. Batch

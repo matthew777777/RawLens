@@ -17,7 +17,7 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Learned auto white balance for frames whose HAL gives none (tools/awb-net).
+ * Learned auto white balance for frames whose HAL gives none (tools/models/awb-net).
  *
  * The idea follows time-aware AWB (Afifi et al., ICCV 2025): a tiny network on
  * log-chroma histograms plus capture metadata (EV100, local time of day and
@@ -33,7 +33,7 @@ import kotlin.math.sqrt
  *  - meta (12): EV100/10, hour and day of year (sin/cos), flash, the camera's
  *    own AWB (unused here: this path runs only without one), each with a flag.
  * Output: light (u, v) as an offset from the histogram mean, plus log variance.
- * Keep in step with tools/awb-net/features.py, model.py, dng_io.cells_from_mosaic.
+ * Keep in step with tools/models/awb-net/features.py, model.py, dng_io.cells_from_mosaic.
  */
 internal object AwbNet {
     private const val BINS = 32

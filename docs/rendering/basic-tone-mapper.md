@@ -43,7 +43,7 @@ and BGU approximation still differ from full-resolution AMaZE detail.
 
 Validation sources: `BasicToneMapperTest`, `SceneLinearColorGpuInstrumentedTest`,
 `PreviewTonemapEfficiencyDeviceTest.basicPreviewMatchesOutputCurve`, and
-`tools/halide/look_check.cpp` (16 cases, including Basic/P3 with lens shading).
+`tools/gpu/halide/look_check.cpp` (16 cases, including Basic/P3 with lens shading).
 
 Validation on 2026-11-15:
 

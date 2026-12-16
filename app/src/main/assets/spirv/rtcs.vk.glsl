@@ -7,7 +7,7 @@
 // Copyright (c) 2019 Ingo Weyrich, Jacques Desmis 2024-2025 (RawTherapee);
 // Vulkan port RawLens contributors 2026. GPL-3.0-or-later.
 //
-// Built per radius class by tools/build_rtcs_shader.sh (R, TILE, BORDER).
+// Built per radius class by tools/denoise-sharpen/build_rtcs_shader.sh (R, TILE, BORDER).
 // Mobile design: one workgroup per RT 32 px tile runs every Richardson-Lucy
 // iteration in shared memory (no image round trips); the Gaussian is applied
 // as two 1D passes over 4-pixel register strips (RT's 2D kernel is a

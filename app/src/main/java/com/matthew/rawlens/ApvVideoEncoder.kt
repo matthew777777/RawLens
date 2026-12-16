@@ -8,7 +8,7 @@ import java.nio.ByteBuffer
 
 /**
  * APV 422-10 encoder (RFC 9924) on our own Vulkan compute shaders
- * (tools/apv-vk). Input: the recorder's tight P010 staging (4:2:0 chroma is
+ * (tools/video/apv-vk). Input: the recorder's tight P010 staging (4:2:0 chroma is
  * row-repeated to 4:2:2). Output: one MP4 sample per frame (au_size + access
  * unit, intra-only, every sample a sync sample) for Media3's `video/apv` track.
  * Not thread-confined: encode() serializes natively.

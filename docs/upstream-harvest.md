@@ -113,7 +113,7 @@ Vulkan module instead of resurrecting the old shaders.
   Failures degrade to un-denoised JPEG (no re-demosaic); DNG untouched.
 - UI: denoise-tab wavelet section (enable/strength/luma/scales) +
   persisted prefs + prewarm + WAVELET overlay badge.
-- Validation: `tools/wavelet-parity/run_parity.sh` (MoltenVK bench +
+- Validation: `tools/denoise-sharpen/wavelet-parity/run_parity.sh` (MoltenVK bench +
   one frozen fixture set, upstream tolerances): PARITY_PASS
   (max 1.70e-3, p99 2.57e-4, mean 4.98e-5, ratio 0.113, seam 1.09;
   52 ms GPU for 512px/6 scales on this Mac). `WaveletDenoiseTest` 10/10,

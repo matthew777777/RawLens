@@ -14,7 +14,7 @@ import kotlin.math.abs
 
 /**
  * sr-pipeline first on-device dispatch: `libsrpipeline.so` (built from
- * the shared tools/sr-pipeline sources via app CMake) runs the grey FFT
+ * the shared tools/merge/sr-pipeline sources via app CMake) runs the grey FFT
  * on the 1024 Pattern input, and the full-buffer checksums must equal
  * the desktop values to 12 digits (same shaders, same math — the values
  * `sr_device` already matched bit-identically). SPVs come from the

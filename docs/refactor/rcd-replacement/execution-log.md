@@ -15,13 +15,13 @@ Initial modified files (preserved): `RefactorDeviceChecksTest.kt`,
 `tinydng_jni.cpp`, `RawCameraController.kt`, `RawStreamPlan.kt`,
 `RawVideoRecorder.kt`, `SessionStreamSelection.kt`, `VendorKeyEditors.kt`,
 `RawStreamPlanTest.kt`, `SessionStreamComboTest.kt`,
-`docs/refactor/xiaomi-20261101-memory-investigation.md`, `tools/tinydng_roundtrip.c`.
+`docs/refactor/xiaomi-20261101-memory-investigation.md`, `tools/dng/tinydng_roundtrip.c`.
 Initial untracked files (preserved): `raw_dng_stream.h`,
 `CameraResultDiagnostics.kt`, `LazyResourcePool.kt`, `LazyResourcePoolTest.kt`,
 `SensorCadenceTest.kt`, `docs/refactor/camera-result-diagnostics.md`,
 `docs/refactor/xiaomi-20261101-123748-followup.md`. During audit, an additional
 unrelated `docs/refactor/motorola-20261101-shutter-recovery.md` appeared; preserved.
-Only `tools/photo-rcd/` and new evidence files here belong to this implementation.
+Only `tools/demosaic/photo-rcd/` and new evidence files here belong to this implementation.
 
 `adb devices -l` at entry listed `fe79feha9lmb6hhi`, Xiaomi `25080RABDG`,
 product `lapis_eea`, device `lapis`, connected. Listing only; device execution is
@@ -51,7 +51,7 @@ Decisions:
 - First compile found a host alignment macro placement error; corrected the shim
   to the upstream-compatible GCC/Clang aligned attribute. No equation changed.
 
-Reproduction: `python3 tools/photo-rcd/validate.py --work /tmp/rawlens-photo-rcd-m1/validation --report docs/refactor/rcd-replacement/host-validation.json`.
+Reproduction: `python3 tools/demosaic/photo-rcd/validate.py --work /tmp/rawlens-photo-rcd-m1/validation --report docs/refactor/rcd-replacement/host-validation.json`.
 Build sources/patches and binaries go under `/tmp`, not app assets. Reports below
 must distinguish oracle self-checks from implementation equivalence.
 
@@ -104,7 +104,7 @@ User requested continuation, briefly requested note/stop, then resumed. HEAD
 remains 28977494032f743742eafbbf77ff437317544554 on refactor/2.0. All unrelated
 camera/wavelet/sharpening changes preserved. New edits: app/build.gradle.kts,
 CMakeLists.txt, EncodedVideoRecorder.kt, PhotoRcdRenderer.kt, native photo_rcd/
-and tools/photo-rcd/ plus these reports. No device tests, installs, remote writes,
+and tools/demosaic/photo-rcd/ plus these reports. No device tests, installs, remote writes,
 publication or history changes. Read-only inventory still lists Xiaomi
 fe79feha9lmb6hhi / 25080RABDG. Sandbox adb listing failed to start its local
 daemon; authorized read-only listing outside sandbox succeeded.

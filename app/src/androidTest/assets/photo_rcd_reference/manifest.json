@@ -1,6 +1,6 @@
 {
   "source": "RawTherapee b2ee504c47e5e6d5e054395aa12bf1fe43bd1c3c scalar oracle; not Kotlin/disputed backend",
-  "synthetic_license": "GPL-3.0-or-later; real RAW crops CC0 per tools/photo-rcd/fixtures/manifest.json",
+  "synthetic_license": "GPL-3.0-or-later; real RAW crops CC0 per tools/demosaic/photo-rcd/fixtures/manifest.json",
   "cases": [
     {
       "width": 19,

@@ -3,7 +3,7 @@
 ## Licensing model (read first)
 
 - RawLens's own code is **GPL-3.0-or-later** (`SPDX-License-Identifier` in each file).
-  `tools/sr-pipeline` and `tools/lkr-lite` are **Apache-2.0** RawLens code, except where a
+  `tools/merge/sr-pipeline` and `tools/merge/lkr-lite` are **Apache-2.0** RawLens code, except where a
   file's SPDX header names another licence (see their `NOTICE` files).
 - The app as distributed links **GPL-3.0-only** code from rawr and an **AGPL-3.0** port from
   RapidRAW. The combined work is therefore distributed under **GPL-3.0**, with the
@@ -36,7 +36,7 @@ https://github.com/adityawarmanfw/rawr, Copyright (C) 2026 adityawarmanfw. GPL-3
 The individual imports are described in the "RAWR merge_hdrplus", "RAWR Capture Sharpening"
 and "rawr Hexadeca" sections below. In addition:
 
-- `tools/sr-pipeline/src/main/cpp/shaders/rexture_fit.comp` ports rawr's `rx_fit.comp`
+- `tools/merge/sr-pipeline/src/main/cpp/shaders/rexture_fit.comp` ports rawr's `rx_fit.comp`
   (Rexturation), and `merge_app.comp` carries rawr's Rexture-style green kernel regression
   and frame normalisation. Both files are GPL-3.0-only inside the otherwise Apache-2.0 module.
 - `DeviceLensProfiles.kt` carries camera IDs, stream sizes and vendor keys from rawr's device
@@ -44,7 +44,7 @@ and "rawr Hexadeca" sections below. In addition:
   follow the rawr fork patch `rawr-s26-ultra-on-debug-88d77f5b`.
 - Ideas only, no code copied: the packed fp16 accumulators (`MobileMerge.kt`), digital gain
   past the maximum ISO and the residual clamp (`DigitalGain.kt`), and grain evening
-  (`tools/lkr-lite/.../lkrl_solver.cpp`, after `rx_even`).
+  (`tools/merge/lkr-lite/.../lkrl_solver.cpp`, after `rx_even`).
 
 ## SCAMERA (GPL-3.0)
 
@@ -75,7 +75,7 @@ and "rawr Hexadeca" sections below. In addition:
   adapts `demosaicp0quad.glsl`, `demosaicp12quad.glsl` and `demosaicp2quad.glsl` at commit
   `4ee108e169496f429c0afa0cc33e57bb6b2ec724`.
 - MFSR CPU tile aligner (opt-in, arm64): the Halide `alignburst_*` / `alignflow_*` generators in
-  `tools/halide/generators/photon_align/` are vendored unmodified from
+  `tools/gpu/halide/generators/photon_align/` are vendored unmodified from
   `app/src/main/cpp/esd4d/halide/` at commit `c6e71a2`; their AOT archives live in
   `app/src/main/cpp/halide/photon_align/`.
 - Research references, no code copied: the PROGRAM shutter-first exposure policy (change
@@ -93,24 +93,24 @@ https://github.com/RawTherapee/RawTherapee, GPL-3.0-or-later.
 
 - `rawTherapeeAmaze` native library: built from the checksum-verified
   `references/RawTherapee/amaze_demosaic_RT.cc` (Copyright (c) 2008-2010 Emil Martinec)
-  by `tools/build_amaze_reference.py`.
+  by `tools/demosaic/build_amaze_reference.py`.
 - RCD demosaic (`assets/shaders/vf/vf_rcd*.comp`, `cpp/photo_rcd/`, `RcdReference.kt`, `VfRcd.kt`,
-  `tools/lkr-lite/.../rcd_start.comp`, and shaders generated from `tools/photo-rcd`):
+  `tools/merge/lkr-lite/.../rcd_start.comp`, and shaders generated from `tools/demosaic/photo-rcd`):
   `rtengine/rcd_demosaic.cc` at `b2ee504c47e5e6d5e054395aa12bf1fe43bd1c3c`, Copyright (c)
   2017-2020 Luis Sanz Rodriguez and Ingo Weyrich, plus the original RCD 2.3
-  (https://github.com/LuisSR/RCD-Demosaicing, GPL-3.0). See `tools/photo-rcd/NOTICE.txt`.
+  (https://github.com/LuisSR/RCD-Demosaicing, GPL-3.0). See `tools/demosaic/photo-rcd/NOTICE.txt`.
 - Highlight reconstruction / colour propagation (`shaders/hl/hlrecon.glsl`, `spirv/hlrecon.vk.glsl`,
   `RtColorPropagation.kt`, `RtHighlightMap.kt`): `rtengine/hilite_recon.cc`, Copyright (c)
   2008-2011 Emil Martinec and (c) 2019 Ingo Weyrich.
 - Capture Sharpening (`RtCaptureSharpenVulkan.kt`, `spirv/rtcs.vk.glsl`,
-  `tools/sr-pipeline/.../RtCaptureSharpen.kt`, `RtBoxBlur.kt`, `RtGuidedFilter.kt`, `RtFastMath.kt`):
+  `tools/merge/sr-pipeline/.../RtCaptureSharpen.kt`, `RtBoxBlur.kt`, `RtGuidedFilter.kt`, `RtFastMath.kt`):
   `rtengine/capturesharpening.cc`, `rt_algo.cc` and `boxblur.cc`, Copyright (c) 2019 Ingo
   Weyrich and Jacques Desmis. `RtCaptureSharpen.kt` is GPL-3.0-or-later inside the Apache-2.0
   sr-pipeline module.
 
 ## Handheld Multi-Frame Super-Resolution (MIT) and colour-demosaicing (BSD-3-Clause)
 
-The MFSR stages in `tools/sr-pipeline` (Kotlin `stages/*.kt` and the `align`, `gat`, `ica`,
+The MFSR stages in `tools/merge/sr-pipeline` (Kotlin `stages/*.kt` and the `align`, `gat`, `ica`,
 `kernels`, `merge_splat`, `robustness` and `demosaic` shaders) are ports of
 `handheld_super_resolution/*.py` from https://github.com/Jamy-L/Handheld-Multi-Frame-Super-Resolution
 (the IPOL 2023 transcription of Wronski et al., SIGGRAPH 2019), Copyright (c) 2023 Jamy
@@ -153,7 +153,7 @@ of Warsaw). The exact list is enforced by `checkThirdPartyLicenses`.
 
 ## Models
 
-- `tools/portrait-models/*.tflite` (Depth Anything V2 Small, Apache-2.0; MiDaS, MIT; MediaPipe
+- `tools/models/portrait-models/*.tflite` (Depth Anything V2 Small, Apache-2.0; MiDaS, MIT; MediaPipe
   selfie segmentation, Apache-2.0) are research files and are **not** packaged in release
   builds while Portrait is hidden. Before shipping them, add `index.json` entries and keep the
   Small variant: Depth Anything V2 Base and Large are CC BY-NC 4.0.
@@ -319,12 +319,12 @@ Upstream authors provide their work without endorsement of RawLens.
 - Project: Halide
 - Repository: https://github.com/halide/Halide
 - Host toolchain pinned: 21.0.0 (Homebrew 21.0.0_2) on arm64 macOS, C++17,
-  per `tools/halide/build_aot.sh`
+  per `tools/gpu/halide/build_aot.sh`
 - License: MIT License
 - The AOT archives under `app/src/main/cpp/halide/filters/` (one per Android
   ABI for `bgu_spike_downsample`, `bgu_look`, `bgu_fit`, `hdrplus_meter`, `scope_meter`) embed the Halide
   runtime and ship in the APK. The generator sources under
-  `tools/halide/generators/` are RawLens's own code under the repository
+  `tools/gpu/halide/generators/` are RawLens's own code under the repository
   license (two adapt google/bgu generator structure, see below); the script
   plus sources are the audit/regen path for the checked-in archives.
 

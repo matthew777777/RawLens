@@ -84,9 +84,9 @@ MoltenVK linking; it does not alter denoise arithmetic.
 Reproduce with NumPy, MoltenVK and glslangValidator installed:
 
 ```sh
-PATH=/usr/bin:/bin:/opt/homebrew/bin python3 tools/wavelet-parity/prove_rawr_parity.py \
+PATH=/usr/bin:/bin:/opt/homebrew/bin python3 tools/denoise-sharpen/wavelet-parity/prove_rawr_parity.py \
   --reference /path/to/rawr --out /tmp/rawlens-wavelet-proof
-PATH=/usr/bin:/bin:/opt/homebrew/bin tools/wavelet-parity/run_parity.sh
+PATH=/usr/bin:/bin:/opt/homebrew/bin tools/denoise-sharpen/wavelet-parity/run_parity.sh
 ./gradlew :app:testGithubDebugUnitTest --tests com.matthew.rawlens.WaveletDenoiseTest
 ./gradlew :app:assembleGithubDebug
 ```

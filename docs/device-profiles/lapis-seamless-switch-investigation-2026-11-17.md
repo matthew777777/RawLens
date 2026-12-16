@@ -21,7 +21,7 @@ The matching source handles seamless switching with group hold, register tables,
 
 ## Probe and rollback
 
-`tools/lapis-profile/research/RootSeamlessProbe.java` uses one CameraDevice and one CameraCaptureSession, matches RAW timestamps to CaptureResults, records cadence and boundary gaps, checks active driver mode and unchanged service PIDs. Actual seamless-handler logs are additionally required: unchanged PIDs alone would not exclude internal stream restart.
+`tools/device/lapis-profile/research/RootSeamlessProbe.java` uses one CameraDevice and one CameraCaptureSession, matches RAW timestamps to CaptureResults, records cadence and boundary gaps, checks active driver mode and unchanged service PIDs. Actual seamless-handler logs are additionally required: unchanged PIDs alone would not exclude internal stream restart.
 
 `test-seamless-recover.sh` snapshots properties/debug state, verifies stock library hashes, checks a DCG baseline, runs a bounded experiment, restores original state, verifies a fresh DCG capture, then restores original state again. Requires pre-existing root diagnostic assets, original firmware libraries and no active app lease. These are research tools, not a working user-facing feature.
 

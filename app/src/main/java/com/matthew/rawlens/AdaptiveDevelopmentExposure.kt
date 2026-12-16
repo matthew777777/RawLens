@@ -189,7 +189,7 @@ class SharedAdaptiveExposure {
  * Every path (single frame, viewfinder, HDR+/MFSR/LK-R merges, HDR brackets)
  * gathers up to [MAX_SAMPLES] normalised camera-linear samples with their
  * positions and hands them to [SceneExposureModel], which was trained on
- * synthetic physically scaled scenes (tools/scene-ae). The old percentile
+ * synthetic physically scaled scenes (tools/models/scene-ae). The old percentile
  * heuristics (highlight guards, low-key damping, night tier, HDR-scene
  * detector, noise gate) are gone: the model learns those trade-offs from an
  * incident-light oracle and the capture's absolute exposure.

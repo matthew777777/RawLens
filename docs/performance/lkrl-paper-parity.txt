@@ -5,7 +5,7 @@ Sources
   2207.14671v1, High Dynamic Range and Super-Resolution from Raw Image
   Bursts, PDF pp. 5–8, Eqs. 2, 4, 6–12.
   PC source means the local LK-Reloaded-Super-Resolution checkout.
-  Lite source means tools/lkr-lite in RawLens.
+  Lite source means tools/merge/lkr-lite in RawLens.
 
 Execution order and code map
 
@@ -133,5 +133,5 @@ Reproduction
   Enable LKR_TRACE_PREFIX on the PC CLI and select a tile trace.
   Pass the resulting prefix to the Lite host runner:
     lkrl_run --trace PC_TILE_PREFIX output.f32 --audit-prefix LITE_TRACE --no-prior
-    python tools/lkr-lite/research/check_data_step.py LITE_TRACE
+    python tools/merge/lkr-lite/research/check_data_step.py LITE_TRACE
   The full run logs and arrays for this audit are in /tmp/lkrl-parity-fp32/.

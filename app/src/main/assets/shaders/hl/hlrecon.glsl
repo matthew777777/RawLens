@@ -109,7 +109,7 @@ const float ITRANS[3][3] = float[3][3](
 // mathematics to the CPU sliding window; radius 0 degenerates to an exact
 // copy (single tap over 1.0), which is how the host spells boxMean(0).
 //
-// NOTE (measured, Apple M1/MoltenVK, tools/hlmeasure): a shared-memory
+// NOTE (measured, Apple M1/MoltenVK, tools/highlights/hlmeasure): a shared-memory
 // tiled blur (cooperative staging, provably identical summation order) was
 // tried and REVERTED — it measured ~40% slower at r=32 and neutral at r=4.
 // Neighboring threads' overlapping windows already hit the L2/texture

@@ -11,7 +11,7 @@ import org.junit.runner.RunWith
 /**
  * On-device Halide spike: the AOT box-downsample filter must link, run, and
  * match an independent scalar box mean on a 16x16x3 u16 ramp (same fixture as
- * tools/halide/host_check.cpp). No camera. This is the toolchain gate for the
+ * tools/gpu/halide/host_check.cpp). No camera. This is the toolchain gate for the
  * whole BGU viewfinder rewrite: generator -> AOT .a per ABI -> JNI -> device.
  */
 @RunWith(AndroidJUnit4::class)

@@ -292,7 +292,7 @@ internal object RawWhiteBalanceFallback {
     ): Estimate? {
         if (pixelStride != 2 || rowStride <= 0 || width < 8 || height < 8) return null
         if (black.size != 4 || !white.isFinite()) return null
-        // Learned estimate (tools/awb-net): about twice as close to the user's darktable
+        // Learned estimate (tools/models/awb-net): about twice as close to the user's darktable
         // white balance as the posterior below on held-out real captures; this stays the backup.
         if (AwbNet.enabled) locus?.xyzToCameraD65?.let { d65 ->
             runCatching {

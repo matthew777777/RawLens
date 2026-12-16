@@ -63,7 +63,7 @@ available without libjxl for other library clients.
 Android defines `TINYDNG_HAVE_JXL` on `tinydng_v3` and links it to the existing
 `jxl`/`jxl_threads` targets. The libjxl pin is v0.12.0, vendored as the
 `third_party/libjxl` git submodule; use `-PjxlSourceDir=<checkout with
-submodules>` to override it or `-PdisableJxl` to disable it. Host `tools/build_dng_native.sh` discovers
+submodules>` to override it or `-PdisableJxl` to disable it. Host `tools/dng/build_dng_native.sh` discovers
 libjxl/libjxl_threads >=0.8 through pkg-config and adds their runtime paths;
 custom installs use `PKG_CONFIG_PATH`. Without libjxl, ordinary saves still
 work and JXL pixel encoding reports unsupported. Standalone TinyDNG uses
@@ -110,7 +110,7 @@ shared TinyDNG transport with their own metadata and quantization rules.
   --tests 'com.matthew.rawlens.DngCompressionTest' \
   --tests 'com.matthew.rawlens.DngExifDirectoryTest' \
   --tests 'com.matthew.rawlens.TinyDngMetadataTest'
-python3 tools/verify_tinydng.py
+python3 tools/dng/verify_tinydng.py
 ```
 
 Provide host libjxl through pkg-config to execute `NativeJxlDngWriterTest`;
