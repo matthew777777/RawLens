@@ -2,25 +2,37 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Output sum -> normalized CFA floats, straight into the mapped download buffer.
 layout(local_size_x = 16, local_size_y = 8) in;
-// -DFUSE: reference + the two parts of hp_fuse, each over the weight that joined.
+// -DFUSE: reference + the two parts of hp_soft and hp_fine, each over the weight that joined.
 #ifdef FUSE
 layout(set = 0, binding = 0) uniform highp usampler2D ref;
-layout(set = 0, binding = 2, rgba16f) readonly uniform highp image2D soft;
-layout(set = 0, binding = 3, rgba16f) readonly uniform highp image2D fine;
-layout(set = 0, binding = 4, r32ui) readonly uniform highp uimage2D weights;
+layout(set = 0, binding = 2) uniform highp sampler2D soft;     // half the size, linear filter
+layout(set = 0, binding = 3) uniform highp sampler2D fine;
+layout(set = 0, binding = 4) uniform highp sampler2D weights;  // half the size, linear filter
+#elif defined(DELTA)
+// -DDELTA: reference + what the four passes of hp_inverse change.
+layout(set = 0, binding = 0) uniform highp usampler2D ref;
+layout(set = 0, binding = 2) uniform highp sampler2D d0;
+layout(set = 0, binding = 3) uniform highp sampler2D d1;
+layout(set = 0, binding = 4) uniform highp sampler2D d2;
+layout(set = 0, binding = 5) uniform highp sampler2D d3;
 #else
 layout(set = 0, binding = 0, rgba32f) readonly uniform highp image2D accum;
 #endif
 layout(std430, set = 0, binding = 1) writeonly buffer Out { float v[]; } cfa;
-layout(push_constant) uniform P { vec4 black; vec4 inv; ivec2 cells; int y0; int y1; float scale; } p;
+layout(push_constant) uniform P { vec4 black; vec4 inv; ivec2 cells; ivec2 offset; int y0; int y1; float scale; } p;  // offset: frame cell of the shifted passes' cell 0
 
 void main() {
     ivec2 q = ivec2(gl_GlobalInvocationID.xy);
     if (q.x >= p.cells.x || q.y + p.y0 >= p.y1) return;
     ivec2 c = ivec2(q.x, q.y + p.y0);
 #ifdef FUSE
-    vec2 w = 1.0 + unpackHalf2x16(imageLoad(weights, c).x);
-    vec4 t = vec4(texelFetch(ref, c, 0)) / p.scale + imageLoad(soft, c) / w.x + imageLoad(fine, c) / w.y;
+    vec2 at = (vec2(c) + 0.5) / vec2(2 * textureSize(soft, 0)), w = 1.0 + vec2(textureLod(weights, at, 0.0).x, texelFetch(weights, c / 2, 0).y);
+    vec4 t = vec4(texelFetch(ref, c, 0)) / p.scale + textureLod(soft, at, 0.0) / w.x + texelFetch(fine, c, 0) / w.y;
+#elif defined(DELTA)
+    // Passes 0..3 are shifted by half a tile to the left for odd ones, up for the first two.
+    ivec2 a = c - p.offset, b = a - 4;
+    vec4 t = vec4(texelFetch(ref, c, 0)) / p.scale + texelFetch(d0, ivec2(b.x, a.y), 0) + texelFetch(d1, a, 0) +
+             texelFetch(d2, b, 0) + texelFetch(d3, ivec2(a.x, b.y), 0);
 #else
     vec4 t = imageLoad(accum, c);
 #endif

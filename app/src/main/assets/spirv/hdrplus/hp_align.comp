@@ -6,7 +6,20 @@
 // Upstream runs four kernels through four textures; here only the vectors leave the workgroup. Every read is a
 // textureGather of a 2x2 block, and the 5 horizontal displacements slide over three blocks in registers.
 // -DBRACKET adds upstream's exposure variants (tile intensities matched by a 0.9..1.1 ratio).
-layout(local_size_x = 80) in;  // 16 block rows x 5 vertical displacements
+// -DQUICK (measured noise): tiles of 32 compare every other pair of rows, 512 samples, so 40 lanes serve every level and
+// none of them waits.
+// -DFINEST: 3x3 displacements, and once more around the best where that lies on the edge: most tiles need only the first.
+#ifndef ROWS
+#define ROWS 8
+#endif
+#ifdef FINEST
+#define LANES (3 * ROWS)
+#elif defined(QUICK)
+#define LANES (5 * ROWS)
+#else
+#define LANES 80  // 16
+#endif
+layout(local_size_x = LANES) in;
 layout(set = 0, binding = 0) uniform highp sampler2D refLevel;
 layout(set = 0, binding = 1) uniform highp sampler2D compLevel;
 layout(std430, set = 0, binding = 2) readonly buffer Prev { ivec2 v[]; } prev;
@@ -23,10 +36,12 @@ layout(push_constant) uniform P {
 
 const float OUTSIDE = -131008.0;  // upstream: 2 * the lowest half
 const float INF = 1e30;           // upstream: half overflow, any sample outside loses
-shared vec4 sPart[80];
-shared vec4 sRow[80];             // [vertical displacement][16 block rows]: horizontal displacements 0..3
-shared float sRow4[80];           // ... and 4
+shared vec4 sPart[LANES];
+#ifndef FINEST
+shared vec4 sRow[LANES];          // [vertical displacement][16 block rows]: horizontal displacements 0..3
+shared float sRow4[LANES];        // ... and 4
 shared vec2 sBest[5];             // best cost of a vertical displacement, its horizontal one
+#endif
 shared ivec2 sBase;
 #ifdef BRACKET
 shared float sRowV[400];
@@ -56,7 +71,7 @@ ivec2 coarse(ivec2 t) {
 }
 vec4 reduceParts() {
     vec4 t = vec4(0.0);
-    for (int i = 0; i < 80; ++i) t += sPart[i];
+    for (int i = 0; i < LANES; ++i) t += sPart[i];
     return t;
 }
 
@@ -64,6 +79,12 @@ void main() {
     ivec2 g = ivec2(gl_WorkGroupID.xy);
     int lane = int(gl_LocalInvocationID.x);
     int half_ = p.tile / 2;
+#ifdef QUICK
+    int rows = min(half_, ROWS), skip = half_ / rows;
+#else
+    int rows = half_;
+    const int skip = 1;
+#endif
     ivec2 t0 = g * half_;
     vec2 inv = 1.0 / vec2(p.size);
 
@@ -80,7 +101,7 @@ void main() {
         vec3 ratio = vec3(1.0);
 #ifdef BRACKET
         vec4 u = vec4(0.0);
-        for (int i = lane; i < half_ * half_; i += 80) {
+        for (int i = lane; i < half_ * half_; i += LANES) {
             ivec2 b = 2 * ivec2(i % half_, i / half_);
             vec4 r = max(block(refLevel, t0 + b, inv), 0.0);
             u.x += dot(max(guarded(o0 + b, inv, !lost.x, 0.0), 0.0), vec4(1.0));
@@ -99,8 +120,8 @@ void main() {
         ratio = sCandRatio;
 #endif
         vec3 part = vec3(0.0);
-        for (int i = lane; i < half_ * half_; i += 80) {
-            ivec2 b = 2 * ivec2(i % half_, i / half_);
+        for (int i = lane; i < half_ * rows; i += LANES) {
+            ivec2 b = 2 * ivec2(i % half_, i / half_ * skip);
             vec4 r = block(refLevel, t0 + b, inv);
             part.x += cost(r - ratio.x * block(compLevel, o0 + b, inv));
             part.y += cost(r - ratio.y * block(compLevel, o1 + b, inv));
@@ -117,8 +138,44 @@ void main() {
     ivec2 base = same ? c0 : sBase;
 
     // 2. 25 displacements around the chosen vector.
-    int rows = half_;
     int row = lane % rows, oy = lane / rows;
+#ifdef FINEST
+    ivec2 at = p.downscale * base;
+    for (int step = 0; step < 2; ++step) {
+        ivec2 w0 = t0 + at - 1;
+        bool inside = all(greaterThanEqual(w0, ivec2(0))) && all(lessThanEqual(w0 + p.tile + 2, p.size));
+        vec3 near = vec3(0.0);
+        ivec2 c = w0 + ivec2(0, 2 * row * skip + oy);
+        vec4 left = guarded(c, inv, inside, OUTSIDE);
+        for (int x = 0; x < p.tile; x += 2) {
+            vec4 right = guarded(c + ivec2(x + 2, 0), inv, inside, OUTSIDE), r = block(refLevel, t0 + ivec2(x, 2 * row * skip), inv);
+            near += vec3(cost(r - left), cost(r - vec4(left.y, right.x, left.w, right.z)), cost(r - right));
+            left = right;
+        }
+        sPart[lane].xyz = near;
+        barrier();
+        if (lane == 0) {
+            float least = 1e20;
+            int best = 0;
+            for (int y = 0; y < 3; ++y) {
+                vec3 t = vec3(0.0);
+                for (int r = 0; r < rows; ++r) t += sPart[y * rows + r].xyz;
+                for (int x = 0; x < 3; ++x)
+                    if (t[x] < least) {
+                        least = t[x];
+                        best = y * 3 + x;
+                    }
+            }
+            sBase = ivec2(best % 3 - 1, best / 3 - 1);
+        }
+        barrier();
+        ivec2 move = sBase;
+        at += move;
+        if (move == ivec2(0)) break;
+        barrier();
+    }
+    if (lane == 0) cur.v[g.y * p.tiles.x + g.x] = at;
+#else
     ivec2 w0 = t0 + p.downscale * base - 2;
     bool inside = all(greaterThanEqual(w0, ivec2(0))) && all(lessThanEqual(w0 + p.tile + 4, p.size));
 #ifdef BRACKET
@@ -161,7 +218,7 @@ void main() {
 #endif
     if (oy < 5) {
         float acc[5] = float[5](0.0, 0.0, 0.0, 0.0, 0.0);
-        ivec2 c = w0 + ivec2(0, 2 * row + oy);
+        ivec2 c = w0 + ivec2(0, 2 * row * skip + oy);
         vec4 a = SAMPLE(c), b = SAMPLE(c + ivec2(2, 0));
 #ifdef BRACKET
         float k0 = K(0), k1 = K(1), k2 = K(2), k3 = K(3), k4 = K(4);
@@ -170,7 +227,7 @@ void main() {
 #endif
         for (int x = 0; x < p.tile; x += 2) {
             vec4 d = SAMPLE(c + ivec2(x + 4, 0));
-            vec4 r = REF(block(refLevel, t0 + ivec2(x, 2 * row), inv));
+            vec4 r = REF(block(refLevel, t0 + ivec2(x, 2 * row * skip), inv));
             acc[0] += cost(r - k0 * a);
             acc[1] += cost(r - k1 * vec4(a.y, b.x, a.w, b.z));
             acc[2] += cost(r - k2 * b);
@@ -210,4 +267,5 @@ void main() {
         }
     // Nothing below the limit: upstream keeps displacement 0, the corner.
     cur.v[g.y * p.tiles.x + g.x] = p.downscale * base + ivec2(int(b.y) - 2, by - 2);
+#endif
 }

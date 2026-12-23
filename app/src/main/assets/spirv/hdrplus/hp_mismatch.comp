@@ -1,15 +1,10 @@
 #version 450
 // SPDX-License-Identifier: GPL-3.0-only
 // Second half of Burst Photo calculate_mismatch_rgba: 4x4 blocks from hp_warp -> one value per tile.
-// -DGATE: also how far the companion moved in the tile, 0 (noise only) .. 1.
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(std430, set = 0, binding = 0) readonly buffer Blocks { vec4 v[]; } blocks;
 layout(std430, set = 0, binding = 1) readonly buffer Rms { vec4 v[]; } rms;
 layout(std430, set = 0, binding = 2) writeonly buffer Mismatch { float v[]; } mismatch;
-#ifdef GATE
-layout(std430, set = 0, binding = 3) readonly buffer Displacement { float v[]; } displacement;
-layout(std430, set = 0, binding = 4) writeonly buffer Gate { float v[]; } gate;
-#endif
 layout(push_constant) uniform P { ivec2 tiles; float exposure; } p;
 
 float span(int t, int tiles) {  // window weight inside the frame along one axis
@@ -28,15 +23,9 @@ void main() {
     for (int y = max(2 * g.y - 1, 0); y <= min(2 * g.y + 2, 2 * p.tiles.y - 1); ++y)
         for (int x = max(2 * g.x - 1, 0); x <= min(2 * g.x + 2, 2 * p.tiles.x - 1); ++x) {
             d += blocks.v[y * 2 * p.tiles.x + x];
-#ifdef GATE
-            z += displacement.v[y * 2 * p.tiles.x + x];
-#endif
         }
     int i = g.y * p.tiles.x + g.x;
     vec4 n = rms.v[i];
     vec4 m = d / (span(g.x, p.tiles.x) * span(g.y, p.tiles.y)) / sqrt(0.5 * n + 0.5 * n / p.exposure + 1.0);
     mismatch.v[i] = 0.25 * (m.x + m.y + m.z + m.w);
-#ifdef GATE
-    gate.v[i] = smoothstep(1.6, 2.6, z / 16.0);
-#endif
 }

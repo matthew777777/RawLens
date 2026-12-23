@@ -1,0 +1,17 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Fast merge by measured noise, second half: what hp_soft's blur left of the difference joins by its own weight.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform highp sampler2D change;
+layout(set = 0, binding = 1) uniform highp sampler2D blurred;  // half the size, linear filter
+layout(set = 0, binding = 2) uniform highp sampler2D weights;
+layout(set = 0, binding = 3, rgba16f) uniform highp image2D fine;
+layout(push_constant) uniform P { ivec2 cells; int first; } p;
+
+void main() {
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(q, p.cells))) return;
+    vec2 at = (vec2(q) + 0.5) / vec2(2 * textureSize(blurred, 0));
+    vec4 v = texelFetch(weights, q / 2, 0).z * (texelFetch(change, q, 0) - textureLod(blurred, at, 0.0));
+    imageStore(fine, q, p.first != 0 ? v : v + imageLoad(fine, q));
+}

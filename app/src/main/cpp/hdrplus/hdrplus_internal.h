@@ -42,23 +42,35 @@ enum class Shader : std::uint32_t {
     BlurWeight,
     Accum,
     Output,
-    WarpGate,
-    MismatchGate,
-    MergeGate,
-    Fuse,
+    Rms,
+    Blocks,
+    Moved,
+    Wiener,
+    Inverse,
+    OutputDelta,
+    Soft,
+    SoftRef,
+    Fine,
     OutputFuse,
+    AlignQuick,
+    AlignFinest,
+    Level0Raw,
+    WarpRaw,
+    WarpChange,
+    WarpChangeRaw,
     Count
 };
 
 constexpr std::uint32_t kShaderCount = static_cast<std::uint32_t>(Shader::Count);
 
 // Asset file stem under spirv/hdrplus/ (".spv" appended at load). halfLevels: the r16f pyramid build.
-const char* shader_asset_name(Shader s, bool halfLevels = false);
+const char* shader_asset_name(Shader s, bool halfLevels = false, bool subgroups = false);
 
 // Descriptor bindings declared by each shader.
 struct BindingInfo {
     std::uint32_t binding;
     VkDescriptorType type;  // STORAGE_IMAGE, STORAGE_BUFFER or COMBINED_IMAGE_SAMPLER (nearest/clamp)
+    bool linear = false;    // filter
 };
 struct ProgramLayout {
     const BindingInfo* bindings;
@@ -183,6 +195,7 @@ struct HdrPlusContext {
     double timestamp_period_ns = 0.0;
     rawlens::hdrplus::Program programs[rawlens::hdrplus::kShaderCount];
     std::uint32_t loaded_shaders = 0;
+    bool subgroups = false;    // subgroup sums, 16 lanes or more
     bool half_levels = false;  // r16f storage images available (pyramid levels at 2 B instead of 4)
     VkDeviceSize storage_range = 0;  // maxStorageBufferRange
     double last_gpu_ms = 0.0;
@@ -192,6 +205,7 @@ struct HdrPlusContext {
     std::uint32_t prof_cap = 0;
     std::vector<std::uint32_t> prof_shaders;
     VkPipelineCache pipeline_cache = VK_NULL_HANDLE;
+    VkSampler linear_sampler = VK_NULL_HANDLE;
     VkSampler sampler = VK_NULL_HANDLE;  // nearest, clamp to edge, unnormalized off
     std::string pipeline_cache_path;  // empty = in-memory cache only
 };
