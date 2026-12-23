@@ -69,8 +69,13 @@ object RawSceneNoise {
         return Samples(level.copyOf(count), coefficient.copyOf(count))
     }
 
+    /**
+     * [keepBelowBlack]: use samples below the black level too. In a dark frame half of the noise lies there; leaving
+     * it out makes the darkest areas look noise-free. Only when the frame really goes below black: a camera that
+     * cuts its RAW off at black gets the plain rule.
+     */
     fun sample(packed: ByteBuffer, width: Int, height: Int,
-               black: FloatArray, white: Float): Samples? {
+               black: FloatArray, white: Float, keepBelowBlack: Boolean = false): Samples? {
         if (width < 4 || height < 4 || black.size != 4 || !white.isFinite() ||
             black.any { !it.isFinite() || it >= white } ||
             width.toLong() * height > packed.remaining() / 2) return null
@@ -80,6 +85,14 @@ object RawSceneNoise {
         val level = DoubleArray(nx * ny * 4)
         val coefficient = DoubleArray(nx * ny * 4)
         var count = 0
+        var below = 0
+        if (keepBelowBlack) for (gy in 0 until ny) for (gx in 0 until nx) {
+            val x = (gx.toLong() * (width / 4) / nx).toInt() * 4
+            val y = (gy.toLong() * (height / 4) / ny).toInt() * 4
+            for (phase in 0..3)
+                if ((raw[(y + phase / 2) * width + x + phase % 2].toInt() and 65535) < black[phase]) below++
+        }
+        val goesBelow = below * 100L >= nx * ny * 4L  // a few dead pixels do not count
         // Disjoint 4x4 patches sample all four CFA phases, including odd crops.
         for (gy in 0 until ny) for (gx in 0 until nx) {
             val x = (gx.toLong() * (width / 4) / nx).toInt() * 4
@@ -92,7 +105,7 @@ object RawSceneNoise {
                 val d = (raw[origin + 2 * width + 2].toInt() and 65535).toDouble()
                 val range = white - black[phase].toDouble()
                 // Clipping invalidates the Gaussian residual on either end.
-                if (minOf(a, b, c, d) <= black[phase] || maxOf(a, b, c, d) >= white) continue
+                if (minOf(a, b, c, d) <= (if (goesBelow) 0f else black[phase]) || maxOf(a, b, c, d) >= white) continue
                 level[count] = ((a + b + c + d) / 4.0 - black[phase]) / range
                 // Unit-energy diagonal Haar: constant and linear scene content
                 // cancel, independent noise keeps its standard deviation.
@@ -142,14 +155,17 @@ object RawSceneNoise {
      * quantFloor (normalized variance, 1 / (12 range^2)): the lowest b the sensor's integer codes allow. A bright
      * burst has no flat blocks near black, the relative fit then falls back to shot noise only (b = 0, an
      * extrapolation, not a measurement); b is raised to this floor unless the learned prior supplied a measured b.
+     * skipFlat: leave out bins whose noise is lost in the integer codes (MAD 0) while at least half remain, instead
+     * of giving up on the burst.
      */
-    fun fit(frames: List<Samples?>, prior: RawNoisePrior? = null, quantFloor: Double = 0.0): RawNoiseEstimate? {
+    fun fit(frames: List<Samples?>, prior: RawNoisePrior? = null, quantFloor: Double = 0.0,
+            skipFlat: Boolean = false): RawNoiseEstimate? {
         if (frames.isEmpty() || frames.any { it == null }) return null
         val total = frames.sumOf { it!!.level.size }
         val bins = cbrt(total.toDouble()).toInt()
         if (bins < MIN_BINS) return null
-        // Sort by level without boxing: positive float bits order like the
-        // floats, the low word carries the sample's position.
+        // Sort by level without boxing: float bits order like the floats once
+        // the negative ones are mirrored, the low word carries the position.
         val level = DoubleArray(total)
         val coefficient = DoubleArray(total)
         val order = LongArray(total)
@@ -157,7 +173,8 @@ object RawSceneNoise {
         for (f in frames) for (i in f!!.level.indices) {
             level[n] = f.level[i]
             coefficient[n] = f.coefficient[i]
-            order[n] = (f.level[i].toFloat().toRawBits().toLong() shl 32) or n.toLong()
+            val bits = f.level[i].toFloat().toRawBits()
+            order[n] = ((if (bits < 0) bits xor Int.MAX_VALUE else bits).toLong() shl 32) or n.toLong()
             n++
         }
         order.sort()
@@ -173,12 +190,13 @@ object RawSceneNoise {
             for (i in coefficients.indices) coefficients[i] = abs(coefficients[i] - center)
             coefficients.sort()
             val sigma = median(coefficients) / GAUSSIAN_MAD
-            levels[bin] = (level[at((from + to - 1) / 2)] + level[at((from + to) / 2)]) / 2.0
+            levels[bin] = maxOf((level[at((from + to - 1) / 2)] + level[at((from + to) / 2)]) / 2.0, 0.0)
             variances[bin] = sigma * sigma
         }
         // Quantized flat data (MAD 0) carries no variance information.
-        if (variances.any { !(it > 0.0) }) return null
-        val (a, b) = fitLine(levels, variances) ?: return null
+        val measured = variances.indices.filter { variances[it] > 0.0 }
+        if (measured.size < bins && (!skipFlat || measured.size < MIN_BINS || 2 * measured.size < bins)) return null
+        val (a, b) = fitLine(levels.sliceArray(measured), variances.sliceArray(measured)) ?: return null
         val model = RawNoiseEstimate(a, maxOf(b, quantFloor), bins, levels)
         val refined = prior?.refine(a, b, bins) ?: return model
         if (!refined.first.isFinite() || !refined.second.isFinite() ||

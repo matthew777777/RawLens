@@ -14,10 +14,9 @@ import kotlin.math.sqrt
  * capture positions in ascending order; [refIndex] is relative to the
  * kept subset; [droppedIndices] lists what was cut, ascending.
  * [frameStrengths] holds one strength per kept frame in merge (kept)
- * order, or null for a uniform [strength] merge (manual strength, or
- * unusable metering). [strengthMaps] holds one row-major strength map
+ * order, or null for a uniform [strength] merge (unusable metering). [strengthMaps] holds one row-major strength map
  * per kept frame (kept order, mapCellsX x mapCellsY strengths), or
- * null when maps are off (manual strength or unusable ratio grids);
+ * null when maps are off (unusable ratio grids);
  * a present map supersedes [frameStrengths] on both paths.
  * Pure data — see [HdrPlusAutoSelect].
  */
@@ -27,10 +26,13 @@ data class HdrPlusAutoDecision(
     val keepIndices: List<Int>,
     val refIndex: Int,
     val droppedIndices: List<Int>,
+    /** Measured from the burst; false = [HdrPlusSettings.DEFAULT_STRENGTH]. */
     val strengthAuto: Boolean,
     val pathAuto: Boolean,
     val frameStrengths: List<Float>? = null,
-    val strengthMaps: List<FloatArray>? = null
+    val strengthMaps: List<FloatArray>? = null,
+    /** The merge weighed the frames by measured noise and motion; no strength was used. */
+    val motionGate: Boolean = false
 ) {
     /** Greppable one-line report for the merge log. */
     fun logLine(selectedFrames: Int): String {
@@ -48,7 +50,7 @@ data class HdrPlusAutoDecision(
                 strengthMaps.sumOf { it.size }.coerceAtLeast(1))
         return String.format(
             Locale.US, "HDR+ auto: strength=%.1f (%s) path=%s (%s) ref=F%d kept=%d/%d%s%s%s",
-            strength, if (strengthAuto) "auto" else "manual",
+            strength, if (motionGate) "unused: motion gate" else if (strengthAuto) "auto" else "default",
             if (highQuality) "hq" else "fast", if (pathAuto) "auto" else "manual",
             keepIndices[refIndex] + 1, keepIndices.size, selectedFrames, dropped, fm, maps
         )
@@ -56,7 +58,7 @@ data class HdrPlusAutoDecision(
 }
 
 /**
- * Scene measurements and manual overrides to a merge plan. Nothing here is a
+ * Scene measurements and the manual quality choice to a merge plan. Nothing here is a
  * tuned scene threshold: every decision compares the measured frame
  * differences with what the burst's noise model predicts for noise alone.
  *
@@ -67,7 +69,7 @@ data class HdrPlusAutoDecision(
  *   (Whole-frame differences cannot drop: handheld texture shift is alignable.)
  * - Path: frequency (HQ) merge when the companions offer at least one whole
  *   frame of still content to average, spatial (Fast) otherwise.
- * - Strength: the slider value whose noise tolerance equals the target gain
+ * - Strength: the value whose noise tolerance equals the target gain
  *   ([HdrPlusMergeModel]) on the chosen path, per burst, frame and cell.
  *
  * See docs/refactor/hdrplus-scene-auto.md.
@@ -78,7 +80,6 @@ object HdrPlusAutoSelect {
         metering: MotionSummary,
         frameCount: Int,
         sensitivityIso: Int,
-        manualStrength: Float?,
         manualQuality: Boolean?,
         preferredRef: Int
     ): HdrPlusAutoDecision {
@@ -93,7 +94,7 @@ object HdrPlusAutoSelect {
         val measured = sharps.size == frameCount && deltas.size == frameCount - 1
         val noiseKnown = model != null && metering.codeRange.isFinite() && metering.codeRange > 0.0 &&
             sigmas.size == frameCount && sigmas.all { it.isFinite() }
-        if (!measured || !noiseKnown) return keepAll(frameCount, ref, manualStrength, manualQuality)
+        if (!measured || !noiseKnown) return keepAll(frameCount, ref, manualQuality)
 
         // Motion share per pair: whole frame, and per map cell when the dense
         // meter ran.
@@ -172,9 +173,8 @@ object HdrPlusAutoSelect {
         else HdrPlusMergeModel.spatialGains(metering.spatialNoiseReference, sigmas[best])
         fun strengthAt(motion: Double): Float = if (gains == null) HdrPlusSettings.DEFAULT_STRENGTH
         else HdrPlusMergeModel.strengthFor(gains, HdrPlusMergeModel.targetGain(kept.size, motion))
-        val frameStrengths = if (manualStrength != null) null
-        else kept.map { o -> strengthAt(livePairs(o).maxOf { pairMotion[it] }) }
-        val strengthMaps = if (frameStrengths == null || cellMotion == null || gains == null) null
+        val frameStrengths = kept.map { o -> strengthAt(livePairs(o).maxOf { pairMotion[it] }) }
+        val strengthMaps = if (cellMotion == null || gains == null) null
         else {
             // Strength depends on motion only through this curve: tabulate it.
             val curve = FloatArray(MOTION_STEPS + 1) { strengthAt(it.toDouble() / MOTION_STEPS) }
@@ -187,16 +187,16 @@ object HdrPlusAutoSelect {
         }
         // Report what is applied: the maps when present, else the most
         // cautious frame.
-        val autoStrength = strengthMaps?.let { maps ->
+        val appliedStrength = strengthMaps?.let { maps ->
             (maps.sumOf { map -> map.sumOf { it.toDouble() } } / maps.sumOf { it.size }).toFloat()
-        } ?: frameStrengths?.min() ?: HdrPlusSettings.DEFAULT_STRENGTH
+        } ?: frameStrengths.min()
         return HdrPlusAutoDecision(
-            strength = manualStrength ?: autoStrength,
+            strength = appliedStrength,
             highQuality = highQuality,
             keepIndices = kept,
             refIndex = kept.indexOf(best),
             droppedIndices = keptDropped,
-            strengthAuto = manualStrength == null,
+            strengthAuto = gains != null,
             pathAuto = manualQuality == null,
             frameStrengths = frameStrengths,
             strengthMaps = strengthMaps
@@ -234,26 +234,24 @@ object HdrPlusAutoSelect {
             value
         }
 
-    /** Resolution of the tabulated motion-to-strength curve; the slider
-     * itself has fewer distinct steps ([HdrPlusSettings.STRENGTH_SLIDER_STEPS]). */
-    private const val MOTION_STEPS = 2 * HdrPlusSettings.STRENGTH_SLIDER_STEPS
+    /** Resolution of the tabulated motion-to-strength curve: finer than 0.1 strength steps. */
+    private const val MOTION_STEPS = 420
 
     /** Plan when noise or motion could not be measured: keep all, default
      * strength, and the cheaper path unless the user chose one. Also the plan of an exposure bracket. */
     internal fun keepAll(
         frameCount: Int,
         ref: Int,
-        manualStrength: Float?,
         manualQuality: Boolean?
     ): HdrPlusAutoDecision {
         val kept = (0 until frameCount).toList()
         return HdrPlusAutoDecision(
-            strength = manualStrength ?: HdrPlusSettings.DEFAULT_STRENGTH,
+            strength = HdrPlusSettings.DEFAULT_STRENGTH,
             highQuality = manualQuality ?: false,
             keepIndices = kept,
             refIndex = kept.indexOf(ref),
             droppedIndices = emptyList(),
-            strengthAuto = manualStrength == null,
+            strengthAuto = false,
             pathAuto = manualQuality == null
         )
     }

@@ -27,7 +27,7 @@ and tags. It is intentionally not repeated in the README.
   with one Denoise strength slider, a learned rejection network, highlight rebuild,
   Quad / 4×4 original-sample merges, optional exposure bracketing (HDR, Off by
   default) and full-size 50 MP merges that queue to storage and run in the
-  background. HDR+ remains a separate option with Auto strength.
+  background. HDR+ remains a separate option; it weighs frames by the noise measured in the burst.
 - The default ZSL buffer is 16 frames (`MainActivity.DEFAULT_RAW_ZSL_FRAME_COUNT`).
 - Settings is a page list (`SettingsDialog`): Photo, Video, Exposure, Multi-frame,
   Noise & detail, Burst & ZSL, Lenses, General, Advanced and About. RAW denoise

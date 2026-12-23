@@ -23,6 +23,7 @@
 //                     raw little-endian float32 strength maps, N*mw*mh values
 //                     (mw/mh cover W/H in 32px blocks; both paths)
 //   --exposure-off    Burst Photo's exposure control "Off" (black and colour treated as unknown)
+//   --noise a,b       measured noise instead of strength: raw noise variance = a * (code - black) + b
 //   --brackets        merge differently exposed frames as a bracket (darkest frame = reference)
 //   --out-f32 <file>  also write the merged normalized floats
 //   --export-oracle <dir>  write the exact merge input for tools/merge/hdrplus-oracle and exit
@@ -125,6 +126,7 @@ int main(int argc, char** argv) {
     int tileSize = 32;
     int searchDistance = 64;
     bool exposureOff = false, brackets = false;
+    float noise[2] = {0.0f, 0.0f};
     const char* f32Path = nullptr;
     const char* exportDir = nullptr;
     const char* importDir = nullptr;
@@ -139,6 +141,11 @@ int main(int argc, char** argv) {
             exposureOff = true;
         } else if (std::strcmp(argv[i], "--brackets") == 0) {
             brackets = true;
+        } else if (std::strcmp(argv[i], "--noise") == 0 && i + 1 < argc) {
+            if (std::sscanf(argv[++i], "%f,%f", &noise[0], &noise[1]) != 2) {
+                std::fprintf(stderr, "--noise needs slope,offset\n");
+                return 2;
+            }
         } else if (std::strcmp(argv[i], "--out-f32") == 0 && i + 1 < argc) {
             f32Path = argv[++i];
         } else if (std::strcmp(argv[i], "--export-oracle") == 0 && i + 1 < argc) {
@@ -354,6 +361,8 @@ int main(int argc, char** argv) {
     params.high_quality = highQuality ? 1 : 0;
     params.exposure_control = exposureOff ? 0 : 1;
     params.brackets = brackets ? 1 : 0;
+    params.noise_slope = noise[0];
+    params.noise_offset = noise[1];
     std::vector<float> isoTime, colors;
     for (const auto& fr : frames) {
         isoTime.push_back(static_cast<float>(fr.isoT));

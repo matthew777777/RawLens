@@ -8,6 +8,6 @@
 
 Rebuild all of them with `./build.sh` (needs `$VULKAN_SDK`, or glslang and SPIRV-Tools on `PATH`).
 
-`_ev` = exposure-bracket variant, `_h` = r16f pyramid levels where the device supports them.
+`_gate` = motion gate after rawr (GPL-3.0-only), `hp_fuse` / `_fuse` = Fast by measured noise, `_ev` = exposure-bracket variant, `_h` = r16f pyramid levels where the device supports them.
 
 The earlier port taken from rawr (`hdrp_*` / `hdrq_*`) was removed on 2026-12-23; provenance in `UPSTREAM.md`.

@@ -45,6 +45,11 @@ typedef struct HdrPlusParams {
     // Nonzero: upstream's bracketed merge when iso_time differs between frames (the darkest frame becomes the
     // reference, the others are scaled to it). 0 (default): every burst merges as uniform.
     int brackets;
+    // RawLens motion gate for uniform bursts (HQ after rawr, Fast = hp_fuse): nonzero noise_offset (or slope) = the burst's
+    // own noise decides what merges, tile by tile, and strength / frame_strengths / strength_maps are ignored. Variance
+    // of a raw code = noise_slope * (code - black) + noise_offset. Needs iso_time to even out exposure drift.
+    // Both 0 (default) = upstream's strength.
+    float noise_slope, noise_offset;
     const float* iso_time;       // NULL or frame_count values ISO * seconds; also sets the hot-pixel strength
     const float* color_factors;  // NULL or frame_count * (R, G, B) as-shot neutral, for the alignment pyramid
     // Optional per-frame strengths (RawLens extension, step 4): one float per

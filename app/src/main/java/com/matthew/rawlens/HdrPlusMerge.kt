@@ -172,20 +172,26 @@ class HdrPlusMerge(context: Context) {
                 // from read-only views of the packed buffers. Scores travel in
                 // locals, so the decision can never observe a stale volatile.
                 val metering = meterMotion(frames, packed, blacks, whites, width, height,
-                    settings.autoStrength, refIndex, learnedPrior(noiseSource))
+                    !brackets && settings.autoQuality, !brackets,
+                    refIndex, learnedPrior(noiseSource))
                 // The motion measures compare codes of one exposure, so a bracket keeps every frame.
-                val decision = if (brackets) HdrPlusAutoSelect.keepAll(
+                val planned = if (brackets) HdrPlusAutoSelect.keepAll(
                     frames.size, refIndex,
-                    settings.strength.takeIf { !settings.autoStrength },
                     settings.highQuality.takeIf { !settings.autoQuality }
                 ) else HdrPlusAutoSelect.select(
                     metering = metering,
                     frameCount = frames.size,
                     sensitivityIso = frames[refIndex].sensitivityIso,
-                    manualStrength = settings.strength.takeIf { !settings.autoStrength },
                     manualQuality = settings.highQuality.takeIf { !settings.autoQuality },
                     preferredRef = refIndex
                 )
+                // Both merges weigh the frames by the measured noise (HQ: rawr's motion gate, Fast: hp_fuse); no strength.
+                val gateNoise = metering.gateNoise?.takeIf { !brackets }
+                val gateRange = metering.codeRange
+                val noiseSlope = gateNoise?.let { (it.a * gateRange).toFloat() } ?: 0f
+                val noiseOffset = gateNoise?.let { (it.b * gateRange * gateRange).toFloat() } ?: 0f
+                val decision = if (gateNoise == null) planned
+                    else planned.copy(frameStrengths = null, strengthMaps = null, motionGate = true)
                 val keptPacked = decision.keepIndices.map { packed[it] }.toTypedArray()
                 val keptBlacks = FloatArray(decision.keepIndices.size * 4)
                 val keptWhites = FloatArray(decision.keepIndices.size)
@@ -223,7 +229,7 @@ class HdrPlusMerge(context: Context) {
                         // The float[] is created natively after the merge's GPU memory is freed.
                         values = HdrPlusVulkan.mergeToArray(
                             handle, keptPacked, keptBlacks, keptWhites, decision.refIndex,
-                            keptIsoTime, keptNeutrals, brackets, decision.strength, frameStrengths, flatMaps, tileSize, searchDistance,
+                            keptIsoTime, keptNeutrals, brackets, noiseSlope, noiseOffset, decision.strength, frameStrengths, flatMaps, tileSize, searchDistance,
                             decision.highQuality, width, height
                         )
                         gpuMs = HdrPlusVulkan.lastGpuMs(handle)
@@ -251,7 +257,7 @@ class HdrPlusMerge(context: Context) {
                             }
                             val part = HdrPlusVulkan.mergeToArray(
                                 handle, slices, keptBlacks, keptWhites, decision.refIndex,
-                                keptIsoTime, keptNeutrals, brackets, decision.strength, frameStrengths, stripMaps, tileSize, searchDistance,
+                                keptIsoTime, keptNeutrals, brackets, noiseSlope, noiseOffset, decision.strength, frameStrengths, stripMaps, tileSize, searchDistance,
                                 decision.highQuality, width, w.rows
                             )
                             gpuMs += HdrPlusVulkan.lastGpuMs(handle)
@@ -266,7 +272,7 @@ class HdrPlusMerge(context: Context) {
                 lastDecision = decision
                 Log.i(LOG_TAG, "HDR+ merge ${width}x$height N=${keptPacked.size}/${frames.size} " +
                     "ref=${decision.refIndex} " +
-                    "gpu=${"%.1f".format(gpuMs)}ms strength=${decision.strength}" +
+                    "gpu=${"%.1f".format(gpuMs)}ms " + (if (decision.motionGate) "motion gate" else "strength=${decision.strength}") +
                     (if (decision.highQuality) " HQ" else " fast"))
                 Log.i(LOG_TAG, metering.logLine(frames.size))
                 Log.i(LOG_TAG, decision.logLine(frames.size))
@@ -328,6 +334,8 @@ class HdrPlusMerge(context: Context) {
         width: Int,
         height: Int,
         measureNoise: Boolean,
+        /** Only the noise model is needed (motion gate): every frame is kept. */
+        gateNoise: Boolean,
         refIndex: Int,
         prior: RawNoisePrior?
     ): HdrPlusMotionMeter.MotionSummary {
@@ -403,12 +411,14 @@ class HdrPlusMerge(context: Context) {
         // refined by the learned per-device prior), then the noise each
         // frame is expected to show on the meter's own sample grids.
         fun black(i: Int) = FloatArray(4) { blacks[i * 4 + it] }
-        val noise = if (!measureNoise) null else RawSceneNoise.fit(
-            frames.indices.map { i -> RawSceneNoise.sample(packed[i], width, height, black(i), whites[i]) },
+        val fitted = if (!measureNoise && !gateNoise) null else RawSceneNoise.fit(
+            frames.indices.map { i -> RawSceneNoise.sample(packed[i], width, height, black(i), whites[i], keepBelowBlack = true) },
             prior,
             // quantization floor for b (bright bursts: the fit's intercept is not measurable, see RawSceneNoise.fit)
-            (whites[0] - black(0).average()).let { r -> if (r > 0) 1.0 / (12.0 * r * r) else 0.0 }
+            (whites[0] - black(0).average()).let { r -> if (r > 0) 1.0 / (12.0 * r * r) else 0.0 },
+            skipFlat = true
         )
+        val noise = fitted?.takeIf { measureNoise }
         val sigmas = if (noise == null) emptyList() else frames.indices.map { i ->
             RawSceneNoise.frameSigma(packed[i], width, height, black(i), ranges[i], noise)
         }
@@ -416,8 +426,8 @@ class HdrPlusMerge(context: Context) {
         else frames.indices.mapNotNull { i ->
             RawSceneNoise.cellSigma(packed[i], width, height, black(i), ranges[i], noise)
         }.takeIf { it.size == frames.size } ?: emptyList()
-        if (noise != null) Log.i(LOG_TAG, String.format(java.util.Locale.US,
-            "HDR+ noise: a=%.3g b=%.3g bins=%d learnedPrior=%s", noise.a, noise.b, noise.bins,
+        if (fitted != null) Log.i(LOG_TAG, String.format(java.util.Locale.US,
+            "HDR+ noise: a=%.3g b=%.3g bins=%d learnedPrior=%s", fitted.a, fitted.b, fitted.bins,
             if (prior == null) "none" else "offered"))
         return HdrPlusMotionMeter.summarize(
             deltas, prevTs, currTs, gyros, hots,
@@ -426,7 +436,7 @@ class HdrPlusMerge(context: Context) {
             noise, ranges[refIndex], sigmas, cellSigmas,
             if (noise == null) Double.NaN else RawSceneNoise.spatialNoiseReference(
                 packed[refIndex], width, height, ranges[refIndex])
-        )
+        ).copy(gateNoise = fitted.takeIf { gateNoise }, codeRange = ranges[refIndex])
     }
 
     /**

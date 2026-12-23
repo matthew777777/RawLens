@@ -275,70 +275,11 @@ internal fun MainActivity.showMergeSettings(p: SettingsPage) {
             "HDR+ takes a burst of RAW frames on one shutter press and merges them into a " +
                 "single photo. Combining the aligned frames lowers noise, so shadows are " +
                 "cleaner and more of the scene's dynamic range is usable than in one frame.\n\n" +
-                "Strength (${HdrPlusSettings.MIN_STRENGTH.toInt()}–${HdrPlusSettings.MAX_STRENGTH.toInt()}) " +
-                "sets how hard the frames are merged: higher is cleaner on still scenes but " +
-                "can ghost on motion. Auto strength picks it from the measured noise and " +
-                "motion and ignores the slider.\n\n" +
+                "There is no strength to set: the merge measures the noise and the motion in each burst " +
+                "and leaves out what moved.\n\n" +
                 "Auto, Program and Manual capture a fresh burst; ZSL merges the frames " +
                 "already buffered."
         ))
-        fun strengthRowText(value: Float): String =
-            HdrPlusSettings.strengthSliderText(value) +
-                if (hdrPlusSettings.autoStrength) " • AUTO" else ""
-        var selectedStrength = hdrPlusSettings.strength
-        val strengthLabel = TextView(this).apply {
-            text = strengthRowText(selectedStrength)
-            setTextColor(getColor(R.color.text_primary))
-            textSize = 14f
-            setPadding(dp(12), dp(8), dp(12), 0)
-        }
-        content.addView(settingsCheck("Auto strength", hdrPlusSettings.autoStrength).apply {
-            setOnCheckedChangeListener { _, checked ->
-                val applied = applyHdrPlusSettings(
-                    hdrPlusSettings.copy(autoStrength = checked)
-                )
-                if (applied) {
-                    strengthLabel.text = strengthRowText(selectedStrength)
-                    setStatus(if (checked) "HDR+ STRENGTH • AUTO" else "HDR+ STRENGTH • MANUAL")
-                } else {
-                    isChecked = hdrPlusSettings.autoStrength
-                }
-            }
-        })
-        content.addView(strengthLabel)
-        content.addView(SettingsSlider(this).apply {
-            max = HdrPlusSettings.STRENGTH_SLIDER_STEPS
-            progress = HdrPlusSettings.strengthToProgress(selectedStrength)
-            setOnSettingsSliderChangeListener(object : SettingsSlider.OnSettingsSliderChangeListener {
-                override fun onProgressChanged(
-                    seekBar: SettingsSlider,
-                    progress: Int,
-                    fromUser: Boolean
-                ) {
-                    selectedStrength = HdrPlusSettings.progressToStrength(progress)
-                    strengthLabel.text = strengthRowText(selectedStrength)
-                }
-
-                override fun onStartTrackingTouch(seekBar: SettingsSlider) = Unit
-
-                override fun onStopTrackingTouch(seekBar: SettingsSlider) {
-                    val applied = applyHdrPlusSettings(
-                        hdrPlusSettings.copy(autoStrength = false, strength = selectedStrength)
-                    )
-                    if (applied) {
-                        strengthLabel.text = strengthRowText(selectedStrength)
-                        setStatus(
-                            String.format(Locale.US, "HDR+ STRENGTH • %.1f", selectedStrength)
-                        )
-                    } else {
-                        selectedStrength = hdrPlusSettings.strength
-                        seekBar.progress =
-                            HdrPlusSettings.strengthToProgress(selectedStrength)
-                        strengthLabel.text = strengthRowText(selectedStrength)
-                    }
-                }
-            })
-        })
         content.addView(settingsCheck("Merge exposure brackets", hdrPlusSettings.brackets).apply {
             setOnCheckedChangeListener { _, checked ->
                 if (applyHdrPlusSettings(hdrPlusSettings.copy(brackets = checked))) {
@@ -356,7 +297,7 @@ internal fun MainActivity.showMergeSettings(p: SettingsPage) {
         p.kit.polish()
         p.kit.collapseSection("MFSR", "MFSR", "Multi-frame super-resolution and Lab controls")
         p.kit.collapseSection("LK-R", "LK-R", "Lucas–Kanade merge, denoising and Lab controls")
-        p.kit.collapseSection("HDR+ merge", "HDR+ merge", "Automatic or manual merge strength")
+        p.kit.collapseSection("HDR+ merge", "HDR+ merge", "Fast or higher quality merge")
 }
 
 /**

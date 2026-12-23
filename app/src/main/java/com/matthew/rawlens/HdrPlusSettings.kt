@@ -20,12 +20,6 @@ package com.matthew.rawlens
 data class HdrPlusSettings(
     val enabled: Boolean = false,
     /**
-     * Upstream "noise reduction" slider, 1..22 (upstream `Config.strength`).
-     * Higher merges more aggressively (cleaner, more ghosting).
-     * Defaults to 3.0; also used when auto noise metering is unavailable.
-     */
-    val strength: Float = DEFAULT_STRENGTH,
-    /**
      * False = spatial ("Fast"); true = frequency ("Higher quality" 4-pass
      * Wiener). HQ is the stored manual default. It aligns and merges four times,
      * like upstream. Costs ~240 MB vs ~220 MB at 12.5 MP and takes longer; long-press the
@@ -34,12 +28,6 @@ data class HdrPlusSettings(
     val highQuality: Boolean = true,
     /** Also save every source frame as DNG alongside the merge. */
     val keepSourceBurst: Boolean = false,
-    /**
-     * True = the auto brain picks strength from measured noise and motion (manual slider
-     * value is preserved). Dragging the slider turns this off; the
-     * settings checkbox turns it back on. Disabled by default.
-     */
-    val autoStrength: Boolean = false,
     /**
      * True = the auto brain picks Fast/HQ from motion. Long-pressing
      * the quick tile cycles AUTO -> HQ -> FAST -> AUTO; [highQuality]
@@ -52,12 +40,6 @@ data class HdrPlusSettings(
      */
     val brackets: Boolean = false
 ) {
-    init {
-        require(strength.isFinite() && strength in MIN_STRENGTH..MAX_STRENGTH) {
-            "HDR+ strength must be in $MIN_STRENGTH..$MAX_STRENGTH"
-        }
-    }
-
     fun activeFrameCount(configuredCount: Int): Int = configuredCount.coerceIn(
         if (enabled) MIN_MERGE_FRAMES else MIN_ZSL_FRAMES,
         MAX_MERGE_FRAMES
@@ -65,10 +47,8 @@ data class HdrPlusSettings(
 
     fun toPreferences(): Map<String, Any> = mapOf(
         "hdr_plus_enabled" to enabled,
-        "hdr_plus_strength" to strength,
         "hdr_plus_high_quality" to highQuality,
         "hdr_plus_keep_source_burst" to keepSourceBurst,
-        "hdr_plus_auto_strength" to autoStrength,
         "hdr_plus_auto_quality" to autoQuality,
         "hdr_plus_brackets" to brackets
     )
@@ -85,35 +65,19 @@ data class HdrPlusSettings(
     companion object {
         fun fromPreferences(values: Map<String, *>): HdrPlusSettings = HdrPlusSettings(
             enabled = values["hdr_plus_enabled"] as? Boolean ?: false,
-            strength = (values["hdr_plus_strength"] as? Number)?.toFloat()
-                ?.takeIf { it.isFinite() }?.coerceIn(MIN_STRENGTH, MAX_STRENGTH)
-                ?: DEFAULT_STRENGTH,
             highQuality = values["hdr_plus_high_quality"] as? Boolean ?: true,
             keepSourceBurst = values["hdr_plus_keep_source_burst"] as? Boolean ?: false,
-            autoStrength = values["hdr_plus_auto_strength"] as? Boolean ?: false,
             autoQuality = values["hdr_plus_auto_quality"] as? Boolean ?: false,
             brackets = values["hdr_plus_brackets"] as? Boolean ?: false
         )
         const val MIN_ZSL_FRAMES = 1
         const val MIN_MERGE_FRAMES = 2
         const val MAX_MERGE_FRAMES = 30
+        /** Range of the merge's strength (upstream `Config.strength`): higher is cleaner and ghosts more. */
         const val MIN_STRENGTH = 1f
         const val MAX_STRENGTH = 22f
-        const val DEFAULT_STRENGTH = 3f
-        /**
-         * Settings strength slider contract: integer progress 0..210 maps
-         * linearly to 1.0..22.0 in 0.1 steps. Both directions clamp;
-         * non-finite strength falls back to the default.
-         */
-        const val STRENGTH_SLIDER_STEPS = 210
-        fun progressToStrength(progress: Int): Float =
-            MIN_STRENGTH + progress.coerceIn(0, STRENGTH_SLIDER_STEPS) / 10f
-        fun strengthToProgress(strength: Float): Int {
-            val sane = strength.takeIf { it.isFinite() } ?: DEFAULT_STRENGTH
-            return ((sane.coerceIn(MIN_STRENGTH, MAX_STRENGTH) - MIN_STRENGTH) * 10f + 0.5f).toInt()
-        }
-        fun strengthSliderText(strength: Float): String =
-            String.format(java.util.Locale.US, "HDR+ strength: %.1f", strength)
+        /** Burst Photo's default: brackets, and bursts whose noise could not be measured. Not a user setting. */
+        const val DEFAULT_STRENGTH = 13f
         /** Fixed alignment geometry (upstream defaults; tile-64 unsupported). */
         const val TILE_SIZE = 32
         const val SEARCH_DISTANCE = 64

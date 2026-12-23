@@ -44,7 +44,9 @@ data class HdrPlusProvenance(
     val unpackMs: Long,
     val frames: List<HdrPlusFrameInfo>,
     /** True when per-block strength maps drove the merge (Fast path). */
-    val mapsActive: Boolean = false
+    val mapsActive: Boolean = false,
+    /** True when measured noise and motion weighed the frames (HQ); strength was not used. */
+    val motionGate: Boolean = false
 ) {
     init {
         require(mergedFrames >= 2) { "Merged frame count must be at least 2" }
@@ -254,7 +256,8 @@ object HdrPlusDngWriter {
             .append(if (provenance.highQuality)
                 "- Merge: HDR+ frequency (tile alignment + per-frequency Wiener merge)\n"
             else "- Merge: HDR+ spatial (tile alignment + robust average)\n")
-            .append("- HDR+ strength: ${"%.3f".format(Locale.US, provenance.strength)}" +
+            .append(if (provenance.motionGate) "- HDR+ weighting: measured noise and motion\n"
+                else "- HDR+ strength: ${"%.3f".format(Locale.US, provenance.strength)}" +
                 (if (provenance.mapsActive) " (strength maps)"
                 else if (provenance.frames.any { it.mergeStrength != null }) " (per-frame)"
                 else "") + "\n")

@@ -518,10 +518,8 @@ class MergesActivity : Activity() {
             .putBoolean("mfsr_learned_noise", tuningMfsr.learnedNoise)
             .putBoolean("lkr_dct_prior", tuningMfsr.lkrDctPrior)
             .putBoolean("hdr_plus_scene_auto_migrated", true)
-            .putBoolean("hdr_plus_auto_strength", tuningHdr.autoStrength)
             .putBoolean("hdr_plus_auto_quality", tuningHdr.autoQuality)
             .putBoolean("hdr_plus_high_quality", tuningHdr.highQuality)
-            .putFloat("hdr_plus_strength", tuningHdr.strength)
             .apply()
     }
 
@@ -829,26 +827,8 @@ class MergesActivity : Activity() {
                 content.addView(desc("Crop zoom is set on the merge setup card. Output keeps the sensor resolution."))
             }
             BurstMergeRunner.Method.HDRPLUS -> {
-                val autoStrength = toggle("Automatic strength", tuningHdr.autoStrength) { tuningHdr = tuningHdr.copy(autoStrength = it) }
                 toggle("Automatic quality", tuningHdr.autoQuality) { tuningHdr = tuningHdr.copy(autoQuality = it) }
                 toggle("Manual quality · high", tuningHdr.highQuality) { tuningHdr = tuningHdr.copy(highQuality = it) }
-                val strengthLabel = desc("Manual strength · ${tuningHdr.strength.toInt()}")
-                content.addView(strengthLabel)
-                content.addView(SeekBar(this).apply {
-                    max = 21; progress = tuningHdr.strength.toInt() - 1
-                    contentDescription = "HDR+ manual strength"
-                    setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                        override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
-                            if (fromUser) {
-                                autoStrength.isChecked = false
-                                tuningHdr = tuningHdr.copy(strength = (value + 1).toFloat(), autoStrength = false)
-                                strengthLabel.text = "Manual strength · ${value + 1} (auto off)"; saveTakeOptions()
-                            }
-                        }
-                        override fun onStartTrackingTouch(bar: SeekBar?) {}
-                        override fun onStopTrackingTouch(bar: SeekBar?) {}
-                    })
-                })
             }
         }
         RawLensDialogBuilder(this).setTitle("${methodLabel()} options")

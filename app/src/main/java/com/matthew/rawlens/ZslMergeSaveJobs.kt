@@ -191,7 +191,7 @@ internal class HdrPlusZslSaveJob(private val context: Context, private val host:
                     it.refIndex in it.keepIndices.indices
             }
             ?: HdrPlusAutoDecision(
-                strength = settings.strength, highQuality = settings.highQuality,
+                strength = HdrPlusSettings.DEFAULT_STRENGTH, highQuality = settings.highQuality,
                 keepIndices = inputs.indices.toList(),
                 refIndex = referenceIndex.coerceIn(inputs.indices),
                 droppedIndices = emptyList(), strengthAuto = false, pathAuto = false
@@ -234,6 +234,7 @@ internal class HdrPlusZslSaveJob(private val context: Context, private val host:
             mergeMs = mergeMs,
             packMs = timings.packMs, gpuMs = timings.gpuMs, unpackMs = timings.unpackMs,
             mapsActive = decision.strengthMaps != null,
+            motionGate = decision.motionGate,
             frames = keptInputs.mapIndexed { keptPos, input ->
                 // Delta vs the immediate capture-order predecessor
                 // (which may itself have been dropped).

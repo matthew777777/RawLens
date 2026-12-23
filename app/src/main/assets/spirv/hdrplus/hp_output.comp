@@ -2,14 +2,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Output sum -> normalized CFA floats, straight into the mapped download buffer.
 layout(local_size_x = 16, local_size_y = 8) in;
+// -DFUSE: reference + the two parts of hp_fuse, each over the weight that joined.
+#ifdef FUSE
+layout(set = 0, binding = 0) uniform highp usampler2D ref;
+layout(set = 0, binding = 2, rgba16f) readonly uniform highp image2D soft;
+layout(set = 0, binding = 3, rgba16f) readonly uniform highp image2D fine;
+layout(set = 0, binding = 4, r32ui) readonly uniform highp uimage2D weights;
+#else
 layout(set = 0, binding = 0, rgba32f) readonly uniform highp image2D accum;
+#endif
 layout(std430, set = 0, binding = 1) writeonly buffer Out { float v[]; } cfa;
-layout(push_constant) uniform P { vec4 black; vec4 inv; ivec2 cells; int y0; int y1; } p;
+layout(push_constant) uniform P { vec4 black; vec4 inv; ivec2 cells; int y0; int y1; float scale; } p;
 
 void main() {
     ivec2 q = ivec2(gl_GlobalInvocationID.xy);
     if (q.x >= p.cells.x || q.y + p.y0 >= p.y1) return;
-    vec4 v = (imageLoad(accum, ivec2(q.x, q.y + p.y0)) - p.black) * p.inv;
+    ivec2 c = ivec2(q.x, q.y + p.y0);
+#ifdef FUSE
+    vec2 w = 1.0 + unpackHalf2x16(imageLoad(weights, c).x);
+    vec4 t = vec4(texelFetch(ref, c, 0)) / p.scale + imageLoad(soft, c) / w.x + imageLoad(fine, c) / w.y;
+#else
+    vec4 t = imageLoad(accum, c);
+#endif
+    vec4 v = (t - p.black) * p.inv;
     int i = 4 * q.y * p.cells.x + 2 * q.x, j = i + 2 * p.cells.x;
     cfa.v[i] = v.x;
     cfa.v[i + 1] = v.y;

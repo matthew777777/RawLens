@@ -1,10 +1,13 @@
 #version 450
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // Burst Photo warp_texture_bayer on Bayer quads. Tile vectors are whole quads, so the four samples of a quad move
 // together: at most four fetches per quad, one where the overlapping tiles agree.
 // -DDIFF (HQ): also the first half of calculate_mismatch_rgba. Its raised-cosine window repeats every tile and a
 // tile's 16x16 support is 4x4 blocks of 4x4 quads, so each block's weighted |ref - aligned| is summed once here
 // and shared by the four tiles that overlap it (hp_mismatch).
+// -DDIFF -DGATE: also rawr's displacement statistic of each block (native/multiframe/merge_hdrplus/shaders/
+// hdrq_mismatch.comp, commit 882e1132, GPL-3.0-only): |mean difference| over the noise of that mean, raised by the
+// difference energy so that moved fine patterns count too. Noise alone reads ~1 at any brightness.
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0) uniform highp usampler2D comp;
 layout(set = 0, binding = 1, rgba16ui) writeonly uniform highp uimage2D aligned;
@@ -13,6 +16,10 @@ layout(std430, set = 0, binding = 2) readonly buffer Align { ivec2 v[]; } align;
 layout(set = 0, binding = 3) uniform highp usampler2D ref;
 layout(std430, set = 0, binding = 4) writeonly buffer Blocks { vec4 v[]; } blocks;
 shared vec4 sDiff[64];
+#ifdef GATE
+layout(std430, set = 0, binding = 5) writeonly buffer Displacement { float v[]; } displacement;
+shared vec4 sSigned[64], sSquare[64], sSignal[64];
+#endif
 #endif
 layout(push_constant) uniform P {
     ivec2 size;    // output cells
@@ -22,6 +29,9 @@ layout(push_constant) uniform P {
     ivec2 tiles;
     int halfTile;  // raw pixels
     float scale;
+    float slope, offset;  // GATE: noise variance of a raw sample = slope * (code - black) + offset
+    float black;
+    float gain;           // of the companion, to the reference's exposure
 } p;
 
 vec4 quad(highp usampler2D t, ivec2 c) {
@@ -53,13 +63,28 @@ void main() {
 #ifdef DIFF
     // Upstream's window ends at size - 1 (exclusive): the last row and column never count.
     vec4 d = vec4(0.0);
+#ifdef GATE
+    vec4 sd = vec4(0.0), sq = vec4(0.0), sg = vec4(0.0);
+#endif
     if (all(lessThan(q, p.size - 1))) {
         vec2 w = 0.5 - 0.17 * cos((vec2((q + 4) & 7) + 0.5) * 0.78539816339744831);
-        d = (w.x * w.y / p.scale) * abs(quad(ref, c) - vec4(o));
+        vec4 r = quad(ref, c);
+        d = (w.x * w.y / p.scale) * abs(r - vec4(o));
+#ifdef GATE
+        sd = (w.x * w.y / p.scale) * (r - vec4(o));
+        sq = sd * (r - vec4(o)) / p.scale;
+        sg = (w.x * w.y / p.scale) * r;
+#endif
     }
     ivec2 l = ivec2(gl_LocalInvocationID.xy);
     int b = (l.y >> 2) * 2 + (l.x >> 2);
-    sDiff[b * 16 + (l.y & 3) * 4 + (l.x & 3)] = d;
+    int at0 = b * 16 + (l.y & 3) * 4 + (l.x & 3);
+    sDiff[at0] = d;
+#ifdef GATE
+    sSigned[at0] = sd;
+    sSquare[at0] = sq;
+    sSignal[at0] = sg;
+#endif
     barrier();
     uint lane = gl_LocalInvocationIndex;
     if (lane < 4u) {
@@ -67,6 +92,21 @@ void main() {
         for (uint i = 0u; i < 16u; ++i) t += sDiff[lane * 16u + i];
         ivec2 at = ivec2(gl_WorkGroupID.xy) * 2 + ivec2(lane & 1u, lane >> 1);
         blocks.v[at.y * (p.size.x / 4) + at.x] = t;
+#ifdef GATE
+        vec4 m = vec4(0.0), e = vec4(0.0), g = vec4(0.0);
+        for (uint i = lane * 16u; i < lane * 16u + 16u; ++i) {
+            m += sSigned[i];
+            e += sSquare[i];
+            g += sSignal[i];
+        }
+        // Window over a block: weights sum to 4, their squares to 1.1191.
+        vec4 level = max(0.25 * g - p.black, vec4(0.0));
+        vec4 var2 = max((1.0 + p.gain) * p.slope * level + (1.0 + p.gain * p.gain) * p.offset, vec4(1e-6));
+        float z = dot(abs(m) / sqrt(1.1191 * var2), vec4(0.25)) / 0.7979;
+        float excess = dot(0.25 * e / var2, vec4(0.25)) - 2.0;  // 1 = noise, and as much again ignored
+        if (excess > 0.0) z = max(z, 1.0 + 2.0 * excess);
+        displacement.v[at.y * (p.size.x / 4) + at.x] = z;
+#endif
     }
 #endif
 }

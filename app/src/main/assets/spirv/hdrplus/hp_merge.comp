@@ -1,7 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_control_flow_attributes : enable
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // Burst Photo forward_fft + normalize_mismatch + merge_frequency_domain for one companion, one workgroup per tile.
 //
 // Reference and aligned tile are real, so one complex transform of ref + i * aligned gives both spectra; nothing
@@ -11,6 +11,9 @@
 // Phones are bound by shared-memory traffic here, so each 8-point transform runs in one lane's registers (16 lanes:
 // 8 rows x 2 channel pairs) and shared memory only carries the transposes.
 // -DBRACKET adds calculate_highlights_norm_rgba and upstream's non-uniform-exposure branch.
+// -DGATE replaces upstream's strength by the burst's noise, after rawr (hdrq_merge.comp, commit 882e1132, GPL-3.0-only):
+// the Wiener noise term is 16 x the noise power of a difference bin, and in a tile where the frame moved a bin merges
+// only while its difference stays within 2 x that noise power. mapOffset is unused, `maps` holds the gate.
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0) uniform highp usampler2D ref;
 layout(set = 0, binding = 1) uniform highp usampler2D aligned;
@@ -159,7 +162,15 @@ void main() {
         readNoise = maps.v[m + 1];
         maxMotionNorm = maps.v[m + 2];
     }
+#ifdef GATE
+    // robustnessNorm / readNoise = slope / offset of the raw noise variance, exposure = the companion's gain. Two frames
+    // through the window (sum of squares 9) at the tile's level (rms is a quarter of it).
+    vec4 level = max(4.0 * rms.v[ti] - p.black, vec4(0.0));
+    vec4 binNoise = 9.0 * ((1.0 + p.exposure) * robustnessNorm * level + (1.0 + p.exposure * p.exposure) * readNoise);
+    vec4 noise = 16.0 * binNoise;
+#else
     vec4 noise = (rms.v[ti] + readNoise) * 64.0 * robustnessNorm;
+#endif
     float mismatchWeight = clamp(1.0 - 10.0 * (mm - 0.2), 0.0, 1.0);
     float motionNorm = clamp(maxMotionNorm - (mm - 0.02) * (maxMotionNorm - 1.0) / 0.15, 1.0, maxMotionNorm);
     vec2 shift = vec2(sShift % 7, sShift / 7) * 0.16666666666666667 - 0.5;
@@ -176,9 +187,23 @@ void main() {
 #endif
     vec4 dr = refRe - sr, di = refIm - si;
     vec4 w4 = dr * dr + di * di;
+#ifdef GATE
+    vec4 s4 = w4 / (w4 + 2.0 * binNoise + 1e-12);
+#endif
     w4 = w4 / (w4 + magnitudeNorm * motionNorm * noise * highlights);
     float lo = min(min(w4.x, w4.y), min(w4.z, w4.w)), hi = max(max(w4.x, w4.y), max(w4.z, w4.w));
     float k = clamp(0.5 * (w4.x + w4.y + w4.z + w4.w - lo - hi), 0.0, 1.0);
+#ifdef GATE
+    lo = min(min(s4.x, s4.y), min(s4.z, s4.w));
+    hi = max(max(s4.x, s4.y), max(s4.z, s4.w));
+    k = mix(k, max(k, clamp(0.5 * (s4.x + s4.y + s4.z + s4.w - lo - hi), 0.0, 1.0)), maps.v[ti]);
+    // A brightened (shorter) companion counts by its own noise against the reference's.
+    if (p.exposure > 1.0) {
+        float r = dot(robustnessNorm * level + readNoise, vec4(1.0));
+        float c = dot(p.exposure * (robustnessNorm * level + p.exposure * readNoise), vec4(1.0));
+        k = 1.0 - (1.0 - k) * min(r / max(c, 1e-12), 1.0);
+    }
+#endif
     vec4 xr = sr + k * dr, xi = si + k * di;
     // Hermitian part, packed (hp_fft8.glsl).
     sZ[lane] = xr;
