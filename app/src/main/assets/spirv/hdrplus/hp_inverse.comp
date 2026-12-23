@@ -1,0 +1,101 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : enable
+// SPDX-License-Identifier: GPL-3.0-or-later
+// HQ by measured noise, end of a pass, in place: spectrum of the changes (hp_wiener) -> what the pass changes in each
+// quad. The reference's spectrum is added for Burst Photo's deconvolute_frequency_domain and
+// reduce_artifacts_tile_border, and the windowed reference taken off again. hp_output -DDELTA sums the four passes.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, rgba16f) uniform highp image2D delta;
+layout(set = 0, binding = 1) uniform highp usampler2D ref;
+layout(std430, set = 0, binding = 2) readonly buffer Total { float v[]; } total;
+layout(std430, set = 0, binding = 3) readonly buffer Rms { vec4 v[]; } rms;
+layout(push_constant) uniform P {
+    vec4 black;     // integer black levels like upstream
+    ivec2 tiles;
+    ivec2 offset;
+    ivec2 cells;
+    float scale;
+    float slope, offsetNoise;  // variance of a raw sample over the frame count
+    float level;               // mean black
+} p;
+const float SHRINK = 0.15;
+#include "hp_fft8.glsl"
+const float CW[8] = float[8](0.00, 0.02, 0.04, 0.08, 0.04, 0.08, 0.04, 0.02);
+shared vec4 sV[64];
+
+vec4 reference(ivec2 q) {
+    ivec2 c = q + p.offset;
+    return any(lessThan(c, ivec2(0))) || any(greaterThanEqual(c, p.cells)) ? vec4(0.0) : vec4(texelFetch(ref, c, 0)) / p.scale;
+}
+void columns(int lane, bool inverse) {
+    vec2 r[8], i[8];
+    [[unroll]] for (int n = 0; n < 8; ++n) {
+        vec4 a = sV[n * 8 + lane];
+        r[n] = a.xy;
+        i[n] = a.zw;
+    }
+    fft8(r, i);
+    [[unroll]] for (int n = 0; n < 8; ++n) sV[n * 8 + lane] = inverse ? vec4(i[n], r[n]) : vec4(r[n], i[n]);
+}
+
+void main() {
+    ivec2 t = ivec2(gl_WorkGroupID.xy), l = ivec2(gl_LocalInvocationID.xy);
+    int lane = int(gl_LocalInvocationIndex);
+    ivec2 q = t * 8 + l;
+    if (lane < 8) {
+        vec2 r[8], i[8];
+        [[unroll]] for (int x = 0; x < 8; ++x) {
+            vec4 a = (WINDOW[lane] * WINDOW[x]) * reference(t * 8 + ivec2(x, lane));
+            r[x] = a.xy;
+            i[x] = a.zw;
+        }
+        fft8(r, i);
+        [[unroll]] for (int m = 0; m < 8; ++m) sV[lane * 8 + m] = vec4(r[m], i[m]);
+    }
+    barrier();
+    if (lane < 8) columns(lane, false);
+    barrier();
+    vec4 z = sV[lane] + imageLoad(delta, q);
+    barrier();
+    sV[lane] = z;
+    barrier();
+    int ti = t.y * p.tiles.x + t.x;
+    float mm = total.v[ti];
+    if (lane > 0) {
+        vec4 y = sV[((8 - l.y) & 7) * 8 + ((8 - l.x) & 7)];
+        // Power of the four channels' H from Z(k) and Z(-k).
+        vec4 re = 0.5 * vec4(z.xy + y.xy, z.zw + y.zw), im = 0.5 * vec4(z.zw - y.zw, y.xy - z.xy);
+        vec4 power = re * re + im * im;
+        float boost = 1.0;
+        if (mm < 0.3) {
+            float zero = dot(abs(sV[0]), vec4(1.0));
+            float k = clamp(1.0 - 10.0 * (mm - 0.2), 0.0, 1.0) * clamp(1.25 - 25.0 * dot(sqrt(power), vec4(1.0)) / zero, 0.0, 1.0);
+            boost = (1.0 + k * CW[l.x]) * (1.0 + k * CW[l.y]);
+        }
+        // What is left of the noise once every frame joined (window: sum of squares 9); bins at that level carry little.
+        vec4 noise = 9.0 * (p.slope * max(4.0 * rms.v[ti] - p.level, vec4(0.0)) + p.offsetNoise);
+        z *= boost * (1.0 - SHRINK * dot(noise, vec4(1.0)) / (dot(power + noise, vec4(1.0)) + 1e-12));
+    }
+    barrier();
+    sV[lane] = z;
+    barrier();
+    // Inverse = forward with real and imaginary parts exchanged.
+    if (lane < 8) {
+        vec2 r[8], i[8];
+        [[unroll]] for (int m = 0; m < 8; ++m) {
+            vec4 a = sV[lane * 8 + m];
+            r[m] = a.zw;
+            i[m] = a.xy;
+        }
+        fft8(r, i);
+        [[unroll]] for (int x = 0; x < 8; ++x) sV[lane * 8 + x] = vec4(r[x], i[x]);
+    }
+    barrier();
+    if (lane < 8) columns(lane, true);
+    barrier();
+    float w = WINDOW[l.x] * WINDOW[l.y];
+    vec4 v = clamp(sV[lane] / 64.0, w * (p.black - 1.0), vec4(65535.0)) - w * reference(q);
+    if (l.x == 0 || l.x == 7 || l.y == 0 || l.y == 7) v *= 0.5;
+    imageStore(delta, q, v);
+}

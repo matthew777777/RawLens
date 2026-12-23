@@ -185,7 +185,7 @@ class HdrPlusMerge(context: Context) {
                     manualQuality = settings.highQuality.takeIf { !settings.autoQuality },
                     preferredRef = refIndex
                 )
-                // Both merges weigh the frames by the measured noise (HQ: rawr's motion gate, Fast: hp_fuse); no strength.
+                // Both merges weigh the frames by the measured noise (HQ: rawr's motion gate, Fast: hp_soft); no strength.
                 val gateNoise = metering.gateNoise?.takeIf { !brackets }
                 val gateRange = metering.codeRange
                 val noiseSlope = gateNoise?.let { (it.a * gateRange).toFloat() } ?: 0f

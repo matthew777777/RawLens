@@ -21,24 +21,33 @@ constexpr VkDescriptorType kBuf = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
 constexpr VkDescriptorType kTex = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 
 const BindingInfo kLoad[] = {{0, kBuf}, {1, kImg}};
+const BindingInfo kWarpRaw[] = {{0, kBuf}, {1, kImg}, {2, kBuf}};
+const BindingInfo kWarpChangeRaw[] = {{0, kBuf}, {1, kImg}, {2, kBuf}, {3, kTex}};
+const BindingInfo kWarpChange[] = {{0, kTex}, {1, kImg}, {2, kBuf}, {3, kTex}};
 const BindingInfo kLevel[] = {{0, kTex}, {1, kImg}};
 const BindingInfo kAlign[] = {{0, kTex}, {1, kTex}, {2, kBuf}, {3, kBuf}};
 const BindingInfo kWarp[] = {{0, kTex}, {1, kImg}, {2, kBuf}};
 const BindingInfo kWarpDiff[] = {{0, kTex}, {1, kImg}, {2, kBuf}, {3, kTex}, {4, kBuf}};
 const BindingInfo kMismatch[] = {{0, kBuf}, {1, kBuf}, {2, kBuf}};
-const BindingInfo kWarpGate[] = {{0, kTex}, {1, kImg}, {2, kBuf}, {3, kTex}, {4, kBuf}, {5, kBuf}};
-const BindingInfo kMismatchGate[] = {{0, kBuf}, {1, kBuf}, {2, kBuf}, {3, kBuf}, {4, kBuf}};
+const BindingInfo kRms[] = {{0, kTex}, {1, kBuf}, {2, kBuf}};
+const BindingInfo kBlocks[] = {{0, kTex}, {1, kTex}, {2, kBuf}, {3, kBuf}};
+const BindingInfo kInverse[] = {{0, kImg}, {1, kTex}, {2, kBuf}, {3, kBuf}};
+const BindingInfo kOutputDelta[] = {{0, kTex}, {1, kBuf}, {2, kTex}, {3, kTex}, {4, kTex}, {5, kTex}};
+const BindingInfo kMoved[] = {{0, kBuf}, {1, kBuf}, {2, kBuf}, {3, kBuf}, {4, kBuf}};
 const BindingInfo kMean[] = {{0, kBuf}, {1, kBuf}};
 const BindingInfo kRef[] = {{0, kTex}, {1, kImg}, {2, kBuf}, {3, kBuf}};
 const BindingInfo kMerge[] = {{0, kTex}, {1, kTex}, {2, kImg}, {3, kBuf}, {4, kBuf},
                               {5, kBuf}, {6, kBuf}, {7, kBuf}};
+const BindingInfo kWiener[] = {{0, kTex}, {1, kTex}, {2, kImg}, {3, kBuf}, {4, kBuf},
+                               {5, kBuf}, {6, kBuf}, {7, kBuf}, {8, kTex}};
 const BindingInfo kFinish[] = {{0, kImg}, {1, kTex}, {2, kImg}, {3, kBuf}};
 const BindingInfo kBlurRef[] = {{0, kTex}, {1, kImg}, {2, kBuf}};
 const BindingInfo kBlurWeight[] = {{0, kTex}, {1, kTex}, {2, kImg}, {3, kBuf}, {4, kBuf}};
 const BindingInfo kAccum[] = {{0, kTex}, {1, kTex}, {2, kTex}, {3, kImg}};
 const BindingInfo kOutput[] = {{0, kImg}, {1, kBuf}};
-const BindingInfo kFuse[] = {{0, kTex}, {1, kTex}, {2, kTex}, {3, kImg}, {4, kImg}, {5, kImg}};
-const BindingInfo kOutputFuse[] = {{0, kTex}, {1, kBuf}, {2, kImg}, {3, kImg}, {4, kImg}};
+const BindingInfo kSoft[] = {{0, kTex}, {1, kImg}, {2, kTex}, {3, kImg}, {4, kImg}};
+const BindingInfo kFine[] = {{0, kTex}, {1, kTex, true}, {2, kTex, true}, {3, kImg}};
+const BindingInfo kOutputFuse[] = {{0, kTex}, {1, kBuf}, {2, kTex, true}, {3, kTex}, {4, kTex, true}};
 
 #define LAYOUT(name) \
     { k##name, static_cast<std::uint32_t>(sizeof(k##name) / sizeof(k##name[0])) }
@@ -47,13 +56,15 @@ const char* kAssetNames[kShaderCount] = {
     "hp_load",     "hp_hot",   "hp_level0", "hp_down",     "hp_align",       "hp_align_ev",
     "hp_warp",     "hp_warp_diff", "hp_mismatch", "hp_mean", "hp_ref",       "hp_merge",
     "hp_merge_ev", "hp_finish", "hp_blur_ref", "hp_blur_weight", "hp_accum", "hp_output",
-    "hp_warp_gate", "hp_mismatch_gate", "hp_merge_gate", "hp_fuse", "hp_output_fuse"};
+    "hp_rms", "hp_blocks", "hp_moved", "hp_wiener", "hp_inverse", "hp_output_delta", "hp_soft", "hp_soft_ref", "hp_fine", "hp_output_fuse",
+    "hp_align_quick", "hp_align_finest", "hp_level0_raw", "hp_warp_raw", "hp_warp_change", "hp_warp_change_raw"};
 
 const ProgramLayout kLayouts[kShaderCount] = {
     LAYOUT(Load),  LAYOUT(Load),     LAYOUT(Level),    LAYOUT(Level),      LAYOUT(Align), LAYOUT(Align),
     LAYOUT(Warp),  LAYOUT(WarpDiff), LAYOUT(Mismatch), LAYOUT(Mean),       LAYOUT(Ref),   LAYOUT(Merge),
     LAYOUT(Merge), LAYOUT(Finish),   LAYOUT(BlurRef),  LAYOUT(BlurWeight), LAYOUT(Accum), LAYOUT(Output),
-    LAYOUT(WarpGate), LAYOUT(MismatchGate), LAYOUT(Merge), LAYOUT(Fuse), LAYOUT(OutputFuse)};
+    LAYOUT(Rms), LAYOUT(Blocks), LAYOUT(Moved), LAYOUT(Wiener), LAYOUT(Inverse), LAYOUT(OutputDelta), LAYOUT(Soft), LAYOUT(Level), LAYOUT(Fine), LAYOUT(OutputFuse),
+    LAYOUT(Align), LAYOUT(Align), LAYOUT(Load), LAYOUT(WarpRaw), LAYOUT(WarpChange), LAYOUT(WarpChangeRaw)};
 
 bool find_memory_type(VkPhysicalDevice physical, std::uint32_t bits, VkMemoryPropertyFlags want,
                       std::uint32_t* index) {
@@ -84,9 +95,11 @@ void arena_note_free(VkDeviceSize bytes) noexcept { gArenaLive.fetch_sub(bytes);
 void arena_reset_peak() noexcept { gArenaPeak.store(gArenaLive.load()); }
 VkDeviceSize arena_peak_bytes() noexcept { return gArenaPeak.load(); }
 
-const char* shader_asset_name(Shader s, bool halfLevels) {
+const char* shader_asset_name(Shader s, bool halfLevels, bool subgroups) {
+    if (subgroups && s == Shader::Wiener) return "hp_wiener_s";
     if (halfLevels && s == Shader::Level0) return "hp_level0_h";
     if (halfLevels && s == Shader::Down) return "hp_down_h";
+    if (halfLevels && s == Shader::Level0Raw) return "hp_level0_raw_h";
     return kAssetNames[static_cast<std::uint32_t>(s)];
 }
 
@@ -504,6 +517,14 @@ HdrPlusContext* hdrplus_create(char* errmsg, size_t errmsg_len) {
     VkPhysicalDeviceFeatures have{}, want{};
     vkGetPhysicalDeviceFeatures(chosen, &have);
     ctx->half_levels = have.shaderStorageImageExtendedFormats == VK_TRUE;
+    VkPhysicalDeviceSubgroupProperties sub{};
+    sub.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES;
+    VkPhysicalDeviceProperties2 more{};
+    more.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+    more.pNext = &sub;
+    if (props.apiVersion >= VK_API_VERSION_1_1) vkGetPhysicalDeviceProperties2(chosen, &more);
+    ctx->subgroups = (sub.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0u &&
+                     (sub.supportedOperations & VK_SUBGROUP_FEATURE_ARITHMETIC_BIT) != 0u && sub.subgroupSize >= 16u;
     want.shaderStorageImageExtendedFormats = have.shaderStorageImageExtendedFormats;
     dci.pEnabledFeatures = &want;
     ctx->storage_range = props.limits.maxStorageBufferRange;
@@ -557,13 +578,15 @@ int hdrplus_load_shaders(HdrPlusContext* ctx, void* assetMgr, char* errmsg, size
         sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         sci.maxLod = 0.0f;
-        if (vkCreateSampler(ctx->device, &sci, nullptr, &ctx->sampler) != VK_SUCCESS) {
+        if (vkCreateSampler(ctx->device, &sci, nullptr, &ctx->sampler) != VK_SUCCESS ||
+            (sci.magFilter = sci.minFilter = VK_FILTER_LINEAR,
+             vkCreateSampler(ctx->device, &sci, nullptr, &ctx->linear_sampler) != VK_SUCCESS)) {
             set_err(errmsg, errmsg_len, "hdrplus: sampler creation failed");
             return -1;
         }
     }
     for (std::uint32_t i = 0; i < rawlens::hdrplus::kShaderCount; ++i) {
-        const char* name = rawlens::hdrplus::shader_asset_name(static_cast<rawlens::hdrplus::Shader>(i), ctx->half_levels);
+        const char* name = rawlens::hdrplus::shader_asset_name(static_cast<rawlens::hdrplus::Shader>(i), ctx->half_levels, ctx->subgroups);
         std::string path = std::string("spirv/hdrplus/") + name + ".spv";
 #ifdef HDRPLUS_ASSET_MANAGER
         AAsset* asset = AAssetManager_open(mgr, path.c_str(), AASSET_MODE_BUFFER);
@@ -619,7 +642,7 @@ int hdrplus_load_shaders(HdrPlusContext* ctx, void* assetMgr, char* errmsg, size
             binding.descriptorCount = 1;
             binding.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
             if (binding.descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
-                binding.pImmutableSamplers = &ctx->sampler;
+                binding.pImmutableSamplers = layout_info.bindings[b].linear ? &ctx->linear_sampler : &ctx->sampler;
             bindings.push_back(binding);
         }
         rawlens::hdrplus::Program program;
@@ -692,6 +715,7 @@ void hdrplus_destroy(HdrPlusContext* ctx) {
             if (program.dsl) vkDestroyDescriptorSetLayout(ctx->device, program.dsl, nullptr);
         }
         if (ctx->sampler) vkDestroySampler(ctx->device, ctx->sampler, nullptr);
+        if (ctx->linear_sampler) vkDestroySampler(ctx->device, ctx->linear_sampler, nullptr);
         if (ctx->pool) vkDestroyCommandPool(ctx->device, ctx->pool, nullptr);
         vkDestroyDevice(ctx->device, nullptr);
     }

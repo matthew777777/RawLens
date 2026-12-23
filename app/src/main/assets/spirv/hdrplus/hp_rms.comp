@@ -1,0 +1,25 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : enable
+// SPDX-License-Identifier: GPL-3.0-or-later
+// HQ by measured noise: Burst Photo calculate_rms_rgba for the reference, one invocation per tile, and a cleared
+// mismatch total. Texture reads into registers: phones have those to spare, shared memory not.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform highp usampler2D ref;
+layout(std430, set = 0, binding = 1) writeonly buffer Rms { vec4 v[]; } rms;
+layout(std430, set = 0, binding = 2) writeonly buffer Total { float v[]; } total;
+layout(push_constant) uniform P { ivec2 tiles; ivec2 offset; ivec2 cells; float scale; } p;
+
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(t, p.tiles))) return;
+    vec4 s = vec4(0.0);
+    for (int i = 0; i < 64; ++i) {
+        ivec2 c = t * 8 + ivec2(i & 7, i >> 3) + p.offset;
+        if (any(lessThan(c, ivec2(0))) || any(greaterThanEqual(c, p.cells))) continue;
+        vec4 v = vec4(texelFetch(ref, c, 0)) / p.scale;
+        s += v * v;
+    }
+    int i = t.y * p.tiles.x + t.x;
+    rms.v[i] = 0.25 * sqrt(s) / 8.0;
+    total.v[i] = 0.0;
+}

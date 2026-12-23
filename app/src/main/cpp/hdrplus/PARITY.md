@@ -43,15 +43,35 @@ that alone was worth 25-45 dB.
 
 ## Speed and memory (Mali-G615, 4080x3060 x 8, GPU time)
 
-| | before | after |
-|---|---|---|
-| Fast | 1.48 s, 479 MB | 0.47-0.61 s, 222 MB |
-| HQ | 3.20 s (one alignment pass), 601 MB | 1.9-2.3 s (four passes), 239 MB |
+| | before the direct port | exact port | by measured noise (what the app runs) |
+|---|---|---|---|
+| Fast | 1.48 s, 479 MB | 0.47-0.61 s, 222 MB | 0.25-0.27 s, 160 MB |
+| HQ | 3.20 s (one alignment pass), 601 MB | 1.9-2.3 s (four passes), 239 MB | 0.62-0.65 s, 217 MB |
+
+The whole call takes about 0.1 s longer (hot-pixel search, first upload, copying the result out).
 
 Phone numbers vary with heat. How it got there: frames are read from the camera buffers and uploaded through two
 mapped slots that also receive the output; one companion is on the GPU at a time, as packed Bayer quads; a tile's
 whole alignment step is one workgroup; 8-point FFTs run in registers; the running spectrum keeps only its Hermitian
 half. `HDRPLUS_PROFILE=1` (desktop) or `debug.rawlens.hdrp_prof=1` prints the time per shader.
+
+### What made the measured-noise merge faster (2026-12-23)
+
+Only this path changed; the exact port above keeps its shaders and its numbers.
+
+- HQ aligns and warps each companion once for all four half-tile shifted passes (`Merge::frequencyByNoise`). Upstream
+  repeats it per pass. Each pass keeps only what the companions change (`hp_wiener`), which half floats hold.
+- Companions are read straight from the mapped RAW upload by the pyramid and the warp (`hp_raw.glsl`), with hot pixels
+  patched during the copy. No unpacked image: 25 MB and one pass over the frame less.
+- Fast computes the soft part on a grid of half the size with plain fetches (`hp_soft`), the fine part per quad (`hp_fine`).
+- Alignment (`hp_align -DQUICK`): tiles of 32 compare every other pair of rows; the finest level searches 3x3, and once
+  more where the best lies on the edge.
+- Measured on the phone, against what malioc suggests: shared memory is what costs on Mali. The same merge with four
+  tiles of floats per workgroup took 860 ms, with one tile of halves 528 ms. Joining companions in pairs (24 lanes, so
+  two warps per tile) was slower, 470 instead of 339 ms. Half-precision samplers changed nothing.
+- Halves overflow at 65504. A transform adds sixteen full-range samples, so `hp_wiener` stores codes / 32 (`STORED`) and
+  the warp clamps; without that one 14-bit burst of the fifty came out with dark tiles.
+- `hp_wiener_s` sums over a subgroup where one holds the workgroup; other GPUs get `hp_wiener`.
 
 ## Motion gate instead of strength (HQ, 2026-12-23)
 
@@ -62,8 +82,14 @@ what the parity numbers above use.
 - Still tiles: the Wiener noise term is 16 x the real noise power of a bin, at every ISO.
 - A tile where a frame moved (block mean or energy difference beyond the noise): each frequency still merges while its
   difference stays within 2 x its noise power, so the area is denoised without ghosts.
-- Different from rawr: the statistic is computed once per 4x4 block and shared by the four tiles over it, the shift
-  search also runs in moved tiles, and exposure drift counts in the noise.
+- Different from rawr: the statistic is computed once per 4x4 block and shared by all tiles over it in all four passes
+  (`hp_blocks`, `hp_moved`), the sub-pixel shift is a least-squares slope of the phase difference and also runs in moved
+  tiles, and exposure drift counts in the noise.
+- `hp_inverse` takes a little off bins at the level of the noise that is left (`SHRINK` 0.15). More gives less noise but
+  costs detail in night bursts: 0.4 took the detail measure of one from 0.43 to 0.38.
+- Checked on all 50 local bursts against the four-pass version: median noise 0.400 (was 0.425) HQ, 0.365 (0.385) Fast,
+  no ghosts, no bias. In noisy bursts of few frames the detail measure falls (0.88 to 0.77 at worst), but it picks its
+  tiles in the noisy frame and so rewards noise; against known truth the error in textured tiles went down.
 - Without a noise model, and for brackets, the merge uses upstream's weights at upstream's default strength, 13.
 
 Synthetic bursts with known truth (8 frames, moving textured and faint objects), RMS error in raw codes:
@@ -74,14 +100,15 @@ Synthetic bursts with known truth (8 frames, moving textured and faint objects),
 | strength 3 (app default until then) | 3.04 / 2.31 / 3.19 | 16.45 / 12.58 / 16.48 |
 | strength 13 | 1.49 / 1.53 / 2.22 | 7.72 / 5.71 / 7.90 |
 | strength 22 | 1.75 / 2.67 / 4.63 | 5.07 / 4.98 / 6.61 |
-| motion gate | 1.46 / 1.40 / 1.78 | 5.27 / 4.82 / 5.85 |
+| motion gate, four alignments | 1.46 / 1.40 / 1.78 | 5.27 / 4.82 / 5.85 |
+| motion gate, one alignment (now) | 1.44 / 1.39 / 1.78 | 5.21 / 4.65 / 5.97 |
 
 The app has no strength setting any more.
 
-### Fast by measured noise (`hp_fuse`, RawLens's own)
+### Fast by measured noise (`hp_soft` + `hp_fine`, RawLens's own)
 
 With a noise model Fast replaces `hp_blur_weight` + `hp_accum`. The difference companion - reference is split into a soft
-part (9x9-quad binomial blur) and the fine rest. Each part's power is compared with what noise alone gives; it joins fully
+part (6x6-quad blur at half the size) and the fine rest. Each part's power is compared with what noise alone gives; it joins fully
 up to 2 / 1.3 times that and not at all from 4 / 3 times (soft / fine). `hp_output_fuse` divides each part by the weight
 that joined, so rejected frames do not bring reference noise back. Without a noise model, for brackets and for the
 parity numbers above, Fast is the exact port.
@@ -90,16 +117,14 @@ Same bursts as above, then bursts with fractional handheld shifts (RMS error in 
 
 | | HQ motion gate | Fast, strength 13 | Fast by noise |
 |---|---|---|---|
-| whole shifts, low noise | 1.46 / 1.40 / 1.78 | 1.54 / 1.58 / 2.20 | 1.35 / 1.32 / 1.72 |
-| whole shifts, high noise | 5.27 / 4.82 / 5.85 | 7.05 / 6.00 / 7.95 | 4.91 / 4.34 / 5.39 |
-| fractional, low noise | 1.50 / 1.63 / 1.88 | 1.83 / 2.00 / 2.69 | 1.43 / 1.73 / 1.98 |
-| fractional, mid noise | 2.74 / 2.72 / 3.32 | 3.67 / 3.48 / 4.84 | 2.56 / 2.68 / 3.13 |
-| fractional, high noise | 5.27 / 4.96 / 5.92 | 7.60 / 6.32 / 8.62 | 4.94 / 4.63 / 5.51 |
+| whole shifts, low noise | 1.44 / 1.39 / 1.78 | 1.54 / 1.58 / 2.20 | 1.34 / 1.34 / 1.76 |
+| whole shifts, high noise | 5.21 / 4.65 / 5.97 | 7.05 / 6.00 / 7.95 | 4.85 / 4.39 / 5.53 |
+| fractional, low noise | 1.46 / 1.65 / 1.83 | 1.83 / 2.00 / 2.69 | 1.43 / 1.74 / 1.95 |
+| fractional, mid noise | 2.71 / 2.70 / 3.24 | 3.67 / 3.48 / 4.84 | 2.56 / 2.77 / 3.09 |
+| fractional, high noise | 5.30 / 4.91 / 5.80 | 7.60 / 6.32 / 8.62 | 4.89 / 4.69 / 5.51 |
 
 The cut-offs came from a sweep of nine settings on these five bursts, also with the noise estimate 25 % too low.
-Mali-G615, 4080x3060 x 8, warm: 423-479 ms GPU (strength path 478-593 ms), 222 MB either way. Phone vs Mac 96 dB.
-
-Gate cost on Mali-G615, 4080x3060 x 8: about 0.3-0.4 s more GPU time, same memory. `hdrplus_burst --hq --noise a,b` runs it.
+Phone vs Mac: 96 dB (Fast), 97 dB (HQ). `hdrplus_burst [--hq] --noise a,b` runs this path.
 
 ### Found by running every local burst (50, HQ and Fast, 2026-12-23)
 

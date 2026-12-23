@@ -1,0 +1,44 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-only
+// HQ by measured noise: how much the aligned companion differs from the reference in each block of 4x4 quads. One
+// invocation per block; the four half-tile shifted passes all sum these blocks (hp_moved).
+// The displacement is rawr's (native/multiframe/merge_hdrplus/shaders/hdrq_mismatch.comp, commit 882e1132,
+// GPL-3.0-only): |mean difference| over the noise of that mean, raised by the difference energy so that moved fine
+// patterns count too. Noise alone reads ~1 at any brightness.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform highp usampler2D ref;
+layout(set = 0, binding = 1) uniform highp usampler2D aligned;
+layout(std430, set = 0, binding = 2) writeonly buffer Blocks { vec4 v[]; } blocks;
+layout(std430, set = 0, binding = 3) writeonly buffer Displacement { float v[]; } displacement;
+layout(push_constant) uniform P {
+    ivec2 blocks;  // grid
+    ivec2 offset;  // frame cell of block 0
+    ivec2 cells;
+    float scale;
+    float slope, offsetNoise;  // variance of a raw sample = slope * (code - black) + offset
+    float black;
+    float gain;                // of the companion, to the reference's exposure
+} p;
+
+void main() {
+    ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(g, p.blocks))) return;
+    vec4 d = vec4(0.0), m = vec4(0.0), e = vec4(0.0), s = vec4(0.0);
+    for (int i = 0; i < 16; ++i) {
+        ivec2 c = g * 4 + ivec2(i & 3, i >> 2) + p.offset;
+        if (any(lessThan(c, ivec2(0))) || any(greaterThanEqual(c, p.cells))) continue;
+        vec4 r = vec4(texelFetch(ref, c, 0)), v = (r - vec4(texelFetch(aligned, c, 0))) / p.scale;
+        d += abs(v);
+        m += v;
+        e += v * v;
+        s += r;
+    }
+    vec4 level = max(s / (16.0 * p.scale) - p.black, vec4(0.0));
+    vec4 var2 = max((1.0 + p.gain) * p.slope * level + (1.0 + p.gain * p.gain) * p.offsetNoise, vec4(1e-6));
+    float z = dot(abs(m) / sqrt(16.0 * var2), vec4(0.25)) / 0.7979;
+    float excess = dot(e / (16.0 * var2), vec4(0.25)) - 2.0;  // 1 = noise, and as much again ignored
+    if (excess > 0.0) z = max(z, 1.0 + 2.0 * excess);
+    int at = g.y * p.blocks.x + g.x;
+    blocks.v[at] = d;
+    displacement.v[at] = z;
+}
