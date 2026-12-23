@@ -4,7 +4,7 @@
 
 Merges a real DNG burst through the exact merge the app ships
 (`app/src/main/cpp/hdrplus/`, minus JNI) on desktop Vulkan
-(MoltenVK on macOS) — the burst-merge workflow: point it at burst
+(KosmicKrisp on macOS) — the burst-merge workflow: point it at burst
 frames, get a merged DNG back. DNG I/O uses the same vendored
 tinydng the app uses natively.
 
@@ -18,9 +18,8 @@ cmake --build build/hdrplus-burst
     [--frame-strengths f,f,...] [--crop x,y,w,h] frame0.dng [frame1.dng ...]
 ```
 
-macOS needs `vulkan-headers` + `molten-vk` (Homebrew layout by
-default; override with `-DHDRPLUS_VULKAN_INCLUDE=` /
-`-DHDRPLUS_MOLTENVK_LIB=`). Linux uses `find_package(Vulkan)`.
+macOS uses the LunarG Vulkan SDK with the KosmicKrisp driver (`$VULKAN_SDK`, else the newest `~/VulkanSDK`), set up
+in `../hdrplus-vulkan.cmake`. Linux uses `find_package(Vulkan)`.
 
 Frames must be 16-bit mono Bayer DNGs (uncompressed or lossless
 JPEG) with identical geometry and CFA pattern; 2..64 frames.
@@ -32,6 +31,10 @@ per input frame (step-4 per-frame weights; default: uniform
 concatenated row-major mw*mh strength maps (step-4 maps, both paths;
 mw/mh cover W/H in 32px blocks); a present map supersedes
 frame/global strength per block.
+
+`--brackets` merges frames of different exposure as a bracket (off by default, like the app). `--exposure-off` is
+upstream's "Exposure control: Off". `--export-oracle dir`, `--oracle-in dir` and `--out-f32 file` exchange raw frames
+and results with `../hdrplus-oracle`; `--repeat n` is for timing.
 
 ## Output
 

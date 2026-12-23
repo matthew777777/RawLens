@@ -1,4 +1,68 @@
-# HDR+ parity proof: RawLens Vulkan port vs Burst Photo (hdr-plus-swift)
+# HDR+ parity: RawLens Vulkan port vs Burst Photo (hdr-plus-swift)
+
+> See [current repository state](../../../../../docs/CURRENT_STATE.md) for app integration and build requirements.
+
+Upstream: https://github.com/martin-marek/hdr-plus-swift at `69cb0572bb6712e160c448260125cb6099bdfd87`, GPL-3.0.
+
+Since 2026-12-23 the merge is ported straight from the Swift + Metal sources (`hp_*` shaders, `hdrplus_run.cpp`),
+not through rawr. Parity is measured, not argued: `tools/merge/hdrplus-oracle` builds upstream's own code headless and
+`compare.py` takes the difference in raw codes (DN).
+
+## Measured (Mac M1, KosmicKrisp, 2048x1536 crops, 8 frames, upstream's default "Linear (full bit range)")
+
+| burst | Fast | HQ |
+|---|---|---|
+| dim | 112.5 dB | 100.6 dB |
+| sun | 116.4 dB | 123.2 dB |
+| drift (exposure drift, `brackets` on) | 86.5 dB | 86.9 dB |
+
+On `drift` 0.01 % of pixels differ by more than 1 DN. The previous port measured 48-74 dB (about 33 dB on `drift`).
+Mali-G615 against the Mac, 4080x3060 x 8: Fast 96.4 dB, HQ 97.6 dB.
+
+"Exposure control: Off" (`exposure_control = 0`, not used by the app) is less exact: 80-122 dB on uniform bursts and
+only 62-64 dB on the bracketed one.
+
+## What is ported
+
+Burst hot-pixel detector, colour-normalised level 0, four alignment passes in HQ, tile-border repair with the real
+black levels, and the exposure-bracket path (darkest frame as reference). Brackets run only with
+`HdrPlusParams.brackets` / the "Merge exposure brackets" setting, **off by default**; without it a burst of mixed
+exposures merges as one exposure, which upstream would not do.
+
+Metal truncates when it writes a half-float texture, GLSL's `packHalf2x16` rounds. The shaders truncate by bit mask;
+that alone was worth 25-45 dB.
+
+## Known differences
+
+- Output is normalised float; upstream's final full-range gain is left to the app's own exposure.
+- Samples are stored as 16-bit codes scaled to the full range, not as fp32.
+- Frames with different black levels are moved to the reference's black level.
+- Strip merges (low memory) find hot pixels per strip.
+- Cross-correlation shift search and register FFTs instead of upstream's loops: same maths, other rounding.
+- Upstream's X-Trans kernels, tone-mapped exposure modes and strength 23 (plain average) are not ported.
+
+## Speed and memory (Mali-G615, 4080x3060 x 8, GPU time)
+
+| | before | after |
+|---|---|---|
+| Fast | 1.48 s, 479 MB | 0.47-0.61 s, 222 MB |
+| HQ | 3.20 s (one alignment pass), 601 MB | 1.9-2.3 s (four passes), 239 MB |
+
+Phone numbers vary with heat. How it got there: frames are read from the camera buffers and uploaded through two
+mapped slots that also receive the output; one companion is on the GPU at a time, as packed Bayer quads; a tile's
+whole alignment step is one workgroup; 8-point FFTs run in registers; the running spectrum keeps only its Hermitian
+half. `HDRPLUS_PROFILE=1` (desktop) or `debug.rawlens.hdrp_prof=1` prints the time per shader.
+
+## RawLens extensions
+
+Per-frame strengths and per-block strength maps (`frame_strengths`, `strength_maps`), used by Auto strength. NULL
+keeps upstream's computation.
+
+---
+
+## History: the earlier port through rawr (2026-10-06 to 2026-12-22)
+
+Superseded. The shaders named below (`hdrp_*`, `hdrq_*`) were removed.
 
 > See [current repository state](../../../../../docs/CURRENT_STATE.md) for app integration, current merge names, build requirements and the scope of historical evidence.
 
@@ -7,7 +71,7 @@ Upstream: https://github.com/martin-marek/hdr-plus-swift at
 Intermediate: the `merge_hdrplus` port at `f41e6c2c493cb2ebfe37ca7dcb98a6e38a5d40a5`
 (GPL-3.0-only), which ported Burst Photo's merge to GLSL compute.
 
-## Claim
+### Claim
 
 The RawLens HDR+ merge (`app/src/main/cpp/hdrplus/`, shaders in
 `app/src/main/assets/spirv/hdrplus/`) reproduces Burst Photo's merge on the
@@ -39,7 +103,7 @@ returns zero. Burst Photo relies on safe out-of-bounds reads (its
 port's stable ~80 dB measurement implies deterministic zeros rather than
 undefined values.
 
-## Method
+### Method
 
 1. Read all 6161 lines of the Swift/Metal merge (`burstphoto/align`,
    `burstphoto/merge`, `burstphoto/texture`, `burstphoto/exposure`,
@@ -56,7 +120,7 @@ undefined values.
    edge rule), rebuilt the SPIR-V with the documented recipe, and re-ran the
    parity runner plus the repo gates.
 
-## Kernel verdicts (Fast / spatial path)
+### Kernel verdicts (Fast / spatial path)
 
 | Shader | Metal original | Verdict |
 |---|---|---|
@@ -75,7 +139,7 @@ undefined values.
 | `hdrp_accumulate` | upsample bilinear + `add_texture_weighted` + `add_texture` | FIXED then MATCH (zero past the edge, divide by N, frame-order accumulation over a cleared accumulator) |
 | `hdrp_finalize` | `convert_float_to_uint16` role | DOCUMENTED: normalized-float CFA output + app DNG writer instead of upstream's raw-units DNG projection (affine map, tested separately); unused RGBA16F twin removed, CFA expression unchanged |
 
-## Kernel verdicts (HQ / frequency path)
+### Kernel verdicts (HQ / frequency path)
 
 | Shader | Metal original | Verdict |
 |---|---|---|
@@ -93,7 +157,7 @@ undefined values.
 | `hdrq_border` | `reduce_artifacts_tile_border` | FIXED by removal: upstream-off skips it (black `-1`); it is vendored but undispatched |
 | `hdrq_accumulate` | `convert_to_bayer` + crop + `add_texture` | MATCH (phase unpack, offsets, pass order, `/1` exact) |
 
-## Host sequence verdicts
+### Host sequence verdicts
 
 - Pyramid/padding geometry (`RawMergeHdrPlusGpu.h`): MATCH — level counts,
   tile sizes, search radii, symmetric even padding, frequency pads/crops/
@@ -109,7 +173,7 @@ undefined values.
 - Driver mapping: reference = middle frame, strength 13, tile 32, search 64:
   MATCH. Strength 23 (plain average) is intentionally not exposed.
 
-## Fixes applied (this audit)
+### Fixes applied (this audit)
 
 Deviations from Burst Photo that cost nothing to fix were fixed; each
 breaks intermediate byte-identity for that file on purpose (pre-patch md5s,
@@ -138,7 +202,7 @@ equal to `f41e6c2`, are listed in `spirv/hdrplus/UPSTREAM.md`):
 7. DFT twiddle arguments associate left-to-right (`angle*dm*dx`) as in the
    Metal kernels.
 
-## Remaining deviations (accepted, quantified)
+### Remaining deviations (accepted, quantified)
 
 - Half-vs-float alignment costs: upstream stages comparison samples in
   fp16 (`0.5×` in half); we compute in float from fp16-quantized inputs.
@@ -164,7 +228,7 @@ equal to `f41e6c2`, are listed in `spirv/hdrplus/UPSTREAM.md`):
 - Output convention: normalized float CFA + app 16-bit DNG writer vs
   upstream raw-units projection (affine map; writer covered by unit tests).
 
-## Evidence
+### Evidence
 
 - `tools/merge/hdrplus-parity` (shipped host + recorder on desktop Vulkan,
   Apple M1, 2026-10-06): ALL CHECKS PASSED — Fast identity 159.7 dB,
@@ -180,7 +244,7 @@ equal to `f41e6c2`, are listed in `spirv/hdrplus/UPSTREAM.md`):
   DngExif 8/8, full suite 1129/1130 (1 pre-existing HdrTileDeghost failure).
   No Kotlin file was touched by this audit, so those results still stand.
 
-## RawLens host extensions (not upstream deviations)
+### RawLens host extensions (not upstream deviations)
 
 - Per-frame strengths (`HdrPlusParams.frame_strengths`, step 4): the
   merge-weight push constants were already dispatched per companion
@@ -206,7 +270,7 @@ equal to `f41e6c2`, are listed in `spirv/hdrplus/UPSTREAM.md`):
   (per-frame) half, superseded here for the spatial half the host
   provably cannot express.
 
-## RawLens mobile variants (2026-11-26, bit-exact)
+### RawLens mobile variants (2026-11-26, bit-exact)
 
 Mobile-GPU rewrites that produce the **same float bits** as the ported
 shaders (md5 of the Fast and HQ float outputs identical to the pre-change

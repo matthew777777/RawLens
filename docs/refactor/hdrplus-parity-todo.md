@@ -1,5 +1,8 @@
 # HDR+ vs Burst Photo: parity findings (2026-10-22, parked)
 
+> **Done 2026-12-23**: items 1-3, 5 and 6 are ported (6 only behind a switch, off by default); 4 is left to the app.
+> Current numbers: `app/src/main/cpp/hdrplus/PARITY.md`.
+
 > Repository context: [current source state](../CURRENT_STATE.md). This audit, plan or evidence records its original scope; historical defaults, results and pending work do not establish current app behavior.
 
 Oracle: headless runner built from Burst Photo's own Swift + Metal sources

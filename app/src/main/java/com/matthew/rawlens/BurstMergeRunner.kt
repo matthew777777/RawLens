@@ -297,7 +297,9 @@ internal class BurstMergeRunner(private val appContext: Context) {
                 timestampNanos = frame.timestampNanos,
                 gyroRadiansPerSecond = Float.NaN,
                 sensitivityIso = frame.sensitivityIso,
-                pixels = frame.pixels
+                pixels = frame.pixels,
+                exposureTimeNanos = frame.metadata.exposureTimeNanos ?: 0L,
+                neutral = frame.metadata.neutralColorPoint
             )
         }
         val referenceIndex = (mergedInputs.size / 2).coerceIn(mergedInputs.indices)

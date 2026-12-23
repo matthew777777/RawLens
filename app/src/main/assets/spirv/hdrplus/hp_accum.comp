@@ -1,0 +1,23 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Fast merge: upsample (bilinear) of the weight + add_texture_weighted + add_texture, on quads.
+// first = the sum starts here, with the reference's own share.
+layout(local_size_x = 16, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform highp usampler2D ref;
+layout(set = 0, binding = 1) uniform highp usampler2D aligned;
+layout(set = 0, binding = 2) uniform highp sampler2D weight;
+layout(set = 0, binding = 3, rgba32f) uniform highp image2D accum;
+layout(push_constant) uniform P { ivec2 cells; float norm; int first; } p;  // norm = scale * frames
+
+void main() {
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(q, p.cells))) return;
+    vec4 r = vec4(texelFetch(ref, q, 0));
+    // Metal reads outside the weight texture return zero: the last odd row / column fades to the reference.
+    vec4 w = textureGather(weight, (vec2(q) + 1.0) / vec2(p.cells), 0).wzxy;
+    if (q.x + 1 >= p.cells.x) w.yw = vec2(0.0);
+    if (q.y + 1 >= p.cells.y) w.zw = vec2(0.0);
+    vec4 k = vec4(w.x, 0.5 * (w.x + w.y), 0.5 * (w.x + w.z), 0.25 * (w.x + w.y + w.z + w.w));
+    vec4 v = mix(r, vec4(texelFetch(aligned, q, 0)), k) / p.norm;
+    imageStore(accum, q, v + (p.first != 0 ? r / p.norm : imageLoad(accum, q)));
+}

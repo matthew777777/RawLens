@@ -1,0 +1,48 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : enable
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Burst Photo build_pyramid step: blur_mosaic_texture (1 4 6 4 1, x then y, renormalized at the border, both
+// results in half precision) and avg_pool by 2, in one dispatch. The blurred level is never stored.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform highp sampler2D src;
+layout(set = 0, binding = 1, LEVEL_FORMAT) writeonly uniform highp image2D dst;
+layout(push_constant) uniform P { ivec2 size; ivec2 srcSize; } p;
+
+// What a Metal write to an r16Float texture keeps: the magnitude truncated to 10 bits. Written out because GLSL
+// leaves the rounding of packHalf2x16 and of R16F stores open.
+vec2 half2(vec2 v) { return uintBitsToFloat(floatBitsToUint(v) & 0xffffe000u); }
+
+void main() {
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(q, p.size))) return;
+    ivec2 s = 2 * q;
+    vec2 inv = 1.0 / vec2(textureSize(src, 0));
+    // Tap weights, zero outside the level. Column / row s-2 .. s+3.
+    const float W[5] = float[5](1.0, 4.0, 6.0, 4.0, 1.0);
+    vec2 wx[6], wy[6];
+    vec2 nx = vec2(0.0), ny = vec2(0.0);
+    [[unroll]] for (int i = 0; i < 6; ++i) {
+        float ix = (s.x + i - 2 >= 0 && s.x + i - 2 < p.srcSize.x) ? 1.0 : 0.0;
+        float iy = (s.y + i - 2 >= 0 && s.y + i - 2 < p.srcSize.y) ? 1.0 : 0.0;
+        wx[i] = ix * vec2(i < 5 ? W[i] : 0.0, i > 0 ? W[i - 1] : 0.0);
+        wy[i] = iy * vec2(i < 5 ? W[i] : 0.0, i > 0 ? W[i - 1] : 0.0);
+        nx += wx[i];
+        ny += wy[i];
+    }
+    vec2 a = vec2(0.0), b = vec2(0.0);  // the two blurred rows, two columns each
+    [[unroll]] for (int r = 0; r < 6; r += 2) {
+        vec2 x0 = vec2(0.0), x1 = vec2(0.0);
+        [[unroll]] for (int c = 0; c < 6; c += 2) {
+            vec4 g = textureGather(src, vec2(s + ivec2(c, r) - 1) * inv, 0);  // block at s - 2 + (c, r)
+            x0 += wx[c] * g.w + wx[c + 1] * g.z;
+            x1 += wx[c] * g.x + wx[c + 1] * g.y;
+        }
+        x0 = half2(x0 / nx);
+        x1 = half2(x1 / nx);
+        a += wy[r].x * x0 + wy[r + 1].x * x1;
+        b += wy[r].y * x0 + wy[r + 1].y * x1;
+    }
+    a = half2(a / ny.x);
+    b = half2(b / ny.y);
+    imageStore(dst, q, vec4(half2(vec2((a.x + b.x + a.y + b.y) * 0.25)).x));
+}

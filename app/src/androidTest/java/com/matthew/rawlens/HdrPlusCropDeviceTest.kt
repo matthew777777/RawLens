@@ -109,7 +109,7 @@ class HdrPlusCropDeviceTest {
                         val t0 = System.nanoTime()
                         val gpuMs = HdrPlusVulkan.merge(
                             handle, packed.toTypedArray(), blacks, whites, refIndex,
-                            IntArray(0), 13f, null, null, 32, 64, hq, true, cw, ch, output,
+                            null, null, false, 13f, null, null, 32, 64, hq, cw, ch, output,
                         )
                         val wallS = (System.nanoTime() - t0) / 1e9
                         val javaMb = (rt.totalMemory() - rt.freeMemory()) / 1048576.0

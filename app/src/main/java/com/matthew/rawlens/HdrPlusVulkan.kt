@@ -71,8 +71,10 @@ object HdrPlusVulkan {
      * W*H uint16 samples (row-major RAW codes, even W/H, 2..64 frames);
      * [blacks] holds 4 floats per frame in (y&1)*2+(x&1) phase order with
      * phase 0 at the frame's (0,0); [whites] one float per frame;
-     * [hotPixels] is an optional flat xy int list (empty skips
-     * concealment, like upstream with no sensor list). [frameStrengths] is
+     * [isoTime] = ISO x exposure seconds per frame and [colorFactors] = as-shot neutral RGB per frame feed upstream's
+     * hot-pixel strength and colour-normalised alignment (null = unknown). [brackets] = frames of different [isoTime]
+     * merge as an exposure bracket onto the darkest one, which must be [refIndex]; false = one exposure.
+     * [frameStrengths] is
      * an optional per-frame strength array (one float per frame, null
      * merges every companion at [strength]; the reference entry is
      * ignored). [strengthMaps] is an optional flat array of N row-major
@@ -88,21 +90,22 @@ object HdrPlusVulkan {
         blacks: FloatArray,
         whites: FloatArray,
         refIndex: Int,
-        hotPixels: IntArray,
+        isoTime: FloatArray?,
+        colorFactors: FloatArray?,
+        brackets: Boolean,
         strength: Float,
         frameStrengths: FloatArray?,
         strengthMaps: FloatArray?,
         tileSize: Int,
         searchDistance: Int,
         highQuality: Boolean,
-        alignOnce: Boolean,
         width: Int,
         height: Int,
         output: ByteBuffer
     ): Double = nativeMerge(
-        handle, frames, blacks, whites, refIndex, hotPixels, strength,
+        handle, frames, blacks, whites, refIndex, isoTime, colorFactors, brackets, strength,
         frameStrengths, strengthMaps, tileSize, searchDistance, highQuality,
-        alignOnce, width, height, output
+        width, height, output
     )
 
     /**
@@ -112,11 +115,11 @@ object HdrPlusVulkan {
      */
     fun mergeToArray(
         handle: Long, frames: Array<ByteBuffer>, blacks: FloatArray, whites: FloatArray, refIndex: Int,
-        hotPixels: IntArray, strength: Float, frameStrengths: FloatArray?, strengthMaps: FloatArray?,
-        tileSize: Int, searchDistance: Int, highQuality: Boolean, alignOnce: Boolean, width: Int, height: Int
+        isoTime: FloatArray?, colorFactors: FloatArray?, brackets: Boolean, strength: Float, frameStrengths: FloatArray?, strengthMaps: FloatArray?,
+        tileSize: Int, searchDistance: Int, highQuality: Boolean, width: Int, height: Int
     ): FloatArray = requireNotNull(nativeMergeToArray(
-        handle, frames, blacks, whites, refIndex, hotPixels, strength,
-        frameStrengths, strengthMaps, tileSize, searchDistance, highQuality, alignOnce, width, height
+        handle, frames, blacks, whites, refIndex, isoTime, colorFactors, brackets, strength,
+        frameStrengths, strengthMaps, tileSize, searchDistance, highQuality, width, height
     )) { "HDR+ merge returned no output" }
 
     private external fun nativeInit(assetManager: AssetManager, cachePath: String?): Long
@@ -128,15 +131,17 @@ object HdrPlusVulkan {
     private external fun nativeLastGpuMs(handle: Long): Double
     private external fun nativeMerge(
         handle: Long, frames: Array<ByteBuffer>, blacks: FloatArray, whites: FloatArray,
-        refIndex: Int, hotPixels: IntArray, strength: Float, frameStrengths: FloatArray?,
+        refIndex: Int, isoTime: FloatArray?, colorFactors: FloatArray?, brackets: Boolean,
+        strength: Float, frameStrengths: FloatArray?,
         strengthMaps: FloatArray?, tileSize: Int, searchDistance: Int,
-        highQuality: Boolean, alignOnce: Boolean,
+        highQuality: Boolean,
         width: Int, height: Int, output: ByteBuffer
     ): Double
     private external fun nativeMergeToArray(
         handle: Long, frames: Array<ByteBuffer>, blacks: FloatArray, whites: FloatArray,
-        refIndex: Int, hotPixels: IntArray, strength: Float, frameStrengths: FloatArray?,
+        refIndex: Int, isoTime: FloatArray?, colorFactors: FloatArray?, brackets: Boolean,
+        strength: Float, frameStrengths: FloatArray?,
         strengthMaps: FloatArray?, tileSize: Int, searchDistance: Int,
-        highQuality: Boolean, alignOnce: Boolean, width: Int, height: Int
+        highQuality: Boolean, width: Int, height: Int
     ): FloatArray?
 }

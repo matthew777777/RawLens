@@ -1,0 +1,59 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : enable
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Start of an HQ pass, per tile of the reference: calculate_rms_rgba, forward_fft into the running spectrum, and
+// a cleared mismatch total. The reference spectrum itself is not kept (hp_merge gets it for free).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform highp usampler2D ref;
+layout(set = 0, binding = 1, rgba32f) writeonly uniform highp image2D merged;
+layout(std430, set = 0, binding = 2) writeonly buffer Rms { vec4 v[]; } rms;
+layout(std430, set = 0, binding = 3) writeonly buffer Total { float v[]; } total;
+layout(push_constant) uniform P { ivec2 tiles; ivec2 offset; ivec2 cells; float scale; } p;
+#include "hp_fft8.glsl"
+shared vec4 sV[64], sSum[8];
+
+void main() {
+    ivec2 t = ivec2(gl_WorkGroupID.xy), l = ivec2(gl_LocalInvocationID.xy);
+    int lane = int(gl_LocalInvocationIndex);
+    ivec2 q = t * 8 + l, c = q + p.offset;
+    vec4 v = vec4(0.0);
+    if (all(greaterThanEqual(c, ivec2(0))) && all(lessThan(c, p.cells))) v = vec4(texelFetch(ref, c, 0)) / p.scale;
+    sV[lane] = v;
+    barrier();
+    if (lane < 8) {
+        vec4 sum = vec4(0.0);
+        [[unroll]] for (int x = 0; x < 8; ++x) sum += sV[lane * 8 + x] * sV[lane * 8 + x];
+        sSum[lane] = sum;
+    }
+    barrier();
+    if (lane < 8) {
+        vec2 r[8], i[8];
+        [[unroll]] for (int x = 0; x < 8; ++x) {
+            vec4 a = sV[lane * 8 + x];
+            a *= WINDOW[lane] * WINDOW[x];
+            r[x] = a.xy;
+            i[x] = a.zw;
+        }
+        fft8(r, i);
+        [[unroll]] for (int m = 0; m < 8; ++m) sV[lane * 8 + m] = vec4(r[m], i[m]);
+    }
+    barrier();
+    if (lane < 8) {
+        vec2 r[8], i[8];
+        [[unroll]] for (int n = 0; n < 8; ++n) {
+            vec4 z = sV[n * 8 + lane];
+            r[n] = z.xy;
+            i[n] = z.zw;
+        }
+        fft8(r, i);
+        [[unroll]] for (int n = 0; n < 8; ++n) imageStore(merged, t * 8 + ivec2(lane, n), vec4(r[n], i[n]));
+    }
+    if (lane == 0) {
+        vec4 s = vec4(0.0);
+        [[unroll]] for (int i = 0; i < 8; ++i) s += sSum[i];
+        int i = t.y * p.tiles.x + t.x;
+        rms.v[i] = 0.25 * sqrt(s) / 8.0;
+        total.v[i] = 0.0;
+    }
+}

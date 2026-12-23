@@ -1,0 +1,213 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : enable
+// SPDX-License-Identifier: GPL-3.0-or-later
+// One pyramid level of Burst Photo's align_texture, one workgroup per tile: upsample (nearest) the coarser
+// vectors, correct_upsampling_error (three candidates), compute_tile_differences25, find_best_tile_alignment.
+// Upstream runs four kernels through four textures; here only the vectors leave the workgroup. Every read is a
+// textureGather of a 2x2 block, and the 5 horizontal displacements slide over three blocks in registers.
+// -DBRACKET adds upstream's exposure variants (tile intensities matched by a 0.9..1.1 ratio).
+layout(local_size_x = 80) in;  // 16 block rows x 5 vertical displacements
+layout(set = 0, binding = 0) uniform highp sampler2D refLevel;
+layout(set = 0, binding = 1) uniform highp sampler2D compLevel;
+layout(std430, set = 0, binding = 2) readonly buffer Prev { ivec2 v[]; } prev;
+layout(std430, set = 0, binding = 3) writeonly buffer Cur { ivec2 v[]; } cur;
+layout(push_constant) uniform P {
+    ivec2 size;
+    ivec2 tiles;
+    ivec2 prevTiles;
+    vec2 scale;     // tiles / prevTiles
+    int tile;
+    int downscale;  // 0 at the coarsest level
+    int ssd;        // L2 cost (every level but the finest)
+} p;
+
+const float OUTSIDE = -131008.0;  // upstream: 2 * the lowest half
+const float INF = 1e30;           // upstream: half overflow, any sample outside loses
+shared vec4 sPart[80];
+shared vec4 sRow[80];             // [vertical displacement][16 block rows]: horizontal displacements 0..3
+shared float sRow4[80];           // ... and 4
+shared vec2 sBest[5];             // best cost of a vertical displacement, its horizontal one
+shared ivec2 sBase;
+#ifdef BRACKET
+shared float sRowV[400];
+shared float sRatio[25];
+shared vec3 sCandRatio;
+#endif
+
+vec4 block(highp sampler2D t, ivec2 c, vec2 inv) { return textureGather(t, (vec2(c) + 1.0) * inv, 0).wzxy; }
+float cost(vec4 d) { return p.ssd != 0 ? dot(d, d) : dot(abs(d), vec4(1.0)); }
+// Block with upstream's penalty for samples outside the level.
+vec4 guarded(ivec2 c, vec2 inv, bool inside, float outside) {
+    vec4 v = block(compLevel, c, inv);
+    if (inside) return v;
+    bvec2 x = bvec2(c.x >= 0 && c.x < p.size.x, c.x + 1 >= 0 && c.x + 1 < p.size.x);
+    bvec2 y = bvec2(c.y >= 0 && c.y < p.size.y, c.y + 1 >= 0 && c.y + 1 < p.size.y);
+    return mix(vec4(outside), v, bvec4(x.x && y.x, x.y && y.x, x.x && y.y, x.y && y.y));
+}
+#ifdef BRACKET
+// Clamp real samples at zero; the outside penalty stays negative.
+vec4 clampReal(vec4 v) { return mix(max(v, 0.0), v, equal(v, vec4(OUTSIDE))); }
+#endif
+ivec2 coarse(ivec2 t) {
+    if (p.downscale == 0) return ivec2(0);
+    ivec2 s = ivec2(floor(vec2(t) / p.scale + 0.5));
+    // Metal reads outside a texture return zero; upstream hits that at the last row / column.
+    return all(lessThan(s, p.prevTiles)) ? prev.v[s.y * p.prevTiles.x + s.x] : ivec2(0);
+}
+vec4 reduceParts() {
+    vec4 t = vec4(0.0);
+    for (int i = 0; i < 80; ++i) t += sPart[i];
+    return t;
+}
+
+void main() {
+    ivec2 g = ivec2(gl_WorkGroupID.xy);
+    int lane = int(gl_LocalInvocationID.x);
+    int half_ = p.tile / 2;
+    ivec2 t0 = g * half_;
+    vec2 inv = 1.0 / vec2(p.size);
+
+    // 1. Candidates: this tile's vector and those of the nearest horizontal / vertical neighbour.
+    ivec2 n = clamp(g + ivec2((g.x & 1) == 0 ? -1 : 1, (g.y & 1) == 0 ? -1 : 1), ivec2(0), p.tiles - 1);
+    ivec2 c0 = coarse(g), c1 = coarse(ivec2(n.x, g.y)), c2 = coarse(ivec2(g.x, n.y));
+    bool same = c0 == c1 && c0 == c2;  // nothing to choose (most tiles of a steady burst)
+    if (!same) {
+        ivec2 o0 = t0 + p.downscale * c0, o1 = t0 + p.downscale * c1, o2 = t0 + p.downscale * c2;
+        ivec2 last = p.size - p.tile;
+        bvec3 lost = bvec3(any(lessThan(o0, ivec2(0))) || any(greaterThan(o0, last)),
+                           any(lessThan(o1, ivec2(0))) || any(greaterThan(o1, last)),
+                           any(lessThan(o2, ivec2(0))) || any(greaterThan(o2, last)));
+        vec3 ratio = vec3(1.0);
+#ifdef BRACKET
+        vec4 u = vec4(0.0);
+        for (int i = lane; i < half_ * half_; i += 80) {
+            ivec2 b = 2 * ivec2(i % half_, i / half_);
+            vec4 r = max(block(refLevel, t0 + b, inv), 0.0);
+            u.x += dot(max(guarded(o0 + b, inv, !lost.x, 0.0), 0.0), vec4(1.0));
+            u.y += dot(max(guarded(o1 + b, inv, !lost.y, 0.0), 0.0), vec4(1.0));
+            u.z += dot(max(guarded(o2 + b, inv, !lost.z, 0.0), 0.0), vec4(1.0));
+            u.w += dot(r, vec4(1.0));
+        }
+        // A candidate with a sample outside loses whatever its ratio, so the reference sum may cover the tile.
+        sPart[lane] = u;
+        barrier();
+        if (lane == 0) {
+            vec4 t = reduceParts();
+            sCandRatio = clamp(t.www / (t.xyz + 1e-9), 0.9, 1.1);
+        }
+        barrier();
+        ratio = sCandRatio;
+#endif
+        vec3 part = vec3(0.0);
+        for (int i = lane; i < half_ * half_; i += 80) {
+            ivec2 b = 2 * ivec2(i % half_, i / half_);
+            vec4 r = block(refLevel, t0 + b, inv);
+            part.x += cost(r - ratio.x * block(compLevel, o0 + b, inv));
+            part.y += cost(r - ratio.y * block(compLevel, o1 + b, inv));
+            part.z += cost(r - ratio.z * block(compLevel, o2 + b, inv));
+        }
+        sPart[lane] = vec4(part, 0.0);
+        barrier();
+        if (lane == 0) {
+            vec3 t = mix(reduceParts().xyz, vec3(INF), lost);
+            sBase = (t.x < t.y && t.x < t.z) ? c0 : (t.y < t.z ? c1 : c2);
+        }
+        barrier();
+    }
+    ivec2 base = same ? c0 : sBase;
+
+    // 2. 25 displacements around the chosen vector.
+    int rows = half_;
+    int row = lane % rows, oy = lane / rows;
+    ivec2 w0 = t0 + p.downscale * base - 2;
+    bool inside = all(greaterThanEqual(w0, ivec2(0))) && all(lessThanEqual(w0 + p.tile + 4, p.size));
+#ifdef BRACKET
+    float refSum = 0.0;
+    if (oy < 5) {
+        float v[5] = float[5](0.0, 0.0, 0.0, 0.0, 0.0);
+        ivec2 c = w0 + ivec2(0, 2 * row + oy);
+        vec4 a = max(guarded(c, inv, inside, -OUTSIDE), 0.0), b = max(guarded(c + ivec2(2, 0), inv, inside, -OUTSIDE), 0.0);
+        for (int x = 0; x < p.tile; x += 2) {
+            vec4 d = max(guarded(c + ivec2(x + 4, 0), inv, inside, -OUTSIDE), 0.0);
+            refSum += dot(max(block(refLevel, t0 + ivec2(x, 2 * row), inv), 0.0), vec4(1.0));
+            v[0] += dot(a, vec4(1.0));
+            v[1] += a.y + b.x + a.w + b.z;
+            v[2] += dot(b, vec4(1.0));
+            v[3] += b.y + d.x + b.w + d.z;
+            v[4] += dot(d, vec4(1.0));
+            a = b;
+            b = d;
+        }
+        for (int ox = 0; ox < 5; ++ox) sRowV[(oy * 5 + ox) * 16 + row] = v[ox];
+        sPart[lane] = vec4(refSum);
+    }
+    barrier();
+    if (lane < 25) {
+        float u = 0.0, v = 0.0;
+        for (int r = 0; r < rows; ++r) {
+            u += sPart[r].x;
+            v += sRowV[lane * 16 + r];
+        }
+        sRatio[lane] = clamp(u / (v + 1e-9), 0.9, 1.1);
+    }
+    barrier();
+#define REF(v) max(v, 0.0)
+#define K(ox) sRatio[oy * 5 + ox]
+#define SAMPLE(c) clampReal(guarded(c, inv, inside, OUTSIDE))
+#else
+#define REF(v) (v)
+#define K(ox) 1.0
+#define SAMPLE(c) guarded(c, inv, inside, OUTSIDE)
+#endif
+    if (oy < 5) {
+        float acc[5] = float[5](0.0, 0.0, 0.0, 0.0, 0.0);
+        ivec2 c = w0 + ivec2(0, 2 * row + oy);
+        vec4 a = SAMPLE(c), b = SAMPLE(c + ivec2(2, 0));
+#ifdef BRACKET
+        float k0 = K(0), k1 = K(1), k2 = K(2), k3 = K(3), k4 = K(4);
+#else
+        const float k0 = 1.0, k1 = 1.0, k2 = 1.0, k3 = 1.0, k4 = 1.0;
+#endif
+        for (int x = 0; x < p.tile; x += 2) {
+            vec4 d = SAMPLE(c + ivec2(x + 4, 0));
+            vec4 r = REF(block(refLevel, t0 + ivec2(x, 2 * row), inv));
+            acc[0] += cost(r - k0 * a);
+            acc[1] += cost(r - k1 * vec4(a.y, b.x, a.w, b.z));
+            acc[2] += cost(r - k2 * b);
+            acc[3] += cost(r - k3 * vec4(b.y, d.x, b.w, d.z));
+            acc[4] += cost(r - k4 * d);
+            a = b;
+            b = d;
+        }
+        sRow[lane] = vec4(acc[0], acc[1], acc[2], acc[3]);
+        sRow4[lane] = acc[4];
+    }
+    barrier();
+    // First best of a row of displacements, then the first best row: upstream's order.
+    if (lane < 5) {
+        vec4 t = vec4(0.0);
+        float t4 = 0.0;
+        for (int r = 0; r < rows; ++r) {
+            t += sRow[lane * rows + r];
+            t4 += sRow4[lane * rows + r];
+        }
+        vec2 b = vec2(1e20, 0.0);
+        if (t.x < b.x) b = vec2(t.x, 0.0);
+        if (t.y < b.x) b = vec2(t.y, 1.0);
+        if (t.z < b.x) b = vec2(t.z, 2.0);
+        if (t.w < b.x) b = vec2(t.w, 3.0);
+        if (t4 < b.x) b = vec2(t4, 4.0);
+        sBest[lane] = b;
+    }
+    barrier();
+    if (lane != 0) return;
+    vec2 b = vec2(1e20, 0.0);
+    int by = 0;
+    [[unroll]] for (int i = 0; i < 5; ++i)
+        if (sBest[i].x < b.x) {
+            b = sBest[i];
+            by = i;
+        }
+    // Nothing below the limit: upstream keeps displacement 0, the corner.
+    cur.v[g.y * p.tiles.x + g.x] = p.downscale * base + ivec2(int(b.y) - 2, by - 2);
+}

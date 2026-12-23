@@ -1,0 +1,15 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Writes the quads that hold a hot pixel. The host computed them (Burst Photo's find_hotpixels_bayer weight and
+// prepare_texture blend), so this only scatters.
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) readonly buffer List { uvec4 v[]; } list;  // x | y << 16, two codes, two codes, 0
+layout(set = 0, binding = 1, rgba16ui) writeonly uniform uimage2D quads;
+layout(push_constant) uniform P { int first; int count; } p;
+
+void main() {
+    int i = int(gl_GlobalInvocationID.x);
+    if (i >= p.count) return;
+    uvec4 e = list.v[p.first + i];
+    imageStore(quads, ivec2(e.x & 0xffffu, e.x >> 16), uvec4(e.y & 0xffffu, e.y >> 16, e.z & 0xffffu, e.z >> 16));
+}

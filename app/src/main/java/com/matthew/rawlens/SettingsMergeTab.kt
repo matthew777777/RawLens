@@ -339,6 +339,19 @@ internal fun MainActivity.showMergeSettings(p: SettingsPage) {
                 }
             })
         })
+        content.addView(settingsCheck("Merge exposure brackets", hdrPlusSettings.brackets).apply {
+            setOnCheckedChangeListener { _, checked ->
+                if (applyHdrPlusSettings(hdrPlusSettings.copy(brackets = checked))) {
+                    setStatus(if (checked) "HDR+ BRACKETS ON" else "HDR+ BRACKETS OFF")
+                } else {
+                    isChecked = hdrPlusSettings.brackets
+                }
+            }
+        })
+        content.addView(sectionDesc(
+            "Off (default): every HDR+ burst is merged as one exposure. On: when the frames were shot at " +
+                "different exposures, the darkest is the reference and the brighter ones clean its shadows."
+        ))
         p.markActive(mergeTab)
         p.kit.polish()
         p.kit.collapseSection("MFSR", "MFSR", "Multi-frame super-resolution and Lab controls")

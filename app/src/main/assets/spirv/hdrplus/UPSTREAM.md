@@ -1,4 +1,12 @@
-# Upstream provenance: RAWR merge_hdrplus
+# Upstream provenance
+
+`hp_*` (2026-12-23, loaded by the app): ported from Burst Photo, https://github.com/martin-marek/hdr-plus-swift,
+revision 69cb0572bb6712e160c448260125cb6099bdfd87, GPL-3.0. The geometry header `RawMergeHdrPlusGpu.h` still comes
+from rawr (below), with the align-once pieces removed.
+
+Everything below describes the earlier `hdrp_*` / `hdrq_*` shaders, removed on 2026-12-23.
+
+## Earlier port: RAWR merge_hdrplus
 
 Vendored: 2026-10-06, full `merge_hdrplus/shaders/` directory (28 `.comp`
 files) plus `merge_hdrplus/include/rawr/raw_merge_hdrplus_gpu/RawMergeHdrPlusGpu.h`

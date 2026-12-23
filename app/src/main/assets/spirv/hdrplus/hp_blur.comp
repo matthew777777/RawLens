@@ -1,0 +1,88 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : enable
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Fast merge: blur_mosaic_texture (kernel 16: a 17-tap truncated binomial over same-colour samples, which are
+// neighbouring quads; renormalized at the border), then color_difference in the same dispatch.
+//   -DREF: blur the reference, keep it, and sum |ref - blur| for estimate_color_noise.
+//   else : blur the aligned companion, compare with the reference blur, compute_merge_weight.
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0) uniform highp usampler2D src;
+#ifdef REF
+layout(set = 0, binding = 1, rgba16ui) writeonly uniform highp uimage2D refBlur;
+layout(std430, set = 0, binding = 2) writeonly buffer Sums { float v[]; } sums;  // one per workgroup
+#else
+layout(set = 0, binding = 1) uniform highp usampler2D refBlur;
+layout(set = 0, binding = 2, r32f) writeonly uniform highp image2D weight;
+layout(std430, set = 0, binding = 3) readonly buffer Noise { float v; } noise;
+layout(std430, set = 0, binding = 4) readonly buffer Maps { float v[]; } maps;
+#endif
+layout(push_constant) uniform P {
+    ivec2 cells;
+    ivec2 groups;
+    float scale;
+    float robustness;
+    int mapOffset;  // RawLens strength maps: < 0 = the global value
+} p;
+
+const float W[9] = float[9](601080390., 565722720., 471435600., 347373600., 225792840., 129024480., 64512240.,
+                            28048800., 10518300.);
+const int ROWS = 48;  // 32 output rows + 8 above and below
+shared vec4 sX[ROWS * 16];
+#ifdef REF
+shared float sSum[256];
+#endif
+
+void main() {
+    ivec2 l = ivec2(gl_LocalInvocationID.xy);
+    ivec2 base = ivec2(gl_WorkGroupID.xy) * ivec2(16, 32);
+    int x = base.x + l.x;
+    [[unroll]] for (int k = 0; k < 3; ++k) {
+        int r = l.y + 16 * k, y = base.y - 8 + r;
+        if (x >= p.cells.x || y < 0 || y >= p.cells.y) continue;
+        vec4 t = vec4(0.0);
+        float n = 0.0;
+        [[unroll]] for (int d = -8; d <= 8; ++d) {
+            if (x + d < 0 || x + d >= p.cells.x) continue;
+            t += W[abs(d)] * vec4(texelFetch(src, ivec2(x + d, y), 0));
+            n += W[abs(d)];
+        }
+        sX[r * 16 + l.x] = t / n;
+    }
+    barrier();
+    float sum = 0.0;
+    [[unroll]] for (int k = 0; k < 2; ++k) {
+        ivec2 q = base + ivec2(l.x, l.y + 16 * k);
+        if (any(greaterThanEqual(q, p.cells))) continue;
+        vec4 t = vec4(0.0);
+        float n = 0.0;
+        [[unroll]] for (int d = -8; d <= 8; ++d) {
+            if (q.y + d < 0 || q.y + d >= p.cells.y) continue;
+            t += W[abs(d)] * sX[(l.y + 16 * k + 8 + d) * 16 + l.x];
+            n += W[abs(d)];
+        }
+        t /= n;
+#ifdef REF
+        imageStore(refBlur, q, uvec4(t + 0.5));
+        sum += dot(abs(vec4(texelFetch(src, q, 0)) - t), vec4(1.0)) / p.scale;
+#else
+        float diff = dot(abs(vec4(texelFetch(refBlur, q, 0)) - t), vec4(1.0)) / p.scale;
+        float r = p.robustness;
+        if (p.mapOffset >= 0) r = maps.v[p.mapOffset + (q.y >> 4) * ((p.cells.x + 15) >> 4) + (q.x >> 4)];
+        imageStore(weight, q, vec4(r == 0.0 ? 1.0 : clamp(1.0 - diff / (noise.v / r), 0.0, 1.0)));
+#endif
+    }
+#ifdef REF
+    uint lane = gl_LocalInvocationIndex;
+    sSum[lane] = sum;
+    barrier();
+    if (lane < 16u) {
+        for (uint i = 1u; i < 16u; ++i) sum += sSum[lane + 16u * i];
+        sSum[lane] = sum;
+    }
+    barrier();
+    if (lane == 0u) {
+        for (uint i = 1u; i < 16u; ++i) sum += sSum[i];
+        sums.v[int(gl_WorkGroupID.y) * p.groups.x + int(gl_WorkGroupID.x)] = sum;
+    }
+#endif
+}

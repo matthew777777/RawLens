@@ -1,0 +1,27 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Burst Photo prepare_texture_bayer without the padding: RAW16 rows straight from the mapped upload buffer into
+// a packed Bayer-quad image (rgba = phases (0,0) (1,0) (0,1) (1,1), code * scale, 2 B/px). Later passes add
+// the padding as an offset. Hot pixels are written by hp_hot afterwards.
+layout(local_size_x = 16, local_size_y = 8) in;
+layout(std430, set = 0, binding = 0) readonly buffer Raw { uint w[]; } raw;  // two codes per word
+layout(set = 0, binding = 1, rgba16ui) writeonly uniform uimage2D quads;
+layout(push_constant) uniform P {
+    vec4 black;   // brackets: black per phase (the exposure gain pivots on it)
+    vec4 offset;  // reference black - this frame's black, per phase
+    ivec2 cells;
+    int y0;       // first cell row of this band (the buffer is bound at its first word)
+    float scale;
+    float gain;   // 1 for uniform bursts
+} p;
+
+void main() {
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (q.x >= p.cells.x || q.y + p.y0 >= p.cells.y) return;
+    int i = 2 * q.y * p.cells.x + q.x;
+    uint a = raw.w[i], b = raw.w[i + p.cells.x];
+    vec4 v = vec4(a & 0xffffu, a >> 16, b & 0xffffu, b >> 16);
+    if (p.gain != 1.0) v = (v - p.black) * p.gain + p.black;
+    v = clamp((v + p.offset) * p.scale + 0.5, vec4(0.0), vec4(65535.0));
+    imageStore(quads, ivec2(q.x, q.y + p.y0), uvec4(v));
+}

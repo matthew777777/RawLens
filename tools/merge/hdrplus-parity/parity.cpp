@@ -11,8 +11,6 @@
 // - determinism: repeated runs are bit-identical,
 // - shift: a translated alternate still merges (exercises tile alignment
 //   + warp end to end; multi-level geometry like production),
-// - HQ per-pass (frequency_align_once=0, the upstream-exact schedule)
-//   clears the same identity/shift bars as the align-once default,
 // - every output sample is finite.
 //
 // Usage: hdrplus_parity <assets-dir>  (e.g. app/src/main/assets)
@@ -166,7 +164,7 @@ struct RunResult {
 };
 
 RunResult runMerge(HdrPlusContext* ctx, const std::vector<std::vector<std::uint16_t>>& frames, int w,
-                   int h, bool highQuality, bool alignOnce = true) {
+                   int h, bool highQuality) {
     RunResult r;
     r.out.resize(w * h);
     std::vector<const std::uint16_t*> ptrs;
@@ -176,10 +174,9 @@ RunResult runMerge(HdrPlusContext* ctx, const std::vector<std::vector<std::uint1
     hdrplus_default_params(&params);
     params.strength = kStrength;
     params.high_quality = highQuality ? 1 : 0;
-    params.frequency_align_once = alignOnce ? 1 : 0;
     char errmsg[512] = {};
     const int rc = hdrplus_merge(ctx, ptrs.data(), blacks.data(), whites.data(),
-                                 static_cast<int>(frames.size()), w, h, kRef, nullptr, 0, &params,
+                                 static_cast<int>(frames.size()), w, h, kRef, &params,
                                  r.out.data(), errmsg, sizeof(errmsg));
     if (rc != 0) {
         r.err = errmsg;
@@ -216,8 +213,10 @@ const char* db(double v) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    // Optional second arg restricts the run (for HDRPLUS_DUMP_DIR debugging,
-    // where dump files reflect the last merge): "fast" or "hq" runs only
+#ifdef HDRPLUS_ICD
+    setenv("VK_DRIVER_FILES", HDRPLUS_ICD, 0);
+#endif
+    // Optional second arg restricts the run: "fast" or "hq" runs only
     // that path's checks; "shift-fast"/"shift-hq" only the shift check.
     std::string only;
     if (argc == 3) only = argv[2];
@@ -357,38 +356,6 @@ int main(int argc, char** argv) {
             std::snprintf(detail, sizeof(detail), "%s (center crop) gpu=%.1fms", db(m), sh.gpuMs);
             check(allFinite(sh.out), (std::string(tag) + " shift finite").c_str(), detail);
             check(m >= 40.0, (std::string(tag) + " shift recovery").c_str(), detail);
-        }
-    }
-
-    // HQ per-pass mode (frequency_align_once=0) is the upstream-exact
-    // alignment schedule (align every pass, upstream warp weights); it must
-    // clear the same identity/shift bars as the align-once default.
-    if (wantHq && !shiftOnly) {
-        RunResult id = runMerge(ctx, identicalSmall, kSmall, kSmall, true, false);
-        char detail[128];
-        if (!id.ok) {
-            check(false, "HQ-perpass identity runs", id.err);
-        } else {
-            std::snprintf(detail, sizeof(detail), "%s gpu=%.1fms", db(psnr(id.out, cleanSmallNorm)),
-                          id.gpuMs);
-            check(allFinite(id.out), "HQ-perpass identity finite", detail);
-            check(psnr(id.out, cleanSmallNorm) >= 50.0, "HQ-perpass identity PSNR", detail);
-        }
-    }
-    if (wantHq) {
-        std::vector<std::vector<std::uint16_t>> shifted;
-        for (int i = 0; i < kN; ++i) {
-            shifted.push_back(i == kRef ? cleanBig : shiftImage(cleanBig, kBig, kBig, 2, 2));
-        }
-        RunResult sh = runMerge(ctx, shifted, kBig, kBig, true, false);
-        if (!sh.ok) {
-            check(false, "HQ-perpass shift runs", sh.err);
-        } else {
-            const double m = psnrCrop(sh.out, cleanBigNorm, kBig, kBig, kMargin);
-            char detail[128];
-            std::snprintf(detail, sizeof(detail), "%s (center crop) gpu=%.1fms", db(m), sh.gpuMs);
-            check(allFinite(sh.out), "HQ-perpass shift finite", detail);
-            check(m >= 40.0, "HQ-perpass shift recovery", detail);
         }
     }
 

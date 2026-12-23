@@ -1,0 +1,25 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Burst Photo avg_pool / avg_pool_normalization: finest pyramid level, one pixel per Bayer quad, stored in half
+// precision like upstream's r16Float pyramid (Metal truncates). Padding is zero raw, so it lands on -black like upstream.
+layout(local_size_x = 16, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform highp usampler2D quads;
+layout(set = 0, binding = 1, LEVEL_FORMAT) writeonly uniform highp image2D level;
+layout(push_constant) uniform P {
+    vec4 factor;  // mean white-balance factor / phase factor / code scale
+    ivec2 size;
+    ivec2 pad;    // padding in cells
+    ivec2 cells;
+    float black;
+} p;
+
+void main() {
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(q, p.size))) return;
+    ivec2 c = q - p.pad;
+    vec4 v = vec4(0.0);
+    if (all(greaterThanEqual(c, ivec2(0))) && all(lessThan(c, p.cells))) v = vec4(texelFetch(quads, c, 0));
+    v = v * p.factor - p.black;
+    float o = (v.x + v.z + v.y + v.w) * 0.25;
+    imageStore(level, q, vec4(uintBitsToFloat(floatBitsToUint(o) & 0xffffe000u)));
+}

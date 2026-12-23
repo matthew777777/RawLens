@@ -170,9 +170,8 @@ int write_to_array(void* user, const float* src, size_t first, size_t count) {
 
 // Shared body: [output] direct buffer of W*H floats, or null with [sink] (result in sink->array).
 jdouble merge_common(JNIEnv* env, jlong handle, jobjectArray frames, jfloatArray blacks,
-    jfloatArray whites, jint refIndex, jintArray hotPixels, jfloat strength, jfloatArray frameStrengths,
-    jfloatArray strengthMaps, jint tileSize, jint searchDistance, jboolean highQuality,
-    jboolean alignOnce, jint width, jint height, jobject output, ArraySink* sink) {
+    jfloatArray whites, jint refIndex, jfloatArray isoTime, jfloatArray colorFactors, jboolean brackets, jfloat strength, jfloatArray frameStrengths,
+    jfloatArray strengthMaps, jint tileSize, jint searchDistance, jboolean highQuality, jint width, jint height, jobject output, ArraySink* sink) {
     HdrPlusContext* ctx = (HdrPlusContext*)(uintptr_t)handle;
     if (ctx == nullptr) {
         throw_runtime(env, "null hdrplus context");
@@ -246,15 +245,17 @@ jdouble merge_common(JNIEnv* env, jlong handle, jobjectArray frames, jfloatArray
         mapsVec.resize(static_cast<size_t>(want));
         env->GetFloatArrayRegion(strengthMaps, 0, want, mapsVec.data());
     }
-    std::vector<int32_t> hotVec;
-    if (hotPixels != nullptr) {
-        const jsize hotLen = env->GetArrayLength(hotPixels);
-        if (hotLen % 2 != 0) {
-            throw_runtime(env, "hdrplus merge: hot pixels must be flat xy pairs");
-            return -1.0;
-        }
-        hotVec.resize(static_cast<size_t>(hotLen));
-        if (!hotVec.empty()) env->GetIntArrayRegion(hotPixels, 0, hotLen, hotVec.data());
+    std::vector<float> isoVec, colorVec;
+    const auto optional = [&](jfloatArray a, jsize want, std::vector<float>& v) {
+        if (a == nullptr) return true;
+        if (env->GetArrayLength(a) != want) return false;
+        v.resize(static_cast<size_t>(want));
+        env->GetFloatArrayRegion(a, 0, want, v.data());
+        return true;
+    };
+    if (!optional(isoTime, n, isoVec) || !optional(colorFactors, 3 * n, colorVec)) {
+        throw_runtime(env, "hdrplus merge: isoTime must hold N floats, colorFactors 3N, or be null");
+        return -1.0;
     }
     HdrPlusParams params{};
     hdrplus_default_params(&params);
@@ -264,7 +265,9 @@ jdouble merge_common(JNIEnv* env, jlong handle, jobjectArray frames, jfloatArray
     params.tile_size = static_cast<uint32_t>(tileSize);
     params.search_distance = static_cast<uint32_t>(searchDistance);
     params.high_quality = highQuality ? 1 : 0;
-    params.frequency_align_once = alignOnce ? 1 : 0;
+    params.brackets = brackets ? 1 : 0;
+    params.iso_time = isoVec.empty() ? nullptr : isoVec.data();
+    params.color_factors = colorVec.empty() ? nullptr : colorVec.data();
     if (out == nullptr) {
         sink->env = env;
         sink->floats = pixels;
@@ -274,10 +277,8 @@ jdouble merge_common(JNIEnv* env, jlong handle, jobjectArray frames, jfloatArray
     }
 
     char errmsg[512];
-    const int hotPairs = static_cast<int>(hotVec.size() / 2);
     const int rc = hdrplus_merge(ctx, framePtrs.data(), blackVec.data(), whiteVec.data(), n, width,
-                                 height, refIndex, hotVec.empty() ? nullptr : hotVec.data(), hotPairs,
-                                 &params, out, errmsg, sizeof(errmsg));
+                                 height, refIndex, &params, out, errmsg, sizeof(errmsg));
     if (rc != 0) {
         HDRPLUS_LOGE("merge failed: %s", errmsg);
         if (!env->ExceptionCheck()) throw_runtime(env, errmsg);
@@ -291,15 +292,14 @@ extern "C" {
 
 JNIEXPORT jdouble JNICALL Java_com_matthew_rawlens_HdrPlusVulkan_nativeMerge(
     JNIEnv* env, jobject /*thiz*/, jlong handle, jobjectArray frames, jfloatArray blacks,
-    jfloatArray whites, jint refIndex, jintArray hotPixels, jfloat strength, jfloatArray frameStrengths,
-    jfloatArray strengthMaps, jint tileSize, jint searchDistance, jboolean highQuality,
-    jboolean alignOnce, jint width, jint height, jobject output) {
+    jfloatArray whites, jint refIndex, jfloatArray isoTime, jfloatArray colorFactors, jboolean brackets, jfloat strength, jfloatArray frameStrengths,
+    jfloatArray strengthMaps, jint tileSize, jint searchDistance, jboolean highQuality, jint width, jint height, jobject output) {
     if (output == nullptr) {
         throw_runtime(env, "hdrplus merge: null argument");
         return -1.0;
     }
-    return merge_common(env, handle, frames, blacks, whites, refIndex, hotPixels, strength, frameStrengths,
-                        strengthMaps, tileSize, searchDistance, highQuality, alignOnce, width, height, output,
+    return merge_common(env, handle, frames, blacks, whites, refIndex, isoTime, colorFactors, brackets, strength, frameStrengths,
+                        strengthMaps, tileSize, searchDistance, highQuality, width, height, output,
                         nullptr);
 }
 
@@ -307,13 +307,11 @@ JNIEXPORT jdouble JNICALL Java_com_matthew_rawlens_HdrPlusVulkan_nativeMerge(
 // memory is freed (no native output buffer at the peak). Null when the merge throws.
 JNIEXPORT jfloatArray JNICALL Java_com_matthew_rawlens_HdrPlusVulkan_nativeMergeToArray(
     JNIEnv* env, jobject /*thiz*/, jlong handle, jobjectArray frames, jfloatArray blacks,
-    jfloatArray whites, jint refIndex, jintArray hotPixels, jfloat strength, jfloatArray frameStrengths,
-    jfloatArray strengthMaps, jint tileSize, jint searchDistance, jboolean highQuality,
-    jboolean alignOnce, jint width, jint height) {
+    jfloatArray whites, jint refIndex, jfloatArray isoTime, jfloatArray colorFactors, jboolean brackets, jfloat strength, jfloatArray frameStrengths,
+    jfloatArray strengthMaps, jint tileSize, jint searchDistance, jboolean highQuality, jint width, jint height) {
     ArraySink sink{env, 0, nullptr};
-    const jdouble rc = merge_common(env, handle, frames, blacks, whites, refIndex, hotPixels, strength,
-                                    frameStrengths, strengthMaps, tileSize, searchDistance, highQuality,
-                                    alignOnce, width, height, nullptr, &sink);
+    const jdouble rc = merge_common(env, handle, frames, blacks, whites, refIndex, isoTime, colorFactors, brackets, strength,
+                                    frameStrengths, strengthMaps, tileSize, searchDistance, highQuality, width, height, nullptr, &sink);
     if (rc < 0.0 || env->ExceptionCheck()) return nullptr;
     return sink.array;
 }
