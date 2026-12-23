@@ -412,11 +412,10 @@ class HdrPlusMerge(context: Context) {
         // frame is expected to show on the meter's own sample grids.
         fun black(i: Int) = FloatArray(4) { blacks[i * 4 + it] }
         val fitted = if (!measureNoise && !gateNoise) null else RawSceneNoise.fit(
-            frames.indices.map { i -> RawSceneNoise.sample(packed[i], width, height, black(i), whites[i], keepBelowBlack = true) },
+            frames.indices.map { i -> RawSceneNoise.sample(packed[i], width, height, black(i), whites[i]) },
             prior,
             // quantization floor for b (bright bursts: the fit's intercept is not measurable, see RawSceneNoise.fit)
-            (whites[0] - black(0).average()).let { r -> if (r > 0) 1.0 / (12.0 * r * r) else 0.0 },
-            skipFlat = true
+            (whites[0] - black(0).average()).let { r -> if (r > 0) 1.0 / (12.0 * r * r) else 0.0 }
         )
         val noise = fitted?.takeIf { measureNoise }
         val sigmas = if (noise == null) emptyList() else frames.indices.map { i ->

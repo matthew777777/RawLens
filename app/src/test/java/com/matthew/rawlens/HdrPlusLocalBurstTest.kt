@@ -30,8 +30,8 @@ class HdrPlusLocalBurstTest {
         fun black(i: Int) = rows[i].drop(4).map(String::toFloat).toFloatArray()
         val start = System.nanoTime()
         val noise = RawSceneNoise.fit(frames.indices.map { i ->
-            RawSceneNoise.sample(frames[i], width, height, black(i), rows[i][3].toFloat(), keepBelowBlack = true) },
-            quantFloor = 1.0 / (12.0 * range[0] * range[0]), skipFlat = true)
+            RawSceneNoise.sample(frames[i], width, height, black(i), rows[i][3].toFloat()) },
+            quantFloor = 1.0 / (12.0 * range[0] * range[0]))
         if (noise == null) {  // the app then merges at the default strength
             File(folder, "decision-fast.txt").writeText("noiseA=0.0\nnoiseB=0.0\n")
             println("${folder.name}: no noise model")
