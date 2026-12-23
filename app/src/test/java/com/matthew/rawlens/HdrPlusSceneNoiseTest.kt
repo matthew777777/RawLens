@@ -145,12 +145,31 @@ class RawSceneNoiseTest {
         }
         dark.rewind()
         val level = FloatArray(4) { 64f }
-        fun read(keep: Boolean) = RawSceneNoise.fit(listOf(
-            RawSceneNoise.sample(dark, size, size, level, 1023f, keepBelowBlack = keep)))!!.variance(0.0) * 959 * 959
-        assertEquals(16.0, read(true), 4.0)
-        assertTrue(read(false) < 8.0)
-        // Cut off at black: nothing lies below it, so both rules are the same.
+        fun code(x: Int, y: Int) = dark.getShort(2 * (y * size + x)).toInt()
+        fun readNoise(samples: RawSceneNoise.Samples?) = RawSceneNoise.fit(listOf(samples))!!.variance(0.0) * 959 * 959
+        // The three readers: merges, live exposure / direct demosaic, developed Bayer data.
+        fun all() = listOf(
+            readNoise(RawSceneNoise.sample(dark, size, size, level, 1023f)),
+            readNoise(RawSceneNoise.sampleCodes(size, size, DoubleArray(4) { 64.0 }, 1023) { x, y -> code(x, y) }),
+            readNoise(RawSceneNoise.sampleNormalized(size, size, 1f) { x, y -> (code(x, y) - 64) / 959f }))
+        for (read in all()) assertEquals(16.0, read, 4.0)
+        // Cut off at black the noise there is gone; those samples must not pass for quiet ones.
         for (i in 0 until size * size) dark.putShort(2 * i, maxOf(dark.getShort(2 * i).toInt(), 64).toShort())
-        assertEquals(read(false), read(true), 1e-9)
+        val cut = RawSceneNoise.sample(dark, size, size, level, 1023f)!!
+        assertTrue(cut.level.all { it > 0.0 })
+    }
+
+    @Test fun shadowsWithoutVisibleNoiseDoNotHideTheRest() {
+        val size = 256
+        val random = java.util.Random(9)
+        val buffer = java.nio.ByteBuffer.allocate(size * size * 2).order(java.nio.ByteOrder.nativeOrder())
+        // Low ISO: the darkest quarter sits on black within a code, the rest shows its shot noise.
+        for (i in 0 until size * size) {
+            val x = maxOf(0.0, 600.0 * (i / size) / size - 150)
+            buffer.putShort(kotlin.math.round(64 + x + kotlin.math.sqrt(0.1 * x + 0.04) * random.nextGaussian()).toInt().toShort())
+        }
+        buffer.rewind()
+        val model = RawSceneNoise.fit(listOf(RawSceneNoise.sample(buffer, size, size, FloatArray(4) { 64f }, 1023f)))!!
+        assertEquals(sqrt(0.1 * 300), model.sigma(300.0 / 959) * 959, 0.6)
     }
 }

@@ -50,98 +50,79 @@ object RawSceneNoise {
     internal fun sampleCodes(width: Int, height: Int, black: DoubleArray, white: Int,
                              code: RawCodeReader): Samples? {
         if (width < 4 || height < 4 || black.size != 4 || black.any { !it.isFinite() || it >= white }) return null
-        val nx = minOf(GRID, width / 4); val ny = minOf(GRID, height / 4)
-        val level = DoubleArray(nx * ny * 4); val coefficient = DoubleArray(level.size)
-        var count = 0
-        for (gy in 0 until ny) for (gx in 0 until nx) {
-            val x = (gx.toLong() * (width / 4) / nx).toInt() * 4
-            val y = (gy.toLong() * (height / 4) / ny).toInt() * 4
-            for (phase in 0..3) {
-                val px = x + phase % 2; val py = y + phase / 2
-                val a = code.codeAt(px, py).toDouble(); val b = code.codeAt(px + 2, py).toDouble()
-                val c = code.codeAt(px, py + 2).toDouble(); val d = code.codeAt(px + 2, py + 2).toDouble()
-                if (minOf(a,b,c,d) <= black[phase] || maxOf(a,b,c,d) >= white) continue
-                val range = white - black[phase]
-                level[count] = ((a+b+c+d)/4.0-black[phase])/range
-                coefficient[count++] = (a-b-c+d)/(2.0*range)
-            }
+        return collect(width, height, black, white.toDouble(), DoubleArray(4) { white - black[it] }, 0.0) { x, y ->
+            code.codeAt(x, y).toDouble()
         }
-        return Samples(level.copyOf(count), coefficient.copyOf(count))
     }
 
-    /**
-     * [keepBelowBlack]: use samples below the black level too. In a dark frame half of the noise lies there; leaving
-     * it out makes the darkest areas look noise-free. Only when the frame really goes below black: a camera that
-     * cuts its RAW off at black gets the plain rule.
-     */
+    /** Same for a tightly packed uint16 frame. */
     fun sample(packed: ByteBuffer, width: Int, height: Int,
-               black: FloatArray, white: Float, keepBelowBlack: Boolean = false): Samples? {
+               black: FloatArray, white: Float): Samples? {
         if (width < 4 || height < 4 || black.size != 4 || !white.isFinite() ||
             black.any { !it.isFinite() || it >= white } ||
             width.toLong() * height > packed.remaining() / 2) return null
         val raw = packed.duplicate().order(ByteOrder.nativeOrder()).asShortBuffer()
-        val nx = minOf(GRID, width / 4)
-        val ny = minOf(GRID, height / 4)
-        val level = DoubleArray(nx * ny * 4)
-        val coefficient = DoubleArray(nx * ny * 4)
-        var count = 0
-        var below = 0
-        if (keepBelowBlack) for (gy in 0 until ny) for (gx in 0 until nx) {
-            val x = (gx.toLong() * (width / 4) / nx).toInt() * 4
-            val y = (gy.toLong() * (height / 4) / ny).toInt() * 4
-            for (phase in 0..3)
-                if ((raw[(y + phase / 2) * width + x + phase % 2].toInt() and 65535) < black[phase]) below++
+        val levels = DoubleArray(4) { black[it].toDouble() }
+        return collect(width, height, levels, white.toDouble(), DoubleArray(4) { white - levels[it] }, 0.0) { x, y ->
+            (raw[y * width + x].toInt() and 65535).toDouble()
         }
-        val goesBelow = below * 100L >= nx * ny * 4L  // a few dead pixels do not count
-        // Disjoint 4x4 patches sample all four CFA phases, including odd crops.
-        for (gy in 0 until ny) for (gx in 0 until nx) {
-            val x = (gx.toLong() * (width / 4) / nx).toInt() * 4
-            val y = (gy.toLong() * (height / 4) / ny).toInt() * 4
-            for (phase in 0..3) {
-                val origin = (y + phase / 2) * width + x + phase % 2
-                val a = (raw[origin].toInt() and 65535).toDouble()
-                val b = (raw[origin + 2].toInt() and 65535).toDouble()
-                val c = (raw[origin + 2 * width].toInt() and 65535).toDouble()
-                val d = (raw[origin + 2 * width + 2].toInt() and 65535).toDouble()
-                val range = white - black[phase].toDouble()
-                // Clipping invalidates the Gaussian residual on either end.
-                if (minOf(a, b, c, d) <= (if (goesBelow) 0f else black[phase]) || maxOf(a, b, c, d) >= white) continue
-                level[count] = ((a + b + c + d) / 4.0 - black[phase]) / range
-                // Unit-energy diagonal Haar: constant and linear scene content
-                // cancel, independent noise keeps its standard deviation.
-                coefficient[count++] = (a - b - c + d) / (2.0 * range)
-            }
-        }
-        return Samples(level.copyOf(count), coefficient.copyOf(count))
     }
 
     /**
      * [sample] for already normalized data (black-subtracted, over the code
-     * range) read through [value] (x, y). Same lattice and diagonal Haar;
-     * samples touching black (<= 0) or [clip] are skipped.
+     * range) read through [value] (x, y); samples touching [clip] are skipped.
      */
     fun sampleNormalized(width: Int, height: Int, clip: Float,
                          value: (Int, Int) -> Float): Samples? {
         if (width < 4 || height < 4) return null
+        return collect(width, height, DoubleArray(4), clip.toDouble(), DoubleArray(4) { 1.0 }, Double.NEGATIVE_INFINITY) { x, y ->
+            value(x, y).toDouble()
+        }
+    }
+
+    /**
+     * Disjoint 4x4 patches sample all four CFA phases, including odd crops. Samples touching [white] or [floor] (code
+     * 0) are clipped and skipped. Samples below black are kept: in a dark frame half of the noise lies there, and
+     * leaving it out makes the darkest areas look noise-free. Only when the frame really goes below black: one that
+     * was cut off at black loses its samples there.
+     */
+    private inline fun collect(width: Int, height: Int, black: DoubleArray, white: Double, range: DoubleArray,
+                               floor: Double, value: (Int, Int) -> Double): Samples {
         val nx = minOf(GRID, width / 4)
         val ny = minOf(GRID, height / 4)
         val level = DoubleArray(nx * ny * 4)
-        val coefficient = DoubleArray(nx * ny * 4)
+        val coefficient = DoubleArray(level.size)
+        val touchesBlack = BooleanArray(level.size)
         var count = 0
+        var below = 0
         for (gy in 0 until ny) for (gx in 0 until nx) {
             val x = (gx.toLong() * (width / 4) / nx).toInt() * 4
             val y = (gy.toLong() * (height / 4) / ny).toInt() * 4
             for (phase in 0..3) {
                 val px = x + phase % 2
                 val py = y + phase / 2
-                val a = value(px, py).toDouble()
-                val b = value(px + 2, py).toDouble()
-                val c = value(px, py + 2).toDouble()
-                val d = value(px + 2, py + 2).toDouble()
-                if (!(minOf(a, b, c, d) > 0.0) || !(maxOf(a, b, c, d) < clip)) continue
-                level[count] = (a + b + c + d) / 4.0
-                coefficient[count++] = (a - b - c + d) / 2.0
+                val a = value(px, py)
+                val b = value(px + 2, py)
+                val c = value(px, py + 2)
+                val d = value(px + 2, py + 2)
+                if (a < black[phase]) below++
+                val low = minOf(a, b, c, d)
+                // Clipping invalidates the Gaussian residual on either end (and NaN fails both tests).
+                if (!(low > floor) || !(maxOf(a, b, c, d) < white)) continue
+                touchesBlack[count] = low <= black[phase]
+                level[count] = ((a + b + c + d) / 4.0 - black[phase]) / range[phase]
+                // Unit-energy diagonal Haar: constant and linear scene content
+                // cancel, independent noise keeps its standard deviation.
+                coefficient[count++] = (a - b - c + d) / (2.0 * range[phase])
             }
+        }
+        if (below * 100L < level.size) {  // a few dead pixels do not count
+            var kept = 0
+            for (i in 0 until count) if (!touchesBlack[i]) {
+                level[kept] = level[i]
+                coefficient[kept++] = coefficient[i]
+            }
+            count = kept
         }
         return Samples(level.copyOf(count), coefficient.copyOf(count))
     }
@@ -155,11 +136,9 @@ object RawSceneNoise {
      * quantFloor (normalized variance, 1 / (12 range^2)): the lowest b the sensor's integer codes allow. A bright
      * burst has no flat blocks near black, the relative fit then falls back to shot noise only (b = 0, an
      * extrapolation, not a measurement); b is raised to this floor unless the learned prior supplied a measured b.
-     * skipFlat: leave out bins whose noise is lost in the integer codes (MAD 0) while at least half remain, instead
-     * of giving up on the burst.
+     * Bins whose noise is lost in the integer codes (MAD 0) are left out as long as at least half remain.
      */
-    fun fit(frames: List<Samples?>, prior: RawNoisePrior? = null, quantFloor: Double = 0.0,
-            skipFlat: Boolean = false): RawNoiseEstimate? {
+    fun fit(frames: List<Samples?>, prior: RawNoisePrior? = null, quantFloor: Double = 0.0): RawNoiseEstimate? {
         if (frames.isEmpty() || frames.any { it == null }) return null
         val total = frames.sumOf { it!!.level.size }
         val bins = cbrt(total.toDouble()).toInt()
@@ -195,7 +174,7 @@ object RawSceneNoise {
         }
         // Quantized flat data (MAD 0) carries no variance information.
         val measured = variances.indices.filter { variances[it] > 0.0 }
-        if (measured.size < bins && (!skipFlat || measured.size < MIN_BINS || 2 * measured.size < bins)) return null
+        if (measured.size < bins && (measured.size < MIN_BINS || 2 * measured.size < bins)) return null
         val (a, b) = fitLine(levels.sliceArray(measured), variances.sliceArray(measured)) ?: return null
         val model = RawNoiseEstimate(a, maxOf(b, quantFloor), bins, levels)
         val refined = prior?.refine(a, b, bins) ?: return model
