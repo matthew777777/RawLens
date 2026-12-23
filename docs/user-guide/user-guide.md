@@ -128,7 +128,7 @@ The app and desktop launcher share the LK-R Lite engine under `tools/merge/lkr-l
 
 ### HDR+
 
-HDR+ combines aligned RAW frames to reduce noise. **Auto strength** selects strength from measured noise and motion; it ignores the manual slider. With Auto off, higher strength can clean up a static scene but increase ghosting on moving subjects.
+HDR+ combines aligned RAW frames to reduce noise. There is no strength to set. Both Fast and Higher quality measure the noise in each burst and merge every small area only as far as the frames agree, so moving subjects are left out where they do not match.
 
 HDR+ burst merging and HDR exposure bracketing are separate features.
 
@@ -249,7 +249,7 @@ Photos normally appear under `DCIM/RawLens`. Burst sidecars use the granted phot
 | Exposure seems held | Check MANUAL, PROGRAM axis locks, ETTR and video record locks. |
 | Preview is black | Wake a sleeping recording preview; otherwise check exposure, light and camera status. |
 | RAW and developed previews look different | Check preview mode, white balance, tone mapper / adaptive exposure and whether ISP preview is active. |
-| Merge ghosts or loses detail | Try less subject motion, fewer frames, HDR+ auto strength or reset LK-R Lab overrides. |
+| Merge ghosts or loses detail | Try less subject motion, fewer frames, or reset LK-R Lab overrides. |
 | Recording drops frames | Reduce resolution/frame rate or processing load, check free space and the destination, and let an overheated device cool. |
 | No audio | Check Video sound, microphone permission and microphone availability. |
 | Missing burst motion files | Restore the photo-folder grant and keep sidecars with the DNGs. |

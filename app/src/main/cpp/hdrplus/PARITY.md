@@ -53,9 +53,70 @@ mapped slots that also receive the output; one companion is on the GPU at a time
 whole alignment step is one workgroup; 8-point FFTs run in registers; the running spectrum keeps only its Hermitian
 half. `HDRPLUS_PROFILE=1` (desktop) or `debug.rawlens.hdrp_prof=1` prints the time per shader.
 
+## Motion gate instead of strength (HQ, 2026-12-23)
+
+After rawr (`merge_hdrplus`, commit `882e1132`): the app's HQ merge ignores the strength and weighs frames by the noise
+measured in the burst. It is not Burst Photo behaviour; `noise_slope = noise_offset = 0` gives the exact port, which is
+what the parity numbers above use.
+
+- Still tiles: the Wiener noise term is 16 x the real noise power of a bin, at every ISO.
+- A tile where a frame moved (block mean or energy difference beyond the noise): each frequency still merges while its
+  difference stays within 2 x its noise power, so the area is denoised without ghosts.
+- Different from rawr: the statistic is computed once per 4x4 block and shared by the four tiles over it, the shift
+  search also runs in moved tiles, and exposure drift counts in the noise.
+- Without a noise model, and for brackets, the merge uses upstream's weights at upstream's default strength, 13.
+
+Synthetic bursts with known truth (8 frames, moving textured and faint objects), RMS error in raw codes:
+
+| | low noise: still / object / trail | high noise: still / object / trail |
+|---|---|---|
+| one frame | 4.00 / 3.11 / 4.04 | 16.17 / 12.55 / 16.20 |
+| strength 3 (app default until then) | 3.04 / 2.31 / 3.19 | 16.45 / 12.58 / 16.48 |
+| strength 13 | 1.49 / 1.53 / 2.22 | 7.72 / 5.71 / 7.90 |
+| strength 22 | 1.75 / 2.67 / 4.63 | 5.07 / 4.98 / 6.61 |
+| motion gate | 1.46 / 1.40 / 1.78 | 5.27 / 4.82 / 5.85 |
+
+The app has no strength setting any more.
+
+### Fast by measured noise (`hp_fuse`, RawLens's own)
+
+With a noise model Fast replaces `hp_blur_weight` + `hp_accum`. The difference companion - reference is split into a soft
+part (9x9-quad binomial blur) and the fine rest. Each part's power is compared with what noise alone gives; it joins fully
+up to 2 / 1.3 times that and not at all from 4 / 3 times (soft / fine). `hp_output_fuse` divides each part by the weight
+that joined, so rejected frames do not bring reference noise back. Without a noise model, for brackets and for the
+parity numbers above, Fast is the exact port.
+
+Same bursts as above, then bursts with fractional handheld shifts (RMS error in raw codes, still / object / trail):
+
+| | HQ motion gate | Fast, strength 13 | Fast by noise |
+|---|---|---|---|
+| whole shifts, low noise | 1.46 / 1.40 / 1.78 | 1.54 / 1.58 / 2.20 | 1.35 / 1.32 / 1.72 |
+| whole shifts, high noise | 5.27 / 4.82 / 5.85 | 7.05 / 6.00 / 7.95 | 4.91 / 4.34 / 5.39 |
+| fractional, low noise | 1.50 / 1.63 / 1.88 | 1.83 / 2.00 / 2.69 | 1.43 / 1.73 / 1.98 |
+| fractional, mid noise | 2.74 / 2.72 / 3.32 | 3.67 / 3.48 / 4.84 | 2.56 / 2.68 / 3.13 |
+| fractional, high noise | 5.27 / 4.96 / 5.92 | 7.60 / 6.32 / 8.62 | 4.94 / 4.63 / 5.51 |
+
+The cut-offs came from a sweep of nine settings on these five bursts, also with the noise estimate 25 % too low.
+Mali-G615, 4080x3060 x 8, warm: 423-479 ms GPU (strength path 478-593 ms), 222 MB either way. Phone vs Mac 96 dB.
+
+Gate cost on Mali-G615, 4080x3060 x 8: about 0.3-0.4 s more GPU time, same memory. `hdrplus_burst --hq --noise a,b` runs it.
+
+### Found by running every local burst (50, HQ and Fast, 2026-12-23)
+
+32 real bursts (2-30 frames, day, night, mixed exposure) and 18 synthetic ones, full size, against their own reference
+frame: no invalid pixels, no ghosts in the worst spots looked at, noise x0.18-0.96 of one frame. Fixed on the way, all only
+with a noise model (without one the merge stays the exact port):
+
+- Frames darker than the reference are brightened to match it, and their noise with them. They now count by reference
+  noise / own noise; before, mixed-exposure bursts came out up to 5 times noisier than one frame, now x0.31-0.57.
+- Dark frames: `RawSceneNoise` skipped samples below black and read far too little read noise. It keeps them for HDR+.
+- Bright bursts at base ISO, where some levels show no noise at all in whole codes, get a noise model from the rest.
+- Hot pixels must also stand 5 sigma out of the burst average. Upstream's ratio test took a tenth of a very dark frame
+  for hot pixels and darkened it by 2-6 %; now about 1 %, the light of the real hot pixels.
+
 ## RawLens extensions
 
-Per-frame strengths and per-block strength maps (`frame_strengths`, `strength_maps`), used by Auto strength. NULL
+Per-frame strengths and per-block strength maps (`frame_strengths`, `strength_maps`), used without a noise model. NULL
 keeps upstream's computation.
 
 ---

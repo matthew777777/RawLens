@@ -26,6 +26,8 @@ const BindingInfo kAlign[] = {{0, kTex}, {1, kTex}, {2, kBuf}, {3, kBuf}};
 const BindingInfo kWarp[] = {{0, kTex}, {1, kImg}, {2, kBuf}};
 const BindingInfo kWarpDiff[] = {{0, kTex}, {1, kImg}, {2, kBuf}, {3, kTex}, {4, kBuf}};
 const BindingInfo kMismatch[] = {{0, kBuf}, {1, kBuf}, {2, kBuf}};
+const BindingInfo kWarpGate[] = {{0, kTex}, {1, kImg}, {2, kBuf}, {3, kTex}, {4, kBuf}, {5, kBuf}};
+const BindingInfo kMismatchGate[] = {{0, kBuf}, {1, kBuf}, {2, kBuf}, {3, kBuf}, {4, kBuf}};
 const BindingInfo kMean[] = {{0, kBuf}, {1, kBuf}};
 const BindingInfo kRef[] = {{0, kTex}, {1, kImg}, {2, kBuf}, {3, kBuf}};
 const BindingInfo kMerge[] = {{0, kTex}, {1, kTex}, {2, kImg}, {3, kBuf}, {4, kBuf},
@@ -35,6 +37,8 @@ const BindingInfo kBlurRef[] = {{0, kTex}, {1, kImg}, {2, kBuf}};
 const BindingInfo kBlurWeight[] = {{0, kTex}, {1, kTex}, {2, kImg}, {3, kBuf}, {4, kBuf}};
 const BindingInfo kAccum[] = {{0, kTex}, {1, kTex}, {2, kTex}, {3, kImg}};
 const BindingInfo kOutput[] = {{0, kImg}, {1, kBuf}};
+const BindingInfo kFuse[] = {{0, kTex}, {1, kTex}, {2, kTex}, {3, kImg}, {4, kImg}, {5, kImg}};
+const BindingInfo kOutputFuse[] = {{0, kTex}, {1, kBuf}, {2, kImg}, {3, kImg}, {4, kImg}};
 
 #define LAYOUT(name) \
     { k##name, static_cast<std::uint32_t>(sizeof(k##name) / sizeof(k##name[0])) }
@@ -42,12 +46,14 @@ const BindingInfo kOutput[] = {{0, kImg}, {1, kBuf}};
 const char* kAssetNames[kShaderCount] = {
     "hp_load",     "hp_hot",   "hp_level0", "hp_down",     "hp_align",       "hp_align_ev",
     "hp_warp",     "hp_warp_diff", "hp_mismatch", "hp_mean", "hp_ref",       "hp_merge",
-    "hp_merge_ev", "hp_finish", "hp_blur_ref", "hp_blur_weight", "hp_accum", "hp_output"};
+    "hp_merge_ev", "hp_finish", "hp_blur_ref", "hp_blur_weight", "hp_accum", "hp_output",
+    "hp_warp_gate", "hp_mismatch_gate", "hp_merge_gate", "hp_fuse", "hp_output_fuse"};
 
 const ProgramLayout kLayouts[kShaderCount] = {
     LAYOUT(Load),  LAYOUT(Load),     LAYOUT(Level),    LAYOUT(Level),      LAYOUT(Align), LAYOUT(Align),
     LAYOUT(Warp),  LAYOUT(WarpDiff), LAYOUT(Mismatch), LAYOUT(Mean),       LAYOUT(Ref),   LAYOUT(Merge),
-    LAYOUT(Merge), LAYOUT(Finish),   LAYOUT(BlurRef),  LAYOUT(BlurWeight), LAYOUT(Accum), LAYOUT(Output)};
+    LAYOUT(Merge), LAYOUT(Finish),   LAYOUT(BlurRef),  LAYOUT(BlurWeight), LAYOUT(Accum), LAYOUT(Output),
+    LAYOUT(WarpGate), LAYOUT(MismatchGate), LAYOUT(Merge), LAYOUT(Fuse), LAYOUT(OutputFuse)};
 
 bool find_memory_type(VkPhysicalDevice physical, std::uint32_t bits, VkMemoryPropertyFlags want,
                       std::uint32_t* index) {

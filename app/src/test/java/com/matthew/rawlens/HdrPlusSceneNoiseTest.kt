@@ -133,4 +133,24 @@ class RawSceneNoiseTest {
         assertTrue(RawSceneNoise.spatialNoiseReference(f0, w, w, Double.NaN).isNaN())
         assertTrue(RawSceneNoise.spatialNoiseReference(f0, 2 * w, w, range).isNaN())
     }
+
+    @Test fun darkFrameKeepsItsReadNoise() {
+        val size = 256
+        val random = java.util.Random(7)
+        val dark = java.nio.ByteBuffer.allocate(size * size * 2).order(java.nio.ByteOrder.nativeOrder())
+        // Signal 0..8 codes over black 64, noise variance 0.8 x + 16: half of the darkest samples lie below black.
+        for (i in 0 until size * size) {
+            val x = 8.0 * (i / size) / size
+            dark.putShort(kotlin.math.round(64 + x + kotlin.math.sqrt(0.8 * x + 16) * random.nextGaussian()).toInt().toShort())
+        }
+        dark.rewind()
+        val level = FloatArray(4) { 64f }
+        fun read(keep: Boolean) = RawSceneNoise.fit(listOf(
+            RawSceneNoise.sample(dark, size, size, level, 1023f, keepBelowBlack = keep)))!!.variance(0.0) * 959 * 959
+        assertEquals(16.0, read(true), 4.0)
+        assertTrue(read(false) < 8.0)
+        // Cut off at black: nothing lies below it, so both rules are the same.
+        for (i in 0 until size * size) dark.putShort(2 * i, maxOf(dark.getShort(2 * i).toInt(), 64).toShort())
+        assertEquals(read(false), read(true), 1e-9)
+    }
 }

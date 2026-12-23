@@ -298,6 +298,9 @@ Upstream authors provide their work without endorsement of RawLens.
 
 _Since 2026-12-23 only the header is used; the `hdrp_*` / `hdrq_*` shaders below were removed._
 
+_The HQ motion gate (`-DGATE` parts of `hp_warp`, `hp_mismatch`, `hp_merge`) follows `hdrq_mismatch.comp` and
+`hdrq_merge.comp` at commit `882e1132663afb75d0b76c4aa2c560cbb482e6ad`, GPL-3.0-only._
+
 - Project: Rawr (Android RAW camera)
 - Repository: https://github.com/adityawarmanfw/rawr
 - Pinned commit: `f41e6c2c493cb2ebfe37ca7dcb98a6e38a5d40a5` (2026-10-06)

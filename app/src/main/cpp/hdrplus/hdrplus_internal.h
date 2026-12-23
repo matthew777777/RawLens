@@ -42,6 +42,11 @@ enum class Shader : std::uint32_t {
     BlurWeight,
     Accum,
     Output,
+    WarpGate,
+    MismatchGate,
+    MergeGate,
+    Fuse,
+    OutputFuse,
     Count
 };
 

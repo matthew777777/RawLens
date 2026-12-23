@@ -30,8 +30,8 @@ class HdrPlusAutoSelectTest {
         mapCellsX = pairs[0].size, mapCellsY = 1)
 
     private fun select(m: HdrPlusMotionMeter.MotionSummary = summary(), iso: Int = 100,
-                       strength: Float? = null, quality: Boolean? = null) =
-        HdrPlusAutoSelect.select(m, 4, iso, strength, quality, 2)
+                       quality: Boolean? = null) =
+        HdrPlusAutoSelect.select(m, 4, iso, quality, 2)
 
     private val frequency = HdrPlusMergeModel.frequencyGains(model(5e-4), 959.0)
     private val spatial = HdrPlusMergeModel.spatialGains(spatialReference, sigma)!!
@@ -161,7 +161,7 @@ class HdrPlusAutoSelectTest {
         assertEquals(2, d.keepIndices.size)
         assertTrue(d.refIndex in d.keepIndices.indices)
         assertThrows(IllegalArgumentException::class.java) {
-            HdrPlusAutoSelect.select(summary(), 1, 100, null, null, 0)
+            HdrPlusAutoSelect.select(summary(), 1, 100, null, 0)
         }
     }
 
@@ -174,12 +174,13 @@ class HdrPlusAutoSelectTest {
         assertNotNull(select(cells).strengthMaps)
     }
 
-    @Test fun unknownNoiseOrMotionUsesTheConservativeDefault() {
+    @Test fun unknownNoiseOrMotionUsesBurstPhotosDefault() {
         for (m in listOf(summary().copy(noiseModel = null), summary().copy(frameNoiseSigma = emptyList()),
             summary().copy(codeRange = Double.NaN), summary().copy(frameNoiseSigma = List(4) { Double.NaN }),
             summary().copy(frameSharpness = emptyList()))) {
             val d = select(m.withCells(1.0))
             assertEquals(HdrPlusSettings.DEFAULT_STRENGTH, d.strength, 0f)
+            assertFalse(d.strengthAuto)
             assertFalse(d.highQuality)
             assertNull(d.frameStrengths)
             assertNull(d.strengthMaps)
@@ -193,15 +194,18 @@ class HdrPlusAutoSelectTest {
         assertEquals(select(summary(motion = 1e6), quality = true).strength, d.strength, 0.01f)
     }
 
-    @Test fun manualRangeAndQualityRemainExact() {
-        for (strength in listOf(1f, 3f, 6f, 16.1f, 22f)) for (quality in listOf(false, true)) {
-            val d = select(summary(1.5e-3, 50.0, 0.5, 0.5).withCells(1.0), strength = strength, quality = quality)
-            assertEquals(strength, d.strength, 0f)
+    @Test fun manualQualityStillMeasuresTheStrength() {
+        for (quality in listOf(false, true)) {
+            val d = select(summary(1.5e-3).withCells(1.0), quality = quality)
             assertEquals(quality, d.highQuality)
-            assertNull(d.strengthMaps)
-            assertNull(d.frameStrengths)
-            assertFalse(d.strengthAuto)
             assertFalse(d.pathAuto)
+            assertTrue(d.strengthAuto)
+            assertNotNull(d.strengthMaps)
         }
+    }
+
+    @Test fun motionGateIsReportedInsteadOfAStrength() {
+        val gated = select(summary()).copy(frameStrengths = null, strengthMaps = null, motionGate = true)
+        assertTrue(gated.logLine(4).contains("(unused: motion gate)"))
     }
 }

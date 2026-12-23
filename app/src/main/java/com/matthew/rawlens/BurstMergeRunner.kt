@@ -315,7 +315,7 @@ internal class BurstMergeRunner(private val appContext: Context) {
                     it.refIndex in it.keepIndices.indices
             }
             ?: HdrPlusAutoDecision(
-                strength = inputs.hdrPlus.strength, highQuality = inputs.hdrPlus.highQuality,
+                strength = HdrPlusSettings.DEFAULT_STRENGTH, highQuality = inputs.hdrPlus.highQuality,
                 keepIndices = frames.indices.toList(),
                 refIndex = referenceIndex.coerceIn(frames.indices),
                 droppedIndices = emptyList(), strengthAuto = false, pathAuto = false
@@ -404,7 +404,7 @@ internal class BurstMergeRunner(private val appContext: Context) {
                 sourceCameraId = refMeta.cameraId,
                 mergeMs = mergeMs,
                 packMs = timings.packMs, gpuMs = timings.gpuMs, unpackMs = timings.unpackMs,
-                mapsActive = decision.strengthMaps != null,
+                mapsActive = decision.strengthMaps != null, motionGate = decision.motionGate,
                 frames = keptFrames.mapIndexed { keptPos, input ->
                     val origIndex = decision.keepIndices[keptPos]
                     val delta = motion?.pairDeltas?.getOrNull(origIndex - 1)

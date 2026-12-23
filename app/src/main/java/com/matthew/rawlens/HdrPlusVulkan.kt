@@ -74,6 +74,8 @@ object HdrPlusVulkan {
      * [isoTime] = ISO x exposure seconds per frame and [colorFactors] = as-shot neutral RGB per frame feed upstream's
      * hot-pixel strength and colour-normalised alignment (null = unknown). [brackets] = frames of different [isoTime]
      * merge as an exposure bracket onto the darkest one, which must be [refIndex]; false = one exposure.
+     * [noiseSlope] / [noiseOffset] (raw codes: variance = slope * (code - black) + offset) switch the merge of one
+     * exposure to the motion gate: measured noise decides what merges and every strength is ignored; 0, 0 = off.
      * [frameStrengths] is
      * an optional per-frame strength array (one float per frame, null
      * merges every companion at [strength]; the reference entry is
@@ -93,6 +95,8 @@ object HdrPlusVulkan {
         isoTime: FloatArray?,
         colorFactors: FloatArray?,
         brackets: Boolean,
+        noiseSlope: Float,
+        noiseOffset: Float,
         strength: Float,
         frameStrengths: FloatArray?,
         strengthMaps: FloatArray?,
@@ -103,7 +107,7 @@ object HdrPlusVulkan {
         height: Int,
         output: ByteBuffer
     ): Double = nativeMerge(
-        handle, frames, blacks, whites, refIndex, isoTime, colorFactors, brackets, strength,
+        handle, frames, blacks, whites, refIndex, isoTime, colorFactors, brackets, noiseSlope, noiseOffset, strength,
         frameStrengths, strengthMaps, tileSize, searchDistance, highQuality,
         width, height, output
     )
@@ -115,10 +119,11 @@ object HdrPlusVulkan {
      */
     fun mergeToArray(
         handle: Long, frames: Array<ByteBuffer>, blacks: FloatArray, whites: FloatArray, refIndex: Int,
-        isoTime: FloatArray?, colorFactors: FloatArray?, brackets: Boolean, strength: Float, frameStrengths: FloatArray?, strengthMaps: FloatArray?,
+        isoTime: FloatArray?, colorFactors: FloatArray?, brackets: Boolean,
+        noiseSlope: Float, noiseOffset: Float, strength: Float, frameStrengths: FloatArray?, strengthMaps: FloatArray?,
         tileSize: Int, searchDistance: Int, highQuality: Boolean, width: Int, height: Int
     ): FloatArray = requireNotNull(nativeMergeToArray(
-        handle, frames, blacks, whites, refIndex, isoTime, colorFactors, brackets, strength,
+        handle, frames, blacks, whites, refIndex, isoTime, colorFactors, brackets, noiseSlope, noiseOffset, strength,
         frameStrengths, strengthMaps, tileSize, searchDistance, highQuality, width, height
     )) { "HDR+ merge returned no output" }
 
@@ -132,7 +137,7 @@ object HdrPlusVulkan {
     private external fun nativeMerge(
         handle: Long, frames: Array<ByteBuffer>, blacks: FloatArray, whites: FloatArray,
         refIndex: Int, isoTime: FloatArray?, colorFactors: FloatArray?, brackets: Boolean,
-        strength: Float, frameStrengths: FloatArray?,
+        noiseSlope: Float, noiseOffset: Float, strength: Float, frameStrengths: FloatArray?,
         strengthMaps: FloatArray?, tileSize: Int, searchDistance: Int,
         highQuality: Boolean,
         width: Int, height: Int, output: ByteBuffer
@@ -140,7 +145,7 @@ object HdrPlusVulkan {
     private external fun nativeMergeToArray(
         handle: Long, frames: Array<ByteBuffer>, blacks: FloatArray, whites: FloatArray,
         refIndex: Int, isoTime: FloatArray?, colorFactors: FloatArray?, brackets: Boolean,
-        strength: Float, frameStrengths: FloatArray?,
+        noiseSlope: Float, noiseOffset: Float, strength: Float, frameStrengths: FloatArray?,
         strengthMaps: FloatArray?, tileSize: Int, searchDistance: Int,
         highQuality: Boolean, width: Int, height: Int
     ): FloatArray?

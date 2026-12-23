@@ -53,12 +53,15 @@ struct HotPixel { std::int32_t x, y; float weight; };
 
 // find_hotpixels_bayer. One sweep over the burst average (integer sums, five rows alive per worker); the test
 // against the phase mean needs the whole frame and runs on the few candidates afterwards.
+// RawLens: with a noise model (slope, offset of the raw variance) a hot pixel also has to stand 5 sigma out of the burst
+// average. In the dark upstream's ratio alone takes a tenth of the pixels for hot and darkens the picture. Both 0 = upstream.
 std::vector<HotPixel> find_hot_pixels(const uint16_t* const* frames, int n, int w, int h, const float black[4],
-                                      float threshold, float multiplier, float strength) {
+                                      float threshold, float multiplier, float strength, float slope, float offset) {
     struct Candidate { std::int32_t x, y; float value, ratio; };
     struct Part { std::vector<Candidate> found; std::uint64_t sum[4] = {0, 0, 0, 0}; };
     std::vector<Part> parts(4);
     const float inv = 1.0f / float(n);
+    const float limit = 25.0f * (1.0f + 20.0f / 144.0f) * inv;  // 5 sigma squared, the neighbours' mean included
     parallel_rows(h, [&](int y0, int y1, int worker) {
         Part& part = parts[size_t(worker)];
         std::vector<std::uint32_t> ring(size_t(w) * 5u);
@@ -91,7 +94,9 @@ std::vector<HotPixel> find_hot_pixels(const uint16_t* const* frames, int n, int 
                                            2u * (c[x - 2] + c[x + 2] + u[x] + d[x]);
                 const float around = std::max(1.0f, float(near) * inv / 12.0f - b);
                 const float value = float(c[x]) * inv;
-                if (std::max(1.0f, value - b) >= threshold * around)
+                const float excess = value - b - around;
+                if (std::max(1.0f, value - b) >= threshold * around &&
+                    (offset <= 0.0f || excess * excess > limit * (slope * around + offset)))
                     part.found.push_back({x, y, value, std::max(1.0f, value - b) / around});
             }
         }
@@ -120,7 +125,7 @@ struct HotPc { std::int32_t first, count; };
 struct Level0Pc { float factor[4]; I2 size, pad, cells; float black; };
 struct DownPc { I2 size, srcSize; };
 struct AlignPc { I2 size, tiles, prevTiles; float scaleX, scaleY; std::int32_t tile, downscale, ssd; };
-struct WarpPc { I2 size, origin, pad, cells, tiles; std::int32_t halfTile; float scale; };
+struct WarpPc { I2 size, origin, pad, cells, tiles; std::int32_t halfTile; float scale, slope = 0.0f, offset = 0.0f, black = 0.0f, gain = 1.0f; };
 struct MismatchPc { I2 tiles; float exposure; };
 struct MeanPc { I2 lo, hi; std::int32_t width; float count; };
 struct RefPc { I2 tiles, offset, cells; float scale; };
@@ -134,8 +139,9 @@ struct MergePc {
 struct FinishPc { float black[4]; I2 tiles, offset, cells; float scale, frames; std::int32_t border, first; };
 struct BlurPc { I2 cells, groups; float scale, robustness; std::int32_t mapOffset; };
 struct AccumPc { I2 cells; float norm; std::int32_t first; };
-struct OutputPc { float black[4], inv[4]; I2 cells; std::int32_t y0, y1; };
-static_assert(sizeof(MergePc) == 68 && sizeof(FinishPc) == 56 && sizeof(OutputPc) == 48, "push constant layout");
+struct OutputPc { float black[4], inv[4]; I2 cells; std::int32_t y0, y1; float scale; };
+struct FusePc { I2 cells; float scale; std::int32_t first; float slope, offset, black, gain; };
+static_assert(sizeof(MergePc) == 68 && sizeof(FinishPc) == 56 && sizeof(OutputPc) == 52, "push constant layout");
 
 struct Frame {
     const uint16_t* data = nullptr;
@@ -171,6 +177,10 @@ class Merge {
     float scale = 1.0f;           // stored code = raw code * scale
     float white = 65535.0f;       // the reference's
     bool uniform = true;          // whole burst
+    float noiseSlope = 0.0f, noiseOffset = 0.0f;  // set = motion gate instead of strength
+    bool gated() const { return noiseSlope > 0.0f || noiseOffset > 0.0f; }
+    bool hq = true;
+    bool fused() const { return !hq && gated(); }
     bool blackKnown = true;       // exposure control on
     double noiseScale = 1.0;      // exposure_corr1 / exposure_corr2
     std::vector<HotPixel> hot;    // sorted by quad
@@ -228,6 +238,7 @@ class Merge {
     std::uint32_t split_ = 0, bandRows_ = 0;  // cell rows
     std::uint32_t hotQuads_ = 0;
     GpuImage *refQuads_ = nullptr, *compQuads_ = nullptr, *aligned_ = nullptr, *accum_ = nullptr;
+    GpuImage *soft_ = nullptr, *fine_ = nullptr, *joined_ = nullptr;  // Fast by measured noise: two parts, their weights
     std::vector<GpuImage*> refLevels_, compLevels_;
     GpuBuffer* vectors_[2] = {nullptr, nullptr};
     GpuBuffer* maps_ = nullptr;
@@ -401,8 +412,15 @@ bool Merge::scratch(const hp::Geometry& g, std::uint32_t alignedW, std::uint32_t
     refQuads_ = image(quad, W / 2u, H / 2u);
     compQuads_ = refQuads_ ? image(quad, W / 2u, H / 2u) : nullptr;
     aligned_ = compQuads_ ? image(quad, alignedW, alignedH) : nullptr;
-    accum_ = aligned_ ? image(VK_FORMAT_R32G32B32A32_SFLOAT, W / 2u, H / 2u) : nullptr;
-    if (!accum_) return false;
+    if (!aligned_) return false;
+    if (fused()) {
+        soft_ = image(VK_FORMAT_R16G16B16A16_SFLOAT, W / 2u, H / 2u);
+        fine_ = soft_ ? image(VK_FORMAT_R16G16B16A16_SFLOAT, W / 2u, H / 2u) : nullptr;
+        joined_ = fine_ ? image(VK_FORMAT_R32_UINT, W / 2u, H / 2u) : nullptr;
+        if (!joined_) return false;
+    } else if (!(accum_ = image(VK_FORMAT_R32G32B32A32_SFLOAT, W / 2u, H / 2u))) {
+        return false;
+    }
     VkDeviceSize tiles = 1;
     for (const auto& l : g.levels) {
         refLevels_.push_back(image(level, l.width, l.height));
@@ -476,8 +494,8 @@ bool Merge::spatial(const hp::Geometry& g) {
     const std::uint32_t cw = W / 2u, ch = H / 2u, gx = divUp(cw, 16), gy = divUp(ch, 32);
     if (!scratch(g, cw, ch) || !makeMaps(false)) return false;
     GpuImage* refBlur = image(VK_FORMAT_R16G16B16A16_UINT, cw, ch);
-    GpuImage* weight = refBlur ? image(VK_FORMAT_R32_SFLOAT, cw, ch) : nullptr;
-    GpuBuffer* sums = weight ? arena.buffer(VkDeviceSize(gx) * gy * 4u, err_) : nullptr;
+    GpuImage* weight = refBlur && !fused() ? image(VK_FORMAT_R32_SFLOAT, cw, ch) : nullptr;
+    GpuBuffer* sums = refBlur && (weight || fused()) ? arena.buffer(VkDeviceSize(gx) * gy * 4u, err_) : nullptr;
     GpuBuffer* noise = sums ? arena.buffer(16, err_) : nullptr;
     if (!noise) return false;
     arena.transition_all_to_general(cmds_[cur_]);
@@ -486,6 +504,7 @@ bool Merge::spatial(const hp::Geometry& g) {
     BlurPc bp{cells, {std::int32_t(gx), std::int32_t(gy)}, scale, 0.0f, -1};
     MeanPc mp{{0, 0}, {std::int32_t(gx), std::int32_t(gy)}, std::int32_t(gx), float(cw) * float(ch)};
     AccumPc ap{cells, norm, 1};
+    FusePc fp{cells, scale, 1, noiseSlope, noiseOffset, frames[ref].blackMean, 1.0f};
     if (!load(ref, refQuads_) || !pyramid(g, frames[ref], refQuads_, refLevels_) ||
         !run(Shader::BlurRef, {ib(0, refQuads_), ib(1, refBlur)}, {bb(2, sums)}, bp, gx, gy) ||
         !run(Shader::Mean, {}, {bb(0, sums), bb(1, noise)}, mp, 1, 1))
@@ -499,8 +518,16 @@ bool Merge::spatial(const hp::Geometry& g) {
         bp.robustness = hp::robustness(f.strength);
         bp.mapOffset = maps ? std::int32_t(i) * mapCells.x * mapCells.y : -1;
         if (!load(i, compQuads_) || !pyramid(g, f, compQuads_, compLevels_) || !align(g, f) ||
-            !run(Shader::Warp, {ib(0, compQuads_), ib(1, aligned_)}, {bb(2, field_)}, wp, divUp(cw, 8), divUp(ch, 8)) ||
-            !run(Shader::BlurWeight, {ib(0, aligned_), ib(1, refBlur), ib(2, weight)}, {bb(3, noise), bb(4, maps_)}, bp, gx, gy) ||
+            !run(Shader::Warp, {ib(0, compQuads_), ib(1, aligned_)}, {bb(2, field_)}, wp, divUp(cw, 8), divUp(ch, 8)))
+            return false;
+        if (fused()) {
+            fp.gain = f.gain;
+            if (!run(Shader::Fuse, {ib(0, refQuads_), ib(1, aligned_), ib(2, refBlur), ib(3, soft_), ib(4, fine_), ib(5, joined_)}, {}, fp, gx, gy))
+                return false;
+            fp.first = 0;
+            continue;
+        }
+        if (!run(Shader::BlurWeight, {ib(0, aligned_), ib(1, refBlur), ib(2, weight)}, {bb(3, noise), bb(4, maps_)}, bp, gx, gy) ||
             !run(Shader::Accum, {ib(0, refQuads_), ib(1, aligned_), ib(2, weight), ib(3, accum_)}, {}, ap, gx, divUp(ch, 8)))
             return false;
         ap.first = 0;
@@ -517,6 +544,10 @@ bool Merge::frequency(const hp::FrequencyGeometry& fg) {
     GpuBuffer* rms = blocks ? arena.buffer(VkDeviceSize(tiles) * 16u, err_) : nullptr;
     GpuBuffer* mismatch = rms ? arena.buffer(VkDeviceSize(tiles) * 4u, err_) : nullptr;
     GpuBuffer* total = mismatch ? arena.buffer(VkDeviceSize(tiles) * 4u, err_) : nullptr;
+    // Motion gate: a statistic per 4x4 block, then one value per tile.
+    GpuBuffer* moved = total && gated() ? arena.buffer(VkDeviceSize(tiles) * 16u, err_) : nullptr;
+    GpuBuffer* gate = moved ? arena.buffer(VkDeviceSize(tiles) * 4u, err_) : nullptr;
+    if (gated() && !gate) return false;
     GpuBuffer* mean = total ? arena.buffer(16, err_) : nullptr;
     if (!mean) return false;
     arena.transition_all_to_general(cmds_[cur_]);
@@ -550,13 +581,28 @@ bool Merge::frequency(const hp::FrequencyGeometry& fg) {
                        float(uniform ? motion : std::min(4.0, f.exposure) * std::sqrt(motion)),
                        maps ? std::int32_t(i) * mapCells.x * mapCells.y * 3 : -1, mapCells,
                        float(f.exposure), white, f.blackMean};
+            if (gated()) {
+                xp.maxMotionNorm = float(std::pow(1.3, 11.0 - 0.5 * (26.5 - 13.0)));
+                xp.robustnessNorm = noiseSlope;
+                xp.readNoise = noiseOffset;
+                xp.mapOffset = -1;
+                xp.exposure = f.gain;
+                xp.black = wp.black = frames[ref].blackMean;
+                wp.slope = noiseSlope;
+                wp.offset = noiseOffset;
+                wp.gain = f.gain;
+            }
             MismatchPc ip{grid, float(f.exposure)};
             if (!load(i, compQuads_) || !pyramid(g, f, compQuads_, compLevels_) || !align(g, f) ||
-                !run(Shader::WarpDiff, {ib(0, compQuads_), ib(1, aligned_), ib(3, refQuads_)}, {bb(2, field_), bb(4, blocks)}, wp, tx, ty) ||
-                !run(Shader::Mismatch, {}, {bb(0, blocks), bb(1, rms), bb(2, mismatch)}, ip, divUp(tx, 8), divUp(ty, 8)) ||
+                (gated() && (!run(Shader::WarpGate, {ib(0, compQuads_), ib(1, aligned_), ib(3, refQuads_)},
+                                  {bb(2, field_), bb(4, blocks), bb(5, moved)}, wp, tx, ty) ||
+                             !run(Shader::MismatchGate, {}, {bb(0, blocks), bb(1, rms), bb(2, mismatch), bb(3, moved), bb(4, gate)},
+                                  ip, divUp(tx, 8), divUp(ty, 8)))) ||
+                (!gated() && (!run(Shader::WarpDiff, {ib(0, compQuads_), ib(1, aligned_), ib(3, refQuads_)}, {bb(2, field_), bb(4, blocks)}, wp, tx, ty) ||
+                !run(Shader::Mismatch, {}, {bb(0, blocks), bb(1, rms), bb(2, mismatch)}, ip, divUp(tx, 8), divUp(ty, 8)))) ||
                 !run(Shader::Mean, {}, {bb(0, mismatch), bb(1, mean)}, mp, 1, 1) ||
-                !run(uniform ? Shader::Merge : Shader::MergeEv, {ib(0, refQuads_), ib(1, aligned_), ib(2, merged)},
-                     {bb(3, rms), bb(4, mismatch), bb(5, mean), bb(6, total), bb(7, maps_)}, xp, tx, ty))
+                !run(gated() ? Shader::MergeGate : uniform ? Shader::Merge : Shader::MergeEv, {ib(0, refQuads_), ib(1, aligned_), ib(2, merged)},
+                     {bb(3, rms), bb(4, mismatch), bb(5, mean), bb(6, total), bb(7, gated() ? gate : maps_)}, xp, tx, ty))
                 return false;
         }
         FinishPc fp{};
@@ -582,6 +628,7 @@ bool Merge::finish() {
         op.inv[k] = 1.0f / std::max(1.0f, white - frames[ref].black[k]);
     }
     op.cells = cells;
+    op.scale = scale;
     const VkDeviceSize row = VkDeviceSize(W) * 8u;
     for (int k = 0; k < 2; ++k) {
         const std::uint32_t first = k ? split_ : 0u, last = k ? std::uint32_t(cells.y) : split_;
@@ -589,8 +636,10 @@ bool Merge::finish() {
             const std::uint32_t rows = std::min(bandRows_, last - y);
             op.y0 = std::int32_t(y);
             op.y1 = std::int32_t(y + rows);
-            if (!run(Shader::Output, {ib(0, accum_)}, {{1, slots_[k].frame->buffer, (y - first) * row, rows * row}}, op,
-                     divUp(W / 2u, 16), divUp(rows, 8), false))
+            const BufferBinding dst{1, slots_[k].frame->buffer, (y - first) * row, rows * row};
+            if (!(fused() ? run(Shader::OutputFuse, {ib(0, refQuads_), ib(2, soft_), ib(3, fine_), ib(4, joined_)}, {dst}, op,
+                                divUp(W / 2u, 16), divUp(rows, 8), false)
+                          : run(Shader::Output, {ib(0, accum_)}, {dst}, op, divUp(W / 2u, 16), divUp(rows, 8), false)))
                 return false;
         }
     }
@@ -747,6 +796,15 @@ int hdrplus_merge(HdrPlusContext* ctx, const uint16_t* const* frames, const floa
     m.scale = std::ldexp(1.0f, std::max(0, 16 - int(std::ceil(std::log2(double(top) + 1.0)))));
     if (params->brackets != 0 && params->iso_time != nullptr) set_brackets(m, params->iso_time);
     m.white = white[m.ref];
+    m.hq = hq;
+    if (m.uniform && m.blackKnown && (params->noise_slope > 0.0f || params->noise_offset > 0.0f)) {
+        m.noiseSlope = std::max(0.0f, params->noise_slope);
+        m.noiseOffset = std::max(0.0f, params->noise_offset);
+        // The gate compares raw values, so exposure drift has to be evened out first.
+        const float* t = params->iso_time;
+        if (t != nullptr && std::all_of(t, t + frame_count, [](float v) { return v > 0.0f && std::isfinite(v); }))
+            for (int i = 0; i < frame_count; ++i) m.frames[i].gain = t[m.ref] / t[i];
+    }
 
     // find_hotpixels: full correction when the exposure is unknown, else by the light the burst gathered.
     float strength = 1.0f;
@@ -755,7 +813,7 @@ int hdrplus_merge(HdrPlusContext* ctx, const uint16_t* const* frames, const floa
     if (strength > 0.001f && width > 4 && height > 4) {
         for (float& b : blackSum) b = m.blackKnown ? b / float(frame_count) : -1.0f;
         m.hot = find_hot_pixels(frames, frame_count, width, height, blackSum, m.blackKnown ? 2.0f : 1.0f,
-                                m.blackKnown ? 1.0f : 2.0f, strength);
+                                m.blackKnown ? 1.0f : 2.0f, strength, m.noiseSlope, m.noiseOffset);
         std::sort(m.hot.begin(), m.hot.end(), [](const HotPixel& a, const HotPixel& b) {
             return std::pair(a.y >> 1, a.x >> 1) < std::pair(b.y >> 1, b.x >> 1);
         });

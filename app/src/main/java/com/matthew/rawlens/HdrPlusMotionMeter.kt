@@ -75,7 +75,9 @@ object HdrPlusMotionMeter {
         val frameNoiseSigmaCells: List<DoubleArray> = emptyList(),
         /** Spatial-merge noise reference of the preferred reference frame
          * ([RawSceneNoise.spatialNoiseReference]); NaN = unknown. */
-        val spatialNoiseReference: Double = Double.NaN
+        val spatialNoiseReference: Double = Double.NaN,
+        /** The same noise model, for the merge's own weighting; null = unknown or not wanted. */
+        val gateNoise: RawNoiseEstimate? = null
     ) {
         /** GCam-style one-line report for the merge log. */
         fun logLine(frames: Int): String {

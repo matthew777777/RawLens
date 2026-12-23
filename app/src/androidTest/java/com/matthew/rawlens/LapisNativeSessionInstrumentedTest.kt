@@ -286,7 +286,7 @@ class LapisNativeSessionInstrumentedTest {
                     HdrPlusMerge.FrameInput(frame.image,RawPlaneLayout(width,height,plane.rowStride,plane.pixelStride),
                         RawCrop(0,0,width,height),requireNotNull(metadata.normalizationOrNull()),timestampNanos=frame.timestampNanos,
                         sensitivityIso=400,gyroRadiansPerSecond=0f)
-                },1,HdrPlusSettings(enabled=true,highQuality=false,autoQuality=false,autoStrength=false))
+                },1,HdrPlusSettings(enabled=true,highQuality=false,autoQuality=false))
                 assertNotNull("Production HDR+ merge failed",merged)
                 assertEquals(width,merged!!.width);assertEquals(height,merged.height)
                 val mergeName=DngSaver(context).saveMerged(merged,metadata.copy(compositeSourceCount=3,compositeUsedCount=3),sixteenBit=true)

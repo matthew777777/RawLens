@@ -30,7 +30,13 @@ class HdrPlusLocalBurstTest {
         fun black(i: Int) = rows[i].drop(4).map(String::toFloat).toFloatArray()
         val start = System.nanoTime()
         val noise = RawSceneNoise.fit(frames.indices.map { i ->
-            RawSceneNoise.sample(frames[i], width, height, black(i), rows[i][3].toFloat()) })!!
+            RawSceneNoise.sample(frames[i], width, height, black(i), rows[i][3].toFloat(), keepBelowBlack = true) },
+            quantFloor = 1.0 / (12.0 * range[0] * range[0]), skipFlat = true)
+        if (noise == null) {  // the app then merges at the default strength
+            File(folder, "decision-fast.txt").writeText("noiseA=0.0\nnoiseB=0.0\n")
+            println("${folder.name}: no noise model")
+            return
+        }
         val sigmas = frames.indices.map { i -> RawSceneNoise.frameSigma(frames[i], width, height, black(i), range[i], noise) }
         val cells = frames.indices.map { i -> RawSceneNoise.cellSigma(frames[i], width, height, black(i), range[i], noise)!! }
         val noiseMs = (System.nanoTime() - start) / 1e6
@@ -51,7 +57,7 @@ class HdrPlusLocalBurstTest {
                 frames[frames.size / 2], width, height, range[frames.size / 2]))
         // Auto plan plus both forced paths, for side-by-side native merges.
         for ((name, quality) in listOf("decision" to null, "decision-hq" to true, "decision-fast" to false)) {
-            val d = HdrPlusAutoSelect.select(m, frames.size, 0, null, quality, frames.size/2)
+            val d = HdrPlusAutoSelect.select(m, frames.size, 0, quality, frames.size/2)
             val maps = d.strengthMaps!!
             val out = ByteBuffer.allocate(maps.sumOf { it.size } * 4).order(ByteOrder.LITTLE_ENDIAN)
             maps.forEach { map -> map.forEach { assertTrue(it.isFinite()); out.putFloat(it) } }
@@ -64,7 +70,7 @@ class HdrPlusLocalBurstTest {
                 "mapMin=${maps.minOf { it.minOrNull()!! }}", "mapMax=${maps.maxOf { it.maxOrNull()!! }}",
                 "log=${d.logLine(frames.size)}").joinToString("\n"))
         }
-        val d = HdrPlusAutoSelect.select(m, frames.size, 0, null, null, frames.size/2)
+        val d = HdrPlusAutoSelect.select(m, frames.size, 0, null, frames.size/2)
         println("${folder.name}: ${d.logLine(frames.size)} a=${noise.a} b=${noise.b} meterMs=$noiseMs")
     }
 }
