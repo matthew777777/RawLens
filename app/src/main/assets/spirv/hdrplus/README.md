@@ -1,34 +1,13 @@
-# HDR+ merge SPIR-V (vendored from RAWR)
+# HDR+ merge shaders
 
-> See [current repository state](../../../../../../docs/CURRENT_STATE.md) for app integration, current merge names, build requirements and the scope of historical evidence.
+> See [current repository state](../../../../../../docs/CURRENT_STATE.md) for app integration and build requirements.
 
-Upstream: https://github.com/adityawarmanfw/rawr (GPL-3.0-only, see NOTICE.md),
-`native/multiframe/merge_hdrplus/shaders/` at commit
-`f41e6c2c493cb2ebfe37ca7dcb98a6e38a5d40a5` (2026-10-06).
+`hp_*`: RawLens's port of Burst Photo (https://github.com/martin-marek/hdr-plus-swift, GPL-3.0, commit
+`69cb0572bb6712e160c448260125cb6099bdfd87`). Each source names the upstream kernels it covers. Parity numbers:
+`app/src/main/cpp/hdrplus/PARITY.md`. The app loads only these `.spv` files.
 
-RAWR's merge is itself a port of Burst Photo
-(https://github.com/martin-marek/hdr-plus-swift, GPL-3.0) at
-`69cb0572bb6712e160c448260125cb6099bdfd87` (2024-08-24) — see RAWR's
-`merge_hdrplus/UPSTREAM.md`, mirrored in `UPSTREAM.md` next to this file.
+Rebuild all of them with `./build.sh` (needs `$VULKAN_SDK`, or glslang and SPIRV-Tools on `PATH`).
 
-28 kernels: 15 `hdrp_*` (spatial "Fast" merge: prepare, pyramid, tile
-alignment, warp, robust weight, accumulate, finalize) and 13 `hdrq_*`
-(frequency "Higher quality" merge: RGBA pack, DFT, RMS/mismatch
-statistics, Wiener merge, deconvolution, inverse DFT, border repair,
-4-pass accumulation, shift table). 18 are byte-identical to RAWR; 8 carry
-small marked upstream-parity patches toward Burst Photo and 2 carry marked
-RawLens extension patches (step-4 strength maps, see UPSTREAM.md).
+`_ev` = exposure-bracket variant, `_h` = r16f pyramid levels where the device supports them.
 
-Rebuild (matches the documented glslang recipe; no glslc in the NDK):
-
-```
-for f in *.comp; do
-  glslangValidator -V --target-env vulkan1.2 "$f" -o "${f%.comp}.spv"
-  spirv-opt -O "${f%.comp}.spv" -o "${f%.comp}.spv"
-  spirv-val --target-env vulkan1.2 "${f%.comp}.spv"
-done
-```
-
-Built with glslang 16.6.0 (Homebrew) + SPIRV-Tools optimizer/validator.
-`.comp` sources are kept next to the `.spv` for provenance; the app loads
-only the `.spv` files in `nativeInit`.
+The earlier port taken from rawr (`hdrp_*` / `hdrq_*`) was removed on 2026-12-23; provenance in `UPSTREAM.md`.

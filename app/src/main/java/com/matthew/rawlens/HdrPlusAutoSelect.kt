@@ -93,7 +93,7 @@ object HdrPlusAutoSelect {
         val measured = sharps.size == frameCount && deltas.size == frameCount - 1
         val noiseKnown = model != null && metering.codeRange.isFinite() && metering.codeRange > 0.0 &&
             sigmas.size == frameCount && sigmas.all { it.isFinite() }
-        if (!measured || !noiseKnown) return fallback(frameCount, ref, manualStrength, manualQuality)
+        if (!measured || !noiseKnown) return keepAll(frameCount, ref, manualStrength, manualQuality)
 
         // Motion share per pair: whole frame, and per map cell when the dense
         // meter ran.
@@ -239,8 +239,8 @@ object HdrPlusAutoSelect {
     private const val MOTION_STEPS = 2 * HdrPlusSettings.STRENGTH_SLIDER_STEPS
 
     /** Plan when noise or motion could not be measured: keep all, default
-     * strength, and the cheaper path unless the user chose one. */
-    private fun fallback(
+     * strength, and the cheaper path unless the user chose one. Also the plan of an exposure bracket. */
+    internal fun keepAll(
         frameCount: Int,
         ref: Int,
         manualStrength: Float?,

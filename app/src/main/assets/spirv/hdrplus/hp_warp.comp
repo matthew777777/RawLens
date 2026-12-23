@@ -1,0 +1,72 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Burst Photo warp_texture_bayer on Bayer quads. Tile vectors are whole quads, so the four samples of a quad move
+// together: at most four fetches per quad, one where the overlapping tiles agree.
+// -DDIFF (HQ): also the first half of calculate_mismatch_rgba. Its raised-cosine window repeats every tile and a
+// tile's 16x16 support is 4x4 blocks of 4x4 quads, so each block's weighted |ref - aligned| is summed once here
+// and shared by the four tiles that overlap it (hp_mismatch).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform highp usampler2D comp;
+layout(set = 0, binding = 1, rgba16ui) writeonly uniform highp uimage2D aligned;
+layout(std430, set = 0, binding = 2) readonly buffer Align { ivec2 v[]; } align;
+#ifdef DIFF
+layout(set = 0, binding = 3) uniform highp usampler2D ref;
+layout(std430, set = 0, binding = 4) writeonly buffer Blocks { vec4 v[]; } blocks;
+shared vec4 sDiff[64];
+#endif
+layout(push_constant) uniform P {
+    ivec2 size;    // output cells
+    ivec2 origin;  // padded cell of output cell 0
+    ivec2 pad;     // padding in cells
+    ivec2 cells;   // frame cells
+    ivec2 tiles;
+    int halfTile;  // raw pixels
+    float scale;
+} p;
+
+vec4 quad(highp usampler2D t, ivec2 c) {
+    return (any(lessThan(c, ivec2(0))) || any(greaterThanEqual(c, p.cells))) ? vec4(0.0) : vec4(texelFetch(t, c, 0));
+}
+
+void main() {
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    bool live = all(lessThan(q, p.size));
+#ifndef DIFF
+    if (!live) return;
+#endif
+    ivec2 s = 2 * (q + p.origin);  // padded raw coordinate
+    ivec2 cell = s / p.halfTile;
+    ivec2 lo = max(cell - 1, ivec2(0)), hi = min(cell, p.tiles - 1);
+    ivec2 a0 = align.v[lo.y * p.tiles.x + lo.x], a1 = align.v[lo.y * p.tiles.x + hi.x];
+    ivec2 a2 = align.v[hi.y * p.tiles.x + lo.x], a3 = align.v[hi.y * p.tiles.x + hi.x];
+    ivec2 c = q + p.origin - p.pad;
+    vec4 v = quad(comp, c + a0);
+    if (a0 != a1 || a0 != a2 || a0 != a3) {
+        vec2 f = vec2(s - cell * p.halfTile) + 0.5;
+        float k = 0.5 / float(p.halfTile);
+        vec4 wx = k * vec4(f.x, f.x + 1.0, f.x, f.x + 1.0), wy = k * vec4(f.y, f.y, f.y + 1.0, f.y + 1.0);
+        v = (1.0 - wy) * ((1.0 - wx) * v + wx * quad(comp, c + a1)) +
+            wy * ((1.0 - wx) * quad(comp, c + a2) + wx * quad(comp, c + a3));
+    }
+    uvec4 o = uvec4(v + 0.5);
+    if (live) imageStore(aligned, q, o);
+#ifdef DIFF
+    // Upstream's window ends at size - 1 (exclusive): the last row and column never count.
+    vec4 d = vec4(0.0);
+    if (all(lessThan(q, p.size - 1))) {
+        vec2 w = 0.5 - 0.17 * cos((vec2((q + 4) & 7) + 0.5) * 0.78539816339744831);
+        d = (w.x * w.y / p.scale) * abs(quad(ref, c) - vec4(o));
+    }
+    ivec2 l = ivec2(gl_LocalInvocationID.xy);
+    int b = (l.y >> 2) * 2 + (l.x >> 2);
+    sDiff[b * 16 + (l.y & 3) * 4 + (l.x & 3)] = d;
+    barrier();
+    uint lane = gl_LocalInvocationIndex;
+    if (lane < 4u) {
+        vec4 t = vec4(0.0);
+        for (uint i = 0u; i < 16u; ++i) t += sDiff[lane * 16u + i];
+        ivec2 at = ivec2(gl_WorkGroupID.xy) * 2 + ivec2(lane & 1u, lane >> 1);
+        blocks.v[at.y * (p.size.x / 4) + at.x] = t;
+    }
+#endif
+}

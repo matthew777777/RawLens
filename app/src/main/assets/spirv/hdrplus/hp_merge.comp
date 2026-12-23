@@ -1,0 +1,189 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : enable
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Burst Photo forward_fft + normalize_mismatch + merge_frequency_domain for one companion, one workgroup per tile.
+//
+// Reference and aligned tile are real, so one complex transform of ref + i * aligned gives both spectra; nothing
+// spectral is stored but the running merge. Shift search: upstream minimizes sum |R - e^(ia) A|^2 over 7x7
+// sub-pixel shifts; the rotation keeps |A|, so that is the maximum of Re sum (R conj A) e^(-ia), which separates
+// into a row and a column step (8 + 8 terms per shift instead of 64).
+// Phones are bound by shared-memory traffic here, so each 8-point transform runs in one lane's registers (16 lanes:
+// 8 rows x 2 channel pairs) and shared memory only carries the transposes.
+// -DBRACKET adds calculate_highlights_norm_rgba and upstream's non-uniform-exposure branch.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform highp usampler2D ref;
+layout(set = 0, binding = 1) uniform highp usampler2D aligned;
+layout(set = 0, binding = 2, rgba32f) uniform highp image2D merged;
+layout(std430, set = 0, binding = 3) readonly buffer Rms { vec4 v[]; } rms;
+layout(std430, set = 0, binding = 4) readonly buffer Mismatch { float v[]; } mismatch;
+layout(std430, set = 0, binding = 5) readonly buffer Mean { float v; } mean;
+layout(std430, set = 0, binding = 6) buffer Total { float v[]; } total;
+layout(std430, set = 0, binding = 7) readonly buffer Maps { float v[]; } maps;
+layout(push_constant) uniform P {
+    ivec2 tiles;
+    ivec2 offset;     // frame cell of rgba cell 0
+    ivec2 cells;
+    float scale;
+    float frames;
+    float robustnessNorm;
+    float readNoise;
+    float maxMotionNorm;
+    int mapOffset;    // RawLens strength maps: < 0 = upstream's global values
+    ivec2 mapCells;
+    float exposure;   // BRACKET: companion / reference exposure
+    float white;
+    float black;
+} p;
+shared vec4 sZ[128];   // [channel pair][n * 8 + m]: re.xy, im.xy
+shared vec2 sC[64];
+shared float sScore[49];
+shared vec2 sBest[7];  // best score of a shift row, its column
+shared int sShift;
+#include "hp_fft8.glsl"
+vec4 refQuad(ivec2 q) {
+    ivec2 c = q + p.offset;
+    return (any(lessThan(c, ivec2(0))) || any(greaterThanEqual(c, p.cells))) ? vec4(0.0) : vec4(texelFetch(ref, c, 0));
+}
+// Multiplies by exp(i a), a = -pi/4 * shift.
+vec2 rotation(int s) {
+    float a = -EIGHTH * (-0.5 + float(s) * 0.16666666666666667);
+    return vec2(cos(a), sin(a));
+}
+
+void main() {
+    ivec2 t = ivec2(gl_WorkGroupID.xy), l = ivec2(gl_LocalInvocationID.xy);
+    int lane = int(gl_LocalInvocationIndex);
+    ivec2 q = t * 8 + l;
+    float highlights = 1.0;
+#ifdef BRACKET
+    if (p.exposure > 1.001) {
+        vec4 a = vec4(texelFetch(aligned, q, 0)) / p.scale;
+        float m = (max(max(a.x, a.y), max(a.z, a.w)) - p.black) * p.exposure + p.black;
+        sC[lane].x = clamp((m / p.white - 0.5) / 0.49, 0.0, 1.0);
+        barrier();
+        float h = 0.0;
+        for (int i = 0; i < 64; ++i) h += sC[i].x;
+        h = 1.0 - h / 64.0;
+        highlights = clamp(h * h, 0.04 / min(p.exposure, 4.0), 1.0);
+        barrier();
+    }
+#endif
+    int line = lane & 7, pair = lane >> 3;
+    if (lane < 16) {
+        vec2 r[8], i[8];
+        float wy = (0.5 - 0.5 * cos((float(line) + 0.5) * EIGHTH)) / p.scale;
+        [[unroll]] for (int x = 0; x < 8; ++x) {
+            ivec2 s = t * 8 + ivec2(x, line);
+            vec4 a = refQuad(s), b = vec4(texelFetch(aligned, s, 0));
+            r[x] = (wy * WINDOW[x]) * (pair == 0 ? a.xy : a.zw);
+            i[x] = (wy * WINDOW[x]) * (pair == 0 ? b.xy : b.zw);
+        }
+        fft8(r, i);
+        [[unroll]] for (int m = 0; m < 8; ++m) sZ[pair * 64 + line * 8 + m] = vec4(r[m], i[m]);
+    }
+    barrier();
+    if (lane < 16) {
+        vec2 r[8], i[8];
+        [[unroll]] for (int n = 0; n < 8; ++n) {
+            vec4 z = sZ[pair * 64 + n * 8 + line];
+            r[n] = z.xy;
+            i[n] = z.zw;
+        }
+        fft8(r, i);
+        [[unroll]] for (int n = 0; n < 8; ++n) sZ[pair * 64 + n * 8 + line] = vec4(r[n], i[n]);
+    }
+    barrier();
+    int mate = ((8 - l.y) & 7) * 8 + ((8 - l.x) & 7);
+    vec4 z0 = sZ[lane], z1 = sZ[64 + lane], m0 = sZ[mate], m1 = sZ[64 + mate];
+    vec4 re = vec4(z0.xy, z1.xy), im = vec4(z0.zw, z1.zw), mr = vec4(m0.xy, m1.xy), mi = vec4(m0.zw, m1.zw);
+    vec4 refRe = 0.5 * (re + mr), refIm = 0.5 * (im - mi);
+    vec4 alRe = 0.5 * (im + mi), alIm = 0.5 * (mr - re);
+
+    // Best of 7x7 shifts.
+    sC[lane] = vec2(dot(refRe, alRe) + dot(refIm, alIm), dot(refIm, alRe) - dot(refRe, alIm));
+    barrier();
+    vec2 d = vec2(0.0);
+    if (l.x < 7) {
+        vec2 w = rotation(l.x), e = vec2(1.0, 0.0);
+        [[unroll]] for (int m = 0; m < 8; ++m) {
+            vec2 c = sC[l.y * 8 + m];
+            d += vec2(c.x * e.x + c.y * e.y, c.y * e.x - c.x * e.y);
+            e = vec2(e.x * w.x - e.y * w.y, e.x * w.y + e.y * w.x);
+        }
+    }
+    barrier();
+    sC[lane] = d;
+    barrier();
+    if (lane < 49) {
+        int sx = lane % 7;
+        vec2 w = rotation(lane / 7), e = vec2(1.0, 0.0);
+        float s = 0.0;
+        [[unroll]] for (int n = 0; n < 8; ++n) {
+            s += dot(sC[n * 8 + sx], e);
+            e = vec2(e.x * w.x - e.y * w.y, e.x * w.y + e.y * w.x);
+        }
+        sScore[lane] = s;
+    }
+    barrier();
+    if (lane < 7) {  // first best of a row, then the first best row: upstream's order
+        vec2 b = vec2(-1e30, 0.0);
+        [[unroll]] for (int x = 0; x < 7; ++x) {
+            float s = sScore[lane * 7 + x];
+            if (s > b.x) b = vec2(s, float(x));
+        }
+        sBest[lane] = b;
+    }
+    barrier();
+    int ti = t.y * p.tiles.x + t.x;
+    float mm = clamp(mismatch.v[ti] * (0.12 / (mean.v + 1e-12)), 0.0, 1.0);
+    if (lane == 0) {
+        vec2 b = vec2(-1e30, 0.0);
+        int y = 0;
+        [[unroll]] for (int k = 0; k < 7; ++k)
+            if (sBest[k].x > b.x) {
+                b = sBest[k];
+                y = k;
+            }
+        sShift = y * 7 + int(b.y);
+        total.v[ti] += mm / p.frames;
+    }
+    barrier();
+
+    float robustnessNorm = p.robustnessNorm, readNoise = p.readNoise, maxMotionNorm = p.maxMotionNorm;
+    if (p.mapOffset >= 0) {
+        // One triple per 32 px of the frame; border tiles reuse the edge blocks.
+        ivec2 b = clamp((t * 16 + 2 * p.offset) / 32, ivec2(0), p.mapCells - 1);
+        int m = p.mapOffset + 3 * (b.y * p.mapCells.x + b.x);
+        robustnessNorm = maps.v[m];
+        readNoise = maps.v[m + 1];
+        maxMotionNorm = maps.v[m + 2];
+    }
+    vec4 noise = (rms.v[ti] + readNoise) * 64.0 * robustnessNorm;
+    float mismatchWeight = clamp(1.0 - 10.0 * (mm - 0.2), 0.0, 1.0);
+    float motionNorm = clamp(maxMotionNorm - (mm - 0.02) * (maxMotionNorm - 1.0) / 0.15, 1.0, maxMotionNorm);
+    vec2 shift = vec2(sShift % 7, sShift / 7) * 0.16666666666666667 - 0.5;
+    float angle = -EIGHTH * dot(vec2(l), shift);
+    vec2 e = vec2(cos(angle), sin(angle));
+    vec4 sr = e.x * alRe - e.y * alIm, si = e.y * alRe + e.x * alIm;
+    float magnitudeNorm = 1.0;
+#ifndef BRACKET
+    if (lane > 0 && mm < 0.3) {
+        vec4 one = vec4(1.0);
+        float k = dot(sqrt(sr * sr + si * si), one) / dot(sqrt(refRe * refRe + refIm * refIm), one);
+        magnitudeNorm = mismatchWeight * clamp(k * k * k * k, 0.5, 3.0);
+    }
+#endif
+    vec4 dr = refRe - sr, di = refIm - si;
+    vec4 w4 = dr * dr + di * di;
+    w4 = w4 / (w4 + magnitudeNorm * motionNorm * noise * highlights);
+    float lo = min(min(w4.x, w4.y), min(w4.z, w4.w)), hi = max(max(w4.x, w4.y), max(w4.z, w4.w));
+    float k = clamp(0.5 * (w4.x + w4.y + w4.z + w4.w - lo - hi), 0.0, 1.0);
+    vec4 xr = sr + k * dr, xi = si + k * di;
+    // Hermitian part, packed (hp_fft8.glsl).
+    sZ[lane] = xr;
+    sZ[64 + lane] = xi;
+    barrier();
+    vec4 hRe = 0.5 * (xr + sZ[mate]), hIm = 0.5 * (xi - sZ[64 + mate]);
+    imageStore(merged, q, imageLoad(merged, q) + vec4(hRe.xy - hIm.zw, hIm.xy + hRe.zw));
+}

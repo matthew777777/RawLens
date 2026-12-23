@@ -4,10 +4,12 @@
 // Platform shims for the hdrplus host: Android NDK (AAssetManager +
 // android/log) vs desktop (fopen + stdio). The Android path is the
 // production path; desktop exists only for tools/merge/hdrplus-parity
-// (MoltenVK parity runs of the same host + recorder sources).
+// and hdrplus-burst (KosmicKrisp runs of the same sources).
 #pragma once
 
-#ifdef __ANDROID__
+// HDRPLUS_FILE_ASSETS: the desktop file loader on Android too (command-line benchmark).
+#if defined(__ANDROID__) && !defined(HDRPLUS_FILE_ASSETS)
+#define HDRPLUS_ASSET_MANAGER 1
 #include <android/asset_manager.h>
 #include <android/log.h>
 #define HP_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "hdrplus", __VA_ARGS__)

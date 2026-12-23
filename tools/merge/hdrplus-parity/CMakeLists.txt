@@ -6,8 +6,7 @@
 #
 #   macOS:  cmake -S tools/merge/hdrplus-parity -B build/hdrplus-parity \
 #               -DCMAKE_BUILD_TYPE=Release && cmake --build build/hdrplus-parity
-#           (needs vulkan-headers + molten-vk; override with
-#           -DHDRPLUS_VULKAN_INCLUDE=... -DHDRPLUS_MOLTENVK_LIB=...)
+#           (Vulkan SDK with KosmicKrisp, see ../hdrplus-vulkan.cmake)
 #   Linux:  same, with the Vulkan SDK installed (find_package Vulkan).
 #
 #   ./build/hdrplus-parity/hdrplus_parity app/src/main/assets
@@ -29,34 +28,5 @@ else()
     target_compile_options(hdrplus_parity PRIVATE -Wall -Wextra -Werror=return-type)
 endif()
 
-if(APPLE)
-    # Direct MoltenVK link (no loader needed): the dylib exports the full
-    # Vulkan entry points. Homebrew layout by default, $VULKAN_SDK honored.
-    if(NOT HDRPLUS_VULKAN_INCLUDE)
-        if(DEFINED ENV{VULKAN_SDK})
-            set(HDRPLUS_VULKAN_INCLUDE "$ENV{VULKAN_SDK}/include")
-        else()
-            set(HDRPLUS_VULKAN_INCLUDE "/opt/homebrew/include")
-        endif()
-    endif()
-    if(NOT HDRPLUS_MOLTENVK_LIB)
-        if(DEFINED ENV{VULKAN_SDK})
-            set(HDRPLUS_MOLTENVK_LIB "$ENV{VULKAN_SDK}/lib/libMoltenVK.dylib")
-        else()
-            set(HDRPLUS_MOLTENVK_LIB "/opt/homebrew/lib/libMoltenVK.dylib")
-        endif()
-    endif()
-    if(NOT EXISTS "${HDRPLUS_VULKAN_INCLUDE}/vulkan/vulkan.h")
-        message(FATAL_ERROR "Vulkan headers not found at ${HDRPLUS_VULKAN_INCLUDE} "
-            "(brew install vulkan-headers, or set HDRPLUS_VULKAN_INCLUDE)")
-    endif()
-    if(NOT EXISTS "${HDRPLUS_MOLTENVK_LIB}")
-        message(FATAL_ERROR "MoltenVK not found at ${HDRPLUS_MOLTENVK_LIB} "
-            "(brew install molten-vk, or set HDRPLUS_MOLTENVK_LIB)")
-    endif()
-    target_include_directories(hdrplus_parity PRIVATE ${HDRPLUS_VULKAN_INCLUDE})
-    target_link_libraries(hdrplus_parity PRIVATE ${HDRPLUS_MOLTENVK_LIB})
-else()
-    find_package(Vulkan REQUIRED)
-    target_link_libraries(hdrplus_parity PRIVATE Vulkan::Vulkan)
-endif()
+include("${CMAKE_CURRENT_SOURCE_DIR}/../hdrplus-vulkan.cmake")
+hdrplus_link_vulkan(hdrplus_parity)

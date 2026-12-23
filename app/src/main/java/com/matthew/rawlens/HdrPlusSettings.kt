@@ -27,8 +27,8 @@ data class HdrPlusSettings(
     val strength: Float = DEFAULT_STRENGTH,
     /**
      * False = spatial ("Fast"); true = frequency ("Higher quality" 4-pass
-     * Wiener). HQ is the stored manual default. The upstream align-once mode keeps the frequency merge practical. Costs
-     * ~0.85 GB vs ~0.5 GB at 12.5 MP and takes longer; long-press the
+     * Wiener). HQ is the stored manual default. It aligns and merges four times,
+     * like upstream. Costs ~240 MB vs ~220 MB at 12.5 MP and takes longer; long-press the
      * quick tile to cycle back to Fast.
      */
     val highQuality: Boolean = true,
@@ -45,7 +45,12 @@ data class HdrPlusSettings(
      * the quick tile cycles AUTO -> HQ -> FAST -> AUTO; [highQuality]
      * holds the manual choice while auto is off. Disabled by default.
      */
-    val autoQuality: Boolean = false
+    val autoQuality: Boolean = false,
+    /**
+     * True = frames of different exposure merge as an exposure bracket (upstream's bracketed bursts): the darkest
+     * frame is the reference and brighter ones clean its shadows. Off: every burst merges as one exposure.
+     */
+    val brackets: Boolean = false
 ) {
     init {
         require(strength.isFinite() && strength in MIN_STRENGTH..MAX_STRENGTH) {
@@ -64,7 +69,8 @@ data class HdrPlusSettings(
         "hdr_plus_high_quality" to highQuality,
         "hdr_plus_keep_source_burst" to keepSourceBurst,
         "hdr_plus_auto_strength" to autoStrength,
-        "hdr_plus_auto_quality" to autoQuality
+        "hdr_plus_auto_quality" to autoQuality,
+        "hdr_plus_brackets" to brackets
     )
 
     fun quickText(count: Int, buffered: Int, available: Boolean?, busy: Boolean, zsl: Boolean = true): String = "HDR+\n" + when {
@@ -85,7 +91,8 @@ data class HdrPlusSettings(
             highQuality = values["hdr_plus_high_quality"] as? Boolean ?: true,
             keepSourceBurst = values["hdr_plus_keep_source_burst"] as? Boolean ?: false,
             autoStrength = values["hdr_plus_auto_strength"] as? Boolean ?: false,
-            autoQuality = values["hdr_plus_auto_quality"] as? Boolean ?: false
+            autoQuality = values["hdr_plus_auto_quality"] as? Boolean ?: false,
+            brackets = values["hdr_plus_brackets"] as? Boolean ?: false
         )
         const val MIN_ZSL_FRAMES = 1
         const val MIN_MERGE_FRAMES = 2

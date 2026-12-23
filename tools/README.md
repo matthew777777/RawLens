@@ -20,6 +20,7 @@ with `app/build.gradle.kts`, `app/src/main/cpp/CMakeLists.txt` and
 | ★ `lkr-lite/` | LK-R engine (app `liblkrpipeline.so`) and full-frame Vulkan CLI. Its `src/main/resources/prior` is stripped by the F-Droid recipe. |
 | `lkr-v2/`, `mfsrv2/` | Next LK-R and MFSR engines (research, untracked, owned by their sessions). |
 | `hdrplus-burst/`, `hdrplus-parity/` | HDR+ merge on desktop Vulkan and its parity checks. |
+| `hdrplus-oracle/` | Burst Photo's own code, headless, as the reference for the HDR+ port. |
 | `hdrplus-auto/` | Opt-in HDR+ local burst fixture (`HdrPlusLocalBurstTest`). |
 | `jamy_parity_oracle.py` | NumPy transcription of the Jamy-L SR core; writes golden files. |
 

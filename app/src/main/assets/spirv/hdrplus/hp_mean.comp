@@ -1,0 +1,24 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Burst Photo texture_mean: sum of the values with lo <= (i % width, i / width) < hi, over a given count.
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) readonly buffer Src { float v[]; } src;
+layout(std430, set = 0, binding = 1) writeonly buffer Mean { float v; } mean;
+layout(push_constant) uniform P { ivec2 lo; ivec2 hi; int width; float count; } p;
+shared float sSum[64];
+
+void main() {
+    int lane = int(gl_LocalInvocationID.x);
+    float t = 0.0;
+    for (int y = p.lo.y; y < p.hi.y; ++y) {
+        float r = 0.0;  // per-row partials keep the running sums short
+        for (int x = p.lo.x + lane; x < p.hi.x; x += 64) r += src.v[y * p.width + x];
+        t += r;
+    }
+    sSum[lane] = t;
+    barrier();
+    if (lane != 0) return;
+    t = 0.0;
+    for (int i = 0; i < 64; ++i) t += sSum[i];
+    mean.v = t / p.count;
+}

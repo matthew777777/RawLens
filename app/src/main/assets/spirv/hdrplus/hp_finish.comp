@@ -1,0 +1,78 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : enable
+// SPDX-License-Identifier: GPL-3.0-or-later
+// End of an HQ pass, per tile: deconvolute_frequency_domain, backward_fft, reduce_artifacts_tile_border, and the
+// crop + add_texture into the output sum.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, rgba32f) readonly uniform highp image2D merged;
+layout(set = 0, binding = 1) uniform highp usampler2D ref;
+layout(set = 0, binding = 2, rgba32f) uniform highp image2D accum;
+layout(std430, set = 0, binding = 3) readonly buffer Total { float v[]; } total;
+layout(push_constant) uniform P {
+    vec4 black;     // integer black levels like upstream
+    ivec2 tiles;
+    ivec2 offset;
+    ivec2 cells;
+    float scale;
+    float frames;
+    int border;     // 0 with exposure control off (upstream: unknown black)
+    int first;
+} p;
+#include "hp_fft8.glsl"
+const float CW[8] = float[8](0.00, 0.02, 0.04, 0.08, 0.04, 0.08, 0.04, 0.02);
+shared vec4 sV[64];
+
+void main() {
+    ivec2 t = ivec2(gl_WorkGroupID.xy), l = ivec2(gl_LocalInvocationID.xy);
+    int lane = int(gl_LocalInvocationIndex);
+    ivec2 q = t * 8 + l;
+    vec4 z = imageLoad(merged, q);
+    sV[lane] = z;
+    barrier();
+    float mm = total.v[t.y * p.tiles.x + t.x];
+    if (lane > 0 && mm < 0.3) {
+        vec4 y = sV[((8 - l.y) & 7) * 8 + ((8 - l.x) & 7)];
+        // Magnitudes of the four channels' H from Z(k) and Z(-k).
+        vec4 re = 0.5 * vec4(z.xy + y.xy, z.zw + y.zw), im = 0.5 * vec4(z.zw - y.zw, y.xy - z.xy);
+        float mag = dot(sqrt(re * re + im * im), vec4(1.0));
+        float zero = dot(abs(sV[0]), vec4(1.0));
+        float k = clamp(1.0 - 10.0 * (mm - 0.2), 0.0, 1.0) * clamp(1.25 - 25.0 * mag / zero, 0.0, 1.0);
+        z *= (1.0 + k * CW[l.x]) * (1.0 + k * CW[l.y]);
+    }
+    barrier();
+    sV[lane] = z;
+    barrier();
+    // Inverse = forward with real and imaginary parts exchanged.
+    if (lane < 8) {
+        vec2 r[8], i[8];
+        [[unroll]] for (int m = 0; m < 8; ++m) {
+            vec4 a = sV[lane * 8 + m];
+            r[m] = a.zw;
+            i[m] = a.xy;
+        }
+        fft8(r, i);
+        [[unroll]] for (int x = 0; x < 8; ++x) sV[lane * 8 + x] = vec4(r[x], i[x]);
+    }
+    barrier();
+    if (lane < 8) {
+        vec2 r[8], i[8];
+        [[unroll]] for (int n = 0; n < 8; ++n) {
+            vec4 a = sV[n * 8 + lane];
+            r[n] = a.xy;
+            i[n] = a.zw;
+        }
+        fft8(r, i);
+        [[unroll]] for (int y = 0; y < 8; ++y) sV[y * 8 + lane] = vec4(i[y], r[y]);
+    }
+    barrier();
+    ivec2 c = q + p.offset;
+    if (any(lessThan(c, ivec2(0))) || any(greaterThanEqual(c, p.cells))) return;
+    vec4 v = sV[lane] / (p.frames * 64.0);
+    if (p.border != 0) {
+        float w = WINDOW[l.x] * WINDOW[l.y];
+        v = clamp(v, w * (p.black - 1.0), vec4(65535.0));
+        if (l.x == 0 || l.x == 7 || l.y == 0 || l.y == 7) v = 0.5 * (w * vec4(texelFetch(ref, c, 0)) / p.scale + v);
+    }
+    imageStore(accum, c, p.first != 0 ? v : imageLoad(accum, c) + v);
+}

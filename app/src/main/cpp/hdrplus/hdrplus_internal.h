@@ -1,9 +1,8 @@
 // SPDX-FileCopyrightText: 2026 RawLens contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// hdrplus host internals: context, per-shader descriptor layouts (matching
-// the vendored GLSL bindings 1:1), run-scoped image/buffer allocation, and
-// the record() helper mirroring rawr::raw_gpu_pipeline::VulkanExecutor.
+// hdrplus host internals: context, per-shader descriptor layouts, run-scoped image/buffer allocation, and the
+// record() helper.
 #pragma once
 
 #include <vulkan/vulkan.h>
@@ -23,57 +22,35 @@ namespace hdrplus {
 
 namespace hp = ::rawr::raw_merge_hdrplus_gpu;
 
-// 1:1 with the upstream Hdrp*/Hdrq* ShaderId block (VulkanExecutor.h order).
+// Programs under assets spirv/hdrplus/ (hdrplus_host.cpp holds names and bindings in this order).
 enum class Shader : std::uint32_t {
-    HdrpPrepare = 0,
-    HdrpHotPixel,
-    HdrpAvgPool,
-    HdrpBlur,
-    HdrpUpsampleAlign,
-    HdrpCorrectUpsampling,
-    HdrpTileDiff,
-    HdrpBestTile,
-    HdrpWarp,
-    HdrpColorDiff,
-    HdrpColumnSum,
-    HdrpMean,
-    HdrpMergeWeight,
-    HdrpAccumulate,
-    HdrpFinalize,
-    HdrqToRgba,
-    HdrqWarpRgba,
-    HdrqRms,
-    HdrqMismatch,
-    HdrqRegionMean,
-    HdrqMismatchNorm,
-    HdrqForwardDft,
-    HdrqMerge,
-    HdrqDeconvolute,
-    HdrqBackwardDft,
-    HdrqBorder,
-    HdrqAccumulate,
-    HdrqShiftTable,
-    // RawLens mobile variants (sampled-image reads, same floats).
-    HdrpBlur16,
-    HdrpCorrectUpsampling2,
-    HdrpTileDiff2,
-    HdrqMerge2,
-    HdrqWarpRgbaRaw,
-    HdrqWarpRgba2,
-    HdrqRegionMean2,
-    HdrqForwardDft2,
-    HdrqMismatch2,
-    HdrqForwardDft2H,  // fp16 spectrum twin of HdrqForwardDft2
+    Load = 0,
+    Hot,
+    Level0,
+    Down,
+    Align,
+    AlignEv,
+    Warp,
+    WarpDiff,
+    Mismatch,
+    Mean,
+    Ref,
+    Merge,
+    MergeEv,
+    Finish,
+    BlurRef,
+    BlurWeight,
+    Accum,
+    Output,
     Count
 };
 
 constexpr std::uint32_t kShaderCount = static_cast<std::uint32_t>(Shader::Count);
 
-// Asset file stems under spirv/hdrplus/ (".spv" appended at load).
-const char* shader_asset_name(Shader s);
+// Asset file stem under spirv/hdrplus/ (".spv" appended at load). halfLevels: the r16f pyramid build.
+const char* shader_asset_name(Shader s, bool halfLevels = false);
 
-// Descriptor bindings declared by each vendored shader (verified against
-// the GLSL `layout(set = 0, binding = N)` lines and the upstream record() calls).
+// Descriptor bindings declared by each shader.
 struct BindingInfo {
     std::uint32_t binding;
     VkDescriptorType type;  // STORAGE_IMAGE, STORAGE_BUFFER or COMBINED_IMAGE_SAMPLER (nearest/clamp)
@@ -127,15 +104,13 @@ struct BufferBinding {
 };
 
 // Run-scoped resources: every image/buffer created for one merge, freed
-// together at the end. Equivalent to one upstream arena lifetime; unlike the
-// arena there is no cross-lifetime aliasing (simpler host, same output).
+// together at the end.
 class RunArena {
    public:
     RunArena(VkDevice device, VkPhysicalDevice physical) : device_(device), physical_(physical) {
-        // image()/buffer()/staging() hand out pointers into these vectors, so
-        // they must never reallocate: bounds are N <= 64 inputs, <= 8 pyramid
-        // levels (2 images each), ~30 fixed scratch images, and ~16 buffers.
-        images_.reserve(128);
+        // image()/buffer()/staging() hand out pointers into these vectors, so they must never reallocate:
+        // <= 16 pyramid levels (2 images each) and ~10 fixed images, ~16 buffers.
+        images_.reserve(64);
         buffers_.reserve(32);
     }
     ~RunArena() { reset(); }
@@ -147,7 +122,7 @@ class RunArena {
     GpuImage* image(VkFormat format, std::uint32_t w, std::uint32_t h, std::string& err);
     // Device-local storage buffer (transfer src/dst capable).
     GpuBuffer* buffer(VkDeviceSize bytes, std::string& err);
-    // Host-visible staging buffer (transfer src/dst capable), persistently mapped.
+    // Host-visible storage buffer, persistently mapped (CPU-cached memory when the device has it).
     GpuBuffer* staging(VkDeviceSize bytes, std::string& err);
 
     void transition_all_to_general(VkCommandBuffer cmd);
@@ -160,8 +135,7 @@ class RunArena {
     std::vector<GpuBuffer> buffers_;
 };
 
-// Descriptor helper: one immutable set per dispatch from a run-scoped pool
-// (same snapshot semantics as the upstream per-batch transient pools).
+// Descriptor helper: one immutable set per dispatch from a run-scoped pool.
 class RunDescriptors {
    public:
     RunDescriptors(VkDevice device) : device_(device) {}
@@ -180,14 +154,13 @@ class RunDescriptors {
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
 };
 
-// Mirrors VulkanExecutor::record: bind pipeline, push constants (128-byte
-// range like upstream), snapshot descriptors, dispatch.
+// Bind pipeline, push constants (at most 128 bytes), descriptors, dispatch.
 bool record(HdrPlusContext* ctx, RunDescriptors& desc, VkCommandBuffer cmd, Shader shader,
             const ImageBinding* images, std::uint32_t image_count, const BufferBinding* buffers,
             std::uint32_t buffer_count, const void* push, std::uint32_t push_bytes, std::uint32_t gx,
             std::uint32_t gy, std::string& err);
 
-// 1:1 with the upstream computeWriteBarrier: SHADER_WRITE -> SHADER_READ|WRITE.
+// SHADER_WRITE -> SHADER_READ|WRITE.
 void compute_write_barrier(VkCommandBuffer cmd);
 
 }  // namespace hdrplus
@@ -205,6 +178,8 @@ struct HdrPlusContext {
     double timestamp_period_ns = 0.0;
     rawlens::hdrplus::Program programs[rawlens::hdrplus::kShaderCount];
     std::uint32_t loaded_shaders = 0;
+    bool half_levels = false;  // r16f storage images available (pyramid levels at 2 B instead of 4)
+    VkDeviceSize storage_range = 0;  // maxStorageBufferRange
     double last_gpu_ms = 0.0;
     // Opt-in per-dispatch profile (HDRPLUS_PROFILE / debug.rawlens.hdrp_prof):
     // record() writes a timestamp after each dispatch while prof_pool is set.

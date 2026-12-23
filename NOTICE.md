@@ -288,7 +288,15 @@ clean-room in stdlib-only Kotlin/JVM. Pinned HEADs as cloned 2026-09-23
 
 Upstream authors provide their work without endorsement of RawLens.
 
+## Burst Photo / hdr-plus-swift (HDR+ port)
+
+- Repository: https://github.com/martin-marek/hdr-plus-swift, GPL-3.0
+- Pinned commit: `69cb0572bb6712e160c448260125cb6099bdfd87` (2024-08-24)
+- Ported to GLSL / C++: `app/src/main/assets/spirv/hdrplus/hp_*` and `app/src/main/cpp/hdrplus/hdrplus_run.cpp`
+
 ## RAWR merge_hdrplus (vendored shaders + header, HDR+ port)
+
+_Since 2026-12-23 only the header is used; the `hdrp_*` / `hdrq_*` shaders below were removed._
 
 - Project: Rawr (Android RAW camera)
 - Repository: https://github.com/adityawarmanfw/rawr

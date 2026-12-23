@@ -23,6 +23,13 @@ class HdrPlusSettingsTest {
         assertEquals(HdrPlusSettings(), HdrPlusSettings.fromPreferences(emptyMap<String, Any>()))
     }
 
+    @Test fun bracketsAreOffUnlessSwitchedOn() {
+        assertEquals(false, HdrPlusSettings().brackets)
+        assertEquals(false, HdrPlusSettings.fromPreferences(mapOf("hdr_plus_enabled" to true)).brackets)
+        val on = HdrPlusSettings(brackets = true)
+        assertEquals(on, HdrPlusSettings.fromPreferences(on.toPreferences()))
+    }
+
     @Test fun existingManualPreferencesRemainManual() {
         val legacy = mapOf("hdr_plus_auto_strength" to false, "hdr_plus_auto_quality" to false,
             "hdr_plus_strength" to 6f, "hdr_plus_enabled" to true)

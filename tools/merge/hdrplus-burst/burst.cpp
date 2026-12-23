@@ -22,10 +22,17 @@
 //   --strength-maps <file>
 //                     raw little-endian float32 strength maps, N*mw*mh values
 //                     (mw/mh cover W/H in 32px blocks; both paths)
+//   --exposure-off    Burst Photo's exposure control "Off" (black and colour treated as unknown)
+//   --brackets        merge differently exposed frames as a bracket (darkest frame = reference)
+//   --out-f32 <file>  also write the merged normalized floats
+//   --export-oracle <dir>  write the exact merge input for tools/merge/hdrplus-oracle and exit
+//   --oracle-in <dir> read an exported directory instead of DNGs (no DNG is written)
+//   --repeat <n>      merge n times, print the wall time of each
 //   --crop x,y,w,h    merge a crop only (x/y must be even: CFA phase)
 //
 // Frames must be single-image uncompressed/LJPEG Bayer DNGs with identical
 // geometry and CFA pattern. Exit 0 on success.
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -65,6 +72,8 @@ void usage(const char* argv0) {
 }
 
 struct Frame {
+    double isoT = -1.0;       // ISO x exposure time (s)
+    double neutral[3] = {-1.0, -1.0, -1.0};
     std::vector<std::uint16_t> pixels;
     float black[4];
     float white;
@@ -76,6 +85,27 @@ bool sameCfa(const tinydng_cfa& a, const tinydng_cfa& b) {
            std::memcmp(a.pattern, b.pattern, a.pattern_size) == 0 &&
            a.plane_color_count == b.plane_color_count &&
            std::memcmp(a.plane_color, b.plane_color, a.plane_color_count) == 0;
+}
+
+// Reads what --export-oracle wrote.
+bool readExported(const char* dir, std::vector<Frame>& frames, int& w, int& h) {
+    const std::string d(dir);
+    FILE* meta = std::fopen((d + "/meta.txt").c_str(), "r");
+    FILE* raw = std::fopen((d + "/frames.u16").c_str(), "rb");
+    int n = 0;
+    bool ok = meta != nullptr && raw != nullptr && std::fscanf(meta, "%d %d %d", &w, &h, &n) == 3 && n > 0 && n <= 64;
+    for (int i = 0; ok && i < n; ++i) {
+        Frame f;
+        double bias = 0.0;
+        ok = std::fscanf(meta, "%f %f %f %f %f %lf %lf %lf %lf %lf", &f.black[0], &f.black[1], &f.black[2],
+                         &f.black[3], &f.white, &f.isoT, &bias, &f.neutral[0], &f.neutral[1], &f.neutral[2]) == 10;
+        f.pixels.resize(size_t(w) * h);
+        ok = ok && std::fread(f.pixels.data(), 2, f.pixels.size(), raw) == f.pixels.size();
+        frames.push_back(std::move(f));
+    }
+    if (meta != nullptr) std::fclose(meta);
+    if (raw != nullptr) std::fclose(raw);
+    return ok;
 }
 
 }  // namespace
@@ -94,12 +124,29 @@ int main(int argc, char** argv) {
     const char* strengthMapsPath = nullptr;
     int tileSize = 32;
     int searchDistance = 64;
+    bool exposureOff = false, brackets = false;
+    const char* f32Path = nullptr;
+    const char* exportDir = nullptr;
+    const char* importDir = nullptr;
+    int repeat = 1;
     bool doCrop = false;
     int cropX = 0, cropY = 0, cropW = 0, cropH = 0;
     std::vector<const char*> inputs;
     for (int i = 3; i < argc; ++i) {
         if (std::strcmp(argv[i], "--hq") == 0) {
             highQuality = true;
+        } else if (std::strcmp(argv[i], "--exposure-off") == 0) {
+            exposureOff = true;
+        } else if (std::strcmp(argv[i], "--brackets") == 0) {
+            brackets = true;
+        } else if (std::strcmp(argv[i], "--out-f32") == 0 && i + 1 < argc) {
+            f32Path = argv[++i];
+        } else if (std::strcmp(argv[i], "--export-oracle") == 0 && i + 1 < argc) {
+            exportDir = argv[++i];
+        } else if (std::strcmp(argv[i], "--oracle-in") == 0 && i + 1 < argc) {
+            importDir = argv[++i];
+        } else if (std::strcmp(argv[i], "--repeat") == 0 && i + 1 < argc) {
+            repeat = std::atoi(argv[++i]);
         } else if (std::strcmp(argv[i], "--ref") == 0 && i + 1 < argc) {
             refIndex = std::atoi(argv[++i]);
         } else if (std::strcmp(argv[i], "--strength") == 0 && i + 1 < argc) {
@@ -139,6 +186,13 @@ int main(int argc, char** argv) {
             inputs.push_back(argv[i]);
         }
     }
+    std::vector<Frame> frames;
+    int width = 0, height = 0;
+    if (importDir != nullptr && !readExported(importDir, frames, width, height)) {
+        std::fprintf(stderr, "cannot read %s\n", importDir);
+        return 2;
+    }
+    if (importDir != nullptr) inputs.assign(frames.size(), importDir);
     if (inputs.size() < 2 || inputs.size() > 64) {
         std::fprintf(stderr, "need 2..64 input frames, got %zu\n", inputs.size());
         return 2;
@@ -157,11 +211,10 @@ int main(int argc, char** argv) {
     // Docs stay alive until after the write: the output reuses the
     // reference frame's CFA + raw metadata structs.
     std::vector<tinydng_document*> docs(inputs.size(), nullptr);
-    std::vector<Frame> frames(inputs.size());
-    int width = 0, height = 0;
+    if (importDir == nullptr) frames.resize(inputs.size());
     tinydng_cfa cfa0{};
     bool cfa0set = false;
-    for (size_t i = 0; i < inputs.size(); ++i) {
+    for (size_t i = 0; importDir == nullptr && i < inputs.size(); ++i) {
         tinydng_error err{};
         if (tinydng_open_file(tctx, inputs[i], nullptr, &docs[i], &err) != 0 || docs[i] == nullptr) {
             std::fprintf(stderr, "open %s failed: %s\n", inputs[i], err.message);
@@ -198,6 +251,10 @@ int main(int argc, char** argv) {
                          reinterpret_cast<std::uint16_t*>(px.data) + width * height);
         tinydng_pixels_free(tctx, &px);
         for (int k = 0; k < 4; ++k) fr.black[k] = static_cast<float>(info->raw.black_level[k]);
+        if (info->exif.has_iso && info->exif.has_exposure_time && info->exif.exposure_time[1] != 0)
+            fr.isoT = double(info->exif.iso) * info->exif.exposure_time[0] / info->exif.exposure_time[1];
+        if (info->raw.has_as_shot_neutral)
+            for (int k = 0; k < 3; ++k) fr.neutral[k] = info->raw.as_shot_neutral[k];
         fr.white = info->raw.white_level_present ? static_cast<float>(info->raw.white_level[0])
                                                  : 65535.0f;
         std::printf("frame %zu: %s black=[%.2f %.2f %.2f %.2f] white=%.0f\n", i, inputs[i],
@@ -219,11 +276,33 @@ int main(int argc, char** argv) {
         width = cropW;
         height = cropH;
     }
+    if (exportDir != nullptr) {
+        const std::string dir(exportDir);
+        FILE* raw = std::fopen((dir + "/frames.u16").c_str(), "wb");
+        FILE* meta = std::fopen((dir + "/meta.txt").c_str(), "w");
+        if (raw == nullptr || meta == nullptr) {
+            std::fprintf(stderr, "cannot write to %s\n", exportDir);
+            return 2;
+        }
+        std::fprintf(meta, "%d %d %zu\n", width, height, frames.size());
+        for (const auto& fr : frames) {
+            std::fwrite(fr.pixels.data(), 2, fr.pixels.size(), raw);
+            std::fprintf(meta, "%d %d %d %d %d %.12g 0 %.9g %.9g %.9g\n", int(fr.black[0]), int(fr.black[1]),
+                         int(fr.black[2]), int(fr.black[3]), int(fr.white), fr.isoT, fr.neutral[0],
+                         fr.neutral[1], fr.neutral[2]);
+        }
+        std::fclose(raw);
+        std::fclose(meta);
+        return 0;
+    }
     std::printf("geometry %dx%d frames=%zu ref=%d path=%s strength=%.1f tile=%d search=%d\n",
                 width, height, frames.size(), refIndex, highQuality ? "HQ-frequency" : "Fast-spatial",
                 strength, tileSize, searchDistance);
 
     char herrmsg[512] = {};
+#ifdef HDRPLUS_ICD
+    setenv("VK_DRIVER_FILES", HDRPLUS_ICD, 0);
+#endif
     HdrPlusContext* hctx = hdrplus_create(herrmsg, sizeof(herrmsg));
     if (hctx == nullptr) {
         std::fprintf(stderr, "hdrplus_create failed: %s\n", herrmsg);
@@ -273,10 +352,30 @@ int main(int argc, char** argv) {
     params.tile_size = static_cast<uint32_t>(tileSize);
     params.search_distance = static_cast<uint32_t>(searchDistance);
     params.high_quality = highQuality ? 1 : 0;
+    params.exposure_control = exposureOff ? 0 : 1;
+    params.brackets = brackets ? 1 : 0;
+    std::vector<float> isoTime, colors;
+    for (const auto& fr : frames) {
+        isoTime.push_back(static_cast<float>(fr.isoT));
+        for (double c : fr.neutral) colors.push_back(static_cast<float>(c));
+    }
+    params.iso_time = isoTime.data();
+    params.color_factors = colors.data();
     std::vector<float> out(width * height);
-    const int rc = hdrplus_merge(hctx, ptrs.data(), blacks.data(), whites.data(),
-                                 static_cast<int>(frames.size()), width, height, refIndex, nullptr,
-                                 0, &params, out.data(), herrmsg, sizeof(herrmsg));
+    int rc = 0;
+    for (int run = 0; run < repeat && rc == 0; ++run) {
+        const auto t0 = std::chrono::steady_clock::now();
+        rc = hdrplus_merge(hctx, ptrs.data(), blacks.data(), whites.data(),
+                           static_cast<int>(frames.size()), width, height, refIndex,
+                           &params, out.data(), herrmsg, sizeof(herrmsg));
+        std::printf("run %d wall %.1f ms\n", run,
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    }
+    if (rc == 0 && f32Path != nullptr) {
+        FILE* f = std::fopen(f32Path, "wb");
+        if (f == nullptr || std::fwrite(out.data(), 4, out.size(), f) != out.size()) rc = -1;
+        if (f != nullptr) std::fclose(f);
+    }
     if (rc != 0) {
         std::fprintf(stderr, "merge failed: %s\n", herrmsg);
         return 1;
@@ -296,6 +395,8 @@ int main(int argc, char** argv) {
     }
     std::printf("merged: gpu=%.1fms range=[%.4f %.4f] mean=%.4f nonfinite=%ld\n", gpuMs, lo, hi,
                 sum / out.size(), nonFinite);
+
+    if (importDir != nullptr) return nonFinite == 0 ? 0 : 1;
 
     // Write the merged CFA as 16-bit normalized (black 0 / white 65535),
     // inheriting the reference frame's color metadata; merged noise differs

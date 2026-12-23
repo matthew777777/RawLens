@@ -20,70 +20,34 @@ constexpr VkDescriptorType kImg = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
 constexpr VkDescriptorType kBuf = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
 constexpr VkDescriptorType kTex = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 
-// Binding tables transcribed from the vendored GLSL (see host probing in
-// development: every table entry cross-checked against both the shader's
-// `layout(binding = N)` lines and the upstream record() call sites).
-const BindingInfo kPrepare[] = {{0, kImg}, {1, kImg}};
-const BindingInfo kHotPixel[] = {{0, kImg}, {1, kBuf}};
-const BindingInfo kAvgPool[] = {{0, kImg}, {1, kImg}};
-const BindingInfo kBlur[] = {{0, kImg}, {1, kImg}};
-const BindingInfo kUpsampleAlign[] = {{0, kBuf}, {1, kBuf}};
-const BindingInfo kCorrectUpsampling[] = {{0, kImg}, {1, kImg}, {2, kBuf}, {3, kBuf}};
-const BindingInfo kTileDiff[] = {{0, kImg}, {1, kImg}, {2, kBuf}, {3, kBuf}};
-const BindingInfo kBestTile[] = {{0, kBuf}, {1, kBuf}, {2, kBuf}};
-const BindingInfo kWarp[] = {{0, kImg}, {1, kImg}, {2, kBuf}};
-const BindingInfo kColorDiff[] = {{0, kImg}, {1, kImg}, {2, kImg}};
-const BindingInfo kColumnSum[] = {{0, kImg}, {1, kBuf}};
+const BindingInfo kLoad[] = {{0, kBuf}, {1, kImg}};
+const BindingInfo kLevel[] = {{0, kTex}, {1, kImg}};
+const BindingInfo kAlign[] = {{0, kTex}, {1, kTex}, {2, kBuf}, {3, kBuf}};
+const BindingInfo kWarp[] = {{0, kTex}, {1, kImg}, {2, kBuf}};
+const BindingInfo kWarpDiff[] = {{0, kTex}, {1, kImg}, {2, kBuf}, {3, kTex}, {4, kBuf}};
+const BindingInfo kMismatch[] = {{0, kBuf}, {1, kBuf}, {2, kBuf}};
 const BindingInfo kMean[] = {{0, kBuf}, {1, kBuf}};
-const BindingInfo kMergeWeight[] = {{0, kImg}, {1, kImg}, {2, kBuf}, {3, kBuf}};
-const BindingInfo kAccumulate[] = {{0, kImg}, {1, kImg}, {2, kImg}, {3, kImg}};
-const BindingInfo kFinalize[] = {{0, kImg}, {2, kImg}};
-const BindingInfo kToRgba[] = {{0, kImg}, {1, kImg}};
-const BindingInfo kWarpRgba[] = {{0, kImg}, {1, kImg}, {2, kBuf}};
-const BindingInfo kRms[] = {{0, kImg}, {1, kImg}};
-const BindingInfo kMismatch[] = {{0, kImg}, {1, kImg}, {2, kImg}, {3, kImg}};
-const BindingInfo kRegionMean[] = {{0, kImg}, {1, kBuf}};
-const BindingInfo kMismatchNorm[] = {{0, kImg}, {1, kImg}, {2, kBuf}};
-const BindingInfo kForwardDft[] = {{0, kImg}, {1, kImg}};
-const BindingInfo kMerge[] = {
-    {0, kImg}, {1, kImg}, {2, kImg}, {3, kImg}, {4, kImg}, {5, kBuf}, {6, kBuf}};
-const BindingInfo kDeconvolute[] = {{0, kImg}, {1, kImg}};
-const BindingInfo kBackwardDft[] = {{0, kImg}, {1, kImg}};
-const BindingInfo kBorder[] = {{0, kImg}, {1, kImg}};
-const BindingInfo kFreqAccumulate[] = {{0, kImg}, {1, kImg}};
-const BindingInfo kShiftTable[] = {{0, kBuf}};
-const BindingInfo kBlur16[] = {{0, kTex}, {1, kImg}};
-const BindingInfo kMerge2[] = {
-    {0, kTex}, {1, kTex}, {2, kImg}, {3, kTex}, {4, kTex}, {5, kTex}, {6, kBuf}};
-const BindingInfo kWarpRgbaRaw[] = {{0, kTex}, {1, kImg}, {2, kBuf}};
-const BindingInfo kForwardDft2[] = {{0, kTex}, {1, kImg}};
-const BindingInfo kMismatch2[] = {{0, kTex}, {1, kTex}, {2, kTex}, {3, kImg}};
-const BindingInfo kTexAlign[] = {{0, kTex}, {1, kTex}, {2, kBuf}, {3, kBuf}};
+const BindingInfo kRef[] = {{0, kTex}, {1, kImg}, {2, kBuf}, {3, kBuf}};
+const BindingInfo kMerge[] = {{0, kTex}, {1, kTex}, {2, kImg}, {3, kBuf}, {4, kBuf},
+                              {5, kBuf}, {6, kBuf}, {7, kBuf}};
+const BindingInfo kFinish[] = {{0, kImg}, {1, kTex}, {2, kImg}, {3, kBuf}};
+const BindingInfo kBlurRef[] = {{0, kTex}, {1, kImg}, {2, kBuf}};
+const BindingInfo kBlurWeight[] = {{0, kTex}, {1, kTex}, {2, kImg}, {3, kBuf}, {4, kBuf}};
+const BindingInfo kAccum[] = {{0, kTex}, {1, kTex}, {2, kTex}, {3, kImg}};
+const BindingInfo kOutput[] = {{0, kImg}, {1, kBuf}};
 
 #define LAYOUT(name) \
     { k##name, static_cast<std::uint32_t>(sizeof(k##name) / sizeof(k##name[0])) }
 
 const char* kAssetNames[kShaderCount] = {
-    "hdrp_prepare", "hdrp_hot_pixel", "hdrp_avg_pool", "hdrp_blur", "hdrp_upsample_align",
-    "hdrp_correct_upsampling", "hdrp_tile_diff", "hdrp_best_tile", "hdrp_warp", "hdrp_color_diff",
-    "hdrp_column_sum", "hdrp_mean", "hdrp_merge_weight", "hdrp_accumulate", "hdrp_finalize",
-    "hdrq_to_rgba", "hdrq_warp_rgba", "hdrq_rms", "hdrq_mismatch", "hdrq_region_mean",
-    "hdrq_mismatch_norm", "hdrq_forward_dft", "hdrq_merge", "hdrq_deconvolute", "hdrq_backward_dft",
-    "hdrq_border", "hdrq_accumulate", "hdrq_shift_table", "hdrp_blur16",
-    "hdrp_correct_upsampling2", "hdrp_tile_diff2", "hdrq_merge2", "hdrq_warp_rgba_raw", "hdrq_warp_rgba2", "hdrq_region_mean2", "hdrq_forward_dft2", "hdrq_mismatch2",
-    "hdrq_forward_dft2_h",
-};
+    "hp_load",     "hp_hot",   "hp_level0", "hp_down",     "hp_align",       "hp_align_ev",
+    "hp_warp",     "hp_warp_diff", "hp_mismatch", "hp_mean", "hp_ref",       "hp_merge",
+    "hp_merge_ev", "hp_finish", "hp_blur_ref", "hp_blur_weight", "hp_accum", "hp_output"};
 
 const ProgramLayout kLayouts[kShaderCount] = {
-    LAYOUT(Prepare), LAYOUT(HotPixel), LAYOUT(AvgPool), LAYOUT(Blur), LAYOUT(UpsampleAlign),
-    LAYOUT(CorrectUpsampling), LAYOUT(TileDiff), LAYOUT(BestTile), LAYOUT(Warp), LAYOUT(ColorDiff),
-    LAYOUT(ColumnSum), LAYOUT(Mean), LAYOUT(MergeWeight), LAYOUT(Accumulate), LAYOUT(Finalize),
-    LAYOUT(ToRgba), LAYOUT(WarpRgba), LAYOUT(Rms), LAYOUT(Mismatch), LAYOUT(RegionMean),
-    LAYOUT(MismatchNorm), LAYOUT(ForwardDft), LAYOUT(Merge), LAYOUT(Deconvolute), LAYOUT(BackwardDft),
-    LAYOUT(Border), LAYOUT(FreqAccumulate), LAYOUT(ShiftTable), LAYOUT(Blur16),
-    LAYOUT(TexAlign), LAYOUT(TexAlign), LAYOUT(Merge2), LAYOUT(WarpRgbaRaw), LAYOUT(WarpRgbaRaw), LAYOUT(RegionMean), LAYOUT(ForwardDft2), LAYOUT(Mismatch2),
-    LAYOUT(ForwardDft2),
-};
+    LAYOUT(Load),  LAYOUT(Load),     LAYOUT(Level),    LAYOUT(Level),      LAYOUT(Align), LAYOUT(Align),
+    LAYOUT(Warp),  LAYOUT(WarpDiff), LAYOUT(Mismatch), LAYOUT(Mean),       LAYOUT(Ref),   LAYOUT(Merge),
+    LAYOUT(Merge), LAYOUT(Finish),   LAYOUT(BlurRef),  LAYOUT(BlurWeight), LAYOUT(Accum), LAYOUT(Output)};
 
 bool find_memory_type(VkPhysicalDevice physical, std::uint32_t bits, VkMemoryPropertyFlags want,
                       std::uint32_t* index) {
@@ -114,7 +78,11 @@ void arena_note_free(VkDeviceSize bytes) noexcept { gArenaLive.fetch_sub(bytes);
 void arena_reset_peak() noexcept { gArenaPeak.store(gArenaLive.load()); }
 VkDeviceSize arena_peak_bytes() noexcept { return gArenaPeak.load(); }
 
-const char* shader_asset_name(Shader s) { return kAssetNames[static_cast<std::uint32_t>(s)]; }
+const char* shader_asset_name(Shader s, bool halfLevels) {
+    if (halfLevels && s == Shader::Level0) return "hp_level0_h";
+    if (halfLevels && s == Shader::Down) return "hp_down_h";
+    return kAssetNames[static_cast<std::uint32_t>(s)];
+}
 
 const ProgramLayout& shader_layout(Shader s) { return kLayouts[static_cast<std::uint32_t>(s)]; }
 
@@ -128,8 +96,7 @@ GpuImage* RunArena::image(VkFormat format, std::uint32_t w, std::uint32_t h, std
     ci.arrayLayers = 1;
     ci.samples = VK_SAMPLE_COUNT_1_BIT;
     ci.tiling = VK_IMAGE_TILING_OPTIMAL;
-    ci.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-               VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    ci.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     GpuImage img;
     img.format = format;
@@ -179,8 +146,7 @@ GpuBuffer* RunArena::buffer(VkDeviceSize bytes, std::string& err) {
     VkBufferCreateInfo ci{};
     ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     ci.size = bytes ? bytes : 1;
-    ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
-               VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     GpuBuffer buf;
     buf.bytes = ci.size;
     if (vkCreateBuffer(device_, &ci, nullptr, &buf.buffer) != VK_SUCCESS) {
@@ -215,7 +181,7 @@ GpuBuffer* RunArena::staging(VkDeviceSize bytes, std::string& err) {
     VkBufferCreateInfo ci{};
     ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     ci.size = bytes ? bytes : 1;
-    ci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     GpuBuffer buf;
     buf.bytes = ci.size;
     if (vkCreateBuffer(device_, &ci, nullptr, &buf.buffer) != VK_SUCCESS) {
@@ -227,7 +193,9 @@ GpuBuffer* RunArena::staging(VkDeviceSize bytes, std::string& err) {
     std::uint32_t type = 0;
     const VkMemoryPropertyFlags want =
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    if (!find_memory_type(physical_, req.memoryTypeBits, want, &type)) {
+    // Cached first: reading the merged output from uncached memory is an order of magnitude slower on phones.
+    if (!find_memory_type(physical_, req.memoryTypeBits, want | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, &type) &&
+        !find_memory_type(physical_, req.memoryTypeBits, want, &type)) {
         err = "hdrplus: no host-visible memory type for staging";
         vkDestroyBuffer(device_, buf.buffer, nullptr);
         return nullptr;
@@ -262,8 +230,7 @@ void RunArena::transition_all_to_general(VkCommandBuffer cmd) {
         VkImageMemoryBarrier b{};
         b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
         b.srcAccessMask = 0;
-        b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
-                          VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+        b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
         b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
         b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -273,7 +240,7 @@ void RunArena::transition_all_to_general(VkCommandBuffer cmd) {
         barriers.push_back(b);
     }
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0,
                          nullptr, 0, nullptr, static_cast<std::uint32_t>(barriers.size()),
                          barriers.data());
 }
@@ -297,14 +264,13 @@ void RunArena::reset() noexcept {
 }
 
 bool RunDescriptors::init(std::string& err) {
-    // One set per dispatch; the frequency path records ~4.5k dispatches for
-    // a 30-frame burst, so size generously (pool entries are just caps).
-    VkDescriptorPoolSize sizes[3] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 65536},
+    // One set per dispatch: HQ records ~20 per companion and pass, 64 frames at most.
+    VkDescriptorPoolSize sizes[3] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 8192},
                                      {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 32768},
                                      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16384}};
     VkDescriptorPoolCreateInfo ci{};
     ci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    ci.maxSets = 16384;
+    ci.maxSets = 8192;
     ci.poolSizeCount = 3;
     ci.pPoolSizes = sizes;
     if (vkCreateDescriptorPool(device_, &ci, nullptr, &pool_) != VK_SUCCESS) {
@@ -449,7 +415,7 @@ extern "C" {
 int hdrplus_shader_count(void) { return static_cast<int>(rawlens::hdrplus::kShaderCount); }
 
 const char* hdrplus_shader_name(int i) {
-    if (i < 0 || i >= 28) return nullptr;
+    if (i < 0 || i >= hdrplus_shader_count()) return nullptr;
     return rawlens::hdrplus::shader_asset_name(static_cast<rawlens::hdrplus::Shader>(i));
 }
 
@@ -528,7 +494,13 @@ HdrPlusContext* hdrplus_create(char* errmsg, size_t errmsg_len) {
     dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
-    // No extra features: R16UI/R32F/RGBA32F/RGBA16F storage images are core.
+    // R16F storage images need the extended-format feature; without it the pyramid levels are R32F.
+    VkPhysicalDeviceFeatures have{}, want{};
+    vkGetPhysicalDeviceFeatures(chosen, &have);
+    ctx->half_levels = have.shaderStorageImageExtendedFormats == VK_TRUE;
+    want.shaderStorageImageExtendedFormats = have.shaderStorageImageExtendedFormats;
+    dci.pEnabledFeatures = &want;
+    ctx->storage_range = props.limits.maxStorageBufferRange;
     if (vkCreateDevice(chosen, &dci, nullptr, &ctx->device) != VK_SUCCESS) {
         vkDestroyInstance(ctx->instance, nullptr);
         delete ctx;
@@ -556,7 +528,7 @@ int hdrplus_load_shaders(HdrPlusContext* ctx, void* assetMgr, char* errmsg, size
         set_err(errmsg, errmsg_len, "hdrplus: null context");
         return -1;
     }
-#ifdef __ANDROID__
+#ifdef HDRPLUS_ASSET_MANAGER
     AAssetManager* mgr = static_cast<AAssetManager*>(assetMgr);
     if (mgr == nullptr) {
         set_err(errmsg, errmsg_len, "hdrplus: null asset manager");
@@ -585,9 +557,9 @@ int hdrplus_load_shaders(HdrPlusContext* ctx, void* assetMgr, char* errmsg, size
         }
     }
     for (std::uint32_t i = 0; i < rawlens::hdrplus::kShaderCount; ++i) {
-        const char* name = rawlens::hdrplus::shader_asset_name(static_cast<rawlens::hdrplus::Shader>(i));
+        const char* name = rawlens::hdrplus::shader_asset_name(static_cast<rawlens::hdrplus::Shader>(i), ctx->half_levels);
         std::string path = std::string("spirv/hdrplus/") + name + ".spv";
-#ifdef __ANDROID__
+#ifdef HDRPLUS_ASSET_MANAGER
         AAsset* asset = AAssetManager_open(mgr, path.c_str(), AASSET_MODE_BUFFER);
         if (asset == nullptr) {
             set_err(errmsg, errmsg_len, "hdrplus: missing asset " + path);
@@ -611,7 +583,7 @@ int hdrplus_load_shaders(HdrPlusContext* ctx, void* assetMgr, char* errmsg, size
         const auto* bytes = words.data();
 #endif
         bool ok = bytes != nullptr && size >= 4 && size % 4 == 0;
-#ifdef __ANDROID__
+#ifdef HDRPLUS_ASSET_MANAGER
         (void)0;
 #else
         ok = ok && got == static_cast<size_t>(size);
@@ -624,7 +596,7 @@ int hdrplus_load_shaders(HdrPlusContext* ctx, void* assetMgr, char* errmsg, size
             mci.pCode = bytes;
             ok = vkCreateShaderModule(ctx->device, &mci, nullptr, &module) == VK_SUCCESS;
         }
-#ifdef __ANDROID__
+#ifdef HDRPLUS_ASSET_MANAGER
         AAsset_close(asset);
 #endif
         if (!ok) {
