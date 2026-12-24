@@ -75,3 +75,10 @@ output/
 # JVM crash logs and APK signature sidecars
 hs_err_pid*.log
 *.apk.idsig
+
+# Research notes, training runs and generated benchmark data stay local
+/research_notes/
+/python/lkr/v2/runs/
+/python/lkr/v2/fixtures/*.npz
+/tools/merge/cssr/python/p0/out/
+/2026-*.txt
