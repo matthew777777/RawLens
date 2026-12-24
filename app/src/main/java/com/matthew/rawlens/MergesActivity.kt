@@ -172,7 +172,7 @@ class MergesActivity : Activity() {
         controls.addView(selectionLine)
         controls.addView(title("Method"))
         val methodRow = LinearLayout(this)
-        methodMfsr = optionButton("MFSR").also { button ->
+        methodMfsr = optionButton(MfsrSettings.SHORT_NAME).also { button ->
             button.setOnClickListener { setMethod(BurstMergeRunner.Method.MFSR) }
             methodRow.addView(button, rowParams())
         }
@@ -180,7 +180,7 @@ class MergesActivity : Activity() {
             button.setOnClickListener { setMethod(BurstMergeRunner.Method.HDRPLUS) }
             methodRow.addView(button, rowParams())
         }
-        methodLkr = optionButton("LK-R").also { button ->
+        methodLkr = optionButton("LK-R v2").also { button ->
             button.setOnClickListener { setMethod(BurstMergeRunner.Method.LKR) }
             methodRow.addView(button, rowParams())
         }
@@ -511,11 +511,8 @@ class MergesActivity : Activity() {
             .putString(MainActivity.KEY_DEVELOPED_FORMAT, developedFormat.name)
             .putString(KEY_MERGE_LKR_ZOOM, lkrZoom.name)
             .putString(KEY_EXPORT_ROTATION, exportRotation.name)
-            .putBoolean("mfsr_s3", tuningMfsr.s3)
-            .putBoolean("mfsr_zipper_fix", tuningMfsr.zipperFix)
-            .putBoolean(MfsrSettings.KEY_RT_SHARPEN, tuningMfsr.rtSharpen)
-            .putBoolean(MfsrSettings.KEY_EXPERIMENTAL_TWO_BAND, tuningMfsr.twoBand)
-            .putBoolean("mfsr_learned_noise", tuningMfsr.learnedNoise)
+            .putString("mfsrv2_output", tuningMfsr.mfsrv2Output.name)
+            .putBoolean("mfsr_full_res", tuningMfsr.mfsrFullRes)
             .putBoolean("lkr_dct_prior", tuningMfsr.lkrDctPrior)
             .putBoolean("hdr_plus_scene_auto_migrated", true)
             .putBoolean("hdr_plus_auto_quality", tuningHdr.autoQuality)
@@ -560,7 +557,7 @@ class MergesActivity : Activity() {
                     clipData = android.content.ClipData.newRawUri(name, uri)
                     addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
-                startActivity(android.content.Intent.createChooser(send, "Share burst file"))
+                startActivity(android.content.Intent.createChooser(send, Localization.text("Share burst file")))
             } catch (failure: Exception) {
                 statusLine.text = failure.message ?: "Could not share burst"
             }
@@ -768,7 +765,7 @@ class MergesActivity : Activity() {
                     update()
                 }
                 setOnLongClickListener {
-                    android.widget.Toast.makeText(this@MergesActivity, labels[index], android.widget.Toast.LENGTH_LONG).show()
+                    android.widget.Toast.makeText(this@MergesActivity, Localization.text(labels[index]), android.widget.Toast.LENGTH_LONG).show()
                     true
                 }
             }
@@ -818,10 +815,10 @@ class MergesActivity : Activity() {
         }
         when (method) {
             BurstMergeRunner.Method.MFSR -> {
-                toggle("Artefact rejection", tuningMfsr.s3) { tuningMfsr = tuningMfsr.copy(s3 = it) }
-                toggle("Colour zipper correction", tuningMfsr.zipperFix) { tuningMfsr = tuningMfsr.copy(zipperFix = it) }
-                toggle("RT capture sharpening", tuningMfsr.rtSharpen) { tuningMfsr = tuningMfsr.copy(rtSharpen = it) }
-                toggle("Learned noise model", tuningMfsr.learnedNoise) { tuningMfsr = tuningMfsr.copy(learnedNoise = it) }
+                toggle("2× super-resolution", tuningMfsr.mfsrFullRes) { tuningMfsr = tuningMfsr.copy(mfsrFullRes = it) }
+                toggle("Checker guard", tuningMfsr.mfsrv2Output != Mfsrv2Output.RGB) {
+                    tuningMfsr = tuningMfsr.copy(mfsrv2Output = if (it) Mfsrv2Output.AUTO else Mfsrv2Output.RGB)
+                }
             }
             BurstMergeRunner.Method.LKR -> {
                 content.addView(desc("Crop zoom is set on the merge setup card. Output keeps the sensor resolution."))
@@ -836,9 +833,9 @@ class MergesActivity : Activity() {
     }
 
     private fun methodLabel() = when (method) {
-        BurstMergeRunner.Method.MFSR -> "MFSR"
+        BurstMergeRunner.Method.MFSR -> MfsrSettings.SHORT_NAME
         BurstMergeRunner.Method.HDRPLUS -> "HDR+"
-        BurstMergeRunner.Method.LKR -> "LK-R"
+        BurstMergeRunner.Method.LKR -> "LK-R v2"
     }
 
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -956,7 +953,7 @@ class MergesActivity : Activity() {
         controls.alpha = if (hasSelection) 1f else .5f
         selectionLine.text = selected?.name ?: selectedPublished?.displayName ?: "Select a burst to configure its merge"
         methodHint.text = when (method) {
-            BurstMergeRunner.Method.MFSR -> "Fine detail with adaptive reconstruction."
+            BurstMergeRunner.Method.MFSR -> "Fine detail with a guard against false patterns."
             BurstMergeRunner.Method.HDRPLUS -> "Noise reduction with motion-aware alignment."
             BurstMergeRunner.Method.LKR -> "Iterative reconstruction with optional crop zoom."
         }
@@ -1099,9 +1096,9 @@ class MergesActivity : Activity() {
                     progressLine.text = "Done • ${result.outputs.size} output${if (result.outputs.size == 1) "" else "s"}"
                     statusLine.text =
                         "${when (method) {
-                            BurstMergeRunner.Method.MFSR -> "MFSR"
+                            BurstMergeRunner.Method.MFSR -> MfsrSettings.SHORT_NAME
                             BurstMergeRunner.Method.HDRPLUS -> "HDR+"
-                            BurstMergeRunner.Method.LKR -> "LK-R"
+                            BurstMergeRunner.Method.LKR -> "LK-R v2"
                         }} " +
                             "×${result.keptFrames}/${result.pooledFrames} • " +
                             "${result.width}×${result.height} • " +

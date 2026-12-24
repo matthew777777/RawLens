@@ -23,13 +23,13 @@ internal object MergeScreenSettings {
         displayP3 = prefs.getBoolean(MainActivity.KEY_JPEG_DISPLAY_P3, false),
         localHighlightCompression = prefs.getBoolean(MainActivity.KEY_JPEG_LOCAL_HIGHLIGHTS, false),
         clippingProtection = prefs.getBoolean(MainActivity.KEY_JPEG_CLIPPING_PROTECTION, false),
+        localToneMapping = prefs.getBoolean(MainActivity.KEY_JPEG_LOCAL_TONE_MAPPING, true),
         jpegQuality = prefs.getInt(MainActivity.KEY_JPEG_QUALITY, 100),
         chromaSubsampling = JpegChromaSubsampling.fromPreference(
             prefs.getString(MainActivity.KEY_JPEG_CHROMA_SUBSAMPLING, null)
         ),
-        demosaic = JpegDemosaic.fromPreference(
-            prefs.getString(MainActivity.KEY_JPEG_DEMOSAIC, null)
-        ),
+        demosaic = JpegDemosaic.load(prefs),
+        quadDirect = prefs.getBoolean(MainActivity.KEY_JPEG_QUAD_DIRECT, false),
         chromaCleanup = ChromaCleanup.read(prefs),
         toneMapper = PhotoToneMapper.fromPreference(prefs.getString(PhotoToneMapper.PREFERENCE_KEY, null)),
         agxPurityBoost = prefs.getFloat(MainActivity.KEY_JPEG_AGX_PURITY, 1f),

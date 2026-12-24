@@ -58,6 +58,8 @@ class MainActivity : Activity() {
     internal lateinit var controller: RawCameraController
     private lateinit var status: TextView
     private lateinit var statusPill: CaptureStatusPill
+    private val mergeProgress by lazy { newMergeProgress() }
+    private val mergeRing by lazy { attachMergeRing(mergeProgress) }
 
     internal lateinit var isoControl: RotatingTextView
     internal lateinit var shutterControl: RotatingTextView
@@ -647,9 +649,10 @@ class MainActivity : Activity() {
                 rawZslStatus = zslStatus
                 runOnUiThread {
                     // A merge's end message is dropped when the camera restarts (lens switch) as it finishes:
-                    // the controller's own count is the truth for the pill.
-                    if (zslStatus.mergesInFlight == 0 && ::statusPill.isInitialized && statusPill.mergeRunning) {
-                        statusPill.clearMerges()
+                    // the controller's own count is the truth for the ring.
+                    if (zslStatus.mergesInFlight == 0) {
+                        mergeProgress.onNoneLeft(SystemClock.uptimeMillis())
+                        if (::statusPill.isInitialized) mergeRing.refresh()
                     }
                     refreshZslPill()
                     refreshCaptureFormatControl()
@@ -2272,7 +2275,11 @@ class MainActivity : Activity() {
     internal fun setStatus(message: String) {
         if (::status.isInitialized) status.text = StatusText.compact(message)
         if (::statusPill.isInitialized) {
-            statusPill.post(StatusText.compact(message, StatusText.PILL_MAX_LEN))
+            val frames = lensPreferences().getInt(KEY_RAW_ZSL_FRAME_COUNT, DEFAULT_RAW_ZSL_FRAME_COUNT)
+            val mergeStarts = mergeProgress.onStatus(message, SystemClock.uptimeMillis(),
+                captureFormat.includesJpeg, mergeSettingsKey(frames, captureFormat.includesJpeg))
+            mergeRing.refresh()
+            if (!mergeStarts) statusPill.post(StatusText.compact(message, StatusText.PILL_MAX_LEN))
             statusPill.contentDescription = message
         }
         maybeAskOnFirstUse(message)
