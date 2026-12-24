@@ -554,6 +554,34 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     private val aces2 = Aces2Gl()
     /** Baked JPEG-preview tone pipeline (one LUT fetch per pixel for every tone mapper). */
     private val toneLutGl = VfToneLutGl(context.cacheDir)
+
+    // Local tone mapping, shared with the saved photo ([GlesLtm], [Ltm]): the display program draws
+    // the scene-linear frame into a small RGBA16F target (u_jpeg 2), the grid is reduced and solved
+    // there, and the display pass applies the gain. The shadow noise comes from the RAW plane
+    // (camera thread), the night from the preview meter: both as the saved photo measures them.
+    @Volatile private var ltmEnabled = false
+    @Volatile private var ltmMapper: PhotoToneMapper? = null
+    /** The mapper's own Highlights, Shadows and Clarity, the same ones the saved photo uses ([GlesLtm.photoSettings]). */
+    @Volatile private var ltmSettings = LtmSettings()
+    @Volatile private var ltmWindow: Ltm.Window? = null
+    @Volatile private var ltmNoise = Float.NaN
+    @Volatile private var ltmNight = 0f
+    private val ltmScene = DoubleArray(1)
+    private var lastLtmNoiseMs = 0L
+    // GL worker only.
+    private var ltm: GlesLtm? = null
+    private var ltmSupported = false
+    private var ltmFailed = false
+    private var ltmSeeded = false
+    private var ltmSolved: LtmSettings? = null
+    private var ltmFbo = 0
+    private var ltmTarget = 0
+    private var ltmTargetW = 0
+    private var ltmTargetH = 0
+    private var ltmLoc = -1
+    private var gpuLtmLoc = -1
+    /** The draw being set up has the JPEG (tone LUT) branch on. */
+    private var jpegBound = false
     private val photoLutGl = PhotoLutGl()
     @Volatile private var previewPhotoLut: PhotoLutLook? = null
     @Volatile private var wbOverrideNeutral: DoubleArray? = null
@@ -825,6 +853,12 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     }
 
     /** Latest sampled sizes, frame rate and render cost for the debug overlay. */
+    override fun ltmLive(): LtmLive? {
+        val mapper = ltmMapper
+        if (!ltmEnabled || !renderJpeg || mapper == null) return null
+        return LtmLive(mapper, ltmSettings, ltmNight, ltmNoise, LtmLive.luma(smoothCamToAces, previewExposureEv))
+    }
+
     override fun snapshot(): RawVfStats {
         val now = SystemClock.elapsedRealtime()
         val limit = max(2000L, expectedIntervalMs * 3)
@@ -948,7 +982,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         highlightShoulder = resolved.highlightShoulder
         toneLook = ToneLook.values(resolved)
         previewPhotoLut = resolved.photoLut
-        toneLutGl.request(resolved.copy(photoLut = null))
+        toneLutGl.request(VfToneLutGl.toneOnly(resolved))
         shadowLift = resolved.shadowLift
         highlightRecovery = resolved.highlightRecovery
         // Single source of truth with the save-path meter: the broad guard is
@@ -961,6 +995,18 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         previewNightLook = meterTuning.nightLook
         previewCenterWeight = meterTuning.centerWeight
         previewP3 = resolved.displayP3
+        ltmSettings = GlesLtm.photoSettings(resolved)
+        ltmEnabled = resolved.localToneMapping
+        val mapper = resolved.toneMapper
+        if (resolved.localToneMapping && ltmMapper != mapper) {
+            ltmMapper = mapper
+            ltmWindow = null
+            LTM_WINDOW_EXECUTOR.execute {
+                Ltm.window(mapper).let { if (ltmMapper == mapper) ltmWindow = it }
+                // The look panel switches mappers live: have the others ready (each is cached).
+                PhotoToneMapper.entries.forEach { Ltm.window(it) }
+            }
+        }
     }
 
     override fun setMeteringFocus(x: Float?, y: Float?) {
@@ -1615,8 +1661,9 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         val correction = VfGpuImport.estimatePreviewCorrectionEv(
             buffer, rowStride, pixelStride,
             left, top, width, height, step, levels, white, previewEvWorkspace,
-            lens = lens.model, pattern = lens.pattern, tuning = tuning, ev100 = ev100
+            lens = lens.model, pattern = lens.pattern, tuning = tuning, ev100 = ev100, sceneOut = ltmScene
         )
+        if (ltmEnabled) updateLtmInputs(buffer, rowStride, pixelStride, left, top, width, height, step, levels, white, channels, now)
         if (!correction.isFinite()) return
         val applied = (correction * strength).toFloat().coerceIn(-MAX_PREVIEW_EV, MAX_PREVIEW_EV)
         targetPreviewEv = applied
@@ -1625,6 +1672,154 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             previewEvSeeded = true
             previewExposureEv = applied
         }
+    }
+
+    /** Camera thread, at the preview meter's pace: LTM night now, LTM shadow noise every second. */
+    private fun updateLtmInputs(
+        buffer: ByteBuffer, rowStride: Int, pixelStride: Int, left: Int, top: Int, width: Int, height: Int, step: Int,
+        levels: FloatArray, white: Float, channels: IntArray?, now: Long
+    ) {
+        ltmNight = Ltm.night(ltmScene[0], previewNightLook.toFloat())
+        if (channels == null || now - lastLtmNoiseMs < LTM_NOISE_INTERVAL_MS) return
+        lastLtmNoiseMs = now
+        val luma = LtmLive.luma(smoothCamToAces, previewExposureEv)
+        if (luma.all { it == 0f }) return
+        val noise = runCatching {
+            VfGpuImport.estimateLtmNoise(buffer, rowStride, pixelStride, left, top, width, height, step,
+                levels, white, channels, luma)
+        }.getOrDefault(Float.NaN)
+        if (noise.isFinite()) ltmNoise = if (ltmNoise.isFinite()) ltmNoise + (noise - ltmNoise) * 0.5f else noise
+    }
+
+    /**
+     * GL worker, right before the display draw of [prog] (uniforms and quad already set): the
+     * scene-linear pre-pass, reduce and solve, then the display pass with the gain. Any failure
+     * turns LTM off for this GL session and leaves the draw as it was.
+     */
+    private fun ltmPrepass(prog: Int, jpegLoc: Int, flagLoc: Int, positionLoc: Int, uvLoc: Int,
+                           frameW: Int, frameH: Int, restoreQuad: () -> Unit) {
+        if (flagLoc < 0) return
+        val window = ltmWindow
+        if (!ltmEnabled || !jpegBound || !ltmSupported || ltmFailed || window == null || ltmMapper == null) {
+            glUniform1i(flagLoc, 0)
+            ltmSeeded = false
+            return
+        }
+        val viewport = IntArray(4)
+        try {
+            ensureLtmTarget(frameW, frameH)
+            glGetIntegerv(GL_VIEWPORT, viewport, 0)
+            glBindFramebuffer(GL_FRAMEBUFFER, ltmFbo)
+            glViewport(0, 0, ltmTargetW, ltmTargetH)
+            glUniform1i(jpegLoc, 2)
+            glUniform1i(flagLoc, 0)
+            // Target row y must hold frame v = (y + 0.5) / h: the grid stores row r from target rows
+            // r * cell and the display pass reads it back at frame v. Rotation 0 puts v = 1 on the
+            // bottom vertex (target row 0) and mirrors the whole field; 180 + mirror = (u, 1 - v).
+            bindQuadAttribs(positionLoc, uvLoc, 180, true, warp = false)
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
+            glBindFramebuffer(GL_FRAMEBUFFER, 0)
+            glViewport(viewport[0], viewport[1], viewport[2], viewport[3])
+            val engine = ltm ?: GlesLtm(GlesLtm.load(context.assets)).also { ltm = it }
+            engine.prepare(ltmTargetW, ltmTargetH)
+            engine.reduce(ltmTarget)
+            // Ease scene changes; a slider the user moves shows at once.
+            val look = ltmSettings
+            engine.solve(window, look, ltmNight,
+                noise = ltmNoise, blend = if (ltmSeeded && look == ltmSolved) LTM_CURVE_BLEND else 1f)
+            ltmSolved = look
+            ltmSeeded = true
+            glUseProgram(prog)
+            glUniform1i(jpegLoc, 1)
+            engine.bindApply(prog, GlesLtm.AB_UNIT, GlesLtm.CURVE_UNIT)
+            // The grid spans the whole frame: the display pass passes frame uv.
+            glUniform2f(glGetUniformLocation(prog, "u_ltm_scale"), 1f, 1f)
+            glUniform1i(flagLoc, 1)
+        } catch (failure: Exception) {
+            ltmFailed = true
+            Log.w("RawViewfinder", "VF local tone mapping failed; off for this session", failure)
+            glBindFramebuffer(GL_FRAMEBUFFER, 0)
+            if (viewport[2] > 0) glViewport(viewport[0], viewport[1], viewport[2], viewport[3])
+            glUseProgram(prog)
+            glUniform1i(jpegLoc, 1)
+            glUniform1i(flagLoc, 0)
+        }
+        restoreQuad()
+    }
+
+    /** Scene-linear target: long edge [LTM_TARGET_EDGE], 4 px per grid cell, frame aspect. */
+    private fun ensureLtmTarget(frameW: Int, frameH: Int) {
+        val long = maxOf(frameW, frameH).coerceAtLeast(1)
+        fun edge(v: Int) = (Math.round(LTM_TARGET_EDGE.toFloat() * v / long / 4f) * 4).coerceAtLeast(16)
+        val w = edge(frameW)
+        val h = edge(frameH)
+        if (w == ltmTargetW && h == ltmTargetH && ltmFbo != 0) return
+        releaseLtmTarget()
+        val ids = IntArray(1)
+        glGenTextures(1, ids, 0); ltmTarget = ids[0]
+        // Spare unit, unbound after: the target never sits on a sampler unit (feedback loop).
+        glActiveTexture(GL_TEXTURE0 + GlesLtm.SCRATCH_UNIT)
+        glBindTexture(GL_TEXTURE_2D, ltmTarget)
+        GLES30.glTexStorage2D(GL_TEXTURE_2D, 1, GLES30.GL_RGBA16F, w, h)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST)
+        glBindTexture(GL_TEXTURE_2D, 0)
+        glActiveTexture(GL_TEXTURE0)
+        glGenFramebuffers(1, ids, 0); ltmFbo = ids[0]
+        glBindFramebuffer(GL_FRAMEBUFFER, ltmFbo)
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, ltmTarget, 0)
+        val status = glCheckFramebufferStatus(GL_FRAMEBUFFER)
+        glBindFramebuffer(GL_FRAMEBUFFER, 0)
+        glActiveTexture(GL_TEXTURE0)
+        check(status == GL_FRAMEBUFFER_COMPLETE) { "LTM target incomplete 0x${status.toString(16)}" }
+        ltmTargetW = w
+        ltmTargetH = h
+    }
+
+    private fun releaseLtmTarget() {
+        if (ltmFbo != 0) glDeleteFramebuffers(1, intArrayOf(ltmFbo), 0)
+        if (ltmTarget != 0) glDeleteTextures(1, intArrayOf(ltmTarget), 0)
+        ltmFbo = 0; ltmTarget = 0; ltmTargetW = 0; ltmTargetH = 0
+    }
+
+    /** ES 3.1 compute and a renderable half-float target. */
+    private fun ltmCapable(): Boolean {
+        val version = glGetString(GL_VERSION) ?: return false
+        val m = Regex("OpenGL ES (\\d+)\\.(\\d+)").find(version) ?: return false
+        val major = m.groupValues[1].toInt(); val minor = m.groupValues[2].toInt()
+        if (major < 3 || (major == 3 && minor < 1)) return false
+        if (major == 3 && minor >= 2) return true
+        val ext = glGetString(GL_EXTENSIONS) ?: return false
+        return "GL_EXT_color_buffer_half_float" in ext || "GL_EXT_color_buffer_float" in ext
+    }
+
+    private var videoCcmFor: CameraCharacteristics? = null
+    private var videoStaticCcm: FloatArray? = null
+    private var videoLiveCcmRejected = false
+
+    /**
+     * The matrix a take would use ([EncodedVideoRecorder] takeCcm): the HAL's while it keeps white
+     * white, else the calibrated one. Without it a phone whose HAL reports none would show the
+     * video look through an identity matrix. Camera thread only.
+     */
+    private fun repairVideoMatrix(c: CameraCharacteristics, result: CaptureResult?, out: FrameState) {
+        if (videoCcmFor !== c) {
+            videoCcmFor = c
+            videoLiveCcmRejected = false
+            videoStaticCcm = EncodedVideoColor.readForwardPair(c)?.let {
+                EncodedVideoColor.staticCcm(it.fm1, it.fm2, it.illuminant1, it.illuminant2)
+            }
+        }
+        val live = FloatArray(9) { out.matrix[it % 3 * 3 + it / 3] } // column-major to row-major
+        if (result?.get(CaptureResult.COLOR_CORRECTION_TRANSFORM) != null && !videoLiveCcmRejected) {
+            val gains = floatArrayOf(out.gains[0], (out.gains[1] + out.gains[2]) / 2f, out.gains[3])
+            val neutral = result.get(CaptureResult.SENSOR_NEUTRAL_COLOR_POINT)
+                ?.let { n -> FloatArray(n.size) { n[it].toFloat() } }
+            if (EncodedVideoColor.liveCcmUsable(live, gains, neutral)) return
+            videoLiveCcmRejected = true
+        }
+        val ccm = videoStaticCcm ?: EncodedVideoColor.whitePreserving(live) ?: return
+        for (row in 0..2) for (col in 0..2) out.matrix[col * 3 + row] = ccm[row * 3 + col]
     }
 
     /** Shared WYSIWYG snapshot: identical gains/matrix/JPEG/AgX for both paths. */
@@ -2047,7 +2242,10 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             }
             applyCpuTonemap(frame, frame.width, frame.height)
             bindQuadAttribs(positionLoc, uvLoc, frame.rotation, frame.mirrored)
-            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
+            ltmPrepass(program, jpegLoc, ltmLoc, positionLoc, uvLoc, frame.width, frame.height) {
+                bindQuadAttribs(positionLoc, uvLoc, frame.rotation, frame.mirrored)
+            }
+            drawQuad()
             checkPresent()
             insertFrameFence()
             synchronized(lock) { if (frame.epoch == epoch) lastDisplayed = frame.timestamp }
@@ -2312,7 +2510,13 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                     bindGpuLens(frame)
                     bindQuadAttribs(gpuPositionLoc, gpuUvLoc, frame.rotation, frame.mirrored)
                 }
-                glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
+                if (bayer) drawBayer(frame) else {
+                    ltmPrepass(program, jpegLoc, ltmLoc, positionLoc, uvLoc, frame.width, frame.height) {
+                        bindQuadAttribs(positionLoc, uvLoc, frame.rotation, frame.mirrored)
+                    }
+                    drawQuad()
+                    if (trial && !tryOnePass(frame, singleQuads = vkPlane || vkCopy)) return@Runnable
+                }
                 // Both imports need completion before destroying their EGLImage.
                 // The Vulkan export is a SINGLE reusable buffer: its next compute
                 // dispatch must not overwrite pixels still sampled by this GL draw.
@@ -2877,6 +3081,11 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         quadBaseLoc = glGetUniformLocation(program, "u_quadBase")
         frameSizeLoc = glGetUniformLocation(program, "u_frameSize")
         stepLoc = glGetUniformLocation(program, "u_step")
+        ltmLoc = glGetUniformLocation(program, "u_ltm")
+        ltmSupported = ltmLoc >= 0 && ltmCapable()
+        ltmFailed = false
+        ltmSeeded = false
+        if (ltmLoc >= 0) ltmSamplers(program, ltmLoc)
         // Tone uniforms (AgX/ACES/look/display P3) moved into the baked VfToneLut.
         check(gainsLoc >= 0 && colorLoc >= 0 && camToAcesLoc >= 0 && cameraWhiteLoc >= 0 &&
             positionLoc >= 0 && uvLoc >= 0 &&
@@ -2986,6 +3195,8 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             gpuLensActiveLoc = glGetUniformLocation(id, "u_lensActive")
             gpuApplyLensLoc = glGetUniformLocation(id, "u_applyLens")
             gpuLensGreenRowLoc = glGetUniformLocation(id, "u_lensGreenRow")
+            gpuLtmLoc = glGetUniformLocation(id, "u_ltm")
+            if (gpuLtmLoc >= 0) ltmSamplers(id, gpuLtmLoc)
             check(gpuGainsLoc >= 0 && gpuColorLoc >= 0 && gpuCamToAcesLoc >= 0 && gpuCameraWhiteLoc >= 0 &&
                 gpuPositionLoc >= 0 && gpuUvLoc >= 0 &&
                 gpuJpegLoc >= 0 &&
@@ -3013,9 +3224,23 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         }
     }
 
+    /** LTM samplers on their own units (never unit 0's sampler type), off until a frame turns it on. */
+    private fun ltmSamplers(prog: Int, flagLoc: Int) {
+        glUseProgram(prog)
+        glUniform1i(glGetUniformLocation(prog, "u_ltm_ab"), GlesLtm.AB_UNIT)
+        glUniform1i(glGetUniformLocation(prog, "u_ltm_curve"), GlesLtm.CURVE_UNIT)
+        glUniform1i(flagLoc, 0)
+        glUseProgram(0)
+    }
+
     private fun releaseGl() {
         aces2.close()
         toneLutGl.close()
+        runCatching { ltm?.close(); releaseLtmTarget() }
+        ltm = null
+        ltmSupported = false
+        ltmLoc = -1
+        gpuLtmLoc = -1
         photoLutGl.close()
         // Runs on the GL worker: release native Vulkan imports first, then our refs.
         vfHint.close()
@@ -3079,6 +3304,17 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     companion object {
         /** Texture unit of the VF tone LUT (0 = frame, 1 = lens shading). */
         private const val TONE_LUT_UNIT = 2
+        /**
+         * Long edge of the LTM scene target: 4 px per cell of the 128 grid, one for each of its 16 taps.
+         * This pass reads the RAW a second time; 1024 cost four times as much for the same picture.
+         */
+        private const val LTM_TARGET_EDGE = 512
+        /** Per-frame ease of the LTM curve toward the new frame's: ~0.15 s at 30 fps. */
+        private const val LTM_CURVE_BLEND = 0.2f
+        private const val LTM_NOISE_INTERVAL_MS = 1000L
+        private val LTM_WINDOW_EXECUTOR = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "VfLtmWindow").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
+        }
         // WYSIWYG fragment shaders (CPU ESSL 1.00 + GPU ESSL 3.00) are composed from
         // shared pieces in VfGpuImport so both paths run the identical tonemap tail:
         // u_jpeg == 0 is the raw-clean Reinhard preview (+1 EV) with hardware

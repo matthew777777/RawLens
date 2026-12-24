@@ -2242,7 +2242,9 @@ class EncodedVideoRecorder internal constructor(
         }
         teardown()
         Log.i(TAG, "stop completed durationMs=${SystemClock.elapsedRealtime() - stopStartedMs} " +
-            "monitor shown=${previewCount.get()} skipped=${previewSkipped.get()} everyOther=${monitorThrottled.get()}")
+            "monitor shown=${previewCount.get()} skipped=${previewSkipped.get()} throttled=${monitorThrottled.get()} " +
+            "pressure=${pressure.episodes} backlog=$maxBacklogDepth reader=$readerImages drop=${dropped.get()} resultMiss=${resultMiss.get()} " +
+            "stale=${staleResults.get()} slotWaits=$slotWaits avg=${"%.0f".format(slotWaitMs / slotWaits.coerceAtLeast(1))} max=${"%.0f".format(slotWaitMsMax)}ms")
         EncodedVideoBreadcrumb.clear(appContext)
         writeFailure?.let { throw java.io.IOException("Recording destination failed", it) }
         // Async: the PSS sample takes ~200 ms and the viewfinder waits for this return.
