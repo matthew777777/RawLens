@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
-// LK-SR expert tuning ("LK-SR Lab" in Settings -> Merge): a fixed-index float
+// LK-R Lite v2 expert tuning ("LK-R Lite v2 Lab" in Settings -> Merge; --tune INDEX=VALUE in the CLI): a fixed-index float
 // table shared with the app (LkrTuning.kt mirrors the indices). The native
 // FullParams defaults are the single source of truth: TuningDefaults() reports
 // them to the app, ApplyTuning() overrides only finite entries (NaN = keep the
@@ -43,6 +43,13 @@ enum Tuning : int {
   kOverlap,            // tile overlap (LR px, even)
   kWorkers,            // concurrent tile workers
   kSigmaMax,           // schedule start, in multiples of our noise sigma
+  // LK-R Lite v2 (SolveParams::v2_gain, multiples of the automatic values)
+  kV2CleanLuma,        // luma noise removal
+  kV2CleanColour,      // colour noise removal
+  kV2Grain,            // luma grain kept in noisy areas
+  kV2Contrast,         // fine contrast restore
+  kV2FrameCheck,       // how far a frame may differ from the solve before it is left out
+  kV2FinePattern,      // the same on patterns as fine as the pixels, 0 = no exception there
   kTuningCount
 };
 
@@ -87,6 +94,7 @@ inline std::vector<float> TuningDefaults() {
   v[kOverlap] = float(p.overlap);
   v[kWorkers] = float(p.workers);
   v[kSigmaMax] = p.smax_x;
+  for (int i = 0; i < 6; ++i) v[kV2CleanLuma + i] = s.v2_gain[i];
   return v;
 }
 
@@ -128,6 +136,7 @@ inline void ApplyTuning(const float* t, int n, FullParams* prm) {
   if (has(kOverlap)) prm->overlap = std::max(0, ival(kOverlap)) & ~1;
   if (has(kWorkers)) prm->workers = std::max(1, ival(kWorkers));
   if (has(kSigmaMax)) prm->smax_x = t[kSigmaMax];
+  for (int i = 0; i < 6; ++i) if (has(kV2CleanLuma + i)) s.v2_gain[i] = std::max(0.0f, t[kV2CleanLuma + i]);
 }
 
 }  // namespace lkrl

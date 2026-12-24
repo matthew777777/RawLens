@@ -18,13 +18,15 @@
 #include <thread>
 
 #include "lkrl_blocksearch.h"
+#include "lkrl_capture_gate.h"
+#include "lkrl_progress.h"
 #include "lkrl_pack.h"
 #include "lkrl_host.h"
 #include "lkrl_gpulk.h"
 #include "lkrl_patchseed.h"
 #include "lkrl_phase.h"
 
-namespace lkrl { std::atomic<long long> g_prep_us[3];   // prep profile (LKRL_PREP_LOG): tile LK, quadrant LK, patch seed
+namespace lkrl { thread_local int g_tile_gx = -1, g_tile_gy = -1; std::atomic<long long> g_prep_us[3];   // prep profile (LKRL_PREP_LOG): tile LK, quadrant LK, patch seed
 }
 namespace lkrl {
 
@@ -337,6 +339,9 @@ int AutoTileSize(int w, int h, int s, int overlap, int align) {
   return (t + align - 1) / align * align;
 }
 
+static std::atomic<ImageFinishHook> g_image_finish_hook{nullptr};
+void SetImageFinishHook(ImageFinishHook hook) { g_image_finish_hook.store(hook); }
+
 bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, const int cfa[4],
                const float black[4], float white, const std::array<float, 3>& wb, const FullParams& prm,
                const PriorFactory& make_prior, std::vector<float>* rgb_out, int* out_w, int* out_h,
@@ -434,7 +439,7 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
   if (prm.sharpest_ref && !prm.paper_parity && K > 1 && !holdout && !hdr) {
     std::vector<double> sharp(size_t(K), 0.0);
     std::vector<std::thread> pool;
-    const int nthr = std::max(1, std::min(K, int(std::thread::hardware_concurrency()) / 2));
+    const int nthr = prm.battery_saver ? 1 : std::max(1, std::min(K, int(std::thread::hardware_concurrency()) / 2));
     for (int tt = 0; tt < nthr; ++tt)
       pool.emplace_back([&, tt] {
         for (int k = tt; k < K; k += nthr) {
@@ -477,9 +482,25 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
       }
       for (auto& th : ld) th.join();
     }
-    std::thread sig([&] { S.sigma = NoiseSigma(c.data(), g.h, g.w); });   // independent of the block fit
+    // 2026-12-22: the fit read the crop grid g although it must be the whole reference (comment above): zoom shots and test crops of
+    // grass got up to 15x the real variance (115802: b 2.0e-5 against 1.3e-6 measured between frames), so rejection let moved
+    // strands through there. A crop now fits on the whole sensor; full frames are unchanged. LKRL_NOISE_CROP=1: old.
+    static const bool noise_crop = std::getenv("LKRL_NOISE_CROP") && std::atoi(std::getenv("LKRL_NOISE_CROP")) != 0;
+    const Grid ng{ox, oy, (W - ox) & ~1, (H - oy) & ~1};
+    std::vector<float> whole;
+    if (!noise_crop && (g.w < ng.w || g.h < ng.h)) {
+      whole.resize(size_t(ng.w) * ng.h);
+      const int nb = 4, band = ((ng.h / nb) + 1) & ~1;
+      std::vector<std::thread> ld;
+      for (int y0 = 0; y0 < ng.h; y0 += band)
+        ld.emplace_back([&, y0] { LoadTile(frames[0], ng, 0, y0, ng.w, std::min(ng.h, y0 + band) - y0, black, white, whole.data() + size_t(y0) * ng.w); });
+      for (auto& th : ld) th.join();
+    }
+    const float* nf = whole.empty() ? c.data() : whole.data();
+    const int nh = whole.empty() ? g.h : ng.h, nw = whole.empty() ? g.w : ng.w;
+    std::thread sig([&] { S.sigma = NoiseSigma(nf, nh, nw); });   // independent of the block fit
     int bins = 0;
-    NoiseAB(c.data(), g.h, g.w, &S.a, &S.b, &bins);
+    NoiseAB(nf, nh, nw, &S.a, &S.b, &bins);
     sig.join();
     if (const char* v = std::getenv("LKRL_SIGMA")) S.sigma = float(std::atof(v));   // diagnostics
     if (const char* v = std::getenv("LKRL_NOISE_AB")) {   // diagnostics: force the noise model "a,b" (real_tiles.py stats)
@@ -651,7 +672,7 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
     // ran in 2 rounds on the 8-core phone, ~0.75 s serial before any GPU work). LKRL_COARSE_THR overrides.
     static const int coarse_thr = std::getenv("LKRL_COARSE_THR") ? std::atoi(std::getenv("LKRL_COARSE_THR")) : 0;
     const int ncpu = std::max(1, int(std::thread::hardware_concurrency()));
-    const int nthr = std::max(1, std::min(K - 1, coarse_thr > 0 ? coarse_thr : std::max(1, ncpu - 1)));
+    const int nthr = prm.battery_saver ? 1 : std::max(1, std::min(K - 1, coarse_thr > 0 ? coarse_thr : std::max(1, ncpu - 1)));
     std::vector<std::vector<PhasePeak>> phase;
     std::vector<float> guides;
     // The full sensor contains context outside a crop that can break a
@@ -806,14 +827,19 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
   t = now_ms();
   const PriorFn prior = !prm.solve.no_prior && make_prior ? make_prior(S.a, S.b, S.sigma, wb) : PriorFn();
   // The DCT x-step needs the solved tile (s * tile) to be a multiple of 4.
+  int hook_tile = 0, hook_align = 0;   // LK-R v2's tile shape when its hook is installed (SetTileSolverShape)
+  TileSolverShape(prm.s, &hook_tile, &hook_align);
   const int tile_target = prm.tile > 0 ? prm.tile : (prm.s == 1 ? 416 : 320);
-  const int tile_align = cfa_block > 1 ? 2 * cfa_block : ((prm.solve.dct_prior || prm.solve.dct_fallback) && prm.s == 1) ? 4 : 2;
+  // Powers of two: the larger alignment satisfies both.
+  const int tile_align = std::max(hook_align, cfa_block > 1 ? 2 * cfa_block : ((prm.solve.dct_prior || prm.solve.dct_fallback) && prm.s == 1) ? 4 : 2);
   // Overlap is given in output pixels' worth at 1x: at 2x half as many sensor px give the same 32 px solved blend
   // band (2026-12-02). 2x seam bands stay quieter than tile interiors (flat HF 0.89 vs 0.93 at the old width), and
   // the smaller tiles cut 2x crop -10 %, 2x full -8 % (Mac, car burst). LKRL_OV2_FULL=1: old sensor-px overlap.
   static const bool ov2_full = std::getenv("LKRL_OV2_FULL") && std::atoi(std::getenv("LKRL_OV2_FULL")) != 0;
   const int overlap = (prm.s == 2 && !ov2_full) ? prm.overlap / 2 : prm.overlap;
-  const int tile_req = prm.tile > 0 ? tile_target : AutoTileSize(g.w, g.h, prm.s, overlap, tile_align);
+  const int tile_req = prm.tile > 0 ? tile_target
+                       : hook_tile > 0 ? (hook_tile + tile_align - 1) / tile_align * tile_align
+                                       : AutoTileSize(g.w, g.h, prm.s, overlap, tile_align);
   const int tile = std::min({tile_req, g.w, g.h}) & ~(tile_align - 1);
   const int ov = cfa_block > 1 ? std::min(overlap, tile / 4) / (2 * cfa_block) * (2 * cfa_block)
                                 : std::min(overlap, tile / 4) & ~1;
@@ -861,6 +887,7 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
     if (v[0] == '1') std::fprintf(stderr, "lkr-lite: highlight ratios R %.3f G %.3f B %.3f from %zu rim cells\n",
                                   hl_ratio[0], hl_ratio[1], hl_ratio[2], hl_cells);
   if (prm.paper_parity) {
+    sp.paper_parity = true;
     sp.prior_gain = 1.0f;
     sp.grain = 0.0f;
     sp.notch = false;
@@ -978,8 +1005,9 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
     if (err) *err = "dense replay requires equal exposures and one field per tile";
     return false;
   }
-  int nwork = std::max(1, std::min<int>(prm.workers, int(jobs.size())));
-  if (prm.solver_budget_mb > 0) {
+  const TileProgressScope tile_scope;
+  int nwork = prm.battery_saver ? 1 : std::max(1, std::min<int>(prm.workers, int(jobs.size())));
+  if (prm.solver_budget_mb > 0 && nwork > 1) {
     // 11 HR float planes x 3 colours + 13 LR float buffers per frame (lkr_solver.cpp cache).
     const double hr = 3.0 * HN * HN, lr = double(K) * n * n;
     const double per_mb = (hr * 44.0 + lr * 52.0) / (1024.0 * 1024.0);
@@ -988,8 +1016,10 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
   const double t_setup = now_ms();
   std::vector<std::unique_ptr<Gpu>> own;
   std::vector<Gpu*> gpus{gpu};
+  if (gpu && HasTileSolverHook()) gpu->lazyPipelines = true;
   for (int w = 1; w < nwork; ++w) {
     own.emplace_back(new Gpu);
+    own.back()->lazyPipelines = HasTileSolverHook();   // v2 solves the tiles: most of Lite's solver shaders are never dispatched
     if (!own.back()->ok()) { own.pop_back(); break; }
     gpus.push_back(own.back().get());
   }
@@ -1190,7 +1220,8 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
       o.use_sub = use_sub;
       const int nfx = (n + 7) / 8, nfy = (n + 7) / 8;
       static const int fine_env = std::getenv("LKRL_FINE") ? std::atoi(std::getenv("LKRL_FINE")) : -1;
-      const bool use_fine = use_sub && K > 1 && (fine_env >= 0 ? fine_env != 0 : sp.align2);
+      const bool seed_on = sp.align2 && !(s == 1 && !hdr && !prm.paper_parity && HasTileSolverHook());   // v2 at 1x: see v2_hook.cpp (flk)
+      const bool use_fine = use_sub && K > 1 && (fine_env >= 0 ? fine_env != 0 : seed_on);
       o.fine_field.assign(use_fine ? size_t(K) * nfx * nfy * 2 : 0, 1e9f);   // no own offset
       std::vector<LkRef> qref;   // quadrant references, row-major in the order align_frame visits them
       if (use_sub) {
@@ -1275,7 +1306,7 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
       // align2 (LKRL_PATCH_SEED=0 off): noise-gated block offsets on the cell grey, frame by frame.
       auto patch_seed = [&](int k, const std::vector<float>& gm) {
         static const int ps_env = std::getenv("LKRL_PATCH_SEED") ? std::atoi(std::getenv("LKRL_PATCH_SEED")) : -1;
-        const bool on = ps_env >= 0 ? ps_env != 0 : sp.align2;
+        const bool on = ps_env >= 0 ? ps_env != 0 : seed_on;
         if (!on || k == 0 || !use_sub) return;
         struct PsT { double t; ~PsT() { g_prep_us[2] += (long long)(1000.0 * (now_ms() - t)); } } pst{now_ms()};
         auto envf = [](const char* n, float d) { const char* v = std::getenv(n); return v ? float(std::atof(v)) : d; };
@@ -1404,7 +1435,7 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
       o.load_ms = tl1 - tl0;
     };
     static const bool prefetch_env = std::getenv("LKRL_NO_PREFETCH") == nullptr;
-    const bool prefetch = prefetch_env && !gpu_lk;   // the GPU LK would share this worker's queue
+    const bool prefetch = prefetch_env && !gpu_lk && !prm.battery_saver;   // the GPU LK would share this worker's queue
     // Lag-1 tile pipeline (NPU prior): see solveBegin / solveEnd.
     struct InFlight { size_t ji = 0; bool ok = false, live = false; PendingPtr pend; double solve_ms = 0, prep_ms = 0, load_ms = 0; std::vector<float> yk; };
     const bool lag = !sp.no_prior && (PriorEnabled() || sp.npu_denoise || NpuDenoiseEnabled()) && !std::getenv("LKRL_PRIOR_NOLAG");
@@ -1443,6 +1474,7 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
         pending.erase(pending.begin());
         ++ticket;
       }
+      TileProgressScope::done(size_t(ticket), jobs.size());
       S.ms_blend += now_ms() - t_blend;
       cv.notify_all();
       l.unlock();
@@ -1456,6 +1488,8 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
     for (;;) {
       Prepared& cur = bufs[cb];
       if (cur.ji >= jobs.size()) break;
+      capture_gate().checkpoint();   // a photo being captured goes first
+      if (prm.battery_saver) std::this_thread::sleep_for(std::chrono::milliseconds(3));
       if (cur.fail) { std::lock_guard<std::mutex> l(mu); failed = true; fail_msg = "gpu lk"; cv.notify_all(); return; }
       const size_t jn = next.fetch_add(1);
       const bool have_next = jn < jobs.size();
@@ -1553,6 +1587,7 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
           for (int k = 0; k < K; ++k) LoadTile(*frames[size_t(k)].original, g, gx, gy, n, n, black, white, tf.data() + size_t(k) * n * n);
         spt.start_ref = view_ref.data();
       }
+      lkrl::g_tile_gx = gx; lkrl::g_tile_gy = gy;
       now_t.ok = solver.solveBegin(tf.data(), K, n, n, p.data(), spt, prior, &now_t.pend);
       now_t.solve_ms = now_ms() - ts;
       now_t.prep_ms = cur.prep_ms; now_t.load_ms = cur.load_ms;
@@ -1711,6 +1746,12 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
       LowFreqChroma(rgb_data, *out_w, *out_h, wbf, lk, S.a, S.b, prm.s, &ls);
       S.lfc_ms = float(now_ms() - tl); S.lfc_wu = ls.wu; S.lfc_wv = ls.wv;
     }
+  }
+  if (ImageFinishHook fh = g_image_finish_hook.load(); fh && !prm.paper_parity) {
+    const float wbf[3] = {wb[0], wb[1], wb[2]};
+    ImageFinishArgs fa{gpu, rgb_data, *out_w, *out_h, prm.s, g.x0, g.y0, W, H, float(S.a), float(S.b), K, wbf};
+    std::string fe;
+    if (!fh(fa, &fe)) std::fprintf(stderr, "image finish hook failed (image kept): %s\n", fe.c_str());
   }
   // Highlight reconstruction (FinishLook) can lift clipped channels above the output white (clouds whose
   // green clipped: rebuilt from red / blue). Report the reached level as the white, as an HDR merge does,

@@ -13,8 +13,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <initializer_list>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <vulkan/vulkan.h>
@@ -32,6 +34,9 @@ struct Buffer {
   size_t bytes = 0;
   bool cached = false;      // host-cached memory (CPU reads fast); may be non-coherent
   bool coherent = true;
+  // Gpu::image: a 2D array image in place of the buffer (buf and map stay null), read through a sampler or written as a storage image
+  VkImage img = VK_NULL_HANDLE;
+  VkImageView view = VK_NULL_HANDLE;
   template <class T> T* as() const { return static_cast<T*>(map); }
 };
 
@@ -39,9 +44,12 @@ struct Pipeline {
   VkShaderModule mod = VK_NULL_HANDLE;
   VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
   VkPipelineLayout layout = VK_NULL_HANDLE;
-  VkPipeline pipe = VK_NULL_HANDLE;
+  mutable VkPipeline pipe = VK_NULL_HANDLE;   // null until the first dispatch when made with Gpu::lazyPipelines on
   uint32_t nbind = 0;
   uint32_t push = 0;
+  uint32_t sampled = 0, stored = 0;   // bit i: binding i is a sampled / a storage image
+  bool lazy = false;
+  bool made() const { return pipe != VK_NULL_HANDLE || lazy; }   // usable (compiled, or will be on first use)
 };
 
 // CPU wall times: fence wait includes GPU execution and must not be added to
@@ -61,6 +69,7 @@ class Gpu {
   bool hung() const { return hung_; }
   // unet_conv's 2 x 2 form unsafe here (the solver uses UNET_SAFE): Qualcomm driver < 0700 (Zenfone 9 0615 hung), or a
   // hang this driver had before (RecordVulkanNetHang).
+  bool storage16() const { return storage16_; }   // half floats in storage buffers
   bool vkNetUnsafe() const { return vk_net_unsafe_ || HangCount() > 0; }
   // GPU hangs seen in this process (any Gpu; the JNI merge retries once on a fresh device after one).
   static int HangCount();   // a submission timed out or the device was lost (submit)
@@ -77,8 +86,24 @@ class Gpu {
   // Empty Buffer when the device lacks VK_ANDROID_external_memory_android_hardware_buffer. free() releases it.
   Buffer importAhwb(void* ahardware_buffer, size_t bytes);
   void free(Buffer& b);
+  // A device-only image, always in the GENERAL layout (the full barrier after each dispatch covers it). Empty on failure.
+  // Mali's texture unit works beside its load/store unit, which bounds the buffer passes: textureGather reads 4 exact texels at once.
+  Buffer image(uint32_t w, uint32_t h, uint32_t layers, VkFormat format);
+  // One memory seen as a buffer (written, a whole vec4 = 4 texels per store) and as a linear 2D texture (read through the texture unit):
+  // storage images take one store per texel. Row pitch in bytes. Vulkan "Memory Aliasing": a linear image in the GENERAL layout and a
+  // buffer read the same bytes the same way. Empty where the device cannot sample linear images of this format.
+  Buffer linearTexture(uint32_t w, uint32_t h, VkFormat format, size_t* row_pitch);
+  // Runs f when this Gpu goes away, while the device still works: for objects that outlive a merge but hold this
+  // Gpu's buffers (LK-R v2's tile graphs). Whatever is still allocated after that is freed and reported by ~Gpu:
+  // memory left to vkDestroyDevice stays with the process on Mali.
+  void atDestroy(std::function<void()> f) { at_destroy_.push_back(std::move(f)); }
 
-  Pipeline pipeline(const uint32_t* spv, size_t spv_bytes, uint32_t nbind, uint32_t push_bytes);
+  Pipeline pipeline(const uint32_t* spv, size_t spv_bytes, uint32_t nbind, uint32_t push_bytes,
+                    uint32_t sampled = 0, uint32_t stored = 0);
+  // On: pipeline() leaves the shader compile to the first dispatch (a graph with ~100 shaders uses ~30 of them per schedule).
+  bool lazyPipelines = false;
+  bool bad_pipe_ = false;   // a shader failed to compile at its first dispatch
+  bool compile(const Pipeline& p);
   void destroy(Pipeline& p);
   // One descriptor set per (pipeline, buffer tuple); lives until resetSets().
   VkDescriptorSet set(const Pipeline& p, std::initializer_list<const Buffer*> bufs);
@@ -105,6 +130,7 @@ class Gpu {
   srp::Context* ctx_ = nullptr;
   bool hung_ = false;
   bool vk_net_unsafe_ = false;
+  bool storage16_ = false;
   uint32_t vendor_ = 0, driver_ = 0;
   VkDevice dev_ = VK_NULL_HANDLE;
   VkPhysicalDevice phys_ = VK_NULL_HANDLE;
@@ -125,6 +151,13 @@ class Gpu {
   bool recording_ = false;
   double record_start_ms_ = 0;
   GpuStats stats_;
+  std::vector<std::function<void()>> at_destroy_;
+  std::unordered_map<VkBuffer, Buffer> live_;           // everything alloc / importAhwb handed out
+  std::unordered_map<VkPipeline, Pipeline> live_pipes_;
+  std::unordered_map<VkImage, Buffer> live_images_;
+  std::vector<VkImage> new_images_;   // not yet in the GENERAL layout
+  VkSampler nearest_ = VK_NULL_HANDLE;
+  void layoutNewImages();
   std::vector<Buffer> noncoherent_;   // flushed before / invalidated after each submit
   uint64_t ndispatch_ = 0;
   VkQueryPool qpool_ = VK_NULL_HANDLE;
@@ -134,5 +167,9 @@ class Gpu {
   std::vector<std::pair<const Pipeline*, double>> prof_;
   std::vector<int> profn_;   // dispatch count per prof_ entry
 };
+
+// Vulkan conv hang record (Adreno, lkrl_unet.cpp defines it; the Apache-only v2 build: v2_solver.cpp, no record).
+void RecordVulkanNetHang(unsigned vendor, unsigned driver);
+bool VulkanNetHangRecorded(unsigned vendor, unsigned driver);
 
 }  // namespace lkrl

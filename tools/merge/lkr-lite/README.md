@@ -1,6 +1,9 @@
 # LK-R Lite
 
-The active RawLens LK-R engine: standalone Vulkan RAW burst reconstruction at 1× and 2×, with affine/local motion refinement, robust iterative fitting and configurable denoising. See the [interactive results](https://matthew777777.github.io/RawLens/).
+> The app merges with **LK-R Lite v2** (`../lkr-v2`) since 2026-12-21. It uses this folder's front end; the LK-R Lite
+> solver described here stays as the desktop reference (`LKRV2_MODEL=lite`) and the fallback.
+
+Standalone Vulkan RAW burst reconstruction at 1× and 2×, with affine/local motion refinement, robust iterative fitting and configurable denoising. See the [interactive results](https://matthew777777.github.io/RawLens/).
 
 The dated experiments below are historical records, not current defaults.
 

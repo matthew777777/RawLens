@@ -16,7 +16,9 @@
 #include "lkrl_full.h"
 #include "lkrl_pack.h"
 #include "lkrl_tuning.h"
+#ifndef LKRV2_APACHE   // the Apache-only v2 build (tools/merge/lkr-v2 lkrv2_apache) has no Lite UNet / learned rejection
 #include "lkrl_unet.h"
+#endif
 #include "srp_dng.h"
 
 #ifdef LKRL_TORCH_PRIOR
@@ -63,6 +65,7 @@ int main(int argc, char** argv) {
 #ifdef LKRL_APP_MODELS
   // Same networks as the app (2026-12-05): models from app/src/main/assets/models unless LKRL_APP_MODELS=0;
   // the LKRL_UNET*_BIN / LKRL_WNET environment variables still override.
+#ifndef LKRV2_APACHE
   if (!(std::getenv("LKRL_APP_MODELS") && std::atoi(std::getenv("LKRL_APP_MODELS")) == 0)) {
     const std::string md = LKRL_APP_MODELS;
     auto has = [](const std::string& f) { FILE* x = std::fopen(f.c_str(), "rb"); if (x) std::fclose(x); return x != nullptr; };
@@ -79,7 +82,18 @@ int main(int argc, char** argv) {
     if (has(md + "/lkr_wnet.bin")) lkrl::WnetConfigure((md + "/lkr_wnet.bin").c_str());
   }
 #endif
-  if (argc < 3) return 2;
+#endif
+  if (argc < 3) {
+    std::fprintf(stderr,
+#ifdef LKRV2_HOOK
+                 "LK-R Lite v2 (the app's merge; LKRV2_MODEL=lite runs the old LK-R Lite solver)\n"
+#else
+                 "LK-R Lite (reference)\n"
+#endif
+                 "usage: %s BURST_FOLDER OUT.dng [--s 1|2] [--crop W H] [--at X Y] [--frames N] [--reference N] [--hdr 0|1]\n"
+                 "       [--workers N] [--tile N] [--overlap N] [--tune INDEX=VALUE ...]   (Lab table, lkrl_tuning.h)\n", argv[0]);
+    return 2;
+  }
   std::string in = argv[1], outp = argv[2];
   lkrl::FullParams prm = lkrl::AppDefaults();
   bool dct_prior = false;
@@ -98,6 +112,14 @@ int main(int argc, char** argv) {
     auto nx = [&] { return std::atoi(argv[++i]); };
     if (k == "--s") prm.s = nx(); else if (k == "--tile") prm.tile = nx();
     else if (k == "--overlap") prm.overlap = nx();
+    else if (k == "--tune") {   // the app's Lab table: INDEX=VALUE (lkrl_tuning.h), repeatable
+      int ti = -1; float tv = 0;
+      if (i + 1 >= argc || std::sscanf(argv[++i], "%d=%f", &ti, &tv) != 2 || ti < 0 || ti >= lkrl::kTuningCount) {
+        std::fprintf(stderr, "--tune needs INDEX=VALUE, index 0..%d (lkrl_tuning.h)\n", int(lkrl::kTuningCount) - 1); return 2;
+      }
+      std::vector<float> t(lkrl::kTuningCount, NAN); t[size_t(ti)] = tv;
+      lkrl::ApplyTuning(t.data(), int(t.size()), &prm);
+    }
     else if (k == "--frames") frames_max = nx();
     else if (k == "--out-div") prm.out_div = nx();   // 2: half-size output (200 MP fit -> 50 MP)
     else if (k == "--block-raw10") { block_cfa = nx(); block_src_w = nx(); block_src_h = nx(); }
@@ -313,7 +335,11 @@ int main(int argc, char** argv) {
     std::vector<float> ex;
     for (const auto& pth : paths) ex.push_back(float(DngExposure(pth)));
     const bool all = std::all_of(ex.begin(), ex.end(), [](float v) { return v > 0; });
-    const bool mixed = all && std::any_of(ex.begin(), ex.end(), [&](float v) { return std::fabs(v / ex[0] - 1.0f) > 0.02f; });
+    // A bracket, as the app's HDR capture, has an exposure step; auto-exposure drift inside a normal burst (2026-12-20,
+    // IMG_20260919_184641_979: 1.000 -> 0.967 over 16 frames) is not one. The app merges a normal burst without exposures,
+    // so the CLI now does too unless the frames span at least 1/3 EV (it took > 2 % as a bracket: blotches on a moving clipped lamp).
+    const auto mm = std::minmax_element(ex.begin(), ex.end());
+    const bool mixed = all && *mm.first < *mm.second * 0.79f;
     if (mixed) {
       prm.exposure = ex;
       std::printf("HDR bracket, exposure / reference:");

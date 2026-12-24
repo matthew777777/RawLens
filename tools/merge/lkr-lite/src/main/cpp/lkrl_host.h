@@ -50,6 +50,7 @@ struct LkRef {
   // 2 cache lines instead of 6. Bit-identical; measured no gain on Mali or M1 (LkAffine, 61 % of
   // CPU on Mali, is compute-bound in double). Float taps: no gain and flipped a sub-tile decision.
   std::vector<std::vector<double>> rgg;
+  std::vector<std::vector<float>> rgf;   // (r, gx, gy, 0) per pixel for the vector loops (lkrl_host.cpp LkRowSums)
   std::vector<int> hs, ws;
 };
 LkRef LkPrepare(const float* ref, int h, int w, int levels);

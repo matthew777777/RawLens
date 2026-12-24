@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // LK-R Lite learned 2x prior (UNet2x) for the in-loop HQS pull: LiteRT NPU path + portable CPU network.
 #include "lkrl_unet.h"
+#include "lkrl_api.h"
 
 #include <algorithm>
 #include <atomic>
@@ -26,7 +27,6 @@
 namespace lkrl {
 namespace {
 std::string g_cache_dir;   // UnetSetCacheDir
-std::string g_qnn_dir;     // UnetSetQnnDir
 std::string g_wnet;        // WnetConfigure
 std::string g_tflite[2], g_bin[2];   // UnetConfigure, [0] = 1x model, [1] = 2x
 inline int Slot(int scale) { return scale == 1 ? 0 : 1; }
@@ -259,8 +259,76 @@ struct Npu {
   Api a{}; H_ env = nullptr, cm = nullptr, in = nullptr, out = nullptr, model = nullptr; int h = 0, w = 0; std::string error, acc; Blob ti{}, to{};
   std::vector<std::pair<void*, H_>> wrapped;   // AHWB -> LiteRT tensor buffer (UnetRunAhwb; dropped by UnetFreeAhwb)
 };
-std::mutex g_npu_mu;   // NPU setup, AHWB wrapper caches
+std::mutex& g_npu_mu = NpuSetupMutex();   // NPU setup, AHWB wrapper caches (shared with LK-R v2, lkrl_api.h)
 Npu* g_npu[2] = {};    // GetNpu: [0] 1x, [1] 2x
+
+// The per-vendor LiteRT dispatch folder (links to this SoC vendor's Dispatch/CompilerPlugin pair beside libLiteRt.so, plus
+// the downloaded QNN libraries on Qualcomm); shared by the Lite UNet and the v2 prior (UnetDispatchDir).
+bool DispatchDirImpl(void* litert_sym, std::string* out, std::string* err, std::string* qnn_out = nullptr) {
+  // Dispatch / compiler-plugin libraries (libLiteRtDispatch_<vendor>.so): LKRL_UNET_DISPATCH_DIR, else the directory
+  // libLiteRt.so was loaded from (the app's extracted native library dir).
+  std::string libdir;
+  if (Dl_info di{}; dladdr(litert_sym, &di) && di.dli_fname) {
+    libdir = di.dli_fname; libdir.resize(libdir.rfind('/') == std::string::npos ? 0 : libdir.rfind('/'));
+    if (libdir.find('!') != std::string::npos) libdir.clear();   // inside the APK: not a directory
+  }
+  // LiteRT tries every dispatch library in the folder (a Qualcomm one on a MediaTek phone fails the run:
+  // "No usable Dispatch runtime"), so the folder holds only this SoC vendor's pair, as links.
+  std::string vdir;
+  char soc[PROP_VALUE_MAX] = {};
+  __system_property_get("ro.soc.manufacturer", soc);
+  const std::string sv(soc);
+  const char* vendor = sv == "Mediatek" || sv == "MediaTek" ? "MediaTek" : (sv == "QTI" || sv == "Qualcomm") ? "Qualcomm"
+                     : sv == "Google" ? "GoogleTensor" : nullptr;
+  if (vendor && !libdir.empty() && !g_cache_dir.empty()) {
+    vdir = g_cache_dir + "/litert_" + vendor;
+    mkdir(vdir.c_str(), 0700);
+    for (const char* kind : {"Dispatch", "CompilerPlugin"}) {
+      const std::string name = std::string("libLiteRt") + kind + "_" + vendor + ".so", dst = vdir + "/" + name;
+      const std::string src = libdir + "/" + name;
+      // No library for this SoC in the app (Google Tensor): no NPU. Without this check LiteRT was started anyway and
+      // tried its GPU, which refuses these int16 models (Pixel 8 Pro, 2026-12-17: 0.4 s per start, 20 error lines).
+      if (std::strcmp(kind, "Dispatch") == 0 && access(src.c_str(), R_OK) != 0) { *err = "no NPU library for SoC '" + sv + "' in the app"; return false; }
+      char cur[1024]; const ssize_t cl = readlink(dst.c_str(), cur, sizeof(cur) - 1);
+      if (cl > 0 && std::string(cur, size_t(cl)) == src) continue;   // second model: the link is already there
+      unlink(dst.c_str());
+      if (symlink(src.c_str(), dst.c_str()) != 0) vdir.clear();
+    }
+  }
+  // Qualcomm: LiteRT's dispatch loads libQnn*.so from this folder and points ADSP_LIBRARY_PATH (the Hexagon
+  // Skel) at it, so the downloaded QNN files are linked in too. None = no NPU here (Vulkan network).
+  std::string qnn;   // the downloaded QNN folder in use (Qualcomm), for the failure marker below
+  if (!vdir.empty() && std::string(vendor) == "Qualcomm") {
+    const char* qd = std::getenv("LKRL_QNN_DIR");
+    qnn = qd ? qd : "";
+    int linked = 0;
+    // Drop old libQnn* links first: QnnRuntime's version ladder deletes a failed Hexagon generation's files, and a
+    // dangling libQnnHtpV<N>Stub.so link would still be found by name.
+    if (DIR* d = opendir(vdir.c_str())) {
+      std::vector<std::string> old;
+      while (dirent* e = readdir(d)) if (std::string(e->d_name).rfind("libQnn", 0) == 0) old.push_back(vdir + "/" + e->d_name);
+      closedir(d);
+      for (const auto& f : old) unlink(f.c_str());
+    }
+    if (DIR* d = qnn.empty() ? nullptr : opendir(qnn.c_str())) {
+      while (dirent* e = readdir(d)) {
+        const std::string nm = e->d_name;
+        if (nm.rfind("libQnn", 0) != 0 || nm.size() < 4 || nm.compare(nm.size() - 3, 3, ".so") != 0) continue;
+        const std::string src = qnn + "/" + nm, dst = vdir + "/" + nm;
+        unlink(dst.c_str());
+        linked += symlink(src.c_str(), dst.c_str()) == 0;
+      }
+      closedir(d);
+    }
+    if (!linked) { *err = "Hexagon runtime not downloaded"; return false; }
+  }
+  const char* dir = std::getenv("LKRL_UNET_DISPATCH_DIR");
+  if (!dir || !*dir) dir = !vdir.empty() ? vdir.c_str() : nullptr;
+  if (!dir) { *err = std::string("no LiteRT dispatch folder for SoC '") + soc + "'"; return false; }
+  *out = dir;
+  if (qnn_out) *qnn_out = qnn;
+  return true;
+}
 
 #define LKRL_SYM(n) ok = ok && (*reinterpret_cast<void**>(&A.n) = dlsym(lib, "LiteRt" #n)) != nullptr
 Npu* MakeNpu(const char* model) {
@@ -281,63 +349,9 @@ Npu* MakeNpu(const char* model) {
     *reinterpret_cast<void**>(&A.DestroyTensorBuffer) = dlsym(lib, "LiteRtDestroyTensorBuffer");
     *reinterpret_cast<void**>(&A.DestroyEnvironment) = dlsym(lib, "LiteRtDestroyEnvironment");
     if (!ok) { n->error = "libLiteRt.so: missing symbol"; return n; }
-    // Dispatch / compiler-plugin libraries (libLiteRtDispatch_<vendor>.so): LKRL_UNET_DISPATCH_DIR, else the directory
-    // libLiteRt.so was loaded from (the app's extracted native library dir).
-    std::string libdir;
-    if (Dl_info di{}; dladdr(reinterpret_cast<void*>(A.CreateEnvironment), &di) && di.dli_fname) {
-      libdir = di.dli_fname; libdir.resize(libdir.rfind('/') == std::string::npos ? 0 : libdir.rfind('/'));
-      if (libdir.find('!') != std::string::npos) libdir.clear();   // inside the APK: not a directory
-    }
-    // LiteRT tries every dispatch library in the folder (a Qualcomm one on a MediaTek phone fails the run:
-    // "No usable Dispatch runtime"), so the folder holds only this SoC vendor's pair, as links.
-    std::string vdir;
-    char soc[PROP_VALUE_MAX] = {};
-    __system_property_get("ro.soc.manufacturer", soc);
-    const std::string sv(soc);
-    const char* vendor = sv == "Mediatek" || sv == "MediaTek" ? "MediaTek" : (sv == "QTI" || sv == "Qualcomm") ? "Qualcomm"
-                       : sv == "Google" ? "GoogleTensor" : nullptr;
-    if (vendor && !libdir.empty() && !g_cache_dir.empty()) {
-      vdir = g_cache_dir + "/litert_" + vendor;
-      mkdir(vdir.c_str(), 0700);
-      for (const char* kind : {"Dispatch", "CompilerPlugin"}) {
-        const std::string name = std::string("libLiteRt") + kind + "_" + vendor + ".so", dst = vdir + "/" + name;
-        const std::string src = libdir + "/" + name;
-        char cur[1024]; const ssize_t cl = readlink(dst.c_str(), cur, sizeof(cur) - 1);
-        if (cl > 0 && std::string(cur, size_t(cl)) == src) continue;   // second model: the link is already there
-        unlink(dst.c_str());
-        if (symlink(src.c_str(), dst.c_str()) != 0) vdir.clear();
-      }
-    }
-    // Qualcomm: LiteRT's dispatch loads libQnn*.so from this folder and points ADSP_LIBRARY_PATH (the Hexagon
-    // Skel) at it, so the downloaded QNN files are linked in too. None = no NPU here (Vulkan network).
-    std::string qnn;   // the downloaded QNN folder in use (Qualcomm), for the failure marker below
-    if (!vdir.empty() && std::string(vendor) == "Qualcomm") {
-      const char* qd = std::getenv("LKRL_QNN_DIR");
-      qnn = qd && *qd ? qd : g_qnn_dir;
-      int linked = 0;
-      // Drop old libQnn* links first: QnnRuntime's version ladder deletes a failed Hexagon generation's files, and a
-      // dangling libQnnHtpV<N>Stub.so link would still be found by name.
-      if (DIR* d = opendir(vdir.c_str())) {
-        std::vector<std::string> old;
-        while (dirent* e = readdir(d)) if (std::string(e->d_name).rfind("libQnn", 0) == 0) old.push_back(vdir + "/" + e->d_name);
-        closedir(d);
-        for (const auto& f : old) unlink(f.c_str());
-      }
-      if (DIR* d = qnn.empty() ? nullptr : opendir(qnn.c_str())) {
-        while (dirent* e = readdir(d)) {
-          const std::string nm = e->d_name;
-          if (nm.rfind("libQnn", 0) != 0 || nm.size() < 4 || nm.compare(nm.size() - 3, 3, ".so") != 0) continue;
-          const std::string src = qnn + "/" + nm, dst = vdir + "/" + nm;
-          unlink(dst.c_str());
-          linked += symlink(src.c_str(), dst.c_str()) == 0;
-        }
-        closedir(d);
-      }
-      if (!linked) { n->error = "Hexagon runtime not downloaded"; return n; }
-    }
-    const char* dir = std::getenv("LKRL_UNET_DISPATCH_DIR");
-    if (!dir || !*dir) dir = !vdir.empty() ? vdir.c_str() : nullptr;
-    if (!dir) { n->error = std::string("no LiteRT dispatch folder for SoC '") + soc + "'"; return n; }
+    std::string ddir, qnn;   // qnn: the downloaded QNN folder in use (Qualcomm), for the failure marker below
+    if (!DispatchDirImpl(reinterpret_cast<void*>(A.CreateEnvironment), &ddir, &n->error, &qnn)) return n;
+    const char* dir = ddir.c_str();
     std::vector<EnvOption> eo;
     if (dir && *dir) {
       EnvOption o{}; o.value.type = 8; o.value.s = dir;   // kLiteRtAnyTypeString
@@ -563,7 +577,24 @@ void UnetSetCacheDir(const char* dir) {
   g_cache_dir = dir;
 #endif
 }
-void UnetSetQnnDir(const char* dir) { if (dir) g_qnn_dir = dir; }
+
+std::mutex& UnetNpuMutex() { return NpuSetupMutex(); }
+
+bool UnetDispatchDir(std::string* dir, std::string* err) {
+#ifndef __ANDROID__
+  (void)dir; *err = "no LiteRT dispatch off Android";
+  return false;
+#else
+  void* lib = dlopen("libLiteRt.so", RTLD_NOW | RTLD_LOCAL);
+  if (!lib) { *err = std::string("dlopen libLiteRt.so: ") + dlerror(); return false; }
+  void* sym = dlsym(lib, "LiteRtCreateEnvironment");
+  std::lock_guard<std::mutex> lk(g_npu_mu);   // the link folder is rebuilt in place
+  const bool ok = sym && DispatchDirImpl(sym, dir, err);
+  if (!sym) *err = "libLiteRt.so: missing symbol";
+  dlclose(lib);   // the caller's own dlopen keeps it loaded
+  return ok;
+#endif
+}
 void WnetConfigure(const char* path) { g_wnet = path ? path : ""; }
 const char* WnetPath() {
   if (const char* e = std::getenv("LKRL_WNET")) return (*e && std::strcmp(e, "0") != 0) ? e : nullptr;

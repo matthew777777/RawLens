@@ -140,8 +140,8 @@ if(NOT ANDROID)
   # Block-CFA research input (--block-raw10): rawr's remosaic for the Bayer view; makes this research binary GPL-3.0.
   target_sources(lkrl_full_run PRIVATE "${LKRL_DIR}/../../../host/block_view.cpp")
   target_compile_definitions(lkrl_full_run PRIVATE LKRL_BLOCK_CFA)
-  # CLI = app default path: the app's shipped networks (UNet 1x / 2x Vulkan weights, learned rejection). LKRL_APP_MODELS=0 off.
-  target_compile_definitions(lkrl_full_run PRIVATE LKRL_APP_MODELS="${LKRL_DIR}/../../../../../../app/src/main/assets/models")
+  # CLI = Lite's reference path: its networks in tools/merge/lkr-lite/models (left the app 2026-12-21) (UNet 1x / 2x Vulkan weights, learned rejection). LKRL_APP_MODELS=0 off.
+  target_compile_definitions(lkrl_full_run PRIVATE LKRL_APP_MODELS="${LKRL_DIR}/../../../models")   # 2026-12-21: Lite's networks left the app
   option(LKRL_TORCH_PRIOR "Enable TorchScript prior experiments in the Lite CLI" OFF)
   if(LKRL_TORCH_PRIOR)
     find_package(Torch REQUIRED)

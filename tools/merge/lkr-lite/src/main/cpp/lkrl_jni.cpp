@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// JNI for LK-R Lite (app: com.matthew.rawlens.LkrBridge). Drop-in port of tools/lkr-pipeline
+// JNI for LK-R Lite v2 (app: com.matthew.rawlens.LkrBridge): Lite's front end with the v2 tile solver (tools/merge/lkr-v2). Drop-in port of tools/lkr-pipeline
 // lkr_jni.cpp (2026-11-14): same symbols and stats layout; lkr:: -> lkrl::.
 //
 // nativeMerge takes the caller's direct uint16 RAW buffers as-is (no Java
@@ -22,6 +22,8 @@
 #include <utility>
 #include <vector>
 
+#include "lkrl_capture_gate.h"
+#include "lkrl_progress.h"
 #include "lkrl_full.h"
 #include "lkrl_pack.h"
 #include "lkrl_prior.h"
@@ -67,7 +69,7 @@ void LkrLog(const char* format, ...) {
   va_end(args);
 }
 
-// debug.lkr.env / debug.lkr.env2 = "LKRL_X=1,LKRL_Y=0" (headless A/B; LKRL_* only), also at app prewarm.
+// debug.lkr.env / debug.lkr.env2 = "LKRV2_X=1,LKRL_Y=0" (headless A/B; LKRL_* and LKRV2_* only; most are read once per process), also at app prewarm.
 static void ApplyLkrEnvProps() {
   char v[PROP_VALUE_MAX] = {0};
   for (const char* key : {"debug.lkr.env", "debug.lkr.env2"}) {
@@ -78,7 +80,7 @@ static void ApplyLkrEnvProps() {
       if (end == std::string::npos) end = all.size();
       const std::string kv = all.substr(pos, end - pos);
       const size_t eq = kv.find('=');
-      if (eq != std::string::npos && kv.compare(0, 5, "LKRL_") == 0) setenv(kv.substr(0, eq).c_str(), kv.substr(eq + 1).c_str(), 1);
+      if (eq != std::string::npos && (kv.compare(0, 5, "LKRL_") == 0 || kv.compare(0, 6, "LKRV2_") == 0)) setenv(kv.substr(0, eq).c_str(), kv.substr(eq + 1).c_str(), 1);
       pos = end + 1;
     }
   }
@@ -100,6 +102,8 @@ thread_local bool g_npu_denoise = false;
 thread_local bool g_no_prior = false;
 // Local-colour highlight recovery (Settings -> Merge -> LK-R). Default on; debug.lkr.hlrec=0 still forces it off.
 thread_local bool g_highlight_rec = true;
+// The phone's Battery Saver is on (nativeSetBatterySaver): see FullParams::battery_saver.
+thread_local bool g_battery_saver = false;
 // Block-CFA add-on for the NEXT merge on this thread (nativeSetCfaBlock): the sensor's own Quad (2) /
 // 4x4 (4) samples per frame, same layout / packing as the merge's frames (which are then Bayer views).
 thread_local int g_cfa_block = 1;
@@ -164,7 +168,13 @@ jobject Merge(JNIEnv* env, jobjectArray frames, jint w, jint h, jint row_stride_
   if (s >= 2) {
     prm.workers = std::min(prm.workers, 2);
     prm.min_workers = 2;
+    // LK-R v2 at this scale (2026-12-19, lapis day 2x): its tiles wait on the NPU prior, a third worker keeps the GPU busy
+    // meanwhile (13.0 -> 12.1 s, peak 0.99 -> 1.09 GB, still under Lite's); the solver budget below still caps it.
+    int hook_tile = 0, hook_align = 0;
+    lkrl::TileSolverShape(s, &hook_tile, &hook_align);
+    if (hook_tile > 0) prm.workers = 3;
   }
+  prm.battery_saver = g_battery_saver;
   prm.solver_budget_mb = 768;   // fewer workers for long bursts; output and frames are on top of this
 #ifdef __ANDROID__
   {
@@ -276,13 +286,13 @@ jobject Merge(JNIEnv* env, jobjectArray frames, jint w, jint h, jint row_stride_
   prm.crop_y = crop[1];
   prm.crop_w = crop[2];
   prm.crop_h = crop[3];
-  if (tuning_j) {   // LK-SR Lab (Settings -> Merge): finite entries override the defaults
+  if (tuning_j) {   // LK-R Lite v2 Lab (Settings -> Merge): finite entries override the defaults
     std::vector<float> tv(size_t(env->GetArrayLength(tuning_j)));
     if (!tv.empty()) env->GetFloatArrayRegion(tuning_j, 0, jsize(tv.size()), tv.data());
     lkrl::ApplyTuning(tv.data(), int(tv.size()), &prm);
     int n = 0;
     for (float f : tv) n += std::isfinite(f) ? 1 : 0;
-    if (n) LKR_LOG("LK-SR Lab: %d overridden setting(s)", n);
+    if (n) LKR_LOG("LK-R Lite v2 Lab: %d overridden setting(s)", n);
   }
 #ifdef __ANDROID__
   {  // A/B switches for device benchmarks: adb shell setprop debug.lkr.gather 1
@@ -442,29 +452,12 @@ extern "C" JNIEXPORT jint JNICALL Java_com_matthew_rawlens_LkrBridge_nativeAutoT
   return lkrl::AutoTileSize(w, h, s, 16, s >= 2 ? 2 : 4);
 }
 
-// A usable NPU for the prior (MDLA / Hexagon through NNAPI): Settings -> Network defaults to this.
-extern "C" JNIEXPORT jboolean JNICALL Java_com_matthew_rawlens_LkrBridge_nativeHasNpu(JNIEnv*, jclass) {
-  return lkrl::PriorNpuAvailable() ? JNI_TRUE : JNI_FALSE;
-}
-
-// In-loop UNet model paths (LkrMerge copies the assets to files): tflite for LiteRT, .bin for the CPU network.
+// Learned rejection weights model; null = off.
 extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_LkrBridge_nativeSetWnet(JNIEnv* env, jclass, jstring path) {
   if (!path) { lkrl::WnetConfigure(nullptr); return; }
   const char* c = env->GetStringUTFChars(path, nullptr);
   lkrl::WnetConfigure(c);
   if (c) env->ReleaseStringUTFChars(path, c);
-}
-
-extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_LkrBridge_nativeSetQnnDir(JNIEnv* env, jclass, jstring dir) {
-  if (!dir) return;
-  const char* c = env->GetStringUTFChars(dir, nullptr);
-  if (c) { lkrl::UnetSetQnnDir(c); env->ReleaseStringUTFChars(dir, c); }
-}
-
-extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_LkrBridge_nativeSetUnet(JNIEnv* env, jclass, jint scale, jstring tflite, jstring bin) {
-  auto str = [&](jstring j) { std::string r; if (j) { const char* c = env->GetStringUTFChars(j, nullptr); if (c) { r = c; env->ReleaseStringUTFChars(j, c); } } return r; };
-  const std::string t = str(tflite), b = str(bin);
-  lkrl::UnetConfigure(int(scale), t.empty() ? nullptr : t.c_str(), b.empty() ? nullptr : b.c_str());
 }
 
 extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_LkrBridge_nativeSetPrior(JNIEnv*, jclass, jboolean enabled) {
@@ -487,6 +480,12 @@ extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_LkrBridge_nativeSetNp
 
 extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_LkrBridge_nativeSetDenoiseStrength(JNIEnv*, jclass, jfloat mu) {
   lkrl::SetUnetStrength(float(mu));
+}
+
+// Battery saver for the merges of the calling thread (see g_battery_saver).
+extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_LkrBridge_nativeSetBatterySaver(
+    JNIEnv*, jclass, jboolean enabled) {
+  g_battery_saver = enabled == JNI_TRUE;
 }
 
 // Highlight recovery for the NEXT merge on the calling thread (see g_highlight_rec).
@@ -535,7 +534,30 @@ extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_LkrBridge_nativeSetNo
   }
 }
 
-// Native defaults of the LK-SR Lab table (lkr_tuning.h), shown by the app's sliders.
+// Native defaults of the LK-R Lite v2 Lab table (lkr_tuning.h), shown by the app's sliders.
+#ifdef LKRV2_HOOK
+namespace lkrv2 { bool Install(const char* model); void Prewarm(lkrl::Gpu* gpu); }
+#endif
+// LK-R Lite v2 tile solver (tools/merge/lkr-v2, 2026-12-18): replaces Lite's solver, one call per scale (1x, 2x). model = the files' common path (<model>.txt,
+// .hgf.bin). Call after nativeSetCacheDir. false = not built in or the model did not load: Lite stays.
+extern "C" JNIEXPORT jboolean JNICALL Java_com_matthew_rawlens_LkrBridge_nativeSetV2(JNIEnv* env, jclass, jstring model) {
+#ifdef LKRV2_HOOK
+  auto str = [&](jstring j) { std::string r; if (j) { const char* c = env->GetStringUTFChars(j, nullptr); if (c) { r = c; env->ReleaseStringUTFChars(j, c); } } return r; };
+  const std::string m = str(model);
+  char off[PROP_VALUE_MAX] = {};   // adb shell setprop debug.lkr.v2 0: Lite's solver (A/B; read once per process)
+  if (__system_property_get("debug.lkr.v2", off) > 0 && std::strcmp(off, "0") == 0) {
+    LKR_PLATFORM_LOG("LK-R Lite v2 off (debug.lkr.v2=0): Lite solver");
+    return JNI_FALSE;
+  }
+  const bool ok = lkrv2::Install(m.c_str());
+  LKR_PLATFORM_LOG(("LK-R Lite v2 tile solver " + std::string(ok ? "installed" : "NOT installed") + ": " + m).c_str());
+  return ok ? JNI_TRUE : JNI_FALSE;
+#else
+  (void)env; (void)model;
+  return JNI_FALSE;
+#endif
+}
+
 extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_LkrBridge_nativeSetCacheDir(JNIEnv* env, jclass, jstring dir) {
   if (!dir) return;
   const char* c = env->GetStringUTFChars(dir, nullptr);
@@ -621,6 +643,9 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_matthew_rawlens_LkrBridge_nativePrew
     if (!gpu.ok()) return -1;
     lkrl::Solver solver(&gpu);   // creates all pipelines
     if (!solver.ok()) return -1;
+#ifdef LKRV2_HOOK
+    lkrv2::Prewarm(&gpu);   // v2's pipelines too (when nativeSetV2 installed it)
+#endif
   }
   ApplyLkrEnvProps();
   if (lkrl::UnetDefaultOn(2) || lkrl::UnetDefaultOn(1)) lkrl::UnetPrewarm();   // in-loop UNet: LiteRT compile + first run (~1.4 s) now
@@ -635,4 +660,16 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_matthew_rawlens_LkrBridge_nativePrew
     }
   }
   return jlong(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+}
+
+// Shutter priority: see lkrl_capture_gate.h.
+extern "C" JNIEXPORT jlong JNICALL Java_com_matthew_rawlens_LkrBridge_nativeBeginShot(JNIEnv*, jclass) {
+  return jlong(lkrl::capture_gate().begin());
+}
+extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_LkrBridge_nativeEndShot(JNIEnv*, jclass, jlong token) {
+  lkrl::capture_gate().finish(int64_t(token));
+}
+// Finished tiles of the running merge in percent, -1 when none runs.
+extern "C" JNIEXPORT jint JNICALL Java_com_matthew_rawlens_LkrBridge_nativeTilePercent(JNIEnv*, jclass) {
+  return jint(lkrl::tile_progress().load(std::memory_order_relaxed));
 }

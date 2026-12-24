@@ -22,7 +22,7 @@ PhaseSearch::PhaseSearch(Gpu& gpu, uint32_t count) : gpu_(gpu), count_(count) {
   if (!gpu.ok() || count < 2 || count > 32) return;
   fft_ = gpu.pipeline(kFftSpv, sizeof(kFftSpv), 3, 4);
   cross_ = gpu.pipeline(kCrossSpv, sizeof(kCrossSpv), 2, 0);
-  if (!fft_.pipe || !cross_.pipe) return;
+  if (!fft_.made() || !cross_.made()) return;
 
   const size_t bytes = size_t(count) * kPixels * 8;
   image_ = gpu.alloc(bytes);

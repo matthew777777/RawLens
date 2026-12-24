@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // LK-R Lite learned 2x prior (UNet2x, research/prior/train_unet2x.py) for the in-loop HQS pull.
 #pragma once
+#include <mutex>
 #include <string>
 #include <vector>
 
 namespace lkrl {
 
-// Production config (app, LkrBridge.nativeSetUnet): model paths per scale (1x, 2x; tflite for LiteRT, .bin for
+// Model paths (desktop tools; the app no longer sets any) per scale (1x, 2x; tflite for LiteRT, .bin for
 // the CPU network). Env LKRL_UNET_TFLITE / LKRL_UNET_BIN (2x), LKRL_UNET1_TFLITE / LKRL_UNET1_BIN (1x) override.
 // UnetDefaultOn(s): the in-loop UNet replaces DCT at this scale when its model is configured (LKRL_UNET=0 off).
 void UnetConfigure(int scale, const char* tflite, const char* bin);
@@ -16,9 +17,11 @@ const char* UnetBinPath(int scale);
 
 // Writable app dir for the per-vendor LiteRT dispatch link folder (LkrBridge.nativeSetCacheDir).
 void UnetSetCacheDir(const char* dir);
-// Downloaded Qualcomm QNN libraries (app QnnRuntime): linked into the Qualcomm dispatch folder. Without them a
-// Snapdragon gets no LiteRT NPU model and the UNet runs on Vulkan.
-void UnetSetQnnDir(const char* dir);
+// The LiteRT dispatch folder for this SoC (vendor Dispatch/CompilerPlugin links, QNN libraries on Qualcomm), made on
+// first use under the cache dir; for other LiteRT users in the app (the LK-R v2 prior). false + *err = no NPU route.
+bool UnetDispatchDir(std::string* dir, std::string* err);
+// The lock Lite holds while it sets up LiteRT NPU models: other LiteRT users take it too, so two compiles never overlap.
+std::mutex& UnetNpuMutex();
 // Starts LiteRT compile + a first run of each configured model in the background: the ~1.4 s warm-up.
 void UnetPrewarm();
 // Frees the NPU model of the other scale (memory: one model resident during a merge).

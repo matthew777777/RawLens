@@ -14,7 +14,7 @@ class BlockSearch {
  public:
   explicit BlockSearch(Gpu* gpu);
   ~BlockSearch();
-  bool ok() const { return pipe_.pipe != VK_NULL_HANDLE; }
+  bool ok() const { return pipe_.made(); }
   // frames: K x n x n RGGB tile; p: K x 6 affine (frame -> ref LR coords).
   // sigma: OUR raw noise sigma (gates matches: zero-shift mismatch must exceed noise).
   bool run(const float* frames, int K, int n, const float* p, int levels, int radius, float sigma,

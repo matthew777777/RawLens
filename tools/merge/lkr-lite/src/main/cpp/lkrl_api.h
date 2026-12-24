@@ -14,6 +14,7 @@
 #include <string>
 #include <deque>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 #include "lkrl_gpu.h"
@@ -29,6 +30,9 @@ namespace lkrl {
 using PriorFn = std::function<bool(const float* z, float* x, int H, int W, float sigma, const float* noise_scale)>;
 
 struct SolveParams {
+  // LK-R Lite v2's own strengths (tools/merge/lkr-v2; Lite ignores them), as multiples of its automatic values, 1 = the default picture:
+  // luma noise removal, colour noise removal, grain kept, contrast restore, tolerance of the frame check, tolerance on fine patterns.
+  float v2_gain[6] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
   const float* start_ref = nullptr;   // block-CFA add-on: Bayer-view reference tile for the start image (LiteParams)
   bool npu_denoise = false;
   bool no_prior = false;
@@ -87,6 +91,9 @@ struct SolveParams {
   // Robust data term (moving objects / occlusion): Cauchy IRLS weights against
   // our noise model sigma^2 = noise_a y + noise_b, from iteration robust_start.
   bool robust = true;
+  // FullParams::paper_parity (--paper): the papers' baseline. Lite turns its own fixes off in MergeFull; the LK-R v2 hook
+  // turns off its additions too (robust and local-mean weights, censoring, lowlock), so both run the paper graph.
+  bool paper_parity = false;
   // Reference-only sqrt RGB guide confidence (shaders/guide_stats, weight_guide) replaces
   // the running-HR residual confidence, which rejected aliased static detail the HR
   // estimate had not learned yet; temporal protection and spread remain. 0 = off
@@ -258,11 +265,38 @@ using PendingPtr = std::unique_ptr<PendingTile, PendingDeleter>;
 // LiteSolver::solve for the tiles it accepts; *declined = true leaves a tile to Lite. Its z is final (its own
 // learned prior): the tile skips Lite's DCT / UNet / post-fit prior and lost-frame chroma, then finishes as usual.
 // Not installed (default, the app) = Lite unchanged.
-struct TileSolveArgs { Gpu* gpu; const float* frames; int K, h, w; float* p; const SolveParams* prm; };
+// x_final (2026-12-19): when the hook fills it, the tile is finished (v2's own copy of the steps below: noise map, RefFallback, colour
+// check, lost-frame chroma, finish, de-ringing) and Lite runs none of them.
+extern thread_local int g_tile_gx, g_tile_gy;   // diagnostics: grid offset of the tile being solved on this thread (lkrl_full.cpp)
+struct TileSolveArgs { Gpu* gpu; const float* frames; int K, h, w; float* p; const SolveParams* prm; std::vector<float>* x_final = nullptr; };
 // wt (may be null): K x h x w per-frame weights in the Lite solve's convention (robust kept fraction in [0, 1] x
 // e_k^2 / max e^2 on brackets), so RefFallback / LostFrameChroma / the noise map work on hooked tiles too.
+// What the hook shares with LiteSolver around a solve (lkrl_solver.cpp, 2026-12-17). HdrStart (brackets only, else false): the reference
+// with its clipped samples filled from the shorter frames, the samples no frame saw unclipped, and the scene's lower bound where the
+// reference clipped. SolveSafety: non-finite pixels replaced by the reference, unfilled lamps white, nothing under the bound.
+struct LiteStats;
+bool HdrStart(const float* frames, int K, int h, int w, const float* p, const std::vector<float>& exposure, float clip, float na, float nb,
+              std::vector<float>* fused, std::vector<uint8_t>* unfilled, std::vector<float>* lower);
+void SolveSafety(std::vector<float>* z, const float* ref_start, int h, int w, int s, float clip, const float* wb,
+                 const std::vector<uint8_t>& unfilled, const std::vector<float>& lower, LiteStats* st);
 using TileSolverHook = bool (*)(const TileSolveArgs& a, std::vector<float>* z, std::vector<float>* wt, bool* declined, std::string* err);
 void SetTileSolverHook(TileSolverHook hook);
+bool HasTileSolverHook();
+// The lock held while a LiteRT NPU model is set up (Lite's UNet, LK-R v2's prior): two compiles never overlap. Apache side of the
+// shared lock (2026-12-19; lkrl_unet.cpp, GPL, uses it too), so v2 needs no GPL header.
+std::mutex& NpuSetupMutex();
+// The tile shape the hook solves (2026-12-16): at output scale s, MergeFull's automatic tiles use exactly `tile` sensor px
+// (0 = AutoTileSize) rounded to a multiple of `align`. LK-R v2 needs edges in multiples of 16 and its NPU prior is
+// compiled for one size; AutoTileSize alone gave 332 on a 1536 x 1280 crop and 314 on a 4000 x 3000 sensor at 2x,
+// so v2 declined every tile. An explicit --tile / prm.tile still wins.
+void SetTileSolverShape(int s, int tile, int align);
+void TileSolverShape(int s, int* tile, int* align);
+// Whole-image pass after the tiles are blended (LK-R v2 lens / merge deblur, 2026-12-19): rgb is the merged image (w x h x 3,
+// linear, camera white balance not applied), x0 / y0 its top-left in sensor px of a sensor_w x sensor_h frame (for the lens
+// position), s the output scale, noise_a / noise_b the burst's fit, K the frames merged. Not called in paper mode.
+struct ImageFinishArgs { Gpu* gpu; float* rgb; int w, h, s, x0, y0, sensor_w, sensor_h; float noise_a, noise_b; int K; const float* wb; };
+using ImageFinishHook = bool (*)(const ImageFinishArgs& a, std::string* err);
+void SetImageFinishHook(ImageFinishHook hook);
 
 class Solver {
  public:
@@ -282,7 +316,9 @@ class Solver {
  private:
   // LK-R Lite: the GPU work is LiteSolver; SolveParams fields it does not use are ignored.
   Gpu* gpu_;
+#ifndef LKRV2_APACHE
   LiteSolver lite_;
+#endif   // the Apache-only v2 build: tiles go to the v2 hook only (tools/merge/lkr-v2/host/v2_solver.cpp)
   bool ok_ = false;
 };
 

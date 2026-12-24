@@ -59,6 +59,9 @@ struct FullParams {
   // Each worker holds its own buffers, so large bursts drop to fewer workers instead of running out of memory.
   int solver_budget_mb = 0;
   int min_workers = 1;   // the budget never drops below this (x2 keeps 2: 1 worker is ~15-40 % slower)         // concurrent tile solvers: GPU + CPU work of some overlaps the prior of another (3 measured best on MT6878)
+  // Lower load, longer merge, same image: one tile worker without tile prefetch, a short pause per tile and one
+  // CPU thread for frame ranking and coarse alignment. Idea from RawLUX R1.0's battery saver.
+  bool battery_saver = false;
   int crop_x = -1, crop_y = -1, crop_w = 0, crop_h = 0;   // optional sub-rectangle (sensor px)
   SolveParams solve;       // T, z_steps, prior_at, step_scale (sigma_* filled here)
   // Host diagnostic: known-static sensor rectangle x,y,width,height.
