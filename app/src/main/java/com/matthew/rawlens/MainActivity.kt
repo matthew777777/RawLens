@@ -2832,7 +2832,7 @@ class MainActivity : Activity() {
         val suffix = if (bakedLut != null) "_LUT709" else profile.fileSuffix
         val file = try {
             DirectRecordingOutput.create(this,
-                "${CaptureFileNames.stem(System.currentTimeMillis())}$suffix.mp4", "video/mp4")
+                "${CaptureFileNames.stem(System.currentTimeMillis())}$suffix.${takeCodec.fileExtension}", takeCodec.fileMime)
         } catch (e: Exception) {
             Log.w(LOG_TAG, "Recording destination unavailable", e)
             lapisRecordingLease?.close()
@@ -2845,7 +2845,9 @@ class MainActivity : Activity() {
             captureGps = currentGpsLocation()
             audioEnabled = withAudio
             // Gyro + row-timing sidecar only when a stabilized copy is wanted.
-            stabEnabled = stabOutputMode() != StabOutputMode.OG_ONLY
+            // No stabilized copy of CineForm takes: Android has no CFHD decoder to warp from.
+            stabLiveRequested = stabOutputMode() == StabOutputMode.LIVE
+            stabEnabled = stabLiveRequested || (stabOutputMode().afterTake && takeCodec != VideoCodec.CINEFORM)
             exposureEv = encodedVideoGainPref()
             saturation = encodedVideoSaturationPref()
             vibrance = encodedVideoVibrancePref()
@@ -2882,6 +2884,7 @@ class MainActivity : Activity() {
             videoCodec = takeCodec
             force8Bit = takeBitDepth == 8
             apvQuality = apvQualityPref()
+            cfhdQuality = cfhdQualityPref()
             configureVideoManual(videoSnapshot, meteredIso, meteredShutter, meteredFocus, recordLocks)
             // Same scene meter as the viewfinder. Neutral middle grey: Active D-Lighting's
             // offset belongs to its photo tone curve, which a take does not use.
@@ -2942,6 +2945,7 @@ class MainActivity : Activity() {
         setStatus("REC • ${profile.hudLabel} • ${when {
             upgradeTo10Bit -> "HEVC10 (${profile.hudLabel} NEEDS 10-BIT)"
             takeCodec.isApv -> "APV10"
+            takeCodec == VideoCodec.CINEFORM -> "CFHD ${cfhdQualityPref().label.uppercase()}"
             else -> videoCodecShort()
         }}")
         scheduleVideoHud()
@@ -3126,8 +3130,10 @@ class MainActivity : Activity() {
                 val r = stabilizeDirectTake(origin, destination.name, sidecar, stats)
                 stabNote = r.first
                 if (r.second != null) saved = r.second
-            } else if (stats != null && stabOutputMode() != StabOutputMode.OG_ONLY) {
-                stabNote = "NO GYRO • OG KEPT"
+            } else if (recorder.stabLiveUnavailable) {
+                stabNote = "NOT STABILIZED"
+            } else if (stats != null && stabOutputMode().afterTake) {
+                stabNote = if (recorder.videoCodec == VideoCodec.CINEFORM) "NO STAB COPY FOR CINEFORM" else "NO GYRO • OG KEPT"
             }
             val note = stabNote
             runOnUiThread { finishEncodedVideoStop(stats, saved, rearmPreview, afterStop, note) }
@@ -3494,6 +3500,7 @@ class MainActivity : Activity() {
         VideoCodec.HEVC -> "HEVC${videoBitDepthPref()}" +
             if (videoCustomBitrateMbpsPref() > 0) customBitrateTag()
             else if (videoBitDepthPref() == 10 && hevcMasterPref()) " MASTER" else ""
+        VideoCodec.CINEFORM -> "CFHD"
         else -> "APV10"
     }
 
@@ -3502,6 +3509,9 @@ class MainActivity : Activity() {
 
     internal fun apvQualityPref(): ApvVideoEncoder.Quality =
         ApvVideoEncoder.Quality.fromPreference(lensPreferences().getString(KEY_APV_QUALITY, null))
+
+    internal fun cfhdQualityPref(): CfhdVideoEncoder.Quality =
+        CfhdVideoEncoder.Quality.fromPreference(lensPreferences().getString(KEY_CFHD_QUALITY, null))
 
     internal fun videoDemosaic(): VideoDemosaic =
         VideoDemosaic.fromPreference(lensPreferences().getString(KEY_VIDEO_DEMOSAIC, null))
@@ -3512,6 +3522,8 @@ class MainActivity : Activity() {
             VideoCodec.HEVC -> "HEVC ${videoBitDepthPref()}-bit" +
                 if (videoCustomBitrateMbpsPref() > 0) customBitrateTag()
                 else if (videoBitDepthPref() == 10 && hevcMasterPref()) " Master" else ""
+            VideoCodec.APV_ANDROID -> "APV 10-bit HW"
+            VideoCodec.CINEFORM -> "CineForm ${cfhdQualityPref().label}"
             else -> "APV 10-bit"
         }
 
@@ -5278,6 +5290,7 @@ class MainActivity : Activity() {
         const val KEY_VIDEO_CUSTOM_BITRATE_MBPS = "video_custom_bitrate_mbps"
         const val KEY_VIDEO_DG_GUARD = "video_dualgreen_moire_guard"
         const val KEY_APV_QUALITY = "apv_quality"
+        const val KEY_CFHD_QUALITY = "cfhd_quality"
         // v2: the v1 default (+1.5) compensated for the old lift-everything
         // chain; the corrected chain meters at 0, so stored v1 values are
         // not carried over.

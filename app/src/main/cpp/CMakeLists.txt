@@ -303,6 +303,17 @@ target_link_libraries(rawLensApv PRIVATE ${RAWDN_VULKAN_LIB} ${RAWDN_LOG_LIB} ${
 set_target_properties(rawLensApv PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_link_options(rawLensApv PRIVATE "-Wl,-z,max-page-size=16384")
 
+# CineForm (CFHD) 422-10 video encoder (Vulkan compute). Encoder library in
+# tools/video/cfhd-vk, referenced by path; SPIR-V in assets spirv/cfhd, built by
+# tools/video/cfhd-vk/build_app_spv.sh.
+set(CFHD_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/video/cfhd-vk")
+add_library(rawLensCfhd SHARED cfhd/cfhd_jni.cpp "${CFHD_DIR}/cfhd_encoder.cpp" "${CFHD_DIR}/cfhd_ref.cpp")
+target_include_directories(rawLensCfhd PRIVATE "${CFHD_DIR}")
+target_compile_options(rawLensCfhd PRIVATE -O2 -Wall -Werror=return-type)
+target_link_libraries(rawLensCfhd PRIVATE ${RAWDN_VULKAN_LIB} ${RAWDN_LOG_LIB} ${RAWDN_ANDROID_LIB})
+set_target_properties(rawLensCfhd PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+target_link_options(rawLensCfhd PRIVATE "-Wl,-z,max-page-size=16384")
+
 # Capture sharpening (Vulkan): host around the vendored rawr::capture_sharpening.
 add_library(rawLensSharpen SHARED capture_sharpening/sharpen_host.cpp)
 target_compile_options(rawLensSharpen PRIVATE -Wall -Wextra -Werror=return-type)

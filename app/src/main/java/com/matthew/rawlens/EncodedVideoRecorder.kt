@@ -78,7 +78,7 @@ enum class VideoDemosaic(val label: String) {
  * grade moves show live). Preview is best-effort and never gates the
  * encode: every skip degrades to an older monitor frame.
  *
- * The encoder runs its input Surface + a drain thread feeding [MediaMuxerCompat].
+ * The encoder runs its input Surface + a drain thread feeding the [TakeMuxer] (Media3 MP4; MOV for CineForm).
  * Video + audio are recorded; full-take gyro is captured when [stabEnabled]
  * for the post-record Vulkan warp pass ([StabSidecar]).
  */
@@ -299,6 +299,9 @@ class EncodedVideoRecorder internal constructor(
 
     /** APV fixed-QP quality preset (APV takes only). */
     @Volatile var apvQuality: ApvVideoEncoder.Quality = ApvVideoEncoder.Quality.HIGH
+
+    /** CineForm quality level (CineForm takes only). */
+    @Volatile var cfhdQuality: CfhdVideoEncoder.Quality = CfhdVideoEncoder.Quality.FILM_SCAN_1
     /** Internal validation only; deliberately absent from preferences and the UI.
      * Requires later Android quality/cadence acceptance before public selection.
      */
@@ -360,12 +363,34 @@ class EncodedVideoRecorder internal constructor(
     // the ordered gate queues samples, the drain thread muxes them. MediaCodec
     // is not created. Output buffers are pooled (Media3 copies on write).
     private var apvEncoder: ApvVideoEncoder? = null
-    private val apvMode get() = apvEncoder != null
+    /** Per-frame QP: preset QP as the floor, preset bpp as the per-frame cap. */
+    @Volatile private var apvRate: ApvRateControl? = null
+    /** CineForm take: same path as APV (copy-worker encode, ordered samples, drain), MOV container. */
+    private var cfhdEncoder: CfhdVideoEncoder? = null
+    /** Our own GPU encoder (APV or CineForm) instead of MediaCodec; the apv* queues serve both. */
+    private val apvMode get() = apvEncoder != null || cfhdEncoder != null
     private val apvPool = LinkedBlockingQueue<java.nio.ByteBuffer>()
     private class ApvSample(val data: java.nio.ByteBuffer?, val size: Int, val ptsUs: Long)
     private val apvSamples = LinkedBlockingQueue<ApvSample>()
     private val apvEos = ApvSample(null, 0, Long.MIN_VALUE)
     private val apvLogNs = java.util.concurrent.atomic.AtomicLong(0L)
+
+    /** Once a second: CineForm per-stage timing window (logcat tag $TAG, "CFHD perf"). */
+    private fun logCfhdPerf(enc: CfhdVideoEncoder) {
+        val now = android.os.SystemClock.elapsedRealtimeNanos()
+        val last = apvLogNs.get()
+        if (last != 0L && now - last < 1_000_000_000L) return
+        if (!apvLogNs.compareAndSet(last, now)) return
+        if (last == 0L) return
+        val t = enc.times()
+        if (t.size < 13 || t[2] <= 0f) return
+        Log.i(TAG, ("CFHD perf %.0ffps slots=%.0f contended=%.0f | avg/max ms wait %.1f/%.1f " +
+            "upload %.1f/%.1f encode %.1f/%.1f (gpu %.1f/%.1f) | job %.1f/%.1f " +
+            "dropped=%d starved=%d pool=%d muxQ=%d | %s %s").format(
+            t[2] * 1e9f / (now - last), t[4], t[3], t[5], t[9], t[6], t[10], t[7], t[11], t[8], t[12],
+            copyMsAvg, copyMsMax, dropped.get(), inputStarved.get(), apvPool.size, apvSamples.size,
+            cfhdQuality.label, CfhdVideoEncoder.stageSummary(t)))
+    }
 
     /** Once a second: APV per-stage timing window (logcat tag $TAG, "APV perf"). */
     private fun logApvPerf(enc: ApvVideoEncoder) {
@@ -398,12 +423,15 @@ class EncodedVideoRecorder internal constructor(
     private var sdrQuad: java.nio.FloatBuffer? = null
     @Volatile private var sdrEglCurrent = false
     @Volatile private var sdrConvertFailed = false
-    private var muxer: MediaMuxerCompat? = null
+    private var muxer: TakeMuxer? = null
     private var videoTrack: Int = -1
     private var audioTrack: Int = -1
     @Volatile private var videoFormat: MediaFormat? = null
     /** Drain thread: the encoder's output format carries csd-0 (parameter sets). */
-    private val videoFormatHasCsd get() = videoFormat?.containsKey("csd-0") == true
+    /** Track format complete: codec config known (CineForm needs none: every sample is self-contained). */
+    private val videoFormatHasCsd get() = videoFormat?.let {
+        it.containsKey("csd-0") || it.getString(MediaFormat.KEY_MIME) == CfhdVideoEncoder.MIME
+    } == true
     @Volatile private var audioFormat: MediaFormat? = null
     private var muxerStarted = false
     /** True when this take carries an audio track (decided at start). */
@@ -814,6 +842,38 @@ class EncodedVideoRecorder internal constructor(
         startStreams(output, geometry.chars, geometry.size)
     }
 
+    private fun wantsChroma422() = (videoCodec == VideoCodec.APV || videoCodec == VideoCodec.CINEFORM) &&
+        useFused && photoRcdRenderer == null
+
+    /** Live stabilization for this take; any refusal records it unstabilized. */
+    private fun startStabLive(ring: StabLiveStage.Ring?) {
+        stabLive = null
+        stabLiveUnavailable = false
+        previewView?.setCrop(0.0) // the view outlives takes
+        if (!stabEnabled || !stabLiveRequested) { ring?.close(); return }
+        val raw = rawSize
+        val crop = cropRect
+        // Both exceptions are validation paths whose frames never pass our staging.
+        if (raw != null && crop != null && photoRcdRenderer == null && !gpuWriterMode) {
+            val take = StabSidecar.Take(stabHeader(raw, crop), LongArray(0), emptyList(), buildStabExtras(LongArray(0), emptyList()))
+            stabLive = StabLiveStage.create(appContext, take, "${videoRoute.openCameraId}/$cameraId/${raw.width}x${raw.height}",
+                stabMotion, chroma422, ourYStrideB, ourUvStrideB, spareMemoryBytes(), ring)
+        } else ring?.close()
+        stabLiveUnavailable = stabLive == null
+        if (stabLive != null) previewView?.setCrop(StabLive.CROP_MARGIN)
+    }
+
+    private fun stabHeader(raw: Size, crop: EncodedVideoLadder.Crop) = StabSidecar.Header(
+        fps = fps, encodeW = width, encodeH = height,
+        timeOriginNs = timeOriginNs,
+        sensorOrientationDeg = stabOrientation, frontFacing = stabFront,
+        focalMm = stabFocalMm, sensorWMm = stabSensorWMm, sensorHMm = stabSensorHMm,
+        sensorW = raw.width, sensorH = raw.height,
+        cropLeft = crop.left, cropTop = crop.top,
+        cropW = crop.width, cropH = crop.height,
+        mapperVersion = GyroCameraFrameMapper.MAPPER_VERSION
+    )
+
     /** Stage outputs [startTake] threads into the later stages. */
     private class TakeGeometry(
         val chars: CameraCharacteristics,
@@ -1118,6 +1178,10 @@ class EncodedVideoRecorder internal constructor(
         VfVideoGrade.setChroma422Native(chroma422)
         if (videoCodec == VideoCodec.APV) {
             startApvEncoder()
+            return
+        }
+        if (videoCodec == VideoCodec.CINEFORM) {
+            startCfhdEncoder()
             return
         }
         if (videoCodec == VideoCodec.APV_ANDROID) {
@@ -1506,6 +1570,38 @@ class EncodedVideoRecorder internal constructor(
         true10Bit = true
     }
 
+    /**
+     * CineForm take: our Vulkan encoder at the requested size, height rounded
+     * down to a multiple of 8 (CFHD's 3-level wavelet). Fails the take loudly
+     * if Vulkan compute, the GPU self-test or the size is unsupported.
+     */
+    private fun startCfhdEncoder() {
+        val gate = cropRect ?: error("geometry not resolved")
+        height = EncodedVideoLadder.encodedVideoHeight(width, recordingCrop, gate.width, gate.height) / 8 * 8
+        val enc = try {
+            CfhdVideoEncoder.open(appContext, width, height, chroma422)
+        } catch (e: Throwable) {
+            throw IllegalStateException("CineForm encoder unavailable for ${width}x$height: ${e.message}", e)
+        }
+        cfhdEncoder = enc
+        apvPool.clear(); apvSamples.clear()
+        repeat(APV_POOL_BUFFERS) { apvPool.add(enc.newOutputBuffer()) }
+        videoFormat = enc.mediaFormat(fps, outputProfile)
+        eightBitMode = false
+        writerMode = false
+        gpuWriterMode = false
+        Log.i(TAG, "CineForm encoder ${width}x$height ${if (chroma422) "4:2:2" else "4:2:0->4:2:2"} " +
+            "${cfhdQuality.label} output profile=${outputProfile.name} inputProfile=${sessionProfile.name}")
+        if (previewEnabled) {
+            val dims = VfRecordPreview.previewDims(width, height)
+            previewWidth = dims[0]
+            previewHeight = dims[1]
+            previewBox = VfRecordPreview.previewBox(width, height, previewWidth, previewHeight)
+        }
+        EncodedVideoBreadcrumb.mark(appContext, "codec-started")
+        true10Bit = true
+    }
+
     /** Stage 5: P010 staging, demosaic working and monitor buffers. */
     private fun allocateBuffers(export: EncodedVideoLadder.RawSize) {
         // App-owned P010 staging (GPU-written, CPU-readable): 3 ping-pong
@@ -1578,9 +1674,13 @@ class EncodedVideoRecorder internal constructor(
 
     /** Stage 6: muxer, drain thread, audio, then the camera session. */
     private fun startStreams(output: File?, c: CameraCharacteristics, size: Size) {
-        muxer = directOutput?.let { MediaMuxerCompat(it.fileDescriptor, MediaMuxerCompat.OUTPUT_FORMAT_MP4) }
-            ?: MediaMuxerCompat(requireNotNull(output).absolutePath, MediaMuxerCompat.OUTPUT_FORMAT_MP4)
-        VideoLocationMetadata.writeTo(requireNotNull(muxer), captureGps)
+        muxer = if (cfhdEncoder != null) {
+            // CineForm: QuickTime (MP4 muxers do not carry CFHD)
+            directOutput?.let { MovTakeMuxer(it.fileDescriptor) } ?: MovTakeMuxer(requireNotNull(output).absolutePath)
+        } else Media3TakeMuxer(
+            directOutput?.let { MediaMuxerCompat(it.fileDescriptor, MediaMuxerCompat.OUTPUT_FORMAT_MP4) }
+                ?: MediaMuxerCompat(requireNotNull(output).absolutePath, MediaMuxerCompat.OUTPUT_FORMAT_MP4))
+        captureGps?.let { requireNotNull(muxer).setLocation(it.latitude.toFloat(), it.longitude.toFloat()) }
         joinAudioStart()
         audioStartFailure?.let { throw it }
         draining.set(true)
@@ -3468,9 +3568,51 @@ class EncodedVideoRecorder internal constructor(
     /** Null = not an APV frame, or one that has to wait for the fence on the CPU. */
     private fun submitApvEarly(job: CopyJob): ApvInFlight? {
         val enc = apvEncoder ?: return null
-        val buf = apvPool.poll(50L, TimeUnit.MILLISECONDS)
+        if (!ApvVideoEncoder.gpuFenceWait || job.gpuComplete || job.fd < 0 || job.noOutput || job.writerImage != null) return null
+        val qp = apvRate?.nextQp() ?: apvQuality.qp
+        val slot = submitApv(enc, job, qp, job.fd)
+        return if (slot >= 0) ApvInFlight(slot, qp) else null
+    }
+
+    /** APV take: encode the P010 staging into a pooled sample buffer; its GPU fence has signalled. */
+    private fun processApvJob(job: CopyJob, early: ApvInFlight?): ReadyQueue? {
+        cfhdEncoder?.let { return processCfhdJob(job, it) }
+        val enc = apvEncoder ?: return null
+        val buf = apvPool.poll(outputGraceMs, TimeUnit.MILLISECONDS)
         if (buf == null) {
             Log.w(TAG, "APV output pool dry (seq=${job.seq}); starving frame")
+            if (early != null) enc.finish(early.slot, null)
+            inputStarved.incrementAndGet()
+            dropped.incrementAndGet()
+            return null
+        }
+        val t0 = android.os.SystemClock.elapsedRealtimeNanos()
+        buf.clear()
+        val rate = apvRate
+        val qp = early?.qp ?: rate?.nextQp() ?: apvQuality.qp
+        val slot = early?.slot ?: submitApv(enc, job, qp, -1)
+        val n = if (slot >= 0) enc.finish(slot, buf) else slot
+        if (n > 0) rate?.onFrame(qp, n)
+        val ms = (android.os.SystemClock.elapsedRealtimeNanos() - t0) / 1e6f
+        copyMsAvg = if (copyMsAvg == 0f) ms else copyMsAvg * 0.9f + ms * 0.1f
+        if (ms > copyMsMax) copyMsMax = ms
+        if (n > 0) rate?.onEncodeTime(ms, dropped.get())
+        logApvPerf(enc)
+        if (n <= 0) {
+            Log.w(TAG, "APV encode rc=$n (seq=${job.seq}); dropping frame")
+            apvPool.offer(buf)
+            degradedFrames.incrementAndGet()
+            dropped.incrementAndGet()
+            return null
+        }
+        return ReadyQueue(-1, null, n, apvData = buf)
+    }
+
+    /** CineForm take: encode the fenced P210/P010 staging into a pooled sample buffer. */
+    private fun processCfhdJob(job: CopyJob, enc: CfhdVideoEncoder): ReadyQueue? {
+        val buf = apvPool.poll(outputGraceMs, TimeUnit.MILLISECONDS)
+        if (buf == null) {
+            Log.w(TAG, "CineForm output pool dry (seq=${job.seq}); starving frame")
             inputStarved.incrementAndGet()
             dropped.incrementAndGet()
             return null
@@ -3478,17 +3620,21 @@ class EncodedVideoRecorder internal constructor(
         val t0 = android.os.SystemClock.elapsedRealtimeNanos()
         buf.clear()
         val n = try {
-            enc.encode(job.p010.buffer, ourYStrideB, if (chroma422) width * 2 else ourUvStrideB, apvQuality.qp, buf)
+            // The staging slot is released as soon as the GPU has read it (the
+            // camera thread waits on job.done to reuse it), not after the whole
+            // encode: 3 slots no longer cap the take at slots / encode latency.
+            enc.encode(job.p010.buffer, ourYStrideB, if (chroma422) width * 2 else ourUvStrideB, cfhdQuality, buf,
+                job.done)
         } catch (e: Exception) {
-            Log.w(TAG, "APV encode threw: ${e.message}")
+            Log.w(TAG, "CineForm encode threw: ${e.message}")
             -3
         }
         val ms = (android.os.SystemClock.elapsedRealtimeNanos() - t0) / 1e6f
         copyMsAvg = if (copyMsAvg == 0f) ms else copyMsAvg * 0.9f + ms * 0.1f
         if (ms > copyMsMax) copyMsMax = ms
-        logApvPerf(enc)
+        logCfhdPerf(enc)
         if (n <= 0) {
-            Log.w(TAG, "APV encode rc=$n (seq=${job.seq}); dropping frame")
+            Log.w(TAG, "CineForm encode rc=$n (seq=${job.seq}); dropping frame")
             apvPool.offer(buf)
             degradedFrames.incrementAndGet()
             dropped.incrementAndGet()
@@ -4117,6 +4263,7 @@ class EncodedVideoRecorder internal constructor(
                 Log.w(TAG, "APV drain stopped without EOS; saved samples=${outBufs.get()}")
             }
             apvEncoder?.times()?.let { Log.i(TAG, "APV encoder gpu=%.2fms wall=%.2fms".format(it[0], it[1])) }
+            cfhdEncoder?.times()?.let { Log.i(TAG, "CineForm encoder gpu=%.2fms wall=%.2fms".format(it[0], it[1])) }
             writeAudioQueue()
         } finally {
             eosSeen.countDown()
@@ -4311,6 +4458,9 @@ class EncodedVideoRecorder internal constructor(
         apvEncoder = null
         apvRate = null
         try { apv?.close() } catch (_: Exception) {}
+        val cf = cfhdEncoder
+        cfhdEncoder = null
+        try { cf?.close() } catch (_: Exception) {}
         apvSamples.clear(); apvPool.clear()
         val mc = codec
         codec = null
