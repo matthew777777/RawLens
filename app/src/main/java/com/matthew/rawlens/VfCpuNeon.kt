@@ -73,6 +73,9 @@ internal object VfCpuNeon {
      * do not amplify early byte rounding. Mirrors the sampler geometry:
      * even [left]/[top]/[step], [step] >= 2, 1..[MAX_EDGE] extents.
      *
+     * [packed]: [source] holds the camera's packed rows; only the shown samples are decoded and
+     * [pixelStride] is ignored.
+     *
      * @throws IllegalArgumentException on bad geometry, short buffers, or
      * non-direct buffers (checked before the native call, so host unit tests
      * exercise the contract without the .so).
@@ -81,7 +84,8 @@ internal object VfCpuNeon {
     fun copy(
         source: ByteBuffer, rowStride: Int, pixelStride: Int, left: Int, top: Int,
         width: Int, height: Int, step: Int, channels: IntArray, black: FloatArray,
-        white: Float, destination: ByteBuffer, halfOutput: Boolean = false
+        white: Float, destination: ByteBuffer, halfOutput: Boolean = false,
+        packed: PackedRawFormat? = null
     ) {
         require(left % 2 == 0 && top % 2 == 0 && step >= 2 && step % 2 == 0) {
             "Unaligned quad geometry left=$left top=$top step=$step"
@@ -103,7 +107,13 @@ internal object VfCpuNeon {
         val lastX = left.toLong() + (width - 1).toLong() * step + 1
         val lastY = top.toLong() + (height - 1).toLong() * step + 1
         require(lastX >= 0 && lastY >= 0) { "Quad geometry overflows" }
-        if (pixelStride == 2 && rowStride % 2 == 0) {
+        if (packed != null) {
+            val rowBytes = packed.bytesThrough(lastX)
+            require(rowBytes <= rowStride) { "Packed row stride $rowStride holds less than $rowBytes" }
+            require(source.remaining().toLong() >= lastY * rowStride + rowBytes) {
+                "source holds ${source.remaining()}, needs ${lastY * rowStride + rowBytes}"
+            }
+        } else if (pixelStride == 2 && rowStride % 2 == 0) {
             val shortsPerRow = rowStride / 2
             val needShorts = lastY * shortsPerRow + lastX + 1
             require(source.remaining().toLong() >= needShorts * 2) {
@@ -121,7 +131,11 @@ internal object VfCpuNeon {
         val srcOffset = source.position()
         val dstOffset = destination.position()
         val code = try {
-            copyNative(
+            if (packed != null) copyPackedNative(
+                source, srcOffset, rowStride, packed.bitsPerPixel, left, top,
+                width, height, step, channels, levels,
+                destination, dstOffset, halfOutput
+            ) else copyNative(
                 source, srcOffset, rowStride, pixelStride, left, top,
                 width, height, step, channels, levels,
                 destination, dstOffset, halfOutput
@@ -143,5 +157,28 @@ internal object VfCpuNeon {
         left: Int, top: Int, width: Int, height: Int, step: Int,
         channels: IntArray, levels: IntArray,
         destination: ByteBuffer, dstOffset: Int, halfOutput: Boolean = false
+    ): Int
+
+    /** [copyNative] on camera-packed RAW10/12/14 rows ([bits]), decoding only the shown samples. */
+    private external fun copyPackedNative(
+        source: ByteBuffer, srcOffset: Int, rowStride: Int, bits: Int,
+        left: Int, top: Int, width: Int, height: Int, step: Int,
+        channels: IntArray, levels: IntArray,
+        destination: ByteBuffer, dstOffset: Int, halfOutput: Boolean
+    ): Int
+
+    /** Merge staging ([MergeInputStaging]): uninitialised malloc buffer, free with SrpBridge.nativeFreeDirect. */
+    external fun stageAlloc(bytes: Long): ByteBuffer?
+
+    /** [bytes] of the open file [fd] as a shared mapping ([MergeSpool]); null = no space. Free with [spoolUnmap]. */
+    external fun spoolMap(fd: Int, bytes: Long): ByteBuffer?
+    external fun spoolUnmap(buffer: ByteBuffer)
+
+    /** Largest RAW16 sample of the plane ([offset] bytes in, [rowStridePx] samples per row); -1 = bad arguments. */
+    external fun stageMax(source: ByteBuffer, offset: Int, rowStridePx: Int, width: Int, height: Int): Int
+
+    /** RAW16 plane into [destination]: bits 16 = tight RAW16 rows, 10/12 = MIPI RAW10/RAW12. [OK] or an error code. */
+    external fun stageCopy(
+        source: ByteBuffer, offset: Int, rowStridePx: Int, width: Int, height: Int, bits: Int, destination: ByteBuffer
     ): Int
 }

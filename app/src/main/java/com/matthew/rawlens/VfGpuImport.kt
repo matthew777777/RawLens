@@ -119,7 +119,9 @@ internal object VfGpuImport {
         sensorOriginX: Int = 0,
         sensorOriginY: Int = 0,
         tuning: AdaptiveExposureTuning = AdaptiveExposureTuning(),
-        ev100: Double? = null
+        ev100: Double? = null,
+        /** Receives the meter's scene EV100 (local tone mapping's night) in [0]. */
+        sceneOut: DoubleArray? = null
     ): Double {
         require(left % 2 == 0 && top % 2 == 0 && step >= 2 && step % 2 == 0)
         require(width > 0 && height > 0 && levels.size == 4)
@@ -169,10 +171,82 @@ internal object VfGpuImport {
             }
             y += stride
         }
-        return AdaptiveDevelopmentExposure.analyzeSamples(
+        val result = AdaptiveDevelopmentExposure.analyzeSamples(
             workspace.values, workspace.xs, workspace.ys, workspace.count, tuning, ev100, workspace.logs
-        ).correctionEv
+        )
+        if (sceneOut != null && sceneOut.isNotEmpty()) sceneOut[0] = result.sceneEv100
+        return result.correctionEv
     }
+
+    /**
+     * Shadow noise the saved photo will measure, for the viewfinder's local tone mapping
+     * ([Ltm.quadNoise]): neighbouring Bayer quads of the user region (the VF frame itself is
+     * subsampled). [luma] = luminance weights of camera R, G, B (camToAces folded with AP1 Y, WB
+     * and exposure included). NaN when the plane cannot cover the region.
+     */
+    fun estimateLtmNoise(
+        source: ByteBuffer, rowStride: Int, pixelStride: Int,
+        left: Int, top: Int, width: Int, height: Int, step: Int,
+        levels: FloatArray, white: Float, channels: IntArray, luma: FloatArray
+    ): Float {
+        if (pixelStride != 2 || rowStride % 2 != 0 || left % 2 != 0 || top % 2 != 0) return Float.NaN
+        val quadsW = width * step / 2
+        val quadsH = height * step / 2
+        val input = source.duplicate().order(ByteOrder.nativeOrder())
+        val shorts = input.asShortBuffer()
+        val perRow = rowStride / 2
+        if ((top + 2L * quadsH - 1) * perRow + left + 2L * quadsW > shorts.capacity()) return Float.NaN
+        val inv = FloatArray(4) { 1f / (white - levels[it]).coerceAtLeast(1f) }
+        fun site(x: Int, y: Int, s: Int): Float {
+            val code = shorts.get((y + (s shr 1)) * perRow + x + (s and 1)).toInt() and 0xffff
+            return ((code - levels[s]) * inv[s]).coerceIn(0f, 1f)
+        }
+        return Ltm.quadNoise(quadsW, quadsH, cellsX = 16, cellsY = 12) { qx, qy ->
+            val x = left + 2 * qx
+            val y = top + 2 * qy
+            luma[0] * site(x, y, channels[0]) +
+                luma[1] * 0.5f * (site(x, y, channels[1]) + site(x, y, channels[2])) +
+                luma[2] * site(x, y, channels[3])
+        }
+    }
+
+    /** GLSL twin of the record grade (`vf_gradeyuv.comp` gradeTexel), for the idle video viewfinder. */
+    private const val VIDEO_GRADE =
+        "vec3 vfVideo(vec3 v) {" +
+            " const vec3 W = vec3(0.2126, 0.7152, 0.0722);" +
+            " v = vec3(dot(v, W)) + (v - vec3(dot(v, W))) * u_video.x;" +
+            " if (u_video.y != 0.0) { float l = dot(v, W); float mx = max(v.r, max(v.g, v.b));" +
+            "  float s = clamp((mx - min(v.r, min(v.g, v.b))) / max(mx, 1e-4), 0.0, 1.0);" +
+            "  v = vec3(l) + (v - vec3(l)) * max(1.0 + u_video.y * (1.0 - s), 0.0); }" +
+            " float l = dot(v, W);" +
+            " if (u_videoTone != vec3(0.0) && l > 1e-5 && l < 1.0) {" +
+            "  float y = pow(l, 1.0 / 2.2); float iy = 1.0 - y;" +
+            "  float k = y * iy * (u_videoTone.x * iy * iy + u_videoTone.y * y * y + u_videoTone.z * (y - 0.5));" +
+            "  v *= pow(clamp(y + k, 0.0, 1.0), 2.2) / l; }" +
+            " int mode = int(u_video.z + 0.5);" +
+            " if (mode == 3) {" +
+            "  v = vec3(dot(v, vec3(0.59719, 0.35458, 0.04823)), dot(v, vec3(0.07600, 0.90834, 0.01566))," +
+            "   dot(v, vec3(0.02840, 0.13383, 0.83777)));" +
+            "  v = (v * (v + 0.0245786) - 0.000090537) / (v * (0.983729 * v + 0.4329510) + 0.238081);" +
+            "  v = clamp(vec3(dot(v, vec3(1.60475, -0.53108, -0.07367)), dot(v, vec3(-0.10208, 1.10813, -0.00605))," +
+            "   dot(v, vec3(-0.00327, -0.07276, 1.07602))), 0.0, 1.0);" +
+            "  return pow(v, vec3(1.0 / 2.4)); }" +
+            " if (mode == 1) {" +
+            "  v = vec3(dot(v, vec3(0.6456794776, 0.2591145470, 0.0952059754))," +
+            "   dot(v, vec3(0.0875299915, 0.7596995626, 0.1527704459))," +
+            "   dot(v, vec3(0.0369574199, 0.1292809048, 0.8337616753)));" +
+            "  vec3 hi = (420.0 + log2(max(v + 0.01, vec3(1e-6)) / 0.19) * 0.30102999566 * 261.5) / 1023.0;" +
+            "  float cut = 420.0 + log2((0.01125 + 0.01) / 0.19) * 0.30102999566 * 261.5;" +
+            "  vec3 lo = (95.0 + v * (cut - 95.0) / 0.01125) / 1023.0;" +
+            "  return mix(lo, hi, step(vec3(0.01125), v)); }" +
+            " if (mode == 2) {" +
+            "  v = clamp(vec3(dot(v, vec3(0.6274040, 0.3292820, 0.0433136))," +
+            "   dot(v, vec3(0.0690970, 0.9195400, 0.0113612))," +
+            "   dot(v, vec3(0.0163916, 0.0880132, 0.8955950))), 0.0, 1.0);" +
+            "  vec3 hi = clamp(0.17883277 * log(max(12.0 * v - 0.28466892, vec3(1e-6))) + 0.55991073, 0.0, 1.0);" +
+            "  return mix(sqrt(3.0 * v), hi, step(vec3(1.0 / 12.0), v)); }" +
+            " v = clamp(v, 0.0, 1.0);" +
+            " return mix(4.5 * v, 1.099 * pow(v, vec3(0.45)) - 0.099, step(vec3(0.018), v)); }"
 
     // Shared helpers + tonemap tail. Both fragment shaders are composed from these
     // pieces so the CPU and GPU paths can never drift apart. The tail takes the
@@ -188,7 +262,12 @@ internal object VfGpuImport {
     // the baked [VfToneLut]; only per-frame values stay uniforms.
     private const val AGX_UNIFORMS =
         "uniform int u_jpeg; uniform float u_exposureEv;" +
-            "uniform mat3 u_camToAces; uniform vec3 u_cameraWhite;"
+            "uniform mat3 u_camToAces; uniform vec3 u_cameraWhite;" +
+            // u_jpeg == 3, Encoded Video: saturation, vibrance, profile wire id; applyTone's vec3.
+            "uniform vec4 u_video; uniform vec3 u_videoTone;"
+
+    /** Local tone mapping in the ES3 programs ([GlesLtm.APPLY_GLSL]); u_ltm 0 = off. */
+    private val LTM_ES3 = "#define VF_LTM\nuniform int u_ltm;\n" + GlesLtm.APPLY_GLSL + "\n"
 
     /** RAW VF brightness lift: the linear Reinhard preview meters ~1 EV dark, so the
      * shared tail applies +1 EV (×2.0) in RAW mode only. JPEG/AgX keeps its own
@@ -197,7 +276,7 @@ internal object VfGpuImport {
 
     private const val TONEMAP_TAIL_TEMPLATE =
         " VFHP vec3 enc;" +
-            " if (u_jpeg == 0) { vec4 bg = b * gains;" +
+            " if (u_jpeg == 0 || u_jpeg == 3) { vec4 bg = b * gains;" +
             // Clipped highlights -> white, not pink: near sensor clip, converge on the
             // WB'd neutral (min gain on every channel) before the CCM. Pre-shade
             // sensor value (bc): clip is sensor saturation, not shaded corners.
@@ -206,10 +285,13 @@ internal object VfGpuImport {
             "  vec3 hB = smoothstep(vec3(0.70), vec3(0.99), c3);" +
             "  vec3 wbc = mix(vec3(bg.r, (bg.g + bg.b) * 0.5, bg.a), vec3(min(g3.r, min(g3.g, g3.b)))," +
             "   max(hB.r, max(hB.g, hB.b)));" +
-            "  vec3 rgb = max(color * wbc, vec3(0.0));" +
-            "  rgb *= 2.0;" +
-            "  rgb = rgb / (vec3(1.0) + rgb);" +
-            "  enc = pow(rgb, vec3(1.0 / 2.2));" +
+            "  vec3 rgb = color * wbc;" +
+            "  if (u_jpeg == 3) enc = vfVideo(rgb * exp2(u_exposureEv));" +
+            "  else {" +
+            "   rgb = max(rgb, vec3(0.0)) * 2.0;" +
+            "   rgb = rgb / (vec3(1.0) + rgb);" +
+            "   enc = pow(rgb, vec3(1.0 / 2.2));" +
+            "  }" +
             " } else {" +
             // Preview the saved color pipeline after exposure and highlight neutralization.
             "  vec3 cam = max(vec3(b.r, (b.g + b.b) * 0.5, b.a), vec3(0.0));" +
@@ -217,7 +299,13 @@ internal object VfGpuImport {
             "  float whiteBlend = max(whiteB.r, max(whiteB.g, whiteB.b));" +
             "  cam = mix(cam, u_cameraWhite, whiteBlend);" +
             "  cam *= exp2(u_exposureEv);" +
-            "  enc = vfToneLut(u_camToAces * cam);" +
+            "  VFHP vec3 sceneAces = u_camToAces * cam;" +
+            // Local tone mapping (ES3): u_jpeg 2 = scene-linear pre-pass for the LTM grid.
+            "\n#ifdef VF_LTM\n" +
+            "  if (u_jpeg == 2) { @OUT@ = vec4(sceneAces, 1.0); return; }" +
+            "  if (u_ltm != 0) sceneAces *= exp2(ltm_gain(tex, sceneAces));" +
+            "\n#endif\n" +
+            "  enc = vfToneLut(sceneAces);" +
             " }" +
             " enc = photoCube(enc);" +
             " VFHP float d0 = ign(gl_FragCoord.xy, 0.0);" +
@@ -351,8 +439,8 @@ internal object VfGpuImport {
     fun cpuFragmentShader(es3: Boolean = false): String = if (es3) {
         "#version 300 es\n#define VFHP highp\nprecision highp float;\n" +
             "in highp vec2 tex; out vec4 fragColor; uniform highp sampler2D raw; uniform vec4 gains; uniform mat3 color;" +
-            AGX_UNIFORMS + LENS_UNIFORMS_COMMON + TONEMAP_HELPERS +
-            "\n#define VF_TEX texture\n" + VfToneLut.glsl + "\n" + PhotoLutGl.glsl + "\n" +
+            AGX_UNIFORMS + LENS_UNIFORMS_COMMON + TONEMAP_HELPERS + VIDEO_GRADE +
+            "\n#define VF_TEX texture\n" + VfToneLut.glsl + "\n" + PhotoLutGl.glsl + "\n" + LTM_ES3 +
             LENS_GAIN_ES3 +
             "void main() { vec4 b = texture(raw, tex); vec4 bc = b; b *= vfLensGain(tex);" +
             TONEMAP_TAIL_TEMPLATE.replace("@OUT@", "fragColor")
@@ -362,15 +450,15 @@ internal object VfGpuImport {
             "varying VFHP vec2 tex; uniform VFHP sampler2D raw; uniform vec4 gains; uniform mat3 color;" +
             AGX_UNIFORMS +
             LENS_UNIFORMS_COMMON +
-            TONEMAP_HELPERS + "\n#define VF_TEX texture2D\n" + VfToneLut.glsl + "\n" +
+            TONEMAP_HELPERS + VIDEO_GRADE + "\n#define VF_TEX texture2D\n" + VfToneLut.glsl + "\n" +
             "vec3 photoCube(vec3 encoded) { return encoded; }\n" + LENS_GAIN_ES1 +
             "void main() { vec4 b = texture2D(raw, tex); vec4 bc = b; b *= vfLensGain(tex);" +
             TONEMAP_TAIL_TEMPLATE.replace("@OUT@", "gl_FragColor")
     }
 
     /** ESSL 3.00 vertex shader for the GPU path (highp varyings for exact quad math). */
-    fun gpuVertexShader(): String =
-        "#version 300 es\n" +
+    fun gpuVertexShader(es31: Boolean = false): String =
+        "#version ${if (es31) 310 else 300} es\n" +
             "in vec2 position; in vec2 uv; out highp vec2 tex;" +
             "void main(){ tex = uv; gl_Position = vec4(position, 0., 1.); }"
 
@@ -380,12 +468,16 @@ internal object VfGpuImport {
      * Q6 black/white calibration as [VfCpuNeon.copy], preserving the sensor
      * fraction through shading and the shared highp tonemap. Only final display
      * conversion is quantized to dithered 8-bit.
+     *
+     * [fromBuffer] (ESSL 3.10): the camera's rows as a storage buffer instead (RAW16 or packed RAW10), for
+     * drivers that cannot make a texture of them. It reads one sample per pixel, so the viewport must have
+     * exactly [VfQuadGeometry]'s size; blending four would cost four times the memory work.
      */
-    fun gpuFragmentShader(): String =
-        "#version 300 es\n" +
+    fun gpuFragmentShader(fromBuffer: Boolean = false): String =
+        "#version ${if (fromBuffer) 310 else 300} es\n" +
             "#define VFHP highp\n" +
             "precision highp float; precision highp int; precision highp sampler2D;" +
-            "uniform highp usampler2D u_bayer;" +
+            (if (fromBuffer) RAW_BUFFER else "uniform highp usampler2D u_bayer;") +
             "uniform VFHP ivec2 u_quadBase; uniform VFHP ivec2 u_frameSize; uniform int u_step;" +
             "uniform ivec4 u_chans; uniform highp ivec4 u_blackQ; uniform highp ivec4 u_denQ;" +
             "uniform highp sampler2D u_lens; uniform VFHP ivec2 u_lensSize; uniform VFHP ivec4 u_lensActive;" +
@@ -393,8 +485,68 @@ internal object VfGpuImport {
             "uniform vec4 gains; uniform mat3 color;" +
             AGX_UNIFORMS +
             "in highp vec2 tex; out vec4 fragColor;" +
-            TONEMAP_HELPERS + "\n#define VF_TEX texture\n" + VfToneLut.glsl + "\n" + PhotoLutGl.glsl + "\n" +
+            TONEMAP_HELPERS + VIDEO_GRADE + "\n#define VF_TEX texture\n" + VfToneLut.glsl + "\n" + PhotoLutGl.glsl + "\n" + LTM_ES3 +
             LENS_GAIN_ES3 +
+            (if (fromBuffer) RAW_BUFFER_MAIN else RAW_TEXTURE_MAIN) +
+            " highp vec4 bf = n;" +
+            " vec4 b = vec4(bf); vec4 bc = b;" +
+            " b *= vfLensGain(tex);" +
+            TONEMAP_TAIL_TEMPLATE.replace("@OUT@", "fragColor")
+
+    fun isAdreno(renderer: String?): Boolean = renderer?.contains("Adreno", ignoreCase = true) == true
+
+    /**
+     * Test builds (-PvfCheck) only: camera-memory routes no phone has proven yet. A driver that crashes or hangs
+     * in one cannot be caught, so releases stay on the older routes until a real run clears them.
+     */
+    val UNPROVEN_ROUTES = BuildConfig.APPLICATION_ID.endsWith(".vfcheck")
+
+    /** GPUs whose one-pass viewfinder ran on a real phone: Adreno 750, 830 and 840, Mali-G615 and G715. */
+    private val ONE_PASS_PROVEN = Regex("Adreno.* (750|830|840)\\b|Mali-G[67]15\\b", RegexOption.IGNORE_CASE)
+
+    /**
+     * PowerVR (Pixel 10, driver 25.1) crashes inside glDrawArrays on the first storage buffer draw, and reads
+     * RAW16 textures wrong (Test Lab, 2026-12-23). GLES through ANGLE, on any GPU, crashes on camera memory as a
+     * storage buffer (Galaxy S24 Exynos, Pixel 11; 2026-12-24); its name can hold a proven GPU's.
+     * A crash cannot be caught, so the trial must not run there.
+     */
+    fun onePassSafe(renderer: String?, unproven: Boolean = UNPROVEN_ROUTES): Boolean =
+        renderer != null && !renderer.contains("PowerVR", ignoreCase = true) && !renderer.contains("ANGLE", ignoreCase = true) &&
+            (unproven || ONE_PASS_PROVEN.containsMatchIn(renderer))
+
+    /** The camera's rows, 64 bits at a time (one load covers two RAW16 quads of a row). u_pitch: samples per row (RAW16), bytes per row (RAW10). */
+    private const val RAW_BUFFER =
+        "layout(std430, binding = ${VfEglImport.RAW_BINDING}) readonly buffer RawRows { highp uvec2 rows[]; };" +
+            "uniform highp int u_pitch; uniform int u_raw10; uniform int u_pairs;"
+
+    // Same samples and levels as vf_superpixel_linear / _raw10. u_pairs: mean of two neighbouring quads.
+    private const val RAW_BUFFER_MAIN =
+        // The two sites of one quad row at even x, on the Q6 scale.
+        "highp uvec2 vfRow(highp int y, highp int x) {" +
+            " if (u_raw10 != 0) {" +
+            "  highp uint at = uint(y * u_pitch + (x >> 2) * 5); highp uint s = (at & 3u) * 8u;" +
+            "  highp uvec2 d = rows[at >> 3u]; highp uint w0 = d.x; highp uint w1 = d.y;" +
+            "  if ((at & 4u) != 0u) { w0 = d.y; w1 = rows[(at >> 3u) + 1u].x; }" +
+            "  highp uint hi = s == 0u ? w0 : (w0 >> s) | (w1 << (32u - s)); highp uint lo = w1 >> s;" +
+            "  highp uvec4 v = (((uvec4(hi) >> uvec4(0u, 8u, 16u, 24u)) & 255u) << 2u) | ((uvec4(lo) >> uvec4(0u, 2u, 4u, 6u)) & 3u);" +
+            "  return u_pairs != 0 ? (v.xy + v.zw) * 32u : ((x & 2) == 0 ? v.xy : v.zw) * 64u; }" +
+            " highp int at = y * u_pitch + x; highp uvec2 d = rows[at >> 2];" +
+            " highp uvec2 a = uvec2(d.x & 65535u, d.x >> 16u); highp uvec2 b = uvec2(d.y & 65535u, d.y >> 16u);" +
+            " return u_pairs != 0 ? (a + b) * 32u : ((at & 2) == 0 ? a : b) * 64u; }" +
+            "void main() { highp ivec2 q = u_quadBase + clamp(ivec2(floor(tex * vec2(u_frameSize))), ivec2(0), u_frameSize - 1) * u_step;" +
+            " highp ivec4 num = ivec4(uvec4(vfRow(q.y, q.x), vfRow(q.y + 1, q.x))) - u_blackQ;" +
+            " highp vec4 n = clamp(vec4(num) / vec4(u_denQ), 0.0, 1.0);" +
+            // The red site tells the column and row flips of all four Bayer layouts.
+            " if ((u_chans.x & 1) != 0) n = n.yxwz; if ((u_chans.x & 2) != 0) n = n.zwxy;"
+
+    /** [GlesRawPlane]: the normalized quads alone, one per texel. */
+    fun rawPlaneFragmentShader(): String =
+        "#version 310 es\nprecision highp float; precision highp int;" + RAW_BUFFER +
+            "uniform highp ivec2 u_quadBase; uniform highp ivec2 u_frameSize; uniform int u_step;" +
+            "uniform ivec4 u_chans; uniform highp ivec4 u_blackQ; uniform highp ivec4 u_denQ;" +
+            "in highp vec2 tex; layout(location = 0) out highp vec4 plane;" + RAW_BUFFER_MAIN + " plane = n; }"
+
+    private const val RAW_TEXTURE_MAIN =
             // Runtime-specialized unpack: black/white for the exact RAW bit depth
             // (10/12/16-bit sensor modes all present as unpacked 16-bit codes) are
             // baked into Q6 ints on the CPU ([VfLevels]), so the shader is a single
@@ -402,18 +554,22 @@ internal object VfGpuImport {
             // no per-channel branches. All intermediates fit highp int (32-bit).
             "highp float vfFetchLinear(highp ivec2 q, int ch) {" +
             " highp ivec2 p = q + ivec2(ch & 1, (ch >> 1) & 1);" +
+            // Mean of two quads on the same rule as the Vulkan shaders (samplesPairs).
             " highp int code = int(texelFetch(u_bayer, p, 0).r);" +
+            " code = ((u_quadBase.x | u_step) & 3) == 0 ? (code + int(texelFetch(u_bayer, p + ivec2(2, 0), 0).r)) * 32 : code * 64;" +
             " highp int bq = u_blackQ[ch];" +
             " highp int dq = u_denQ[ch];" +
-            " highp int num = code * 64 - bq;" +
+            " highp int num = code - bq;" +
             " if (num <= 0) return 0.0;" +
             " if (num >= dq) return 1.0;" +
             " return float(num) / float(dq); }" +
-            "void main() { highp ivec2 q = u_quadBase + ivec2(floor(tex * vec2(u_frameSize))) * u_step;" +
-            " highp vec4 n = vec4(vfFetchLinear(q, u_chans.x), vfFetchLinear(q, u_chans.y)," +
-            " vfFetchLinear(q, u_chans.z), vfFetchLinear(q, u_chans.w));" +
-            " highp vec4 bf = n;" +
-            " vec4 b = vec4(bf); vec4 bc = b;" +
-            " b *= vfLensGain(tex);" +
-            TONEMAP_TAIL_TEMPLATE.replace("@OUT@", "fragColor")
+            "highp vec4 vfQuad(highp ivec2 at) {" +
+            " highp ivec2 q = u_quadBase + clamp(at, ivec2(0), u_frameSize - 1) * u_step;" +
+            " return vec4(vfFetchLinear(q, u_chans.x), vfFetchLinear(q, u_chans.y)," +
+            " vfFetchLinear(q, u_chans.z), vfFetchLinear(q, u_chans.w)); }" +
+            // Between the four nearest samples, as the two-pass path's texture filter does.
+            "void main() { highp vec2 at = tex * vec2(u_frameSize) - 0.5;" +
+            " highp ivec2 q0 = ivec2(floor(at)); highp vec2 f = at - vec2(q0);" +
+            " highp vec4 n = mix(mix(vfQuad(q0), vfQuad(q0 + ivec2(1, 0)), f.x)," +
+            " mix(vfQuad(q0 + ivec2(0, 1)), vfQuad(q0 + ivec2(1, 1)), f.x), f.y);"
 }

@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Live VF superpixel read straight from the camera's packed RAW10 rows: 4 samples in
+// 5 bytes, the high 8 bits of each first, the four 2-bit tails in byte 4. Same output
+// as vf_superpixel_linear, to the bit. OPPO, OnePlus and realme stream RAW10.
+// The caller guarantees an even x origin and an even step, so both samples of a row
+// share one 5-byte group. Rows and groups start at any byte.
+// Regenerate: tools/gpu/shader-analysis/build_vf_spv.sh
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+// PAIRS averages every site with its same-colour neighbour two columns on. Both lie in the
+// bytes read anyway: finer noise and edges at no extra memory work. Rows are not averaged
+// (two rows apart gives coloured edges). Native selects it, see samplesPairs.
+layout(constant_id = 1) const bool PAIRS = false;
+
+layout(binding = 0) readonly buffer Bayer { uint words[]; };
+layout(binding = 1, rgba16f) uniform writeonly image2D img_out;
+// Bindings 2 (shading) and 3 (LUT) of the shared layout are not used here.
+
+// Shared push block (vf_superpixel.comp); here u_pitch is the row stride in BYTES.
+// Packing order avoids std430 padding surprises: 16-byte members first.
+// Total 112 bytes (8 pad after u_pitch for the vec4 alignment); the C
+// side mirrors this layout exactly. u_black/u_invRange carry Q6
+// blackQ/denQ ints bit-cast to float (see VfLevels.kt).
+layout(push_constant) uniform Params {
+    ivec4 u_chans;
+    vec4 u_black;
+    vec4 u_invRange;
+    ivec2 u_quadBase;
+    ivec2 u_frameSize;
+    int u_step;
+    int u_pitch;
+    ivec4 u_shadeDims;    // shade rows, cols, enable, 0
+    vec4 u_shadeActive;   // shade active l, t, 1/w, 1/h (sensor px)
+} p;
+
+// Samples x (low 16 bits) and x + 1 (high 16) of the row starting at byte `row`; x is even.
+uint pairCodes(uint row, uint x) {
+    uint at = row + (x >> 2u) * 5u;
+    uint shift = (at & 3u) * 8u;
+    uint w0 = words[at >> 2u];
+    uint w1 = words[(at >> 2u) + 1u];
+    // Byte 4 of the group is always in the second word.
+    uint tails = (w1 >> shift) & 255u;
+    uint high = shift == 0u ? w0 : (w0 >> shift) | (w1 << (32u - shift));
+    uint k = x & 2u;
+    high >>= k * 8u;
+    tails >>= k * 2u;
+    return ((high & 255u) << 2u) | (tails & 3u) | ((high & 0xFF00u) << 10u) | ((tails & 12u) << 14u);
+}
+
+// Samples 0 + 2 (low 16 bits) and 1 + 3 (high 16) of the 5-byte group at byte `at`.
+uint groupSums(uint at) {
+    uint shift = (at & 3u) * 8u;
+    uint w0 = words[at >> 2u];
+    uint w1 = words[(at >> 2u) + 1u];
+    uint tails = w1 >> shift;
+    uint high = shift == 0u ? w0 : (w0 >> shift) | (w1 << (32u - shift));
+    uint even = (((high & 255u) + ((high >> 16u) & 255u)) << 2u) + (tails & 3u) + ((tails >> 4u) & 3u);
+    uint odd = ((((high >> 8u) & 255u) + (high >> 24u)) << 2u) + ((tails >> 2u) & 3u) + ((tails >> 6u) & 3u);
+    return even | (odd << 16u);
+}
+
+uint siteCode(uint top, uint bottom, int ch) {
+    uint word = (ch & 2) == 0 ? top : bottom;
+    return (word >> (uint(ch & 1) * 16u)) & 65535u;
+}
+
+// PAIRS: the code is a sum of two, so half the Q6 scale.
+float normalizeCode(uint code, int ch) {
+    int num = int(code) * (PAIRS ? 32 : 64) - floatBitsToInt(p.u_black[ch]);
+    return clamp(float(num) / float(floatBitsToInt(p.u_invRange[ch])), 0.0, 1.0);
+}
+
+void main() {
+    ivec2 ij = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(ij, p.u_frameSize))) return;
+    ivec2 q = p.u_quadBase + ij * p.u_step;
+    uint row = uint(q.y) * uint(p.u_pitch);
+    uint top, bottom;
+    if (PAIRS) {
+        uint at = row + (uint(q.x) >> 2u) * 5u;
+        top = groupSums(at);
+        bottom = groupSums(at + uint(p.u_pitch));
+    } else {
+        top = pairCodes(row, uint(q.x));
+        bottom = pairCodes(row + uint(p.u_pitch), uint(q.x));
+    }
+    imageStore(img_out, ij, vec4(
+        normalizeCode(siteCode(top, bottom, p.u_chans.x), p.u_chans.x),
+        normalizeCode(siteCode(top, bottom, p.u_chans.y), p.u_chans.y),
+        normalizeCode(siteCode(top, bottom, p.u_chans.z), p.u_chans.z),
+        normalizeCode(siteCode(top, bottom, p.u_chans.w), p.u_chans.w)));
+}

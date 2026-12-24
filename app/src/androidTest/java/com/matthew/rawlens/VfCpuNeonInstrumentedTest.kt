@@ -253,4 +253,29 @@ class VfCpuNeonInstrumentedTest {
             )
         )
     }
+
+    @Test fun packedRowsMatchTheUnpackedPlane() {
+        assumeTrue("vf native library unavailable", VfCpuNeon.available)
+        val w = 64
+        val h = 48
+        for (format in PackedRawFormat.entries) {
+            val stride = format.packedRowBytes(w) + 6
+            val packed = direct(stride * (h - 1) + format.packedRowBytes(w))
+            for (i in 0 until packed.capacity()) packed.put(i, (i * 197 + i / 7).toByte())
+            val plain = RawPackedUnpacker.PreviewPlaneReader().unpack(packed, w, h, stride, format)
+            val white = ((1 shl format.bitsPerPixel) - 1).toFloat()
+            for (cfa in 0..3) for (step in intArrayOf(2, 4, 6)) for (half in booleanArrayOf(false, true)) {
+                val outW = w / step
+                val outH = h / step
+                val bytes = outW * outH * if (half) 8 else 4
+                val expected = direct(bytes)
+                val actual = direct(bytes)
+                val channels = RawPreviewGeometry.channels(cfa)
+                val black = floatArrayOf(64f, 65.25f, 66.5f, 67.75f)
+                VfCpuNeon.copy(plain, w * 2, 2, 0, 0, outW, outH, step, channels, black, white, expected, half)
+                VfCpuNeon.copy(packed, stride, 1, 0, 0, outW, outH, step, channels, black, white, actual, half, format)
+                assertEquals("$format cfa=$cfa step=$step half=$half", expected, actual)
+            }
+        }
+    }
 }

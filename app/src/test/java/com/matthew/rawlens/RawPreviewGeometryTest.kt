@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.matthew.rawlens
 
+import android.graphics.Rect
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RawPreviewGeometryTest {
@@ -70,5 +72,20 @@ class RawPreviewGeometryTest {
         val geo = RawPreviewGeometry.quadGeometry(4080, 3060, null, 1080)
         assertEquals(0, geo.width % 2)
         assertEquals(0, geo.height % 2)
+    }
+
+    /** Quad averaging needs origin and step in groups of 4; a zoom must not toggle it. */
+    @Test fun averagingStaysOnWhileTheCropMoves() {
+        for (x in 0..15) {
+            // android.graphics.Rect is a stub here: its fields are set directly.
+            val crop = Rect().apply { left = 100 + x; top = 200; right = 3900 + x; bottom = 3000 }
+            val geo = RawPreviewGeometry.quadGeometry(4080, 3060, crop, 1080)
+            assertEquals(4, geo.step)
+            assertEquals(0, geo.left % 4)
+            assertTrue(geo.left <= crop.left && crop.left - geo.left < 4)
+            assertTrue(geo.left + (geo.width - 1) * geo.step + 3 < crop.right)
+            val bgu = BguGeometry.guideGeometry(4080, 3060, intArrayOf(100 + x, 200, 3900 + x, 3000), 1020)
+            assertEquals(0, if (bgu.step % 4 == 0) bgu.left % 4 else 0)
+        }
     }
 }

@@ -44,6 +44,40 @@ internal object BguSample {
             channels, levels, invRange) { index, n -> out[index] = n }
     }
 
+    /** [sampleLowFrameLinear] straight from the camera's packed rows ([buf] position = first row). */
+    fun sampleLowFramePacked(
+        buf: ByteBuffer, rowStride: Int, format: PackedRawFormat,
+        qx0: Int, qy0: Int, lowStep: Int, lowW: Int, lowH: Int,
+        channels: IntArray, levels: FloatArray, invRange: FloatArray,
+        out: FloatArray
+    ): Boolean {
+        require(out.size == lowW * lowH * 4 && lowW > 0 && lowH > 0)
+        require(lowStep >= 2 && lowStep % 2 == 0 && qx0 >= 0 && qy0 >= 0 && qx0 % 2 == 0 && qy0 % 2 == 0)
+        val lastX = qx0.toLong() + (lowW - 1L) * lowStep + 1
+        val lastY = qy0.toLong() + (lowH - 1L) * lowStep + 1
+        val rowBytes = format.bytesThrough(lastX)
+        if (rowBytes > rowStride || lastY * rowStride + rowBytes > buf.remaining()) return false
+        val origin = buf.position()
+        val plane = lowW * lowH
+        for (k in 0..3) {
+            // Even origin and step: the canonical channel's site is also its level phase.
+            val site = channels[k]
+            val level = levels[site]
+            val inv = invRange[site]
+            var index = k * plane
+            for (j in 0 until lowH) {
+                val row = origin + (qy0 + j * lowStep + (site shr 1)) * rowStride
+                var x = qx0 + (site and 1)
+                for (i in 0 until lowW) {
+                    val n = (RawPackedUnpacker.pointCode(buf, row, x, format) - level) * inv
+                    out[index++] = if (n.isFinite()) n.coerceIn(0f, 1f) else 0f
+                    x += lowStep
+                }
+            }
+        }
+        return true
+    }
+
     private inline fun sampleLowFrameCore(
         buf: ByteBuffer, rowStride: Int, pixelStride: Int,
         qx0: Int, qy0: Int, lowStep: Int, lowW: Int, lowH: Int,

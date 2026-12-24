@@ -1004,6 +1004,15 @@ class RawCameraController(
      * CPU-only reader. Camera-thread only.
      */
     private var vfGpuReaderTrialArmed = !vfGpuReaderStarvedPersisted()
+    /**
+     * First choice before that trial, RAW16 and packed RAW10 alike: [SessionRecoveryPolicy.DATA_READER_USAGE].
+     * Asks the allocator per format and size; a session that then delivers nothing disarms it, and the
+     * verdict persists once a reader without it delivers. Camera-thread only.
+     */
+    private var dataReaderArmed = !dataReaderStarvedPersisted()
+    private var dataReaderConvicted = false
+    /** The session's RAW reader carries GPU_DATA_BUFFER usage. */
+    private var sessionDataReader = false
     /** A disarmed trial awaits its control verdict (first delivered image persists it). */
     private var vfGpuTrialConvicted = false
     /**
@@ -1557,12 +1566,12 @@ class RawCameraController(
             val retryReader = rawReader != null && rawStreamImages == 0 && dropGpuReaderUsage(reason)
             if (!retryReader && session == null && failedOpenId != null && advancePastFailedOpen(failedOpenId)) return@post
             val verified = runCatching { lensVerdicts.verifiedIds() }.getOrDefault(emptySet())
-            val retryUnpacked = retryUnpackedOnStarvation && session != null && rawStreamImages == 0 &&
+            val retryUnpacked = !retryReader && retryUnpackedOnStarvation && session != null && rawStreamImages == 0 &&
                 clearPackedFormatPreference(reason)
             // A session that streamed no RAW only because of a saved "needs preview" verdict: the
             // preview combo is what fails here (Moto front: no frames, then error 4 every time), so
             // drop the verdict and retry the same lens raw-only.
-            val retryRawOnly = !retryUnpacked && session != null && rawStreamImages == 0 &&
+            val retryRawOnly = !retryReader && !retryUnpacked && session != null && rawStreamImages == 0 &&
                 ispPreviewRequestNeeded(failed)
             if (retryRawOnly) {
                 Log.w(LOG_TAG, "$reason; preview combo streamed no RAW, clearing ISP preview verdict for $failed")
@@ -1572,7 +1581,7 @@ class RawCameraController(
             // CPH2653 cams 3/4 on a fresh install: error 4 a few seconds after
             // start or after a still; the persisted compat flag made them work).
             // Escalate to the compat session (no use-case hints, no fixed AE range).
-            val retryCompat = !retryUnpacked && !retryRawOnly && retryUnpackedOnStarvation &&
+            val retryCompat = !retryReader && !retryUnpacked && !retryRawOnly && retryUnpackedOnStarvation &&
                 session != null && rawStreamImages > 0 && !rawStreamCompatMode && !pinnedPhysicalRoute
             if (retryCompat) {
                 Log.w(LOG_TAG, "$reason; hinted session faulted after streaming, rebuilding compat session")
@@ -1580,7 +1589,7 @@ class RawCameraController(
                 ladder.comboIndex = 0
                 onRawStreamCompatMode()
             }
-            val next = if (retryUnpacked || retryRawOnly || retryCompat) failed else deviceFaultRecovery.next(failed, rawCameraIds.filter { id ->
+            val next = if (retryReader || retryUnpacked || retryRawOnly || retryCompat) failed else deviceFaultRecovery.next(failed, rawCameraIds.filter { id ->
                 id in verified && resolveAvailableOpenCameraId(id) != null
             })
             // Invalidate callbacks and release the dead session before waiting for the HAL.
@@ -1852,7 +1861,7 @@ class RawCameraController(
         // RAW_SENSOR sessions).
         val packedSession = sessionRawFormat != android.graphics.ImageFormat.RAW_SENSOR
         if (packedSession) {
-            Log.i(LOG_TAG, "Packed RAW session; CPU-only reader")
+            Log.i(LOG_TAG, "Packed RAW session; no sampled-image reader")
         }
         val reader = if (vendorRawReaderActive || vivoStream != null) {
             try {
@@ -1872,7 +1881,12 @@ class RawCameraController(
             val ispCpuReader = ispForcedPreviewSession &&
                 (ispForcedPreviewState(selectedCameraId) == ISP_FORCED_CPU_READER ||
                     ispForcedCpuTrialCameraId == selectedCameraId)
-            val gpuReader = vfGpuReaderTrialArmed && !packedSession && !ispCpuReader
+            val usageMode = RawReaderUsage.mode(context)
+            val rawAdvertised = runCatching { map.getOutputSizes(sessionRawFormat)?.isNotEmpty() == true }.getOrDefault(false)
+            val dataReader = dataReaderArmed && !ispCpuReader && rawAdvertised && usageMode == RawReaderUsage.Mode.AUTO &&
+                dataReaderPreflightOk(rawSize.width, rawSize.height, sessionRawFormat)
+            sessionDataReader = dataReader
+            val gpuReader = dataReader || (vfGpuReaderTrialArmed && !packedSession && !ispCpuReader)
             if (ispCpuReader && vfGpuReaderTrialArmed && !packedSession) {
                 Log.i(LOG_TAG, "Forced ISP preview on camera $selectedCameraId; CPU-only reader")
             }
@@ -3202,6 +3216,23 @@ class RawCameraController(
     } catch (_: Exception) {
         false
     }
+
+    /** As above for [SessionRecoveryPolicy.DATA_READER_USAGE], in the session's own RAW format. */
+    private fun dataReaderPreflightOk(width: Int, height: Int, format: Int): Boolean {
+        val usage = SessionRecoveryPolicy.dataReaderProbeUsage()
+        return try {
+            HardwareBuffer.isSupported(width, height, format, 1, usage)
+        } catch (_: Exception) {
+            // Some releases take no packed RAW format here: RAW16 answers for the usage.
+            runCatching { HardwareBuffer.isSupported(width, height, HAL_PIXEL_FORMAT_RAW16, 1, usage) }.getOrDefault(false)
+        }
+    }
+
+    private fun dataReaderStarvedPersisted(): Boolean = readerVerdict(DATA_READER_STARVED_KEY)
+
+    private fun readerVerdict(key: String): Boolean = runCatching {
+        context.getSharedPreferences(VF_GPU_READER_PREFS, Context.MODE_PRIVATE).getBoolean(key, false)
+    }.getOrDefault(false)
 
     /** Persisted R1 verdict: true once a pipelined burst failed on this device. */
     private fun pipelinedBurstsRefusedPersisted(): Boolean = try {
@@ -5071,8 +5102,8 @@ class RawCameraController(
         // binned. A remosaiced Quad copy is not what the sensor saw, so it is skipped.
         if (frames.any { frame ->
             val view = frame.view()
-            view.binned || view.quadBayer || view.cfaBlock != 1 ||
-                view.buffer == null || view.pixelStride != 2
+            view.quadBayer || view.cfaBlock != 1 || view.buffer == null ||
+                (view.pixelStride != 2 && PackedRawFormat.ofInt(view.format) == null)
         }) {
             Log.i(LOG_TAG, "burst archive skipped: merge inputs are not plain Bayer")
             onState("BURST CRAW NOT SAVED")
@@ -10448,7 +10479,9 @@ class RawCameraController(
             val pixels = characteristics?.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
             // Full-size LK-R burst of RAW10 Quad stills (OPPO X9U H lenses): keep the Quad samples (no remosaic
             // here); the merge fits them and makes its own Bayer view.
-            val keepQuad = fullSizeBurst != null && photo?.block == 2 && image.format == android.graphics.ImageFormat.RAW10
+            // Quad Bayer DNG setting: single stills keep it too (4x4-CFA DNG + Quad demosaic for the JPEG).
+            val keepQuad = (fullSizeBurst != null || QuadCrop.saveQuad) && photo?.block == 2 &&
+                image.format == android.graphics.ImageFormat.RAW10
             val view = try {
                 FullSizeRaw.copy(image, pixels?.width ?: 0, pixels?.height ?: 0,
                     if (keepQuad) 1 else photo?.block ?: 1, photo?.colourOrder

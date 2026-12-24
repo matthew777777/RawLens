@@ -73,6 +73,51 @@ class VfVulkanInstrumentedTest {
         }
     }
 
+    /** RAW10 rows read in place by the GPU equal the CPU's reading, and the check notices when they do not. */
+    @Test fun raw10ReadsWhatTheCpuReads() {
+        assumeTrue("vf native library unavailable", VfVulkan.available && VfEglImport.available)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        fun asset(name: String) = context.assets.open("shaders/vf/$name").use { it.readBytes() }
+        val init = VfVulkan.initNative(asset("vf_superpixel_linear.spv"))
+        assumeTrue("vulkan unavailable (${VfVulkan.describe(init)})", init == VfVulkan.OK)
+        val rows = 1536
+        val stride = 2048 / 4 * 5 + 12
+        val bytes = stride * rows
+        val plane = java.nio.ByteBuffer.allocateDirect(bytes)
+        val random = java.util.Random(7)
+        val noise = ByteArray(bytes).also(random::nextBytes)
+        plane.put(noise).rewind()
+        // BLOB buffers are bytes: two per "pixel" of the RAW16 helper.
+        val input = VfEglImport.createBlobBayerInput(stride, rows / 2)
+        assumeTrue("no BLOB input", input != null)
+        val export = HardwareBuffer.create(1000, 750, HardwareBuffer.RGBA_FP16, 1,
+            HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or HardwareBuffer.USAGE_GPU_COLOR_OUTPUT or
+                HardwareBuffer.USAGE_CPU_READ_RARELY)
+        try {
+            assertEquals(0, VfEglImport.blitBytesToBlob(input!!, plane, bytes))
+            assertEquals(VfVulkan.OK, VfVulkan.ensureOutputNative(export))
+            val (iparams, fparams) = VfVulkan.packParams(
+                intArrayOf(1, 0, 3, 2), 2, 4, 1000, 750, 2, stride, floatArrayOf(64f, 65f, 63f, 64f), 1023f)
+            assertEquals(VfVulkan.PIPELINE_FAILED, VfVulkan.computeRaw10Native(input, iparams, fparams))
+            assertEquals(VfVulkan.OK, VfVulkan.initRaw10Native(asset("vf_superpixel_raw10.spv")))
+            assertEquals(VfVulkan.OK, VfVulkan.computeRaw10Native(input, iparams, fparams))
+            assertEquals(1, VfVulkan.checkRaw10Native(plane, bytes, iparams, fparams))
+            // Step 4 on a group of 4: two neighbouring quads averaged.
+            val (pairs, levels) = VfVulkan.packParams(
+                intArrayOf(1, 0, 3, 2), 4, 4, 500, 374, 4, stride, floatArrayOf(64f, 65f, 63f, 64f), 1023f)
+            assertEquals(VfVulkan.OK, VfVulkan.computeRaw10Native(input, pairs, levels))
+            assertEquals("pairs", 1, VfVulkan.checkRaw10Native(plane, bytes, pairs, levels))
+            assertEquals(VfVulkan.OK, VfVulkan.computeRaw10Native(input, iparams, fparams))
+            random.nextBytes(noise)
+            plane.put(noise).rewind()
+            assertEquals("another frame", 0, VfVulkan.checkRaw10Native(plane, bytes, iparams, fparams))
+        } finally {
+            input?.close()
+            export.close()
+            VfVulkan.resetNative()
+        }
+    }
+
     /**
      * Encoded Video gate: grade init allocates the 3 recorder twin sets
      * (superpixel compute + grade). Regression: the compute pool held 3

@@ -263,4 +263,49 @@ class BguSampleTest {
             )
         )
     }
+
+    /** Packs 10/12/14-bit codes the way Camera2 does, rows [stride] bytes apart, [offset] bytes in. */
+    private fun pack(codes: (Int, Int) -> Int, w: Int, h: Int, f: PackedRawFormat, stride: Int, offset: Int): ByteBuffer {
+        val buf = ByteBuffer.allocateDirect(offset + stride * (h - 1) + f.packedRowBytes(w)).order(ByteOrder.nativeOrder())
+        val group = if (f == PackedRawFormat.RAW12) 2 else 4
+        val lowBits = f.bitsPerPixel - 8
+        val bytes = group * f.bitsPerPixel / 8
+        for (y in 0 until h) for (g in 0 until w / group) {
+            val at = offset + y * stride + g * bytes
+            var low = 0
+            for (i in 0 until group) {
+                val code = codes(g * group + i, y)
+                buf.put(at + i, (code shr lowBits).toByte())
+                low = low or ((code and ((1 shl lowBits) - 1)) shl (i * lowBits))
+            }
+            for (b in 0 until bytes - group) buf.put(at + group + b, (low shr (8 * b)).toByte())
+        }
+        buf.position(offset)
+        return buf
+    }
+
+    @Test fun packedRowsGiveExactlyTheUnpackedSamples() {
+        val w = 32
+        for (f in PackedRawFormat.entries) {
+            val max = (1 shl f.bitsPerPixel) - 1
+            val stride = f.packedRowBytes(w) + 3
+            val packed = pack({ x, y -> (x * 7919 + y * 104729) and max }, w, w, f, stride, 5)
+            val plain = RawPackedUnpacker.PreviewPlaneReader().unpack(packed, w, w, stride, f)
+            val levels = floatArrayOf(10f, 30f, 50f, 70f)
+            val inv = FloatArray(4) { 1f / (max - levels[it]) }
+            for (step in intArrayOf(2, 4, 8)) for (left in intArrayOf(0, 2)) for (cfa in 0..3) {
+                val n = (w - left) / step
+                val channels = BguGeometry.cfaSites(cfa)
+                val expected = FloatArray(n * n * 4)
+                val actual = FloatArray(n * n * 4)
+                assertTrue(BguSample.sampleLowFrameLinear(plain, w * 2, 2, left, left, step, n, n, channels, levels, inv, expected))
+                assertTrue(BguSample.sampleLowFramePacked(packed, stride, f, left, left, step, n, n, channels, levels, inv, actual))
+                assertArrayEquals(expected, actual, 0f)
+                assertEquals(5, packed.position())
+            }
+            // One row short: refused, nothing read past the end.
+            assertFalse(BguSample.sampleLowFramePacked(packed, stride, f, 0, 0, 2, w / 2, w / 2 + 1, intArrayOf(0, 1, 2, 3),
+                levels, inv, FloatArray(w / 2 * (w / 2 + 1) * 4)))
+        }
+    }
 }

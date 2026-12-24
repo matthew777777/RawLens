@@ -333,10 +333,13 @@ struct Context {
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
     VkPipeline alignedPipeline = VK_NULL_HANDLE; // SpecId 0: two packed Bayer words
+    VkPipeline pairPipeline = VK_NULL_HANDLE;    // SpecId 1: mean of two neighbouring quads (samplesPairs)
     // Encoded Video f16 superpixel variant (same bindings + push block, so the
     // shared set layout and recorder descriptor sets are reused as-is; only
     // the shader module (rgba16f store) differs). Viewfinder keeps `pipeline`.
     VkPipeline f16Pipeline = VK_NULL_HANDLE;
+    VkPipeline raw10Pipeline = VK_NULL_HANDLE;  // vf_superpixel_raw10: camera-packed rows, same layout
+    VkPipeline raw10PairPipeline = VK_NULL_HANDLE;  // its SpecId 1
     VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
     VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
     VkCommandPool commandPool = VK_NULL_HANDLE;
