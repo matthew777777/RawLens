@@ -5,66 +5,37 @@ package com.matthew.rawlens
 
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
-import android.graphics.RectF
 import android.util.AttributeSet
 import android.view.View
+import kotlin.math.sqrt
 
-/** Live RGB histogram, always sampled from the sensor mosaic. Linear RAW matches
- * the DNG data; the AgX-curved variant predicts the developed JPEG and is selected
- * automatically with a JPEG capture format. darktable look tuned for sunlight: the
- * three channel fills blend ADD on an almost opaque plate, so overlaps read
- * yellow / cyan / magenta / white, with no grid (clutter at this size). Vertical scale is linear
- * by default with logarithmic as the second option, like darktable's toggle.
- * Each channel's top edge gets a crisp outline where it has data (empty bins
- * draw nothing, so no coloured line runs along the floor). Blown highlights —
- * any channel piling up in its top bin — light a small red marker in the top
- * right corner; crushed RAW blacks are normal sensor noise and get none.
+/** Live RGB histogram of the sensor mosaic: linear RAW matches the DNG, the display-curved
+ * variant predicts the developed JPEG and follows the capture format. Drawn as solid
+ * smooth channel shapes that add up to white, with a dot at the bright end when highlights
+ * clip, see [ScopeStyle]. The vertical scale is soft (square root; long-press: linear).
  * Tapping is handled by the host. */
 class HistogramView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null
 ) : View(context, attrs) {
-    private val bins = Array(3) { IntArray(BIN_COUNT) }
-    private val heights = FloatArray(BIN_COUNT)
-    private val fillPaths = Array(3) { Path() }
-    private val linePaths = Array(3) { Path() }
-    private val dp = resources.displayMetrics.density
-    private val scrimPaint = Paint().apply {
-        style = Paint.Style.FILL
-        color = ScopeStyle.SCRIM
-    }
-    // ADD: overlapping channels sum toward white, darktable-style.
+    private val bins = Array(3) { IntArray(ScopeSampler.BINS) }
+    private val curves = Array(3) { FloatArray(ScopeSampler.BINS) }
+    private val clipped = BooleanArray(3)
+    private val fillPath = Path()
+    private val plate = ScopePlate(resources.displayMetrics.density)
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         xfermode = PorterDuffXfermode(PorterDuff.Mode.ADD)
     }
-    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 1.25f * dp
-        strokeJoin = Paint.Join.ROUND
-        strokeCap = Paint.Cap.ROUND
-    }
-    private val clipPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = ScopeStyle.BORDER_WIDTH_DP * dp
-        color = ScopeStyle.BORDER
-    }
-    private val clipPath = Path()
-    private val plotClip = Path()
-    private val plotRect = RectF()
-    private val plotRadius = ScopeStyle.plotCornerRadiusDp() * dp
-    private val bounds = RectF()
-    private val cornerRadius = ScopeStyle.CORNER_RADIUS_DP * dp
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private var agxSelected = false
 
-    /** Logarithmic vertical scale (default): small clipped or crushed areas stay visible; long-press for linear. */
-    var logScale = true
+    /** Square-root vertical scale (default): small areas stay visible; long-press for linear. */
+    var softScale = true
         set(value) {
             if (field == value) return
             field = value
@@ -76,14 +47,21 @@ class HistogramView @JvmOverloads constructor(
         if (agxSelected == agx) return
         agxSelected = agx
         bins.forEach { it.fill(0) }
+        curves.forEach { it.fill(0f) }
+        clipped.fill(false)
         invalidate()
     }
 
     fun update(histogram: RgbHistogram) {
         if (histogram.agxApplied != agxSelected) return
-        copyResampled(histogram.red, bins[RED])
-        copyResampled(histogram.green, bins[GREEN])
-        copyResampled(histogram.blue, bins[BLUE])
+        bins[RED] = histogram.red.copyOf()
+        bins[GREEN] = histogram.green.copyOf()
+        bins[BLUE] = histogram.blue.copyOf()
+        for (channel in 0..2) {
+            if (curves[channel].size != bins[channel].size) curves[channel] = FloatArray(bins[channel].size)
+            ScopeStyle.histogramCurve(bins[channel], curves[channel])
+            clipped[channel] = ScopeStyle.isClipped(bins[channel])
+        }
         invalidate()
     }
 
@@ -99,131 +77,44 @@ class HistogramView @JvmOverloads constructor(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (width <= 0 || height <= 0) return
-        val right = width.toFloat()
-        val bottom = height.toFloat()
-        bounds.set(0f, 0f, right, bottom)
-        clipPath.reset()
-        clipPath.addRoundRect(bounds, cornerRadius, cornerRadius, Path.Direction.CW)
-        // Inset plot: the rounded wall never clips the 0 % / 100 % bins.
-        val plotLeft = ScopeStyle.PLOT_INSET_X_DP * dp
-        val plotRight = right - plotLeft
-        val plotTop = ScopeStyle.PLOT_INSET_Y_DP * dp
-        val plotBottom = bottom - plotTop
-        val plotWidth = (plotRight - plotLeft).coerceAtLeast(0f)
-        val plotHeight = (plotBottom - plotTop).coerceAtLeast(0f)
-        val max = bins.maxOf { channel -> channel.maxOrNull() ?: 0 }.coerceAtLeast(1)
+        plate.draw(canvas, width.toFloat(), height.toFloat(), levels = false)
+        val plot = plate.plot
+        var peak = 0f
+        for (curve in curves) for (value in curve) peak = maxOf(peak, value)
+        if (peak <= 0f) return
+        // Added up in a layer of their own, so the picture behind cannot tint the colours.
         canvas.save()
-        canvas.clipPath(clipPath)
-        canvas.drawRect(0f, 0f, right, bottom, scrimPaint)
-        // Data lives in a concentric rounded window: soft corners, no cut edges.
-        plotClip.reset()
-        plotRect.set(plotLeft, plotTop, plotRight, plotBottom)
-        plotClip.addRoundRect(plotRect, plotRadius, plotRadius, Path.Direction.CW)
-        canvas.clipPath(plotClip)
+        plate.clipToPlot(canvas)
+        canvas.saveLayer(plot, null)
         for (channel in 0..2) {
-            buildPaths(channel, plotLeft, plotBottom, plotWidth, plotHeight, max)
-            fillPaint.color = FILL_COLORS[channel]
-            canvas.drawPath(fillPaths[channel], fillPaint)
-        }
-        for (channel in 0..2) {
-            linePaint.color = LINE_COLORS[channel]
-            canvas.drawPath(linePaths[channel], linePaint)
-        }
-        drawClipMarker(canvas, plotTop, plotRight)
-        canvas.restore()
-        val halfStroke = borderPaint.strokeWidth / 2f
-        bounds.set(halfStroke, halfStroke, right - halfStroke, bottom - halfStroke)
-        canvas.drawRoundRect(bounds, cornerRadius, cornerRadius, borderPaint)
-    }
-
-    /** Small red dot inside the top-right corner while highlights clip. */
-    private fun drawClipMarker(canvas: Canvas, top: Float, right: Float) {
-        if (bins.none { clipped(it, BIN_COUNT - 1) }) return
-        val radius = 3f * dp
-        clipPaint.color = ScopeStyle.CLIP_HIGH
-        canvas.drawCircle(right - radius - 4f * dp, top + radius + 2f * dp, radius, clipPaint)
-    }
-
-    private fun clipped(channel: IntArray, bin: Int): Boolean {
-        val total = channel.sum()
-        return total > 0 && channel[bin] > total * ScopeStyle.CLIP_FRACTION
-    }
-
-    /**
-     * Closed fill path and open top-edge trace for one channel. Linear or log
-     * vertical scale ([logScale]), light 1-2-1 smoothing against single-bin
-     * spikes, no edge taper: the extreme bins are where clipping shows.
-     */
-    private fun buildPaths(
-        channel: Int,
-        left: Float,
-        bottom: Float,
-        plotWidth: Float,
-        plotHeight: Float,
-        max: Int
-    ) {
-        val counts = bins[channel]
-        val logMax = kotlin.math.ln(1f + max)
-        fun level(index: Int): Float =
-            if (logScale) kotlin.math.ln(1f + counts[index]) / logMax
-            else counts[index].toFloat() / max
-        val last = counts.size - 1
-        for (index in counts.indices) {
-            val smoothed = 0.25f * level(maxOf(index - 1, 0)) + 0.5f * level(index) +
-                0.25f * level(minOf(index + 1, last))
-            heights[index] = bottom - smoothed * plotHeight
-        }
-        val fill = fillPaths[channel]
-        val line = linePaths[channel]
-        fill.reset()
-        line.reset()
-        fun xAt(index: Int): Float = left + index * plotWidth / last.coerceAtLeast(1)
-        fill.moveTo(xAt(0), bottom)
-        for (index in 0..last) fill.lineTo(xAt(index), heights[index])
-        fill.lineTo(xAt(last), bottom)
-        fill.close()
-        // Outline only where the channel has data: runs along the floor stay
-        // undrawn instead of stacking into a coloured baseline.
-        var drawing = false
-        for (index in 0..last) {
-            val empty = heights[index] >= bottom - 0.5f
-            val neighbourHasData = (index > 0 && heights[index - 1] < bottom - 0.5f) ||
-                (index < last && heights[index + 1] < bottom - 0.5f)
-            if (empty && !neighbourHasData) {
-                drawing = false
-                continue
+            val curve = curves[channel]
+            fillPath.rewind()
+            fillPath.moveTo(plot.left, plot.bottom)
+            for (bin in curve.indices) {
+                val level = (curve[bin] / peak).let { if (softScale) sqrt(it) else it }
+                fillPath.lineTo(
+                    plot.left + plot.width() * bin / (curve.size - 1),
+                    plot.bottom - level * plot.height()
+                )
             }
-            if (drawing) line.lineTo(xAt(index), heights[index]) else line.moveTo(xAt(index), heights[index])
-            drawing = true
+            fillPath.lineTo(plot.right, plot.bottom)
+            fillPath.close()
+            fillPaint.color = ScopeStyle.PRIMARIES[channel]
+            canvas.drawPath(fillPath, fillPaint)
         }
-    }
-
-    private fun copyResampled(source: IntArray, target: IntArray) {
-        target.fill(0)
-        source.forEachIndexed { index, value ->
-            val targetIndex = index * (target.size - 1) / (source.size - 1).coerceAtLeast(1)
-            target[targetIndex] += value
+        canvas.restore()
+        canvas.restore()
+        if (clipped.any { it }) {
+            val density = resources.displayMetrics.density
+            val radius = ScopeStyle.CLIP_DOT_DP * density / 2f
+            dotPaint.color = ScopeStyle.mix(clipped)
+            canvas.drawCircle(plot.right - 3f * radius, plot.top + 3f * radius, radius, dotPaint)
         }
     }
 
     private companion object {
-        const val BIN_COUNT = 64
         const val RED = 0
         const val GREEN = 1
         const val BLUE = 2
-        val FILL_COLORS = intArrayOf(
-            ScopeStyle.RED.withAlpha(ScopeStyle.HISTOGRAM_FILL_ALPHA),
-            ScopeStyle.GREEN.withAlpha(ScopeStyle.HISTOGRAM_FILL_ALPHA),
-            ScopeStyle.BLUE.withAlpha(ScopeStyle.HISTOGRAM_FILL_ALPHA)
-        )
-        val LINE_COLORS = intArrayOf(
-            ScopeStyle.RED.withAlpha(ScopeStyle.HISTOGRAM_LINE_ALPHA),
-            ScopeStyle.GREEN.withAlpha(ScopeStyle.HISTOGRAM_LINE_ALPHA),
-            ScopeStyle.BLUE.withAlpha(ScopeStyle.HISTOGRAM_LINE_ALPHA)
-        )
-
-        private fun Int.withAlpha(alpha: Int): Int = Color.argb(
-            alpha, Color.red(this), Color.green(this), Color.blue(this)
-        )
     }
 }

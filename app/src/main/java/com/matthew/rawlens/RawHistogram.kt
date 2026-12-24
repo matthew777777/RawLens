@@ -71,7 +71,9 @@ object RawHistogramSampler {
          */
         exposureEv: Double = 0.0,
         dynamicBlack: IntArray? = null,
-        dynamicWhite: Int? = null
+        dynamicWhite: Int? = null,
+        /** The live picture's local tone mapping; used with a LUT only. */
+        ltm: LtmLive? = null
     ): RgbHistogram? {
         val plane = image.planes.singleOrNull() ?: return null
         if (image.width < 2 || image.height < 2) return null
@@ -88,7 +90,7 @@ object RawHistogramSampler {
         val white = (dynamicWhite?.takeIf { it > 0 }
             ?: characteristics.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL))
             ?.coerceAtLeast(1) ?: return null
-        return sample(image, plane, cfa, black, white, scopeLut, exposureEv)
+        return sample(image, plane, cfa, black, white, scopeLut, exposureEv, ltm)
     }
 
     /**
@@ -104,7 +106,8 @@ object RawHistogramSampler {
         black: IntArray?,
         white: Int,
         scopeLut: FloatArray?,
-        exposureEv: Double
+        exposureEv: Double,
+        ltm: LtmLive? = null
     ): RgbHistogram? {
         val buffer = plane.buffer.duplicate().order(ByteOrder.nativeOrder())
         val limit = buffer.limit()
@@ -143,6 +146,20 @@ object RawHistogramSampler {
         val luminance = IntArray(BIN_COUNT)
         val blocksWide = image.width / 2
         val blocksHigh = image.height / 2
+        val sites = RawPreviewGeometry.channels(cfa)
+        val quad = DoubleArray(4)
+        val local = if (scopeLut == null || ltm == null) null else ScopeLtm.build(ltm, blocksWide, blocksHigh) { qx, qy, out ->
+            var complete = true
+            for (c in 0..3) {
+                val x = qx * 2 + (sites[c] and 1)
+                val y = qy * 2 + (sites[c] shr 1)
+                val offset = y * plane.rowStride + x * plane.pixelStride
+                val code = if (packedSampler != null) packedSampler.codeAt(x, y)
+                    else if (offset + 1 < limit) buffer.getShort(offset).toInt() and 0xffff else { complete = false; 0 }
+                out[c] = ((code - blackLut[sites[c]]).coerceAtLeast(0) * invLut[sites[c]]).coerceIn(0.0, 1.0)
+            }
+            complete
+        }
         val blockStep = meterGridStep(blocksWide.toLong() * blocksHigh, SCOPE_TARGET_BLOCKS)
 
         var blockY = 0
@@ -183,12 +200,19 @@ object RawHistogramSampler {
                         packedSampler.codeAt(x, y)
                     } else {
                         val offset = y * plane.rowStride + x * plane.pixelStride
-                        if (offset + 1 >= limit) continue
+                        if (offset + 1 >= limit) { quad[phase] = Double.NaN; continue }
                         buffer.getShort(offset).toInt() and 0xffff
                     }
-                    val normalized = ((value - blackLut[phase]).coerceAtLeast(0) * invLut[phase])
+                    quad[phase] = ((value - blackLut[phase]).coerceAtLeast(0) * invLut[phase])
                         .coerceIn(0.0, 1.0)
-                    val curved = AgxDisplayTransform.scopeEncode(normalized, scopeLut, exposureGain)
+                }
+                // Local tone mapping scales the whole quad ahead of the curve, as in the picture.
+                val gain = if (local == null) exposureGain else exposureGain * local.gain(blockX, blockY,
+                    quad[sites[0]], (quad[sites[1]] + quad[sites[2]]) / 2, quad[sites[3]])
+                for (phase in 0..3) {
+                    if (quad[phase].isNaN()) continue
+                    val curved = if (local == null) AgxDisplayTransform.scopeEncode(quad[phase], scopeLut, exposureGain)
+                        else AgxDisplayTransform.scopeEncodeSmooth(quad[phase] * gain, scopeLut!!)
                     val bin = (curved * (BIN_COUNT - 1)).toInt().coerceIn(0, BIN_COUNT - 1)
                     when (colorLut[phase]) {
                         0 -> red[bin]++

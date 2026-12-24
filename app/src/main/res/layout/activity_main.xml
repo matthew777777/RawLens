@@ -485,17 +485,21 @@
                 <com.matthew.rawlens.QuickControlTileView android:id="@+id/allAutoQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="ALL\nAUTO" android:visibility="gone" android:contentDescription="Reset ISO, shutter, white balance, focus and EV to Auto" />
             </LinearLayout>
             <!-- Both modes: monitoring -->
-            <LinearLayout android:id="@+id/monitorQuickRow" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="3dp" android:orientation="horizontal" android:baselineAligned="false">
-                <com.matthew.rawlens.QuickControlTileView android:id="@+id/gridQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="GRID\nTHIRDS" />
-                <com.matthew.rawlens.QuickControlTileView android:id="@+id/histogramQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="SCOPE\nHISTO" />
-                <com.matthew.rawlens.QuickControlTileView android:id="@+id/levelQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="LEVEL\nOFF" />
-                <com.matthew.rawlens.QuickControlTileView android:id="@+id/rawExposureToggle" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="OVERLAY\nOFF" />
-            </LinearLayout>
-            <LinearLayout android:id="@+id/assistQuickRow" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="3dp" android:orientation="horizontal" android:baselineAligned="false">
+            <LinearLayout android:id="@+id/assistQuickRow" style="@style/QuickControlRow">
                 <com.matthew.rawlens.QuickControlTileView android:id="@+id/aeMeteringQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="AE METER\nAUTO" />
                 <com.matthew.rawlens.QuickControlTileView android:id="@+id/resetTargetsQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="AF / AE\nRESET" />
                 <com.matthew.rawlens.QuickControlTileView android:id="@+id/vfEngineButton" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="RAW VF\nAUTO" />
                 <com.matthew.rawlens.QuickControlTileView android:id="@+id/cropQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="CROP\nOFF" />
+            </LinearLayout>
+            <!-- Video: the two wide tiles, under the shared row of four -->
+            <LinearLayout android:id="@+id/videoQuickRow" style="@style/QuickControlRow" android:visibility="gone">
+                <com.matthew.rawlens.QuickControlTileView android:id="@+id/recordingPreviewSleep" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="PREVIEW\nSLEEP" />
+            </LinearLayout>
+            <LinearLayout android:id="@+id/monitorQuickRow" style="@style/QuickControlRow">
+                <com.matthew.rawlens.QuickControlTileView android:id="@+id/gridQuick" style="@style/QuickControlTile" android:visibility="gone" android:layout_marginStart="8dp" android:text="GRID\nTHIRDS" />
+                <com.matthew.rawlens.QuickControlTileView android:id="@+id/histogramQuick" style="@style/QuickControlTile" android:visibility="gone" android:layout_marginStart="8dp" android:text="SCOPE\nHISTO" />
+                <com.matthew.rawlens.QuickControlTileView android:id="@+id/levelQuick" style="@style/QuickControlTile" android:visibility="gone" android:layout_marginStart="8dp" android:text="LEVEL\nOFF" />
+                <com.matthew.rawlens.QuickControlTileView android:id="@+id/rawExposureToggle" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="OVERLAY\nOFF" />
             </LinearLayout>
         </LinearLayout>
     </ScrollView>

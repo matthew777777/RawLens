@@ -103,6 +103,8 @@ https://github.com/RawTherapee/RawTherapee, GPL-3.0-or-later.
   `rtengine/rcd_demosaic.cc` at `b2ee504c47e5e6d5e054395aa12bf1fe43bd1c3c`, Copyright (c)
   2017-2020 Luis Sanz Rodriguez and Ingo Weyrich, plus the original RCD 2.3
   (https://github.com/LuisSR/RCD-Demosaicing, GPL-3.0). See `tools/demosaic/photo-rcd/NOTICE.txt`.
+- Waveform scope drawing (`ScopeStyle.kt`): `HistogramArea::drawWaveform` in
+  `rtgui/histogrampanel.cc`, Copyright (c) 2004-2010 Gabor Horvath and RawTherapee contributors.
 - Highlight reconstruction / colour propagation (`shaders/hl/hlrecon.glsl`, `spirv/hlrecon.vk.glsl`,
   `RtColorPropagation.kt`, `RtHighlightMap.kt`): `rtengine/hilite_recon.cc`, Copyright (c)
   2008-2011 Emil Martinec and (c) 2019 Ingo Weyrich.

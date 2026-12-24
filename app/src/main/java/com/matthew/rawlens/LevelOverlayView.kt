@@ -53,7 +53,6 @@ class LevelOverlayView @JvmOverloads constructor(
 
     fun setState(next: VirtualHorizon.State) {
         val previous = state
-        state = next
         if (previous == null || previous.isLevel != next.isLevel ||
             previous.isRollLevel != next.isRollLevel ||
             previous.isPitchLevel != next.isPitchLevel ||
@@ -61,6 +60,7 @@ class LevelOverlayView @JvmOverloads constructor(
             abs(next.tiltDegrees - previous.tiltDegrees) >= 0.05f ||
             abs(next.pitchDegrees - previous.pitchDegrees) >= 0.05f
         ) {
+            state = next
             contentDescription = describe(next)
             invalidate()
         }

@@ -4179,6 +4179,9 @@ class RawCameraController(
         return true
     }
 
+    /** Look in the viewfinder, ahead of the stored one while a slider moves; the scopes follow it. Camera thread. */
+    private var shownLook: JpegOutputSettings? = null
+
     /**
      * Preview-only AgX live update while a settings slider drags: pushes the
      * candidate look to the VF without touching the saved output contract (which
