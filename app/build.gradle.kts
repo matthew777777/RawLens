@@ -175,7 +175,8 @@ val versionPropsFile = file("version.properties")
 val versionProps = Properties().also {
     if (versionPropsFile.exists()) versionPropsFile.inputStream().use(it::load)
 }
-var appVersionCode = (versionProps.getProperty("VERSION_CODE") ?: "1").toInt()
+// -PtestVersionCode: install a frozen test build over a newer one without uninstalling it.
+var appVersionCode = (project.findProperty("testVersionCode") ?: versionProps.getProperty("VERSION_CODE") ?: "1").toString().toInt()
 var appVersionName = versionProps.getProperty("VERSION_NAME") ?: "1.0.0"
 val isPackagingBuild = gradle.startParameter.taskNames.any {
     it.contains("assemble", ignoreCase = true) || it.contains("bundle", ignoreCase = true)
@@ -217,7 +218,7 @@ android {
     namespace = "com.matthew.rawlens"
     compileSdk = 37
     // Pinned so local, CI, and F-Droid builds use the same NDK.
-    ndkVersion = "27.0.12077973"
+    ndkVersion = "30.0.16248370"
 
     defaultConfig {
         applicationId = "com.matthew.rawlens"
@@ -231,7 +232,7 @@ android {
         // VulkanSupport.isFp16BufferSupported and fall back with a
         // user-visible status. Do not raise without re-checking.
         minSdk = 29
-        targetSdk = 35
+        targetSdk = 37
         versionCode = appVersionCode
         versionName = appVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -242,7 +243,7 @@ android {
         // ~18MB per extra ABI, and the x86 libjpeg-turbo SIMD build
         // needs nasm, which dev machines often lack.)
         ndk {
-            abiFilters.addAll(listOf("arm64-v8a", "armeabi-v7a"))
+            abiFilters.addAll(shippedAbis)
         }
         externalNativeBuild {
             cmake {
@@ -320,7 +321,7 @@ android {
     // universal APK, and fdroidserver rejects more than one.
     splits {
         abi {
-            isEnable = !isFdroidBuild
+            isEnable = !isFdroidBuild && !project.hasProperty("arm64Only")
             reset()
             include("arm64-v8a", "armeabi-v7a")
             isUniversalApk = true
@@ -440,7 +441,7 @@ android {
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
+            version = "4.4.5"
         }
     }
 
@@ -621,9 +622,9 @@ dependencies {
     // truth with tools/merge/sr-pipeline; its native half builds as
     // libsrpipeline.so from the same sources via app CMake).
     implementation(project(":tools:sr-pipeline"))
-    implementation("androidx.media3:media3-muxer:1.10.0")
+    implementation("androidx.media3:media3-muxer:1.11.1")
     implementation("androidx.exifinterface:exifinterface:1.4.2")
-    implementation("androidx.core:core-ktx:1.19.1")
+    implementation("androidx.core:core-ktx:1.20.0")
     // Installs the Baseline Profile (src/main/baseline-prof.txt) at
     // first launch so startup code is AOT-compiled instead of JIT'd.
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
@@ -646,7 +647,7 @@ dependencies {
         "githubImplementation"("com.google.ai.edge.litert:litert:1.4.2")
     }
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.mockito:mockito-core:5.24.0")
+    testImplementation("org.mockito:mockito-core:5.25.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     androidTestImplementation("androidx.test:runner:1.7.0")
 }

@@ -19,7 +19,7 @@ from validate_raw_cell_pack import f32
 def run(serial,work,out):
     work.mkdir(parents=True,exist_ok=True);out.mkdir(parents=True,exist_ok=True)
     sdk=Path.home()/'Library/Android/sdk';adb=sdk/'platform-tools/adb'
-    compiler=sdk/'ndk/27.0.12077973/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android30-clang++'
+    compiler=sdk/'ndk/30.0.16248370/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android30-clang++'
     executable=work/'rcd-requirements-input'
     compile_command=[str(compiler),'-std=c++17','-O2',str(ROOT/'requirements_input_host.cc'),'-lvulkan','-static-libstdc++','-o',str(executable)]
     subprocess.run(compile_command,check=True)

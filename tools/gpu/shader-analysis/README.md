@@ -21,8 +21,8 @@ Any compilation failure makes the command fail. Vendors run concurrently with
 
 ## Adreno on Apple Silicon
 
-The user-supplied Linux x86-64 AOC 7.0.26 archive is extracted under the ignored
-`.local/adreno-offline-compiler/7.0.26/` directory. Its bundled
+The user-supplied Linux x86-64 AOC 7.1.0 archive is extracted under the ignored
+`.local/adreno-offline-compiler/7.1.0/` directory. Its bundled
 `OfflineCompiler.html` documents the command options and GPU support.
 The licensed compiler stays outside Git and outside the container image.
 

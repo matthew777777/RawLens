@@ -24,7 +24,7 @@ def sha(data):return hashlib.sha256(data).hexdigest()
 def run(work):
     repo=ROOT.parents[2];work.mkdir(parents=True,exist_ok=True)
     sdk=Path.home()/'Library/Android/sdk'
-    nm=sdk/'ndk/27.0.12077973/toolchains/llvm/prebuilt/darwin-x86_64/bin/llvm-nm'
+    nm=sdk/'ndk/30.0.16248370/toolchains/llvm/prebuilt/darwin-x86_64/bin/llvm-nm'
     apksigner=sorted((sdk/'build-tools').glob('*/apksigner'))[-1]
     forbidden=re.compile(rb'VfPackedRcd|vf_vulkan_vf_packed_rcd|rcd_packed/|rcd-packed-upstream|Unspektrawesome',re.I)
     records=[];seen_shaders=set()

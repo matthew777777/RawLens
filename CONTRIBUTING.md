@@ -6,7 +6,7 @@ Thank you for helping improve RawLens. By submitting a contribution, you agree t
 
 ## Development setup
 
-Use JDK 27 for the pinned Gradle daemon (Java 21 compilation target) and install Android SDK 37, NDK 27.0.12077973 and CMake 3.22.1. Check out the libjxl submodule, then build from the repository root:
+Use JDK 27 for the pinned Gradle daemon (Java 21 compilation target) and install Android SDK 37, NDK 30.0.16248370 and CMake 4.4.5. Check out the libjxl submodule, then build from the repository root:
 
 ```bash
 git submodule update --init --recursive
