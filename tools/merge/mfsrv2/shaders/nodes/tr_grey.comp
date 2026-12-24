@@ -1,0 +1,27 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D110: half-size brightness from the packed RAW: blur along x (tr_blur.glsl), every RAW row. tr_ref / tr_mov blur along y.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "tr.glsl"
+#include "tr_blur.glsl"
+layout(std430, binding = 0) readonly buffer A { uint raw[]; };
+layout(binding = 1, r32f) writeonly uniform image2D dst;
+float px(int i, int row) { i = siteAt(i, pc.W); return float((raw[row + (i >> 1)] >> (16 * (i & 1))) & 0xffffu); }
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.w || p.y >= pc.H) return;
+    int row = p.y * (pc.W / 2), x = 2 * p.x;               // words per RAW row (even width)
+    float s = 0.0;
+    if (x >= 6 && x + 6 < pc.W) {                          // 7 words hold the 12 pixels
+        uint l = raw[row + p.x - 3], r = raw[row + p.x + 3];
+        s = kB[5] * (float(l >> 16) + float(r & 0xffffu));
+        for (int j = 0; j < 5; ++j) {
+            uint u = raw[row + p.x - 2 + j];
+            int i = 2 * j - 4;                             // of the first pixel of the word, from x
+            s += kB[i <= 0 ? -i : i - 1] * float(u & 0xffffu) + kB[i + 1 <= 0 ? -i - 1 : i] * float(u >> 16);
+        }
+    } else
+        for (int i = 0; i < 6; ++i) s += kB[i] * (px(x - i, row) + px(x + 1 + i, row));
+    imageStore(dst, p, vec4((s - pc.black) * 4.0 * pc.scale));
+}

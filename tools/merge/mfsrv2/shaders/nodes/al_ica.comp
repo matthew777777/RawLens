@@ -1,0 +1,59 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// N9: inverse-compositional refinement (pc.mode iterations), one workgroup per tile. Samples outside the moving image are
+// dropped and the Hessian is rebuilt from the rest (D29); one-directional tiles get the minimum-norm step.
+#extension GL_GOOGLE_include_directive : require
+// Pairs are stored as plain float / int arrays: vec2 / ivec2 storage arrays crash the Adreno 840 offline compiler (AOC 7.0.26).
+layout(local_size_x = 64) in;
+#include "align.glsl"
+layout(std430, binding = 0) readonly buffer A { float ref[]; };
+layout(std430, binding = 1) readonly buffer B { float grad[]; };
+layout(std430, binding = 2) readonly buffer C { float mov[]; };
+layout(std430, binding = 3) readonly buffer D { int start[]; };
+layout(std430, binding = 4) writeonly buffer E { float flow[]; };
+layout(std430, binding = 5) readonly buffer F { int startN[]; };
+#include "al_warp.glsl"
+shared vec3 sh[64];
+shared vec2 sb[64];
+shared vec2 V;
+vec2 pinvMul(vec3 h, vec2 b) {                 // minimum-norm solution; the cut-off is what FP32 sums can resolve
+    float d = 0.5 * (h.x - h.z), r = length(vec2(d, h.y)), l1 = 0.5 * (h.x + h.z) + r;
+    if (!(l1 > 0.0)) return vec2(0);
+    float det = h.x * h.z - h.y * h.y, l2 = det / l1;
+    if (l2 > 1e-6 * l1) return vec2(h.z * b.x - h.y * b.y, h.x * b.y - h.y * b.x) / det;
+    vec2 e = d >= 0.0 ? vec2(d + r, h.y) : vec2(h.y, r - d);
+    float n = dot(e, e);
+    return n > 0.0 ? e * (dot(e, b) / (n * l1)) : b / l1;
+}
+void main() {
+    ivec2 t = ivec2(gl_WorkGroupID.xy);
+    int i = int(gl_LocalInvocationIndex), id = t.y * pc.NX + t.x;
+    if (pc.r != 0 && start[2 * id] == startN[2 * id] && start[2 * id + 1] == startN[2 * id + 1]) return;   // far chain = near chain
+    ivec4 tr = tileRect(t);
+    if (i == 0) V = vec2(start[2 * id], start[2 * id + 1]);
+    barrier();
+    for (int it = 0; it < pc.mode; ++it) {
+        vec2 v = V;
+        ivec4 q = pc.zeroEdge != 0 ? tr : inside(tr, v);
+        Cubic c = cubicOf(v);
+        int N = area(q), w = q.z - q.x;
+        vec3 h = vec3(0);
+        vec2 b = vec2(0);
+        for (int k = i; k < N; k += 64) {
+            ivec2 p = q.xy + ivec2(k % w, k / w);
+            int j = p.y * pc.W + p.x;
+            vec2 g = vec2(grad[2 * j], grad[2 * j + 1]);
+            h += vec3(g.x * g.x, g.x * g.y, g.y * g.y);
+            b += g * (warped(p, c) - ref[j]);
+        }
+        sh[i] = h;
+        sb[i] = b;
+        barrier();
+        if (i == 0) {
+            for (int k = 1; k < 64; ++k) h += sh[k], b += sb[k];
+            V = v - pinvMul(h, b);
+        }
+        barrier();
+    }
+    if (i == 0) flow[2 * id] = V.x, flow[2 * id + 1] = V.y;
+}

@@ -1,0 +1,46 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D59: weight of a moving frame from its remaining shift ACROSS the local edge (structure tensor of the pair, beyond the noise),
+// only where the motion of neighbouring tiles differs by more than 0.5 px. Per quad of the strip's output rows, batch layer pc.oh.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "strip.glsl"
+layout(binding = 0) uniform sampler2D refQ;
+layout(binding = 1) uniform sampler2DArray movQ;
+layout(std430, binding = 2) readonly buffer B { vec4 blk[]; };
+layout(binding = 3, r16f) writeonly uniform image2DArray E;      // rows from the strip's first output row / 2
+// The strip's output rows are not in this push (oy, oh hold the reference row and the layer): they come as sy, sh.
+#include "fm_fine.glsl"
+const float SIGMA = 0.75, SCALE = 0.3, NOISE = 1.5;
+vec4 blockAt(ivec2 q) {
+    ivec2 b = clamp(q / BLOCK, ivec2(0), ivec2(nxb(), nyb()) - 1);
+    return blk[pc.oh * nxb() * nyb() + b.y * nxb() + b.x];
+}
+float warped(ivec2 q) { return movGrey(vec2(q) + 0.5 * blockAt(q).xy); }
+void main() {
+    ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (g.x >= (pc.W >> 1) || g.y >= (pc.sh >> 1)) return;
+    ivec2 c = g + ivec2(0, pc.sy >> 1);
+    float w = 1.0;
+    if (blockAt(c).z > 0.5) {
+        float xx = 0.0, xy = 0.0, yy = 0.0, bx = 0.0, by = 0.0, ws = 0.0;
+        for (int j = -2; j <= 2; ++j)
+            for (int i = -2; i <= 2; ++i) {
+                ivec2 q = c + ivec2(i, j);
+                float k = exp(-float(i * i + j * j) / (2.0 * SIGMA * SIGMA));
+                float a = 0.5 * (refGrey(q) + warped(q));
+                vec2 gr = 0.5 * vec2(0.5 * (refGrey(q + ivec2(1, 0)) + warped(q + ivec2(1, 0)) - refGrey(q - ivec2(1, 0)) - warped(q - ivec2(1, 0))),
+                                     0.5 * (refGrey(q + ivec2(0, 1)) + warped(q + ivec2(0, 1)) - refGrey(q - ivec2(0, 1)) - warped(q - ivec2(0, 1))));
+                float d = warped(q) - refGrey(q);
+                xx += k * gr.x * gr.x, xy += k * gr.x * gr.y, yy += k * gr.y * gr.y, bx += k * gr.x * d, by += k * gr.y * d, ws += k;
+            }
+        xx /= ws, xy /= ws, yy /= ws, bx /= ws, by /= ws;
+        float r = length(vec2(xx - yy, 2.0 * xy)), l1 = 0.5 * (xx + yy + r) + 1e-30, t = 0.5 * atan(2.0 * xy, xx - yy);
+        float e = abs(cos(t) * bx + sin(t) * by) / l1;
+        float sd = sqrt(max(4.0 * noiseVar(refGrey(c)) / (l1 * 4.0 * 3.14159265 * SIGMA * SIGMA), 0.0));
+        float coh = clamp((r / max(xx + yy, 1e-30) - 0.3) / 0.3, 0.0, 1.0);
+        e = 2.0 * max(e - NOISE * sd, 0.0) * coh;
+        w = exp(-(e / SCALE) * (e / SCALE));
+    }
+    imageStore(E, ivec3(g, pc.oh), vec4(w));
+}

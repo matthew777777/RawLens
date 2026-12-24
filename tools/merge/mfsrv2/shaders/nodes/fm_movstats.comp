@@ -1,0 +1,24 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// Strip merge, moving frame: 3x3 std of its guide per quad (D59: an edge excuses a difference only if both frames show it).
+// Batch layer pc.oh, divided by the frame gain.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "strip.glsl"
+layout(binding = 0) uniform sampler2DArray quads;
+layout(binding = 1, rgba16f) writeonly uniform image2D sg;
+vec3 guide(ivec2 c) { vec4 q = norm(texelFetch(quads, ivec3(clamp(c, ivec2(0), ivec2(pc.W, pc.rh) / 2 - 1), pc.oh), 0)) / pc.gain; return vec3(q.x, 0.5 * (q.y + q.z), q.w); }
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= (pc.W >> 1) || p.y >= (pc.rh >> 1)) return;
+    vec3 g0 = guide(p), m = vec3(0), q = vec3(0);
+    for (int j = -1; j <= 1; ++j)
+        for (int i = -1; i <= 1; ++i) {
+            vec3 d = guide(p + ivec2(i, j)) - g0;
+            m += d;
+            q += d * d;
+        }
+    m /= 9.0;
+    q /= 9.0;
+    imageStore(sg, p, vec4(sqrt(max(q - m * m, vec3(0))), 0.0));
+}

@@ -1,0 +1,113 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D115: fm_fine2 on every second pixel per axis. The alignment grey is half-band filtered (fm_grey.glsl), so sums over a 2 x 2-decimated
+// lattice keep nearly all of its information, while the moving grey stays full size for exact sub-pixel reads. A 4 px block has 2 x 2
+// samples = one vec4; its 12 px window is its 3 x 3 neighbouring blocks. A group takes 2 x 2 tiles of 16 px (8 x 8 blocks) and shares the
+// reference samples (and gradients) of its blocks with one block around: 10 x 10 vec4. Sums x 4 keep fm_fine2's thresholds. T == 16.
+// Output (x, y, span, 0) raw px per block of batch layer pc.oh, block rows of this strip only.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+#include "strip.glsl"
+layout(binding = 0) uniform sampler2D refG;                       // reference grey (fm_greyy), rows from oy
+layout(binding = 1) uniform sampler2D movG;                       // moving grey (divided by gain), rows from ry, linear
+layout(std430, binding = 2) readonly buffer D { vec4 flow[]; };   // tiles: x, y, span, 0 (raw px), all moving frames
+layout(binding = 3, rgba32f) writeonly uniform image2D blk;       // blocks of this batch layer
+#include "fm_grey.glsl"
+const float CHANGE_SIGMA = 3.0, SWITCH_SPAN = 0.25, PRIOR = 0.25, STEP = 1.0, WIN = 12.0;
+const int G = 10;
+shared vec4 sR[G * G], sGx[G * G], sGy[G * G];                     // blocks -1 .. 8 of the group; samples (0,0) (2,0) (0,2) (2,2) px
+shared float sS[4][36];                                            // block sums per tile: 6 x 6 blocks (tile + ring)
+int nxb() { return pc.W >> 2; }
+int nyb() { return pc.H >> 2; }
+float refGrey(ivec2 q) {
+    q = clamp(q, ivec2(0), ivec2(pc.W - 1, pc.H - 1));
+    return texelFetch(refG, ivec2(q.x, clamp(q.y - pc.oy, 0, textureSize(refG, 0).y - 1)), 0).x;
+}
+vec4 mov4(vec2 x, vec2 one) {                                      // the four samples of the block at x (raw px)
+    vec2 u = vec2(x.x + 0.5, x.y - float(pc.ry) + 0.5) * one, d = 2.0 * one;
+    return vec4(textureLod(movG, u, 0.0).x, textureLod(movG, u + vec2(d.x, 0), 0.0).x, textureLod(movG, u + vec2(0, d.y), 0.0).x, textureLod(movG, u + d, 0.0).x);
+}
+void main() {
+    ivec2 lid = ivec2(gl_LocalInvocationID.xy), tl = lid >> 2, bl = lid & 3;
+    int id = int(gl_LocalInvocationIndex), ti = tl.y * 2 + tl.x, li = bl.y * 4 + bl.x;
+    int y0 = max(pc.sy / 4 - 2, 0), y1 = min((pc.sy + pc.sh) / 4 + 2, nyb() - 1), yb0 = y0 & ~3;    // first block row, on a tile row
+    ivec2 g0 = ivec2(gl_WorkGroupID.xy) * 8 + ivec2(0, yb0), b = g0 + lid, last = ivec2(pc.NX, pc.NY) - 1;
+    bool live = b.x < nxb() && b.y >= y0 && b.y <= y1;
+    int f0 = pc.frame * pc.NX * pc.NY;
+    ivec2 t = min((g0 >> 2) + tl, last);
+    vec4 own = flow[f0 + t.y * pc.NX + t.x];
+    bool work = own.z > SWITCH_SPAN, any1 = false, any2 = false;      // any*: same for the whole group
+    for (int q = 0; q < 4; ++q) {
+        ivec2 tq = min((g0 >> 2) + ivec2(q & 1, q >> 1), last);
+        float z = flow[f0 + tq.y * pc.NX + tq.x].z;
+        any1 = any1 || z > SWITCH_SPAN, any2 = any2 || z > 0.5;
+    }
+    vec2 f = own.xy;
+    if (any1) {
+        vec2 one = 1.0 / vec2(textureSize(movG, 0));
+        for (int i = id; i < G * G; i += 64) {
+            ivec2 q = (g0 + ivec2(i % G, i / G) - 1) * 4;
+            sR[i] = vec4(refGrey(q), refGrey(q + ivec2(2, 0)), refGrey(q + ivec2(0, 2)), refGrey(q + ivec2(2, 2)));
+            if (any2) {
+                float c1 = refGrey(q + ivec2(1, 0)), c2 = refGrey(q + ivec2(1, 2)), r1 = refGrey(q + ivec2(0, 1)), r2 = refGrey(q + ivec2(2, 1));
+                sGx[i] = 0.5 * vec4(c1 - refGrey(q - ivec2(1, 0)), refGrey(q + ivec2(3, 0)) - c1, c2 - refGrey(q + ivec2(-1, 2)), refGrey(q + ivec2(3, 2)) - c2);
+                sGy[i] = 0.5 * vec4(r1 - refGrey(q - ivec2(0, 1)), r2 - refGrey(q + ivec2(2, -1)), refGrey(q + ivec2(0, 3)) - r1, refGrey(q + ivec2(2, 3)) - r2);
+            }
+        }
+        barrier();
+        int w0 = lid.y * G + lid.x;                                    // first block of the 3 x 3 window
+        float m = 0.0, c0 = 0.0, cb = 0.0;
+        for (int i = 0; i < 9; ++i) m += dot(sR[w0 + (i / 3) * G + i % 3], vec4(1.0 / 36.0));
+        float nv = max((0.25 * pc.a0 + 0.5 * pc.a1 + 0.25 * pc.a2) * max(m, 0.0) + (0.25 * pc.b0 + 0.5 * pc.b1 + 0.25 * pc.b2), 1e-12) * FIR_NOISE_GAIN;
+        float least = CHANGE_SIGMA * 2.0 * nv * sqrt(2.0) * WIN;
+        vec2 best = own.xy;
+        for (int k = 0; k < 9; ++k) {                                  // k = 0: own vector, then the eight neighbours
+            int kk = k == 0 ? 4 : (k <= 4 ? k - 1 : k);
+            ivec2 u = clamp(t + ivec2(kk % 3 - 1, kk / 3 - 1), ivec2(0), last);
+            vec2 v = flow[f0 + u.y * pc.NX + u.x].xy;
+            if (work)
+                for (int i = li; i < 36; i += 16) {
+                    ivec2 q = tl * 4 + ivec2(i % 6, i / 6);            // block of the shared 10 x 10
+                    vec4 d = mov4(vec2((g0 + q - 1) * 4) + v, one) - sR[q.y * G + q.x];
+                    sS[ti][i] = 4.0 * dot(d, d);
+                }
+            barrier();
+            if (work) {
+                float c = 0.0;
+                for (int i = 0; i < 9; ++i) c += sS[ti][(bl.y + i / 3) * 6 + bl.x + i % 3];
+                if (k == 0) c0 = cb = c;
+                else if (c < cb) cb = c, best = v;
+            }
+            barrier();
+        }
+        if (work) {
+            bool switched = c0 - cb > least;
+            vec2 fs = switched ? best : own.xy;                        // still areas keep the tile vector (F52)
+            f = fs;
+            if (own.z > 0.5) {                                         // refine where the tiles disagree: two Gauss-Newton steps with a prior
+                float lam = 2.0 * nv / (PRIOR * PRIOR), cf = 0.0;
+                vec3 A = vec3(lam, 0.0, lam);
+                for (int i = 0; i < 9; ++i) { int s = w0 + (i / 3) * G + i % 3; A += 4.0 * vec3(dot(sGx[s], sGx[s]), dot(sGx[s], sGy[s]), dot(sGy[s], sGy[s])); }
+                for (int it = 0; it < 3; ++it) {                       // the third pass only measures
+                    vec2 rhs = -lam * (f - fs);
+                    cf = 0.0;
+                    for (int i = 0; i < 9; ++i) {
+                        ivec2 o = ivec2(i % 3, i / 3);
+                        int s = w0 + o.y * G + o.x;
+                        vec4 d = sR[s] - mov4(vec2((b + o - 1) * 4) + f, one);
+                        cf += 4.0 * dot(d, d);
+                        if (it < 2) rhs += 4.0 * vec2(dot(sGx[s], d), dot(sGy[s], d));
+                    }
+                    if (it < 2) {
+                        f += vec2(A.z * rhs.x - A.y * rhs.y, A.x * rhs.y - A.y * rhs.x) / (A.x * A.z - A.y * A.y);
+                        f = fs + clamp(f - fs, vec2(-STEP), vec2(STEP));
+                    }
+                }
+                if ((switched ? cb : c0) - cf <= least) f = fs;
+            }
+        }
+    }
+    if (!live) return;
+    if ((pc.opening & 4096) != 0) f = own.xy;                          // tests: tile vectors only
+    imageStore(blk, b, vec4(f, own.z, 0.0));
+}

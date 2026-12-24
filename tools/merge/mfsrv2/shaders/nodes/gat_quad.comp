@@ -1,0 +1,25 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// N6 + quad average: variance-stabilised half-resolution grey of one frame, input of the structure tensor.
+// GAT(j) - GAT(j0) = 2 (j - j0) / (sqrt(a j + c) + sqrt(a j0 + c)), c = 3/8 a^2 + b, j0 = 0 unless c < 0: the same gradients as (2 / a) sqrt(a j + c), but no
+// difference of two huge numbers when a is small, and a = 0 needs no special case.
+#extension GL_GOOGLE_include_directive : require
+#include "node.glsl"
+layout(std430, binding = 0) readonly buffer A { float J[]; };
+layout(std430, binding = 1) writeonly buffer B { float G[]; };
+vec4 gat0(vec4 j, vec4 a, vec4 b) {
+    vec4 c = 0.375 * a * a + b, lo = mix(vec4(-1e30), -c / max(a, vec4(1e-30)), greaterThan(a, vec4(0)));
+    vec4 j0 = max(lo, vec4(0));          // a fitted b can be negative: below lo the root is clamped to 0.
+                                         // a (j - lo) = a j + c without cancellation near lo (night blacks); the max is needed:
+                                         // Mali-G615 fuses it to a j - a lo, which can be < 0 at j = lo
+    j = max(j, lo);
+    return 2.0 * (j - j0) / max(sqrt(max(mix(c, a * (j - lo), greaterThan(a, vec4(0))), vec4(0))) + sqrt(max(c, vec4(0))), vec4(1e-20));
+}
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    int QW = pc.W >> 1;
+    if (p.x >= QW || p.y >= (pc.H >> 1)) return;
+    int i = 2 * p.y * pc.W + 2 * p.x;
+    vec4 z = gat0(vec4(J[i], J[i + 1], J[i + pc.W], J[i + pc.W + 1]), vec4(pc.a0, pc.a1, pc.a1, pc.a2), vec4(pc.b0, pc.b1, pc.b1, pc.b2));
+    G[p.y * QW + p.x] = 0.25 * (z.x + z.y + z.z + z.w);
+}

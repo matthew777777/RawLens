@@ -1,0 +1,17 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// Strip merge: omega.comp with the context law of D56 (python/mfsrv2/kernel.py), one gather per corner. Covariance in FP16.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "strip.glsl"
+layout(binding = 0) uniform sampler2D z;
+layout(binding = 1, rgba16f) writeonly uniform image2D om;
+#include "omega.glsl"
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy), Q = ivec2(pc.W, pc.H) >> 1;
+    if (p.x >= Q.x || p.y >= (pc.rh >> 1)) return;
+    vec3 cov;
+    vec4 feat;
+    contextOmega(p, cov, feat);
+    imageStore(om, p, vec4(cov, 0.0));
+}

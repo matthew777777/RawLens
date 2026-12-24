@@ -1,0 +1,34 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D122: the six trunk features of train/pkn.py features() at every quad of the strip region: (grey - its 7x7 mean) / 4, log SNR / 3, and the
+// context law's 0.5 log(k1 k2), 0.5 log(k2 / k1), coherence, 0.3 log(1 + excess). Region rows.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "strip.glsl"
+layout(binding = 0) uniform sampler2D quads;
+layout(binding = 1) uniform sampler2D z;
+layout(binding = 2, rgba16f) writeonly uniform image2D F0;
+layout(binding = 3, rgba16f) writeonly uniform image2D F1;
+#include "omega.glsl"
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy), Q = ivec2(pc.W, pc.H) >> 1;
+    int rows = pc.rh >> 1, qy = pc.ry >> 1;
+    if (p.x >= Q.x || p.y >= rows) return;
+    float s = 0.0, c = 0.0;
+    for (int dy = -3; dy <= 3; ++dy)
+        for (int dx = -3; dx <= 3; ++dx) {
+            ivec2 u = p + ivec2(dx, dy);
+            if (u.x < 0 || u.x >= Q.x || u.y + qy < 0 || u.y + qy >= Q.y) continue;              // count_include_pad = False
+            s += texelFetch(z, ivec2(u.x, clamp(u.y, 0, rows - 1)), 0).x, c += 1.0;
+        }
+    float g = texelFetch(z, p, 0).x;
+    float am = 0.25 * pc.a0 + 0.5 * pc.a1 + 0.25 * pc.a2, bm = 0.25 * pc.b0 + 0.5 * pc.b1 + 0.25 * pc.b2;
+    vec4 q = norm(texelFetch(quads, p, 0));
+    float lv = 0.25 * (q.x + q.y + q.z + q.w);
+    vec3 cov;
+    vec4 ft;
+    contextOmega(p, cov, ft);
+    imageStore(F0, p, vec4(clamp((g - s / c) / 4.0, -4.0, 4.0),
+        log(max(lv, 1e-4) / sqrt(max(am * max(lv, 0.0) + max(bm, 0.0), 1e-20))) / 3.0, 0.5 * ft.x, 0.5 * ft.y));
+    imageStore(F1, p, vec4(ft.z, 0.3 * ft.w, 0.0, 0.0));
+}

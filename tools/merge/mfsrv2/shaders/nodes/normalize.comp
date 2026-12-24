@@ -1,0 +1,17 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// N1: 16-bit RAW (two samples per word) -> (raw - black) / (white - black), black per CFA site, no clipping.
+// Uses a0..b0 as the four black levels and b1 as the white level.
+#extension GL_GOOGLE_include_directive : require
+#include "node.glsl"
+layout(std430, binding = 0) readonly buffer A { uint raw[]; };
+layout(std430, binding = 1) writeonly buffer B { float J[]; };
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.W || p.y >= pc.H) return;
+    int i = p.y * pc.W + p.x;
+    float v = float((raw[i >> 1] >> ((i & 1) * 16)) & 0xffffu);
+    vec4 bl = vec4(pc.a0, pc.a1, pc.a2, pc.b0);
+    float b = bl[2 * (p.y & 1) + (p.x & 1)];
+    J[i] = (v - b) / (pc.b1 - b);
+}

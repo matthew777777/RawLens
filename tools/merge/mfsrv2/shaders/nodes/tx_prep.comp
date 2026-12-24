@@ -1,0 +1,16 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D111: what the colour steps took away (.rgb) and the merged frames (.a)
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "tx.glsl"
+layout(std430, binding = 0) readonly buffer A { float before[]; };
+layout(std430, binding = 1) readonly buffer B { float rgb[]; };
+layout(std430, binding = 2) readonly buffer C { float Rc[]; };
+layout(binding = 3, rgba32f) writeonly uniform image2D o;
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (outside(t)) return;
+    int j = 3 * (t.y * pc.W + t.x);
+    imageStore(o, t, vec4(before[j] - rgb[j], before[j + 1] - rgb[j + 1], before[j + 2] - rgb[j + 2], Rc[(t.y / pc.s) * (pc.W / pc.s) + t.x / pc.s]));
+}

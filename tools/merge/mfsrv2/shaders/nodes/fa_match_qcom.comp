@@ -1,0 +1,12 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// fa_match.comp with the 81 candidate costs from VK_QCOM_image_processing block matching (combined image samplers, bindings 7, 8:
+// reference and moving level, R16 or their R8 copies). Compiled for SPIR-V 1.5 (vulkan1.2); only loaded where the device has it.
+#extension GL_GOOGLE_include_directive : require
+#extension GL_QCOM_image_processing : require
+#define QCOM_BM
+layout(binding = 7) uniform sampler2D bmRef;
+layout(binding = 8) uniform sampler2D bmMov;
+#define BM_SAD(a, b, n) textureBlockMatchSADQCOM(bmRef, a, bmMov, b, n)
+#define BM_SSD(a, b, n) textureBlockMatchSSDQCOM(bmRef, a, bmMov, b, n)
+#include "fa_match.glsl"

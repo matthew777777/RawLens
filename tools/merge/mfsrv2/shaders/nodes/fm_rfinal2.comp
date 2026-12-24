@@ -1,0 +1,30 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D116: fm_rfinal.comp per quad: 3 x 3 quad minimum (the 5 x 5 px of Eq.21 touch exactly these), zero where the match is outside the
+// frame, D44 between blocks (a quad centre lies a quarter block from the border: half weight), the edge weight (fm_edge2v) and the
+// sum Rc, for a batch of pc.ry frames. Output: four 8-bit r, one per frame.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "strip.glsl"
+layout(binding = 0) uniform sampler2DArray R;                         // fm_robust2, rows from sy / 2
+layout(binding = 1, r32ui) writeonly uniform uimage2D r;              // rows from oy / 2
+layout(std430, binding = 2) buffer B { float Rc[]; };
+layout(binding = 3) uniform sampler2DArray edgeW;                     // rows from sy / 2
+void main() {
+    ivec2 g = ivec2(gl_GlobalInvocationID.xy), hi = ivec2(pc.W / 2, min(pc.sh, pc.H - pc.sy) / 2) - 1;
+    if (g.x >= pc.W / 2 || g.y >= pc.oh / 2) return;
+    ivec2 s = g + ivec2(0, (pc.oy - pc.sy) / 2);
+    vec4 w = vec4(0);
+    for (int k = 0; k < pc.ry; ++k) {
+        vec3 own = texelFetch(R, ivec3(s, k), 0).xyz, m = own;
+        for (int i = 0; i < 9; ++i)
+            if (i != 4) m = min(m, texelFetch(R, ivec3(clamp(s + ivec2(i % 3, i / 3) - 1, ivec2(0), hi), k), 0).xyz);
+        m = mix(min(m * (255.0 / 254.0), vec3(1)), vec3(0), greaterThan(own, vec3(0.998)));   // 1 = outside
+        w[k] = 0.5 * (m.x + min(m.x, min(m.y, m.z))) * ((pc.opening & 2048) != 0 ? 1.0 : texelFetch(edgeW, ivec3(s, k), 0).x);
+    }
+    uvec4 u = uvec4(w * 255.0 + 0.5);
+    imageStore(r, g, uvec4(u.x | u.y << 8 | u.z << 16 | u.w << 24));
+    int i = g.y * (pc.W / 2) + g.x;
+    float c = dot(vec4(u), vec4(1.0 / 255.0));
+    Rc[i] = pc.first != 0 ? c : Rc[i] + c;
+}

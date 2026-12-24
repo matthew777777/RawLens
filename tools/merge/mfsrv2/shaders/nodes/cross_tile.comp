@@ -1,0 +1,17 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D44: towards a tile border r falls to the lower of both tiles' decisions (hat weight: 1 at the border, 0 at the centre).
+#extension GL_GOOGLE_include_directive : require
+#include "node.glsl"
+layout(std430, binding = 0) readonly buffer A { float r0[]; };
+layout(std430, binding = 1) readonly buffer B { float ry[]; };
+layout(std430, binding = 2) readonly buffer C { float rx[]; };
+layout(std430, binding = 3) writeonly buffer D { float r[]; };
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.W || p.y >= pc.H) return;
+    vec2 y = (vec2(p) + 0.5) / float(pc.T), h = clamp(1.0 - 2.0 * abs(y - floor(y + 0.5)), 0.0, 1.0);
+    int i = p.y * pc.W + p.x;
+    float v = r0[i];
+    r[i] = min(v + h.y * (min(v, ry[i]) - v), v + h.x * (min(v, rx[i]) - v));
+}

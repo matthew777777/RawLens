@@ -1,0 +1,51 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D58: 3x3 median of each vector component over the blocks of batch layer pc.oh (strip rows); the span is kept.
+#define FLOW_BUF
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "strip.glsl"
+#ifdef FLOW_BUF                                                       // dense path
+layout(std430, binding = 0) readonly buffer I { vec4 src[]; };
+layout(std430, binding = 1) writeonly buffer O { vec4 dst[]; };
+#define SRC(q) src[base + (q).y * nxb() + (q).x]
+#else
+layout(binding = 0) uniform sampler2D src;
+layout(binding = 1, rgba32f) writeonly uniform image2D dst;
+#define SRC(q) texelFetch(src, q, 0)
+#endif
+int nxb() { return pc.W >> 2; }
+int nyb() { return pc.H >> 2; }
+#define S(a, b) { vec2 lo = min(v[a], v[b]), hi = max(v[a], v[b]); v[a] = lo; v[b] = hi; }
+void main() {
+    ivec2 b = ivec2(gl_GlobalInvocationID.xy);
+    int y0 = max(pc.sy / 4 - 1, 0), y1 = min((pc.sy + pc.sh) / 4 + 1, nyb() - 1);
+    b.y += y0;
+    if (b.x >= nxb() || b.y > y1) return;
+    int base = pc.oh * nxb() * nyb();
+    vec2 v[9];
+    for (int j = -1; j <= 1; ++j)
+        for (int i = -1; i <= 1; ++i) {
+            ivec2 q = clamp(b + ivec2(i, j), ivec2(0), ivec2(nxb(), nyb()) - 1);
+            v[(j + 1) * 3 + i + 1] = SRC(q).xy;
+        }
+    // D87: local non-rigidity = rms distance of the 9 vectors from their mean (raw px), kept in w for fm_rfinal
+    vec2 mu = vec2(0);
+    for (int k = 0; k < 9; ++k) mu += v[k];
+    mu /= 9.0;
+    float sp = 0.0;
+    for (int k = 0; k < 9; ++k) sp += dot(v[k] - mu, v[k] - mu);
+    sp = sqrt(sp / 9.0);
+    // median of 9 (Paeth network, per component)
+#ifndef NOMED
+#define MEDV v[4]
+    S(1, 2) S(4, 5) S(7, 8) S(0, 1) S(3, 4) S(6, 7) S(1, 2) S(4, 5) S(7, 8) S(0, 3) S(5, 8) S(4, 7) S(3, 6) S(1, 4) S(2, 5) S(4, 7) S(4, 2) S(6, 4) S(4, 2)
+#else
+#define MEDV v[4]
+#endif
+#ifdef FLOW_BUF
+    dst[base + b.y * nxb() + b.x] = vec4(MEDV, SRC(b).z, sp);
+#else
+    imageStore(dst, b, vec4(MEDV, SRC(b).z, sp));
+#endif
+}

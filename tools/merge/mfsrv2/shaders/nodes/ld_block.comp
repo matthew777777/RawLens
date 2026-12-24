@@ -1,0 +1,5 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D108, first step: thresholded pilot
+#extension GL_GOOGLE_include_directive : require
+#include "ld_block.glsl"

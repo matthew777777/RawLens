@@ -1,0 +1,37 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D131: film grain (n0: amount) and measured fine texture back on brightness; .xyz: change of the camera colours, .w: share of the picture that is already clean
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "nc.glsl"
+layout(binding = 0) uniform sampler2D mean;
+layout(binding = 1) uniform sampler2D fine;                               // energy, fine part (before the wide blur)
+layout(binding = 2) uniform sampler2D energy;
+layout(binding = 3) uniform sampler2D lev;
+layout(binding = 4) uniform sampler2D q2;                                 // brightness / noise, every 4th pixel
+layout(binding = 5) uniform sampler2D prep;
+layout(std430, binding = 6) readonly buffer R { float Rc[]; };
+layout(binding = 7) uniform sampler2D around;                             // mean colour, every 32nd pixel
+layout(binding = 8) uniform sampler2D pilot;                              // clean brightness: no wobble in flat places
+layout(binding = 9, rgba16f) writeonly uniform image2D o;
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (outside(t)) return;
+    vec2 at = vec2(t.x, t.y + pc.y0), n2 = 1.0 / vec2(textureSize(q2, 0)), c2 = (0.25 * at + 0.5) * n2;
+    float snr = 0.2 * (textureLod(q2, c2 + vec2(1, 0.5) * n2, 0.0).x + textureLod(q2, c2 + vec2(-0.5, 1) * n2, 0.0).x + textureLod(q2, c2 + vec2(-1, -0.5) * n2, 0.0).x + textureLod(q2, c2 + vec2(0.5, -1) * n2, 0.0).x);   // x .8
+    vec4 m = texelFetch(mean, t, 0);
+    float took = m.w - m.x, k = max(texelFetch(energy, t, 0).x / 0.125 - 1.7, 0.0), f = smoothstep(12.0, 25.0, snr);
+    k = k / (k + 0.6);
+    vec3 p = texelFetch(prep, t, 0).xyz, wb = vec3(pc.wbR, 1.0, pc.wbB);
+    float y = texelFetch(pilot, t, 0).x, grain = m.x - y + mix(pc.n0 * (0.4 * took + 0.6 * texelFetch(fine, t, 0).y), took, k);
+    vec3 u = units(pixelVar(textureLod(lev, (at + 0.5) / (4.0 * vec2(textureSize(lev, 0))), 0.0).rgb, 1.0 + Rc[t.y * pc.W + t.x]));
+    // Everything the pilot does not hold (grain, texture, the wobble of the mean) makes the colour of the place lighter or darker. Equal steps in R, G and B would be grey only under the exact white balance,
+    // which the merge does not know: under street light they came out green and purple. Near black the direction comes from the wider surroundings.
+    vec3 c = vec3(y, m.yz) * u, a = textureLod(around, (at + 0.5) / (32.0 * vec2(textureSize(around, 0))), 0.0).rgb;
+    vec3 now = (vec3(c.x - 0.25 * (c.y + c.z)) + vec3(c.y, 0.0, c.z)) / wb;
+    const vec3 Y = vec3(0.25, 0.5, 0.25);
+    vec3 dir = mix(a / max(dot(a * wb, Y), 1e-7), now / max(c.x, 1e-7), smoothstep(1.0, 3.0, y));
+    p *= u;
+    vec3 was = (vec3(p.x - 0.25 * (p.y + p.z)) + vec3(p.y, 0.0, p.z)) / wb;
+    imageStore(o, t, vec4(now + grain * u.x * clamp(dir, 0.0, 4.0) - was, f));
+}

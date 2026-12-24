@@ -1,0 +1,16 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D131: y0: our first row; grid + the correction found on the next coarser one
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "nc.glsl"
+layout(binding = 0) uniform sampler2D i0;
+layout(binding = 1) uniform sampler2D d;                                  // linear
+layout(binding = 2, rgba16f) writeonly uniform image2D o;
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (outside(t)) return;
+    vec4 v = texelFetch(i0, t, 0);
+    if (pc.f > 0) v.yz += textureLod(d, (vec2(t) + vec2(0.0, float(pc.y0)) + (pc.f == 1 ? 0.125 : 0.5)) / (float(pc.f) * vec2(textureSize(d, 0))), 0.0).xy;   // f 1: pyramid pixel i is image pixel 4 i, not the middle of 4
+    imageStore(o, t, v);
+}

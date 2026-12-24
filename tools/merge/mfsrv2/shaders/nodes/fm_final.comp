@@ -1,0 +1,5 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// Strip merge: reference.comp. Output: RGB as three FP32 values per pixel.
+#extension GL_GOOGLE_include_directive : require
+#include "fm_final.glsl"

@@ -1,0 +1,16 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D131: 3 x 3 blur (sigma .8): the calmer copy that decides which places belong together
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "nc.glsl"
+layout(binding = 0) uniform sampler2D i0;
+layout(binding = 1, rgba16f) writeonly uniform image2D o;
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy), m = ivec2(pc.w, pc.h) - 1;
+    if (outside(t)) return;
+    const float g[3] = float[](0.239, 0.522, 0.239);
+    vec4 v = vec4(0);
+    for (int y = 0; y < 3; ++y) for (int x = 0; x < 3; ++x) v += g[x] * g[y] * texelFetch(i0, clamp(t + ivec2(x, y) - 1, ivec2(0), m), 0);
+    imageStore(o, t, v);
+}

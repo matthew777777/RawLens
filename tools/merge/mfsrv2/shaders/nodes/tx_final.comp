@@ -1,0 +1,24 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D111: twicing on brightness, without its checkerboard part, where enough frames merged, limited near edges and near black
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "tx.glsl"
+layout(std430, binding = 0) buffer B { float rgb[]; };
+layout(binding = 1) uniform sampler2D i0;                  // brightness, merged frames, -, blurred brightness
+float D(int x, int y) { vec4 v = texelFetch(i0, ivec2(colAt(x), rowAt(y)), 0); return v.x - v.a; }
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (outside(t)) return;
+    vec4 c = texelFetch(i0, t, 0);
+    float d0 = c.x - c.a;
+    float cr = D(t.x - 1, t.y - 1) + D(t.x + 1, t.y - 1) + D(t.x - 1, t.y + 1) + D(t.x + 1, t.y + 1);
+    float ed = D(t.x, t.y - 1) + D(t.x, t.y + 1) + D(t.x - 1, t.y) + D(t.x + 1, t.y);
+    float e = d0 - pc.checker * (cr - 2.0 * ed + 4.0 * d0) / 16.0;
+    float m = max(c.a, 0.0), var = pc.a * m + pc.b, lim = pc.rel * m + pc.sds * sqrt(max(var, 0.0) / 2.0);
+    float u = smoothstep(8.0, 25.0, m / sqrt(max(var, 1e-12)));   // kSnrLo, kSnrHi; half the step where clean (kClean)
+    float d = smoothstep(2.0, 6.0, c.y) * clamp(pc.detail * (1.0 - 0.5 * u) * e, -lim, lim);
+    d = max(d, -pc.floorShare * max(c.x, 0.0));
+    int j = 3 * (t.y * pc.W + t.x);
+    rgb[j] += d / pc.wbR, rgb[j + 1] += d, rgb[j + 2] += d / pc.wbB;
+}

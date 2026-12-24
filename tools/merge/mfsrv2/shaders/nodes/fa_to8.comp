@@ -1,0 +1,11 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// 8-bit copy of an alignment level for VK_QCOM_image_processing block matching (the spec lists 8-bit formats only).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D src;
+layout(binding = 1, r8) writeonly uniform image2D dst;
+layout(push_constant) uniform P { int W, H; } pc;
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x < pc.W && p.y < pc.H) imageStore(dst, p, vec4(texelFetch(src, p, 0).r));
+}

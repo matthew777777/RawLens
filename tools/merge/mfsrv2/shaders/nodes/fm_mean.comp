@@ -1,0 +1,20 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// Strip merge: 3x3 mean of the guide (R, mean G, B) of a moving frame, in four bilinear reads. Each read takes one outer
+// sample and half of the centre one (2/3 : 1/3). None may sit on a texel centre: the filter has 1/256 steps and would let in a little
+// of a texel outside the window, which next to an edge is a good part of the noise level (F39).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "strip.glsl"
+layout(binding = 0) uniform sampler2D quads;                          // linear
+layout(binding = 1, rgba16) writeonly uniform image2D mu;
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    int QH = pc.rh >> 1;
+    if (p.x >= (pc.W >> 1) || p.y >= QH) return;
+    vec2 one = 1.0 / vec2(textureSize(quads, 0)), c = vec2(p) + 0.5;
+    vec2 a = min(c + 2.0 / 3.0, vec2(1e9, float(QH) - 0.5)) * one, b = max(c - 2.0 / 3.0, vec2(0.5)) * one;
+    vec4 s = textureLod(quads, a, 0.0) + textureLod(quads, vec2(a.x, b.y), 0.0) + textureLod(quads, vec2(b.x, a.y), 0.0) + textureLod(quads, b, 0.0);
+    s = norm(0.25 * s) / pc.gain;
+    imageStore(mu, p, enc(vec4(s.x, 0.5 * (s.y + s.z), s.w, 0.0)));
+}

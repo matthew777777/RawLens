@@ -1,0 +1,35 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D118: a colour is kept only as far as the clean candidate shows it near by: R - Y and B - Y of the merged image are limited to the range of
+// the clean ones over 3 x 3 raw pixels, each scaled to this pixel's brightness (at most 2 x) and moved by the broad colour difference, so the
+// overall colour is the merged image's (33TJ: blue paint turned grey without it). Brightness Y stays untouched, so no detail is lost.
+// Cause: a line about one pixel wide meets the red and the blue rows unequally; the merge draws it in dashes of false colour.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "sl.glsl"
+layout(std430, binding = 0) buffer M_ { float merged[]; };
+layout(binding = 1) uniform sampler2D C;
+layout(binding = 2) uniform sampler2D O;                               // linear, 4 x 4 cells: broad colour difference
+void main() {
+    ivec2 u = ivec2(gl_GlobalInvocationID.xy);
+    int S = pc.layer;                                                  // output pixels per raw pixel
+    if (u.x >= S * pc.W || u.y >= S * pc.rows) return;
+    int i = 3 * (u.y * S * pc.W + u.x);
+    vec3 m = vec3(merged[i] * pc.wbR, merged[i + 1], merged[i + 2] * pc.wbB);
+    float Y = dot(m, vec3(0.25, 0.5, 0.25));
+    ivec2 t = u / S, hiT = ivec2(pc.W, pc.rows) - 1;
+    vec2 lo = vec2(1e9), hi = vec2(-1e9), c = m.rb - Y;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x) {
+            vec3 k = texelFetch(C, clamp(t + ivec2(x, y), ivec2(0), hiT), 0).xyz;
+            vec2 b = k.xy * clamp(Y / max(k.z, 1e-4), 0.5, 2.0);
+            lo = min(lo, b), hi = max(hi, b);
+        }
+    vec2 p = (vec2(u) + 0.5) / float(4 * S), n = ceil(vec2(pc.W, pc.rows) / 4.0), z = vec2(textureSize(O, 0)), o = vec2(0);
+    for (int k = 0; k < 4; ++k) o += 0.25 * textureLod(O, clamp(p + vec2(k & 1, k >> 1) - 0.5, vec2(0.5), n - 0.5) / z, 0.0).xy;
+    o *= max(Y, 0.0);
+    vec2 d = clamp(c, lo + min(o, 0.0), hi + max(o, 0.0));               // what fits without the move is fine too (glow beside bright windows)
+    d = clamp(d, min(c, vec2(0)), max(c, vec2(0)));                     // only ever takes colour away: nothing can leak over an edge
+    if (d == c) return;
+    merged[i] = (Y + d.x) / pc.wbR, merged[i + 1] = Y - 0.5 * (d.x + d.y), merged[i + 2] = (Y + d.y) / pc.wbB;
+}

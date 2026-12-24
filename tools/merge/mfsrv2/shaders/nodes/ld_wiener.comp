@@ -1,0 +1,6 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D108, second step: Wiener filter with the pilot's energy
+#extension GL_GOOGLE_include_directive : require
+#define WIENER
+#include "ld_block.glsl"

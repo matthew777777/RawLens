@@ -1,0 +1,20 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// N8 pyramid step, one axis: Gaussian (sigma = f/2) and f-tap box average in one decimating filter of 2 r symmetric taps.
+// mode 0 = along y, 1 = along x. W, H = size of the source. Border replicated.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "align.glsl"
+layout(std430, binding = 0) readonly buffer A { float src[]; };
+layout(std430, binding = 1) writeonly buffer B { float dst[]; };
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy), d = pc.mode == 0 ? ivec2(0, 1) : ivec2(1, 0), O = ivec2(pc.W, pc.H) / (d * (pc.f - 1) + 1);
+    if (p.x >= O.x || p.y >= O.y) return;
+    ivec2 c = p * (d * (pc.f - 1) + 1) + d * (pc.f / 2), m = ivec2(pc.W, pc.H) - 1;
+    float s = 0.0;
+    for (int k = pc.r - 1; k >= 0; --k) {
+        ivec2 a = max(c - d * (k + 1), ivec2(0)), b = min(c + d * k, m);
+        s += pc.taps[k] * (src[a.y * pc.W + a.x] + src[b.y * pc.W + b.x]);
+    }
+    dst[p.y * O.x + p.x] = s;
+}

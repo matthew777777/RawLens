@@ -1,0 +1,21 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D66: box mean of radius pc.radius along pc.dir (0 = x, 1 = y) of two images at once.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "cd.glsl"
+layout(binding = 0) uniform sampler2D in0;
+layout(binding = 1) uniform sampler2D in1;
+layout(binding = 2, rgba16f) writeonly uniform image2D out0;
+layout(binding = 3, rgba16f) writeonly uniform image2D out1;
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (t.x >= pc.W || t.y >= pc.rows) return;
+    vec4 s0 = vec4(0), s1 = vec4(0);
+    for (int k = -pc.radius; k <= pc.radius; ++k) {
+        ivec2 u = pc.dir == 0 ? ivec2(reflectI(t.x + k, pc.W), t.y) : ivec2(t.x, rowOf(t.y + k));
+        s0 += texelFetch(in0, u, 0), s1 += texelFetch(in1, u, 0);
+    }
+    float n = float(2 * pc.radius + 1);
+    imageStore(out0, t, s0 / n), imageStore(out1, t, s1 / n);
+}

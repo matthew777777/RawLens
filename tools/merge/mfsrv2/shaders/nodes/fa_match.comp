@@ -1,0 +1,7 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// Fast path of al_match (N8, D35, D47), same decisions. A workgroup = one tile; a thread = one vertical offset (9) and one eighth
+// of the rows. It walks along two rows at a time with a sliding window of five gathered quads: one new read gives all nine
+// horizontal offsets of the next four samples (al_match reads every sample again for each of the 81 candidates).
+#extension GL_GOOGLE_include_directive : require
+#include "fa_match.glsl"

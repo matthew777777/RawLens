@@ -1,0 +1,23 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D108, last step: overlap-add of the Wiener blocks; the brightness change goes to the colours in proportion to their 5 x 5 means (hue stays).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 0) readonly buffer I { float rgb[]; };
+layout(std430, binding = 1) writeonly buffer O { float outRgb[]; };
+layout(binding = 2) uniform sampler2DArray src;
+layout(std430, binding = 3) readonly buffer T { float wt[]; };
+#define GATHER
+#include "ld.glsl"
+vec3 at(ivec2 q) { int j = 3 * (q.y * pc.W + q.x); return vec3(rgb[j], rgb[j + 1], rgb[j + 2]); }
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (t.x >= pc.W || t.y >= pc.rows) return;
+    vec3 c = at(t), m = vec3(0), w = vec3(0.25, 0.5, 0.25);
+    for (int j = -2; j <= 2; ++j)
+        for (int i = -2; i <= 2; ++i) m += at(ivec2(reflectI(t.x + i, pc.W), rowOf(t.y + j)));
+    m /= 25.0;
+    c += (1.0 - pc.keep) * (gatherBlocks(t) - dot(c, w)) * clamp(m / max(dot(m, w), 1e-4), 0.0, 4.0);
+    int j = 3 * (t.y * pc.W + t.x);
+    outRgb[j] = c.r, outRgb[j + 1] = c.g, outRgb[j + 2] = c.b;
+}

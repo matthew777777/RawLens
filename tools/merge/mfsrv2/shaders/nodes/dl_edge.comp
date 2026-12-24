@@ -1,0 +1,22 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D81 (single.py colour_edge_weight): relative colour gradient e = max over R / G, B / G of |grad q| s / max(q blurred 2 s, 0.05),
+// q = the ratio blurred 0.7 s; numpy.gradient (central, one-sided at the image border).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "cd.glsl"
+layout(binding = 0) uniform sampler2D q;       // .xy: ratios blurred 0.7 s
+layout(binding = 1) uniform sampler2D q2;      // .xy: ratios blurred 0.7 s, then 2 s along x; along y here (sigma pc.sigA)
+layout(binding = 2, rgba16f) writeonly uniform image2D e;
+#include "dl.glsl"
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (t.x >= pc.W || t.y >= pc.rows) return;
+    int gy = t.y + pc.y0;
+    ivec2 xl = ivec2(max(t.x - 1, 0), t.y), xr = ivec2(min(t.x + 1, pc.W - 1), t.y);
+    ivec2 yu = ivec2(t.x, gy > 0 ? max(t.y - 1, 0) : t.y), yd = ivec2(t.x, gy < pc.H - 1 ? min(t.y + 1, pc.rows - 1) : t.y);
+    float fx = (t.x > 0 && t.x < pc.W - 1) ? 0.5 : 1.0, fy = (gy > 0 && gy < pc.H - 1) ? 0.5 : 1.0;
+    vec2 dx = fx * (texelFetch(q, xr, 0).xy - texelFetch(q, xl, 0).xy), dy = fy * (texelFetch(q, yd, 0).xy - texelFetch(q, yu, 0).xy);
+    vec2 r = sqrt(dx * dx + dy * dy) * float(pc.s) / max(gauss2(q2, t, pc.sigA, 1), vec2(0.05));
+    imageStore(e, t, vec4(max(r.x, r.y), 0.0, 0.0, 0.0));
+}

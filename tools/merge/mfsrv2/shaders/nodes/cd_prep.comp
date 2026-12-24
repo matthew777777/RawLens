@@ -1,0 +1,31 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D66 / D80: per pixel the base Y = om . (wbR R, G, wbB B), C_R = wbR R - Y, C_B = wbB B - Y and the noise variances of C_R, C_B
+// (model / frames merged); q1.zw keep the D66 noise of wbR R - G and G for the D66c night-blotch switch.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "cd.glsl"
+layout(std430, binding = 0) readonly buffer I { float rgb[]; };          // strip rows, 3 floats per pixel
+layout(std430, binding = 1) readonly buffer R { float Rc[]; };           // raw grid rows of this strip: (rows / s) x (W / s)
+layout(binding = 2, rgba16f) writeonly uniform image2D q0;               // Y, C_R, C_B, var_R
+layout(binding = 3, rgba16f) writeonly uniform image2D q1;               // var_B, frames merged, var(wbR R - G), G
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (t.x >= pc.W || t.y >= pc.rows) return;
+    int i = 3 * (inRow(t.y) * pc.W + t.x);
+    vec3 c = vec3(rgb[i], rgb[i + 1], rgb[i + 2]);
+    float fm = 1.0 + Rc[(t.y / pc.s) * (pc.W / pc.s) + t.x / pc.s];
+    vec3 v = vec3(pc.wbR * pc.wbR * (pc.a0 * max(c.r, 0.0) + pc.b0), 0.5 * (pc.a1 * max(c.g, 0.0) + pc.b1), pc.wbB * pc.wbB * (pc.a2 * max(c.b, 0.0) + pc.b2));
+    vec3 om = vec3(pc.omR, pc.omG, pc.omB), w = vec3(pc.wbR * c.r, c.g, pc.wbB * c.b);
+    vec3 kr = vec3(1.0 - om.x, -om.y, -om.z), kb = vec3(-om.x, -om.y, 1.0 - om.z);
+    float Y = dot(om, w);
+    vec4 o0 = vec4(Y, w.x - Y, w.z - Y, max(dot(kr * kr, v) / fm, 1e-12));
+    float vb = max(dot(kb * kb, v) / fm, 1e-12);
+    if (pc.rel != 0) {                                                   // D84: ratios to Ys, guide log Ys
+        float ys = relScale(c, Y, fm);
+        o0 = vec4(log(ys) + LOG_MID, o0.yz / ys, o0.w / (ys * ys)), vb /= ys * ys;
+    }
+    o0.w = max(o0.w, 1e-6), vb = max(vb, 1e-6);                         // FP16
+    imageStore(q0, t, o0);
+    imageStore(q1, t, vec4(vb, fm, VAR_SCALE * max(v.x + v.y, 1e-12) / fm, c.g));
+}

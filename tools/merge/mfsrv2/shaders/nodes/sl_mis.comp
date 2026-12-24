@@ -1,0 +1,28 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D112 selector 2: misfit of o and C against the reference RAW at its own Bayer sites, in noise units: mean squares and o's signed carrier.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "sl.glsl"
+
+layout(std430, binding = 0) readonly buffer M_ { float merged[]; };
+layout(std430, binding = 1) readonly buffer C_ { float clean[]; };
+layout(std430, binding = 2) readonly buffer R_ { uint raw[]; };
+layout(binding = 3) uniform sampler2D Q3;
+layout(binding = 4, rgba16f) writeonly uniform image2D Q4;
+#include "sl_raw.glsl"
+void main() {
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (q.x >= QW() || q.y >= QR()) return;
+    float g = 0.0;
+    for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) g += texelFetch(Q3, cl(q + ivec2(x, y)), 0).x * float((2 - abs(x)) * (2 - abs(y))) / 16.0;
+    float s = 1.0 / sqrt(noiseOf(g));
+    vec4 z, zc;
+    for (int k = 0; k < 4; ++k) {
+        ivec2 t = 2 * q + ivec2(k & 1, k >> 1);
+        int i = 3 * (t.y * pc.W + t.x) + (k & 1) + (k >> 1);           // R, G, G, B
+        float r = rawAt(t.x, t.y);
+        z[k] = (r - merged[i]) * s, zc[k] = (r - clean[i]) * s;
+    }
+    imageStore(Q4, q, min(vec4(0.25 * dot(z, z), 0.25 * dot(zc, zc), 0.25 * (z.x - z.y - z.z + z.w), 0.0), vec4(6e4)));
+}

@@ -1,0 +1,44 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// Fast path of N1 + N7: RAW -> alignment grey, half-band FIR (taps +-1, +-3, +-5 in taps[0..2], centre 1/2, whole-sample mirror).
+// mode 0: along x from the packed RAW, two pixels per thread; black per site in taps[3..6], white in taps[7].
+// mode 1: along y from the first pass, divided by the exposure gain (D34).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "align.glsl"
+layout(std430, binding = 0) readonly buffer A { uint raw[]; };
+layout(binding = 1) uniform sampler2D src;
+layout(binding = 2, r16) writeonly uniform image2D dst;
+#include "fa_tex.glsl"
+int mirror(int i, int n) { return i < 0 ? -i : (i >= n ? 2 * (n - 1) - i : i); }
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (pc.mode == 0) {
+        int x = 2 * p.x, row = p.y * pc.W;
+        if (x >= pc.W || p.y >= pc.H) return;
+        float v[12];                                                  // samples x - 5 .. x + 6: words (x - 6) / 2 .. (x + 6) / 2
+        vec2 b = (p.y & 1) == 0 ? vec2(pc.taps[3], pc.taps[4]) : vec2(pc.taps[5], pc.taps[6]), k = 1.0 / (vec2(pc.taps[7]) - b);
+        if (x >= 6 && x + 8 <= pc.W) {
+            uint w = raw[(row + x - 6) >> 1];
+            v[0] = (float(w >> 16) - b.y) * k.y;
+#define PAIR(i) w = raw[(row + x - 4 + 2 * i) >> 1]; v[1 + 2 * i] = (float(w & 0xffffu) - b.x) * k.x; v[2 + 2 * i] = (float(w >> 16) - b.y) * k.y;
+            PAIR(0) PAIR(1) PAIR(2) PAIR(3) PAIR(4)
+            w = raw[(row + x + 6) >> 1];
+            v[11] = (float(w & 0xffffu) - b.x) * k.x;
+        } else
+            for (int i = 0; i < 12; ++i) {
+                int c = mirror(x - 5 + i, pc.W);
+                uint w = raw[(row + c) >> 1];
+                v[i] = (c & 1) == 0 ? (float(w & 0xffffu) - b.x) * k.x : (float(w >> 16) - b.y) * k.y;
+            }
+        vec2 s = 0.5 * vec2(v[5], v[6]) + pc.taps[0] * vec2(v[4] + v[6], v[5] + v[7]) + pc.taps[1] * vec2(v[2] + v[8], v[3] + v[9]) + pc.taps[2] * vec2(v[0] + v[10], v[1] + v[11]);
+        imageStore(dst, ivec2(x, p.y), vec4(enc(s.x)));
+        imageStore(dst, ivec2(x + 1, p.y), vec4(enc(s.y)));
+        return;
+    }
+    if (p.x >= pc.W || p.y >= pc.H) return;
+    float s = 0.5 * dec(texelFetch(src, p, 0).r);
+    for (int k = 0; k < 3; ++k)
+        s += pc.taps[k] * (dec(texelFetch(src, ivec2(p.x, mirror(p.y - 2 * k - 1, pc.H)), 0).r) + dec(texelFetch(src, ivec2(p.x, mirror(p.y + 2 * k + 1, pc.H)), 0).r));
+    imageStore(dst, p, vec4(enc(s / pc.gain)));
+}

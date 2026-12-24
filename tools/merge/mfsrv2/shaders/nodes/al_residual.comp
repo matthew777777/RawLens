@@ -1,0 +1,39 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// Per tile l1 residual of two sub-pixel vectors on their common samples (D35: near or far chain, D45: own or camera motion).
+#extension GL_GOOGLE_include_directive : require
+// Pairs are stored as plain float / int arrays: vec2 / ivec2 storage arrays crash the Adreno 840 offline compiler (AOC 7.0.26).
+layout(local_size_x = 64) in;
+#include "align.glsl"
+layout(std430, binding = 0) readonly buffer A { float ref[]; };
+layout(std430, binding = 1) readonly buffer B { float mov[]; };
+layout(std430, binding = 2) readonly buffer C { float va[]; };
+layout(std430, binding = 3) readonly buffer D { float vb[]; };
+layout(std430, binding = 4) writeonly buffer E { float o[]; };
+layout(std430, binding = 5) readonly buffer F { int ua[]; };
+layout(std430, binding = 6) readonly buffer G_ { int ub[]; };
+#include "al_warp.glsl"
+shared vec2 part[64];
+void main() {
+    ivec2 t = ivec2(gl_WorkGroupID.xy);
+    int i = int(gl_LocalInvocationIndex), id = t.y * pc.NX + t.x;
+    if (pc.r != 0 && ua[2 * id] == ub[2 * id] && ua[2 * id + 1] == ub[2 * id + 1]) return;   // chains agree: nothing to decide
+    vec2 a = vec2(va[2 * id], va[2 * id + 1]), b = vec2(vb[2 * id], vb[2 * id + 1]), s = vec2(0);
+    ivec4 tr = tileRect(t), q = tr;
+    if (pc.zeroEdge == 0) {
+        q = inside(inside(tr, a), b);
+        if (area(q) == 0) q = tr;
+    }
+    Cubic ca = cubicOf(a), cb = cubicOf(b);
+    int N = area(q), w = q.z - q.x;
+    for (int k = i; k < N; k += 64) {
+        ivec2 p = q.xy + ivec2(k % w, k / w);
+        float r = ref[p.y * pc.W + p.x];
+        s += abs(vec2(warped(p, ca), warped(p, cb)) - r);
+    }
+    part[i] = s;
+    barrier();
+    if (i != 0) return;
+    for (int k = 1; k < 64; ++k) s += part[k];
+    o[2 * id] = s.x, o[2 * id + 1] = s.y;
+}

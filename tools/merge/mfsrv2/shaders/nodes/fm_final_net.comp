@@ -1,0 +1,6 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// fm_final.comp with the kernel change of KernelNet (D122). Output: RGB as three FP32 values per pixel.
+#extension GL_GOOGLE_include_directive : require
+#define NET 8
+#include "fm_final.glsl"

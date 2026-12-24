@@ -1,0 +1,46 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+// SPDX-License-Identifier: Apache-2.0
+// M0 S1 representative shader ("kernel-conv style") for the section 9 toolchain baseline:
+// one 3x3 conv layer, 8 -> 8 channels, half-res input, FP16 activations (packed uvec4 = 8
+// halves per texel), FP16 weights interleaved one uvec2 (4 halves) per tap per out-channel
+// quad, FP32 accumulation, shared 10x10 halo tile, ReLU. Shape only; no trained weights.
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(std430, binding = 0) readonly buffer Act { uvec4 act[]; };    // 8 x fp16 per pixel
+layout(std430, binding = 1) readonly buffer Wt { uvec2 wt[]; };      // [tap9][ic8][oc/4] fp16x4
+layout(std430, binding = 2) readonly buffer Bias { vec4 bias[]; };   // 2 x vec4
+layout(std430, binding = 3) writeonly buffer Out { uvec4 outp[]; };
+layout(push_constant) uniform P { int W, H; } pc;
+shared uvec4 tileAct[100];
+
+void main() {
+    ivec2 base = ivec2(gl_WorkGroupID.xy) * 8;
+    for (int i = int(gl_LocalInvocationIndex); i < 100; i += 64) {
+        ivec2 s = clamp(base + ivec2(i % 10, i / 10) - 1, ivec2(0), ivec2(pc.W - 1, pc.H - 1));
+        tileAct[i] = act[s.y * pc.W + s.x];
+    }
+    barrier();
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= pc.W || gid.y >= pc.H) return;
+    vec4 a0 = bias[0], a1 = bias[1];
+    ivec2 l = ivec2(gl_LocalInvocationID.xy) + 1;
+    for (int t = 0; t < 9; ++t) {
+        uvec4 v = tileAct[(l.y + t / 3 - 1) * 10 + l.x + t % 3 - 1];
+        float x[8];
+        vec2 h;
+        h = unpackHalf2x16(v.x); x[0] = h.x; x[1] = h.y;
+        h = unpackHalf2x16(v.y); x[2] = h.x; x[3] = h.y;
+        h = unpackHalf2x16(v.z); x[4] = h.x; x[5] = h.y;
+        h = unpackHalf2x16(v.w); x[6] = h.x; x[7] = h.y;
+        [[unroll]] for (int ic = 0; ic < 8; ++ic) {
+            uvec2 w0 = wt[(t * 8 + ic) * 2 + 0];
+            uvec2 w1 = wt[(t * 8 + ic) * 2 + 1];
+            a0 += x[ic] * vec4(unpackHalf2x16(w0.x), unpackHalf2x16(w0.y));
+            a1 += x[ic] * vec4(unpackHalf2x16(w1.x), unpackHalf2x16(w1.y));
+        }
+    }
+    a0 = max(a0, 0.0);
+    a1 = max(a1, 0.0);
+    outp[gid.y * pc.W + gid.x] = uvec4(packHalf2x16(a0.xy), packHalf2x16(a0.zw), packHalf2x16(a1.xy),
+                                       packHalf2x16(a1.zw));
+}

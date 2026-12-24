@@ -1,0 +1,17 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// Fast path: mode 0: FP32 grey / gain -> R16F level 0. mode 1: noise variance of the level-0 texture (a, b, floor in corr, q3, qk),
+// scaled by gain * 4096 to use the 16 bits (undone on the CPU).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "align.glsl"
+layout(std430, binding = 0) readonly buffer A { float src[]; };
+layout(binding = 1, r16) writeonly uniform image2D dst;
+layout(binding = 2) uniform sampler2D tex;
+#include "fa_tex.glsl"
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.W || p.y >= pc.H) return;
+    float g = pc.mode == 0 ? src[p.y * pc.W + p.x] : dec(texelFetch(tex, p, 0).r);
+    imageStore(dst, p, vec4(enc(pc.mode == 0 ? g / pc.gain : max(pc.corr * g + pc.q3, pc.qk) * pc.gain * NV_SCALE)));
+}

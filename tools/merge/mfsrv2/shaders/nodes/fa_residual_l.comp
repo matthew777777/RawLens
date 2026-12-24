@@ -1,0 +1,43 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// Fast path of al_residual. mode 0 (D35): tiles whose chains agree are skipped (ua, ub); mode 1 (D45), on level 1: the vectors are halved;
+// tiles whose two vectors are less than 0.49 px apart are skipped, the decision needs more than 0.5.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 64) in;
+#define LIST 7
+#include "align.glsl"
+layout(binding = 0) uniform sampler2D ref;
+layout(binding = 1) uniform sampler2D mov;
+layout(std430, binding = 2) readonly buffer C { float va[]; };
+layout(std430, binding = 3) readonly buffer D { float vb[]; };
+layout(std430, binding = 4) writeonly buffer E { float o[]; };
+layout(std430, binding = 5) readonly buffer F { int ua[]; };
+layout(std430, binding = 6) readonly buffer G_ { int ub[]; };
+#include "fa_tex.glsl"
+shared vec2 part[64];
+void main() {
+    TILE(t);
+    int i = int(gl_LocalInvocationIndex), id = t.y * pc.NX + t.x;
+    if (pc.mode == 0 && ua[2 * id] == ub[2 * id] && ua[2 * id + 1] == ub[2 * id + 1]) return;
+    vec2 a = vec2(va[2 * id], va[2 * id + 1]), b = vec2(vb[2 * id], vb[2 * id + 1]), s = vec2(0);
+    if (pc.mode == 1) {
+        if (distance(a, b) < 0.49) return;
+        a *= 0.5;
+        b *= 0.5;
+    }
+    ivec4 tr = tileRect(t), q = tr;
+    if (pc.zeroEdge == 0) {
+        q = inside(inside(tr, a), b);
+        if (area(q) == 0) q = tr;
+    }
+    Cubic4 ca = cubic4(a), cb = cubic4(b);
+    int st = max(pc.f, 1), w = (q.z - q.x + st - 1) / st, N = w * ((q.w - q.y + st - 1) / st);     // D96: every st-th pixel
+    for (int k = i; k < N; k += 64) {
+        ivec2 p = q.xy + st * ivec2(k % w, k / w);
+        s += abs(vec2(warped(mov, p, ca), warped(mov, p, cb)) - dec(texelFetch(ref, p, 0).r));
+    }
+    part[i] = s;
+    barrier();
+    for (int m = 32; m > 0; m >>= 1) { if (i < m) part[i] += part[i + m]; barrier(); }   // tree sum (serial was load-bound on Mali)
+    if (i == 0) o[2 * id] = part[0].x * float(area(q)) / float(N), o[2 * id + 1] = part[0].y * float(area(q)) / float(N);   // per-pixel sum scale
+}

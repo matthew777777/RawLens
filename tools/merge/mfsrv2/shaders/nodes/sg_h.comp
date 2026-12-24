@@ -1,0 +1,46 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D92b horizontal pass at even columns (scipy reflect), straight from the image buffers: D = merge - single, dY = lum(single) - lum(merge),
+// g0 = reference RAW. hA = (G[(-1)^x D], box7 dY^2), hB = (G[D], box4 g0), hC = box4 g0^2; box4 covers x - 2 .. x + 1.
+// One workgroup = 64 even columns of one row: the 128 + 2 x 6 pixels are read once into shared memory (D, dY^2 | g0), then each
+// thread sums its taps there.
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 64, local_size_y = 1) in;
+#include "sg.glsl"
+layout(std430, binding = 0) readonly buffer M_ { float merged[]; };
+layout(std430, binding = 1) readonly buffer S_ { float single1[]; };
+layout(std430, binding = 2) readonly buffer R_ { float raw[]; };
+layout(binding = 3, rgba32f) writeonly uniform image2D hA;
+layout(binding = 4, rgba32f) writeonly uniform image2D hB;
+layout(binding = 5, rgba32f) writeonly uniform image2D hC;
+const int SPAN = 128 + 2 * SG_R;
+shared vec4 sd[SPAN];                                  // (D, dY^2)
+shared float sg[SPAN];                                 // g0
+void main() {
+    int row = int(gl_WorkGroupID.y), x0 = int(gl_WorkGroupID.x) * 128 - SG_R, base = row * pc.W;
+    for (int k = int(gl_LocalInvocationID.x); k < SPAN; k += 64) {
+        int u = base + reflectI(x0 + k, pc.W);
+        vec3 m = vec3(merged[3 * u], merged[3 * u + 1], merged[3 * u + 2]), s = vec3(single1[3 * u], single1[3 * u + 1], single1[3 * u + 2]);
+        float y = lum(s) - lum(m);
+        sd[k] = vec4(m - s, y * y);
+        sg[k] = (raw[u] - pc.black) / (pc.white - pc.black);
+    }
+    barrier();
+    int t = int(gl_GlobalInvocationID.x), c = 2 * int(gl_LocalInvocationID.x) + SG_R;      // c: this column's slot
+    if (t >= QW() || row >= pc.rows) return;
+    int x = 2 * t;
+    vec3 mo = vec3(0), p = vec3(0);
+    float e7 = 0.0, s4 = 0.0, q4 = 0.0;
+    [[unroll]] for (int k = -SG_R; k <= SG_R; ++k) {
+        vec4 d = sd[c + k];
+        float w = gw(k);
+        mo += (w * sgn(reflectI(x + k, pc.W))) * d.xyz, p += w * d.xyz;
+        if (k >= -3 && k <= 3) e7 += d.w;
+    }
+    [[unroll]] for (int k = -2; k <= 1; ++k) { float g = sg[c + k]; s4 += g, q4 += g * g; }
+    float n = gnorm();
+    imageStore(hA, ivec2(t, row), vec4(mo / n, e7 / 7.0));
+    imageStore(hB, ivec2(t, row), vec4(p / n, s4 / 4.0));
+    imageStore(hC, ivec2(t, row), vec4(q4 / 4.0, 0.0, 0.0, 0.0));
+}

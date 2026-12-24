@@ -1,0 +1,14 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D81: horizontal Gaussian, sigma pc.sigA, of .xy (its vertical half is fused into dl_edge / dl_final).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "cd.glsl"
+layout(binding = 0) uniform sampler2D in0;
+layout(binding = 1, rgba16f) writeonly uniform image2D out0;
+#include "dl.glsl"
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (t.x >= pc.W || t.y >= pc.rows) return;
+    imageStore(out0, t, vec4(gauss2(in0, t, pc.sigA, 0), 0.0, 0.0));
+}

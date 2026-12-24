@@ -1,0 +1,14 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// Test only: stands in for one viewfinder frame (an image-sized pass of adjustable cost).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(push_constant) uniform P { int w, h, rounds; } pc;
+layout(std430, binding = 0) buffer B { float v[]; };
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.w || p.y >= pc.h) return;
+    int i = p.y * pc.w + p.x;
+    float a = v[i];
+    for (int k = 0; k < pc.rounds; ++k) a = sin(a * 1.1 + float(k)) * 0.5 + v[(i + k * 977) % (pc.w * pc.h)] * 0.1;
+    v[i] = a;
+}

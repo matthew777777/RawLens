@@ -1,0 +1,22 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D112: window sums of the gradient products for window T, along x (first = 0) or y (first = 1, adds the noise term).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+
+#include "cl.glsl"
+layout(binding = 0) uniform sampler2D src;
+layout(binding = 1, rgba32f) writeonly uniform image2D dst;
+void main() {
+    ivec2 h = ivec2(gl_GlobalInvocationID.xy), n = HN();
+    if (h.x >= n.x || h.y >= n.y) return;
+    vec4 s = vec4(0);
+    float ws = 0.0, k = -0.5 / (CL_SIG[pc.T] * CL_SIG[pc.T]);
+    for (int i = -CL_RAD[pc.T]; i <= CL_RAD[pc.T]; ++i) {
+        float w = exp(k * float(i * i));
+        s += w * texelFetch(src, clamp(h + (pc.first == 0 ? ivec2(i, 0) : ivec2(0, i)), ivec2(0), n - 1), 0), ws += w;
+    }
+    s /= ws;
+    if (pc.first != 0) s.xz += 0.5 * noiseOf(s.w);                  // 2 x noise of the grey difference / 4
+    imageStore(dst, h, s);
+}

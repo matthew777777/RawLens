@@ -1,0 +1,15 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D66: horizontal box mean of radius pc.radius (the vertical one is fused into cd_finaly).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "cd.glsl"
+layout(binding = 0) uniform sampler2D in0;
+layout(binding = 1, rgba16f) writeonly uniform image2D out0;
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (t.x >= pc.W || t.y >= pc.rows) return;
+    vec4 s = vec4(0);
+    for (int k = -pc.radius; k <= pc.radius; ++k) s += texelFetch(in0, ivec2(reflectI(t.x + k, pc.W), t.y), 0);
+    imageStore(out0, t, s / float(2 * pc.radius + 1));
+}

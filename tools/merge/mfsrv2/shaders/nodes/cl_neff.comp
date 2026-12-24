@@ -1,0 +1,16 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D112: effective number of frames (sum w)^2 / sum w^2 of every 8th quad of the output rows oy .. oy + oh (noise of the clean mosaic).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "cl.glsl"
+layout(binding = 0) uniform sampler2D sumE;
+layout(binding = 1) uniform sampler2D sumW;
+layout(std430, binding = 2) writeonly buffer N_ { float neff[]; };
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy), n = ivec2(pc.W >> 4, pc.oh >> 4);
+    if (p.x >= n.x || p.y >= n.y) return;
+    ivec2 q = 8 * p + ivec2(4, 4 + ((pc.oy - pc.sy) >> 1));
+    float w = 1.0 + texelFetch(sumE, q, 0).w;
+    neff[p.y * n.x + p.x] = w * w / (1.0 + texelFetch(sumW, q, 0).x);
+}

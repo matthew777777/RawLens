@@ -1,0 +1,47 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D59 speed, pass 3 of 3: vertical 9-tap Gaussian of fm_edgeh's sums and fm_edgefull's edge-shift weight, only where the block's
+// tile span > 0.5 px (elsewhere 1). Output rows sy .. sy + sh - 1 into batch layer oh.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "strip.glsl"
+#include "fm_grey.glsl"
+layout(binding = 0) uniform sampler2D refGrey;                      // rows from oy
+layout(binding = 1) uniform sampler2D H4;                           // rows from sy - 4
+layout(binding = 2) uniform sampler2D H1;
+layout(std430, binding = 3) readonly buffer B { vec4 blk[]; };
+layout(binding = 4, r16f) writeonly uniform image2DArray E;         // rows from sy
+const float SIGMA = 1.5, SCALE = 0.3, NOISE = 1.5;
+const int RAD = 4;
+#ifndef EDGE_SPAN
+#define EDGE_SPAN 0.5
+#endif
+int nxb() { return pc.W >> 2; }
+int nyb() { return pc.H >> 2; }
+vec4 blockAt(ivec2 p) { ivec2 b = clamp(p / 4, ivec2(0), ivec2(nxb(), nyb()) - 1); return blk[pc.oh * nxb() * nyb() + b.y * nxb() + b.x]; }
+float g1(ivec2 p) { p = clamp(p, ivec2(0), ivec2(pc.W - 1, pc.H - 1)); return texelFetch(refGrey, ivec2(p.x, clamp(p.y - pc.oy, 0, textureSize(refGrey, 0).y - 1)), 0).x; }
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (t.x >= pc.W || t.y >= pc.sh) return;
+    ivec2 c = t + ivec2(0, pc.sy);
+    float w = 1.0;
+    if (blockAt(c).z > EDGE_SPAN) {
+        vec4 a = vec4(0);
+        float by = 0.0, k1 = 0.0;
+        for (int j = -RAD; j <= RAD; ++j) {
+            float k = exp(-float(j * j) / (2.0 * SIGMA * SIGMA));
+            a += k * texelFetch(H4, ivec2(t.x, t.y + RAD + j), 0), by += k * texelFetch(H1, ivec2(t.x, t.y + RAD + j), 0).x, k1 += k;
+        }
+        float ws = k1 * k1, xx = a.x / ws, xy = a.y / ws, yy = a.z / ws, bx = a.w / ws;
+        by /= ws;
+        float r = length(vec2(xx - yy, 2.0 * xy)), l1 = 0.5 * (xx + yy + r) + 1e-30, th = 0.5 * atan(2.0 * xy, xx - yy);
+        float e = abs(cos(th) * bx + sin(th) * by) / l1;
+        float aa = 0.25 * pc.a0 + 0.5 * pc.a1 + 0.25 * pc.a2, bb = 0.25 * pc.b0 + 0.5 * pc.b1 + 0.25 * pc.b2;
+        float nv = max(aa * g1(c) + bb, 1e-12) * FIR_NOISE_GAIN;
+        float sd = sqrt(4.0 * nv / (l1 * 4.0 * 3.14159265 * SIGMA * SIGMA));
+        float coh = clamp((r / max(xx + yy, 1e-30) - 0.3) / 0.3, 0.0, 1.0);
+        e = max(e - NOISE * sd, 0.0) * coh;
+        w = exp(-(e / SCALE) * (e / SCALE));
+    }
+    imageStore(E, ivec3(t, pc.oh), vec4(w));
+}

@@ -1,0 +1,27 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// N16 + N17: adds the reference; where Rc < rMax the burst is dropped and the reference alone is denoised with C * Omega
+// on 5x5 samples (IPOL Alg.11). Then num / den. num.a keeps the fallback flag.
+#extension GL_GOOGLE_include_directive : require
+#include "node.glsl"
+layout(std430, binding = 0) readonly buffer A { float J[]; };
+layout(std430, binding = 1) readonly buffer B { vec4 om[]; };
+#include "gather.glsl"
+layout(std430, binding = 2) readonly buffer C { float Rc[]; };
+layout(std430, binding = 3) buffer D { vec4 num[]; };
+layout(std430, binding = 4) buffer E { vec4 den[]; };
+layout(std430, binding = 5) writeonly buffer F { vec4 rgb[]; };
+void main() {
+    ivec2 u = ivec2(gl_GlobalInvocationID.xy), N = ivec2(pc.W, pc.H);
+    if (u.x >= N.x * pc.S || u.y >= N.y * pc.S) return;
+    ivec2 p;
+    vec2 o;
+    outToRaw(u, p, o);
+    int i = u.y * N.x * pc.S + u.x;
+    bool few = pc.rMax >= 0.0 && Rc[p.y * N.x + p.x] < pc.rMax;
+    vec3 n = few ? vec3(0) : num[i].rgb, d = few ? vec3(0) : den[i].rgb;
+    gather(p, o, 1.0, few ? 2 : 1, few ? pc.cFallback : 1.0, n, d);
+    num[i] = vec4(n, few ? 1.0 : 0.0);
+    den[i] = vec4(d, 0.0);
+    rgb[i] = vec4(n / d, 1.0);
+}

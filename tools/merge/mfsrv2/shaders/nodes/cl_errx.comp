@@ -1,0 +1,17 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D112: misfit window along x.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+
+#include "cl.glsl"
+layout(binding = 0) uniform sampler2D src;
+layout(binding = 1, rg16f) writeonly uniform image2D dst;
+void main() {
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (q.x >= QN().x || q.y >= QH()) return;
+    vec2 s = vec2(0);
+    float ws = 0.0;
+    for (int i = -3; i <= 3; ++i) { float w = exp(-0.5 * float(i * i) / (CL_COST_SIG * CL_COST_SIG)); s += w * texelFetch(src, ivec2(clamp(q.x + i, 0, QN().x - 1), q.y), 0).xy, ws += w; }
+    imageStore(dst, q, vec4(s / ws, 0, 0));
+}

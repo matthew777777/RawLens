@@ -1,0 +1,20 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D122: 7-tap Gaussian B (sigma pc.sigma, replicated edge). dir 0: out = B_x(in); dir 1: out = src - B_y(in).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "dk.glsl"
+layout(binding = 0) uniform sampler2D x;
+layout(binding = 1) uniform sampler2D src;
+layout(binding = 2, r32f) writeonly uniform image2D o;
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (t.x >= pc.W || t.y >= pc.rows) return;
+    float s = 0.0, n = 0.0;
+    for (int k = -3; k <= 3; ++k) {
+        float w = exp(-0.5 * float(k * k) / (pc.sigma * pc.sigma));
+        ivec2 u = pc.dir == 0 ? ivec2(clamp(t.x + k, 0, pc.W - 1), t.y) : ivec2(t.x, rowL(t.y + k));
+        s += w * texelFetch(x, u, 0).x, n += w;
+    }
+    imageStore(o, t, vec4(pc.dir == 0 ? s / n : texelFetch(src, t, 0).x - s / n));
+}

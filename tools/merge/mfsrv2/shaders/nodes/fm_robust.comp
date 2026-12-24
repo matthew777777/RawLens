@@ -1,0 +1,86 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// Strip merge: robust.comp for the pixel's own vector and the two vectors across the nearest tile borders (D44) in one pass:
+// Per pixel three 8-bit values (own, vertical, horizontal neighbour): R * 254, or 255 = match outside the frame, which a minimum
+// ignores by itself. Four pixels per texel; one pixel per thread (four per thread spilled 416 bytes on Mali), the texel is put
+// together in shared memory by the first thread of each four.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "strip.glsl"
+layout(binding = 0) uniform sampler2D m1;
+layout(binding = 1) uniform sampler2D terms;
+layout(binding = 2) uniform sampler2D mun;                            // linear, rows ry .. of the moving frame
+layout(std430, binding = 3) readonly buffer D { vec4 flow[]; };       // x, y, span, 0 per tile, all moving frames
+layout(binding = 4, rgba32ui) writeonly uniform uimage2D R;
+layout(binding = 5) uniform sampler2D sep;                            // D59: reference std per channel (fm_refterms.comp)
+layout(binding = 6) uniform sampler2D stab;                           // D59: noise std per channel
+layout(binding = 7) uniform sampler2D sgn;                            // D59: moving std (fm_movstats.comp), linear, rows ry ..
+#include "spline.glsl"
+int across(int i, int n) {
+    int own = min(i / pc.T, n - 1);
+    return clamp(((i + pc.T / 2) / pc.T) * 2 - 1 - own, 0, n - 1);
+}
+#ifndef ALIAS_K                                                       // D99, tenths: rigid neighbourhood / moving
+#define ALIAS_K 10
+#endif
+#ifndef NOISE_M                                                       // D104, tenths: extra noise variance allowed where motion varies
+#define NOISE_M 0
+#endif
+#ifndef NOISE_SNR                                                     // ... fading out above this signal / noise
+#define NOISE_SNR 4.0
+#endif
+#ifndef ALIAS_M
+#define ALIAS_M 5
+#endif
+float one(ivec2 p, vec2 v, vec3 m, vec4 t, float s) {
+    vec2 x = vec2(p);
+    if (any(lessThan(v, -0.5 - x)) || any(greaterThan(v, vec2(pc.W, pc.H) - 0.5 - x))) return -1.0;
+    ivec2 q;
+    vec2 f;
+    toQuad(p, v, q, f);
+    q.y -= pc.ry >> 1;
+    vec3 mm = dec(spline(mun, q, f, float(pc.rh >> 1))).rgb, d = abs(m - mm);
+#ifdef ROB_OFF
+    return 1.0;
+#endif
+    d = d * d * d / max(d * d + t.rgb * t.rgb, vec3(1e-30));
+    float den = t.a * t.a;
+    if ((pc.opening & 512) != 0 && (pc.opening & 1024) == 0) {       // D59 (bit 10 = off, tests): the smaller std of the two frames, then the noise floor
+        vec4 s14 = texelFetch(sep, ivec2(p.x, p.y - pc.sy), 0);
+        vec3 sn = spline(sgn, q, f, float(pc.rh >> 1)).rgb, s1 = s14.rgb, st = texelFetch(stab, ivec2(p.x, p.y - pc.sy), 0).rgb;
+        vec3 sg = max(min(s1, sn), st);
+        if ((pc.opening & 524288) == 0) {                             // D99: aliased detail the guide misses excuses a difference by its raw contrast
+            vec3 al = (s > S_MOVING ? ALIAS_K : ALIAS_M) * 0.1 * s14.w * m / max(m.g, 1e-4);
+            sg = sqrt(sg * sg + al * al);
+        }
+        vec3 q2 = max(m, mm) / max(st * NOISE_SNR, vec3(1e-9));
+        den = dot(sg, sg) + (s > S_MOVING ? 0.0 : NOISE_M * 0.1 / max(pc.gain * pc.gain, 1.0)) * dot(st * st, 1.0 / (1.0 + q2 * q2 * q2 * q2));
+    }
+    return clamp(s * exp(-dot(d, d) / max(den, 1e-30)) - T_BIAS, 0.0, 1.0);
+}
+shared uint packed[64];
+void main() {                                                         // pixel x = g.x; its four-pixel texel is always in one tile half
+    ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    int li = int(gl_LocalInvocationIndex);
+    bool inside = g.x < ((pc.W + 3) & ~3) && g.y < pc.sh;
+    uint o = packUnorm4x8(vec4(1));
+    if (inside && g.x < pc.W) {
+        ivec2 q = ivec2(g.x, g.y + pc.sy), p4 = ivec2(g.x & ~3, q.y), t = min(p4 / pc.T, ivec2(pc.NX, pc.NY) - 1);
+        int f0 = pc.frame * pc.NX * pc.NY;
+        vec3 own = flow[f0 + t.y * pc.NX + t.x].xyz;
+        float s = own.z > M_TH ? S_MOVING : S_STATIC;
+        vec2 vy = flow[f0 + across(p4.y, pc.NY) * pc.NX + t.x].xy, vx = flow[f0 + t.y * pc.NX + across(p4.x, pc.NX)].xy;
+        // a neighbour with practically the same motion (0.05 px, a fortieth of a guide pixel) gives the same decision
+        bool sy = distance(vy, own.xy) < 0.05, sx = distance(vx, own.xy) < 0.05;
+        ivec2 c = ivec2(g.x, g.y);
+        vec3 m = dec(texelFetch(m1, c, 0)).rgb;
+        vec4 rt = texelFetch(terms, c, 0);
+        float r0 = one(q, own.xy, m, rt, s);
+        vec4 e = vec4(r0, sy ? r0 : one(q, vy, m, rt, s), sx ? r0 : one(q, vx, m, rt, s), 0.0);
+        e = mix(e * (254.0 / 255.0), vec4(1), lessThan(e, vec4(0)));
+        o = packUnorm4x8(e);
+    }
+    packed[li] = o;
+    barrier();
+    if (inside && (g.x & 3) == 0) imageStore(R, ivec2(g.x >> 2, g.y), uvec4(packed[li], packed[li + 1], packed[li + 2], packed[li + 3]));
+}

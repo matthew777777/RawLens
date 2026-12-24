@@ -1,0 +1,16 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D81 (single.py diff_lowpass): per pixel R / G, B / G (colour edge measure, colour_edge_weight) and wbR R - G, wbB B - G.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "cd.glsl"
+layout(std430, binding = 0) readonly buffer I { float rgb[]; };
+layout(binding = 1, rgba16f) writeonly uniform image2D t0;
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (t.x >= pc.W || t.y >= pc.rows) return;
+    int i = 3 * (inRow(t.y) * pc.W + t.x);
+    vec3 c = vec3(rgb[i], rgb[i + 1], rgb[i + 2]);
+    float g = max(c.g, 1e-4);
+    imageStore(t0, t, vec4(c.r / g, c.b / g, pc.wbR * c.r - c.g, pc.wbB * c.b - c.g));
+}

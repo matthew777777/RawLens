@@ -1,0 +1,41 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// Fast path of al_tiles: per-tile sums of gx^2, gx gy, gy^2, noise variance (x NV_SCALE) and grey. The grey sum of level 0
+// (mode 0 with r = 1, and mode 1, which does nothing else) comes from the texture before the exposure gain
+// (binding 3: after the first FIR pass, or the given grey), the same for both frames of a gain.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 64) in;
+#include "align.glsl"
+layout(binding = 0) uniform sampler2D G;
+layout(binding = 1) uniform sampler2D nv;
+layout(std430, binding = 2) writeonly buffer C { float o[]; };
+layout(binding = 3) uniform sampler2D grey;
+shared vec3 sh[64];
+shared vec2 sn[64];
+#include "fa_tex.glsl"
+float at(int x, int y) { return dec(texelFetch(G, ivec2(x, y), 0).r); }
+void main() {
+    ivec2 t = ivec2(gl_WorkGroupID.xy);
+    ivec4 q = tileRect(t);
+    int i = int(gl_LocalInvocationIndex), N = area(q), w = q.z - q.x;
+    vec3 h = vec3(0);
+    vec2 s = vec2(0);
+    for (int k = i; k < N; k += 64) {
+        ivec2 p = q.xy + ivec2(k % w, k / w);
+        if (pc.mode == 1) {
+            s.y += dec(texelFetch(grey, p, 0).r);
+            continue;
+        }
+        ivec2 a = max(p - 1, ivec2(0)), b = min(p + 1, ivec2(pc.W, pc.H) - 1);
+        float gx = (at(b.x, p.y) - at(a.x, p.y)) / float(b.x - a.x), gy = (at(p.x, b.y) - at(p.x, a.y)) / float(b.y - a.y);
+        h += vec3(gx * gx, gx * gy, gy * gy);
+        s += vec2(dec(texelFetch(nv, p, 0).r), pc.r != 0 ? dec(texelFetch(grey, p, 0).r) : 0.0);
+    }
+    sh[i] = h;
+    sn[i] = s;
+    barrier();
+    if (i != 0) return;
+    for (int k = 1; k < 64; ++k) h += sh[k], s += sn[k];
+    int j = 6 * (t.y * pc.NX + t.x);
+    o[j] = h.x, o[j + 1] = h.y, o[j + 2] = h.z, o[j + 3] = s.x, o[j + 4] = s.y, o[j + 5] = 0.0;
+}

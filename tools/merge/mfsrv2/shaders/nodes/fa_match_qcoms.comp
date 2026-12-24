@@ -1,0 +1,12 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// fa_match_qcom.comp with separate descriptors: BLOCK_MATCH_IMAGE_QCOM images (bindings 7, 8) and a sampler (9).
+#extension GL_GOOGLE_include_directive : require
+#extension GL_QCOM_image_processing : require
+#define QCOM_BM
+layout(binding = 7) uniform texture2D bmRefT;
+layout(binding = 8) uniform texture2D bmMovT;
+layout(binding = 9) uniform sampler bmS;
+#define BM_SAD(a, b, n) textureBlockMatchSADQCOM(sampler2D(bmRefT, bmS), a, sampler2D(bmMovT, bmS), b, n)
+#define BM_SSD(a, b, n) textureBlockMatchSSDQCOM(sampler2D(bmRefT, bmS), a, sampler2D(bmMovT, bmS), b, n)
+#include "fa_match.glsl"

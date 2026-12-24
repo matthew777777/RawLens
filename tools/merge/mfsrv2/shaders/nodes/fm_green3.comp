@@ -1,0 +1,33 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D60 pass 3: green = estimate along the smoother axis, weights 1 / (gradient energy above noise + 0.15 noise)^2 over 5x5;
+// green sites keep their sample (single.py green_plane).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "strip.glsl"
+#include "fm_demosaic.glsl"
+layout(binding = 0) uniform sampler2D K;
+layout(binding = 1) uniform sampler2D HV;
+layout(binding = 2, r32f) writeonly uniform image2D G;
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (t.x >= pc.W || t.y >= pc.rh) return;
+    ivec2 g = t + ivec2(0, pc.ry);
+    vec4 c = texelFetch(HV, t, 0);
+    float out_ = texelFetch(K, t, 0).x;
+    if (siteOf(g) != 1) {
+        float mk = 0.0;
+        vec2 e = vec2(0);
+        for (int dy = -2; dy <= 2; ++dy)
+            for (int dx = -2; dx <= 2; ++dx) {
+                ivec2 h = regionRow(mirrorP(g + ivec2(dx, dy)));
+                mk += texelFetch(K, h, 0).x;
+                e += texelFetch(HV, h, 0).zw;
+            }
+        mk /= 25.0, e /= 25.0;
+        float n = 8.0 * (mosaicA() * max(mk, 0.0) + mosaicB());
+        vec2 w = 1.0 / pow(max(e - n, vec2(0.0)) + 0.15 * n, vec2(2.0));
+        out_ = (w.x * c.x + w.y * c.y) / (w.x + w.y);
+    }
+    imageStore(G, t, vec4(out_));
+}

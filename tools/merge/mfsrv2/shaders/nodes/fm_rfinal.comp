@@ -1,0 +1,9 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// Strip merge: 5x5 minimum of the packed decisions (N14, Eq.21) — or, (pc.opening & 255) 1/2, an opening instead (max3x3 then min7x7, resp.
+// max5x5 then min13x13, raw px; sr-pipeline rob_open experiment) — zero where the match is outside the frame, D44 (cross_tile.comp)
+// and the sum Rc, for a batch of pc.ry frames and four pixels per thread. On Mali one image write costs as much as 8 reads or 58
+// operations, so nothing is stored in between. Output: per pixel four 8-bit r, one per frame of the batch.
+// The opening (bits 0-7) lives in fm_rfinal_open.comp: compiled into every run it made the default path spill (112 bytes on Mali).
+#extension GL_GOOGLE_include_directive : require
+#include "fm_rfinal.glsl"

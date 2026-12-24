@@ -1,0 +1,14 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D110: blur along y of a moving frame; pixel (x, y) goes to layer (y & 1) * 2 + (x & 1), texel (x, y) / 2 (see cost() in tr.glsl).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "tr.glsl"
+#define BLUR_Y
+#include "tr_blur.glsl"
+layout(binding = 1, r32f) writeonly uniform image2DArray dst;
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.w || p.y >= pc.h) return;
+    imageStore(dst, ivec3(p >> 1, (p.y & 1) * 2 + (p.x & 1)), vec4(blurY(p.x, p.y)));
+}

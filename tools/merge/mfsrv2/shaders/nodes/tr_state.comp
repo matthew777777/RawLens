@@ -1,0 +1,21 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D110 bookkeeping. mode 0: this frame's new vectors take effect. mode 1: old misfit kept, tiles to search = misfit above 1.6 in 3 x 3.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "tr.glsl"
+layout(std430, binding = 0) buffer V { uint vec[]; };
+layout(std430, binding = 1) readonly buffer C { float cst[]; };
+layout(std430, binding = 2) buffer O { uint on[]; };
+layout(std430, binding = 3) readonly buffer N { uint next[]; };
+layout(std430, binding = 4) buffer L { float old[]; };
+layout(std430, binding = 5) writeonly buffer S { int stamp[]; };
+void main() {
+    ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (g.x >= pc.nx || g.y >= pc.ny) return;
+    int t = g.y * pc.nx + g.x, o = pc.m * pc.nx * pc.ny;
+    if (pc.mode == 0) { if (on[o + t] != 0u && next[t] != vec[o + t]) vec[o + t] = next[t], stamp[o + t] = pc.sweep; return; }
+    bool h = false;
+    for (int i = 0; i < 9; ++i) h = h || cst[o + at(t, i % 3 - 1, i / 3 - 1)] > 1.6;
+    on[o + t] = h ? 1u : 0u, old[o + t] = cst[o + t];
+}

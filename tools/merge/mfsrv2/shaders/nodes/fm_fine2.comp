@@ -1,0 +1,152 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D57 speed (same result as fm_fine.comp up to the order of float sums): every block of a tile tries the same nine tile vectors, and
+// neighbouring blocks' 12 px windows overlap nine times. A block's window is exactly its 3 x 3 neighbouring 4 x 4 blocks, so one
+// 8 x 8 workgroup takes 2 x 2 tiles of 16 px (4 x 4 blocks each): per candidate each thread sums the squared differences of whole
+// 4 x 4 blocks in registers (the tile's 6 x 6 blocks with their ring, under that tile's vector), and a block's cost is the sum of 9
+// such block sums from shared memory. Mali shared memory sits behind the load/store cache: scattered reads cost a line each, so the
+// reference is kept as vec4 rows (one read per block row). Refinement (tiles whose vectors disagree) stays per block, reads the
+// reference from shared memory and reuses the cost it already has. Needs T == 16 (host checks).
+// Output (x, y, span, 0) raw px per block of batch layer pc.oh, block rows of this strip only.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+#include "strip.glsl"
+layout(binding = 0) uniform sampler2D refG;                       // reference grey (fm_greyy), rows from oy
+layout(binding = 1) uniform sampler2D movG;                       // moving grey (divided by gain), rows from ry, linear
+layout(std430, binding = 2) readonly buffer D { vec4 flow[]; };   // tiles: x, y, span, 0 (raw px), all moving frames
+layout(std430, binding = 3) writeonly buffer O { vec4 blk[]; };   // blocks of every batch layer
+#include "fm_grey.glsl"
+#ifndef CS
+#define CS 3.0
+#endif
+#ifndef SWITCH_SPAN
+#define SWITCH_SPAN 0.25
+#endif
+const int BLOCK = 4, WIN = 12, HALF = (WIN - BLOCK) / 2;           // raw px
+const float CHANGE_SIGMA = CS, PRIOR = 0.25, STEP = 1.0;           // noise sigmas, px, px
+const int RW = 12, RH = 2 * 16 + WIN - BLOCK + 2;                 // vec4 columns from group corner - 8 px; rows from corner - HALF - 1
+shared vec4 sR[RH][RW];                                            // reference grey
+shared float sS[4][36];                                            // block sums per tile: 6 x 6 blocks (tile + ring)
+shared vec4 sGx[RH][RW], sGy[RH][RW];                              // reference gradients (central differences), refinement only
+int nxb() { return pc.W >> 2; }
+int nyb() { return pc.H >> 2; }
+float refGrey(ivec2 q) {
+    q = clamp(q, ivec2(0), ivec2(pc.W - 1, pc.H - 1));
+    return texelFetch(refG, ivec2(q.x, clamp(q.y - pc.oy, 0, textureSize(refG, 0).y - 1)), 0).x;
+}
+float movGrey(vec2 x) {
+    vec2 sz = vec2(textureSize(movG, 0));
+    return textureLod(movG, vec2(x.x + 0.5, x.y - float(pc.ry) + 0.5) / sz, 0.0).x;
+}
+float noiseVar(float m) { return max((0.25 * pc.a0 + 0.5 * pc.a1 + 0.25 * pc.a2) * max(m, 0.0) + (0.25 * pc.b0 + 0.5 * pc.b1 + 0.25 * pc.b2), 1e-12) * FIR_NOISE_GAIN; }
+void main() {
+    ivec2 lid = ivec2(gl_LocalInvocationID.xy), tl = lid >> 2, bl = lid & 3;
+    int ti = tl.y * 2 + tl.x, li = bl.y * 4 + bl.x;
+    int y0 = max(pc.sy / 4 - 2, 0), y1 = min((pc.sy + pc.sh) / 4 + 2, nyb() - 1);
+    int yb0 = y0 & ~3;                                                // first block row, on a tile row
+    ivec2 g0 = ivec2(gl_WorkGroupID.xy) * 8 + ivec2(0, yb0);          // group's first block
+    ivec2 b = g0 + lid;
+    bool live = b.x < nxb() && b.y >= y0 && b.y <= y1;
+    ivec2 gpx = g0 * BLOCK, o = gpx - ivec2(8, HALF + 1);             // group corner and shared-reference origin, raw px
+    ivec2 t = min(((g0 + tl * 4) * 4) / pc.T, ivec2(pc.NX, pc.NY) - 1);  // every block of the tile has the same tile
+    int f0 = pc.frame * pc.NX * pc.NY;
+    vec4 own = flow[f0 + t.y * pc.NX + t.x];
+    bool work = !(own.z <= SWITCH_SPAN && own.z <= 0.5);              // same skip as fm_fine: tile vector whatever the costs
+    for (int i = lid.y * 8 + lid.x; i < RH * RW; i += 64) {
+        ivec2 q = o + ivec2(4 * (i % RW), i / RW);
+        sR[i / RW][i % RW] = vec4(refGrey(q), refGrey(q + ivec2(1, 0)), refGrey(q + ivec2(2, 0)), refGrey(q + ivec2(3, 0)));
+    }
+    barrier();
+    ivec2 b0 = b * BLOCK, s0 = b0 - o;                                // block corner, raw px and in shared coordinates
+    float m = 0.0;
+    for (int j = 0; j < BLOCK; ++j) m += dot(sR[s0.y + j][s0.x >> 2], vec4(1));
+    float nv = noiseVar(m / float(BLOCK * BLOCK)), least = CHANGE_SIGMA * 2.0 * nv * sqrt(2.0) * float(WIN);
+    float c0 = 0.0, cb = 0.0;
+    vec2 best = own.xy;
+    ivec2 tb0 = g0 + tl * 4 - 1;                                      // first block of this tile's 6 x 6 ring
+    for (int k = 0; k < 9; ++k) {                                     // k = 0: own vector, then the eight neighbours in fm_fine's order
+        int kk = k == 0 ? 4 : (k <= 4 ? k - 1 : k);
+        ivec2 u = clamp(t + ivec2(kk % 3 - 1, kk / 3 - 1), ivec2(0), ivec2(pc.NX, pc.NY) - 1);
+        vec2 v = flow[f0 + u.y * pc.NX + u.x].xy;
+        if (work)
+            for (int i = li; i < 36; i += 16) {
+                ivec2 p0 = (tb0 + ivec2(i % 6, i / 6)) * BLOCK, sp = p0 - o;
+                float a = 0.0;
+                for (int j = 0; j < BLOCK; ++j) {
+                    vec4 r = sR[sp.y + j][sp.x >> 2];
+                    vec2 x = vec2(p0 + ivec2(0, j)) + v;
+                    vec4 d = vec4(movGrey(x), movGrey(x + vec2(1, 0)), movGrey(x + vec2(2, 0)), movGrey(x + vec2(3, 0))) - r;
+                    a += dot(d, d);
+                }
+                sS[ti][i] = a;
+            }
+        barrier();
+        if (work) {
+            float c = 0.0;
+            for (int y = 0; y < 3; ++y)
+                for (int x = 0; x < 3; ++x) c += sS[ti][(bl.y + y) * 6 + bl.x + x];
+            if (k == 0) c0 = c, cb = c;
+            else if (c < cb) cb = c, best = v;
+        }
+        barrier();
+    }
+#ifndef NOREF
+    bool anyRefine = false;                                           // group-uniform: the 2 x 2 tiles' spans
+    for (int q = 0; q < 4; ++q) {
+        ivec2 tq = min(((g0 + ivec2(q & 1, q >> 1) * 4) * 4) / pc.T, ivec2(pc.NX, pc.NY) - 1);
+        anyRefine = anyRefine || flow[f0 + tq.y * pc.NX + tq.x].z > 0.5;
+    }
+    if (anyRefine) {
+        for (int i = lid.y * 8 + lid.x; i < RH * RW; i += 64) {
+            int y = i / RW, c = i % RW;
+            vec4 r = sR[y][c], l = sR[y][max(c - 1, 0)], rr = sR[y][min(c + 1, RW - 1)];
+            vec4 up = sR[max(y - 1, 0)][c], dn = sR[min(y + 1, RH - 1)][c];
+            sGx[y][c] = 0.5 * (vec4(r.y, r.z, r.w, rr.x) - vec4(l.w, r.x, r.y, r.z));
+            sGy[y][c] = 0.5 * (dn - up);
+        }
+        barrier();
+    }
+#endif
+    if (!live) return;                                                // no barrier after this point
+    if (!work) { blk[pc.oh * nxb() * nyb() + b.y * nxb() + b.x] = vec4(own.xy, own.z, 0.0); return; }
+    bool switched = c0 - cb > least && own.z > SWITCH_SPAN;
+    vec2 fs = switched ? best : own.xy, f = fs;                      // still areas keep the tile vector (F52)
+#ifndef NOREF
+    if (own.z > 0.5) {                                      // refine where the tiles disagree
+        // rhs = sum gr (R - M) = sum gr R (fixed, with H) - sum gr M(q + f); window rows are 3 aligned vec4 (x from corner - 8)
+        float lam = 2.0 * nv / (PRIOR * PRIOR);
+        vec3 H = vec3(lam, 0.0, lam);
+        vec2 gR = vec2(0.0);
+        int c0w = (s0.x - HALF) >> 2;
+        for (int j = 0; j < WIN; ++j)
+            for (int c = 0; c < 3; ++c) {
+                int y = s0.y - HALF + j;
+                vec4 gx = sGx[y][c0w + c], gy = sGy[y][c0w + c], r = sR[y][c0w + c];
+                H += vec3(dot(gx, gx), dot(gx, gy), dot(gy, gy));
+                gR += vec2(dot(gx, r), dot(gy, r));
+            }
+        for (int it = 0; it < 2; ++it) {
+            vec2 rhs = gR - lam * (f - fs);
+            for (int j = 0; j < WIN; ++j)
+                for (int c = 0; c < 3; ++c) {
+                    int y = s0.y - HALF + j;
+                    vec2 x = vec2(b0 + ivec2(4 * c, j) - HALF) + f;
+                    vec4 m = vec4(movGrey(x), movGrey(x + vec2(1, 0)), movGrey(x + vec2(2, 0)), movGrey(x + vec2(3, 0)));
+                    rhs -= vec2(dot(sGx[y][c0w + c], m), dot(sGy[y][c0w + c], m));
+                }
+            f += vec2(H.z * rhs.x - H.y * rhs.y, H.x * rhs.y - H.y * rhs.x) / (H.x * H.z - H.y * H.y);
+            f = fs + clamp(f - fs, vec2(-STEP), vec2(STEP));
+        }
+        float cf = 0.0;
+        for (int j = 0; j < WIN; ++j)
+            for (int c = 0; c < 3; ++c) {
+                vec2 x = vec2(b0 + ivec2(4 * c, j) - HALF) + f;
+                vec4 d = vec4(movGrey(x), movGrey(x + vec2(1, 0)), movGrey(x + vec2(2, 0)), movGrey(x + vec2(3, 0))) - sR[s0.y - HALF + j][c0w + c];
+                cf += dot(d, d);
+            }
+        if ((switched ? cb : c0) - cf <= least) f = fs;
+    }
+#endif
+    if ((pc.opening & 4096) != 0) f = own.xy;                        // tests: tile vectors only
+    blk[pc.oh * nxb() * nyb() + b.y * nxb() + b.x] = vec4(f, own.z, 0.0);
+}

@@ -1,0 +1,26 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D112 selector at 2x: band split of the difference along x. layer 0: low-pass at .35 cycles / px on the output grid; layer 1: the coarse band
+// (sigma 1.46 raw px) on the raw grid, each read the mean of 2 x 2 output pixels.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "sl.glsl"
+#include "s2_lp.glsl"
+
+layout(binding = 0) uniform sampler2D D;                               // linear
+layout(binding = 1, rgba16f) writeonly uniform image2D L;
+void main() {
+    ivec2 u = ivec2(gl_GlobalInvocationID.xy);
+    bool raw = pc.layer == 1;
+    ivec2 n = ivec2(pc.W, pc.rows) * (raw ? 1 : 2);
+    if (u.x >= n.x || u.y >= n.y) return;
+    vec3 s = vec3(0);
+    if (raw) {
+        vec2 sz = vec2(textureSize(D, 0));
+        float ws = 0.0;
+        for (int k = -4; k <= 4; ++k) { float w = gs(k, 1.46); s += w * textureLod(D, vec2(2 * ivec2(clamp(u.x + k, 0, n.x - 1), u.y) + 1) / sz, 0.0).xyz, ws += w; }
+        s /= ws;
+    } else
+        for (int k = -4; k <= 4; ++k) s += LP[abs(k)] * texelFetch(D, ivec2(clamp(u.x + k, 0, n.x - 1), u.y), 0).xyz;
+    imageStore(L, u, vec4(s, 0));
+}

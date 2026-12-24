@@ -1,0 +1,14 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D122: brightness Y = (R + 2 G + B) / 4 of the strip.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "dk.glsl"
+layout(std430, binding = 0) readonly buffer I { float rgb[]; };
+layout(binding = 1, r32f) writeonly uniform image2D Y;
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (t.x >= pc.W || t.y >= pc.rows) return;
+    int i = 3 * (t.y * pc.W + t.x);
+    imageStore(Y, t, vec4(0.25 * (rgb[i] + 2.0 * rgb[i + 1] + rgb[i + 2])));
+}
