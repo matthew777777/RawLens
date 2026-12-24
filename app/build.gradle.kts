@@ -526,6 +526,8 @@ dependencies {
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.mockito:mockito-core:5.25.0")
+    // The android.jar of unit tests only has empty org.json stubs.
+    testImplementation("org.json:json:20261213")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     androidTestImplementation("androidx.test:runner:1.7.0")
 }

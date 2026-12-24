@@ -327,6 +327,8 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     private var bufferReadsRefused = false
     /** This GPU's driver must not see a one-pass draw at all ([VfGpuImport.onePassSafe]). GL worker only. */
     private var onePassBlocked = false
+    /** [VfGpuImport.rawTextureSafe] of this GPU: without it the CPU follows when Vulkan is lost. GL worker only. */
+    private var rawTextureSafe = false
     /** Surface size on which [bufferReads] is exact, kept for the next start; written by the GL worker. */
     @Volatile private var onePassPresent: VfPresentSize.Size? = null
 
@@ -2843,7 +2845,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                     noteVulkanFailure(VfVulkan.describe(code), VulkanTier.COPY)
                 }
             }
-            if (importBuffer == null && glEs3 && gpuProgram != 0 && !gpuDisabledForSession) {
+            if (importBuffer == null && rawTextureSafe && glEs3 && gpuProgram != 0 && !gpuDisabledForSession) {
                 importBuffer = frame.buffer
                 bayer = true
             }
@@ -3646,6 +3648,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         if (!glEs3) return
         val renderer = glGetString(android.opengl.GLES20.GL_RENDERER)
         onePassBlocked = !VfGpuImport.onePassSafe(renderer)
+        rawTextureSafe = VfGpuImport.rawTextureSafe(renderer)
         adreno = VfGpuImport.isAdreno(renderer)
         if (onePassBlocked && !bufferReadsRefused) {
             bufferReadsRefused = true

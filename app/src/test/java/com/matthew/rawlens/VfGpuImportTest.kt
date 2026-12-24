@@ -321,6 +321,9 @@ class VfGpuImportTest {
         // ANGLE names the GPU below it and crashes all the same, also in test builds.
         for (angle in listOf("ANGLE (Samsung Xclipse 940) on Vulkan 1.3.279", "ANGLE (Qualcomm, Vulkan 1.3 (Adreno (TM) 750))", "ANGLE (ARM, Vulkan 1.3 (Mali-G715))"))
             for (unproven in listOf(false, true)) org.junit.Assert.assertFalse(angle, VfGpuImport.onePassSafe(angle, unproven))
+        // The last resort after Vulkan stays for GPUs that are merely unknown.
+        org.junit.Assert.assertTrue(VfGpuImport.rawTextureSafe("Adreno (TM) 619"))
+        org.junit.Assert.assertFalse(VfGpuImport.rawTextureSafe("ANGLE (Imagination Technologies, Vulkan 1.4.317 (PowerVR C-Series))"))
         for (unknown in listOf("Adreno (TM) 619", "Adreno (TM) 730", "Mali-G78", "Mali-G68", "Samsung Xclipse 940", "PowerVR D-Series DXT-48-1536"))
             org.junit.Assert.assertFalse(unknown, VfGpuImport.onePassSafe(unknown, unproven = false))
     }

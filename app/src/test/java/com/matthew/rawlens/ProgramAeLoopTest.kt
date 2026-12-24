@@ -127,10 +127,23 @@ class ProgramAeLoopTest {
     private fun quality(speed: Double?) =
         ExposureQuality.Conditions(ExposureQuality.Noise(400 / 50.0 / 6000, 1.5e-5, 400), speed, 0.006, 1, false)
 
+    /** sample(0.04) taken with [gain] x the light: histogram and mean move together and clip at white. */
+    private fun exposed(gain: Double): EttrRawSample {
+        val dark = sample(0.04f)
+        val bins = Array(4) { IntArray(256) }
+        for (c in 1..2) for (b in 0..255) {
+            val n = dark.bins[c][b]
+            if (n > 0) bins[c][((b + 0.5) * gain).toInt().coerceAtMost(255)] += n
+        }
+        val green = ProgramAgc.meteredY(0.04, ProgramAgc.Histogram(RawProgramMeter.frameGreenBins(dark)), gain)
+        return EttrRawSample(dark.levels, bins, IntArray(4), intArrayOf(1000, 1000, 1000, 1000),
+            centerWeightedGreen = green.toFloat())
+    }
+
     /** Meters the frame the live pair would give of one constant scene, then runs [frames] frames. */
     private fun ProgramAeLoop.steady(speed: Double?, frames: Int = 8, flicker: Long = 0L, onFrame: (Long, Long) -> Unit = { _, _ -> }) {
         val total = iso!!.toDouble() * shutterNanos!!
-        onSample(sample((0.04 * total / (400.0 * 10_000_000)).toFloat()), profile, limits, iso!!, shutterNanos!!, flicker,
+        onSample(exposed(total / (400.0 * 10_000_000)), profile, limits, iso!!, shutterNanos!!, flicker,
             quality = quality(speed))
         repeat(frames) { val before = shutterNanos!!; tick(1); onFrame(before, shutterNanos!!) }
     }

@@ -504,6 +504,10 @@ internal object VfGpuImport {
     /** GPUs whose one-pass viewfinder ran on a real phone: Adreno 750, 830 and 840, Mali-G615 and G715. */
     private val ONE_PASS_PROVEN = Regex("Adreno.* (750|830|840)\\b|Mali-G[67]15\\b", RegexOption.IGNORE_CASE)
 
+    /** Making a texture of a RAW buffer aborts the app inside eglCreateImageKHR on Pixel 11 (PowerVR under ANGLE, 2026-12-24). */
+    fun rawTextureSafe(renderer: String?): Boolean =
+        renderer != null && !renderer.contains("PowerVR", ignoreCase = true) && !renderer.contains("ANGLE", ignoreCase = true)
+
     /**
      * PowerVR (Pixel 10, driver 25.1) crashes inside glDrawArrays on the first storage buffer draw, and reads
      * RAW16 textures wrong (Test Lab, 2026-12-23). GLES through ANGLE, on any GPU, crashes on camera memory as a
@@ -511,7 +515,7 @@ internal object VfGpuImport {
      * A crash cannot be caught, so the trial must not run there.
      */
     fun onePassSafe(renderer: String?, unproven: Boolean = UNPROVEN_ROUTES): Boolean =
-        renderer != null && !renderer.contains("PowerVR", ignoreCase = true) && !renderer.contains("ANGLE", ignoreCase = true) &&
+        rawTextureSafe(renderer) && renderer != null &&
             (unproven || ONE_PASS_PROVEN.containsMatchIn(renderer))
 
     /** The camera's rows, 64 bits at a time (one load covers two RAW16 quads of a row). u_pitch: samples per row (RAW16), bytes per row (RAW10). */
