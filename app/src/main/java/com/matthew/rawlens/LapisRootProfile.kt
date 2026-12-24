@@ -32,7 +32,16 @@ internal object LapisRootProfile {
         CROP_2X_DSG("2xdsg14", "2× DSG · Auto AE"),
         NORMAL("normal", "12.5 MP"), FULL("50mp", "50 MP RAW"), CROP_2X("2x", "2× sensor RAW"), CROP_4X("4x", "4× sensor RAW"), DCG14("dcg14", "DCG14 · Auto AE"),
         /** One-shot: rawr same-colour sums + Quad Detail remosaic to 50 MP Bayer CFA. */
-        HEXADECA_200("200mp", "200→50 MP RAW")
+        HEXADECA_200("200mp", "200→50 MP RAW"),
+        /** One-shot: centre crop of the 200 MP readout, own remosaic (replaces the stock 2x/4x ISZ). */
+        HEXA_2X("200mp2x", "2× · from 200 MP"), HEXA_4X("200mp4x", "4× · from 200 MP");
+        /** Root one-shot from the 200 MP readout (preview uses the stock 12.5 MP mode). */
+        val isHexa: Boolean get() = this == HEXADECA_200 || this == HEXA_2X || this == HEXA_4X
+        /** DCG / DSG readouts: true 14-bit samples, delivered in the RAW_SENSOR (16-bit) container. */
+        val raw14: Boolean get() = this == DCG14 || this == CROP_2X_DSG || this == CROP_4X_DSG || this == DCG169
+        /** Highest ISO the sensor gain really gives (50 = 1x), measured on the gain register 2026-12-22; 0 = as the HAL says. */
+        val sensorIsoMax: Int get() = when (this) { DCG14 -> 400; CROP_2X_DSG, DCG169 -> 800; CROP_4X_DSG -> 200; else -> 0 }
+        val hexaZoom: Int get() = when (this) { HEXA_2X -> 2; HEXA_4X -> 4; else -> 1 }
     }
 
     @Suppress("UNUSED_PARAMETER")

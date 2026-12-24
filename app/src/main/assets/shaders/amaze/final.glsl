@@ -38,6 +38,9 @@ vec2 D01(ivec2 q) { return texelFetch(u_chroma, ivec2(q.x & ~1, q.y), 0).rg; }
 
 // AMaZE pass-15 RGB at window texel p (negatives clipped like RawTherapee).
 highp vec3 amaze_rgb(ivec2 p) {
+#ifdef RGB_INPUT   // another demosaic already wrote RGB into u_chroma
+    return max(texelFetch(u_chroma, p, 0).rgb, vec3(0.0));
+#else
     float g = texelFetch(u_chroma, p, 0).b;
     vec2 d;   // G - R, G - B
     if (isG(p.y, p.x)) {
@@ -52,6 +55,7 @@ highp vec3 amaze_rgb(ivec2 p) {
         d = D01(p);
     }
     return max(vec3(g - d.x, g, g - d.y), vec3(0.0));
+#endif
 }
 
 // Balanced RGB of the workgroup block + CR ring, for the chroma cleanup.

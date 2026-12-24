@@ -804,6 +804,8 @@ class MainActivity : Activity() {
         controller.setCaptureFormat(captureFormat)
         controller.setJpegOutputSettings(jpegOutputSettings())
         controller.photoBinning = lensPreferences().getBoolean(PhotoBinning.PREFERENCE_KEY, PhotoBinning.DEFAULT)
+        QuadCrop.saveQuad = lensPreferences().getBoolean(QuadCrop.QUAD_DNG_KEY, false)
+        HgfNoise.load(lensPreferences())
         LensShadingAuto.init(this)
         LensShadingStrength.setPercent(lensPreferences().getInt(LensShadingStrength.PREFERENCE_KEY, LensShadingStrength.DEFAULT_PCT))
         HotPixelMap.mergeFix = lensPreferences().getBoolean(HotPixelMap.MERGE_PREFERENCE_KEY, HotPixelMap.MERGE_DEFAULT)
@@ -4566,9 +4568,8 @@ class MainActivity : Activity() {
         chromaSubsampling = JpegChromaSubsampling.fromPreference(
             lensPreferences().getString(KEY_JPEG_CHROMA_SUBSAMPLING, null)
         ),
-        demosaic = JpegDemosaic.fromPreference(
-            lensPreferences().getString(KEY_JPEG_DEMOSAIC, null)
-        ),
+        demosaic = JpegDemosaic.load(lensPreferences()),
+        quadDirect = lensPreferences().getBoolean(KEY_JPEG_QUAD_DIRECT, false),
         chromaCleanup = ChromaCleanup.read(lensPreferences()),
         toneMapper = PhotoToneMapper.fromPreference(lensPreferences().getString(PhotoToneMapper.PREFERENCE_KEY, null)),
         agxPurityBoost = lensPreferences().getFloat(KEY_JPEG_AGX_PURITY, 1f),
@@ -5478,7 +5479,7 @@ class MainActivity : Activity() {
         const val KEY_JPEG_DISPLAY_P3 = "jpeg_display_p3"
         const val KEY_JPEG_QUALITY = "jpeg_quality"
         const val KEY_JPEG_CHROMA_SUBSAMPLING = "jpeg_chroma_subsampling"
-        const val KEY_JPEG_DEMOSAIC = "jpeg_demosaic"
+        const val KEY_JPEG_QUAD_DIRECT = "jpeg_quad_direct"
         const val KEY_JPEG_AGX_PURITY = "jpeg_agx_purity"
         const val KEY_JPEG_AGX_CONTRAST = "jpeg_agx_contrast"
         const val KEY_JPEG_AGX_SATURATION = "jpeg_agx_saturation"

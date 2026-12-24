@@ -11,17 +11,35 @@ import org.junit.Test
  * Bayer-pattern -> RCD quad-offset map the JPEG bridge packs.
  */
 class DemosaicBackendTest {
-    @Test fun jpegDemosaicDefaultsToAmaze() {
-        assertEquals(JpegDemosaic.AMAZE, JpegDemosaic.fromPreference(null))
-        assertEquals(JpegDemosaic.AMAZE, JpegDemosaic.fromPreference("BOGUS"))
-        assertEquals(JpegDemosaic.AMAZE, JpegOutputSettings().demosaic)
+    @Test fun jpegDemosaicDefaultsToHgf() {
+        assertEquals(JpegDemosaic.HGF, JpegDemosaic.fromPreference(null))
+        assertEquals(JpegDemosaic.HGF, JpegDemosaic.fromPreference("BOGUS"))
+        assertEquals(JpegDemosaic.HGF, JpegOutputSettings().demosaic)
+    }
+
+    /** The old key holds AMaZE for everyone who saved any JPEG setting; only the new key means a choice. */
+    @Test fun oldStoredAmazeIsNotAChoice() {
+        assertEquals(JpegDemosaic.HGF, JpegDemosaic.fromPreferences(null, "AMAZE"))
+        assertEquals(JpegDemosaic.RCD, JpegDemosaic.fromPreferences(null, "RCD"))
+        assertEquals(JpegDemosaic.AMAZE, JpegDemosaic.fromPreferences("AMAZE", "RCD"))
+    }
+
+    @Test fun hgfCheckStopsAfterTwoTriesUntilAnUpdate() {
+        val first = HgfCheck.State.decode(null, "app1 os1")
+        assertEquals(0, first.tries)
+        val second = HgfCheck.State.decode(HgfCheck.State("app1 os1", 2, false).encode(), "app1 os1")
+        assertTrue(second.exhausted)
+        assertTrue(HgfCheck.State.decode(HgfCheck.State("app1 os1", 1, true).encode(), "app1 os1").ok)
+        assertEquals(0, HgfCheck.State.decode(second.encode(), "app2 os1").tries)
     }
 
     @Test fun jpegDemosaicRoundTrips() {
         assertEquals(JpegDemosaic.RCD, JpegDemosaic.fromPreference("RCD"))
         assertEquals(JpegDemosaic.AMAZE, JpegDemosaic.fromPreference("AMAZE"))
         assertEquals(JpegDemosaic.RCD, JpegDemosaic.AMAZE.next())
-        assertEquals(JpegDemosaic.AMAZE, JpegDemosaic.RCD.next())
+        assertEquals(JpegDemosaic.HGF, JpegDemosaic.RCD.next())
+        assertEquals(JpegDemosaic.AMAZE, JpegDemosaic.HGF.next())
+        assertEquals(JpegDemosaic.HGF, JpegDemosaic.fromPreference("HGF"))
         assertEquals(JpegDemosaic.RCD, JpegOutputSettings().copy(demosaic = JpegDemosaic.RCD).demosaic)
     }
 

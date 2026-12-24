@@ -41,6 +41,7 @@ class Jpeg50mpBenchDeviceTest {
                 "nohl" -> it.copy(hlReconstruction = false)
                 "rcd" -> it.copy(demosaic = JpegDemosaic.RCD)
                 "amaze" -> it.copy(demosaic = JpegDemosaic.AMAZE)
+                "hgf" -> it.copy(demosaic = JpegDemosaic.HGF)
                 "nohlrcd" -> it.copy(hlReconstruction = false, demosaic = JpegDemosaic.RCD)
                 else -> it
             }.let { s ->

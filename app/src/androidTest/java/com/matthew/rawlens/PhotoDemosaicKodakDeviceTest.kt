@@ -41,6 +41,7 @@ class PhotoDemosaicKodakDeviceTest {
                 val cfa = UnpackedRawCfa(width, height, BayerPattern.RGGB, values, RawCrop(0, 0, width, height))
                 for ((algo, run) in listOf<Pair<String, ((AmazeGpuOutput) -> FloatArray) -> FloatArray>>(
                     "amaze" to { consume -> processor.process(cfa, cameraLinear = true, consume = consume) },
+                    "hgf" to { consume -> processor.process(cfa, cameraLinear = true, hgf = true, consume = consume) },
                     "rcd" to { consume -> processor.processRcdCfa(cfa, cameraLinear = true, consume = consume) },
                 )) {
                     // -e rawlensAmazeProfile true: per-pass GPU timing (glFinish per pass).

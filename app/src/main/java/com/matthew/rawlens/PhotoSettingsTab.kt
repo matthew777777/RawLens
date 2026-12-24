@@ -42,55 +42,11 @@ internal class PhotoSettingsTab(
     fun show() {
         host.clearTabStatusViews()
         kit.content.removeAllViews()
-        if (XiaomiUltraRaw50.supported()) {
-            kit.content.addView(kit.sectionTitle("RAW capture"))
-            kit.content.addView(kit.settingsCheck("50 MP RAW", XiaomiUltraRaw50.enabled(activity)).apply {
-                setOnCheckedChangeListener { _, checked ->
-                    host.controller.setXiaomiRaw50Enabled(checked)
-                }
-            })
-            kit.content.addView(kit.sectionDesc("Experimental. Uses the full-resolution RAW mode for single photos on supported rear lenses."))
-        }
-        if (OppoNativeFullRes.supported()) {
-            kit.content.addView(kit.sectionTitle("OPPO / OnePlus / realme"))
-            kit.content.addView(kit.settingsCheck("Quad Resolution RAW (PhotonCamera)", QualcommQuadRes.enabled(activity)).apply {
-                setOnCheckedChangeListener { _, checked ->
-                    // Saved here too so the re-shown rows read the new state; the routes exclude each other.
-                    QualcommQuadRes.setEnabled(activity, checked)
-                    if (checked) OppoNativeFullRes.setEnabled(activity, false)
-                    host.controller.setQualcommQuadResEnabled(checked)
-                    if (checked) host.reshow()
-                }
-            })
-            kit.content.addView(kit.sectionDesc("Experimental. PhotonCamera's Quad Res route (50 MP on the OnePlus 13): session type 32777 with the Qualcomm IdealRAW / XCFA keys and the largest RAW size, single photos only. The camera remosaics to a normal Bayer frame."))
-            kit.content.addView(kit.settingsCheck("Full-resolution RAW (no remosaic)", OppoNativeFullRes.enabled(activity)).apply {
-                setOnCheckedChangeListener { _, checked ->
-                    OppoNativeFullRes.setEnabled(activity, checked)
-                    if (checked) QualcommQuadRes.setEnabled(activity, false)
-                    host.controller.setOppoFullResEnabled(checked)
-                    if (checked) host.reshow()
-                }
-            })
-            kit.content.addView(kit.sectionDesc("Experimental. Captures the sensor's own full-size mosaic for single photos via the engineer-camera mode, and spoofs the camera package so hidden telephotos appear. Tuned/measured on the Find X7 Ultra; other models try the largest sensor mode. Turns off package spoofing when disabled."))
-        }
-        if (VivoCameraGate.supported()) {
-            kit.content.addView(kit.sectionTitle("vivo"))
-            kit.content.addView(kit.settingsButton("High-res access: ${VivoCameraGate.mode(activity).label}").apply {
-                setOnClickListener {
-                    val modes = VivoCameraGate.Mode.entries
-                    AlertDialog.Builder(activity).setTitle("vivo high-res access")
-                        .setSingleChoiceItems(modes.map { it.label }.toTypedArray(),
-                            VivoCameraGate.mode(activity).ordinal) { dialog, which ->
-                            VivoCameraGate.setMode(activity, modes[which])
-                            host.controller.setVivoGateMode(modes[which])
-                            dialog.dismiss()
-                            host.reshow()
-                        }
-                        .setNegativeButton("Cancel", null).show()
-                }
-            })
-            kit.content.addView(kit.sectionDesc("Experimental. Opens the camera with vivo's own-camera permission for full-size RAW. Used only by the H and F lenses, or by a Custom RAW reader of about 50 MP or more."))
-        }
+        // First on the page, like Merges on the Burst & ZSL page.
+        kit.content.addView(kit.sectionTitle("Develop queue"))
+        kit.content.addView(kit.navRow("Develop DNGs", "Import photos and export developed images") {
+            activity.startActivity(android.content.Intent(activity, DevelopQueueActivity::class.java))
+        })
         kit.content.addView(kit.sectionTitle("Package spoofing"))
         kit.content.addView(kit.settingsButton("Open camera as: ${PackageSpoof.label(activity)}").apply {
             setOnClickListener {
@@ -171,8 +127,7 @@ internal class PhotoSettingsTab(
                         .show()
                 })
                 kit.content.addView(kit.sectionDesc("Choose 12.5 MP, 50 MP, 200→50 MP, 2× / 4× sensor RAW or DCG14 in the lens switcher. Root must be active and granted to RawLens. Sensor setup is automatic; camera settings are restored when the session closes."))
-                kit.content.addView(kit.sectionDesc("Phase correction accounts for differences in pixel response during 200→50 MP RAW development."))
-                kit.content.addView(kit.sectionDesc("DCG14: 12.5 MP DCG/DSG RAW14 output at 30 fps; automatic exposure is required. Manual ISO/shutter and flash are unavailable in this mode. 50 MP: verified RAW10. 2× / 4×: RAW14 sensor interface, delivered as 10-bit RAW; extra precision is unverified. 200→50 MP: one-shot DNG; the shutter reads the 200 MP sensor mode (about 20 s with camera restarts) and uses rawr same-colour sums + Quad Detail remosaic, saving a 50 MP Bayer CFA DNG. Preview stays at 12.5 MP; burst, HDR and ZSL are unavailable. Camera libraries are hash-checked before every root session; an OTA that changes them disables these modes safely."))
+                kit.content.addView(kit.sectionDesc("DCG14: 12.5 MP DCG/DSG RAW14 output. M, S, P and Night work here (sensor ISO 50–400; 2× DSG and 16:9 up to 800, 4× DSG up to 200; shutter up to 0.4 s); video uses automatic exposure and flash is unavailable. 50 MP: verified RAW10. 2× / 4×: RAW14 sensor interface, delivered as 10-bit RAW; extra precision is unverified. 200→50 MP: one-shot DNG; the shutter reads the 200 MP sensor mode (about 20 s with camera restarts) and uses rawr same-colour sums + Quad Detail remosaic, saving a 50 MP Bayer CFA DNG. Preview stays at 12.5 MP; burst, HDR and ZSL are unavailable. Camera libraries are hash-checked before every root session; an OTA that changes them disables these modes safely."))
             }
         }
         // JPEG XL container options, mirroring darktable's export panel:
@@ -266,7 +221,12 @@ internal class PhotoSettingsTab(
             }
         }
         JpegLookSettingsSection(kit, host, cameraOnly = true).show(jpegQualityIndex)
-        kit.collapseSection("RAW & DNG tools", "RAW & DNG tools", "Develop DNGs")
+        // Everyday first: file format and JPEG look on the page; phone-specific modes
+        // and vendor workarounds on one sub-page, hot pixels on another. Remosaic and full-size RAW: RemosaicSettingsTab.
+        kit.polish()
+        kit.collapseSections("Device-specific RAW", "Phone-specific modes and vendor workarounds",
+            "Redmi Note 15 Pro 5G", "Package spoofing")
+        kit.collapseSections("Hot pixels", "Hot-pixel maps", "Hot pixels")
 
     }
 }

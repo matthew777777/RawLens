@@ -554,14 +554,24 @@ class RawCameraController(
     /** 2x photo binning ([PhotoBinning]) on every still path; read per shutter press. */
     @Volatile var photoBinning: Boolean = PhotoBinning.DEFAULT
 
+    /** One-step HGF-U for this single photo: its developed picture comes from the network's own RGB. */
+    private fun wantsNetworkRgb(): Boolean = activeCaptureFormat.includesJpeg && activeJpegOutputSettings.quadDirect &&
+        !activeJpegOutputSettings.mono.enabled && !activeDenoiseSettings.rawDenoise.active
+
     /**
      * Binning function for this press, or null when off / not Bayer. CFA and
      * white level are frozen now; vendor 4x4 sums carry their level scale.
      */
-    private fun photoBinner(keepOriginal: Boolean = false): ((RawImageView) -> RawImageView?)? {
+    private fun photoBinner(keepOriginal: Boolean = false, singlePhoto: Boolean = false): ((RawImageView) -> RawImageView?)? {
         // Quad crop lens add-on: photos and merges get a remosaiced copy instead (binning would
         // lose the crop's detail). Off for every other lens.
-        QuadCrop.activeOrder.takeIf { it >= 0 }?.let { order -> return { view -> QuadCrop.remosaic(view, order, keepOriginal) } }
+        QuadCrop.activeOrder.takeIf { it >= 0 }?.let { order ->
+            // Merges need Bayer frames: only a single photo keeps Quad for the Quad Bayer DNG.
+            val keepQuad = singlePhoto && QuadCrop.saveQuad
+            val wantRgb = singlePhoto && wantsNetworkRgb()
+            return { view -> QuadCrop.remosaic(view, order, keepOriginal, keepQuad, wantRgb = wantRgb,
+                noiseScale = if (singlePhoto) HgfNoise.level.scale else 1f) }
+        }
         if (!photoBinning) return null
         val c = characteristics ?: return null
         val cfa = photoStream?.colourOrder ?: c.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
@@ -1421,6 +1431,11 @@ class RawCameraController(
         QuadCrop.activeOrder = if (photoControlsBeforeVideo == null &&
             DeviceLensProfiles.quadLens(selectedCameraId, activeSettingsKey()) != null
         ) c.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)?.takeIf { it in 0..3 } ?: 0 else -1
+        quadCheck = if (QuadCrop.activeOrder >= 0 &&
+            DeviceLensProfiles.quadLens(selectedCameraId, activeSettingsKey())?.quadCheck == true) QuadCrop.Check() else null
+        // Only for the Quad crop lens itself: other QuadCrop.remosaic callers (Lapis 50 MP sums) have other levels.
+        QuadCrop.black = if (QuadCrop.activeOrder >= 0) staticBlackLevel(c) else -1f
+        QuadCrop.white = c.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL)?.toFloat() ?: 1023f
         vendorRawReaderActive = vendorReaderSize != null
         rawStillOnlySession = livePhoto != null || rawStillOnly(vendorReaderSize)
         maxResolutionPixelMode = rawStillOnlySession && livePhoto == null && maxResolutionListed(c, vendorReaderSize)
@@ -4091,7 +4106,10 @@ class RawCameraController(
                 val merged = if (m.engine == MfsrEngine.LKR) {
                     val quad = first.quadBayer
                     val order = burst.photo.colourOrder ?: burst.metadata[0].cfaPattern?.ordinal ?: 0
-                    if (quad) for (v in stills) views += QuadCrop.remosaic(v, order) ?: error("Quad remosaic failed")
+                    val levels = burst.metadata[0].normalizationOrNull()
+                    if (quad) for (v in stills) views += QuadCrop.remosaic(v, order,
+                        levelBlack = levels?.blackLevels?.average()?.toFloat() ?: -1f,
+                        levelWhite = levels?.whiteLevel?.toFloat() ?: 0f) ?: error("Quad remosaic failed")
                     // The merge is linear RGB: no Quad mosaic left for the develop / DNG tail.
                     val meta = burst.metadata[0].withoutQuadMosaic()
                     val norm = OfflineBurstMetadata.normalizationFor(meta)
@@ -4568,8 +4586,8 @@ class RawCameraController(
         mergeOrder: List<BufferedRawFrame>
     ) {
         if (frames.size < 2) return
-        // Only plain full-size RAW16 inputs archive faithfully; binned or
-        // remosaiced staged copies and packed planes are skipped.
+        // Bayer inputs archive as the merge reads them: RAW16, packed (unpacked again, same samples) or
+        // binned. A remosaiced Quad copy is not what the sensor saw, so it is skipped.
         if (frames.any { frame ->
             val view = frame.view()
             view.binned || view.quadBayer || view.cfaBlock != 1 ||
@@ -6922,7 +6940,11 @@ class RawCameraController(
                 "50mp","Main camera, 50 megapixel RAW"))
             options.add(at+1,LensOption("0","${mainLabel()} · 200→50 MP",selectedCameraId=="0" && mode==LapisRootProfile.Mode.HEXADECA_200,
                 "200mp","Main camera, 200 megapixel grouped RAW, same-colour sums and rawr Quad Detail remosaic to 50 megapixel Bayer CFA, one shot"))
-            options.add(at+2,LensOption("0","${mainLabel(2f)} · SENSOR",selectedCameraId=="0" && mode==LapisRootProfile.Mode.CROP_2X,
+            options.add(at+2,LensOption("0","${mainLabel(2f)} · 200 MP",selectedCameraId=="0" && mode==LapisRootProfile.Mode.HEXA_2X,
+                "200mp2x","Main camera, 2× from the 200 megapixel readout: centre crop, same-colour sums and Quad Detail remosaic to 12.5 MP Bayer, one shot"))
+            options.add(at+3,LensOption("0","${mainLabel(4f)} · 200 MP",selectedCameraId=="0" && mode==LapisRootProfile.Mode.HEXA_4X,
+                "200mp4x","Main camera, 4× from the 200 megapixel readout: centre crop, full-resolution 4×4 remosaic to 12.5 MP Bayer, one shot"))
+            options.add(at+4,LensOption("0","${mainLabel(2f)} · SENSOR",selectedCameraId=="0" && mode==LapisRootProfile.Mode.CROP_2X,
                 "2x","Main camera, 2× in-sensor crop RAW"))
             options.add(at+3,LensOption("0","${mainLabel(4f)} · SENSOR",selectedCameraId=="0" && mode==LapisRootProfile.Mode.CROP_4X,
                 "4x","Main camera, 4× in-sensor crop RAW"))
@@ -9746,6 +9768,11 @@ class RawCameraController(
         }
     }
 
+    /** Mean static black level (sub-pixel gain flattening of block-CFA copies); -1 when unknown. */
+    private fun staticBlackLevel(c: CameraCharacteristics): Float =
+        c.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)?.let { p ->
+            IntArray(4).also { p.copyTo(it, 0) }.average().toFloat() } ?: -1f
+
     private fun saveRawFrame(image: Image, result: TotalCaptureResult, captureLabel: String?) {
         val photo = photoStream
         if (photo != null || (vivoGateHeld && rawStillOnlySession)) {
@@ -9756,7 +9783,12 @@ class RawCameraController(
             val view = try {
                 FullSizeRaw.copy(image, pixels?.width ?: 0, pixels?.height ?: 0,
                     if (keepQuad) 1 else photo?.block ?: 1, photo?.colourOrder
-                        ?: characteristics?.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT) ?: 0)
+                        ?: characteristics?.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT) ?: 0,
+                    sensorBlock = photo?.block ?: 1,
+                    black = characteristics?.let(::staticBlackLevel) ?: -1f,
+                    white = characteristics?.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL)?.toFloat() ?: 1023f,
+                    wantRgb = fullSizeBurst == null && nativeQuadProbePhoto == null && wantsNetworkRgb(),
+                    noiseScale = if (fullSizeBurst == null) HgfNoise.level.scale else 1f)
                     .let { if (keepQuad) it.copy(quadBayer = true) else it }
             } catch (failure: Throwable) {
                 Log.e(LOG_TAG, "Full-size RAW copy failed", failure)
@@ -9845,7 +9877,7 @@ class RawCameraController(
                 return
             }
         }
-        val binned = photoBinner()?.let { binner ->
+        val binned = photoBinner(singlePhoto = true)?.let { binner ->
             try { binner(RawImageView.of(image)) } catch (failure: Throwable) {
                 Log.w(LOG_TAG, "photo binning failed; saving full size", failure); null
             }

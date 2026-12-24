@@ -67,7 +67,8 @@ internal class JpegLookSettingsSection(
                 .putBoolean(MainActivity.KEY_JPEG_DISPLAY_P3, resolved.displayP3)
                 .putInt(MainActivity.KEY_JPEG_QUALITY, resolved.jpegQuality)
                 .putString(MainActivity.KEY_JPEG_CHROMA_SUBSAMPLING, resolved.chromaSubsampling.name)
-                .putString(MainActivity.KEY_JPEG_DEMOSAIC, resolved.demosaic.name)
+                .putString(JpegDemosaic.PREFERENCE_KEY, resolved.demosaic.name)
+                .putBoolean(MainActivity.KEY_JPEG_QUAD_DIRECT, resolved.quadDirect)
                 .putBoolean(ChromaCleanup.KEY_FALSE_COLOR, resolved.chromaCleanup.falseColorSuppression)
                 .putFloat(ChromaCleanup.KEY_DEFRINGE, resolved.chromaCleanup.defringeStrength)
                 .putFloat(MainActivity.KEY_JPEG_AGX_PURITY, resolved.agxPurityBoost)
@@ -299,7 +300,18 @@ internal class JpegLookSettingsSection(
             } }
         }
         kit.content.addView(demosaicButton)
-        kit.content.addView(kit.sectionDesc("AMaZE (GLES) is the default still demosaic; RCD runs the Vulkan RCD modes and imports the result back. Quad-Bayer always uses AMaZE."))
+        kit.content.addView(kit.sectionDesc("HGF-U is the default for single photos: our own small neural network, with cleaner fine detail and less colour moire. If this phone's GPU cannot run it, AMaZE is used instead. AMaZE is the classic demosaic; RCD runs the Vulkan RCD modes. Quad Bayer photos are first converted to Bayer by the same kind of network, then use the demosaic chosen here."))
+        // The camera has this on Settings → Remosaic; the queues keep their own copy here.
+        if (!cameraOnly) kit.content.addView(SettingsSwitch(activity).apply {
+            text = "Quad and 200 MP: HGF-U in one step"
+            isChecked = currentJpegSettings.quadDirect
+            setOnCheckedChangeListener { _, checked ->
+                if (applyJpegOutputSettings(currentJpegSettings.copy(quadDirect = checked)))
+                    host.setStatus("QUAD ONE STEP • ${if (checked) "ON" else "OFF"}")
+                else isChecked = !checked
+            }
+        })
+        if (!cameraOnly) kit.content.addView(kit.sectionDesc("Test version. Single Quad Bayer and 200 MP photos go straight from the sensor to the colour picture with our own network, instead of Bayer first and the demosaic above second. DNGs and merged photos keep the Bayer route, and so do photos with RAW denoise or B&W on."))
         val falseColorButton = Button(activity).apply {
             fun refresh() {
                 text = "False-color suppression: ${if (currentJpegSettings.chromaCleanup.falseColorSuppression) "ON" else "OFF"}"
@@ -779,6 +791,7 @@ internal class JpegLookSettingsSection(
                     shadowLift = currentJpegSettings.shadowLift,
                     highlightRecovery = currentJpegSettings.highlightRecovery,
                     demosaic = currentJpegSettings.demosaic,
+                    quadDirect = currentJpegSettings.quadDirect,
                     chromaCleanup = currentJpegSettings.chromaCleanup,
                     toneLook = currentJpegSettings.toneLook,
                     photoLut = currentJpegSettings.photoLut

@@ -1,0 +1,51 @@
+#version 460
+// SPDX-License-Identifier: Apache-2.0
+// Network RGB (balanced, linear) -> Bayer codes. HALF = 0: full resolution. Photosites that already carry
+// the wanted colour take the network's value too (less noise, no dots); clipped ones stay clipped. HALF = 1: 2x2 area mean in RGB, then Bayer at half size.
+// With pc.rgbOn also the network's whole RGB (one-step development): sqrt-coded 11/11/10 bits, R lowest.
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+layout(local_size_x=8, local_size_y=8) in;
+layout(constant_id=0) const int BLK=2;
+layout(constant_id=1) const int HALF=0;
+layout(binding=0) uniform highp usampler2D raw;
+layout(binding=1) uniform highp sampler2D rgb;
+layout(binding=2) writeonly buffer O { uint o[]; };  // two u16 codes per word, `size` output pixels
+layout(binding=3) writeonly buffer C { uint colour[]; };
+layout(push_constant) uniform P { ivec2 size; ivec2 halo; float black; float range; float outBlack; float outRange; int off; int bayer; int rgbOn; float rgbScale; vec4 g; } pc;
+// off: canonical (RGGB block) offset y*16+x of raw(0,0). bayer: y*2+x offset of output pixel (0,0) on RGGB.
+int blockColour(ivec2 p){ ivec2 b=((p+ivec2(pc.off&15,pc.off>>4))/BLK)&1; return b.x+b.y; }
+int bayerColour(ivec2 p){ ivec2 b=(p+ivec2(pc.bayer&1,pc.bayer>>1))&1; return b.x+b.y; }
+// A missing colour next to clipped photosites of that colour is clipped too, never a value just below white.
+bool clipped(ivec2 p, int c){
+ uint white=uint(pc.black+pc.range-1.0+0.5); uint low=0xffffffffu; ivec2 hi=textureSize(raw,0)-1;
+ for(int y=-BLK;y<=BLK;y++) for(int x=-BLK;x<=BLK;x++){ ivec2 q=p+ivec2(x,y);
+  if(any(lessThan(q,ivec2(0)))||any(greaterThan(q,hi))||blockColour(q)!=c) continue; low=min(low,texelFetch(raw,q,0).r); }
+ return low!=0xffffffffu && low>=white;
+}
+uint code(ivec2 p){
+ if(any(greaterThanEqual(p,pc.size))) return 0u;
+ int c=bayerColour(p); float v; ivec2 q;
+ if(HALF==1){ q=pc.halo+2*p;
+  v=.25*(texelFetch(rgb,q,0)[c]+texelFetch(rgb,q+ivec2(1,0),0)[c]+texelFetch(rgb,q+ivec2(0,1),0)[c]+texelFetch(rgb,q+ivec2(1),0)[c])/pc.g[c];
+ } else { q=pc.halo+p;
+  if(blockColour(q)==c && float(texelFetch(raw,q,0).r)>=pc.black+pc.range-.5) return uint(pc.outBlack+pc.outRange+.5);
+  v=texelFetch(rgb,q,0)[c]/pc.g[c];
+ }
+ if(v>.9 && (v>=1. || clipped(q,c))) v=1.;
+ return uint(clamp(v*pc.outRange+pc.outBlack+.5,0.,65535.));
+}
+uint colourWord(ivec2 p){
+ if(any(greaterThanEqual(p,pc.size))) return 0u;
+ ivec2 q=pc.halo+(HALF==1?2*p:p); vec3 v=texelFetch(rgb,q,0).rgb;
+ if(HALF==1) v=.25*(v+texelFetch(rgb,q+ivec2(1,0),0).rgb+texelFetch(rgb,q+ivec2(0,1),0).rgb+texelFetch(rgb,q+ivec2(1),0).rgb);
+ v/=pc.g.rgb;
+ for(int c=0;c<3;c++) if(v[c]>.9 && (v[c]>=1. || clipped(q,c))) v[c]=1.;
+ uvec3 u=uvec3(sqrt(clamp(v*pc.rgbScale,0.,1.))*vec3(2047.,2047.,1023.)+.5);
+ return u.r|(u.g<<11)|(u.b<<22);
+}
+void main(){
+ ivec2 w=ivec2(gl_GlobalInvocationID.xy); int stride=(pc.size.x+1)/2;
+ if(w.x>=stride||w.y>=pc.size.y) return;
+ ivec2 p=ivec2(2*w.x,w.y); o[w.y*stride+w.x]=code(p)|(code(p+ivec2(1,0))<<16);
+ if(pc.rgbOn!=0){ int k=2*(w.y*stride+w.x); colour[k]=colourWord(p); colour[k+1]=colourWord(p+ivec2(1,0)); }
+}

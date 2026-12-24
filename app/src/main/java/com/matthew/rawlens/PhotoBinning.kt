@@ -54,6 +54,7 @@ internal object PhotoBinning {
         library
         view.buffer?.let(::nativeFree)
         view.original?.let(::nativeFree)
+        view.networkRgb?.let(::nativeFree)
     }
 
     /** One malloc'd direct buffer of this library family (free()). */

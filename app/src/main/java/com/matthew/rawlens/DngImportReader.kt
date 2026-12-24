@@ -120,7 +120,7 @@ internal object DngImportReader {
         fun buffer(bytes: ByteArray)=ByteBuffer.wrap(bytes).order(order)
         fun u32(b: ByteBuffer,offset: Int)=b.getInt(offset).toLong() and 0xffffffffL
         val head=buffer(header);require((head.getShort(2).toInt() and 65535)==42) { "BigTIFF DNGs are not supported" }
-        val wanted=setOf(254,256,257,258,259,262,274,277,284,330,33421,33422,339,50706,
+        val wanted=setOf(33434,33437,34855,254,256,257,258,259,262,274,277,284,330,33421,33422,339,50706,
             50710,50711,50712,50713,50714,50715,50716,50717,50719,50720,50721,50722,50723,50724,
             50727,50728,50730,50778,50779,50829,50964,50965,51008,51009)
         val candidates=mutableListOf<Map<Int,DoubleArray>>();val visited=mutableSetOf<Long>()
