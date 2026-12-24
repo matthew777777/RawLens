@@ -82,7 +82,7 @@ internal object XiaomiUltraRaw50 {
         }
         return sizes.filter { it.width > 0 && it.height > 0 && it.width.toLong() * it.height in 47_000_000L..52_000_000L }
             .maxByOrNull { it.width.toLong() * it.height }
-            // The Ultra accepts this reader even where no table lists it (PlainCamX field report).
+            // The Ultra accepts this reader even where no table lists it (field report).
             // POCO F7: cam0's sensor-mode table lists 8192x6144 (modes 0/1) but its 8 MP ultra-wide
             // does not, so there the fallback is a table-listed >= 30 MP mode only — the ultra-wide
             // keeps its normal session.

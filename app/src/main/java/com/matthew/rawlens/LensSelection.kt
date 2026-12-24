@@ -114,7 +114,13 @@ internal fun MainActivity.showLensDiscovery(firstRun: Boolean, retestAf: Boolean
 
 /** Settings → Lenses → Load device profile: pick, confirm, apply, reopen the camera. */
 internal fun MainActivity.pickDeviceLensProfile(onApplied: () -> Unit) {
-    val profiles = DeviceLensProfiles.matching()
+    // Only the routes this phone lists to the app; the card's own text keeps the full profile.
+    val profiles = DeviceLensProfiles.matching().map { profile ->
+        DeviceLensProfiles.resolve(profile) { DeviceLensProfiles.routeListed(this, it) }.also { resolved ->
+            Log.i("RawLensDiscovery", "Device profile ${profile.id}: " +
+                resolved.lenses.joinToString { "${it.name}=${it.cameraId}" })
+        }
+    }
     if (profiles.isEmpty()) return
     fun confirm(profile: DeviceLensProfiles.Profile) {
         RawLensDialogBuilder(this)
@@ -264,22 +270,23 @@ internal fun MainActivity.showLensSelection(lenses: List<DiscoveredLens>, firstR
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(8) }
         }
-        profileCard.addView(TextView(this).apply {
-            text = if (matchingProfiles.size == 1) "Recommended for this phone: ${matchingProfiles[0].name}"
-                else "Device profiles for this phone"
-            setTextColor(getColor(R.color.text_primary))
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
-        })
-        profileCard.addView(TextView(this).apply {
-            text = matchingProfiles.joinToString("\n") { profile ->
-                "${profile.lenses.joinToString(" · ") { it.name }} — one tap sets up these lenses " +
-                    "(names, RAW sizes/formats, vendor keys)."
-            }
-            setTextColor(getColor(R.color.text_secondary))
-            textSize = 12f
-            setPadding(0, dp(2), 0, dp(8))
-        })
+        setTextColor(getColor(R.color.text_primary))
+        textSize = 14f
+        typeface = Typeface.DEFAULT_BOLD
+    })
+    profileCard.addView(TextView(this).apply {
+        text = if (matchingProfiles.isEmpty())
+            "No built-in profile for this phone yet. Import a profiles ZIP shared from the same " +
+                "phone model, or export yours to share."
+        else matchingProfiles.joinToString("\n") { profile ->
+            "${profile.lenses.joinToString(" · ") { it.name }} — one tap sets up these lenses " +
+                "(names, RAW sizes/formats, vendor keys)."
+        }
+        setTextColor(getColor(R.color.text_secondary))
+        textSize = 12f
+        setPadding(0, dp(2), 0, dp(8))
+    })
+    if (matchingProfiles.isNotEmpty()) {
         profileCard.addView(Button(this).apply {
             text = if (matchingProfiles.size == 1) "Load ${matchingProfiles[0].name} profile"
                 else "Load device profile"

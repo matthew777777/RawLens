@@ -8,7 +8,9 @@ package com.matthew.rawlens
 
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.params.ColorSpaceTransform
 import android.util.Log
+import android.util.Rational
 import java.util.WeakHashMap
 import kotlin.math.abs
 import kotlin.math.max
@@ -56,6 +58,39 @@ internal object CameraColorRepair {
 
     fun of(chars: CameraCharacteristics): StaticColor = synchronized(cache) {
         cache.getOrPut(chars) { resolve(chars) }
+    }
+
+    /** The same set as Camera2 transforms, for code that writes or reads those. */
+    class Transforms(
+        val colorMatrix1: ColorSpaceTransform?,
+        val colorMatrix2: ColorSpaceTransform?,
+        val calibration1: ColorSpaceTransform?,
+        val calibration2: ColorSpaceTransform?,
+        val forwardMatrix1: ColorSpaceTransform?,
+        val forwardMatrix2: ColorSpaceTransform?,
+        val illuminant1: Int?,
+        val illuminant2: Int?,
+    )
+
+    /** Cameras without a placeholder get exactly what the HAL reports, fractions included. */
+    fun transforms(c: CameraCharacteristics): Transforms {
+        val s = runCatching { if (raw(c).hasPlaceholder) of(c) else null }.getOrNull()
+            ?: return Transforms(
+                c.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1),
+                c.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM2),
+                c.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM1),
+                c.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM2),
+                c.get(CameraCharacteristics.SENSOR_FORWARD_MATRIX1),
+                c.get(CameraCharacteristics.SENSOR_FORWARD_MATRIX2),
+                c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1),
+                c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2)?.toInt())
+        return Transforms(transform(s.colorMatrix1), transform(s.colorMatrix2), transform(s.calibration1),
+            transform(s.calibration2), transform(s.forwardMatrix1), transform(s.forwardMatrix2),
+            s.illuminant1, s.illuminant2)
+    }
+
+    private fun transform(v: ImmutableDoubleValues?): ColorSpaceTransform? = rowMajor(v)?.let { m ->
+        ColorSpaceTransform(Array(9) { Rational(Math.round(m[it] * 1_000_000).toInt(), 1_000_000) })
     }
 
     private fun raw(c: CameraCharacteristics) = StaticColor(

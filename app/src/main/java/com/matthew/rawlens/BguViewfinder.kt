@@ -1820,6 +1820,7 @@ class BguViewfinder @JvmOverloads constructor(
         }
         val core = egl ?: return
         val slice = gl ?: return
+        slice.lensDistortion = lensDistortion
         // CPU-fallback jobs carry their guide as bytes: capture the slot's
         // buffer (duplicate: the offer thread owns the original's position)
         // and skip the EGL-image import entirely. A stalled render may find

@@ -8,7 +8,10 @@ import org.junit.Test
 class DeviceLensProfilesTest {
     @Test fun matchesByModelOnly() {
         assertEquals(listOf("vivo_x300_ultra"), DeviceLensProfiles.matching("V2562").map { it.id })
-        assertEquals(listOf("oppo_x9u_standard"), DeviceLensProfiles.matching(" CPH2841 ").map { it.id })
+        assertEquals(listOf("oppo_x9u_standard", "oppo_x9u_no_ois"), DeviceLensProfiles.matching(" CPH2841 ").map { it.id })
+        listOf("PKJ110", "PKU110").forEach { model ->
+            assertEquals(model, listOf("oppo_x8u"), DeviceLensProfiles.matching(model).map { it.id })
+        }
         assertTrue(DeviceLensProfiles.matching("Pixel 9").isEmpty())
     }
 
@@ -64,7 +67,6 @@ class DeviceLensProfilesTest {
         assertTrue(photos.values.all { it.separateSession && it.sessionKeyNames.isEmpty() })
         assertTrue(DeviceLensProfiles.templateOis("V2454DA") && DeviceLensProfiles.previewIntent("V2454DA"))
         assertFalse(DeviceLensProfiles.templateOis("CPH2841"))
-        assertFalse(DeviceLensProfiles.matching("SM-S948B").single().lenses.any { it.photo?.live == true })
     }
 
     @Test fun s26UltraFullSizeLensesUseTheirOwnPhotoSession() {
@@ -75,15 +77,62 @@ class DeviceLensProfilesTest {
         assertNull(DeviceLensProfiles.photoLens("20/58", "20/58", null, model))
         val main = DeviceLensProfiles.photoLens("0", "${prefix}H1x", null, model)!!.photo!!
         assertTrue(main.separateSession && main.preview != null)
-        // streamType is a request key only; the viewfinder session gets none of them.
+        // Live first; the separate session is what a refusal falls back to. Its keys select the sensor mode.
+        assertTrue(main.live && main.liveKeys && main.holdFocus)
+        assertEquals(7, main.liveProfile().entries.size)
+        main.liveProfile().validate()
+        // streamType is a request key only; the 12 MP viewfinder session gets none of them.
         assertEquals(3, main.scoped(VendorKeyScope.SESSION).entries.size)
         assertEquals(4, main.scoped(VendorKeyScope.REQUEST).entries.size)
         assertTrue(main.profile().entries.isEmpty())
-        assertEquals(1920, DeviceLensProfiles.companion("20/58", model)?.width)
-        assertNull(DeviceLensProfiles.companion("0", model))
-        assertNull(DeviceLensProfiles.companion("20/58", "Pixel 9"))
+        assertEquals(1920, DeviceLensProfiles.companion("20/58", "20/58", model)?.width)
+        assertEquals(1920, DeviceLensProfiles.companion("20/58", "${prefix}H0.6", model)?.width)
+        assertNull(DeviceLensProfiles.companion("0", "0", model))
+        assertNull(DeviceLensProfiles.companion("20/58", "20/58", "Pixel 9"))
         // A quarter-full buffer is checked on the copy: the size must survive the crop.
         assertEquals(8160 to 6120, FullSizeRaw.cropSize(8160, 6120, 4080, 3060))
+    }
+
+    @Test fun s26UltraKeepsAllLensesWhenItsHiddenCamerasAreNotListed() {
+        // SM-S948B log 2026-12-21: only 1x and H1x were left of the profile.
+        val listed = setOf("0", "1", "2", "3", "5", "6", "7", "0/2", "0/5", "0/6", "0/7")
+        val model = "SM-S948B"
+        val profile = DeviceLensProfiles.matching(model, null).single()
+        assertEquals(profile, DeviceLensProfiles.resolve(profile) { true })
+        val resolved = DeviceLensProfiles.resolve(profile) { it in listed }
+        assertEquals(mapOf("0.6x" to "0/2", "1x" to "0", "3x" to "0/6", "5x" to "0/7", "H0.6" to "0/2", "H1x" to "0",
+            "H5x" to "0/7"), resolved.lenses.associate { it.name to it.cameraId })
+        // Loaded settings keys must lead back to the same lens.
+        DeviceLensProfiles.plan(resolved).forEach { (lens, key) ->
+            val found = DeviceLensProfiles.photoLens(lens.cameraId, key, null, model, null)
+            assertEquals(lens.name.takeIf { lens.photo != null }, found?.name)
+        }
+        assertNull(DeviceLensProfiles.companion("0/2", "0/2", model))
+        val without7 = DeviceLensProfiles.resolve(profile) { it in listed && it != "0/7" }
+        assertEquals(listOf("0.6x", "1x", "3x", "H0.6", "H1x"), without7.lenses.map { it.name })
+    }
+
+    @Test fun everyGalaxyProfileIsConsistent() {
+        val galaxies = DeviceLensProfiles.all.filter { it.id.startsWith("samsung_") }
+        assertEquals(9, galaxies.size)
+        val models = galaxies.flatMap { it.models }
+        assertEquals("a model in two profiles", models.size, models.toSet().size)
+        assertEquals("samsung_s_fold_50mp", DeviceLensProfiles.matching("SM-S9210", null).single().id)
+        assertEquals("samsung_s25_ultra", DeviceLensProfiles.matching("SM-S938U1", null).single().id)
+        galaxies.forEach { profile ->
+            val model = profile.models.first()
+            assertEquals(profile.id, profile.lenses.size, profile.lenses.map { it.name }.toSet().size)
+            DeviceLensProfiles.plan(profile).forEach { (lens, key) ->
+                assertEquals("${profile.id} ${lens.name}", lens.name.takeIf { lens.photo != null },
+                    DeviceLensProfiles.photoLens(lens.cameraId, key, null, model, null)?.name)
+                lens.photo?.let { it.profile().validate(); it.liveProfile().validate(); assertTrue(it.logicalKeys) }
+            }
+        }
+        // The app's default main route on Galaxy phones stays a plain 12 MP lens.
+        assertNull(DeviceLensProfiles.photoLens("0/5", "0/5", null, "SM-S928B", null))
+        val inSession = DeviceLensProfiles.matching("SM-S938B", null).single().lenses.first { it.name == "H1x" }.photo!!
+        assertFalse(inSession.separateSession || inSession.live)
+        assertEquals(4, inSession.profile().entries.size)
     }
 
     @Test fun fullSizeCropDropsTheBuffersPadding() {
@@ -202,6 +251,7 @@ class DeviceLensProfilesTest {
             Triple("25128PNA1G", "nezha", "xiaomi_17_ultra"),
             Triple("25010PN30G", "xuanyuan", "xiaomi_15_ultra"),
             Triple("24129PN74G", "dada", "xiaomi_15"),
+            Triple("24030PN60G", "aurora", "xiaomi_14_ultra"),
         )) {
             val profile = DeviceLensProfiles.matching(model, device).single()
             assertEquals(id, profile.id)
@@ -218,6 +268,29 @@ class DeviceLensProfilesTest {
         assertEquals(4, tele?.photo?.block)
         assertEquals("F1x", DeviceLensProfiles.photoLens("2", VirtualLens.settingsKeyOf("dp_oppo_x9u_standard_F1x"),
             null, "CPH2841")?.name)
+    }
+
+    @Test fun xiaomi14UltraModesGoThroughCamera0AndPhotosOpenTheSensorDirectly() {
+        val lenses = DeviceLensProfiles.matching("24030PN60G", "aurora").single().lenses
+        fun mode(l: DeviceLensProfiles.Lens) = l.entries.firstOrNull { it.name == VendorSensorModePolicy.CURRENT_MODE }?.value
+        assertEquals(mapOf("1xD" to "7", "1xD+" to "23", "2x" to "6"),
+            lenses.filter { mode(it) != null }.associate { it.name to mode(it) })
+        assertTrue(lenses.filter { mode(it) != null }.all { it.cameraId == "0" })
+        val full = lenses.filter { it.photo != null }
+        assertEquals(setOf("2", "3", "4", "5"), full.map { it.cameraId }.toSet())
+        // No repeating stream in the 50 MP session: it kills this HAL.
+        assertTrue(full.all { it.photo!!.separateSession && it.photo!!.preview == null && it.photo!!.vendorUsage })
+        // The plain lenses keep their own settings: no vendor keys, no photo stream.
+        assertTrue(listOf("0.5x", "1x", "3.2x", "5x").all { n -> lenses.first { it.name == n }.let { it.photo == null && it.entries.isEmpty() } })
+    }
+
+    @Test fun cropPixelsAreDecidedByThreeEqualReadings() {
+        val quad = QuadCrop.Check()
+        assertFalse(quad.due(10))
+        assertTrue(quad.due(30))
+        assertEquals(listOf(null, null, null, null, true), listOf(1, 2, 0, 2, 2).map(quad::add))
+        val bayer = QuadCrop.Check()
+        assertEquals(listOf(null, null, false), listOf(1, 1, 1).map(bayer::add))
     }
 
     @Test fun oppoX7UltraFullSizeStillsAreQuadInTheirOwnVendorSession() {
@@ -251,5 +324,47 @@ class DeviceLensProfilesTest {
         val x9 = DeviceLensProfiles.all.first { it.id == "oppo_x9u_standard" }.lenses
         x9.filter { it.name.startsWith("H") }.forEach { assertEquals(it.name, 0x8009, it.operatingMode) }
         assertEquals(1023.0, x9.first { it.name == "H3x" }.white!!, 0.0)
+    }
+
+    @Test fun oppoX9UltraMainOnLogicalCameraKeepsCropsAndOisOffProfileStaysPlain() {
+        val standard = DeviceLensProfiles.plan(DeviceLensProfiles.all.first { it.id == "oppo_x9u_standard" })
+        val keys = standard.associate { (lens, key) -> lens.name to key }
+        assertEquals("2", keys["1x"])
+        assertEquals("0", keys["1x L"])
+        val crop = VirtualLens.settingsKeyOf("dp_oppo_x9u_standard_2x")
+        assertEquals(crop, keys["2x"])
+        assertEquals("2x", DeviceLensProfiles.quadLens("2", crop, "CPH2841")?.name)
+
+        val plain = DeviceLensProfiles.plan(DeviceLensProfiles.all.first { it.id == "oppo_x9u_no_ois" })
+        assertEquals(listOf("3", "2", "4", "5"), plain.map { it.second })
+        plain.forEach { (lens, key) ->
+            assertEquals(lens.name, null, DeviceLensProfiles.quadLens(lens.cameraId, key, "CPH2841"))
+            assertEquals(lens.name, null, DeviceLensProfiles.photoLens(lens.cameraId, key, null, "CPH2841"))
+            assertEquals(lens.name, if (lens.name == "0.6x") emptyList() else listOf("0"), lens.entries.map { it.value })
+            lens.entries.forEach { it.validate() }
+        }
+    }
+
+    @Test fun onlyTheFindX9UltraDevelopsProgramAtHalfTheMeter() {
+        for (model in listOf("CPH2841", "PMA110", "PMA120"))
+            assertEquals(model, 0.5f, DeviceLensProfiles.programMeterStrength(model), 0f)
+        for (model in listOf("V2454DA", "PKJ110", "PHY110", "SM-S948B", "unknown", null))
+            assertEquals("$model", 1f, DeviceLensProfiles.programMeterStrength(model), 0f)
+    }
+
+    @Test fun oppoX9UltraProgramExposureMatchesTheLenses() {
+        for (id in listOf("oppo_x9u_standard", "oppo_x9u_no_ois")) {
+            val lenses = DeviceLensProfiles.all.first { it.id == id }.lenses
+            lenses.forEach {
+                val program = it.program!!.validated()
+                assertEquals(it.name, if (it.cameraId in setOf("3", "5")) -0.20f else -0.55f, program.evBias, 0f)
+                assertEquals(it.name, program, ProgramAeProfile.fromJson(program.toJson()))
+            }
+            assertEquals(listOf("0.6x", "1x", "3x", "10x"),
+                lenses.filter { it.program!!.shutterMaxNanos == 66_666_666L }.map { it.name.removeSuffix(" S") })
+        }
+        assertTrue(DeviceLensProfiles.seedsProgram(null))
+        assertTrue(DeviceLensProfiles.seedsProgram(ProgramAeProfile.NEW_LENS))
+        assertTrue(!DeviceLensProfiles.seedsProgram(ProgramAeProfile.NEW_LENS.copy(evBias = 0.3f)))
     }
 }

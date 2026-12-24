@@ -58,7 +58,8 @@ internal class CameraResultDiagnostics(private val route: String, private val pi
         // Read only advertised result keys, retaining vendor identity and native type.
         // Missing keys are explicitly unavailable, never interpreted as mode 0.
         val names = setOf("org.codeaurora.qcamera3.sensor_meta_data.current_mode", "vivo.control.forceSensorMode")
-        val keys = result.keys.filter { it.name in names }
+        // Listing the keys reads every value and throws an Error on a broken one (vivo X200 Ultra, 120 fps mode).
+        val keys = runCatching { result.keys }.getOrDefault(emptyList()).filter { it.name in names }
         @Suppress("UNCHECKED_CAST")
         fun returned(key: CaptureResult.Key<*>): String = runCatching {
             render(result.get(key as CaptureResult.Key<Any>))
@@ -83,7 +84,7 @@ internal class CameraResultDiagnostics(private val route: String, private val pi
         fps?.let { measured ->
             Log.i("RawLensCamera", "SENSOR_FPS route=$route pipeline=$pipeline measured=${"%.2f".format(java.util.Locale.US, measured)} " +
                 "requestedRange=${request.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE)} " +
-                "returnedRange=${result.get(CaptureResult.CONTROL_AE_TARGET_FPS_RANGE)} " +
+                "returnedRange=${runCatching { result.get(CaptureResult.CONTROL_AE_TARGET_FPS_RANGE) }.getOrNull()} " +
                 "frameDurationNs=${result.get(CaptureResult.SENSOR_FRAME_DURATION)} exposureNs=${result.get(CaptureResult.SENSOR_EXPOSURE_TIME)}")
         }
     }

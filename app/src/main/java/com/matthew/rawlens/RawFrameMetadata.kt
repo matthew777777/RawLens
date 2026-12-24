@@ -138,7 +138,9 @@ data class RawFrameMetadata(
     /** Paired physical capture calibration, in pre-correction active-array coordinates. */
     val lensIntrinsics: ImmutableFloatValues? = null,
     /** Camera2 LENS_DISTORTION (k1,k2,k3,p1,p2), never the deprecated radialDistortion. */
-    val lensDistortion: ImmutableFloatValues? = null
+    val lensDistortion: ImmutableFloatValues? = null,
+    /** Crop mode factor carried with the frame (paths without live capture metadata); 0 = look it up ([OutputCrop]). */
+    val outputCrop: Float = 0f
 ) {
     /**
      * This frame's metadata for a merge whose output is linear RGB: no Quad mosaic is left, so the flag and the

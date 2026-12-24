@@ -223,6 +223,7 @@ internal object RawExposureAssistSampler {
         }
         val spot = if (!settings.spotMeter || settings.meterMode != RawExposureMeterMode.SPOT) null else {
             val point = sensorPoint(focus?.first ?: 0.5f, focus?.second ?: 0.5f, rotation, mirrored)
+                .let { (u, v) -> VfLensWarp.toSource(u, v) }
             val half = (width * MagicLanternRawExposure.SPOT_HALF_WIDTH).roundToInt().coerceAtLeast(1)
             val cx = (point.first.coerceIn(0f, 1f) * (width - 1)).roundToInt()
             val cy = (point.second.coerceIn(0f, 1f) * (height - 1)).roundToInt()
