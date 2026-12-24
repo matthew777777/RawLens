@@ -173,12 +173,19 @@ internal fun MainActivity.showMergeSettings(p: SettingsPage) {
         buildMfsrLab(p, mfsrLabBox)
         content.addView(sectionTitle("LK-R"))
         content.addView(sectionDesc(
-            "RawLens adaptation of Lucas–Kanade Reloaded (Lecouat et al., 2021). " +
-                "RawLens improvements: DSLR look, motion and water rejection, local motion, " +
-                "shadow cleanup. Own quick tile; same shutter, ZSL and save path as MFSR.\n\n" +
-                "Learned parts are always on, nothing to set: the AI denoiser inside the merge, learned " +
-                "motion rejection and learned alignment. They run on the NPU when the phone has one " +
-                "(Snapdragon after a one-time Wi-Fi download), otherwise on the GPU."
+            "How the burst of every shot is merged before stitching. HDR+ is faster. MFSR v2 is slower. " +
+                "The DNG keeps the full size; a very large JPEG or JPEG XL is made smaller to fit the memory."
+        ))
+        content.addView(settingsCheck("Keep panorama bursts", lensPreferences().getBoolean(PanoramaEngine.PREF_KEEP, false)).apply {
+            setOnCheckedChangeListener { _, checked -> lensPreferences().edit().putBoolean(PanoramaEngine.PREF_KEEP, checked).apply() }
+        })
+        content.addView(sectionDesc("Off (default): the RAW bursts are deleted once the panorama is saved. They stay when it fails."))
+        content.addView(sectionTitle("LK-R Lite v2"))
+        content.addView(sectionDesc(
+            "RawLens adaptation of Lucas–Kanade Reloaded (Lecouat et al., 2021), at 1x and 2x. " +
+                "A learned demosaic starts the picture, then every frame is checked against it: " +
+                "moving things drop out, fine still detail stays. Noise removal follows the noise measured in each burst. " +
+                "Own quick tile (LK-R v2); same shutter, ZSL and save path as MFSR v2."
         ))
         val labPrefs = LkrTuning.prefs(this)
         val labBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }

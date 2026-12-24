@@ -91,7 +91,6 @@ internal class JpegLookSettingsSection(
                 .putBoolean(MainActivity.KEY_JPEG_HL_RECONSTRUCTION, resolved.hlReconstruction)
                 .putBoolean(HighlightReconstructionDefaults.APPLIED, true)
                 .also { resolved.toneLook.save(it) }
-                .also { resolved.portrait.save(it) }
                 .apply()
             host.onMonoChanged(resolved.mono)
             return true
@@ -117,46 +116,6 @@ internal class JpegLookSettingsSection(
                         mono = currentJpegSettings.mono.copy(keepColorDng = checked)))) isChecked = !checked
             }
         })
-        if (PortraitSettings.AVAILABLE) {
-            kit.content.addView(kit.sectionTitle("Portrait"))
-            kit.content.addView(SettingsSwitch(activity).apply {
-                text = "Portrait background blur"
-                isChecked = currentJpegSettings.portrait.enabled
-                isEnabled = PortraitNetsHolder.available(activity)
-                setOnCheckedChangeListener { _, checked ->
-                    if (!applyJpegOutputSettings(currentJpegSettings.copy(
-                            portrait = currentJpegSettings.portrait.copy(enabled = checked)))) isChecked = !checked
-                }
-            })
-            kit.content.addView(Button(activity).apply {
-                fun refresh() { text = "Portrait aperture: ${PortraitSettings.label(currentJpegSettings.portrait.fNumber)}" }
-                refresh()
-                setOnClickListener {
-                    kit.choose("Portrait aperture", PortraitSettings.F_STOPS.toList(),
-                        PortraitSettings.F_STOPS.minByOrNull { kotlin.math.abs(it - currentJpegSettings.portrait.fNumber) }!!,
-                        { PortraitSettings.label(it) }) { next ->
-                        if (applyJpegOutputSettings(currentJpegSettings.copy(
-                                portrait = currentJpegSettings.portrait.copy(fNumber = next)))) refresh()
-                    }
-                }
-            })
-            kit.content.addView(Button(activity).apply {
-                val levels = listOf(0f, 0.25f, 0.5f, 0.75f, 1f)
-                fun refresh() { text = "Cat's-eye bokeh: ${(currentJpegSettings.portrait.catEye * 100).toInt()} %" }
-                refresh()
-                setOnClickListener {
-                    kit.choose("Cat's-eye bokeh", levels,
-                        levels.minByOrNull { kotlin.math.abs(it - currentJpegSettings.portrait.catEye) }!!,
-                        { "${(it * 100).toInt()} %" }) { next ->
-                        if (applyJpegOutputSettings(currentJpegSettings.copy(
-                                portrait = currentJpegSettings.portrait.copy(catEye = next)))) refresh()
-                    }
-                }
-            })
-            kit.content.addView(kit.sectionDesc(if (PortraitNetsHolder.available(activity))
-                "DSLR-style background blur on the JPEG (single frame and HDR+). An on-device depth network (MiDaS, NPU) plus a person cutout put the subject on the focal plane; the blur is a layered lens render in scene-linear light, so highlights become bright bokeh discs. Aperture is the look of an 85 mm full-frame lens at portrait distance. DNG stays untouched."
-            else "Not available in this build (no on-device network runtime)."))
-        }
         }
         kit.content.addView(kit.sectionTitle("Light & color"))
         kit.content.addView(Button(activity).apply {

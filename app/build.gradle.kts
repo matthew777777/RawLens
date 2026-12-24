@@ -293,24 +293,14 @@ android {
             }
         }
     }
-    // GitHub build = LiteRT 2.x (LK-R in-loop UNet on the NPU, 2026-12-05; -PlitertOld = 1.4.2): no NnApiDelegate,
-    // so the (hidden) portrait nets use the stub.
-    val litert2 = !project.hasProperty("litertOld")
-    // src/githubqnn: Hexagon runtime downloader (QnnRuntime, GitHub only; F-Droid never compiles it).
-    sourceSets.getByName("github").apply {
-        val dirs = if (litert2) listOf("src/fdroid/java", "src/githubqnn/java") else listOf("src/github/java", "src/githubqnn/java")
-        java.setSrcDirs(dirs); kotlin.setSrcDirs(dirs)
-    }
-    // LiteRT dispatch libraries are dlopen'ed from a directory (lkrl_unet.cpp): extract native libraries.
-    if (litert2) packaging.jniLibs.useLegacyPackaging = true
+    // No on-device network runtime in either flavour: the merges run on Vulkan.
+    // The root camera helper gets nativeLibraryDir on its command line (LapisRootSession): extract native libraries.
+    packaging.jniLibs.useLegacyPackaging = true
+    // Networks of the desktop sr-pipeline tool; the app uses that module only for native buffers and DNG I/O.
+    packaging.resources.excludes += setOf("alignnet_*.bin", "kernelnet_*.bin")
 
     buildFeatures {
         buildConfig = true
-    }
-
-    // Portrait networks are memory-mapped straight from the APK.
-    androidResources {
-        noCompress += "tflite"
     }
 
     // Per-ABI APK splits plus a universal APK. Devices download/install
@@ -421,6 +411,8 @@ android {
                 manifestPlaceholders["appLabel"] = "RawLens Portrait"
             }
             if (project.hasProperty("vfCheck")) applicationIdSuffix = ".vfcheck"
+            // Large-screen rotation check (targetSdk 37 ignores the portrait lock at sw600dp+).
+            if (project.hasProperty("rotCheck")) applicationIdSuffix = ".rotcheck"
             // Isolated CRAW recording/VF cadence takes (CrawViewfinderTakeDeviceTest):
             // installs cannot replace the user's normal camera application.
             if (project.hasProperty("crawCheck")) applicationIdSuffix = ".crawcheck"
@@ -628,24 +620,6 @@ dependencies {
     // Installs the Baseline Profile (src/main/baseline-prof.txt) at
     // first launch so startup code is AOT-compiled instead of JIT'd.
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
-    // Portrait depth/person networks (LiteRT + NNAPI). github only: F-Droid
-    // builds native code from source, so its PortraitNetsFactory is a stub.
-    // -PlitertNpu (research, lkrcheck only): LiteRT 2.x CompiledModel + MediaTek NeuroPilot dispatch for
-    // LiteRtNpuDeviceTest. 2.x keeps the Interpreter API PortraitNetsFactory uses. Never in release builds.
-    // LiteRT 2.x pulls Google Play delivery / Play services libraries (AI packs: proprietary, unused here; the
-    // GitHub app code is the F-Droid code): kept out of every GitHub configuration.
-    configurations.matching { it.name.startsWith("github") }.configureEach {
-        exclude(group = "com.google.android.play")
-        exclude(group = "com.google.android.gms")
-    }
-    if (!project.hasProperty("litertOld")) {   // LK-R in-loop UNet (lkrl_unet.cpp dlopens libLiteRt.so)
-        "githubImplementation"("com.google.ai.edge.litert:litert:2.4.1")
-        "githubImplementation"("com.google.ai.edge.litert:litert-npu-runtime-mediatek:2.4.1")
-        "githubImplementation"("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1")   // + QAIRT libs (not on Maven)
-        "githubImplementation"("com.google.ai.edge.litert:litert-gpu:2.4.1")   // no-NPU fallback (lkrl_unet.cpp)
-    } else {
-        "githubImplementation"("com.google.ai.edge.litert:litert:1.4.2")
-    }
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.mockito:mockito-core:5.25.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")

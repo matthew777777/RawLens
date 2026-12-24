@@ -117,7 +117,6 @@ LK-R uses Lucas–Kanade alignment and reconstruction. Its viewfinder zoom contr
 
 The LK-R section provides:
 
-- **Denoise strength:** one slider (default 0.6) for the learned denoiser inside the merge. It follows the measured noise and runs on the NPU on MediaTek and Snapdragon phones, otherwise on the GPU.
 - **Rebuild blown highlights:** rebuilds a clipped colour channel from the ones that still hold detail.
 - **Quad sensor: merge original samples:** on Quad and 4×4 sensors, merges the original samples instead of the phone's remosaic.
 - **Exposure bracketing (HDR):** Auto, On or Off (default Off). Adds short frames to keep bright lights.

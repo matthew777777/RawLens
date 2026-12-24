@@ -146,16 +146,15 @@ Details and RawLens changes are in `assets/licenses/aces2-NOTICE.txt`.
 ## Java/Kotlin libraries
 
 Apache-2.0: AndroidX, Material Components, Media3 muxer, Kotlin stdlib, kotlinx.coroutines,
-JetBrains annotations, Guava (transitive), Error Prone annotations, JSpecify, Apache Commons Math
-3.5 (its NOTICE is bundled), and LiteRT 1.4.2 (github flavor only; its bundled LICENSE is
-reproduced). BSD-2-Clause: JTransforms 3.1 (Piotr Wendykier) and JLargeArrays 1.5 (ICM, University
+JetBrains annotations, Guava (transitive), Error Prone annotations, JSpecify, and Apache Commons
+Math 3.5 (its NOTICE is bundled). BSD-2-Clause: JTransforms 3.1 (Piotr Wendykier) and JLargeArrays 1.5 (ICM, University
 of Warsaw). The exact list is enforced by `checkThirdPartyLicenses`.
 
 ## Models
 
 - `tools/models/portrait-models/*.tflite` (Depth Anything V2 Small, Apache-2.0; MiDaS, MIT; MediaPipe
-  selfie segmentation, Apache-2.0) are research files and are **not** packaged in release
-  builds while Portrait is hidden. Before shipping them, add `index.json` entries and keep the
+  selfie segmentation, Apache-2.0) are research files and are **not** packaged in the
+  app (Portrait mode was removed for a rewrite). Before shipping them, add `index.json` entries and keep the
   Small variant: Depth Anything V2 Base and Large are CC BY-NC 4.0.
 
 ## Camera shutter sound

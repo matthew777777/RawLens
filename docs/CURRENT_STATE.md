@@ -22,9 +22,8 @@ and tags. It is intentionally not repeated in the README.
   default, with zipper correction, Rexturation and green fit at 1×, optional green fit at
   2×, S.3 rejection and a learned noise model; buffers are half precision and
   optional stages are dropped when memory is low. AlignNet is built in but off.
-- **LK-R** (`LkrMerge`, `tools/merge/lkr-lite`) runs a learned UNet inside the
-  reconstruction loop (NPU on MediaTek / Snapdragon via LiteRT / QNN, else GPU)
-  with one Denoise strength slider, a learned rejection network, highlight rebuild,
+- **LK-R** (`LkrMerge`, `tools/merge/lkr-v2` on the front end of `tools/merge/lkr-lite`)
+  runs on Vulkan from a learned demosaic start image (no NPU), with highlight rebuild,
   Quad / 4×4 original-sample merges, optional exposure bracketing (HDR, Off by
   default) and full-size 50 MP merges that queue to storage and run in the
   background. HDR+ remains a separate option; it weighs frames by the noise measured in the burst.
