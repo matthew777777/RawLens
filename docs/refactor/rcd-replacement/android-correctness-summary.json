@@ -32,8 +32,8 @@
     "ro.build.version.sdk": "36"
   },
   "artifacts": {
-    "/Users/monikamalinowska/AndroidStudioProjects/RawLens/app/build/outputs/apk/github/deviceTest/RawLens-2.0.73-deviceTest-arm64-v8a.apk": "5e9e517dd12c6abf227bf6667775c44d89a2012403fc098f81ccd7950dbdb8f2",
-    "/Users/monikamalinowska/AndroidStudioProjects/RawLens/app/build/outputs/apk/androidTest/github/deviceTest/app-github-deviceTest-androidTest.apk": "8a03c7423c421c1a7191af44c999fa8792f62905d62e7533914f9ce6e7500242"
+    "~/AndroidStudioProjects/RawLens/app/build/outputs/apk/github/deviceTest/RawLens-2.0.73-deviceTest-arm64-v8a.apk": "5e9e517dd12c6abf227bf6667775c44d89a2012403fc098f81ccd7950dbdb8f2",
+    "~/AndroidStudioProjects/RawLens/app/build/outputs/apk/androidTest/github/deviceTest/app-github-deviceTest-androidTest.apk": "8a03c7423c421c1a7191af44c999fa8792f62905d62e7533914f9ce6e7500242"
   },
   "fixture_manifest_sha256": "f575cdb7d4f57a311f8918b44679ed6927308308ce6188f6923549dcc1eaa904",
   "reports": [

@@ -14,7 +14,7 @@ if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--work',type=Path,required=True);p.add_argument('--report',type=Path,required=True);a=p.parse_args()
     root=ROOT.parents[2]
     inspected=json.loads((root/'docs/refactor/rcd-replacement/package-validation.json').read_text())
-    package=inspected['packages'][0];apk=Path(package['path'])
+    package=inspected['packages'][0];apk=Path(package['path']).expanduser()
     assert hashlib.sha256(apk.read_bytes()).hexdigest()==package['sha256']
     work=a.work.resolve();work.mkdir(parents=True,exist_ok=True);reports={}
     with zipfile.ZipFile(apk) as z:

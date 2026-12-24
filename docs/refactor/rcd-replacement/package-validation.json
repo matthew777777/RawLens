@@ -2,7 +2,7 @@
   "scope": "Fresh local verification APKs; no publication or signing-clearance claim",
   "packages": [
     {
-      "path": "/Users/monikamalinowska/AndroidStudioProjects/RawLens/app/build/outputs/apk/github/release/RawLens-2.0.72-release.apk",
+      "path": "~/AndroidStudioProjects/RawLens/app/build/outputs/apk/github/release/RawLens-2.0.72-release.apk",
       "flavor": "github",
       "sha256": "0b9c082e1a11920802df1206653e6f814931d751a52a1f7f6ac94657bc1e8f9d",
       "size_bytes": 93839304,
@@ -47,7 +47,7 @@
       "public_release_approved": false
     },
     {
-      "path": "/Users/monikamalinowska/AndroidStudioProjects/RawLens/app/build/outputs/apk/github/release/RawLens-2.0.72-release-armeabi-v7a.apk",
+      "path": "~/AndroidStudioProjects/RawLens/app/build/outputs/apk/github/release/RawLens-2.0.72-release-armeabi-v7a.apk",
       "flavor": "github",
       "sha256": "635d1859e40cfb09001cdac58d820289c9b68d004b3160f0ad475a0ac9ebeb95",
       "size_bytes": 66295788,
@@ -92,7 +92,7 @@
       "public_release_approved": false
     },
     {
-      "path": "/Users/monikamalinowska/AndroidStudioProjects/RawLens/app/build/outputs/apk/github/release/RawLens-2.0.72-release-arm64-v8a.apk",
+      "path": "~/AndroidStudioProjects/RawLens/app/build/outputs/apk/github/release/RawLens-2.0.72-release-arm64-v8a.apk",
       "flavor": "github",
       "sha256": "71166c1fa2ef1865b1e16b1d92cf4161d8d79d04511bb4d638ce469ba7aaeeb1",
       "size_bytes": 82256540,
@@ -137,7 +137,7 @@
       "public_release_approved": false
     },
     {
-      "path": "/Users/monikamalinowska/AndroidStudioProjects/RawLens/app/build/outputs/apk/fdroid/release/RawLens-2.0.72-release.apk",
+      "path": "~/AndroidStudioProjects/RawLens/app/build/outputs/apk/fdroid/release/RawLens-2.0.72-release.apk",
       "flavor": "fdroid",
       "sha256": "b5ab3c270a8b8b562c850e3f2c9f45761ae3a8d5acae86b0fe40f25777c87826",
       "size_bytes": 90348518,
@@ -182,7 +182,7 @@
       "public_release_approved": false
     },
     {
-      "path": "/Users/monikamalinowska/AndroidStudioProjects/RawLens/app/build/outputs/apk/fdroid/release/RawLens-2.0.72-release-arm64-v8a.apk",
+      "path": "~/AndroidStudioProjects/RawLens/app/build/outputs/apk/fdroid/release/RawLens-2.0.72-release-arm64-v8a.apk",
       "flavor": "fdroid",
       "sha256": "d72f6b9f77111bef93b5db3ba227e8cee5c50bb05bb5d377267d3ad71918bcb2",
       "size_bytes": 78208944,
@@ -227,7 +227,7 @@
       "public_release_approved": false
     },
     {
-      "path": "/Users/monikamalinowska/AndroidStudioProjects/RawLens/app/build/outputs/apk/fdroid/release/RawLens-2.0.72-release-armeabi-v7a.apk",
+      "path": "~/AndroidStudioProjects/RawLens/app/build/outputs/apk/fdroid/release/RawLens-2.0.72-release-armeabi-v7a.apk",
       "flavor": "fdroid",
       "sha256": "52497dc228c452611dc3b14b91d7cf3896b3620ec002fd43e970de4372319285",
       "size_bytes": 66835706,

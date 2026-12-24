@@ -2,7 +2,7 @@
   "scope": "Fresh local verification APKs; no publication or signing-clearance claim",
   "packages": [
     {
-      "path": "/Users/monikamalinowska/AndroidStudioProjects/RawLens/app/build/outputs/apk/github/release/RawLens-2.0.74-release.apk",
+      "path": "~/AndroidStudioProjects/RawLens/app/build/outputs/apk/github/release/RawLens-2.0.74-release.apk",
       "flavor": "github",
       "sha256": "21d5231e5221349b277544e0e22f00a59e4c93729b8985c7400cd80671058b77",
       "size_bytes": 94506383,
@@ -172,7 +172,7 @@
       "public_release_approved": false
     },
     {
-      "path": "/Users/monikamalinowska/AndroidStudioProjects/RawLens/app/build/outputs/apk/fdroid/release/RawLens-2.0.74-release.apk",
+      "path": "~/AndroidStudioProjects/RawLens/app/build/outputs/apk/fdroid/release/RawLens-2.0.74-release.apk",
       "flavor": "fdroid",
       "sha256": "2aa521312a4268edd167e2bc45c196ac2559120b044ab9093fb8a19531763af4",
       "size_bytes": 91015593,
