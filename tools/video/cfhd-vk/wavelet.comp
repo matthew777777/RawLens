@@ -1,0 +1,184 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// CineForm (CFHD) forward wavelet, one spatial level of all three channels
+// per dispatch: horizontal 2/6, then vertical 2/6 of both halves, quantize the
+// three highpass bands, keep the lowpass for the next level.
+// Maths = cfhd_ref.cpp filt26 / quantize (GoPro CineForm SDK, Apache-2.0 OR
+// MIT): integer adds and floor shifts, so GPU == CPU bit for bit.
+// Level 2 has the 10-bit prescale on the horizontal pass only:
+//   low = (a + b + 3) >> 2, highs from (x + 3) >> 2.
+// Workgroup = 32x16 lowpass outputs. Input tile = 38 rows x 40 column pairs
+// starting 4 pairs left of the tile (the right/bottom border high uses
+// x[n-6..n-1], the interior high x[2i-2..2i+3]). Mali-G615 pays per
+// load/store instruction, so everything moves as uvec4 where it can:
+// global input loads are 4 pairs (8 samples), the horizontal pass makes 4
+// columns from 3 shared uvec4 loads, the vertical pass 2 columns per thread
+// from 6. All shared data are int16 pairs: input pairs, then lo | hi << 16.
+// Storage: band and LL planes are int16, two per uint (low half = even
+// column). Band rows are padded to an even width, LL rows to a multiple of 8
+// values (aligned uvec4 loads); planes are padded to 8 values and the bands of
+// a level sit back to back. Input (level 1): planar uint16 Y, Cb, Cr, or with
+// -DINPUT_P210 the app's staging frame: Y rows then one interleaved U,V row
+// per luma row (flags & 4: one U,V row per two luma rows, P010 4:2:0, rows
+// repeated), 10 bits in the high bits of each uint16. Input must be 10-bit
+// (intermediates fit int16).
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(std430, binding = 0) readonly buffer Src { uvec4 src4[]; };
+layout(std430, binding = 1) writeonly buffer Coef { uint coef[]; };
+layout(std430, binding = 2) buffer LL { uint ll[]; };
+layout(std430, binding = 2) readonly buffer LL4 { uvec4 ll4[]; };  // same buffer, aligned reads
+
+// qm[k] = quantizer of band first+k, precomputed (no integer division on the
+// GPU): 65536 / q | (q / 2 - 1) << 17; q <= 1 -> 65536 (identity for int16).
+// malioc G615: runtime quantizers cost registers (constant ones fewer), but
+// on the phone the higher-occupancy build was slower; timing decides.
+struct Chan { uint inOff, llOut, band0, qm[3]; };
+layout(push_constant) uniform PC {
+    uint inW, inH;     // Y input size at this level (chroma: inW / 2)
+    uint flags;        // 1 = level 1 (read src), 2 = level 2 prescale, 4 = P010 (4:2:0) chroma
+    uint gxY, gxC;     // workgroups per row: Y, chroma
+    uint groupsY;      // Y workgroups; channel 1 starts there, channel 2 at groupsY + groupsC
+    uint groupsC;
+    uint srcW;         // level 1: frame width (P210 row length in uint16)
+    // inOff: level 1 = uint16 index of the plane in src (planar; P210: unused),
+    // else int16 index of the previous LL in ll. llOut / band0: int16 index.
+    // All multiples of 8.
+    Chan ch[3];
+} pc;
+
+const int TX = 32, TY = 16;
+const int SY = 2 * TY + 6;  // 38 input rows
+const int SG = 10;          // input uvec4 groups (4 pairs) per row
+shared uvec4 sIn[SY][SG];       // input pairs (x[2q], x[2q+1]), pair 0 = tile pair -4
+shared uvec4 sLH[SY][TX / 4];   // 4 output columns: lo | hi << 16 each
+
+int lo16(uint w) { return bitfieldExtract(int(w), 0, 16); }
+int hi16(uint w) { return bitfieldExtract(int(w), 16, 16); }
+uint pack(int a, int b) { return (uint(a) & 0xFFFFu) | (uint(b) << 16); }
+
+int quantize(int v, uint qm) {  // cfhd_ref quantize: ((|v| + q/2 - 1) * (65536 / q)) >> 16
+    int a = ((abs(v) + int(qm >> 17)) * int(qm & 0x1FFFFu)) >> 16;
+    return v < 0 ? -a : a;
+}
+
+// 2/6 high at output i. kind 0: interior, p = x[2i-2..2i+3]; 1: first (i = 0),
+// p = x[0..5]; 2: last, p = x[2i-4..2i+1].
+int high26(int p0, int p1, int p2, int p3, int p4, int p5, int kind) {
+    if (kind == 1) return (5 * p0 - 11 * p1 + 4 * p2 + 4 * p3 - p4 - p5 + 4) >> 3;
+    if (kind == 2) return (11 * p4 - 5 * p5 - 4 * p3 - 4 * p2 + p1 + p0 + 4) >> 3;
+    return ((p4 + p5 - p0 - p1 + 4) >> 3) + p2 - p3;
+}
+
+void main() {
+    const int lx = int(gl_LocalInvocationID.x), ly = int(gl_LocalInvocationID.y);
+    const int t = ly * 16 + lx;
+    uint g = gl_WorkGroupID.x;
+    const uint c = g < pc.groupsY ? 0u : g < pc.groupsY + pc.groupsC ? 1u : 2u;
+    g -= c == 0u ? 0u : c == 1u ? pc.groupsY : pc.groupsY + pc.groupsC;
+    const uint gx = c == 0u ? pc.gxY : pc.gxC;
+    const int tx0 = int(g % gx) * TX, ty0 = int(g / gx) * TY;
+    const int inW = int(c == 0u ? pc.inW : pc.inW / 2u), inH = int(pc.inH);
+    const int w2 = inW / 2, h2 = inH / 2;
+    const uint inStride = uint(inW + 7) & ~7u;  // LL input rows
+    const int llStride = (w2 + 7) & ~7, outStride = (w2 + 1) & ~1;
+    const int g0 = tx0 / 4 - 1, by = 2 * ty0 - 4;  // global group / row of sIn[0][0]
+    const int nG = (w2 + 3) / 4;                   // groups per input row
+    const Chan C = pc.ch[c];
+
+    // Load (values outside the image are clamped copies the filters never use;
+    // a last partial group reads row padding).
+    for (int i = t; i < SY * SG; i += 256) {
+        int r = i / SG, k = i - r * SG;
+        uint gy = uint(clamp(by + r, 0, inH - 1)), gg = uint(clamp(g0 + k, 0, nG - 1));
+        uvec4 w;
+        if ((pc.flags & 1u) != 0u) {
+#ifdef INPUT_P210
+            if (c == 0u) {
+                w = (src4[((gy * pc.srcW) >> 3) + gg] >> 6) & uvec4(0x03FF03FFu);
+            } else {  // one U,V sample per uint: Cr = V (high half), Cb = U (low half)
+                uint cy = (pc.flags & 4u) != 0u ? gy >> 1 : gy;
+                uint b = ((pc.srcW * pc.inH + cy * pc.srcW) >> 3) + 2u * gg;
+                uvec4 a = src4[b], d = src4[b + 1u];
+                uint s = c == 1u ? 22u : 6u;
+                uvec4 lo = (uvec4(a.x, a.z, d.x, d.z) >> s) & uvec4(0x3FFu);
+                uvec4 hi = (uvec4(a.y, a.w, d.y, d.w) >> s) & uvec4(0x3FFu);
+                w = lo | (hi << 16);
+            }
+#else
+            w = src4[((C.inOff + gy * uint(inW)) >> 3) + gg] & uvec4(0x03FF03FFu);
+#endif
+        } else {
+            w = ll4[((C.inOff + gy * inStride) >> 3) + gg];
+        }
+        sIn[r][k] = w;
+    }
+    barrier();
+
+    // Horizontal: every input row, output columns J0 = tx0 + 4m .. J0 + 3 from
+    // samples x[0..13] = x(2*J0 - 4 ..), pairs J0 - 2 .. J0 + 4 (local 4m + 2 ..).
+    const bool pre = (pc.flags & 2u) != 0u;
+    for (int i = t; i < SY * (TX / 4); i += 256) {
+        int r = i / (TX / 4), m = i - r * (TX / 4);
+        int J0 = tx0 + 4 * m;
+        uvec4 o = uvec4(0u);
+        if (J0 < w2) {
+            uvec4 A = sIn[r][m], B = sIn[r][m + 1], D = sIn[r][m + 2];
+            uint pr[7] = uint[7](A.z, A.w, B.x, B.y, B.z, B.w, D.x);
+            int p[14];
+            [[unroll]] for (int k = 0; k < 7; ++k) { p[2 * k] = lo16(pr[k]); p[2 * k + 1] = hi16(pr[k]); }
+            int lo[4];  // lows from the raw samples, then prescale in place for the highs
+            [[unroll]] for (int s = 0; s < 4; ++s)
+                lo[s] = pre ? (p[4 + 2 * s] + p[5 + 2 * s] + 3) >> 2 : p[4 + 2 * s] + p[5 + 2 * s];
+            if (pre) { [[unroll]] for (int k = 0; k < 14; ++k) p[k] = (p[k] + 3) >> 2; }
+            [[unroll]] for (int s = 0; s < 4; ++s) {
+                int J = J0 + s;
+                int hi = J == 0 ? high26(p[4], p[5], p[6], p[7], p[8], p[9], 1)
+                       : J == w2 - 1 ? high26(p[2 * s], p[2 * s + 1], p[2 * s + 2], p[2 * s + 3], p[2 * s + 4], p[2 * s + 5], 2)
+                       : high26(p[2 * s + 2], p[2 * s + 3], p[2 * s + 4], p[2 * s + 5], p[2 * s + 6], p[2 * s + 7], 0);
+                uint v = J < w2 ? pack(lo[s], hi) : 0u;
+                if (s == 0) o.x = v; else if (s == 1) o.y = v; else if (s == 2) o.z = v; else o.w = v;
+            }
+        }
+        sLH[r][m] = o;
+    }
+    barrier();
+
+    // Vertical (never prescaled), columns J0, J0 + 1 of row I: lo -> LL and
+    // band first+1, hi -> bands first, first+2. Six rows cover every case.
+    const int I = ty0 + ly, J0 = tx0 + 2 * lx;
+    if (I >= h2 || J0 >= w2) return;
+    const int kind = I == 0 ? 1 : I == h2 - 1 ? 2 : 0;
+    const int r0 = (kind == 1 ? 0 : kind == 2 ? 2 * I - 4 : 2 * I - 2) - by;
+    const bool odd = (lx & 1) != 0;
+    uvec2 v[6];
+    [[unroll]] for (int k = 0; k < 6; ++k) {
+        uvec4 w = sLH[r0 + k][lx >> 1];
+        v[k] = odd ? w.zw : w.xy;
+    }
+    const uint qa = C.qm[0], qb = C.qm[1], qc = C.qm[2];
+    uint packed[4];  // LL, band first, first+1, first+2
+    [[unroll]] for (int s = 0; s < 2; ++s) {
+        int L[6], H[6];
+        [[unroll]] for (int k = 0; k < 6; ++k) {
+            uint w = s == 0 ? v[k].x : v[k].y;
+            L[k] = lo16(w); H[k] = hi16(w);
+        }
+        // rows 2I, 2I+1 are v[0..1] (first), v[4..5] (last), v[2..3] (interior)
+        int lsum = kind == 1 ? L[0] + L[1] : kind == 2 ? L[4] + L[5] : L[2] + L[3];
+        int hsum = kind == 1 ? H[0] + H[1] : kind == 2 ? H[4] + H[5] : H[2] + H[3];
+        int r[4] = int[4](lsum, quantize(hsum, qa),
+                          quantize(high26(L[0], L[1], L[2], L[3], L[4], L[5], kind), qb),
+                          quantize(high26(H[0], H[1], H[2], H[3], H[4], H[5], kind), qc));
+        if (s == 1 && J0 + 1 >= w2) r = int[4](0, 0, 0, 0);  // pad column
+        [[unroll]] for (int k = 0; k < 4; ++k)
+            packed[k] = s == 0 ? uint(r[k]) & 0xFFFFu : packed[k] | (uint(r[k]) << 16);
+    }
+    const uint bandWords = uint((outStride * h2 + 7) & ~7) >> 1;
+    ll[((C.llOut + uint(I * llStride + J0)) >> 1)] = packed[0];
+    const uint b = (C.band0 + uint(I * outStride + J0)) >> 1;
+    coef[b] = packed[1];
+    coef[b + bandWords] = packed[2];
+    coef[b + 2u * bandWords] = packed[3];
+}
