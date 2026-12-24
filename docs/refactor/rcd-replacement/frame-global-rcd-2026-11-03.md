@@ -12,7 +12,7 @@ Equations and step order come from the approved public port
 `tools/demosaic/photo-rcd/baseline.comp` (RawTherapee b2ee504c `rcd_demosaic.cc`,
 Luis Sanz Rodriguez / Ingo Weyrich, canonical border Gabor Horvath,
 GPL-3.0-or-later). No disputed archive, Unspektrawesome material, prior
-packed shader bodies or codex-session shader code were read or used.
+packed shader bodies or earlier-session shader code were read or used.
 
 ## 1. Root cause of the bounded-VH "outside finite FP16 domain" failure
 

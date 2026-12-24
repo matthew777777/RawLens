@@ -1,9 +1,9 @@
 {
-  "status": "Stopped at user request; handoff for Claude tomorrow. Do not resume without user instruction.",
+  "status": "Work stopped on this date.",
   "date": "2026-11-02",
   "head": "28977494032f743742eafbbf77ff437317544554",
   "branch": "refactor/2.0",
-  "workspace": "/Users/[REDACTED]/AndroidStudioProjects/RawLens",
+  "workspace": "~/AndroidStudioProjects/RawLens",
   "source_state": "Current main workspace differs from the last-built isolated snapshot. Tests pin historical APKs; do not assign their results to newer source.",
   "source_sha256": {
     "app/build.gradle.kts": "7782b31f101f642ea1e5366aec3a843a389866b468f959d3ca04c507f878ae00",

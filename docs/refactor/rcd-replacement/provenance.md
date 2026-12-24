@@ -38,7 +38,7 @@ photo baseline is **not verified**. Its headers and chronology cannot prove the
 origin of every later change. Use the pinned RawTherapee replacement route rather
 than building on unresolved candidates. No photo production files changed.
 
-New host adapter/extractor/fixtures: written for RawLens by Codex, 2026-11-01,
+New host adapter/extractor/fixtures: written for RawLens, 2026-11-01,
 GPL-3.0-or-later; adapted upstream mathematics retains upstream authorship. Before
 distribution of an app port, include its notices/license and corresponding source
 and review all dependency obligations. Nothing here resolves the historical dispute

@@ -273,14 +273,11 @@ frames; 71 normalized/shared half-boundary exact frames), but is not present
 in the measured phone APK and has not passed phone validation. Preserve that
 distinction when resuming.
 
-## Claude handoff, stopped — 2026-11-02
+## State when work stopped — 2026-11-02
 
-The user requested noting all work and continuing in Claude tomorrow. No active
-own build/test/recording/benchmark job was found at the stop. Current source,
-validated historical artifacts, failures and exact next steps are recorded in
-[claude-handoff-2026-11-02.md](https://github.com/matthew777777/RawLens/blob/16f1a03acc51a9246e905f1a5bbf320316f670e0/docs/refactor/rcd-replacement/claude-handoff-2026-11-02.md), with current hashes
-in handoff-state-2026-11-02.json. Full-source tile-local recording regressed; a
+No active build, test, recording or benchmark job was found at the stop. Source
+hashes are in [stop-state-2026-11-02.json](stop-state-2026-11-02.json). Full-source tile-local recording regressed; a
 large-frame bounded-VH shape test has an unresolved non-finite product failure.
 The queried-usage GPU image probe passed only its small native pixel test; the
 new allocation fix has not passed the complete rebuilt app gate. All mandatory
-FPS/quality/thermal acceptance remains unmet. Do not resume without user direction.
+FPS/quality/thermal acceptance remains unmet.

@@ -5,8 +5,8 @@
 The user clarified that our earlier work took the imported backend from roughly
 16 fps recording to stable 30 fps; achieving roughly 33.3 ms processing was an
 intermediate result, not the completed recording fix. That application pipeline
-work should inform this replacement. The supplied session is
-`codex-session-01a17924-46f0-77c2-acb2-beac869c424.md`; its hash and narrative
+work should inform this replacement. The source is a
+supplied work log that is not in the repository; its hash and narrative
 line references are in `prior-recording-session-review.json`.
 
 Only narrative performance/integration evidence was examined for this review.
