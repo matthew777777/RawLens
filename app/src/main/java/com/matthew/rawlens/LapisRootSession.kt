@@ -25,13 +25,45 @@ import java.util.concurrent.TimeUnit
 internal class LapisRootSession private constructor(val mode: LapisRootProfile.Mode,
     private val process: Process, private val job: File, videoFps: Int) : AutoCloseable {
     class Spec(val mode: LapisRootProfile.Mode, private val videoFps: Int = 60) {
-        val width = if (mode == LapisRootProfile.Mode.FULL) 8160 else 4080
-        val height = if (mode == LapisRootProfile.Mode.FULL) 6120 else if(mode == LapisRootProfile.Mode.CROP_2X_DSG || mode == LapisRootProfile.Mode.VIDEO60) 2304 else 3060
-        val dcg: Boolean get() = mode == LapisRootProfile.Mode.DCG14 || mode == LapisRootProfile.Mode.CROP_2X_DSG
-        val video: Boolean get() = dcg || mode == LapisRootProfile.Mode.VIDEO60
-        val fps: Int get() = if(mode == LapisRootProfile.Mode.VIDEO60) videoFps else if(dcg) 30 else 10
+        val width = if (mode == LapisRootProfile.Mode.FULL) 8160 else if (mode == LapisRootProfile.Mode.VIDEO120) 1920 else 4080
+        val height = when (mode) {
+            LapisRootProfile.Mode.FULL -> 6120
+            LapisRootProfile.Mode.VIDEO120 -> 1080
+            LapisRootProfile.Mode.CROP_2X_DSG, LapisRootProfile.Mode.VIDEO60,
+            LapisRootProfile.Mode.CROP_4X_DSG, LapisRootProfile.Mode.DCG169 -> 2304
+            else -> 3060
+        }
+        val dcg: Boolean get() = mode.raw14
+        val video: Boolean get() = dcg || mode == LapisRootProfile.Mode.VIDEO60 || mode == LapisRootProfile.Mode.VIDEO120
+        val fps: Int get() = if(mode == LapisRootProfile.Mode.VIDEO60) videoFps else if(mode == LapisRootProfile.Mode.VIDEO120) 120 else if(dcg) 30 else 10
         fun recordingFps(requested: Int): Int = if(mode == LapisRootProfile.Mode.VIDEO60) requested.also { require(it in listOf(24,30,60)) } else fps
-        fun applyRequest(builder: CaptureRequest.Builder, requestedFps: Int = fps) {
+        /** Driver sensor mode a DCG readout forces (the worker sets the same one). */
+        private val dcgSensorMode: Int get() = when (mode) {
+            LapisRootProfile.Mode.CROP_2X_DSG -> 13
+            LapisRootProfile.Mode.CROP_4X_DSG -> 16
+            LapisRootProfile.Mode.DCG169 -> 19
+            else -> 9
+        }
+        /** Sends "E <shutter us> <gain x1024>" or "A" (camera AE) to the root worker; null without a session. */
+        @Volatile internal var exposureSink: ((String) -> Unit)? = null
+        private var sentExposure = AUTO_EXPOSURE
+        private val ownExposure = Collections.newSetFromMap(WeakHashMap<CaptureRequest.Builder, Boolean>())
+
+        /**
+         * DCG frames hold two exposures, so AE_MODE_OFF (one pair) kills the HAL. RawLens' own pair goes through
+         * the HAL's debug exposure table instead: global, not per request, so stills wait for it ([matches]).
+         * Null = camera AE.
+         */
+        @Synchronized fun requestExposure(iso: Int?, exposureNanos: Long?) {
+            if (!dcg) return
+            val line = if (iso == null || exposureNanos == null) AUTO_EXPOSURE else exposureCommand(iso, exposureNanos, mode.sensorIsoMax)
+            if (line == sentExposure) return
+            sentExposure = line
+            exposureSink?.invoke(line)
+        }
+
+        /** [ownPair]: a pair the caller set with AE_MODE_OFF stays readable in the request (the HAL ignores it). */
+        fun applyRequest(builder: CaptureRequest.Builder, requestedFps: Int = fps, ownPair: Boolean = false) {
             val target = recordingFps(requestedFps)
             builder.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE,CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE_ON)
             builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,Range(target,target))
@@ -41,25 +73,34 @@ internal class LapisRootSession private constructor(val mode: LapisRootProfile.M
                 builder.set(CaptureRequest.Key("com.mediatek.seamlessfeature.forceSensorMode",IntArray::class.java),intArrayOf(0,8))
                 builder.set(CaptureRequest.Key("com.mediatek.seamlessfeature.sensorScenario",IntArray::class.java),intArrayOf(0,5))
             }
-            if(mode == LapisRootProfile.Mode.VIDEO60) {
+            if(mode == LapisRootProfile.Mode.VIDEO60 || mode == LapisRootProfile.Mode.VIDEO120) {
                 builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT,CaptureRequest.CONTROL_CAPTURE_INTENT_VIDEO_RECORD)
                 builder.set(CaptureRequest.SENSOR_FRAME_DURATION,1_000_000_000L/target)
-                builder.set(CaptureRequest.Key("com.mediatek.seamlessfeature.forceSensorMode",IntArray::class.java),intArrayOf(0,4))
+                builder.set(CaptureRequest.Key("com.mediatek.seamlessfeature.forceSensorMode",IntArray::class.java),
+                    intArrayOf(0,if(mode == LapisRootProfile.Mode.VIDEO120) 14 else 4))
                 builder.set(CaptureRequest.Key("com.mediatek.hdrfeature.hdrMode",Int::class.javaObjectType),0)
                 builder.set(CaptureRequest.Key("com.mediatek.hdrfeature.SessionParamhdrMode",Int::class.javaObjectType),0)
                 return
             }
             if(!dcg)return
+            val exposure = builder.get(CaptureRequest.SENSOR_EXPOSURE_TIME)
+            if (ownPair && exposure != null && builder.get(CaptureRequest.SENSOR_SENSITIVITY) != null &&
+                builder.get(CaptureRequest.CONTROL_AE_MODE) == CaptureRequest.CONTROL_AE_MODE_OFF) ownExposure += builder
+            val keepPair = ownPair && builder in ownExposure
             builder.set(CaptureRequest.CONTROL_AE_MODE,CaptureRequest.CONTROL_AE_MODE_ON)
-            builder.set(CaptureRequest.SENSOR_SENSITIVITY,null)
-            builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME,null)
-            builder.set(CaptureRequest.SENSOR_FRAME_DURATION,33_333_333L)
+            if (!keepPair) {
+                builder.set(CaptureRequest.SENSOR_SENSITIVITY,null)
+                builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME,null)
+                // Recorders, session parameters and the AE-metered HDR pair run on camera AE.
+                if (!ownPair) requestExposure(null, null)
+            }
+            builder.set(CaptureRequest.SENSOR_FRAME_DURATION,maxOf(33_333_333L, if (keepPair) exposure ?: 0L else 0L))
             builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT,CaptureRequest.CONTROL_CAPTURE_INTENT_VIDEO_RECORD)
             builder.set(CaptureRequest.FLASH_MODE,CaptureRequest.FLASH_MODE_OFF)
             builder.set(CaptureRequest.Key("com.mediatek.hdrfeature.hdrMode",Int::class.javaObjectType),3)
             builder.set(CaptureRequest.Key("com.mediatek.hdrfeature.SessionParamhdrMode",Int::class.javaObjectType),3)
             builder.set(CaptureRequest.Key("com.mediatek.seamlessfeature.configSensorScenarios",IntArray::class.java),intArrayOf(0,1,12))
-            builder.set(CaptureRequest.Key("com.mediatek.seamlessfeature.forceSensorMode",IntArray::class.java),intArrayOf(0,if(mode == LapisRootProfile.Mode.CROP_2X_DSG) 13 else 9))
+            builder.set(CaptureRequest.Key("com.mediatek.seamlessfeature.forceSensorMode",IntArray::class.java),intArrayOf(0,dcgSensorMode))
             builder.set(CaptureRequest.Key("com.mediatek.seamlessfeature.sensorScenario",IntArray::class.java),intArrayOf(0,12))
         }
         @Volatile var hardwareVerified = false
@@ -92,6 +133,10 @@ internal class LapisRootSession private constructor(val mode: LapisRootProfile.M
     private val heartbeat = Executors.newSingleThreadScheduledExecutor()
 
     init {
+        spec.exposureSink = { line -> runCatching {
+            process.outputStream.write((line + "\n").toByteArray())
+            process.outputStream.flush()
+        }.onFailure { Log.w("LapisRootSession", "Exposure not sent: $line", it) } }
         heartbeat.scheduleAtFixedRate({ if(!process.isAlive) {
             spec.hardwareVerified=false
             heartbeat.shutdown()
@@ -169,6 +214,27 @@ internal class LapisRootSession private constructor(val mode: LapisRootProfile.M
             }while(SystemClock.elapsedRealtime()<deadline)
             throw IOException("Main camera did not return after sensor restoration")
         }
+        internal const val AUTO_EXPOSURE = "A"
+        /** Sensor gain 1x; the top is [LapisRootProfile.Mode.sensorIsoMax]. The HAL reports more (up to 12800) by adding ISP gain the RAW never gets. */
+        const val DCG_ISO_MIN = 50
+        /** 100 us .. 400 ms: the range camera 0 advertises. */
+        internal fun exposureCommand(iso: Int, exposureNanos: Long, isoMax: Int): String =
+            "E ${(exposureNanos / 1000).coerceIn(100L, 400_000L)} ${iso.coerceIn(DCG_ISO_MIN, isoMax) * 1024 / DCG_ISO_MIN}"
+        /** The result shows the requested pair (line-time and gain-step rounding allowed). */
+        internal fun matches(iso: Int, exposureNanos: Long, gotIso: Int, gotNanos: Long): Boolean {
+            val ns = exposureNanos.coerceIn(100_000L, 400_000_000L)
+            return kotlin.math.abs(gotNanos - ns) <= maxOf(ns / 33, 20_000L) &&
+                kotlin.math.abs(gotIso - iso) <= maxOf(iso / 25, 3)
+        }
+        /** ISO range of the open readout: DCG stops at its real sensor gain. */
+        fun isoRange(c: CameraCharacteristics?): Range<Int>? = dcgIsoMax(c)?.let { Range(DCG_ISO_MIN, it) }
+            ?: c?.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+        fun analogIsoMax(c: CameraCharacteristics?): Int? = dcgIsoMax(c)
+            ?: c?.get(CameraCharacteristics.SENSOR_MAX_ANALOG_SENSITIVITY)
+        /** The ISO the RAW was really taken at. */
+        fun realIso(c: CameraCharacteristics?, reported: Int?): Int? =
+            if (reported == null) null else dcgIsoMax(c)?.let { minOf(reported, it) } ?: reported
+        private fun dcgIsoMax(c: CameraCharacteristics?): Int? = c?.let(::spec)?.takeIf { it.dcg }?.mode?.sensorIsoMax
         private val bindings=Collections.synchronizedMap(WeakHashMap<CameraCharacteristics,Spec>())
         fun storageWhite(c:CameraCharacteristics):Int? = if(spec(c)?.dcg==true)16383 else c.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL)
         fun storageBlack(c:CameraCharacteristics,index:Int):Int = if(spec(c)?.dcg==true)1024

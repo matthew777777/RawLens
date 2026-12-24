@@ -1323,7 +1323,7 @@ class BguViewfinder @JvmOverloads constructor(
                 RawWhiteBalanceFallback.estimateDetailed(buf, rowStride, pixelStride, imgW, imgH, cfa, levels, white,
                     RawWhiteBalanceFallback.locusFor(c), RawWhiteBalanceFallback.exposureEv100(
                         result?.get(CaptureResult.SENSOR_EXPOSURE_TIME),
-                        result?.get(CaptureResult.SENSOR_SENSITIVITY),
+                        LapisRootSession.realIso(c, result?.get(CaptureResult.SENSOR_SENSITIVITY)),
                         result?.get(CaptureResult.LENS_APERTURE)))
             }.getOrNull()
         }
@@ -1413,7 +1413,7 @@ class BguViewfinder @JvmOverloads constructor(
             null
         }
         val iso = try {
-            result?.get(CaptureResult.SENSOR_SENSITIVITY)
+            LapisRootSession.realIso(c, result?.get(CaptureResult.SENSOR_SENSITIVITY))
         } catch (_: Exception) {
             null
         }

@@ -4027,7 +4027,8 @@ class MainActivity : Activity() {
 
         val fallback = modes[(next + if (step < 0) -1 else 1).mod(modes.size)]
         when (val readout = redmiRootMode()) {
-            LapisRootProfile.Mode.DCG14, LapisRootProfile.Mode.CROP_2X_DSG -> {
+            LapisRootProfile.Mode.DCG14, LapisRootProfile.Mode.CROP_2X_DSG,
+            LapisRootProfile.Mode.CROP_4X_DSG, LapisRootProfile.Mode.DCG169 -> {
                 val readoutName = readout.label.substringBefore(" · ")
                 RawLensDialogBuilder(this)
                     .setTitle("Shutter priority")
@@ -4100,12 +4101,17 @@ class MainActivity : Activity() {
     private fun captureBadgeLabel(): String =
         when (redmiRootMode()) {
             LapisRootProfile.Mode.HEXADECA_200 -> "DNG · 200 → 50 MP"
+            LapisRootProfile.Mode.HEXA_2X -> "2× · 200 MP"
+            LapisRootProfile.Mode.HEXA_4X -> "4× · 200 MP"
             LapisRootProfile.Mode.FULL -> "50 MP • " + if (captureFormat.includesJpeg) developedFormat.badgeLabel(captureFormat.includesDng) else "DNG"
             LapisRootProfile.Mode.DCG14 -> (if (captureFormat.includesJpeg) developedFormat.badgeLabel(captureFormat.includesDng) else "DNG") + " · DCG14"
             LapisRootProfile.Mode.CROP_4X -> "4× • " + if (captureFormat.includesJpeg) developedFormat.badgeLabel(captureFormat.includesDng) else "DNG"
             LapisRootProfile.Mode.CROP_2X -> "2× • " + if (captureFormat.includesJpeg) developedFormat.badgeLabel(captureFormat.includesDng) else "DNG"
             LapisRootProfile.Mode.VIDEO60 -> "9.4 MP • RAW10 • " + if (captureFormat.includesJpeg) developedFormat.badgeLabel(captureFormat.includesDng) else "DNG"
-            LapisRootProfile.Mode.CROP_2X_DSG -> "2× DSG • AUTO AE • " + if (captureFormat.includesJpeg) developedFormat.badgeLabel(captureFormat.includesDng) else "DNG"
+            LapisRootProfile.Mode.CROP_2X_DSG -> "2× DSG • " + if (captureFormat.includesJpeg) developedFormat.badgeLabel(captureFormat.includesDng) else "DNG"
+            LapisRootProfile.Mode.CROP_4X_DSG -> "4× DSG • " + if (captureFormat.includesJpeg) developedFormat.badgeLabel(captureFormat.includesDng) else "DNG"
+            LapisRootProfile.Mode.DCG169 -> "DCG14 16:9 • " + if (captureFormat.includesJpeg) developedFormat.badgeLabel(captureFormat.includesDng) else "DNG"
+            LapisRootProfile.Mode.VIDEO120 -> "1080p • 120 FPS • RAW10"
             LapisRootProfile.Mode.NORMAL -> if (captureFormat.includesJpeg)
                 developedFormat.badgeLabel(captureFormat.includesDng) else "DNG"
         }

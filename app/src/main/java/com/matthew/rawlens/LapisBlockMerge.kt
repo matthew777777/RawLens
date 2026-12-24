@@ -25,11 +25,12 @@ internal object LapisBlockMerge {
     private const val GBRG = 2   // Camera2 SENSOR_INFO_COLOR_FILTER_ARRANGEMENT
 
     fun save(context: Context, job: File, count: Int, captureTime: Long, outputFormat: CaptureFormat,
-             jpeg: JpegOutputSettings, denoise: DenoiseSettings): List<String> {
+             jpeg: JpegOutputSettings, development: RawDevelopmentSettings, cropFactor: Float = 1f): List<String> {
         val sidecar = JSONObject(File(job, "merge-metadata.json").readText())
         val metadata = OfflineBurstMetadata.synthesize(
             sidecar.getJSONObject("container").toString(), sidecar.getJSONObject("frame").toString(), 0, "0").let { m ->
-                m.copy(lensShadingAlreadyApplied = sidecar.getJSONObject("frame").optBoolean("lensShadingAlreadyApplied", false))
+                m.copy(lensShadingAlreadyApplied = sidecar.getJSONObject("frame").optBoolean("lensShadingAlreadyApplied", false),
+                    outputCrop = cropFactor)
             }
         require(metadata.imageWidth == W && metadata.imageHeight == H) { "Merge metadata is not 50 MP" }
         val norm = OfflineBurstMetadata.normalizationFor(metadata)
@@ -50,7 +51,8 @@ internal object LapisBlockMerge {
                     .order(ByteOrder.LITTLE_ENDIAN)
                 originals += mapped
                 val source = RawImageView(W, H, ImageFormat.RAW_SENSOR, k.toLong(), Rect(0, 0, W, H), mapped, W * 2, 2, 1)
-                views += QuadCrop.remosaic(source, GBRG) ?: error("Quad remosaic failed for frame ${k + 1}")
+                views += QuadCrop.remosaic(source, GBRG, levelBlack = norm.blackLevels.average().toFloat(),
+                    levelWhite = norm.whiteLevel.toFloat()) ?: error("Quad remosaic failed for frame ${k + 1}")
             }
             val mfsr = MfsrSettings.fromPreferences(context.getSharedPreferences(SettingsBackup.STORE_MAIN, Context.MODE_PRIVATE).all)
             val settings = LkrMerge.Settings(npuDenoise = mfsr.lkrNpuDenoise, noPrior = mfsr.lkrNoPrior,
@@ -62,7 +64,7 @@ internal object LapisBlockMerge {
             views.forEach(PhotoBinning::free); views.clear()
             try {
                 val out = LkrMergeOutput.save(context, merged, mfsr, List(frames) { metadata },
-                    "first frame of the 200 MP burst", outputFormat, jpeg, denoise, captureTime, "200MP_LK-R")
+                    "first frame of the 200 MP burst", outputFormat, jpeg, development, captureTime, "200MP_LK-R")
                 android.util.Log.i(TAG, "200 MP LK-R merge: $frames frames -> ${merged.width}x${merged.height} " +
                     "in ${merged.mergeMs} ms: ${out.joinToString()}")
                 return out

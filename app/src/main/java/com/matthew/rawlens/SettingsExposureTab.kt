@@ -455,7 +455,7 @@ internal fun MainActivity.showExposureSettings(p: SettingsPage) {
         })
         content.addView(TextView(this).apply {
             tag = "settings-description"
-            text = "Experimental. Available on any lens with manual RAW capture, or rooted Redmi DCG14 with AE always on. " +
+            text = "Experimental. Available on any lens with manual RAW capture, or rooted Redmi DCG14 (always metered automatically). " +
                 "DCG14 meters each exposure separately using AE compensation; ISO may differ. " +
                 "Saves a 16-bit DNG from two sequential exposures, " +
                 "using the short exposure to recover clipped highlights. " +

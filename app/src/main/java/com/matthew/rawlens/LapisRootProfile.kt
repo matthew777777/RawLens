@@ -26,11 +26,22 @@ internal object LapisRootProfile {
     const val DSG_2X = "2xdsg14"
     const val DCG_ENABLED = "dcg14"
     const val HEXADECA_200 = "hexadeca200"
+    const val VIDEO_120 = "video120"
+    const val DSG_4X = "4xdsg14"
+    const val DCG_169 = "dcg169"
+    const val HEXA_2X_KEY = "hexa_zoom_2x"
+    const val HEXA_4X_KEY = "hexa_zoom_4x"
 
     enum class Mode(val argument: String, val label: String) {
         VIDEO60("video60", "9.4 MP · 60 fps"),
-        CROP_2X_DSG("2xdsg14", "2× DSG · Auto AE"),
-        NORMAL("normal", "12.5 MP"), FULL("50mp", "50 MP RAW"), CROP_2X("2x", "2× sensor RAW"), CROP_4X("4x", "4× sensor RAW"), DCG14("dcg14", "DCG14 · Auto AE"),
+        /** Sensor mode 14: 8x binned 1920x1080 RAW10 at 120 fps (HS metastore wrapper + helper fix). */
+        VIDEO120("video120", "1080p · 120 fps"),
+        /** Sensor mode 16: 4x in-sensor crop, DCG RAW14 16:9, 30 fps. */
+        CROP_4X_DSG("4xdsg14", "4× DSG"),
+        /** Sensor mode 19: full-field DCG RAW14 16:9, 9216-row readout (less rolling shutter), 30 fps. */
+        DCG169("dcg169", "DCG14 16:9"),
+        CROP_2X_DSG("2xdsg14", "2× DSG"),
+        NORMAL("normal", "12.5 MP"), FULL("50mp", "50 MP RAW"), CROP_2X("2x", "2× sensor RAW"), CROP_4X("4x", "4× sensor RAW"), DCG14("dcg14", "DCG14"),
         /** One-shot: rawr same-colour sums + Quad Detail remosaic to 50 MP Bayer CFA. */
         HEXADECA_200("200mp", "200→50 MP RAW"),
         /** One-shot: centre crop of the 200 MP readout, own remosaic (replaces the stock 2x/4x ISZ). */
@@ -54,8 +65,13 @@ internal object LapisRootProfile {
     fun mode(context: Context): Mode {
         if (!enabled(context)) return Mode.NORMAL
         val p = preferences(context)
-        return if (p.getBoolean(HEXADECA_200, false)) Mode.HEXADECA_200
+        return if (p.getBoolean(HEXA_4X_KEY, false)) Mode.HEXA_4X
+        else if (p.getBoolean(HEXA_2X_KEY, false)) Mode.HEXA_2X
+        else if (p.getBoolean(HEXADECA_200, false)) Mode.HEXADECA_200
         else if (p.getBoolean(VIDEO_60, false)) Mode.VIDEO60
+        else if (p.getBoolean(VIDEO_120, false)) Mode.VIDEO120
+        else if (p.getBoolean(DSG_4X, false)) Mode.CROP_4X_DSG
+        else if (p.getBoolean(DCG_169, false)) Mode.DCG169
         else if (p.getBoolean(DSG_2X, false)) Mode.CROP_2X_DSG
         else if (p.getBoolean(DCG_ENABLED, false)) Mode.DCG14
         else if (p.getBoolean(SENSOR_ZOOM_4X, false)) Mode.CROP_4X
@@ -65,7 +81,7 @@ internal object LapisRootProfile {
 
     fun select(context:Context,mode:Mode) {
         preferences(context).edit().putBoolean(FULL_RESOLUTION,mode==Mode.FULL)
-            .putBoolean(VIDEO_60,mode==Mode.VIDEO60).putBoolean(DSG_2X,mode==Mode.CROP_2X_DSG).putBoolean(SENSOR_ZOOM_4X,mode==Mode.CROP_4X).putBoolean(SENSOR_ZOOM,mode==Mode.CROP_2X).putBoolean(DCG_ENABLED,mode==Mode.DCG14).putBoolean(HEXADECA_200,mode==Mode.HEXADECA_200).apply()
+            .putBoolean(VIDEO_60,mode==Mode.VIDEO60).putBoolean(VIDEO_120,mode==Mode.VIDEO120).putBoolean(DSG_4X,mode==Mode.CROP_4X_DSG).putBoolean(DCG_169,mode==Mode.DCG169).putBoolean(DSG_2X,mode==Mode.CROP_2X_DSG).putBoolean(SENSOR_ZOOM_4X,mode==Mode.CROP_4X).putBoolean(SENSOR_ZOOM,mode==Mode.CROP_2X).putBoolean(DCG_ENABLED,mode==Mode.DCG14).putBoolean(HEXADECA_200,mode==Mode.HEXADECA_200).putBoolean(HEXA_2X_KEY,mode==Mode.HEXA_2X).putBoolean(HEXA_4X_KEY,mode==Mode.HEXA_4X).apply()
     }
 
     /** A root HAL restart may temporarily hide another enabled camera route. */

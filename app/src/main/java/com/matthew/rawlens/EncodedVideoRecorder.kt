@@ -1745,6 +1745,8 @@ class EncodedVideoRecorder internal constructor(
                     afTrace.onResult(result)
                     val frameResult = videoRoute.frameResult(result)
                     val ts = frameResult.get(CaptureResult.SENSOR_TIMESTAMP) ?: return
+                    LapisRootSession.realIso(chars, frameResult.get(CaptureResult.SENSOR_SENSITIVITY))?.let { liveIso = it }
+                    frameResult.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { liveShutterNanos = it }
                     photoRcdTrace?.record(1, ts, result.frameNumber, result.get(CaptureResult.SENSOR_FRAME_DURATION) ?: 0)
                     if (diagnoseFrameStages) {
                         val gap = ts - diagnosticCaptureTimestamp
@@ -2897,7 +2899,7 @@ class EncodedVideoRecorder internal constructor(
         val active = manual.iso == null && manual.shutterNanos == null
         // A stale result describes another frame: keep its exposure out of the math.
         val exact = result.get(CaptureResult.SENSOR_TIMESTAMP) == ts
-        val ev100 = if (!exact) null else CaptureExposure.of(result.get(CaptureResult.SENSOR_SENSITIVITY),
+        val ev100 = if (!exact) null else CaptureExposure.of(LapisRootSession.realIso(c, result.get(CaptureResult.SENSOR_SENSITIVITY)),
             result.get(CaptureResult.SENSOR_EXPOSURE_TIME), result.get(CaptureResult.LENS_APERTURE))?.ev100
         // The meter undoes capture-side compensation, so the EV dial rides on top (as in photos).
         val step = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toDouble() ?: 0.0

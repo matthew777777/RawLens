@@ -89,7 +89,7 @@ Open **Settings → Remosaic** for everything about Quad Bayer, 50 MP and 200 MP
 
 ### Device-specific sensor modes
 
-On supported Redmi Note 15 Pro 5G hardware, Photo may show **Redmi sensor modes**. This requires root access granted to RawLens and compatible firmware. The lens switcher then exposes the supported resolution/crop and DCG14 routes. DCG14 requires automatic exposure; manual ISO/shutter and flash are unavailable. Use the capability notes shown in the app, rather than assuming another phone supports these routes.
+On supported Redmi Note 15 Pro 5G hardware, Photo may show **Redmi sensor modes**. This requires root access granted to RawLens and compatible firmware. The lens switcher then exposes the supported resolution/crop and DCG14 routes. DCG14 photos support M, S, P and Night with sensor ISO 50–400 (2× DSG and 16:9 up to 800, 4× DSG up to 200) and shutter up to 0.4 s; video in DCG14 uses automatic exposure, and flash is unavailable. Use the capability notes shown in the app, rather than assuming another phone supports these routes.
 
 ## 5. ZSL and burst capture
 

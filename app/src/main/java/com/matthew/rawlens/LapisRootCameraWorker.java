@@ -33,6 +33,9 @@ public final class LapisRootCameraWorker {
     private static final String SMH_CUSTOM_LIB = "/vendor/lib64/mt6878/libcam.sensor_mode_helper_custom.so";
     private static final String HDR_CONFIG = "vendor.debug.vhdr.strategy.config.force";
     private static final String HDR_RUNTIME = "vendor.debug.vhdr.strategy.force";
+    /** AeMgr::checkADBCmdCtrl: fills every exposure slot DCG needs. The switch is read when the camera opens. */
+    private static final String AE = "vendor.debug.ae_mgr.";
+    private static final String[] AE_PROPS = {AE+"preview.update",AE+"per_frame_adb.enable",AE+"shutter",AE+"sensorgain",AE+"ispgain"};
     private static final String PROP = "vendor.debug.cameng.force_sensormode";
     private static final String RES_LIB = "/vendor/lib64/mt6878/libmtkcam_resourcedecision.so";
     private static final String RES_SHA256 = "6b61f4fdbe97630556d83472f02e7b8a168a6bbdaf644838a5a338c8c2d97f90";
@@ -91,13 +94,18 @@ public final class LapisRootCameraWorker {
         boolean live = args[0].startsWith("session-");
         String mode = live ? args[0].substring(8) : args[0];
         boolean full = mode.equals("50mp");
-        boolean dsg2=mode.equals("2xdsg14"), raw60=mode.equals("video60"), video=dsg2||raw60;
-        if(raw60&&!live)throw new IOException("60 fps readout requires an app session");
-        boolean dcg=mode.equals("dcg14")||dsg2, crop4=mode.equals("4x"), hexa=mode.equals("200mp");
+        boolean dsg2=mode.equals("2xdsg14"), raw60=mode.equals("video60");
+        // 2026-12-20: mode 14 = 1920x1080 RAW10 at 120 fps; 16 = 4x-crop DCG 16:9; 19 = full-field DCG 16:9
+        // (9216-row readout). All three need the helper's kBinMode / scenario-registry skip (hsHelper).
+        boolean hs120=mode.equals("video120"), dsg4=mode.equals("4xdsg14"), dcg169=mode.equals("dcg169");
+        boolean video=dsg2||raw60||hs120||dsg4||dcg169, hsHelper=hs120||dsg4||dcg169;
+        if((raw60||hs120)&&!live)throw new IOException("High-frame-rate readout requires an app session");
+        boolean dcg=mode.equals("dcg14")||dsg2||dsg4||dcg169, crop4=mode.equals("4x"), hexa=mode.equals("200mp")||mode.equals("200mp2x")||mode.equals("200mp4x");
+        hexaZoom=mode.equals("200mp2x")?2:mode.equals("200mp4x")?4:1;
         if(hexa && live)throw new IOException("200 MP readout is a one-shot capture only");
         if(crop4 && !live)throw new IOException("4x requires a regular app camera session");
         if(dcg && !live)throw new IOException("DCG14 requires a regular app AE session");
-        if (!full && !dcg && !raw60 && !crop4 && !hexa && !mode.equals("2x")) throw new IOException("Unsupported sensor mode");
+        if (!full && !dcg && !raw60 && !hs120 && !crop4 && !hexa && !mode.equals("2x")) throw new IOException("Unsupported sensor mode");
         job = new File(args[1]).getCanonicalFile();
         String apk = new File(args[2]).getCanonicalPath();
         String nativeDirectory = args[3];
@@ -142,15 +150,23 @@ public final class LapisRootCameraWorker {
                 !hash(new File(SMH_CUSTOM_LIB)).equals(LapisRootProfile.SMH_CUSTOM_SHA256))throw new IOException("Unexpected sensor-mode-helper libraries");
             String oldConfig=command("getprop",HDR_CONFIG).trim(),oldRuntime=command("getprop",HDR_RUNTIME).trim();
             if(!oldConfig.matches("-?[0-9]*")||!oldRuntime.matches("-?[0-9]*"))throw new IOException("Unknown existing HDR override");
+            String[] oldAe=new String[AE_PROPS.length];
+            for(int i=0;i<AE_PROPS.length;i++) {
+                oldAe[i]=command("getprop",AE_PROPS[i]).trim();
+                if(!oldAe[i].matches("-?[0-9]*"))throw new IOException("Unknown existing exposure override");
+            }
+            String aeRestore="";
+            if(dcg)for(int i=0;i<AE_PROPS.length;i++)aeRestore+="setprop '"+AE_PROPS[i]+"' '"+oldAe[i]+"' || exit 1\n";
             startupStage("validatedMs");
             String token = UUID.randomUUID().toString();
             File patched = new File(job,"vendor-patch.so");
             File videoMetadata=new File(job,"video-metastore.so");
-            if(video)patch(apk,videoMetadata,"lapis-dsg-video-hook.bin");
+            if(video)patch(apk,videoMetadata,hs120?"lapis-hs-video-hook.bin":"lapis-dsg-video-hook.bin");
             if (full) patch(apk,patched,"lapis-50mp-hook.bin");
             if(dcg)patchCore(patched);
             File cropHelper=new File(job,"crop-helper.so"),cropCustom=new File(job,"crop-custom.so");
             if(crop4) { patchCropHelper(cropHelper,false);patchCropHelper(cropCustom,true); }
+            if(hsHelper) patchHsHelper(cropHelper);
             // 200 MP: three exact-firmware library patches from the APK asset, each hash-checked.
             String[] hexaLibs={LIB,SMH_LIB,RES_LIB};
             File[] hexaPatched={new File(job,"hexa-metastore.so"),new File(job,"hexa-smh.so"),new File(job,"hexa-resource.so")};
@@ -176,22 +192,22 @@ public final class LapisRootCameraWorker {
             startupStage("patchPreparedMs");
             String selectedLib=dcg?CORE_LIB:LIB;
             String cropRestore="";
-            if(crop4)for(String lib:new String[]{SMH_LIB,SMH_CUSTOM_LIB,"/vendor/lib64/libcam.sensor_mode_helper.so","/vendor/lib64/libcam.sensor_mode_helper_custom.so"})
+            if(crop4||hsHelper)for(String lib:new String[]{SMH_LIB,SMH_CUSTOM_LIB,"/vendor/lib64/libcam.sensor_mode_helper.so","/vendor/lib64/libcam.sensor_mode_helper_custom.so"})
                 cropRestore+="umount -l "+shellQuote(lib)+" 2>/dev/null || true\n";
             String script = "#!/system/bin/sh\n" +
                 "test \"$(cat '"+lease+"' 2>/dev/null)\" = '"+token+"' || exit 0\n" +
-                cropRestore + hexaRestore +
+                cropRestore + hexaRestore + aeRestore +
                 (video?"umount -l '"+LIB+"' 2>/dev/null || true\nrm -f "+shellQuote(videoMetadata.getPath())+"\n":"") +
                 ((full||dcg) ? "umount -l '"+selectedLib+"' 2>/dev/null || true\n" : "") +
                 "setprop '"+PROP+"' '"+old+"' || exit 1\n" +
-                ((dcg||raw60)?"setprop '"+HDR_CONFIG+"' '"+oldConfig+"' || exit 1\nsetprop '"+HDR_RUNTIME+"' '"+oldRuntime+"' || exit 1\n":"")+
+                ((dcg||raw60||hs120)?"setprop '"+HDR_CONFIG+"' '"+oldConfig+"' || exit 1\nsetprop '"+HDR_RUNTIME+"' '"+oldRuntime+"' || exit 1\n":"")+
                 "test \"$(sha256sum '"+CORE_LIB+"' | cut -d ' ' -f 1)\" = '"+LapisRootProfile.CORE_SHA256+"' || exit 1\n" +
                 "test \"$(sha256sum '"+LIB+"' | cut -d ' ' -f 1)\" = '"+LapisRootProfile.VENDOR_SHA256+"' || exit 1\n" +
                 "test \"$(sha256sum '"+SMH_LIB+"' | cut -d ' ' -f 1)\" = '"+LapisRootProfile.SMH_SHA256+"' || exit 1\n" +
                 "test \"$(sha256sum '"+SMH_CUSTOM_LIB+"' | cut -d ' ' -f 1)\" = '"+LapisRootProfile.SMH_CUSTOM_SHA256+"' || exit 1\n" +
                 "test \"$(sha256sum /vendor/lib64/libcam.sensor_mode_helper.so | cut -d ' ' -f 1)\" = '"+LapisRootProfile.SMH_SHA256+"' || exit 1\n" +
                 "test \"$(sha256sum /vendor/lib64/libcam.sensor_mode_helper_custom.so | cut -d ' ' -f 1)\" = '"+LapisRootProfile.SMH_CUSTOM_SHA256+"' || exit 1\n" +
-                (crop4?"rm -f "+shellQuote(cropHelper.getPath())+" "+shellQuote(cropCustom.getPath())+"\n":"") +
+                ((crop4||hsHelper)?"rm -f "+shellQuote(cropHelper.getPath())+" "+shellQuote(cropCustom.getPath())+"\n":"") +
                 ((full||dcg) ? "rm -f "+shellQuote(patched.getPath())+"\n" : "") +
                 // "handoff": the next mode's worker restarts the HAL once for both sessions.
                 ((full||hexa||video) ? "touch '"+CAMERASERVER_PENDING+"' || exit 1\n" : "") +
@@ -215,6 +231,10 @@ public final class LapisRootCameraWorker {
             try {
                 if(video)command("mount","-o","bind",videoMetadata.getPath(),LIB);
                 if (full||dcg) command("mount","-o","bind",patched.getPath(),selectedLib);
+                if(hsHelper) {
+                    command("mount","-o","bind",cropHelper.getPath(),SMH_LIB);
+                    command("mount","-o","bind",cropHelper.getPath(),"/vendor/lib64/libcam.sensor_mode_helper.so");
+                }
                 if(crop4) {
                     command("mount","-o","bind",cropHelper.getPath(),SMH_LIB);
                     command("mount","-o","bind",cropHelper.getPath(),"/vendor/lib64/libcam.sensor_mode_helper.so");
@@ -226,9 +246,13 @@ public final class LapisRootCameraWorker {
                     for(String[] prop:HEXA_PROPS)command("setprop",prop[0],prop[1]);
                     command("sh","-c","echo "+(Long.parseLong(oldIspDebug)|514L)+" > '"+ISP_DEBUG+"'");
                 }
-                if(dcg) { command("setprop",HDR_CONFIG,"2");command("setprop",HDR_RUNTIME,"64"); }
-                if(raw60) { command("setprop",HDR_CONFIG,"");command("setprop",HDR_RUNTIME,""); }
-                command("setprop",PROP,full?"12":raw60?"4":dsg2?"13":dcg?"9":crop4?"8":hexa?"11":"7");
+                if(dcg) {
+                    command("setprop",HDR_CONFIG,"2");command("setprop",HDR_RUNTIME,"64");
+                    command("setprop",AE+"preview.update","0");command("setprop",AE+"ispgain","4096");
+                    command("setprop",AE+"per_frame_adb.enable","1");
+                }
+                if(raw60||hs120) { command("setprop",HDR_CONFIG,"");command("setprop",HDR_RUNTIME,""); }
+                command("setprop",PROP,full?"12":raw60?"4":hs120?"14":dsg4?"16":dcg169?"19":dsg2?"13":dcg?"9":crop4?"8":hexa?"11":"7");
                 // A handed-off 50 MP session left stale stream tables in cameraserver.
                 boolean cameraserver=full||hexa||video||CAMERASERVER_PENDING.exists();
                 startupStage("overridesAppliedMs");
@@ -237,7 +261,14 @@ public final class LapisRootCameraWorker {
                 Files.deleteIfExists(CAMERASERVER_PENDING.toPath());
                 float focus=Float.parseFloat(args[10]);
                 if(!Float.isFinite(focus)||focus<0||focus>20)throw new IOException("Invalid focus distance");
-                if (live) liveSession(full,dcg,crop4,dsg2,raw60);
+                if (live) {
+                    String name=full?"50mp":raw60?"video60":hs120?"video120":dsg4?"4xdsg14":dcg169?"dcg169":dsg2?"2xdsg14":dcg?"dcg14":crop4?"4x":"2x";
+                    int expected=full?0x100c300e:raw60?0x1004300e:hs120?0x100e300e:dsg4?0x1010301a:dcg169?0x1013301a
+                        :dsg2?0x100d301a:dcg?0x1009301a:crop4?0x1008301a:0x1007301a;
+                    int width=full?8160:hs120?1920:4080, height=full?6120:hs120?1080:(dsg2||raw60||dsg4||dcg169)?2304:3060;
+                    if(dcg)exposureListener();
+                    liveSession(name,expected,width,height);
+                }
                 else if(hexa) captureHexadeca(iso,exposure,orientation,gains,focus);
                 else capture(full,iso,exposure,orientation,gains,focus);
             } finally {
@@ -261,8 +292,8 @@ public final class LapisRootCameraWorker {
                     && hash(new File(SMH_CUSTOM_LIB)).equals(LapisRootProfile.SMH_CUSTOM_SHA256)
                     && hash(new File("/vendor/lib64/libcam.sensor_mode_helper.so")).equals(LapisRootProfile.SMH_SHA256)
                     && hash(new File("/vendor/lib64/libcam.sensor_mode_helper_custom.so")).equals(LapisRootProfile.SMH_CUSTOM_SHA256)
-                    && (!(dcg||raw60) || (command("getprop",HDR_CONFIG).trim().equals(oldConfig) && command("getprop",HDR_RUNTIME).trim().equals(oldRuntime)))
-                    && hexaRestored
+                    && (!(dcg||raw60||hs120) || (command("getprop",HDR_CONFIG).trim().equals(oldConfig) && command("getprop",HDR_RUNTIME).trim().equals(oldRuntime)))
+                    && hexaRestored && aeRestored(dcg,oldAe)
                     && command("getenforce").trim().equals("Enforcing");
                 report.put("restored",restored);
                 if (!restored) throw new IOException("Camera restoration failed; watchdog retained");
@@ -350,6 +381,23 @@ public final class LapisRootCameraWorker {
         data.putInt(0x41410,0x528442e0);data.putInt(0x41414,0xd65f03c0);
         Files.write(out.toPath(),bytes);command("chmod","644",out.getPath());command("chcon","u:object_r:vendor_file:s0",out.getPath());
     }
+    /**
+     * Modes 14 / 16 / 19 are real binned (DCG) modes the helper's tables leave out: its kBinMode check and its
+     * per-scenario mode registry abort the HAL. Exact-firmware branches retargeted to "accepted", nothing else.
+     */
+    private static void patchHsHelper(File out)throws Exception {
+        byte[] bytes=Files.readAllBytes(new File(SMH_LIB).toPath());
+        ByteBuffer data=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+        // 0x15194: b 0x15670 ("is not kBinMode") -> b 0x15150 (next scenario bit).
+        if(data.getInt(0x15194)!=(0x14000000|((0x15670-0x15194)/4)))throw new IOException("Unexpected kBinMode branch");
+        data.putInt(0x15194,0x14000000|(((0x15150-0x15194)/4)&0x3ffffff));
+        // 0x151f8 / 0x1520c: cbz x8, 0x15398 ("no sensor_mode registered") -> cbz x8, 0x15150.
+        for(int pc:new int[]{0x151f8,0x1520c}) {
+            if(data.getInt(pc)!=(0xb4000000|((((0x15398-pc)/4)&0x7ffff)<<5)|8))throw new IOException("Unexpected scenario registry branch");
+            data.putInt(pc,0xb4000000|((((0x15150-pc)/4)&0x7ffff)<<5)|8);
+        }
+        Files.write(out.toPath(),bytes);command("chmod","644",out.getPath());command("chcon","u:object_r:vendor_file:s0",out.getPath());
+    }
     /** Exact-firmware classification fixes; no validation/assertion is removed. */
     private static void patchCropHelper(File out,boolean custom)throws Exception {
         byte[] bytes=Files.readAllBytes(new File(custom?SMH_CUSTOM_LIB:SMH_LIB).toPath());
@@ -377,13 +425,39 @@ public final class LapisRootCameraWorker {
     }
     private static int branch(int from,int to){return 0x14000000|(((to-from)/4)&0x3ffffff);}
 
-    private static void liveSession(boolean full,boolean dcg,boolean crop4,boolean dsg2,boolean raw60)throws Exception {
-        JSONObject ready=new JSONObject().put("mode",full?"50mp":raw60?"video60":dsg2?"2xdsg14":dcg?"dcg14":crop4?"4x":"2x").put("state","ready");
+    private static boolean aeRestored(boolean dcg,String[] old)throws Exception {
+        if(dcg)for(int i=0;i<AE_PROPS.length;i++)if(!command("getprop",AE_PROPS[i]).trim().equals(old[i]))return false;
+        return true;
+    }
+    /** Exposure lines from the app on stdin: "E shutterUs gainX1024" or "A" for camera AE. */
+    private static void exposureListener()throws Exception {
+        Method set=Class.forName("android.os.SystemProperties").getMethod("set",String.class,String.class);
+        Thread listener=new Thread(()->{
+            try(BufferedReader in=new BufferedReader(new InputStreamReader(System.in))) {
+                for(String line;(line=in.readLine())!=null;) {
+                    // Released: the restore script owns the properties now.
+                    if(new File(job,"release").exists())return;
+                    if(line.equals("A")) { set.invoke(null,AE+"preview.update","0");continue; }
+                    String[] p=line.split(" ");
+                    if(p.length!=3||!p[0].equals("E")||!p[1].matches("[0-9]{1,6}")||!p[2].matches("[0-9]{1,5}"))continue;
+                    int shutter=Integer.parseInt(p[1]),gain=Integer.parseInt(p[2]);
+                    if(shutter<100||shutter>400000||gain<1024||gain>16384)continue;
+                    set.invoke(null,AE+"sensorgain",p[2]);
+                    set.invoke(null,AE+"shutter",p[1]);
+                    set.invoke(null,AE+"preview.update","1");
+                }
+            } catch(Exception failure) { System.out.println("Exposure listener stopped: "+failure); }
+        },"dcg-exposure");
+        listener.setDaemon(true);
+        listener.start();
+    }
+
+    private static void liveSession(String name,int expected,int width,int height)throws Exception {
+        JSONObject ready=new JSONObject().put("mode",name).put("state","ready");
         startupStage("startupMs");
         ready.put("startupMs",report.getLong("startupMs"));
         ownedJson(new File(job,"ready.json"),ready);
         long lastHeartbeat=SystemClock.elapsedRealtime()/1000;
-        int expected=full?0x100c300e:raw60?0x1004300e:dsg2?0x100d301a:dcg?0x1009301a:crop4?0x1008301a:0x1007301a,width=full?8160:4080,height=full?6120:(dsg2||raw60)?2304:3060;
         boolean verified=false;
         while(!new File(job,"release").exists()) {
             try { lastHeartbeat=Long.parseLong(new String(Files.readAllBytes(new File(job,"heartbeat").toPath()),java.nio.charset.StandardCharsets.UTF_8).trim()); }
@@ -392,13 +466,13 @@ public final class LapisRootCameraWorker {
             int[] active=LapisRootCameraNative.activeSensorFormat();
             boolean match=active!=null&&active[0]==width&&active[1]==height&&active[2]==expected;
             if(match!=verified) {
-                ownedJson(new File(job,"verified.json"),new JSONObject().put("verified",match).put("mode",full?"50mp":raw60?"video60":dsg2?"2xdsg14":dcg?"dcg14":crop4?"4x":"2x")
+                ownedJson(new File(job,"verified.json"),new JSONObject().put("verified",match).put("mode",name)
                     .put("width",width).put("height",height).put("driverCode",active==null?0:active[2]));
                 verified=match;
             }
             Thread.sleep(verified?200:50);
         }
-        report.put("mode",full?"50mp":raw60?"video60":dsg2?"2xdsg14":dcg?"dcg14":crop4?"4x":"2x").put("session",true);
+        report.put("mode",name).put("session",true);
     }
 
     private static void ownedJson(File file,JSONObject value)throws Exception {
@@ -517,8 +591,8 @@ public final class LapisRootCameraWorker {
     private static String sha256(byte[] bytes)throws Exception{StringBuilder out=new StringBuilder();for(byte b:MessageDigest.getInstance("SHA-256").digest(bytes))out.append(String.format(Locale.ROOT,"%02x",b&255));return out.toString();}
 
     /**
-     * 200 MP (16320x12240, 4x4-block CFA) readout, converted with rawr
-     * 2x2 same-colour sums + Quad Detail remosaic to a 50 MP Bayer CFA DNG. Recipe matches the validated 2026-11-14 probe:
+     * 200 MP (16320x12240, 4x4-block CFA) readout, converted by the HGF-U network to a 50 MP Bayer CFA DNG
+     * (rawr sums + Quad Detail remosaic when the GPU cannot run it). Recipe matches the validated 2026-11-14 probe:
      * VIDEO_RECORD template, repeating 5 fps, force mode 11, scenario 3, cell-full sensor.
      */
     /** Captured 200 MP frame, copied out of the camera buffer, converted after the camera is restored. */
@@ -526,6 +600,8 @@ public final class LapisRootCameraWorker {
         File rawFile; Object metadata; float black; long timestamp; int driverCode; Integer iso; Long exposure;
     }
     private static HexaPending hexaPending;
+    /** 1 = 200->50 MP; 2/4 = own sensor zoom: centre crop of the 200 MP readout to 4080x3056. */
+    private static int hexaZoom=1;
 
     private static void captureHexadeca(int iso,long exposure,int orientation,float[] gains,float focus) throws Exception {
         Class<?> toggle=Class.forName("android.window.DesktopModeFlags$ToggleOverride");
@@ -743,9 +819,9 @@ public final class LapisRootCameraWorker {
     /** rawr reduced RAW: optional phase fit, same-colour sums, Quad Detail remosaic.
      * CFA remains Bayer; source DN scale is multiplied by four by summation. */
     private static void finishHexadeca(HexaPending pending)throws Exception {
-        final int width=16320,height=12240,outWidth=8160,outHeight=6120;
-        final boolean phaseFit=new File(job,"phase-fit-request").isFile();
-        File bayerFile=new File(job,"bayer50.tmp");
+        final int width=16320,height=12240,outWidth=hexaZoom>1?4080:8160,outHeight=hexaZoom>1?3056:6120;
+        final boolean phaseFit=hexaZoom==1&&new File(job,"phase-fit-request").isFile();
+        File bayerFile=new File(job,"bayer50.tmp"),rgbFile=new File(job,"rgb50.tmp");
         try {
             ByteBuffer raw,bayer;
             try(RandomAccessFile io=new RandomAccessFile(pending.rawFile,"r")) {
@@ -755,11 +831,24 @@ public final class LapisRootCameraWorker {
                 long bytes=(long)outWidth*outHeight*2;io.setLength(bytes);
                 bayer=io.getChannel().map(FileChannel.MapMode.READ_WRITE,0,bytes).order(ByteOrder.LITTLE_ENDIAN);
             }
-            double conversionMs=LapisRootCameraNative.hexaReduced(raw,width,height,pending.black,bayer,phaseFit);
+            // One-step development (HGF-U straight to RGB): the network's own RGB next to the Bayer frame.
+            ByteBuffer rgb=null;
+            if(!phaseFit&&new File(job,"develop-rgb-request").isFile())try(RandomAccessFile io=new RandomAccessFile(rgbFile,"rw")) {
+                long bytes=(long)outWidth*outHeight*4;io.setLength(bytes);
+                rgb=io.getChannel().map(FileChannel.MapMode.READ_WRITE,0,bytes);
+            }
+            // Settings -> Remosaic "Noise removal", written by LapisRootCapture; absent = as measured.
+            File noiseFile=new File(job,HgfNoise.REQUEST_FILE);
+            final float noiseScale=noiseFile.isFile()?HgfNoise.parseScale(new String(Files.readAllBytes(noiseFile.toPath()),java.nio.charset.StandardCharsets.US_ASCII)):1f;
+            double conversionMs=hexaZoom>1
+                ?LapisRootCameraNative.hexaZoom(raw,width,height,pending.black,bayer,hexaZoom,rgb,noiseScale)
+                :LapisRootCameraNative.hexaReduced(raw,width,height,pending.black,bayer,phaseFit,rgb,noiseScale);
+            final boolean learned=conversionMs>=0;conversionMs=Math.abs(conversionMs);
+            if(hexaZoom>1)pending.metadata=LapisHexaDng.zoomed(pending.metadata,hexaZoom);
             loadDngWriter();
             File dng=new File(job,"capture.dng");
             long writeStart=SystemClock.elapsedRealtime();
-            LapisHexaDng.write(dng,bayer,outWidth,outHeight,pending.metadata,pending.timestamp,pending.black,phaseFit);
+            LapisHexaDng.write(dng,bayer,outWidth,outHeight,pending.metadata,pending.timestamp,pending.black,phaseFit,hexaZoom,learned);
             long writeMs=SystemClock.elapsedRealtime()-writeStart;
             if(new File(job,"develop-request").isFile()) {
                 File metadataFile=new File(job,"develop-metadata.json");
@@ -768,17 +857,22 @@ public final class LapisRootCameraWorker {
                 File retained=new File(job,"develop-bayer16.bin");
                 Files.move(bayerFile.toPath(),retained.toPath());
                 android.system.Os.chown(retained.getPath(),owner,owner);
+                if(rgb!=null&&learned) {
+                    File kept=new File(job,"develop-rgb.bin");
+                    Files.move(rgbFile.toPath(),kept.toPath());
+                    android.system.Os.chown(kept.getPath(),owner,owner);
+                }
             }
             android.system.Os.chown(dng.getPath(),owner,owner);
-            report.put("mode","200mp").put("width",outWidth).put("height",outHeight).put("sourceWidth",width).put("sourceHeight",height)
+            report.put("mode",hexaZoom>1?"200mp"+hexaZoom+"x":"200mp").put("hexaZoom",hexaZoom).put("width",outWidth).put("height",outHeight).put("sourceWidth",width).put("sourceHeight",height)
                 .put("driverCode",pending.driverCode).put("cfa","GBRG").put("sourceBlock",4).put("whiteLevel",4092).put("blackLevel",pending.black*4)
                 .put("sourceBusBits",10).put("deliveredBits",10).put("precision14Verified",false)
-                .put("remosaic",LapisHexaDng.ALGORITHM).put("linearRaw",false).put("phaseFit",phaseFit).put("backend","upstream-cpu-reference")
+                .put("remosaic",learned?LapisHexaDng.ALGORITHM:LapisHexaDng.FALLBACK_ALGORITHM).put("linearRaw",false).put("phaseFit",phaseFit&&hexaZoom==1).put("backend",learned?"vulkan":"upstream-cpu-reference")
                 .put("conversionMs",conversionMs).put("dngWriteMs",writeMs)
                 .put("iso",pending.iso).put("exposureNanos",pending.exposure)
                 .put("timestampNanos",pending.timestamp).put("dngBytes",dng.length());
         } finally {
-            Files.deleteIfExists(bayerFile.toPath());Files.deleteIfExists(pending.rawFile.toPath());
+            Files.deleteIfExists(bayerFile.toPath());Files.deleteIfExists(rgbFile.toPath());Files.deleteIfExists(pending.rawFile.toPath());
         }
     }
 
