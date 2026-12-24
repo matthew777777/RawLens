@@ -202,4 +202,18 @@ class RawPreviewCompatRecoveryTest {
         assertEquals(0x1000003L, SessionRecoveryPolicy.DATA_READER_USAGE)
         assertEquals(0x1020003L, SessionRecoveryPolicy.dataReaderProbeUsage())
     }
+
+    /** OnePlus Nord CE 2 Lite: one image, then nothing, in every RAW-only session. */
+    @Test
+    fun rawOnlyStreamThatStopsAtOnceTriesAPreview() {
+        fun wants(failures: Int = 1, images: Int = 1, preview: Boolean = false, offered: Boolean = true, tried: Boolean = false) =
+            SessionRecoveryPolicy.shouldTryPreviewForStalledRaw(failures, images, preview, offered, tried)
+        assertTrue(wants())
+        assertFalse("one cheap retry first", wants(failures = 0))
+        assertFalse("no image at all is the ladder's case", wants(images = 0))
+        assertFalse("a stream that ran for a while is another fault", wants(images = 30))
+        assertFalse(wants(preview = true))
+        assertFalse(wants(offered = false))
+        assertFalse("once per lens", wants(tried = true))
+    }
 }

@@ -951,6 +951,10 @@ class RawCameraController(
     /** RAW images since the last recovery attempt, and session rebuilds spent on a stalled stream. */
     private var rawImagesSinceRecovery = 0
     private var stalledSessionRebuilds = 0
+    /** Lens whose RAW-only stream stopped at once and now runs with a preview target; persisted once stable. */
+    private var stalledRawPreviewTrial: String? = null
+    /** Lenses that had their [stalledRawPreviewTrial] in this run. */
+    private val stalledRawPreviewTried = HashSet<String>()
     private var rawOnlyStillTemplate = false
     @Volatile private var rawPreviewUnavailable = false
     /**
@@ -1740,6 +1744,7 @@ class RawCameraController(
         if (ispForcedCpuTrialCameraId != selectedCameraId) ispForcedCpuTrialCameraId = null
         val ispForcedState = ispForcedPreviewState(selectedCameraId)
         val previewNeededByPlan = (pinnedPhysicalRoute && !physicalPreviewOopses()) || ispPreviewRequestNeeded(selectedCameraId) ||
+            (stalledRawPreviewTrial != null && stalledRawPreviewTrial == selectedCameraId) ||
             threeAPreviewWanted(selectedCameraId) || rawStillOnlySession ||
             // 13 Ultra: RAW-only sessions run without HAL 3A (2026-11-12). Directly opened lenses lost this
             // stream when the 3A probe was turned off; pinned ones always have it.
@@ -2073,7 +2078,14 @@ class RawCameraController(
                     ++rawImagesSinceRecovery >= SessionRecoveryPolicy.RECOVERED_IMAGES) {
                     rawPreviewFailures = 0
                 }
-                if (rawStreamImages >= SessionRecoveryPolicy.STABLE_STREAM_IMAGES) stalledSessionRebuilds = 0
+                if (rawStreamImages >= SessionRecoveryPolicy.STABLE_STREAM_IMAGES) {
+                    stalledSessionRebuilds = 0
+                    stalledRawPreviewTrial?.takeIf { it == selectedCameraId && previewSize != null }?.let {
+                        stalledRawPreviewTrial = null
+                        persistIspPreviewVerdict(it, true)
+                        Log.i(LOG_TAG, "RAW streams with a preview target on camera $it; persisted")
+                    }
+                }
                 if (activeFramesRemaining.get() <= 0 && rawStreamImages++ == 0) {
                     selectedCameraId?.let(deviceFaultRecovery::onFrames)
                     if (companionTargeted) {
@@ -3355,6 +3367,14 @@ class RawCameraController(
         if (!running || camera == null || session == null || captureInProgress.get() ||
             rawPreviewUnavailable || SystemClock.elapsedRealtime() < rawPreviewRetryUntilMs) return
         if (recoverForcedIspPreview()) return
+        if (stalledRawPreviewTrial != null && stalledRawPreviewTrial == selectedCameraId && rawPreviewFailures >= 1) {
+            // The preview did not help either: back to the usual RAW-only recovery, before the reader or the combo gets the blame.
+            Log.w(LOG_TAG, "RAW + preview did not stream either (images=$rawStreamImages); RAW-only again")
+            stalledRawPreviewTrial = null
+            ladder.comboIndex = 0
+            restartCameraForConfigurationChange()
+            return
+        }
         // The newest usage bits are the first suspects of a session without images.
         if (!vendorRawReaderActive && vivoUltraStream() == null && sessionDataReader &&
             SessionRecoveryPolicy.shouldDisarmVfGpuReaderTrial(rawPreviewFailures, rawStreamImages, dataReaderArmed)
@@ -3454,6 +3474,19 @@ class RawCameraController(
                 restartCameraForConfigurationChange()
                 return
             }
+        }
+        val stalledId = selectedCameraId
+        if (stalledId != null && sessionStreamMode == RawStreamMode.AUTO && photoStream == null && !vendorRawReaderActive &&
+            vivoUltraStream() == null && SessionRecoveryPolicy.shouldTryPreviewForStalledRaw(rawPreviewFailures, rawStreamImages,
+                previewSize != null, sessionOffersPreview, stalledId in stalledRawPreviewTried)
+        ) {
+            stalledRawPreviewTried += stalledId
+            stalledRawPreviewTrial = stalledId
+            ladder.comboIndex = 0
+            Log.w(LOG_TAG, "RAW-only stream stopped after $rawStreamImages images on camera $stalledId; trying RAW + preview")
+            onState("RECOVERING PREVIEW")
+            restartCameraForConfigurationChange()
+            return
         }
         if (SessionRecoveryPolicy.shouldRebuildStalledSession(rawPreviewFailures, rawStreamImages, stalledSessionRebuilds)) {
             stalledSessionRebuilds++

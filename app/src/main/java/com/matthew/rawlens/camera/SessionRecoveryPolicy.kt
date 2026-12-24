@@ -174,6 +174,15 @@ internal object SessionRecoveryPolicy {
     internal fun shouldRebuildStalledSession(failures: Int, deliveredImages: Int, rebuilds: Int): Boolean =
         deliveredImages > 0 && failures >= STALLED_SESSION_FAILURES && rebuilds < STALLED_SESSION_REBUILDS
 
+    /**
+     * RAW-only streams that stop after the first image, whatever the request: OnePlus Nord CE 2 Lite (2026-12-24,
+     * nine set-ups compared) streams only with a preview target next to the RAW. The same session again cannot
+     * help, so after one request-level retry the preview is tried, once per lens.
+     */
+    internal fun shouldTryPreviewForStalledRaw(
+        failures: Int, deliveredImages: Int, hasPreview: Boolean, previewAvailable: Boolean, tried: Boolean
+    ): Boolean = !hasPreview && previewAvailable && !tried && failures >= 1 && deliveredImages in 1..RECOVERED_IMAGES
+
     /** Window after a device error/disconnect in which open rejections are transient. */
     internal const val HAL_RESTART_GRACE_MS = 15_000L
 }
