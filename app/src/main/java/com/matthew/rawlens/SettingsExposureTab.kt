@@ -479,7 +479,7 @@ internal fun MainActivity.showExposureSettings(p: SettingsPage) {
             }
         })
         content.addView(SettingsSwitch(this).apply {
-            text = "LK-R test bracket"
+            text = "LK-R v2 test bracket"
             setTextColor(getColor(R.color.text_primary))
             isChecked = lkrHdrDebugBracket()
             setOnCheckedChangeListener { _, enabled ->
@@ -488,7 +488,7 @@ internal fun MainActivity.showExposureSettings(p: SettingsPage) {
                 updateQuickControls()
             }
         })
-        content.addView(sectionDesc("With the Brackets toggle on, the shutter saves up to 8 DNGs (as many as the RAW queue holds, 6 on most phones: 3 × 0, 2 × −2, 1 × +1.5 EV; F00 = 0 EV reference, long frame last, max 1/8 s) for testing the LK-R HDR merge. Hold still-ish; no merge yet."))
+        content.addView(sectionDesc("With the Brackets toggle on, the shutter saves up to 8 DNGs (as many as the RAW queue holds, 6 on most phones: 3 × 0, 2 × −2, 1 × +1.5 EV; F00 = 0 EV reference, long frame last, max 1/8 s) for testing the LK-R v2 HDR merge. Hold still-ish; no merge yet."))
         content.addView(sectionTitle("Face priority"))
         content.addView(sectionDesc("HAL face detection steers AF/AE to the largest face (sand box). Tap targets override faces; manual sensor modes ignore the regions but still show boxes."))
         content.addView(SettingsSwitch(this).apply {

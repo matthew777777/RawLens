@@ -4947,7 +4947,7 @@ class RawCameraController(
         activeHdrStops = 2
         activeHdrFrameEvs = IntArray(plan.evs.size) { kotlin.math.round(plan.evs[it]).toInt() }
         activeHdrFrameEvF = plan.evs.copyOf()
-        onState("LK-R HDR ×${selected.size}")
+        onState("LK-R v2 HDR ×${selected.size}")
         captureFrames(plan.evs.size, captureAlreadyStarted = true)
         return true
     }
@@ -5030,7 +5030,7 @@ class RawCameraController(
                 return
             }
             activeFramesRemaining.set(0)
-            onState("LK-R HDR ×${set.size} • PREPARING")
+            onState("LK-R v2 HDR ×${set.size} • PREPARING")
             saveMfsrMerge(set, hdrTail = fresh.size)
             finishCapture()
             publishRawZslStatus()

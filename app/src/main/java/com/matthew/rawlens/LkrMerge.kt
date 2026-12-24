@@ -9,7 +9,7 @@ import com.rawlens.srpipeline.SrpBridge
 import java.nio.ByteOrder
 
 /**
- * LK-Reloaded burst merge (third method next to MFSR and HDR+), offline
+ * LK-R Lite v2, the LK-Reloaded burst merge (third method next to MFSR and HDR+), offline
  * over decoded takes. Frames go to native as the runner's direct uint16
  * buffers (no Java-heap unpack); the result reuses [MfsrMerge.MfsrResult]
  * so the DNG / JPEG / JXL tail is shared with MFSR.
@@ -31,9 +31,11 @@ internal object LkrMerge {
         val dir = context.codeCacheDir.absolutePath
         Thread({
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            // Versions up to 2.4.x downloaded Qualcomm's NPU runtime here (~43 MB); nothing uses it any more.
+            java.io.File(context.filesDir, "qnn").deleteRecursively()
             try {
-                LkrBridge.nativeSetCacheDir(dir)   // before any NPU compile: the dispatch-link folder (2026-12-08 fix)
-                configureUnet(context)
+                LkrBridge.nativeSetCacheDir(dir)
+                configureV2(context)
                 val ms = LkrBridge.nativePrewarm(dir)
                 Log.i(LOG_TAG, "LK-R prewarm: pipelines cached in $ms ms")
             } catch (failure: Throwable) {
@@ -42,16 +44,16 @@ internal object LkrMerge {
             }
         }, "lkr-prewarm").apply { isDaemon = true; start() }
     }
-    private val unetConfigured = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var v2Configured = false
 
-    /**
-     * LK-R's in-loop learned prior (2026-12-05, replaces the DCT pass at 2x and, with its own model, 1x): copies the UNet model assets
-     * (GitHub: LiteRT on the NPU; everywhere else: Vulkan) to app files once and hands the paths to the
-     * native merge. lkr_unet.bin (all builds) is unet_small: the Vulkan network (unet_conv.comp) when there is no
-     * NPU model (F-Droid, no NPU); within 0.3 dB of the NPU model, phone crop2x 2.49 s vs NPU 2.45 s.
-     */
-    fun configureUnet(context: Context) {
-        if (!unetConfigured.compareAndSet(false, true)) return
+    /** Scales (1, 2) whose v2 solver is installed; any other scale merges with Lite's plain solver. */
+    private val v2Scales = java.util.concurrent.CopyOnWriteArraySet<Int>()
+
+    /** LK-R Lite v2 model files (assets/models) copied to app files once, then installed in the native merge (see below).
+     *  Every merge calls this; one that starts during the prewarm waits for it, so no photo falls back to Lite's solver. */
+    @Synchronized fun configureV2(context: Context) {
+        if (v2Configured) return
+        v2Configured = true
         fun copy(name: String): String? = try {
             val out = java.io.File(context.filesDir, name)
             context.assets.open("models/$name").use { input ->
@@ -60,23 +62,16 @@ internal object LkrMerge {
             }
             out.absolutePath
         } catch (_: java.io.IOException) { null }
-        // Learned rejection weights (2026-12-05; replaces LK-R's hand rules + rescue when the asset ships)
-        copy("lkr_wnet.bin")?.let { LkrBridge.nativeSetWnet(it); Log.i(LOG_TAG, "LK-R learned rejection: $it") }
-        // Snapdragon Hexagon runtime (GitHub build: QnnRuntime downloads it on Wi-Fi; absent class = F-Droid)
-        try {
-            val q = Class.forName("com.matthew.rawlens.QnnRuntime")
-            val dir = q.getMethod("readyDir", Context::class.java).invoke(null, context) as String?
-            if (dir != null) LkrBridge.nativeSetQnnDir(dir) else q.getMethod("ensureAsync", Context::class.java).invoke(null, context)
-            val soc = if (android.os.Build.VERSION.SDK_INT >= 31) "${android.os.Build.SOC_MANUFACTURER} ${android.os.Build.SOC_MODEL}" else "?"
-            Log.i(LOG_TAG, "LK-R Hexagon runtime: ${dir ?: "absent"} soc=$soc")
-        } catch (_: ClassNotFoundException) {
-        } catch (e: ReflectiveOperationException) { Log.w(LOG_TAG, "QnnRuntime: $e") }
-        // 2x model lkr_unet.*, 1x model lkr_unet1.* (each scale stays DCT without its model)
-        for ((scale, base) in listOf(2 to "lkr_unet", 1 to "lkr_unet1")) {
-            val tflite = copy("$base.tflite")
-            val bin = copy("$base.bin")
-            if (tflite != null || bin != null) LkrBridge.nativeSetUnet(scale, tflite, bin)
-            Log.i(LOG_TAG, "LK-R UNet prior ${scale}x: tflite=${tflite != null} bin=${bin != null}")
+        // LK-R Lite v2 (2026-12-21, user: v2 is the merge at 1x and 2x, learned demosaic only; Lite's solver, UNet, DCT prior, learned
+        // rejection and its Hexagon runtime left the app, Lite stays a desktop reference in tools/merge/lkr-lite). <name>.txt = the
+        // step schedule (no network layers: the P steps keep the data image), <name>.hgf.bin = the learned demosaic start image.
+        // A scale whose files are missing or fail to load falls back to Lite's plain solver (logged).
+        for ((name, scale) in listOf("lkr_v2" to 2, "lkr_v2_1x" to 1)) {
+            val v2 = copy("$name.txt")
+            if (v2 == null || copy("$name.hgf.bin") == null) { Log.w(LOG_TAG, "LK-R Lite v2 ${scale}x: model missing, Lite solver"); continue }
+            val ok = LkrBridge.nativeSetV2(v2.removeSuffix(".txt"))
+            if (ok) v2Scales += scale
+            Log.i(LOG_TAG, "LK-R Lite v2 ${scale}x solver: ${if (ok) "on (learned demosaic, no prior)" else "failed, Lite solver"}")
         }
     }
 
@@ -94,7 +89,7 @@ internal object LkrMerge {
         val network: Boolean = false,
         /** Sensor sub-rectangle `[x, y, w, h]`, or null for full frame. */
         val crop: IntArray? = null,
-        /** LK-R Lab overrides (Settings -> Merge), NaN = code default; null = all defaults. */
+        /** LK-R Lite v2 Lab overrides (Settings -> Merge), NaN = code default; null = all defaults. */
         val tuning: FloatArray? = null,
         /** Zoom: 1.5x / 2x solve the centre crop at x2; output stays the sensor size. Overrides scale / crop. */
         val zoom: LkrZoom = LkrZoom.X1,
@@ -197,7 +192,7 @@ internal object LkrMerge {
             return null
         }
         // Only an HDR capture merges with exposures: a normal burst stays bit-identical even if AE drifted.
-        val exposures = if (settings.hdrBracket) hdrExposures(ordered.map { it.frame.result }) else null
+        val exposures = if (settings.hdrBracket) hdrExposures(ordered.map { it.metadata }) else null
         if (packed != null) {
             val decoded = ArrayList<java.nio.ByteBuffer>(planes.size)
             try {
@@ -248,11 +243,13 @@ internal object LkrMerge {
      * bracket (reference first); null when every frame has the reference's exposure (a normal burst) or a
      * result lacks the values. "Same" = within one ISO step's rounding (the HAL reports what it applied).
      */
-    internal fun hdrExposures(results: List<android.hardware.camera2.CaptureResult?>): FloatArray? {
-        val ex = FloatArray(results.size)
-        for ((i, r) in results.withIndex()) {
-            val t = r?.get(android.hardware.camera2.CaptureResult.SENSOR_EXPOSURE_TIME) ?: return null
-            val iso = r.get(android.hardware.camera2.CaptureResult.SENSOR_SENSITIVITY) ?: return null
+    internal fun hdrExposures(frames: List<RawFrameMetadata>): FloatArray? {
+        // The metadata has the values of the physical sensor the RAW came from (and the real ISO of a DCG mode);
+        // the bare capture result describes the logical camera.
+        val ex = FloatArray(frames.size)
+        for ((i, f) in frames.withIndex()) {
+            val t = f.exposureTimeNanos ?: return null
+            val iso = f.sensitivityIso ?: return null
             if (t <= 0L || iso <= 0) return null
             ex[i] = (t.toDouble() * iso / 1e9).toFloat()
         }
@@ -294,6 +291,20 @@ internal object LkrMerge {
         return null
     }
 
+    /** A native merge is running, so a new capture has something to pause ([LkrBridge.nativeBeginShot]). */
+    @Volatile private var tilesRunning = false
+
+    /** Pauses the running merge for a photo capture; 0 = nothing to pause. */
+    fun beginShot(): Long = if (tilesRunning) LkrBridge.nativeBeginShot() else 0L
+
+    /** Finished part of the running merge's tiles, 0..1; null before the first tile and when none runs. */
+    fun tileProgress(): Float? =
+        if (!tilesRunning) null else LkrBridge.nativeTilePercent().takeIf { it >= 0 }?.let { it / 100f }
+
+    fun endShot(token: Long) {
+        if (token != 0L) LkrBridge.nativeEndShot(token)
+    }
+
     private fun mergeBuffers(
         context: Context,
         buffers: List<java.nio.ByteBuffer>,
@@ -325,17 +336,21 @@ internal object LkrMerge {
             floatArrayOf((neutral[1] / neutral[0]).toFloat(), 1f, (neutral[1] / neutral[2]).toFloat())
         else floatArrayOf(1f, 1f, 1f)
         LkrBridge.nativeSetCacheDir(context.codeCacheDir.absolutePath)
+        configureV2(context)
         // Learned per-device noise model as prior for the burst's own fit (as HDR+);
         // the native side declines when it is untrained for this ISO.
         val noiseSource = RawNoiseModel.Source.of(metadata)
         LkrBridge.nativeSetNoiseModel(
             noiseSource?.let { RawNoiseModel.storePath(RawNoiseModel.noiseDir(context), it) },
             noiseSource?.iso?.toFloat() ?: 0f)
-        // The old post-fit colour network ("AI colour-dot cleanup") is retired (2026-12-05): the in-loop UNet
-        // removes colour dots itself; stacking both only cost time and colour.
+        // Lite's networks and denoisers are not used by v2: always off (they would only touch the Lite fallback).
         LkrBridge.nativeSetPrior(false)
         LkrBridge.nativeSetNpuDenoise(settings.npuDenoise, settings.noPrior)
         LkrBridge.nativeSetHighlightRecovery(settings.highlightRecovery)
+        // Follows the phone's own Battery Saver, read at the start of each merge.
+        val batterySaver = context.getSystemService(android.os.PowerManager::class.java)?.isPowerSaveMode == true
+        LkrBridge.nativeSetBatterySaver(batterySaver)
+        if (batterySaver) Log.i(LOG_TAG, "lkr battery saver: one worker with pauses")
         LkrBridge.nativeSetDenoiseStrength(settings.denoiseStrength)
         LkrBridge.nativeSetExposures(exposures)
         LkrBridge.nativeSetCfaBlock(block, originals?.takeIf { block > 1 }?.toTypedArray())
@@ -345,6 +360,7 @@ internal object LkrMerge {
         // packedBits >= 0: frames from LkrBridge.nativeStage (tight rows, packed when > 0).
         val diagnostics = LkrMergeDiagnostics(context)
         val rgb = try {
+            tilesRunning = true
             if (packedBits >= 0) LkrBridge.nativeMergeStaged(
                 buffers.toTypedArray(), w, h, packedBits, cfa, norm.blackLevels.toFloatArray(),
                 norm.whiteLevel, wb, settings.scale, settings.tile, settings.overlap, settings.crop,
@@ -361,12 +377,16 @@ internal object LkrMerge {
                 outW, outH
             )
         } finally {
+            tilesRunning = false
             diagnostics.close()
             LkrBridge.nativeLastProfile().lineSequence().filter { it.isNotBlank() }.forEach {
                 Log.i(LOG_TAG, "LK-R native: $it")
             }
         } ?: return null
         val mergeMs = SystemClock.elapsedRealtime() - t0
+        // All of the merge's GPU devices are gone here: graphics memory still above the start is held by the driver
+        // (Pixel 8 Pro 2026-12-17: 77 -> 618 MB, first visible only after the develop).
+        MemoryLeakDiagnostics.sampleAsync("lkr-merge-done", "${w}x$h N=${buffers.size}")
         rgb.order(ByteOrder.nativeOrder())
         val ow = stats[LkrBridge.STAT_OUT_W].toInt()
         // > 1: HDR bracket merge, or highlight reconstruction rebuilt clipped channels above the clip.
@@ -395,7 +415,7 @@ internal object LkrMerge {
             buildString {
                 append("- Tile size: ${if (settings.tile > 0) settings.tile.toString() else "auto"}, overlap: ${settings.overlap}\n")
                 append("- Tiles: ${stats[LkrBridge.STAT_TILES].toInt()}\n")
-                append("- Denoise: learned (in-loop UNet)\n")
+                append("- Solver: ${if (settings.scale in v2Scales) "LK-R Lite v2, learned demosaic start image" else "LK-R Lite (v2 not available)"}\n")
                 if (block > 1 && originals != null) append("- Sensor samples: ${if (block == 2) "Quad" else "4x4"} originals (no remosaic in the fit)\n")
                 append("- Crop (x, y, width, height): ${region.joinToString()}\n")
                 append("- Noise sigma: ${stats[LkrBridge.STAT_SIGMA]}\n")

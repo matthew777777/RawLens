@@ -470,11 +470,8 @@ internal class MfsrZslSaveJob(private val context: Context, private val host: Hd
                         blockCfa = settings.lkrBlockCfa, zoom = settings.lkrZoom, fullRes = settings.lkrFullRes, hdrBracket = hdr),
                     releaseInputs = host::releaseInputs) }
             else MergeGpuQuiet.during {
-                // A GPU limit the whole-frame MobileMerge cannot meet (Adreno 730 ASUS AI2202:
-                // 139 MiB output > 128 MiB maxStorageBufferRange, no buffer device address)
-                // must not lose the shot: the tiled LK-R merge takes the same frames.
+                // No memory or a GPU error must not lose the shot: the tiled LK-R merge takes the same frames.
                 MfsrMerge.merge(context, ordered, settings) {
-                    Log.w(LOG_TAG, "${settings.label} merge failed before reading frames; falling back to LK-R")
                     LkrMerge.mergeLive(context, ordered, LkrMerge.Settings(tuning = LkrTuning.overrides(context)))
                 }
             }

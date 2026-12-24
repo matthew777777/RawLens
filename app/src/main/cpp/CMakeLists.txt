@@ -366,7 +366,7 @@ endif()
 # identical DNG files.
 add_subdirectory("../../../../tools/merge/sr-pipeline/src/main/cpp" srpipeline)
 
-# LK-SR burst super-resolution = LK-R Lite (tools/merge/lkr-lite, replaced tools/lkr-pipeline on
+# LK-R Lite v2 burst super-resolution, front end (tools/merge/lkr-lite, replaced tools/lkr-pipeline on
 # 2026-11-14): builds liblkrpipeline.so with the same JNI symbols, so LkrBridge is unchanged.
 # Links srpipeline for the shared Vulkan context / DNG I/O.
 add_subdirectory("../../../../tools/merge/lkr-lite/src/main/cpp" lkrlite)

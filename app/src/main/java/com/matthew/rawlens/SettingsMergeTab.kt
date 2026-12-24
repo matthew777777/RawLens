@@ -156,7 +156,7 @@ internal fun MainActivity.showMergeSettings(p: SettingsPage) {
             }
         })
         content.addView(sectionDesc(
-            "Off (default): output at the sensor size. On: Wronski super-resolution at 2× " +
+            "Off (default): output at the sensor size. On: super-resolution at 2× " +
                 "(a 12.5 MP sensor gives 50 MP). Same as the round MP button in the viewfinder."
         ))
         val mfsrLabPrefs = MfsrTuning.prefs(this)
@@ -267,7 +267,7 @@ internal fun MainActivity.showMergeSettings(p: SettingsPage) {
                 "reference, so moving subjects keep more frames. Off: frames before the press " +
                 "only, reference = sharpest of the newest three."
         ))
-        content.addView(settingsCheck("Show expert tuning (LK-R Lab)",
+        content.addView(settingsCheck("Show LK-R Lite v2 Lab",
             labPrefs.getBoolean(LkrTuning.KEY_SHOW_LAB, false)).apply {
             setOnCheckedChangeListener { _, checked ->
                 labPrefs.edit().putBoolean(LkrTuning.KEY_SHOW_LAB, checked).apply()
@@ -308,7 +308,7 @@ internal fun MainActivity.showMergeSettings(p: SettingsPage) {
 }
 
 /**
- * LK-R Lab rows: one slider (or switch) per [LkrTuning.Entry]. Values start at
+ * LK-R Lite v2 Lab rows: one slider (or switch) per [LkrTuning.Entry]. Values start at
  * the native code defaults; a changed value is stored and applies to the next
  * LK-R merge (live and offline). "Reset" forgets every override.
  */
@@ -387,12 +387,12 @@ private fun MainActivity.buildMfsrLab(p: SettingsPage, box: LinearLayout) {
 private fun MainActivity.buildLkrLab(p: SettingsPage, box: LinearLayout) {
     val prefs = LkrTuning.prefs(this)
     box.addView(p.kit.sectionDesc(
-        "Defaults are the tuned values in code. Changes apply to the next LK-R merge; " +
+        "Defaults are the tuned values in code. Changes apply to the next LK-R v2 merge; " +
             "a value set back to its default follows future code updates again."
     ))
     val defaults = LkrTuning.defaults()
     if (defaults == null) {
-        box.addView(p.kit.sectionDesc("LK-R library unavailable on this build."))
+        box.addView(p.kit.sectionDesc("LK-R v2 library unavailable on this build."))
         return
     }
     val refreshers = ArrayList<() -> Unit>()
@@ -451,11 +451,11 @@ private fun MainActivity.buildLkrLab(p: SettingsPage, box: LinearLayout) {
             setPadding(dp(12), 0, dp(12), dp(6))
         })
     }
-    box.addView(p.kit.settingsButton("Reset LK-R Lab to defaults").apply {
+    box.addView(p.kit.settingsButton("Reset LK-R Lite v2 Lab to defaults").apply {
         setOnClickListener {
             LkrTuning.resetAll(prefs)
             refreshers.forEach { it() }
-            setStatus("LK-R LAB • DEFAULTS")
+            setStatus("LK-R LITE V2 LAB • DEFAULTS")
         }
     })
 }
