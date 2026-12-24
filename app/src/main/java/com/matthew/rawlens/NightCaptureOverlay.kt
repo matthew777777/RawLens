@@ -104,7 +104,7 @@ class NightCaptureOverlay @JvmOverloads constructor(
         val cy = height * 0.42f
         val remainingMs = (durationMs * (1f - progress)).toLong()
         val seconds = ceil(remainingMs / 1000.0).toInt()
-        canvas.drawText("HOLD STILL", cx, cy - 44f * density, labelPaint)
+        canvas.drawTranslated("HOLD STILL", cx, cy - 44f * density, labelPaint, width - 32f * density)
         canvas.drawText(String.format(java.util.Locale.US, "%02d:%02d", seconds / 60, seconds % 60),
             cx, cy, timePaint)
         // Level line + shake dot.

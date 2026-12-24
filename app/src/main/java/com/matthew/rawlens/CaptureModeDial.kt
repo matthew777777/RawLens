@@ -183,7 +183,7 @@ class CaptureModeDial(context: Context, attrs: AttributeSet) : TextView(context,
         }
         dialPaint.color = if (onWheel) ivory else gold
         dialPaint.textSize = 8f * density * scale
-        val name = modeName
+        val name = Localization.text(modeName)
         val nameWidth = dialPaint.measureText(name)
         dialPaint.textScaleX = (radius * 1.08f / nameWidth).coerceAtMost(1f)
         canvas.drawText(name, cx, cy - (dialPaint.ascent() + dialPaint.descent()) / 2, dialPaint)

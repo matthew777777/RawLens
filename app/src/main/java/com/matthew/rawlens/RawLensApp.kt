@@ -15,6 +15,7 @@ import android.app.Application
 class RawLensApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        Localization.install(this)
         CameraColorRepair.cameraManager =
             getSystemService(android.hardware.camera2.CameraManager::class.java)
         try {
@@ -32,6 +33,11 @@ class RawLensApp : Application() {
         } catch (_: Throwable) {
             // Never crash startup because breadcrumb reporting is unavailable.
         }
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        Localization.reload(this)
     }
 
     /**
