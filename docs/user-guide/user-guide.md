@@ -208,7 +208,7 @@ During a take, **Preview** in quick controls pauses monitoring. Tap the black pr
 
 ### Stabilization
 
-**Stabilized output** selects **OG only**, **Stabilized only** or **Both** for Encoded Video. Stabilization runs on the phone after recording stops and writes a `_STAB.mp4` copy. The implementation uses gyro motion, path smoothing and self-calibration. If processing fails, the original is retained. Allow processing to finish and inspect the result before deleting originals.
+**Stabilization** selects **Off**, **Live** or one of two choices that work after the take. **Live** stabilizes while you record: there is one file, it is finished when you stop, and it works with every Encoded Video codec. The picture is cropped 8 % on each side to make room for the correction, and the preview shows that crop. Live uses the gyro together with motion measured in the picture and looks up to a second ahead, so it needs free memory; if there is not enough, the take is recorded without stabilization and the status line says so. The preview itself is not steadied. **After the take, stabilized only** and **After the take, both files** write a `_STAB.mp4` copy once recording has stopped. If that processing fails, the original is retained.
 
 ### Recording folder
 

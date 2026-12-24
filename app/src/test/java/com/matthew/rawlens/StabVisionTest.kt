@@ -8,6 +8,7 @@ import org.junit.Test
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.sin
 import kotlin.random.Random
@@ -157,5 +158,116 @@ class StabVisionTest {
         assertEquals(10.0, -f * r[1], 1e-9)
         assertEquals(-4.0, f * r[0], 1e-9)
         assertEquals(0.0, r[2], 0.0)
+    }
+
+    // ---- zoom pulse (walking forward/back surge)
+
+    private val cols = doubleArrayOf(1920.0 - 528.0, 1920.0 + 528.0)
+    private val zoomAmp = 0.008
+    private fun zoom(t: Double) = zoomAmp * sin(2 * PI * 1.9 * t)
+
+    /** Pairs whose content scales about the centre by exp(zoom(t)) (log scale). */
+    private fun zoomStrips(take: StabSidecar.Take, z: (Double) -> Double, withSides: Boolean = true): StabVision.Strips {
+        val ts = take.frameTimestampsNs
+        val pairs = (1 until ts.size).map { i ->
+            val ds = z(ts[i] * 1e-9) - z(ts[i - 1] * 1e-9)
+            StabVision.StripPair(
+                i, i - 1, DoubleArray(3), DoubleArray(3) { ds * (rows[it] - 1080.0) },
+                if (withSides) DoubleArray(2) { ds * (cols[it] - 1920.0) } else null,
+            )
+        }
+        return StabVision.Strips(rows, pairs, 0, 640, 360, if (withSides) cols else null)
+    }
+
+    @Test fun `zoom pulse is measured with its sign`() {
+        val t = take(240, gyroOn = false)
+        for (sides in listOf(true, false)) {
+            val shake = StabVision.shake(t, StabPlanner.Calibration(), zoomStrips(t, ::zoom, sides))!!
+            assertNotNull(shake.oz)
+            for (i in 30 until 210) {
+                val time = t.frameTimestampsNs[i]
+                assertEquals("frame $i sides=$sides", zoom(time * 1e-9), shake.zoomAt(time), 0.15 * zoomAmp)
+            }
+        }
+    }
+
+    @Test fun `pure shifts give no zoom`() {
+        val t = take(240, gyroOn = true)
+        val shake = StabVision.shake(t, StabPlanner.Calibration(), strips(t, true, ::bob))!!
+        assertTrue("zoom ${shake.zoomRms()}", shake.zoomRms() < 1e-4)
+    }
+
+    @Test fun `zoom switch off leaves no zoom channel`() {
+        val t = take(240, gyroOn = false)
+        assertEquals(null, StabVision.shake(t, StabPlanner.Calibration(), zoomStrips(t, ::zoom), zoom = false)!!.oz)
+    }
+
+    @Test fun `planner cancels the zoom pulse inside the frame`() {
+        val t = take(240, gyroOn = false)
+        val shake = StabVision.shake(t, StabPlanner.Calibration(), zoomStrips(t, ::zoom))!!
+        val plan = StabPlanner.plan(t, calibration = StabPlanner.Calibration(vision = shake))!!
+        val out = DoubleArray(2)
+        for (i in 30 until 210) {
+            // A corner of the output reads the source where the content went:
+            // content larger by exp(z) → source point farther out by exp(z).
+            plan.sourcePoint(i, 0.0, 0.0, out)
+            val ref = 1920.0 - 1920.0 / (1 / (1 - 2 * 0.08))
+            val want = exp(zoom(t.frameTimestampsNs[i] * 1e-9))
+            assertEquals("frame $i", want, (1920.0 - out[0]) / (1920.0 - ref), 0.002)
+        }
+        for (a in plan.alpha) assertEquals(1.0, a, 1e-9)
+        val off = StabPlanner.plan(t, StabPlanner.Options(zoomPulse = false), StabPlanner.Calibration(vision = shake))!!
+        assertEquals(null, off.virtualFocals)
+    }
+
+    // ---- roll-based gyro sync
+
+    private fun rz(t: Double) = 0.25 * sin(2 * PI * 1.7 * t) + 0.12 * sin(2 * PI * 4.3 * t + 0.5)
+
+    private fun rollTake(frames: Int, roll: Boolean): StabSidecar.Take {
+        val ts = LongArray(frames) { (it * 1e9 / 30).toLong() }
+        val gyro = ArrayList<GyroSample>()
+        var t = -0.3
+        while (t < frames / 30.0 + 0.3) {
+            gyro.add(GyroSample((t * 1e9).toLong(), 0f, 0f, if (roll) rz(t).toFloat() else 0f))
+            t += 0.0025
+        }
+        return StabSidecar.Take(header, ts, gyro)
+    }
+
+    /** Side windows see image roll −0.95·∫rz over the frame interval shifted by [tauS] on the gyro clock. */
+    private fun rollStrips(take: StabSidecar.Take, tauS: Double, roll: Boolean): StabVision.Strips {
+        val ts = take.frameTimestampsNs
+        val rnd = Random(7)
+        val pairs = (1 until ts.size).map { i ->
+            val a = ts[i - 1] * 1e-9 + tauS
+            val b = ts[i] * 1e-9 + tauS
+            val ang = if (roll) -0.95 * integral(::rz, a, b) else 0.0
+            val half = 0.5 * ang * (cols[1] - cols[0])
+            val noise = 0.05 * (rnd.nextDouble() - 0.5)
+            // plus a walking bob in every window (translation: no roll)
+            val bobDy = bob(b - tauS).second - bob(a - tauS).second
+            StabVision.StripPair(
+                i, i - 1, DoubleArray(3), DoubleArray(3) { bobDy },
+                doubleArrayOf(0.0, 0.0), doubleArrayOf(bobDy - half, bobDy + half + noise),
+            )
+        }
+        return StabVision.Strips(rows, pairs, 0, 640, 360, cols)
+    }
+
+    @Test fun `roll sync recovers the gyro offset despite walking bob`() {
+        val t = rollTake(300, roll = true)
+        for (tauMs in listOf(-12.0, 0.0, 9.0)) {
+            val r = StabCalib.rollOffset(t, rollStrips(t, tauMs / 1000, true))!!
+            assertTrue("accepted $tauMs corr ${r.corr} se ${r.seNs}", r.accepted)
+            assertEquals("tau for $tauMs", tauMs, r.tauNs / 1e6, 1.0)
+            assertTrue("gain ${r.gain}", r.gain < 0)
+        }
+    }
+
+    @Test fun `roll sync refuses a take without roll`() {
+        val t = rollTake(300, roll = false)
+        val r = StabCalib.rollOffset(t, rollStrips(t, 0.0, false))
+        assertTrue("must not accept: $r", r == null || !r.accepted)
     }
 }

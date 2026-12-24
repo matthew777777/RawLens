@@ -2949,6 +2949,9 @@ class MainActivity : Activity() {
             else -> videoCodecShort()
         }}")
         scheduleVideoHud()
+        // Say it now, not after a take that cannot be repeated.
+        if (recorder.stabLiveUnavailable) Toast.makeText(this,
+            Localization.text("Live stabilization is not available for this take. Recording without it."), Toast.LENGTH_LONG).show()
         window.decorView.postDelayed({
             if (videoRecording && encodedVideoRecorder === recorder &&
                 recorder.snapshot().framesGraded == 0
@@ -3100,7 +3103,7 @@ class MainActivity : Activity() {
         videoDebugRunnable = null
         // Viewfinder back as soon as the camera is free; the file finishes behind it.
         // A stabilized copy still needs the GPU after the take, so it keeps the old order.
-        if (rearmPreview && stabOutputMode() == StabOutputMode.OG_ONLY) recorder.onCameraReleased = {
+        if (rearmPreview && !stabOutputMode().afterTake) recorder.onCameraReleased = {
             runOnUiThread {
                 if (encodedVideoRecorder === recorder) {
                     encodedVideoCameraFree = true

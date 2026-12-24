@@ -674,6 +674,25 @@ struct Context {
     void* stabStagingMap = nullptr;
     int32_t stabW = 0;
     int32_t stabH = 0;
+    // Stabilization while recording (vf_vulkan_vf_stab_live.inc).
+    struct StabLive {
+        VkSampler sampler = VK_NULL_HANDLE;
+        VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
+        VkPipelineLayout layout = VK_NULL_HANDLE;
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        VkDescriptorPool pool = VK_NULL_HANDLE;
+        VkDescriptorSet sets[3] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+        VkCommandBuffer cmd[3] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+        VkImage image[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};  // luma, chroma
+        VkDeviceMemory imageMem[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+        VkImageView view[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+        VkBuffer mesh = VK_NULL_HANDLE;  // 3 slots, mapped
+        VkDeviceMemory meshMem = VK_NULL_HANDLE;
+        uint8_t* meshMap = nullptr;
+        VkDeviceSize meshStride = 0;
+        int32_t meshW = 0, meshH = 0, w = 0, h = 0;
+        bool full = false;  // 4:2:2 chroma
+    } stabLive;
 
     // Swaps in a per-slot command buffer for the scope; restores afterwards
     // so the blocking twins (shared buffer) are unaffected on any path.

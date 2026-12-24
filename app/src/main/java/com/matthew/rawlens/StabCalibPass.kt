@@ -103,7 +103,7 @@ internal object StabCalibPass {
                         val calib = decoded < MAX_FRAMES
                         val luma = if (calib) img?.let { lumaOf(it, lw, lh, step) } else null
                         val idx = EncodedVideoStabilizer.frameIndexForPts(info.presentationTimeUs, fps, frames)
-                        meter?.let { m -> img?.let { stripsOf(it, m, visionStep) }?.let { m.offer(idx, it) } }
+                        meter?.let { m -> img?.let { im -> stripsOf(im, m, visionStep)?.let { m.offer(idx, it, sidesOf(im, m, visionStep)) } } }
                         img?.close()
                         decoded++
                         val p = prev
@@ -175,6 +175,42 @@ internal object StabCalibPass {
             }
             out
         }
+    }
+
+    /** The meter's left/right SW×FH side windows on the middle strip's rows, or null. */
+    private fun sidesOf(img: android.media.Image, m: StabVision.Meter, step: Int): Array<FloatArray>? {
+        if (!m.hasSides) return null
+        return Array(2) { s -> windowOf(img, m.sideX0[s], m.stripTop[1], StabVision.SW, StabVision.FH, step) ?: return null }
+    }
+
+    /** One [ww]×[wh] window at luma ([x0],[y0]), 1/[step] scale with a 2x2 box, codes 0..1. */
+    private fun windowOf(img: android.media.Image, x0: Int, y0: Int, ww: Int, wh: Int, step: Int): FloatArray? {
+        val plane = img.planes.firstOrNull() ?: return null
+        val buf = plane.buffer
+        val rs = plane.rowStride
+        val ps = plane.pixelStride
+        val tenBit = EncodedVideoStabilizer.isTenBitOutput(ps)
+        val o0 = step / 4
+        val o1 = (3 * step) / 4
+        val norm = if (tenBit) 1f / (1023f * 4f) else 1f / (255f * 4f)
+        val out = FloatArray(ww * wh)
+        for (y in 0 until wh) {
+            val ly = (y0 + y) * step
+            val r0 = (ly + o0) * rs
+            val r1 = (ly + o1) * rs
+            for (x in 0 until ww) {
+                val lx = (x0 + x) * step
+                val c0 = (lx + o0) * ps
+                val c1 = (lx + o1) * ps
+                out[y * ww + x] = if (tenBit) {
+                    (code10(buf, r0 + c0) + code10(buf, r0 + c1) + code10(buf, r1 + c0) + code10(buf, r1 + c1)) * norm
+                } else {
+                    ((buf.get(r0 + c0).toInt() and 0xFF) + (buf.get(r0 + c1).toInt() and 0xFF) +
+                        (buf.get(r1 + c0).toInt() and 0xFF) + (buf.get(r1 + c1).toInt() and 0xFF)) * norm
+                }
+            }
+        }
+        return out
     }
 
     /** Box-filtered (3x3 samples per cell) luma at 1/[step] scale, codes normalised to 0..1. */

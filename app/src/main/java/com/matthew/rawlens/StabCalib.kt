@@ -61,7 +61,89 @@ internal object StabCalib {
         val cvFitPx: Double = Double.NaN,
     )
 
-    fun calibrate(take: StabSidecar.Take, shifts: List<PairShift>): Result? {
+    /**
+     * Gyro time offset from picture ROLL (2026-12-20). Walking translates the
+     * phone up/down and sideways, which no gyro sees; it moves the picture
+     * out of phase with the rotation and pulled the translation-based τ
+     * ~10 ms off on a walking take (roll + rolling-shutter correction then
+     * ran 0.3-0.4 frame late: the bend/wobble the user saw). Translation
+     * hardly rolls the image, so dy(right) − dy(left) of the side windows vs
+     * ∫rz is a clean sync signal. Model per pair: roll = g·∫rz + c·dt
+     * (gain and bias free, LS per τ), same grid/curvature acceptance as
+     * [calibrate], plus |corr| ≥ [MIN_ROLL_CORR] so a take without roll
+     * shake is not trusted. τ has [calibrate]'s sign (frame → gyro clock).
+     */
+    data class RollSync(val tauNs: Long, val seNs: Double, val corr: Double, val gain: Double, val pairs: Int, val accepted: Boolean)
+
+    const val MIN_ROLL_CORR = 0.6
+
+    fun rollOffset(take: StabSidecar.Take, strips: StabVision.Strips, cal: StabPlanner.Calibration = StabPlanner.Calibration()): RollSync? {
+        val cols = strips.sideColsEnc ?: return null
+        val n = take.frameTimestampsNs.size
+        val ex = take.extras
+        val tc = LongArray(n) {
+            val e = ex?.exposureNs?.getOrNull(it)?.takeIf { v -> v > 0 } ?: 0L
+            val s = ex?.rollingShutterSkewNs?.getOrNull(it)?.takeIf { v -> v > 0 } ?: 0L
+            take.frameTimestampsNs[it] + e / 2 + s / 2
+        }
+        val span = cols[1] - cols[0]
+        val use = strips.pairs.filter { it.sideDy != null && it.frame in 0 until n && it.ref in 0 until n && it.frame > it.ref }
+        if (use.size < MIN_PAIRS) return null
+        val m0 = DoubleArray(use.size) { (use[it].sideDy!![1] - use[it].sideDy!![0]) / span }
+        // Drop gross outliers (parallax edges, moving people) at 4 robust σ.
+        val med = median(m0)
+        val lim = 4 * 1.4826 * max(mad(m0), 1e-6)
+        val keep = use.indices.filter { abs(m0[it] - med) <= lim }
+        if (keep.size < MIN_PAIRS) return null
+        val m = DoubleArray(keep.size) { m0[keep[it]] }
+        val dt = DoubleArray(keep.size) { (tc[use[keep[it]].frame] - tc[use[keep[it]].ref]) * 1e-9 }
+        val table = RateIntegral(take.gyro)
+        val p = DoubleArray(keep.size)
+        val fit = DoubleArray(3)
+        fun solve(tau: Long): Double {
+            for ((k, i) in keep.withIndex()) {
+                val pr = use[i]
+                p[k] = table.between(tc[pr.ref] + tau, tc[pr.frame] + tau).third - cal.biasZ * dt[k]
+            }
+            // 2x2 normal equations for m ≈ g·p + c·dt
+            var spp = 0.0; var spd = 0.0; var sdd = 0.0; var smp = 0.0; var smd = 0.0
+            for (k in m.indices) {
+                spp += p[k] * p[k]; spd += p[k] * dt[k]; sdd += dt[k] * dt[k]; smp += m[k] * p[k]; smd += m[k] * dt[k]
+            }
+            val det = spp * sdd - spd * spd
+            if (abs(det) < 1e-18) { fit[0] = 0.0; fit[1] = 0.0; return Double.MAX_VALUE }
+            val g = (smp * sdd - smd * spd) / det
+            val c = (spp * smd - spd * smp) / det
+            var ss = 0.0
+            for (k in m.indices) { val r = m[k] - g * p[k] - c * dt[k]; ss += r * r }
+            fit[0] = g; fit[1] = c
+            return ss
+        }
+        val steps = (MAX_OFFSET_NS / GRID_NS).toInt()
+        val costs = DoubleArray(2 * steps + 1) { solve((it - steps) * GRID_NS) }
+        var best = 0
+        for (i in costs.indices) if (costs[i] < costs[best]) best = i
+        if (best !in 1 until costs.size - 1) return RollSync(0L, Double.POSITIVE_INFINITY, 0.0, 0.0, keep.size, false)
+        val c0 = costs[best - 1]; val c1 = costs[best]; val c2 = costs[best + 1]
+        val den = c0 - 2 * c1 + c2
+        val frac = if (den > 0) 0.5 * (c0 - c2) / den else 0.0
+        val tau = ((best - steps + frac) * GRID_NS).toLong()
+        val curv = den / (GRID_NS.toDouble() * GRID_NS)
+        // ss ≈ Σr², J'' of ½Σr² is curv/2: se = sqrt(σ²/(curv/2)).
+        val sigma2 = c1 / max(1, m.size - 2)
+        val se = if (curv > 0) sqrt(2 * sigma2 / curv) else Double.POSITIVE_INFINITY
+        solve(tau)
+        var smm = 0.0; var spp = 0.0; var smp = 0.0
+        val mm = m.average(); val pm = p.average()
+        for (k in m.indices) { smm += (m[k] - mm) * (m[k] - mm); spp += (p[k] - pm) * (p[k] - pm); smp += (m[k] - mm) * (p[k] - pm) }
+        val corr = if (smm > 0 && spp > 0) smp / sqrt(smm * spp) else 0.0
+        val period = median(DoubleArray(n - 1) { (tc[it + 1] - tc[it]).toDouble() })
+        val ok = se < 0.1 * period && abs(corr) >= MIN_ROLL_CORR
+        return RollSync(tau, se, corr, fit[0], keep.size, ok)
+    }
+
+    /** [fixedTauNs] skips the τ search (e.g. from [rollOffset]) and fits bias/map at that offset. */
+    fun calibrate(take: StabSidecar.Take, shifts: List<PairShift>, fixedTauNs: Long? = null): Result? {
         val h = take.header
         val n = take.frameTimestampsNs.size
         val lens = StabPlanner.lensFor(take) ?: return null
@@ -109,7 +191,11 @@ internal object StabCalib {
         var tau = 0L
         var se = Double.POSITIVE_INFINITY
         var offsetOk = false
-        if (best in 1 until costs.size - 1) {
+        if (fixedTauNs != null) {
+            tau = fixedTauNs
+            se = 0.0
+            offsetOk = true
+        } else if (best in 1 until costs.size - 1) {
             val c0 = costs[best - 1]
             val c1 = costs[best]
             val c2 = costs[best + 1]

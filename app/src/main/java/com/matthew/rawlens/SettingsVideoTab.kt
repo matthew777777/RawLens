@@ -514,7 +514,7 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
         content.addView(sectionTitle("Stabilization"))
         content.addView(Button(this).apply {
             fun refresh() {
-                text = "Stabilized output: ${stabOutputMode().label.uppercase(Locale.US)}"
+                text = "Stabilization: ${stabOutputMode().label.uppercase(Locale.US)}"
             }
             refresh()
             isEnabled = !videoRecording
@@ -522,10 +522,10 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
                 val next = stabOutputMode().next()
                 lensPreferences().edit().putString(KEY_VIDEO_STAB_OUTPUT, next.name).apply()
                 refresh()
-                setStatus("STAB OUTPUT • ${next.label.uppercase(Locale.US)} — NEXT TAKE")
+                setStatus("STABILIZATION • ${next.label.uppercase(Locale.US)} — NEXT TAKE")
             }
         })
-        content.addView(sectionDesc("Post-record gyro stabilization for Encoded Video: keep the original take, the stabilized copy (_STAB.mp4, written next to it), or both. The warp runs on-device right after stop; any failure keeps the original."))
+        content.addView(sectionDesc("Live stabilizes while you record: one file, finished when you stop, cropped 8 % per side. It uses the gyro and the picture, and looks up to a second ahead, so it needs some free memory. The other two choices make a stabilized copy (_STAB.mp4) after the take instead; any failure keeps the original."))
 
         content.addView(sectionTitle("Recording folder"))
         recordingFolderSettingsStatus = sectionDesc(recordingFolderText()).also { it.tag = "settings-status"; content.addView(it) }
@@ -559,6 +559,5 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
         p.kit.collapseSection("Monitoring & LUTs", "Monitoring & LUTs", "S-Log3 assist and LUT settings")
         p.kit.collapseSection("RAW Video", "RAW video", "CRAW compression, crop and capture options")
         p.kit.collapseSection("Locks on record", "Locks on record", "Exposure, white balance and focus")
-        p.kit.collapseSection("Stabilization", "Stabilization", "Output and motion settings")
         p.kit.collapseSection("Recording folder", "Recording folder", "Storage and recovery")
 }
