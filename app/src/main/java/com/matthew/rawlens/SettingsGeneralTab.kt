@@ -250,11 +250,6 @@ internal fun MainActivity.showGeneralSettings(p: SettingsPage) {
                 }
             }
         })
-        content.addView(SettingsSwitch(this).apply {
-            text = "RAW exposure meter"
-            isChecked = rawExposureSettings.spotMeter
-            setOnCheckedChangeListener { _, enabled -> saveRawExposureAssist(rawExposureSettings.copy(spotMeter = enabled)) }
-        })
         content.addView(Button(this).apply {
             fun refresh() { text = "RAW meter: ${rawExposureSettings.meterMode.label}" }
             refresh()

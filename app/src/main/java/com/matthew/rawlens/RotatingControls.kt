@@ -40,7 +40,8 @@ class RotatingTextView @JvmOverloads constructor(
         canvas.rotate(contentRotation, width / 2f, height / 2f)
         if (exposureReadout) {
             val quarterTurn = kotlin.math.abs(kotlin.math.sin(Math.toRadians(contentRotation.toDouble()))) > 0.5
-            val inset = 5f * resources.displayMetrics.density
+            // On its side a value only has the strip's height, so it uses more of it.
+            val inset = (if (quarterTurn) 4f else 5f) * resources.displayMetrics.density
             val availableWidth = (if (quarterTurn) height else width) - inset * 2
             val availableHeight = (if (quarterTurn) width else height) - inset * 2
             val content = text.toString()
@@ -54,12 +55,15 @@ class RotatingTextView @JvmOverloads constructor(
                 unavailable -> "—"
                 estimatedWb -> rawValue.removePrefix("Auto · ")
                 else -> rawValue
+            }.let {
+                // "4750K" keeps the size of its neighbours; "· A" already marks it as automatic.
+                if (quarterTurn && label == "WB") it.removePrefix("~").replace(" K", "K") else it
             }
             val automatic = (exposureAutomatic || estimatedWb) && !label.endsWith("🔒")
             val display = if (automatic && !value.equals("Auto", ignoreCase = true))
                 "$label · A\n$value" else "$label\n$value"
-            val readout = SpannableString(display)
-            val labelEnd = display.indexOf('\n')
+            val readout = SpannableString(display.lines().joinToString("\n", transform = Localization::text))
+            val labelEnd = readout.indexOf('\n')
             if (labelEnd > 0) {
                 readout.setSpan(RelativeSizeSpan(0.72f), 0, labelEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 readout.setSpan(ForegroundColorSpan(context.getColor(R.color.text_secondary)),

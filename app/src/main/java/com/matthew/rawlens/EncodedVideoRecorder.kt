@@ -470,6 +470,11 @@ class EncodedVideoRecorder internal constructor(
     var videoMeteredIso: Int = 100
     var videoMeteredShutterNanos: Long = 10_000_000L
     var videoMeteredFocus: Float? = null
+    /** Exposure of the newest frame, for the on-screen readout only; 0 until a result arrives. */
+    @Volatile var liveIso = 0
+        private set
+    @Volatile var liveShutterNanos = 0L
+        private set
 
     fun configureVideoManual(
         snapshot: VideoManualSnapshot,

@@ -34,14 +34,13 @@ internal enum class RawExposureMeterMode(val label: String) {
 
 internal data class RawExposureAssistSettings(
     val overlay: RawExposureOverlayMode = RawExposureOverlayMode.OFF,
-    // Retain the existing enabled preference and positional constructor contract.
+    // Follows the exposure mode (on in photo M only); never saved.
     val spotMeter: Boolean = true,
     val meterMode: RawExposureMeterMode = RawExposureMeterMode.AVERAGE
 ) {
     val enabled get() = overlay != RawExposureOverlayMode.OFF || spotMeter
     companion object {
         const val KEY_OVERLAY = "raw_exposure_overlay"
-        const val KEY_SPOT = "raw_spot_meter"
         const val KEY_METER_MODE = "raw_exposure_meter_mode"
     }
 }

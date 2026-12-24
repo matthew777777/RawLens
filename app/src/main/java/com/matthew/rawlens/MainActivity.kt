@@ -103,7 +103,6 @@ class MainActivity : Activity() {
     internal var rawExposureSettings = RawExposureAssistSettings()
     internal lateinit var quickPanel: android.widget.ScrollView
     internal var photoQuickTab = QuickTab.MERGE
-    internal var videoQuickTab = QuickTab.CAPTURE
 
     internal lateinit var gridQuick: TextView
     internal lateinit var histogramQuick: TextView
@@ -232,7 +231,6 @@ class MainActivity : Activity() {
     private var videoDebugRunnable: Runnable? = null
     private lateinit var videoDebugOverlay: TextView
     /** Peak-held mic level feeding the stats-box audio line (HUD tick decays it). */
-    private var videoAudioPeak = 0f
     /** Stereo meter peak hold [L, R] in dBFS. */
     private val videoAudioPeakDb = floatArrayOf(AudioPcmRecorder.METER_MIN_DB, AudioPcmRecorder.METER_MIN_DB)
 
@@ -420,7 +418,7 @@ class MainActivity : Activity() {
         rawExposureOverlay = findViewById(R.id.rawExposureOverlay)
         rawExposureSettings = RawExposureAssistSettings(
             RawExposureOverlayMode.fromName(lensPreferences().getString(RawExposureAssistSettings.KEY_OVERLAY, null)),
-            lensPreferences().getBoolean(RawExposureAssistSettings.KEY_SPOT, true),
+            photoMeterInEvCell(),
             RawExposureMeterMode.fromName(lensPreferences().getString(RawExposureAssistSettings.KEY_METER_MODE, null)))
         rawExposureOverlay.onMeterReading = ::refreshRawSpotMeter
         rawExposureOverlay.settings = rawExposureSettings
@@ -564,7 +562,7 @@ class MainActivity : Activity() {
                     val shutterLocked = if (captureExposureMode == CaptureExposureMode.SHUTTER_PRIORITY)
                         !isVideoMode && controllerIfReady?.shutterPriorityRange() != null
                     else lock == ProgramLockMode.SHUTTER_LOCK
-                    val shutterLabel = if (shutterLocked) "S🔒" else "S"
+                    val shutterLabel = if (shutterLocked) "S🔒" else shutterLabel(shutterSpeed)
                     isoControl.setTextIfChanged(controlText(isoLabel, iso.toString()))
                     shutterControl.setTextIfChanged(controlText(shutterLabel, formatShutter(shutterSpeed)))
                     wbControl.setTextIfChanged(controlText("WB", controller.whiteBalanceLabel()))
@@ -607,7 +605,8 @@ class MainActivity : Activity() {
                     // the first result; never let its "A" placeholders overwrite live values.
                     if (!iso.endsWith(" A")) isoControl.text = controlText("ISO", iso)
                     if (shutterSpeed != "S A" && shutterSpeed != "A") {
-                        shutterControl.text = controlText("S", shutterSpeed)
+                        shutterControl.text = controlText(
+                            shutterLabel(if (isVideoMode) manualRangeFor(ManualControl.SHUTTER)?.current else null), shutterSpeed)
                     }
                     if (wb != "WB A" && wb != "A") wbControl.text = controlText("WB", wb)
                     refreshFocusReadout()
@@ -854,10 +853,7 @@ class MainActivity : Activity() {
         }.getOrDefault(VideoCrop.OPEN_GATE)
         // Encoded Video (MP4) out of the box: plays everywhere; RAW .craw is opt-in.
         encodedVideoEnabled = lensPreferences().getBoolean(KEY_ENCODED_VIDEO, true)
-        // The audio line lives inside the stats box now: tap the box to mute.
-        videoDebugOverlay.isClickable = true
-        videoDebugOverlay.isFocusable = true
-        videoDebugOverlay.setOnClickListener { toggleVideoSound() }
+        bindVideoHud()
         // No top text in video mode: fps/profile switches live in the
         // Settings Video tab (one tap on the video settings button).
         shutter.setOnClickListener {
@@ -1006,7 +1002,6 @@ class MainActivity : Activity() {
             setStatus(scopeStatusLabel())
             true
         }
-        wireVideoQuickControls()
         findViewById<View>(R.id.dLightingQuick).setOnClickListener { cycleQuickDLighting() }
         findViewById<View>(R.id.monoQuick).setOnClickListener { cycleQuickMono() }
         findViewById<View>(R.id.frameQuick).apply {
@@ -1942,7 +1937,7 @@ class MainActivity : Activity() {
             } else {
                 vdParams.gravity = Gravity.TOP or Gravity.END
                 val topBar = findViewById<View>(R.id.topBar)
-                vdParams.topMargin = (if (topBar.visibility == View.VISIBLE) topBar.bottom else 0) + dp(12)
+                vdParams.topMargin = (if (topBar.visibility == View.VISIBLE) topBar.bottom else 0) + dp(12) + videoHudTopPx()
                 vdParams.bottomMargin = 0
                 vdParams.marginStart = 0
                 vdParams.marginEnd = dp(16)
@@ -1952,8 +1947,8 @@ class MainActivity : Activity() {
                 (videoDebugOverlay.width - videoDebugOverlay.height) / 2f
             } else 0f
             videoDebugOverlay.translationX = when (deviceOrientationDegrees) {
-                90 -> -rotationInset
-                270 -> rotationInset
+                90 -> videoHudTopPx() - rotationInset
+                270 -> rotationInset - videoHudTopPx()
                 else -> 0f
             }
             videoDebugOverlay.translationY = 0f
@@ -2026,6 +2021,7 @@ class MainActivity : Activity() {
             view.translationX = 0f
             view.translationY = 0f
         }
+        placeVideoHud()
         if (!deferred && scope.visibility == View.VISIBLE &&
             (scope.width <= 0 || scope.height <= 0)
         ) {
@@ -2491,10 +2487,10 @@ class MainActivity : Activity() {
         // with the same live photo-tile settings.
         findViewById<View>(R.id.controlPanel)?.post { positionViewfinderOverlays() }
         findViewById<View>(R.id.exposureControls)?.visibility = View.VISIBLE
-        videoDebugOverlay.visibility = View.VISIBLE
+        videoDebugOverlay.visibility = View.GONE
         repositionScopeForVideo()
-        refreshVideoAudioDescription()
-        findViewById<View>(R.id.shutter).background = getDrawable(R.drawable.record_ready)
+        refreshVideoHud()
+        showRecordCore(rolling = false)
         findViewById<View>(R.id.shutter).contentDescription =
             if (encodedVideoEnabled) "Record Encoded Video" else "Record RAW Video"
         refreshVideoButton()
@@ -2533,7 +2529,6 @@ class MainActivity : Activity() {
         videoDebugOverlay.visibility = View.GONE
         videoDebugRunnable?.let { videoDebugOverlay.removeCallbacks(it) }
         videoDebugRunnable = null
-        videoAudioPeak = 0f
         findViewById<View>(R.id.controlPanel)?.post { positionViewfinderOverlays() }
         findViewById<View>(R.id.exposureControls)?.visibility = View.VISIBLE
         repositionScopeForVideo()
@@ -2722,12 +2717,12 @@ class MainActivity : Activity() {
             LOG_TAG, "video start ${file.name} ${size.width}x${size.height} " +
                 "audio=$withAudio bin=${recorder.binActive} destination=${file.uri}"
         )
-        findViewById<View>(R.id.shutter).background = getDrawable(R.drawable.record_active)
+        showRecordCore(rolling = true)
         findViewById<View>(R.id.shutter).contentDescription = "Stop RAW Video"
         refreshVideoButton()
         rawBadge.text = "● REC"
         rawBadge.setTextColor(getColor(R.color.danger))
-        refreshVideoAudioDescription()
+        refreshVideoHud()
         val binTag = if (recorder.binActive) " • BIN" else ""
         setStatus("REC • ${videoCrop.label.uppercase(Locale.US)}$binTag")
         scheduleVideoHud()
@@ -2933,12 +2928,12 @@ class MainActivity : Activity() {
         updateQuickControls()
         lastEncodedVideoStats = null
         Log.i(LOG_TAG, "encoded-video start ${file.name} destination=${file.uri}")
-        findViewById<View>(R.id.shutter).background = getDrawable(R.drawable.record_active)
+        showRecordCore(rolling = true)
         findViewById<View>(R.id.shutter).contentDescription = "Stop Encoded Video"
         refreshVideoButton()
         rawBadge.text = encodedVideoBadgeLabel(recording = true)
         rawBadge.setTextColor(getColor(R.color.danger))
-        refreshVideoAudioDescription()
+        refreshVideoHud()
         setStatus("REC • ${profile.hudLabel} • ${when {
             upgradeTo10Bit -> "HEVC10 (${profile.hudLabel} NEEDS 10-BIT)"
             takeCodec.isApv -> "APV10"
@@ -3213,10 +3208,11 @@ class MainActivity : Activity() {
         hideRecordPreview()
         val mb = (stats?.fileBytes ?: 0L) / 1e6
         if (isVideoMode) {
-            findViewById<View>(R.id.shutter).background = getDrawable(R.drawable.record_ready)
+            showRecordCore(rolling = false)
             findViewById<View>(R.id.shutter).contentDescription = "Record Encoded Video"
             refreshVideoButton()
-            refreshVideoAudioDescription()
+            scheduleVideoHud()
+            refreshVideoHud()
             refreshCaptureFormatControl()
             setStatus(
                 if (stats == null) "REC FAILED • CHECK RECORDING FOLDER"
@@ -3270,10 +3266,11 @@ class MainActivity : Activity() {
         // Viewfinder proof: fps + GPU (Vulkan zero-copy) vs CPU path while rolling.
         val vf = rollingVf
         if (isVideoMode) {
-            findViewById<View>(R.id.shutter).background = getDrawable(R.drawable.record_ready)
+            showRecordCore(rolling = false)
             findViewById<View>(R.id.shutter).contentDescription = "Record RAW Video"
             refreshVideoButton()
-            refreshVideoAudioDescription()
+            scheduleVideoHud()
+            refreshVideoHud()
             refreshCaptureFormatControl()
             setStatus(
                 if (stats == null) "REC FAILED • CHECK RECORDING FOLDER"
@@ -3324,6 +3321,17 @@ class MainActivity : Activity() {
     internal fun recordingStorageProbe(): (() -> Long)? =
         recordingDestination?.let { destination -> { destination.freeBytes() } }
 
+    /** Top bar / full landscape HUD on screen: changes with a turn of the phone or the mode. */
+    private var proHudShown = false to false
+
+    private fun onProVideoHudChanged() {
+        refreshVideoHud()
+        if (!isVideoMode) return
+        showRecordCore(videoRecording)
+        refreshShutterAngleRow()
+        scheduleVideoHud()
+    }
+
     private fun scheduleVideoHud() {
         videoDebugRunnable?.let { videoDebugOverlay.removeCallbacks(it) }
         val tick = object : Runnable {
@@ -3336,10 +3344,8 @@ class MainActivity : Activity() {
                     encoded != null -> {
                         val snap = encoded.snapshot()
                         recordingTools.updateHealth(snap)
-                        renderVideoStatsBox(
-                            videoTimecode(snap.elapsedMs),
-                            encodedVideoSpecLine(encoded.width, encoded.height),
-                            snap.outputFps, snap.framesDropped,
+                        refreshVideoHudStatus(snap.elapsedMs, snap.framesDropped)
+                        showVideoCounters {
                             String.format(
                                 Locale.US, "%s %s %.1fMB\nMEM %d%% IO %d%% ENC %d%% WF%d FB%d P%d %.1fms",
                                 snap.profile, snap.demosaic, snap.fileBytes / 1e6,
@@ -3347,21 +3353,26 @@ class MainActivity : Activity() {
                                 snap.waitFreeFrames, snap.fallbackWaits, snap.previewFrames,
                                 snap.cpuChainMsAvg
                             )
-                        )
+                        }
                     }
                     rec != null -> {
                         val snap = rec.snapshot()
                         recordingTools.updateHealth(snap)
-                        // Viewfinder proof, live: fps + GPU (Vulkan zero-copy) vs CPU.
-                        val vf = controller.vfSnapshot()
-                        renderVideoStatsBox(
-                            videoTimecode(snap.elapsedMs),
-                            rawVideoSpecLine(rec.frameSize.width, rec.frameSize.height, rec.fps),
-                            snap.fps, snap.framesDropped,
+                        refreshVideoHudStatus(snap.elapsedMs, snap.framesDropped)
+                        showVideoCounters {
+                            // Viewfinder proof, live: fps + GPU (Vulkan zero-copy) vs CPU.
+                            val vf = controller.vfSnapshot()
                             formatVideoDebug(snap, vf?.fps ?: 0f, vf?.gpu == true)
-                        )
+                        }
                     }
-                    else -> renderIdleVideoStats()
+                    else -> {
+                        refreshVideoHudStatus(null, 0)
+                        showVideoCounters {
+                            if (encodedVideoEnabled) null else controller.vfSnapshot().let { vf ->
+                                "VF %.0fFPS %s".format(Locale.US, vf?.fps ?: 0f, if (vf?.gpu == true) "GPU" else "CPU")
+                            }
+                        }
+                    }
                 }
                 videoDebugRunnable?.let { videoDebugOverlay.postDelayed(it, 500L) }
             }
@@ -3417,10 +3428,13 @@ class MainActivity : Activity() {
 
     /** Steps the shared video frame rate and sets the lens AE range to match. */
     internal fun cycleEncodedVideoFps() {
+        val rates = videoFpsChoices()
+        setEncodedVideoFps(rates[(rates.indexOf(encodedVideoFpsPref()) + 1) % rates.size])
+    }
+
+    internal fun setEncodedVideoFps(next: Int) {
         if (videoRecording || videoRecorder != null || encodedVideoRecorder != null) return
         val cameraId = controller.activeSettingsKey() ?: return
-        val rates = videoFpsChoices()
-        val next = rates[(rates.indexOf(encodedVideoFpsPref()) + 1) % rates.size]
         try {
             vendorKeyStore.update(cameraId) { it.copy(rawPreviewFps = next) }
             if (redmiRootMode() == LapisRootProfile.Mode.VIDEO60)
@@ -3429,7 +3443,7 @@ class MainActivity : Activity() {
             setStatus("FRAME RATE NOT SAVED: ${failure.message.orEmpty()}")
             return
         }
-        refreshVideoAudioDescription()
+        refreshVideoHud()
         refreshVideoSensorInfo()
         updateQuickControls()
         // The AE range is a session setting: reopen once after the last step.
@@ -3453,15 +3467,18 @@ class MainActivity : Activity() {
     }
 
     internal fun cycleEncodedVideoRes() {
-        if (videoRecording) return
         val w = encodedVideoResPref().width
-        val next = when {
+        setEncodedVideoRes(when {
             w > 2560 -> "HD1080"
             w > 1920 -> "UHD4K"
             else -> "QHD1440"
-        }
+        })
+    }
+
+    internal fun setEncodedVideoRes(next: String) {
+        if (videoRecording) return
         lensPreferences().edit().putString(KEY_ENCODED_VIDEO_RES, next).apply()
-        refreshVideoAudioDescription()
+        refreshVideoHud()
         refreshVideoSensorInfo()
         updateQuickControls()
         val label = EncodedVideoProbe.encodeSizeForRes(next)
@@ -3540,12 +3557,13 @@ class MainActivity : Activity() {
             "LUT709" else profile.hudLabel
     }
 
-    internal fun cycleEncodedVideoProfile() {
+    internal fun cycleEncodedVideoProfile() = setEncodedVideoProfile(encodedVideoProfile().next())
+
+    internal fun setEncodedVideoProfile(next: EncodedVideoProfile) {
         if (videoRecording) return // encoder format is fixed at take start
-        val next = encodedVideoProfile().next()
         lensPreferences().edit().putString(KEY_ENCODED_VIDEO_PROFILE, next.name).apply()
         if (isVideoMode && encodedVideoEnabled) refreshCaptureFormatControl()
-        refreshVideoAudioDescription()
+        refreshVideoHud()
         refreshVideoSensorInfo()
         updateQuickControls()
         setStatus("ENCODED VIDEO ${next.hudLabel} — NEXT TAKE")
@@ -3556,7 +3574,7 @@ class MainActivity : Activity() {
 
     internal fun encodedVideoGainText(ev: Float): String = "Encoded Video gain: ${formatEncodedVideoGain(ev)}"
 
-    private fun videoSoundOn(): Boolean =
+    internal fun videoSoundOn(): Boolean =
         lensPreferences().getBoolean(KEY_VIDEO_AUDIO, true) &&
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
@@ -3564,20 +3582,8 @@ class MainActivity : Activity() {
     internal fun toggleVideoSound() {
         val next = !lensPreferences().getBoolean(KEY_VIDEO_AUDIO, true)
         lensPreferences().edit().putBoolean(KEY_VIDEO_AUDIO, next).apply()
-        refreshVideoAudioDescription()
+        refreshVideoHud()
         setStatus(if (next) "SOUND ON • NEXT TAKE" else "SOUND OFF • NEXT TAKE")
-    }
-
-    /** Blackmagic-style timecode HH:MM:SS:FF at the record rate. */
-    private fun videoTimecode(elapsedMs: Long): String {
-        val fps = if (encodedVideoEnabled) encodedVideoFpsPref() else rawVideoFpsPref()
-        val frames = elapsedMs * fps / 1000
-        val ff = (frames % fps).toInt()
-        val totalSeconds = frames / fps
-        val ss = (totalSeconds % 60).toInt()
-        val mm = ((totalSeconds / 60) % 60).toInt()
-        val hh = (totalSeconds / 3600).toInt()
-        return String.format(Locale.US, "%02d:%02d:%02d:%02d", hh, mm, ss, ff)
     }
 
     /**
@@ -3645,12 +3651,16 @@ class MainActivity : Activity() {
             return
         }
         val values = VideoCrop.entries
-        videoCrop = values[(values.indexOf(videoCrop) + 1) % values.size]
+        setRawVideoCrop(values[(values.indexOf(videoCrop) + 1) % values.size])
+    }
+
+    internal fun setRawVideoCrop(next: VideoCrop) {
+        videoCrop = next
         lensPreferences().edit().putString(KEY_VIDEO_CROP, videoCrop.name).apply()
         videoRecorder?.crop = videoCrop // mid-record safe, no session reconfig
         guideOverlay.videoCrop = videoCrop
         refreshVideoSensorInfo()
-        refreshVideoAudioDescription()
+        refreshVideoHud()
         setStatus("CROP • ${videoCrop.label.uppercase(Locale.US)}")
         updateQuickControls()
     }
@@ -4966,7 +4976,6 @@ class MainActivity : Activity() {
     internal fun saveRawExposureAssist(settings: RawExposureAssistSettings) {
         rawExposureSettings = settings
         lensPreferences().edit().putString(RawExposureAssistSettings.KEY_OVERLAY, settings.overlay.name)
-            .putBoolean(RawExposureAssistSettings.KEY_SPOT, settings.spotMeter)
             .putString(RawExposureAssistSettings.KEY_METER_MODE, settings.meterMode.name).apply()
         rawExposureOverlay.settings = settings
         controller.setRawExposureAssist(settings)
@@ -4976,17 +4985,20 @@ class MainActivity : Activity() {
     }
 
     private fun refreshRawSpotMeter(reading: RawSpotReading?, average: RawAverageReading?) {
-        findViewById<ExposureMeterView>(R.id.exposureMeter)?.apply {
-            visibility = if (rawExposureSettings.spotMeter) View.VISIBLE else View.GONE
+        // The top-bar scale is gone (nobody could read it, user 2026-12-21): in photo M the
+        // reading shows as a number in the EV cell instead, where EV itself does nothing.
+        findViewById<View>(R.id.exposureMeter)?.visibility = View.GONE
+        run {
             val isAverage = rawExposureSettings.meterMode == RawExposureMeterMode.AVERAGE
             val ev = if (isAverage) average?.ev else reading?.ev
             val black = if (isAverage) average?.atBlack else reading?.atBlack
-            deviationEv = when {
-                ev == null -> null
+            meterDeviationEv = when {
+                !rawExposureSettings.spotMeter || ev == null -> null
                 black == true -> -9f
                 else -> ev.toFloat() + ExposureMeterView.MIDDLE_GREY_BELOW_WHITE_EV
             }
-            clipped = if (isAverage) (average?.clippedCells ?: 0) > 0 else (reading?.clippedChannels ?: 0) != 0
+            meterClipped = if (isAverage) (average?.clippedCells ?: 0) > 0 else (reading?.clippedChannels ?: 0) != 0
+            refreshEvMeterCell()
         }
         findViewById<TextView>(R.id.rawSpotReading).apply {
             // The M11 scale above replaces the text read-out; the text keeps the description.
@@ -5002,6 +5014,40 @@ class MainActivity : Activity() {
             val clipped = if (rawExposureSettings.meterMode == RawExposureMeterMode.AVERAGE)
                 (average?.clippedCells ?: 0) > 0 else (reading?.clippedChannels ?: 0) != 0
             setTextColor(getColor(if (clipped) R.color.danger else R.color.accent))
+        }
+    }
+
+    private var meterDeviationEv: Float? = null
+    private var meterClipped = false
+    private var lastEvText: String? = null
+
+    /** Photo M: the EV cell carries the light meter (EV compensation has no effect there). */
+    private fun photoMeterInEvCell() = !isVideoMode && captureExposureMode == CaptureExposureMode.MANUAL
+
+    /** The RAW meter has no switch: on in photo M, off everywhere else. */
+    private fun syncRawMeterToMode() {
+        if (!::rawExposureOverlay.isInitialized) return
+        val on = photoMeterInEvCell()
+        if (rawExposureSettings.spotMeter != on) saveRawExposureAssist(rawExposureSettings.copy(spotMeter = on))
+    }
+
+    private fun refreshEvMeterCell() {
+        if (!::evControl.isInitialized) return
+        val text = if (photoMeterInEvCell()) {
+            val dev = meterDeviationEv
+            controlText("METER", when {
+                dev == null -> "—"
+                dev <= -9f -> "BLACK"
+                else -> String.format(Locale.US, "%+.1f", dev.coerceIn(-9.9f, 9.9f)).replace('-', '\u2212') +
+                    if (meterClipped) " CLIP" else ""
+            })
+        } else if (evControl.text.startsWith("METER")) {
+            lastEvText?.let { controlText("EV", it) } ?: controlText("EV", "+0.0")
+        } else return
+        if (evControl.text.toString() != text.toString()) {
+            evControl.text = text
+            evControl.contentDescription = if (photoMeterInEvCell())
+                "Light meter, ${text.toString().substringAfter('\n')} stops from middle grey" else null
         }
     }
 
@@ -5250,6 +5296,10 @@ class MainActivity : Activity() {
         layoutQuickControlRows()
         refreshFeatureTags(ettrEnabled)
         modeButton.showMode(captureExposureMode, isVideoMode)
+        findViewById<View>(R.id.videoToolRail).visibility = View.VISIBLE
+        refreshToolRail()
+        syncRawMeterToMode()
+        refreshEvMeterCell()
     }
 
     companion object {
