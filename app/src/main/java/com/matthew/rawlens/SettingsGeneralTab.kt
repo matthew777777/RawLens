@@ -142,11 +142,9 @@ internal fun MainActivity.showGeneralSettings(p: SettingsPage) {
         })
         content.addView(sectionTitle("Viewfinder"))
         content.addView(SettingsSwitch(this).apply {
-            text = "Embed JPEG preview in DNGs"
-            isChecked = DngPreview.enabled(this@showGeneralSettings)
-            setOnCheckedChangeListener { _, checked ->
-                lensPreferences().edit().putBoolean(DngPreview.KEY, checked).apply()
-            }
+            text = "Blurred bars"
+            isChecked = chromeBlurEnabled()
+            setOnCheckedChangeListener { _, enabled -> setChromeBlur(enabled) }
         })
         content.addView(sectionDesc("Shows a soft live blur of the picture behind the top bar, the bottom controls and the quick controls. Uses a little more battery. The bars turn solid while recording video."))
         content.addView(Button(this).apply {
