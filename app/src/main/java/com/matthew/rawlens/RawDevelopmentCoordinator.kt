@@ -127,9 +127,6 @@ class RawDevelopmentCoordinator(context: Context) {
     private val amaze = Gles31AmazeProcessor(context)
     private val jpegOutput = Gles31JpegOutputProcessor(context)
     private val jxlOutput = Gles31JxlOutputProcessor(context)
-    private val portraitBokeh = Gles31PortraitBokeh(context).also {
-        PortraitDebugDump.dir = context.getExternalFilesDir("portrait")
-    }
     // SR merge path: separate instances for the retained develop EGL context.
     // GL program and texture names are context-local, so the AMaZE-context
     // instances above must never touch merged-frame work even on the same
@@ -637,14 +634,13 @@ class RawDevelopmentCoordinator(context: Context) {
             metadata,
             settings,
             fusedOutputSettings = outputSettings,
-            // Portrait needs the scene-linear texture: no fused AgX/encode.
-            allowOutputFusion = !outputSettings.portrait.enabled && !cpuTailOn(outputSettings)
+            allowOutputFusion = !fusionOff(outputSettings),
+            networkRgb = networkRgb
         ) { frame ->
             if (frame.texture.internalFormat == AmazeTextureFormat.RGBA8) {
                 jpegOutput.processEncoded(frame.texture, outputSettings)
             } else {
-                applyPortrait(frame.texture, outputSettings, metadata)
-                clipProtect(frame.texture, outputSettings) { jpegOutput.process(it, outputSettings) }
+                clipProtect(frame.texture, outputSettings) { jpegOutput.process(it, ltm(outputSettings)) }
             }
         }
     }
@@ -806,25 +802,14 @@ class RawDevelopmentCoordinator(context: Context) {
         return SceneLinearColorProcessor.resolve(SceneLinearColorMetadata.from(metadata), settings.exposureEv + correction)
     }
 
-    /**
-     * Portrait bokeh, in place on the scene-linear texture (current EGL context).
-     * Never fails the JPEG: any error leaves the picture unblurred.
-     */
-    private fun applyPortrait(output: AmazeGpuOutput, outputSettings: JpegOutputSettings, metadata: RawFrameMetadata) {
-        val portrait = outputSettings.portrait
-        if (!portrait.enabled) return
-        if (output.internalFormat != AmazeTextureFormat.RGBA16F || output.colorDomain != AmazeColorDomain.ACESCG) return
-        val nets = PortraitNetsHolder.get(appContext) ?: run {
-            Log.w(LOG_TAG, "Portrait skipped: no depth network on this build")
-            return
-        }
-        runCatching {
-            portraitBokeh.apply(output, portrait, nets, metadata.exifOrientation, metadata.frameNumber.toInt())
-        }.onSuccess {
-            Log.i(LOG_TAG, "Portrait ${output.width}x${output.height} ${PortraitSettings.label(portrait.fNumber)}: " +
-                "total=${it.totalMs}ms nets=${it.netsMs}ms gpu=${it.gpuMs}ms focus=${"%.3f".format(it.focus)} " +
-                "person=${"%.3f".format(it.personFraction)} layers=${it.layers} (${it.nets})")
-        }.onFailure { Log.e(LOG_TAG, "Portrait failed; saving without blur", it) }
+    /** Local tone mapping replaces the CPU clipping protection: it holds the same highlights on the GPU. */
+    private fun clipProtectOn(o: JpegOutputSettings) = o.clippingProtection && !o.ultraHdr && !o.localToneMapping
+    /** The fused AMaZE output has no LTM: the output tail ([Gles31JpegOutputProcessor]) applies it. */
+    private fun fusionOff(o: JpegOutputSettings) = cpuTailOn(o) || o.localToneMapping
+    /** Night of the frame the meter last read, for LTM ([Ltm.night]); 0 without a meter. */
+    @Volatile private var ltmNight = 0f
+    private fun <T : AdaptiveExposureResult?> T.forLtm(settings: RawDevelopmentSettings): T = also {
+        ltmNight = Ltm.night(it?.sceneEv100 ?: Double.NaN, settings.adaptiveExposureTuning.nightLook.toFloat())
     }
 
     private fun clipProtectOn(o: JpegOutputSettings) = o.clippingProtection && !o.ultraHdr
@@ -961,20 +946,18 @@ class RawDevelopmentCoordinator(context: Context) {
                 cameraToAcescgColumnMajor = transform.glslColumnMajorMatrix(),
                 cameraWhiteNormalized = transform.glslCameraWhiteNormalized(),
                 fusedOutputSettings = if ((settings.denoise.captureSharpening.enabled && !metadata.quadBayer) ||
-                    outputSettings.portrait.enabled || cpuTailOn(developOutput)) null else developOutput,
+                    fusionOff(developOutput)) null else developOutput,
                 whiteWindow = whiteWindow,
                 cameraLinear = settings.denoise.captureSharpening.enabled && !metadata.quadBayer
             ) { output ->
                 if (output.colorDomain == AmazeColorDomain.CAMERA_LINEAR) {
                     consumeCaptureSharpened(output, transform, reconstructed.pattern,
                         settings.denoise.captureSharpening, metadata, sharpeningClipState(cfa)) { aces ->
-                        applyPortrait(aces, developOutput, metadata)
                         finishJpeg(aces, developOutput)
                     }
                 } else if (output.internalFormat == AmazeTextureFormat.RGBA8) {
                     jpegOutput.processEncoded(output, developOutput)
                 } else {
-                    applyPortrait(output, developOutput, metadata)
                     finishJpeg(output, developOutput)
                 }
             }
@@ -1446,7 +1429,6 @@ class RawDevelopmentCoordinator(context: Context) {
         quietly("makeCurrent") { amaze.makeProcessingContextCurrent() }
         quietly("jxl") { jxlOutput.close() }
         quietly("jpeg") { jpegOutput.close() }
-        quietly("bokeh") { portraitBokeh.close() }
         quietly("amaze") { amaze.close() }
     }
 
@@ -1465,7 +1447,6 @@ class RawDevelopmentCoordinator(context: Context) {
         amaze.makeProcessingContextCurrent()
         jxlOutput.close()
         jpegOutput.close()
-        portraitBokeh.close()
         amaze.close()
         opposedSession?.close()
         opposedSession = null

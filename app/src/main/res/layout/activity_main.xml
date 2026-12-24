@@ -253,7 +253,7 @@
                 <LinearLayout android:id="@+id/headerSensorGroup"
                     android:layout_width="0dp" android:layout_height="wrap_content"
                     android:layout_weight="2" android:gravity="center_vertical">
-                <!-- Portrait: capture info (format • size • depth) left of the cutout. -->
+                <!-- Never drawn: keeps the bar's height; TopInfoView shows the capture info here. -->
                 <TextView
                     android:id="@+id/topInfoText"
                     android:layout_width="match_parent"
@@ -454,7 +454,7 @@
             <LinearLayout android:id="@+id/photoLookQuickRow" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="3dp" android:orientation="horizontal" android:baselineAligned="false">
                 <com.matthew.rawlens.QuickControlTileView android:id="@+id/ettrQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="ETTR\nOFF" />
                 <com.matthew.rawlens.QuickControlTileView android:id="@+id/monoQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="B&amp;W\nOFF" />
-                <com.matthew.rawlens.QuickControlTileView android:id="@+id/portraitQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="PORTRAIT\nOFF" android:visibility="gone" />
+                <com.matthew.rawlens.QuickControlTileView android:id="@+id/frameQuick" style="@style/QuickControlTile" android:visibility="gone" android:layout_marginStart="8dp" android:text="FRAME\nOFF" />
                 <com.matthew.rawlens.QuickControlTileView android:id="@+id/nightQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="NIGHT\nOFF" android:visibility="gone" />
                 <com.matthew.rawlens.QuickControlTileView android:id="@+id/allAutoQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="ALL\nAUTO" android:visibility="gone" android:contentDescription="Reset ISO, shutter, white balance, focus and EV to Auto" />
             </LinearLayout>

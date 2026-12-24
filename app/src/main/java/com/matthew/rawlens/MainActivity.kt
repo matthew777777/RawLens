@@ -441,9 +441,8 @@ class MainActivity : Activity() {
             if (quickPanel.visibility == View.VISIBLE) armQuickAutoHide()
         }
         for (id in intArrayOf(R.id.gridQuick, R.id.histogramQuick, R.id.aeMeteringQuick,
-            R.id.timerQuick, R.id.releaseQuick, R.id.lightQuick, R.id.monoQuick, R.id.portraitQuick,
-            R.id.dLightingQuick, R.id.encodedVideoCropQuick, R.id.videoResolutionQuick,
-            R.id.videoFpsQuick, R.id.videoModeQuick, R.id.formatQuick)) {
+            R.id.timerQuick, R.id.releaseQuick, R.id.lightQuick, R.id.monoQuick, R.id.frameQuick,
+            R.id.dLightingQuick, R.id.formatQuick)) {
             findViewById<QuickControlTileView>(id).showsChoice = true
         }
         quickPanel.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
@@ -999,7 +998,10 @@ class MainActivity : Activity() {
         wireVideoQuickControls()
         findViewById<View>(R.id.dLightingQuick).setOnClickListener { cycleQuickDLighting() }
         findViewById<View>(R.id.monoQuick).setOnClickListener { cycleQuickMono() }
-        findViewById<View>(R.id.portraitQuick).setOnClickListener { cycleQuickPortrait() }
+        findViewById<View>(R.id.frameQuick).apply {
+            setOnClickListener { cycleQuickFrame() }
+            setOnLongClickListener { lookPanel?.openFrame(); true }
+        }
         levelQuick.setOnClickListener { toggleLevel() }
         aeMeteringQuick.setOnClickListener { cycleAeMeteringMode() }
         hdrPlusQuick.setOnClickListener { toggleHdrPlus() }
@@ -3926,7 +3928,6 @@ class MainActivity : Activity() {
             }
             putString(MonoMode.PREFERENCE_KEY, settings.mono.mode.name)
             putBoolean(MonoMode.KEY_KEEP_COLOR_DNG, settings.mono.keepColorDng)
-            settings.portrait.save(this)
         }.apply()
         return true
     }
@@ -4518,7 +4519,6 @@ class MainActivity : Activity() {
         highlightShoulder = lensPreferences().getFloat(KEY_JPEG_HIGHLIGHT_SHOULDER, 1f),
         hlReconstruction = HighlightReconstructionDefaults.read(lensPreferences()),
         mono = MonoSettings.read(lensPreferences()),
-        portrait = PortraitSettings.read(lensPreferences()),
         toneLook = ToneLookSettings.load(lensPreferences())
     ).resolvedForPlatform()
 
@@ -5195,14 +5195,13 @@ class MainActivity : Activity() {
             contentDescription = "Black and white ${mono.label}. Tap to cycle Off, Detail, Clean."
             setQuickTileState(this, mono.enabled)
         }
-        findViewById<TextView>(R.id.portraitQuick).apply {
-            val portrait = jpegOutputSettings().portrait
-            visibility = if (isVideoMode || !PortraitNetsHolder.available(this@MainActivity)) View.GONE else View.VISIBLE
-            text = "PORTRAIT\n" + if (portrait.enabled) PortraitSettings.label(portrait.fNumber).uppercase(Locale.US) else "OFF"
-            contentDescription = "Portrait background blur " +
-                (if (portrait.enabled) PortraitSettings.label(portrait.fNumber) else "off") +
-                ". Tap to cycle Off, f/1.4, f/1.8, f/2.8, f/4."
-            setQuickTileState(this, portrait.enabled)
+        findViewById<TextView>(R.id.frameQuick).apply {
+            val frame = FrameBorder.prefs(this@MainActivity)
+            visibility = View.GONE // in the look panel now
+            text = "FRAME\n" + if (frame.active) frame.style.label.uppercase(Locale.US) else "OFF"
+            contentDescription = "Photo frame ${if (frame.active) frame.style.label else "off"}. " +
+                "Tap to cycle styles, hold for frame options."
+            setQuickTileState(this, frame.active)
         }
         refreshFormatTile()
         applyMonoPreview()
