@@ -48,6 +48,10 @@ internal fun jpegImageDescription(
         append("- Highlight compression: exponential shoulder; knee 0.900, strength ${number(settings.highlightShoulder)}\n")
     }
     append("- Camera tone balance: shadow lift ${number(settings.shadowLift)}, near-black protection; highlight recovery ${number(settings.highlightRecovery)}, capped 1 EV; ratio-preserving\n")
+    settings.toneLook.zones[settings.toneMapper].bounded().takeIf { !it.neutral }?.let {
+        append("- ${settings.toneMapper.label} tone ranges: shadows ${number(it.shadows)}, midtones ${number(it.midtones)}, highlights ${number(it.highlights)}, clarity ${number(it.clarity)} (-1..1)\n")
+    }
+    if (settings.localToneMapping) append("- Local tone mapping: on; follows the tone ranges above, Auto at 0\n")
     append("- Working space: scene-linear ACEScg (AP1, D60)\n")
     append("- Output: $gamut, 8-bit SDR base, sRGB transfer\n")
     if (outputWidth != null && outputHeight != null) append("- Dimensions: ${outputWidth}x${outputHeight}\n")

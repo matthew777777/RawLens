@@ -64,6 +64,15 @@ data class JpegOutputSettings(
      */
     val clippingProtection: Boolean = false,
     /**
+     * Shared local tone mapping ([Ltm], [GlesLtm]) before the display mapper, on every photo and
+     * the RAW viewfinder: holds bright skies and lamps under the mapper's white and lifts deep
+     * shadows as far as their measured noise allows. Replaces [clippingProtection] while on.
+     * Auto strength per mapper ([Ltm.autoStrength]). On by default.
+     */
+    val localToneMapping: Boolean = true,
+    /** Runtime, set per capture: 0 day .. 1 full night for LTM ([Ltm.night]); no shadow lift at night. */
+    val ltmNight: Float = 0f,
+    /**
      * Highlight shoulder strength: 0..1. AgX: bypass to full strength.
      * AgX uses a per-channel exponential shoulder (knee 0.9, scale 0.8).
      * Basic Neutral varies the compression knee from 0.76 to 0.6 with a smooth
@@ -80,8 +89,10 @@ data class JpegOutputSettings(
      * uniform whole-frame metering. Range 0..3; default 0 (off).
      */
     val centerWeight: Float = 0f,
-    /** Still-JPEG demosaic backend (AMaZE default; RCD via the Vulkan bridge). */
-    val demosaic: JpegDemosaic = JpegDemosaic.AMAZE,
+    /** Still-JPEG demosaic backend (AMaZE default; RCD via the Vulkan bridge; HGF = own network). */
+    val demosaic: JpegDemosaic = JpegDemosaic.HGF,
+    /** Single Quad / 4x4 photos: HGF-U straight to RGB instead of remosaic + [demosaic]. DNGs and merges stay Bayer. */
+    val quadDirect: Boolean = false,
     /** Post-demosaic false-color suppression + purple defringe (fused, no extra memory). */
     val chromaCleanup: ChromaCleanup = ChromaCleanup(),
     // RAWR-parity Full Ultra HDR encode parameters. The gain map is the
@@ -120,8 +131,6 @@ data class JpegOutputSettings(
     val hlReconstruction: Boolean = true,
     /** B&W photosite mode (after rwmono); OFF keeps the colour develop. */
     val mono: MonoSettings = MonoSettings(),
-    /** Portrait bokeh on the scene-linear develop (JPEG; single frame and merges). */
-    val portrait: PortraitSettings = PortraitSettings(),
     /** Sigmoid / ACES 2.0 / Basic look controls (neutral defaults). */
     val toneLook: ToneLookSettings = ToneLookSettings(),
     val photoLut: PhotoLutLook? = null

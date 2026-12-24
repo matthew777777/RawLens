@@ -24,15 +24,23 @@ data class DevelopedJpeg(val bitmap: Bitmap, val settings: JpegOutputSettings, v
 /** Converts an unclamped scene-linear ACEScg texture into a color-tagged JPEG Bitmap. */
 class Gles31JpegOutputProcessor(context: Context) {
     private val shaderSource = context.applicationContext.assets.open(SHADER).bufferedReader().use {
-        it.readText().replace("// PHOTO_CUBE", PhotoLutGl.glsl).replace("// SIGMOID_FUNCTIONS", CameraToneBalance.glsl + "\n" + SigmoidDisplayTransform.glsl + "\n" + Aces2DisplayTransform.glsl)
+        it.readText().replace("// PHOTO_CUBE", PhotoLutGl.glsl).replace("// SIGMOID_FUNCTIONS", CameraToneBalance.glsl + "\n" + SigmoidDisplayTransform.glsl + "\n" + Aces2DisplayTransform.glsl).replace("// LTM_FUNCTIONS", GlesLtm.APPLY_GLSL)
     }
     // This processor is invoked inside Gles31AmazeProcessor.process(), on its persistent writer
     // EGL context. Compile once per context instead of once per saved JPEG.
     private val aces2 = Aces2Gl()
+    private val ltmBody = GlesLtm.load(context.applicationContext.assets)
+    /** Lives on the output worker's EGL context, like the program. */
+    private var ltm: GlesLtm? = null
+    private var programLtm = false
     private val photoLut = PhotoLutGl()
     private var program = 0
+    private var programMapper: PhotoToneMapper? = null
     private var programThread: Thread? = null
     private var framebuffer = 0
+    private val lensWarp = LensWarpGl()
+    /** Profile lens calibration of the frame being developed ([ProfileLensDistortion]); null = none. */
+    var lensDistortion: ProfileLensDistortion.Rational? = null
 
     /** Completes readback only; AgX, gamut mapping, encoding and gain-map generation were fused. */
     fun processEncoded(
@@ -105,9 +113,11 @@ class Gles31JpegOutputProcessor(context: Context) {
             checkGl("encoded texture allocation")
             val allocatedAt = SystemClock.elapsedRealtime()
 
-            val outputProgram = outputProgram()
+            val withLtm = solveLtm(scene, resolved)
+            val outputProgram = outputProgram(resolved.toneMapper, withLtm)
             GLES31.glUseProgram(outputProgram)
             photoLut.bind(outputProgram, resolved.photoLut)
+            if (withLtm) ltm!!.bindApply(outputProgram, GlesLtm.AB_UNIT, GlesLtm.CURVE_UNIT)
             GLES31.glBindImageTexture(
                 0, scene.textureId, 0, false, 0, GLES31.GL_READ_ONLY, GLES30.GL_RGBA16F
             )
@@ -193,8 +203,11 @@ class Gles31JpegOutputProcessor(context: Context) {
 
     /** Must be called while AMaZE's persistent EGL context is current on its worker thread. */
     fun close() {
+        lensWarp.close()
         aces2.close()
         photoLut.close()
+        ltm?.close()
+        ltm = null
         if (program != 0) {
             check(programThread == Thread.currentThread()) {
                 "JPEG output program must be closed by its owning worker thread"
@@ -242,8 +255,14 @@ class Gles31JpegOutputProcessor(context: Context) {
                 GLES30.glPixelStorei(GLES30.GL_PACK_ALIGNMENT, 1)
                 val readStartedAt = SystemClock.elapsedRealtime()
                 var readMs = 0L
+                val warp = lensDistortion?.takeIf { ProfileLensDistortion.fits(it, width, height) }
                 fun read(pixels: ByteBuffer) {
-                    GLES30.glReadPixels(0, 0, width, height, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, pixels)
+                    if (warp != null) {
+                        lensWarp.read(texture, width, height, warp, cubic = true, pixels = pixels)
+                        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffer)
+                    } else {
+                        GLES30.glReadPixels(0, 0, width, height, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, pixels)
+                    }
                     checkGl("encoded output readback")
                     readMs = SystemClock.elapsedRealtime() - readStartedAt
                 }
@@ -321,20 +340,41 @@ class Gles31JpegOutputProcessor(context: Context) {
         return program
     }
 
-    private fun outputProgram(): Int {
+    /** Local tone mapping grid for [scene]; false (also on a GPU failure) = the program without LTM. */
+    private fun solveLtm(scene: AmazeGpuOutput, settings: JpegOutputSettings): Boolean {
+        if (!settings.localToneMapping) return false
+        return try {
+            val startedAt = SystemClock.elapsedRealtime()
+            val solved = (ltm ?: GlesLtm(ltmBody).also { ltm = it }).photo(scene.textureId, scene.width, scene.height, settings)
+            Log.i(LOG_TAG, "LTM JPEG ${scene.width}x${scene.height} night=${settings.ltmNight}: submit ${SystemClock.elapsedRealtime() - startedAt}ms")
+            solved
+        } catch (failure: Exception) {
+            Log.w(LOG_TAG, "LTM failed, JPEG saved without it", failure)
+            false
+        }
+    }
+
+    private fun outputProgram(mapper: PhotoToneMapper, withLtm: Boolean = false): Int {
         val thread = Thread.currentThread()
         val previousThread = programThread
         check(previousThread == null || previousThread == thread) {
             "JPEG output program must stay on AMaZE's owning worker thread"
         }
-        if (program == 0) program = compile("#define RAWLENS_STILL_SDR 1\n$shaderSource")
+        if (program != 0 && (programMapper != mapper || programLtm != withLtm)) {
+            GLES31.glDeleteProgram(program)
+            MemoryLeakDiagnostics.glProgramReleased()
+            program = 0
+        }
+        if (program == 0) program = compile(mapper.specialize((if (withLtm) "#define RAWLENS_LTM 1\n" else "") + "#define RAWLENS_STILL_SDR 1\n$shaderSource"))
+        programMapper = mapper
+        programLtm = withLtm
         programThread = thread
         return program
     }
 
     private fun location(program: Int, name: String): Int =
         GLES31.glGetUniformLocation(program, name).also {
-            check(it >= 0) { "Missing uniform $name" }
+            check(it >= 0 || PhotoToneMapper.ownsUniform(name)) { "Missing uniform $name" }
         }
 
     private fun checkGl(operation: String) {

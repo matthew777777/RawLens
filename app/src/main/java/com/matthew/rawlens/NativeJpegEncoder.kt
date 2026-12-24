@@ -3,6 +3,7 @@
 
 package com.matthew.rawlens
 
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.ColorSpace
@@ -63,18 +64,31 @@ enum class JpegChromaSubsampling(val label: String, val nativeValue: Int) {
 }
 
 /**
- * Still-JPEG demosaic backend. AMaZE (GLES) is the default; RCD runs the
- * Vulkan [VfRcd] modes and imports the RGB back into the GLES develop.
+ * Still-JPEG demosaic backend. HGF, RawLens' own small network
+ * (tools/demosaic/hgf), is the default; AMaZE (GLES) takes over where it cannot
+ * run ([HgfCheck]); RCD runs the Vulkan [VfRcd] modes and imports the RGB back
+ * into the GLES develop.
  */
 enum class JpegDemosaic(val label: String) {
     AMAZE("AMaZE"),
-    RCD("RCD");
+    RCD("RCD"),
+    HGF("HGF-U");
 
-    fun next(): JpegDemosaic = if (this == AMAZE) RCD else AMAZE
+    fun next(): JpegDemosaic = entries[(ordinal + 1) % entries.size]
 
     companion object {
         fun fromPreference(value: String?): JpegDemosaic =
-            entries.firstOrNull { it.name == value } ?: AMAZE
+            entries.firstOrNull { it.name == value } ?: HGF
+
+        const val PREFERENCE_KEY = "jpeg_demosaic_v2"
+        /** Until 2026-12-23. Saving any JPEG setting stored the then-default AMaZE here, so only RCD shows a choice. */
+        private const val OLD_KEY = "jpeg_demosaic"
+
+        fun load(prefs: SharedPreferences): JpegDemosaic =
+            fromPreferences(prefs.getString(PREFERENCE_KEY, null), prefs.getString(OLD_KEY, null))
+
+        fun fromPreferences(value: String?, old: String?): JpegDemosaic =
+            fromPreference(value ?: old.takeIf { it == RCD.name })
     }
 }
 
