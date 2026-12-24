@@ -14,7 +14,6 @@
 #include <craw/AutoCodec.h>
 #include <craw/Writer.h>
 
-#include <sched.h>
 #include <unistd.h>
 
 #if defined(__aarch64__)
@@ -22,7 +21,6 @@
 #endif
 #include <algorithm>
 #include <cmath>
-#include <fstream>
 #include <iterator>
 #include <cstdint>
 #include <cstdlib>
@@ -550,29 +548,6 @@ bool pinWorkers = false;
 // instead of 50 and stalls the in-order committer.
 constexpr jint kDenseCodec = 5;
 
-// Pins the calling encode worker to the fastest CPU cluster (highest
-// cpuinfo_max_freq) once per thread: little cores would hold the in-order
-// committer back. Best effort; failures leave the scheduler in charge.
-void pinToFastCores() {
-    thread_local bool done = false;
-    if (done) return;
-    done = true;
-    const long n = sysconf(_SC_NPROCESSORS_CONF);
-    std::vector<long> freq(n > 0 ? n : 0, 0);
-    long best = 0;
-    for (long c = 0; c < n; ++c) {
-        std::ifstream f("/sys/devices/system/cpu/cpu" + std::to_string(c) + "/cpufreq/cpuinfo_max_freq");
-        if (f >> freq[c]) best = std::max(best, freq[c]);
-    }
-    if (best == 0) return;
-    cpu_set_t set;
-    CPU_ZERO(&set);
-    int count = 0;
-    for (long c = 0; c < n; ++c)
-        if (freq[c] >= best * 9 / 10) { CPU_SET(c, &set); ++count; }
-    if (count > 0 && count < n) sched_setaffinity(0, sizeof set, &set);
-}
-
 // Codec 6 rounding for this frame. noise is CrawNoiseTracker.Frame.native:
 // black, white, gain, readVar, capGain, capReadVar, measure; out: ok, gain, readVar;
 // then (13 entries) out: applied, gain, readVar of the step table's model (SPEC 2.1).
@@ -644,7 +619,6 @@ JNIEXPORT jdoubleArray JNICALL
 Java_com_matthew_rawlens_CrawWriter_measureSpeeds(JNIEnv* env, jobject, jint workers) {
     std::vector<jdouble> flat;
     try {
-        if (pinWorkers) pinToFastCores();
         for (const craw::CodecSpeed& s : craw::measureCodecSpeeds(static_cast<unsigned>(std::max<jint>(workers, 1)))) {
             flat.push_back(s.id);
             flat.push_back(s.mpPerSecond);
@@ -656,6 +630,11 @@ Java_com_matthew_rawlens_CrawWriter_measureSpeeds(JNIEnv* env, jobject, jint wor
     jdoubleArray out = env->NewDoubleArray(n);
     if (out) env->SetDoubleArrayRegion(out, 0, n, flat.data());
     return out;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_matthew_rawlens_CrawWriter_lowEndPhone(JNIEnv* env, jobject, jstring soc) {
+    return craw::lowEndPhone(jstr(env, soc));
 }
 
 JNIEXPORT jint JNICALL
@@ -697,7 +676,7 @@ Java_com_matthew_rawlens_CrawWriter_containerEncodeFrame(
     if (!s || !d || size < 0 || stride % 2 || stride < w * 2) return -2;
     if (static_cast<int64_t>(cropTop + cropHeight - 1) * stride + int64_t{w} * 2 > size) return -4;
     (void)h;
-    if (pinWorkers || codec == kDenseCodec) pinToFastCores();
+    if (pinWorkers || codec == kDenseCodec) craw::pinToFastCores();
     try {
         thread_local std::vector<uint16_t> binned;
         const uint8_t* base = s + srcOffset + static_cast<size_t>(cropTop) * stride;

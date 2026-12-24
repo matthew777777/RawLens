@@ -309,6 +309,9 @@ internal object CrawWriter {
     /** CRAW Auto: {id, MP/s, ...} for [workers] threads; blocks for about 0.75 s. */
     external fun measureSpeeds(workers: Int): DoubleArray
 
+    /** CRAW Auto: whether this phone should always record CRAW Live. [soc] = Build.SOC_MODEL. */
+    external fun lowEndPhone(soc: String): Boolean
+
     /** The codec with the smallest files that [speeds] can encode in time. */
     external fun chooseCodec(speeds: DoubleArray, width: Int, height: Int, fps: Double): Int
 

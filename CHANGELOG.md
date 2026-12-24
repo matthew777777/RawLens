@@ -10,6 +10,7 @@ Draft: [release notes](docs/releases/2.4.69-draft.md).
 
 - Night mode on the Photo / Video / Night switcher; learned exposure and white balance.
 - CRAW Dense (codec 5), CRAW Auto (default) and CRAW Live VL (codec 6, visually lossless).
+- CRAW Auto: low-end phones always record Live; Dense workers use all fast cores instead of only the prime core on 1+3+4 chips; Auto changes to Live when frames take too long to encode, before the camera skips many, and stays there longer each time. Checked on one phone with its CPU slowed down, not on a low-end phone.
 - LK-R merges original Quad / 4×4 samples; background 50 MP merges; crop mode 28–75 mm.
 - POCO F7 special modes: H1x 50 MP photos (merged LK-R/MFSR bursts too) and a 60 fps lens, plus the 50 MP RAW toggle route.
 - Encoded Video on its own GPU device with faster start; viewfinder guides, frames and info cards.
