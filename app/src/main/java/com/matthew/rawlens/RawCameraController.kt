@@ -6253,6 +6253,7 @@ class RawCameraController(
     private inner class LiveScopesHost : LiveScopes.Host {
         override fun jpegOutputSettings(): JpegOutputSettings = this@RawCameraController.jpegOutputSettings
         override fun vfStats(): RawVfStats? = activeVf()?.snapshot()
+        override fun ltmLive(): LtmLive? = activeVf()?.ltmLive()
         override fun manualFocusSet(): Boolean =
             running && selectedFocusDistanceDiopters != null && !touchFocus.usesManualFocusFallback
         override fun touchFocusActive(): Boolean = running && touchFocus.showsFocusAssistance

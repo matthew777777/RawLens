@@ -68,6 +68,11 @@ class BguViewfinder @JvmOverloads constructor(
         wbGainsOverride = gains?.copyOf()
     }
     @Volatile private var agx = floatArrayOf(1f, 1f, 1f, 0f, 10f, 6.5f, 0f, 1f, 0f, 0f, CameraToneBalance.DEFAULT_SHADOW_LIFT, 0f)
+    /** JPEG look on the low-res frame; the native look only bridges the wait for its first LUT. */
+    private val tone = BguTone(context.cacheDir)
+    /** Tone inputs of the last offer, for [ltmLive]. */
+    @Volatile private var shownParams: LookParams? = null
+    private var ltmNoiseNextMs = 0L
     @Volatile private var frameIntervalNs = 1_000_000_000L / 30
     override var onStarvation: (() -> Unit)? = null
     /**
@@ -133,6 +138,7 @@ class BguViewfinder @JvmOverloads constructor(
 
     override fun setAgx(settings: JpegOutputSettings) {
         val r = settings.resolvedForPlatform()
+        tone.setLook(r)
         photoLut = r.photoLut
         agx = floatArrayOf(
             r.agxContrast, r.agxSaturation, r.agxPurityBoost, r.agxHuePreservation,
@@ -395,6 +401,174 @@ class BguViewfinder @JvmOverloads constructor(
     @Volatile private var lastPairedResult: CaptureResult? = null
     @Volatile private var lastPairedChars: CameraCharacteristics? = null
 
+    @Volatile private var lensDistortion: ProfileLensDistortion.Rational? = null
+    override fun setLensDistortion(cal: ProfileLensDistortion.Rational?) {
+        lensDistortion = cal
+        ispView?.setLensDistortion(cal)
+    }
+
+    // --------------------------------------------------- ISP viewfinder
+    //
+    // The ISP makes the picture; RAW frames, however few, still come through [offer] for the exposure
+    // meter, white balance, lens shading and LTM noise, and here they also teach the ISP picture our
+    // look ([IspLookFit]). No Vulkan guide, no bilateral grid.
+
+    /** Set: [IspLookRenderer] owns this view's window. */
+    @Volatile private var ispView: IspLookRenderer? = null
+    /** Set: the ISP picture goes to the screen by itself, we only send it a tone curve. */
+    @Volatile private var ispCurve: ((FloatArray) -> Unit)? = null
+    @Volatile private var ispCurvePoints = 64
+    // Camera thread.
+    private var ispFitAtMs = 0L
+    private var ispJobs = 0
+    /** 33 ms steps since the last offer: the meter's easing keeps its speed at any RAW rate. */
+    private var offerSteps = 1
+    // Fit thread.
+    private var ispFit: IspLookFit? = null
+    private var ispFitJpeg = false
+    private var ispFitGeneration = -1L
+    private var ispUnpaired = 0
+    private var ispBadFits = 0
+    private var ispScene = FloatArray(0)
+
+    private val ispEvents = object : IspLookRenderer.Events {
+        override fun onDrawn(timestampNs: Long, drawMs: Float) {
+            val now = SystemClock.elapsedRealtime()
+            fpsWindow.onSwap(now)
+            statFps = fpsWindow.fps
+            statMs = if (statMs == 0f) drawMs else statMs * 0.9f + drawMs * 0.1f
+            statGl = true
+            val ageMs = (SystemClock.elapsedRealtimeNanos() - timestampNs) / 1e6f
+            if (ageMs in 0f..2000f) statAgeMs = if (statAgeMs == 0f) ageMs else statAgeMs * 0.9f + ageMs * 0.1f
+            if (now - lastStatsMs >= 10_000L) {
+                lastStatsMs = now
+                Log.i(TAG, "isp stats fps=%.1f age=%.0f drawMs=%.1f smpMs=%.1f parMs=%.1f fitMs=%.1f fitErr=%.3fEV fits=%d ev=%+.2f".format(
+                    statFps, statAgeMs, statMs, statSmpMs, statParMs, statFitMs, ispFit?.errorEv ?: Float.NaN, ispFit?.fits ?: 0, statEv))
+            }
+        }
+        override fun onContentRect(geometry: VfContentGeometry) {
+            try {
+                onContentRectChanged?.invoke(geometry)
+            } catch (_: Exception) {
+                // A failing listener must never break the present path.
+            }
+        }
+        override fun onFailed(reason: String) = fail(reason)
+    }
+
+    override fun beginIspLook(width: Int, height: Int, c: CameraCharacteristics): Surface {
+        endIsp()
+        val view = IspLookRenderer(context.cacheDir, width, height,
+            c.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0,
+            c.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT,
+            { holder.surface.takeIf { surfaceAlive } }, { this.width to this.height }, ispEvents)
+        view.setPhotoLut(photoLut)
+        view.setLensDistortion(lensDistortion)
+        statVfW = width
+        statVfH = height
+        lastContentRect.setEmpty()
+        ispView = view
+        renderQueue.offerOrDrop(Wake) // the render thread lets go of the window
+        return view.surface
+    }
+
+    override fun beginIspDirect(maxCurvePoints: Int, onCurve: (FloatArray) -> Unit) {
+        endIsp()
+        ispCurvePoints = maxCurvePoints
+        ispCurve = onCurve
+    }
+
+    override fun endIsp() {
+        ispCurve = null
+        val view = ispView ?: return
+        view.close()
+        ispView = null
+        lastContentRect.setEmpty()
+    }
+
+    override fun ispExposure(timestampNs: Long, exposureNs: Long, iso: Int, boostPercent: Int) {
+        ispView?.addExposure(timestampNs, exposureNs, iso, boostPercent)
+    }
+
+    /** Camera thread: the last step of [offer]. True when [quad] went to the fit thread. */
+    private fun offerIsp(quad: FloatArray, lowW: Int, lowH: Int, params: LookParams, geo: BguGuideGeo,
+        timestampNs: Long, generation: Long, now: Long): Boolean {
+        seq++
+        val view = ispView
+        view?.setEv(params.fparams[BguLook.FP_EV] + (view.exposureAt(timestampNs)?.first ?: 0f))
+        // Fast until the look has settled, then only as often as light and white balance change.
+        if (now - ispFitAtMs < (if (ispJobs < ISP_FAST_FITS) 60L else ISP_FIT_INTERVAL_MS)) return false
+        ispFitAtMs = now
+        ispJobs++
+        fitQueue.offerOrDrop(LowJob(seq, generation, quad, lowW, lowH, params.lens, params.lensCols, params.lensRows,
+            params.wb, params.ccm, params.aces, params.white, params.fparams, params.iparams,
+            timestampNs, geo.width, geo.height))
+        return true
+    }
+
+    /** Fit thread: one RAW frame against the ISP frame of the same moment. */
+    private fun fitIsp(job: LowJob) {
+        val view = ispView
+        val curve = ispCurve
+        val t0 = SystemClock.elapsedRealtimeNanos()
+        val n = job.lowW * job.lowH
+        val jpeg = job.iparams[BguLook.IP_JPEG] != 0
+        // RAW preview mode: white balance and camera matrix only, clipped light goes to grey.
+        val wb = floatArrayOf(job.wb[0], (job.wb[1] + job.wb[2]) * 0.5f, job.wb[3])
+        val toScene = if (jpeg) job.aces else FloatArray(9) { job.ccm[it] * wb[it / 3] }
+        val white = if (jpeg) job.white else FloatArray(3) { minOf(wb[0], wb[1], wb[2]) / wb[it] }
+        val ev = if (jpeg) job.fparams[BguLook.FP_EV] else 0f
+        val clip = FloatArray(3) { toScene[it] * white[0] + toScene[3 + it] * white[1] + toScene[6 + it] * white[2] }
+        if (ispScene.size != 3 * n) ispScene = FloatArray(3 * n)
+        val scene = ispScene
+        BguTone.scene(job.quad, job.lowW, job.lowH, job.lens, job.lensCols, job.lensRows, toScene, white, 0f, job.iparams, scene)
+
+        var enc: FloatArray? = null
+        var fit = ispFit
+        if (view != null) {
+            if (fit == null || ispFitJpeg != jpeg || ispFitGeneration != job.generation) {
+                // A clipped sensor is also the ISP's white: a good start before anything is learned.
+                val gain = clip[0] * Ltm.YR + clip[1] * Ltm.YG + clip[2] * Ltm.YB
+                val prior = if (jpeg) IspLookFit.SRGB_TO_ACESCG else IspLookFit.IDENTITY
+                fit = IspLookFit(FloatArray(9) { prior[it] * gain })
+                ispFit = fit
+                ispFitJpeg = jpeg
+                ispFitGeneration = job.generation
+                ispUnpaired = 0
+                ispBadFits = 0
+            }
+            enc = view.pixels(job.sensorTsNs, job.lowW, job.lowH, job.guideW, job.guideH)
+            if (enc != null) {
+                ispUnpaired = 0
+                // The ISP's own digital gain is not in the RAW frame: learn the look without it.
+                val boost = view.exposureAt(job.sensorTsNs)?.second ?: 0f
+                val target = if (boost == 0f) scene else {
+                    val g = Math.pow(2.0, boost.toDouble()).toFloat()
+                    FloatArray(3 * n) { scene[it] * g }
+                }
+                if (fit.update(enc, target, IspLookFit.weights(job.quad, enc, job.lowW, job.lowH))) {
+                    ispBadFits = if (fit.fits >= 10 && fit.errorEv > ISP_MAX_ERROR_EV) ispBadFits + 1 else 0
+                    if (ispBadFits >= 10) return fail("isp-fit error ${fit.errorEv} EV")
+                }
+            } else if (++ispUnpaired >= 20) return fail("isp frames and RAW frames never match")
+        }
+        val gain = Math.pow(2.0, ev.toDouble()).toFloat()
+        for (i in 0 until 3 * n) scene[i] *= gain
+        val ltm = if (jpeg) tone.solveLtm(scene, job.lowW, job.lowH, ISP_LTM_BLEND) else null
+        if (view != null) {
+            view.show(IspLook(fit!!.matrix, fit.table(IspLookShader.TABLE), !jpeg, tone.toneSettings, ltm, job.guideW, job.guideH),
+                ev + (view.exposureAt(job.sensorTsNs)?.first ?: 0f))
+        } else if (curve != null) {
+            val points = if (jpeg) tone.greyCurve(ispCurvePoints, FloatArray(3) { clip[it] * gain }, ltm)
+                else IspCurve.sampled(ispCurvePoints) { x ->
+                    val v = x * clip[1] * VfGpuImport.RAW_VF_EV_GAIN
+                    Math.pow((v / (1f + v)).toDouble(), 1 / 2.2).toFloat()
+                }
+            points?.let(curve)
+        }
+        statFitMs = (SystemClock.elapsedRealtimeNanos() - t0) / 1e6f
+    }
+
     override fun offer(image: Image, c: CameraCharacteristics, offeredResult: CaptureResult?) {
         if (disposed || fatal != null) return
         val result = if (offeredResult != null) {
@@ -568,6 +742,16 @@ class BguViewfinder @JvmOverloads constructor(
                 } ?: return
             } else {
                 cachedParams!!
+            }
+            shownParams = params
+            if (renderJpeg && tone.wantsLtm && now >= ltmNoiseNextMs) {
+                ltmNoiseNextMs = now + LTM_NOISE_INTERVAL_MS
+                val noise = runCatching {
+                    VfGpuImport.estimateLtmNoise(meterPlane(), rowStride, pixelStride, geo.left, geo.top, geo.width, geo.height,
+                        geo.step, levels, white, channels, LtmLive.luma(params.aces, params.fparams[BguLook.FP_EV]))
+                }.getOrDefault(Float.NaN)
+                val known = tone.noise
+                if (noise.isFinite()) tone.noise = if (known.isFinite()) known + (noise - known) * 0.5f else noise
             }
             val parMs = (SystemClock.elapsedRealtimeNanos() - parT0) / 1e6f
             statParMs = if (statParMs == 0f) parMs else statParMs * 0.9f + parMs * 0.1f
@@ -1305,6 +1489,8 @@ class BguViewfinder @JvmOverloads constructor(
             } catch (_: Exception) {
                 Double.NaN
             }
+            metered?.let { tone.night = Ltm.night(it.sceneEv100, previewNightLook.toFloat()) }
+            val correction = metered?.correctionEv ?: Double.NaN
             if (correction.isFinite()) {
                 // Scene-only target: subtract the feed-forward term so the
                 // meter never chases sensor-AE steps (it read RAW the sensor
@@ -1469,6 +1655,12 @@ class BguViewfinder @JvmOverloads constructor(
     //
     // Latest-only: slow fits skip stale frames instead of queueing latency.
 
+    private var toned = FloatArray(0)
+    private fun toned(size: Int): FloatArray {
+        if (toned.size != size) toned = FloatArray(size)
+        return toned
+    }
+
     private fun fitLoop() {
         var boostApplied = false
         while (true) {
@@ -1491,9 +1683,14 @@ class BguViewfinder @JvmOverloads constructor(
                 val t0 = SystemClock.elapsedRealtimeNanos()
                 val frame = fitBuffers.frame(job.lowW, job.lowH)
                 val rcLook = try {
+                    val ours = job.iparams[BguLook.IP_JPEG] != 0 && tone.develop(
+                        job.quad, job.lowW, job.lowH, job.lens, job.lensCols, job.lensRows,
+                        job.aces, job.white, job.fparams[BguLook.FP_EV], job.iparams, toned(job.lowW * job.lowH * 3))
+                    // The guide always comes from the native look; its cheaper RAW branch is enough for that.
+                    val iparams = if (ours) job.iparams.copyOf().also { it[BguLook.IP_JPEG] = 0 } else job.iparams
                     BguLook.runInto(job.quad, job.lowW, job.lowH, job.lens, job.lensCols, job.lensRows,
-                        job.wb, job.ccm, job.aces, job.white, job.fparams, job.iparams,
-                        frame.guide, frame.developed)
+                        job.wb, job.ccm, job.aces, job.white, job.fparams, iparams,
+                        frame.guide, frame.developed).also { if (it == 0 && ours) toned.copyInto(frame.developed) }
                 } catch (_: Exception) {
                     -1
                 }
@@ -1911,6 +2108,9 @@ class BguViewfinder @JvmOverloads constructor(
         synchronized(exportLock) { for (i in 0..2) cpuGuideSeq[i] = 0L }
         cachedParams = null
         cachedParamsCam = null
+        shownParams = null
+        tone.noise = Float.NaN
+        ltmNoiseNextMs = 0L
         geoCacheKey = null
         geoCache = null
         lensCache = null
@@ -1926,6 +2126,11 @@ class BguViewfinder @JvmOverloads constructor(
             if (dropped is LowJob) quadPool.release(dropped.quad)
         }
         renderQueue.clear()
+    }
+
+    override fun ltmLive(): LtmLive? {
+        val p = shownParams
+        return if (!renderJpeg || p == null) null else tone.live(p.aces, p.fparams[BguLook.FP_EV])
     }
 
     override fun snapshot(): RawVfStats = RawVfStats(
@@ -2004,6 +2209,13 @@ class BguViewfinder @JvmOverloads constructor(
     }
 
     companion object {
+        private const val ISP_FAST_FITS = 6
+        private const val ISP_FIT_INTERVAL_MS = 300L
+        private const val ISP_LTM_BLEND = 0.5f
+        /** Typical error of a point the ISP and RAW agree on; beyond it this ISP cannot carry our look. */
+        private const val ISP_MAX_ERROR_EV = 0.35f
+        /** LTM shadow noise follows gain changes, not frames. */
+        private const val LTM_NOISE_INTERVAL_MS = 1000L
         /** Same correction range as the save path (night lifts are not cut short in the VF). */
         private const val MIN_VF_EV = AdaptiveDevelopmentExposure.MIN_CORRECTION_EV.toFloat()
         private const val MAX_VF_EV = AdaptiveDevelopmentExposure.MAX_CORRECTION_EV.toFloat()

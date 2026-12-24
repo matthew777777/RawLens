@@ -404,7 +404,7 @@ class RawDevelopmentCoordinator(context: Context) {
         } else null
         val adaptiveAt = SystemClock.elapsedRealtime()
         val resolvedExposureEv = settings.exposureEv +
-            (adaptive?.correctionEv ?: 0.0) * settings.adaptiveExposureStrength.coerceIn(0f, 1f)
+            (adaptive.forLtm(settings)?.correctionEv ?: 0.0) * settings.adaptiveExposureStrength.coerceIn(0f, 1f)
         val transform = SceneLinearColorProcessor.resolve(
             SceneLinearColorMetadata.from(metadata),
             resolvedExposureEv
@@ -678,7 +678,7 @@ class RawDevelopmentCoordinator(context: Context) {
             }
         } else null
         val exposure = settings.exposureEv +
-            (adaptive?.correctionEv ?: 0.0) * settings.adaptiveExposureStrength.coerceIn(0f, 1f)
+            (adaptive.forLtm(settings)?.correctionEv ?: 0.0) * settings.adaptiveExposureStrength.coerceIn(0f, 1f)
         val transform = SceneLinearColorProcessor.resolve(SceneLinearColorMetadata.from(metadata), exposure)
         // Do not expose grouped samples through the regular Bayer callback contract.
         val prepared = PreDemosaicResult(null, RawPreDemosaicPipeline.lensShadingStatus(metadata), defects)
@@ -741,7 +741,7 @@ class RawDevelopmentCoordinator(context: Context) {
             }
         } else null
         val resolvedExposureEv = settings.exposureEv +
-            (adaptive?.correctionEv ?: 0.0) * settings.adaptiveExposureStrength.coerceIn(0f, 1f)
+            (adaptive.forLtm(settings)?.correctionEv ?: 0.0) * settings.adaptiveExposureStrength.coerceIn(0f, 1f)
         val transform = SceneLinearColorProcessor.resolve(
             SceneLinearColorMetadata.from(metadata), resolvedExposureEv
         )
@@ -881,8 +881,7 @@ class RawDevelopmentCoordinator(context: Context) {
     private fun <T : AdaptiveExposureResult?> T.forLtm(settings: RawDevelopmentSettings): T = also {
         ltmNight = Ltm.night(it?.sceneEv100 ?: Double.NaN, settings.adaptiveExposureTuning.nightLook.toFloat())
     }
-
-    private fun clipProtectOn(o: JpegOutputSettings) = o.clippingProtection && !o.ultraHdr
+    private fun ltm(o: JpegOutputSettings) = if (o.localToneMapping) o.copy(ltmNight = ltmNight) else o
     /** NIGHT capture with Night Sight tone mapping on ([NightSightToneMap]). */
     private fun logNightToneMap(r: NightSightToneMap.Result, o: JpegOutputSettings, ms: Long) {
         Log.i(LOG_TAG, "Night Sight tone mapping: %.2f lux A_s %.2f A_h %.2f D %.2f sat %.2f vignette %.2f mean gain %.2f EV in %d ms".format(
@@ -940,11 +939,11 @@ class RawDevelopmentCoordinator(context: Context) {
         outputSettings: JpegOutputSettings
     ): DevelopedJpeg {
         if (output.internalFormat != AmazeTextureFormat.RGBA8 && cpuTailOn(outputSettings))
-            return clipProtect(output, outputSettings) { jpegOutput.process(it, outputSettings) }
+            return clipProtect(output, outputSettings) { jpegOutput.process(it, ltm(outputSettings)) }
         return if (output.internalFormat == AmazeTextureFormat.RGBA8) {
             jpegOutput.processEncoded(output, outputSettings)
         } else {
-            jpegOutput.process(output, outputSettings)
+            jpegOutput.process(output, ltm(outputSettings))
         }
     }
 
@@ -970,7 +969,7 @@ class RawDevelopmentCoordinator(context: Context) {
         // zero strength keeps the legacy fixed exposure).
         val mergedAdaptive = resolveMergedAdaptive(cfa, settings, adaptiveWorkspace, CaptureExposure.from(metadata))
         val resolvedExposureEv = settings.exposureEv +
-            (mergedAdaptive?.correctionEv ?: 0.0) *
+            (mergedAdaptive.forLtm(settings)?.correctionEv ?: 0.0) *
             if (settings.hdrAdaptiveTuning != null) 1.0
             else settings.adaptiveExposureStrength.coerceIn(0f, 1f).toDouble()
         if (mergedAdaptive != null) {
@@ -1151,6 +1150,9 @@ class RawDevelopmentCoordinator(context: Context) {
         hdrWhite: Float = 1f
     ): DevelopedJpeg {
         amaze.chromaCleanup = outputSettings.chromaCleanup
+        setLensDistortion(input.referenceMetadata)
+        // No meter here (exposure comes with the merge): LTM gets day, not the last capture's night.
+        ltmNight = 0f
         // Covers developMergedImagesJpeg too (it delegates here).
         MemoryLeakDiagnostics.stillCapture()
         return mergedDevelop.develop(input, settings, cameraLinear = settings.denoise.captureSharpening.enabled,
@@ -1163,12 +1165,12 @@ class RawDevelopmentCoordinator(context: Context) {
                 val transform = SceneLinearColorProcessor.resolve(SceneLinearColorMetadata.from(metadata), settings.exposureEv)
                 val pattern = capturePattern(metadata).shifted(input.crop.left, input.crop.top)
                 consumeCaptureSharpened(scene, transform, pattern, settings.denoise.captureSharpening, metadata, externalContext = true) {
-                    aces -> clipProtect(aces, outputSettings, externalContext = true) { jpegOutput.process(it, outputSettings) }
+                    aces -> clipProtect(aces, outputSettings, externalContext = true) { jpegOutput.process(it, ltm(outputSettings)) }
                 }
             } else if (cpuTailOn(outputSettings)) {
                 // The protected copy lives on the AMaZE session context, like the sharpened branch above.
-                clipProtect(scene, outputSettings, externalContext = true) { jpegOutput.process(it, outputSettings) }
-            } else mergedJpegOutput.process(scene, outputSettings)
+                clipProtect(scene, outputSettings, externalContext = true) { jpegOutput.process(it, ltm(outputSettings)) }
+            } else mergedJpegOutput.process(scene, ltm(outputSettings))
         }
     }
 
@@ -1329,7 +1331,7 @@ class RawDevelopmentCoordinator(context: Context) {
             }
         } else null
         val resolvedExposureEv = settings.exposureEv +
-            (adaptive?.correctionEv ?: 0.0) * settings.adaptiveExposureStrength.coerceIn(0f, 1f)
+            (adaptive.forLtm(settings)?.correctionEv ?: 0.0) * settings.adaptiveExposureStrength.coerceIn(0f, 1f)
         val transform = SceneLinearColorProcessor.resolve(
             SceneLinearColorMetadata.from(metadata), resolvedExposureEv
         )
@@ -1385,7 +1387,7 @@ class RawDevelopmentCoordinator(context: Context) {
         cfa.requireAmazeCompatible()
         val mergedAdaptive = resolveMergedAdaptive(cfa, settings, adaptiveWorkspace, CaptureExposure.from(metadata))
         val resolvedExposureEv = settings.exposureEv +
-            (mergedAdaptive?.correctionEv ?: 0.0) *
+            (mergedAdaptive.forLtm(settings)?.correctionEv ?: 0.0) *
             if (settings.hdrAdaptiveTuning != null) 1.0
             else settings.adaptiveExposureStrength.coerceIn(0f, 1f).toDouble()
         if (mergedAdaptive != null) {
@@ -1483,7 +1485,10 @@ class RawDevelopmentCoordinator(context: Context) {
         require(output.colorDomain == AmazeColorDomain.ACESCG) {
             "JXL develop needs scene-linear ACEScg, not camera-linear (camera-linear tail missing?)"
         }
-        return jxlOutput.process(output, look, jxl)
+        // Same CPU tail as the JPEG (Night Sight tone mapping, clipping protection). A PQ file keeps its
+        // highlights, as Ultra HDR does.
+        val tail = look.copy(ultraHdr = jxl.hdrTransfer == JxlHdrTransfer.PQ)
+        return clipProtect(output, tail) { jxlOutput.process(it, ltm(look), jxl) }
     }
 
     private fun developJxlWithTileDropRetry(tag: String, once: () -> DevelopedJxl): DevelopedJxl =

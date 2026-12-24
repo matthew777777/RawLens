@@ -64,6 +64,7 @@ internal class JpegLookSettingsSection(
                 .putBoolean(MainActivity.KEY_JPEG_ULTRA_HDR, resolved.ultraHdr)
                 .putBoolean(MainActivity.KEY_JPEG_LOCAL_HIGHLIGHTS, resolved.localHighlightCompression)
                 .putBoolean(MainActivity.KEY_JPEG_CLIPPING_PROTECTION, resolved.clippingProtection)
+                .putBoolean(MainActivity.KEY_JPEG_LOCAL_TONE_MAPPING, resolved.localToneMapping)
                 .putBoolean(MainActivity.KEY_JPEG_DISPLAY_P3, resolved.displayP3)
                 .putInt(MainActivity.KEY_JPEG_QUALITY, resolved.jpegQuality)
                 .putString(MainActivity.KEY_JPEG_CHROMA_SUBSAMPLING, resolved.chromaSubsampling.name)
@@ -178,6 +179,22 @@ internal class JpegLookSettingsSection(
                 "holds but the JPEG would turn solid white (string lights, lamps, bright sky) are gently " +
                 "darkened locally. Legitimate whites and the rest of the picture are unchanged; the DNG is " +
                 "never touched. Slower save. Not applied with Ultra HDR."
+        ))
+        kit.content.addView(SettingsSwitch(activity).apply {
+            text = "Local tone mapping"
+            setTextColor(activity.getColor(R.color.text_primary))
+            isChecked = currentJpegSettings.localToneMapping
+            setOnCheckedChangeListener { button, enabled ->
+                if (enabled == currentJpegSettings.localToneMapping) return@setOnCheckedChangeListener
+                if (!applyJpegOutputSettings(currentJpegSettings.copy(localToneMapping = enabled))) {
+                    button.isChecked = currentJpegSettings.localToneMapping
+                }
+            }
+        })
+        kit.content.addView(kit.sectionDesc(
+            "Every photo and the RAW viewfinder: bright skies and lamps are held under white and deep " +
+                "shadows are lifted, only as far as their noise allows (not at night). Works with every " +
+                "tone mapper and replaces clipping protection while on. The DNG is never touched."
         ))
         kit.content.addView(SettingsSwitch(activity).apply {
             text = "Display P3 JPEG"
