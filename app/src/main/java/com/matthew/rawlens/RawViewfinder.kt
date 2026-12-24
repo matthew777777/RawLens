@@ -682,6 +682,13 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         .apply { put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)); position(0) }
     private val coordinates = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
     private var coordinateRotation = Int.MIN_VALUE
+    /** Undistortion mesh ([setLensDistortion]): GL_TRIANGLES over a [MESH_COLS] x [MESH_ROWS] grid. */
+    @Volatile private var lensDistortion: ProfileLensDistortion.Rational? = null
+    private var meshFor: Triple<ProfileLensDistortion.Rational, Int, Boolean>? = null
+    private var meshPositions: java.nio.FloatBuffer? = null
+    private var meshCoordinates: java.nio.FloatBuffer? = null
+    private var quadVertexCount = 4
+    private var quadDrawMode = GL_TRIANGLE_STRIP
     private var coordinateMirrored = false
     private var presentBufferWidth = 0
     private var presentBufferHeight = 0
@@ -2172,8 +2179,59 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         }
     }
 
-    /** Rotation/mirror UVs + fullscreen quad attribs. GL worker only. */
-    private fun bindQuadAttribs(position: Int, uv: Int, rotation: Int, mirrored: Boolean) {
+    override fun setLensDistortion(cal: ProfileLensDistortion.Rational?) { lensDistortion = cal }
+
+    /**
+     * Mesh warp: regular display positions, UVs = where the corrected picture's point sits in the
+     * distorted frame. Zero per-pixel cost; 32 x 24 cells stay within ~2 px at 4096 wide.
+     */
+    private fun bindMeshAttribs(position: Int, uv: Int, rotation: Int, mirrored: Boolean,
+                                cal: ProfileLensDistortion.Rational) {
+        val key = Triple(cal, rotation, mirrored)
+        if (meshFor != key) {
+            val count = MESH_COLS * MESH_ROWS * 6
+            val pos = meshPositions ?: ByteBuffer.allocateDirect(count * 8).order(ByteOrder.nativeOrder())
+                .asFloatBuffer().also { meshPositions = it }
+            val tex = meshCoordinates ?: ByteBuffer.allocateDirect(count * 8).order(ByteOrder.nativeOrder())
+                .asFloatBuffer().also { meshCoordinates = it }
+            pos.clear(); tex.clear()
+            fun vertex(i: Int, j: Int) {
+                val x = i.toFloat() / MESH_COLS
+                val y = j.toFloat() / MESH_ROWS
+                // Same corner convention as the quad: view (x, y down) -> clip (2x-1, 1-2y).
+                pos.put(2f * x - 1f).put(1f - 2f * y)
+                val (u, v) = RawPreviewGeometry.sensorPoint(x, y, rotation, mirrored)
+                val (su, sv) = ProfileLensDistortion.sourceUv(cal, u.toDouble(), v.toDouble())
+                tex.put(su.toFloat()).put(sv.toFloat())
+            }
+            for (j in 0 until MESH_ROWS) for (i in 0 until MESH_COLS) {
+                vertex(i, j); vertex(i + 1, j); vertex(i, j + 1)
+                vertex(i + 1, j); vertex(i + 1, j + 1); vertex(i, j + 1)
+            }
+            pos.flip(); tex.flip()
+            meshFor = key
+        }
+        val pos = meshPositions!!; val tex = meshCoordinates!!
+        pos.position(0); tex.position(0)
+        glEnableVertexAttribArray(position); glEnableVertexAttribArray(uv)
+        glVertexAttribPointer(position, 2, GL_FLOAT, false, 0, pos)
+        glVertexAttribPointer(uv, 2, GL_FLOAT, false, 0, tex)
+        quadVertexCount = MESH_COLS * MESH_ROWS * 6
+        quadDrawMode = GL_TRIANGLES
+    }
+
+    /** Draws what the last [bindQuadAttribs] bound (quad or undistortion mesh). */
+    private fun drawQuad() = glDrawArrays(quadDrawMode, 0, quadVertexCount)
+
+    /** Rotation/mirror UVs + fullscreen quad attribs. GL worker only. [warp] = lens mesh if calibrated. */
+    private fun bindQuadAttribs(position: Int, uv: Int, rotation: Int, mirrored: Boolean, warp: Boolean = true) {
+        val cal = lensDistortion
+        if (warp && cal != null) {
+            bindMeshAttribs(position, uv, rotation, mirrored, cal)
+            return
+        }
+        quadVertexCount = 4
+        quadDrawMode = GL_TRIANGLE_STRIP
         // UVs depend only on orientation. Reuse the same eight floats between
         // changes instead of allocating a list and Pairs on every preview frame.
         if (coordinateRotation != rotation || coordinateMirrored != mirrored) {
@@ -3310,6 +3368,8 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     }
 
     companion object {
+        private const val MESH_COLS = 32
+        private const val MESH_ROWS = 24
         /** Texture unit of the VF tone LUT (0 = frame, 1 = lens shading). */
         private const val TONE_LUT_UNIT = 2
         /**

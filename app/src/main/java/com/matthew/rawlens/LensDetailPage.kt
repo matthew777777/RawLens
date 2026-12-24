@@ -154,7 +154,13 @@ internal fun MainActivity.showLensDetailPage(
         }
         val reader = rawSizePreferenceStore.customReaderSize(key)
         row("Custom RAW reader", reader ?: "Off · width × height the HAL does not advertise", reader != null) { customReader() }
-        if (lens.packedFormats.isNotEmpty()) {
+        if (cameraId == "0" && LapisRootProfile.mode(this).raw14) {
+            // The root DCG/DSG session always streams RAW_SENSOR (effectiveRawFormat), so nothing to pick.
+            column.addView(twoLineChipButton("RAW format", "RAW14 · 14-bit data in a 16-bit container", true) {}.apply {
+                isClickable = false
+                isFocusable = false
+            })
+        } else if (lens.packedFormats.isNotEmpty()) {
             val format = rawFormatPreferenceStore.get(key)
             row("RAW format", format ?: "Auto (RAW_SENSOR)", format != null) {
                 val formats = lens.packedFormats

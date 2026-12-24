@@ -6,23 +6,87 @@
 #include <jni.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <thread>
 
+#include <android/log.h>
+
 #include "CfaRemosaic.h"
+#include "../block_gain_flatten.h"
+#include "../hgfu/hgfu.h"
 
 namespace {
 void fail(JNIEnv* env, const char* text) {
     if (!env->ExceptionCheck()) env->ThrowNew(env->FindClass("java/io/IOException"), text);
 }
+// Quad sub-pixel gain pattern (block_gain_flatten.h) on our own 2x2-block copy. black < 0 = off.
+// White is never below the brightest sample, so a wrong static white level cannot clip data.
+void flattenQuad(uint16_t* img, uint32_t w, uint32_t h, float black, float white, const char* route) {
+    if (black < 0) return;
+    uint16_t peak = 0;
+    for (size_t i = 0, n = size_t(w) * h; i < n; ++i) peak = std::max(peak, img[i]);
+    const auto r = rawlens::flattenBlockGain(img, int(w), int(h), 2, black, std::max(white, float(peak)));
+    __android_log_print(ANDROID_LOG_INFO, "RawLens", "%s quad sub-pixel gain: %d flat tiles, p-p %.1f %%",
+                        route, r.flatTiles, r.peakToPeak * 100);
+}
+// One-step development: a second result, the network's RGB, handed to Kotlin only when the network ran.
+struct RgbSidecar {
+    JNIEnv* env; jobjectArray slot; uint32_t* data = nullptr; size_t bytes = 0;
+    RgbSidecar(JNIEnv* e, jobjectArray s) : env(e), slot(s) {}
+    ~RgbSidecar() { std::free(data); }
+    // Null when not wanted, or without memory for it: the caller then develops from the Bayer frame.
+    uint32_t* open(size_t pixels) {
+        if (!slot || pixels * 4 > size_t(INT32_MAX)) return nullptr;
+        bytes = pixels * 4;
+        return data = static_cast<uint32_t*>(std::malloc(bytes));
+    }
+    void publish() {
+        if (!data) return;
+        jobject buffer = env->NewDirectByteBuffer(data, jlong(bytes));
+        if (!buffer) { env->ExceptionClear(); return; }
+        env->SetObjectArrayElement(slot, 0, buffer);
+        env->DeleteLocalRef(buffer);
+        data = nullptr;
+    }
+};
+bool learned(const hgfu::Job& job, const char* route) {
+    hgfu::Report r;
+    const bool ok = hgfu::remosaic(job, r);
+    if (ok) __android_log_print(ANDROID_LOG_INFO, "RawLens", "%s: HGF-U %s %dx%d block %d in %.0f ms, noise a=%.3g b=%.3g (x%.0f), balance %.2f/%.2f, %.0f %% reversed by a shared lens",
+                                route, job.rgb ? "remosaic + RGB" : "remosaic", job.width, job.height, job.block, r.ms, r.noiseA, r.noiseB, job.noiseScale, r.gainR, r.gainB, r.reversed * 100);
+    else __android_log_print(ANDROID_LOG_WARN, "RawLens", "%s: HGF-U remosaic unavailable (%s)", route, r.error);
+    return ok;
+}
+// In place: Quad -> Bayer with the network. False = image untouched. black < 0 (levels unknown) = off.
+// White is never below the brightest sample, as in flattenQuad.
+bool learnedQuad(uint16_t* img, uint32_t w, uint32_t h, uint32_t order, float black, float white, const char* route,
+                 float noiseScale, RgbSidecar* rgb = nullptr) {
+    if (black < 0) return false;
+    uint16_t peak = 0;
+    for (size_t i = 0, n = size_t(w) * h; i < n; ++i) peak = std::max(peak, img[i]);
+    hgfu::Job j;
+    j.src = j.dst = img; j.stride = w; j.width = int(w); j.height = int(h); j.block = 2; j.order = int(order);
+    j.black = j.outBlack = black; j.white = j.outWhite = std::max(white, float(peak)); j.noiseScale = noiseScale;
+    // Neighbours of one colour differ by up to 7 % (vivo V2454A), differently across the field.
+    const auto g = rawlens::measureBlockGainMap(img, int(w), int(h), 2, black, j.white);
+    if (g.flatTiles) { j.gain = g.gain.data(); j.gainCols = g.cols; j.gainRows = g.rows; }
+    if (rgb) { j.rgb = rgb->open(size_t(w) * h); j.rgbWhite = white; }
+    if (!learned(j, route)) return false;
+    if (rgb) rgb->publish();
+    return true;
+}
 }  // namespace
 
 // block 1 = Bayer, 2 = quad (remosaiced), 4 = 4x4 (2x2 sums, then quad remosaic at half size).
+// sensorBlock: the sensor's real block (2/4) when the copy is block-CFA data (also a quad kept as is with
+// block 1), else 1; with black >= 0 the quad samples get the sub-pixel gain flattening first.
 extern "C" JNIEXPORT jobject JNICALL Java_com_matthew_rawlens_FullSizeRaw_nativeCopy(
-    JNIEnv* env, jclass, jobject buffer, jint width, jint height, jint block, jint order) {
+    JNIEnv* env, jclass, jobject buffer, jint width, jint height, jint block, jint order,
+    jint sensorBlock, jfloat black, jfloat white, jobjectArray rgbSlot, jfloat noiseScale) {
     AHardwareBuffer* ahb = AHardwareBuffer_fromHardwareBuffer(env, buffer);
     if (!ahb || width <= 0 || height <= 0 || (block != 1 && block != 2 && block != 4)) {
         fail(env, "Full-size RAW: invalid input");
@@ -61,6 +125,25 @@ extern "C" JNIEXPORT jobject JNICALL Java_com_matthew_rawlens_FullSizeRaw_native
         return nullptr;
     }
     const auto* source = static_cast<const uint16_t*>(address);
+    if (block == 4 && black >= 0) {
+        // The network reads the full 4x4 samples and averages its RGB to half size: finer than sums first.
+        // Levels x4, as the sums have.
+        const auto g = rawlens::measureBlockGainMap(source, int(w), int(h), 4, black, white, desc.stride);
+        hgfu::Job j;
+        j.src = source; j.stride = desc.stride; j.width = int(w); j.height = int(h); j.block = 4; j.order = order; j.half = true;
+        j.black = black; j.white = white; j.gain = g.flatTiles ? g.gain.data() : nullptr;
+        j.gainCols = g.cols; j.gainRows = g.rows; j.noiseScale = noiseScale;
+        j.dst = out; j.outBlack = black * 4; j.outWhite = std::min(65535.0f, white * 4);
+        RgbSidecar rgb(env, rgbSlot);
+        j.rgb = rgb.open(size_t(outW) * outH);
+        if (learned(j, "Full-size RAW16")) {
+            rgb.publish();
+            AHardwareBuffer_unlock(ahb, nullptr);
+            jobject result = env->NewDirectByteBuffer(out, jlong(bytes));
+            if (!result) std::free(out);
+            return result;
+        }
+    }
     for (uint32_t y = 0; y < outH; ++y) {
         uint16_t* row = out + size_t(y) * outW;
         if (scale == 1) {
@@ -73,6 +156,10 @@ extern "C" JNIEXPORT jobject JNICALL Java_com_matthew_rawlens_FullSizeRaw_native
         }
     }
     AHardwareBuffer_unlock(ahb, nullptr);
+    if (sensorBlock > 1) {
+        const float k = scale == 2 ? 4.0f : 1.0f;  // 2x2 sums carry 4x the black and white levels
+        flattenQuad(out, outW, outH, black < 0 ? -1.0f : black * k, std::min(65535.0f, white * k), "Full-size RAW16");
+    }
     if (block > 1) {
         try {
             const uint32_t threads = std::clamp(std::thread::hardware_concurrency(), 1u, 8u);
@@ -93,7 +180,8 @@ extern "C" JNIEXPORT jobject JNICALL Java_com_matthew_rawlens_FullSizeRaw_native
 // OPPO full-size stills: RAW10 (MIPI packed, 4 px in 5 bytes) on a CPU-readable reader (rawr usage
 // 0x3), unpacked to 16-bit and remosaiced like the RAW16 path. block 1 or 2 only.
 extern "C" JNIEXPORT jobject JNICALL Java_com_matthew_rawlens_FullSizeRaw_nativeCopyRaw10(
-    JNIEnv* env, jclass, jobject plane, jint rowStride, jint width, jint height, jint block, jint order) {
+    JNIEnv* env, jclass, jobject plane, jint rowStride, jint width, jint height, jint block, jint order,
+    jint sensorBlock, jfloat black, jfloat white, jobjectArray rgbSlot, jfloat noiseScale) {
     const auto* source = plane ? static_cast<const uint8_t*>(env->GetDirectBufferAddress(plane)) : nullptr;
     const jlong capacity = plane ? env->GetDirectBufferCapacity(plane) : 0;
     if (!source || width <= 0 || height <= 0 || (width & 3) || (block != 1 && block != 2) ||
@@ -119,7 +207,9 @@ extern "C" JNIEXPORT jobject JNICALL Java_com_matthew_rawlens_FullSizeRaw_native
             row[x + 3] = uint16_t(in[3] << 2 | (low >> 6));
         }
     }
-    if (block > 1) {
+    if (sensorBlock == 2) flattenQuad(out, w, h, black, white, "Full-size RAW10");
+    RgbSidecar rgb(env, rgbSlot);
+    if (block > 1 && !learnedQuad(out, w, h, uint32_t(order), black, white, "Full-size RAW10", noiseScale, &rgb)) {
         try {
             const uint32_t threads = std::clamp(std::thread::hardware_concurrency(), 1u, 8u);
             rawrcam::imaging::remosaicBlockCfa(out, w, h, 2, uint32_t(order), threads,
@@ -171,10 +261,11 @@ extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_QuadCrop_nativeSwap(
     }
 }
 
-// Photos and merges: copy (RAW16 or MIPI RAW10) to a new RAW16 buffer, then rawr's Standard
-// block-CFA remosaic. Freed with free() (PhotoBinning.free / SrpBridge.nativeFreeDirect).
+// Photos and merges: copy (RAW16 or MIPI RAW10) to a new RAW16 buffer, then the HGF-U remosaic at levels
+// netBlack / netWhite; without a usable GPU rawr's Standard one, or null when learnedOnly. Freed with free() (PhotoBinning.free / SrpBridge.nativeFreeDirect).
 extern "C" JNIEXPORT jobject JNICALL Java_com_matthew_rawlens_QuadCrop_nativeRemosaic(
-    JNIEnv* env, jclass, jobject plane, jint rowStride, jint width, jint height, jboolean packed10, jint order) {
+    JNIEnv* env, jclass, jobject plane, jint rowStride, jint width, jint height, jboolean packed10, jint order,
+    jfloat black, jfloat white, jfloat netBlack, jfloat netWhite, jboolean learnedOnly, jobjectArray rgbSlot, jfloat noiseScale) {
     const auto* source = plane ? static_cast<const uint8_t*>(env->GetDirectBufferAddress(plane)) : nullptr;
     const jlong capacity = plane ? env->GetDirectBufferCapacity(plane) : 0;
     const jlong rowBytes = packed10 ? jlong(width) / 4 * 5 : jlong(width) * 2;
@@ -205,7 +296,15 @@ extern "C" JNIEXPORT jobject JNICALL Java_com_matthew_rawlens_QuadCrop_nativeRem
             row[x + 3] = uint16_t(in[3] << 2 | (low >> 6));
         }
     }
+    flattenQuad(out, w, h, black, white, "Quad crop");
     if (order < 0) return env->NewDirectByteBuffer(out, jlong(bytes));   // order -1: tight RAW16 copy, not remosaiced
+    RgbSidecar rgb(env, rgbSlot);
+    if (learnedQuad(out, w, h, uint32_t(order) & 3u, netBlack, netWhite, "Quad remosaic", noiseScale, &rgb)) {
+        jobject result = env->NewDirectByteBuffer(out, jlong(bytes));
+        if (!result) std::free(out);
+        return result;
+    }
+    if (learnedOnly) { std::free(out); return nullptr; }
     try {
         const uint32_t threads = std::clamp(std::thread::hardware_concurrency(), 1u, 8u);
         rawrcam::imaging::remosaicBlockCfa(out, w, h, 2, uint32_t(order) & 3u, threads,

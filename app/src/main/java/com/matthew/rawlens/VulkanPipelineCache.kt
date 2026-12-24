@@ -18,7 +18,7 @@ object VulkanPipelineCache {
     const val HOST_HDRPLUS = "hdrplus"
     const val HOST_APV = "apv"
 
-    private val HOSTS = setOf(HOST_VF, HOST_HDRPLUS, HOST_OPPOSED)
+    private val HOSTS = setOf(HOST_VF, HOST_HDRPLUS, HOST_OPPOSED, HOST_APV)
 
     /** `<cacheDir>/vulkan_pipeline_cache` (not created). */
     fun dir(cacheDir: File): File = File(cacheDir, DIR_NAME)

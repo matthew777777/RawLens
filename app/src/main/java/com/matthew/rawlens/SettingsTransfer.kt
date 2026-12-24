@@ -36,6 +36,10 @@ class SettingsTransfer(
         val bytes = try {
             val stores = (if (lensProfiles) LensProfilesBackup.stores else SettingsBackup.KNOWN_STORES)
                 .associateWith { name -> activity.getSharedPreferences(name, Context.MODE_PRIVATE).all }
+                .let { stores -> stores + (VirtualLensStore.PREFS_NAME to VirtualLensStore.forExport(
+                    stores.getValue(VirtualLensStore.PREFS_NAME),
+                    (stores[SettingsBackup.STORE_MAIN]?.get(MainActivity.KEY_SELECTED_LENSES) as? Set<*>).orEmpty().map { "$it" }.toSet(),
+                    builtIn = { camera, key -> DeviceLensProfiles.recipe(camera, key) })) }
             if (lensProfiles) LensProfilesBackup.encode(stores)
             else SettingsBackup.toJson(stores).toByteArray(Charsets.UTF_8)
         } catch (_: IllegalArgumentException) {

@@ -30,6 +30,14 @@ internal object SamsungRawCompatibility {
         map: StreamConfigurationMap
     ): Size? {
         if (!enabled) return null
+        return hiddenSize(characteristics, map)
+    }
+
+    /** The same on any brand (RawLens Probe): null when the camera describes no Bayer sensor. */
+    fun hiddenSize(
+        characteristics: CameraCharacteristics,
+        map: StreamConfigurationMap
+    ): Size? {
         return runCatching {
             val cfa = characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
             if (cfa == null || cfa !in CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_RGGB..

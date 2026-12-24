@@ -14,6 +14,10 @@ import kotlin.math.max
 internal object DngLensCorrection {
     /** [active] is the retained rectangle in the original RAW buffer, before any writer crop. */
     fun opcodeList(metadata: RawFrameMetadata, active: RawCrop): ByteArray? {
+        // A profile calibration (lens reports none) works on frame pixels, any same-aspect readout.
+        ProfileLensDistortion.forCamera(metadata.cameraId)?.let { cal ->
+            return ProfileLensDistortion.opcodeList(cal, metadata.imageWidth, metadata.imageHeight, active)
+        }
         val geometry = metadata.bufferGeometry as? RawBufferGeometry.Supported ?: return null
         // Vendor readout overrides rewrite geometry without remapping optical calibration.
         if (metadata.sensorReadoutProfile != null || (metadata.sensorPixelMode ?: 0) != 0 ||

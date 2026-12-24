@@ -346,7 +346,7 @@ internal fun MainActivity.showGeneralSettings(p: SettingsPage) {
         })
         markActive(generalTab)
         polish()
-        p.kit.collapseSection("RAW capture", "RAW capture", "DNG calibration, compression and vendor keys")
+        p.kit.collapseSection("RAW capture", "RAW capture", "OIS mode, per-lens settings")
         p.kit.collapseSection("Viewfinder", "Viewfinder", "Camera streams, preview, exposure overlay and RAW meter")
         p.kit.collapseSection("Settings backup", "Backup & restore", "Export or import your preferences")
 }

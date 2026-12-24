@@ -61,7 +61,7 @@ internal object FullSizeBinnedGuard {
             if (bottom >= 0.99) {
                 val w = view.width / 2
                 val h = view.height / 2
-                return view.copy(width = w, height = h, cropRect = Rect(0, 0, w, h), rowStride = view.rowStride / 2,
+                return view.copy(networkRgb = null, width = w, height = h, cropRect = Rect(0, 0, w, h), rowStride = view.rowStride / 2,
                     binned = true)
             }
         }
@@ -74,7 +74,7 @@ internal object FullSizeBinnedGuard {
             emptyShare(0, hh, hw, view.width) > 0.99 &&
             emptyShare(hh, view.height, 0, hw) > 0.99 &&
             emptyShare(hh, view.height, hw, view.width) > 0.99) {
-            return view.copy(width = hw, height = hh, cropRect = Rect(0, 0, hw, hh),
+            return view.copy(networkRgb = null, width = hw, height = hh, cropRect = Rect(0, 0, hw, hh),
                 binned = true)
         }
         return null

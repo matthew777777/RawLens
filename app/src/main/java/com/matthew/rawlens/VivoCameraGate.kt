@@ -54,6 +54,12 @@ internal class VivoCameraGate(
         false
     }
 
+    /** False once the phone dropped our values, as it does when its camera service restarts. */
+    fun open(vcf: Boolean): Boolean = runCatching { store.get(KEY) == OURS && (!vcf || store.get(VCF_KEY) == VCF_OURS) }.getOrDefault(false)
+
+    /** The phone has the VCF value by itself, so holding it changes nothing. */
+    fun hasVcf(): Boolean = runCatching { store.get(VCF_KEY) == VCF_OURS }.getOrDefault(false)
+
     /** No-op unless held. Keeps the journal for the next open when the restore fails. */
     @Synchronized fun release() {
         val (key, vcf) = journal.read() ?: return
@@ -66,6 +72,9 @@ internal class VivoCameraGate(
             Log.w(TAG, "vivo gate not restored", failure)
         }
     }
+
+    /** Our value is still set, or could not be put back. */
+    fun held(): Boolean = journal.read() != null
 
     private fun describe() = listOf(APP_TYPE_KEY, VCF_KEY, KEY).joinToString(" ") { key ->
         "key$key=" + (runCatching { store.get(key).toString() }.getOrNull() ?: "?")

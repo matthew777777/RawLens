@@ -1022,6 +1022,15 @@ class RawCameraController(
     /** X300 Ultra: dropping the tap region or an AF cancel after a tap crashes the provider. */
     private var holdTapFocus = false
     private var heldAfRegion: MeteringRectangle? = null
+    /** The live full-size still runs after [lockFocusThen] locked AF: hold it (AUTO + IDLE), no cancel. */
+    private var liveStillFocusLocked = false
+    /**
+     * After a live full-size still the sensor mode switches back and the HAL re-homes the lens; continuous AF
+     * then hunts from infinity. The viewfinder holds the locked distance for [POST_STILL_HOLD_FRAMES] frames
+     * first (rawr #141), then continuous AF takes over again.
+     */
+    private var postStillFocusHold: Float? = null
+    private var postStillHoldFrames = 0
     /** The full-size reader uses Camera2's own maximum-resolution mode. */
     private var maxResolutionPixelMode = false
     /** Per lens: full-size stills that killed the HAL; each retry sends a leaner request. */
@@ -1270,6 +1279,7 @@ class RawCameraController(
             lastWbKelvin = null
             lastPreviewSensorTimestamp = Long.MIN_VALUE
             latestPreviewResult = null
+            postStillFocusHold = null
             StillAwbRepair.clear()
             resetHalAeVerdict(null)
             clearPendingMetering()
@@ -2073,6 +2083,7 @@ class RawCameraController(
                 if (!activeDualRaw && !ispDisplayShown) characteristics?.let {
                     activeVf()?.apply {
                         setSensorLevels(dngMetadataOverrides(selectedCameraId))
+                        setLensDistortion(vfLensDistortion())
                         offer(image, it, sensorResult)
                     }
                 }
@@ -2330,6 +2341,10 @@ class RawCameraController(
             // metadata_definitions.xml); leaving the hint unset avoids the
             // stall observed on Samsung HALs with an explicit tag.
             return SessionPerformancePlan(configuration(null, null), "RAW ONLY")
+        }
+
+        livePhoto()?.takeIf { it.useCase != 0L && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU }?.let {
+            return SessionPerformancePlan(configuration(it.preview?.useCase, it.useCase), "LIVE FULL-SIZE (vendor use cases)")
         }
 
         if (pinnedPhysicalRoute) return SessionPerformancePlan(configuration(null, null), "DEFAULT (pinned physical)")
@@ -4969,7 +4984,9 @@ class RawCameraController(
     /**
      * Brightness offset the develop adds on top of the scene meter: the EV dial in
      * every auto mode, plus the PROGRAM profile's bias in PROGRAM / shutter priority.
-     * Capture-side compensation alone would be undone by the meter.
+     * Capture-side compensation alone would be undone by the meter. A phone whose
+     * profile applies only part of the meter keeps the profile's bias at capture:
+     * adding it here again would count it twice.
      */
     private fun developBiasEv(mode: CaptureExposureMode): Double {
         if (mode == CaptureExposureMode.MANUAL) return 0.0
@@ -7262,6 +7279,18 @@ class RawCameraController(
 
     fun activeCameraId(): String? = selectedCameraId
 
+    private var vfDistortionKey: String? = null
+    private var vfDistortion: ProfileLensDistortion.Rational? = null
+    /** Shown lens's profile calibration, looked up once per lens (camera thread). */
+    private fun vfLensDistortion(): ProfileLensDistortion.Rational? {
+        val key = selectedCameraId
+        if (key != vfDistortionKey) {
+            vfDistortionKey = key
+            vfDistortion = ProfileLensDistortion.forCamera(key)
+        }
+        return vfDistortion
+    }
+
     /** Advertised vendor keys for the open lens, backing the per-lens key editor. */
     fun vendorKeyType(name: String): VendorKeyType? =
         settingsVendorCharacteristics()?.let { VendorKeyAndroid.typeOf(it, name) }
@@ -8307,7 +8336,8 @@ class RawCameraController(
                     measuredRawFpsDiagnostic = "\nMeasured sensor: %.2f FPS".format(java.util.Locale.US, fps)
                 }
                 val askedRange = request.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE)
-                val reportedRange = result.get(CaptureResult.CONTROL_AE_TARGET_FPS_RANGE)
+                // Android throws an Error when the phone reports lower > upper (vivo X200 Ultra, 120 fps mode).
+                val reportedRange = runCatching { result.get(CaptureResult.CONTROL_AE_TARGET_FPS_RANGE) }.getOrNull()
                 if (!resultFpsWarned && askedRange != null && reportedRange != null && askedRange != reportedRange) {
                     resultFpsWarned = true
                     rawFpsDiagnostic = "Requested FPS range $askedRange NOT APPLIED AS REQUESTED — HAL reports $reportedRange"
@@ -8800,6 +8830,7 @@ class RawCameraController(
                 }
             }
         }
+        applyOppoShadingMode(builder)
         // An explicit sensor-mode FPS is part of the mode, not just preview pacing.
         // Keep it on still/AF/precapture builders too; template defaults may select
         // another readout and fail the mode-8 capture. Do not override shutter or
@@ -8845,7 +8876,8 @@ class RawCameraController(
         }
         try {
             val report = VendorKeyApply.applyRequestKeys(
-                builder, VendorSensorModePolicy.startupProfile(fullSizeVendorKeys(profile), vendorModeRawArrived), chars, activePhysicalCameraId
+                builder, VendorSensorModePolicy.startupProfile(fullSizeVendorKeys(profile), vendorModeRawArrived), chars,
+                activePhysicalCameraId.takeIf { photoStream?.logicalKeys != true }
             ) { message ->
                 Log.i(LOG_TAG, message)
             }
@@ -10130,6 +10162,13 @@ class RawCameraController(
                 runCatching { FullSizeBinnedGuard.check(view) }.getOrNull() else null
             if (repaired != null) {
                 Log.w(LOG_TAG, "Full-size RAW holds a binned ${repaired.width}x${repaired.height} frame on lens $selectedCameraId")
+                if (photo?.liveKeys == true) cameraHandler.post {
+                    if (photoBusy) livePhotoBinned = true
+                    else if (refuseLivePhoto("sensor stayed binned")) {
+                        ladder.reset()
+                        restartCameraForConfigurationChange()
+                    }
+                }
                 val burst = fullSizeBurst
                 if (burst != null) {
                     FullSizeRaw.free(view)
@@ -11219,6 +11258,7 @@ class RawCameraController(
         rawZslBuffer = null
         rawZslCapacity = 0
         latestPreviewResult = null
+        postStillFocusHold = null
         lastRawZslStatus = null
         clearFaceState()
         val rootKey = lapisLeaseKey
@@ -11612,6 +11652,7 @@ class RawCameraController(
             if (oppo.entries.isNotEmpty()) return profile.mergedWith(oppo)
         }
         val added = when {
+            photo != null && photo.liveKeys && livePhoto() != null -> photo.liveProfile()
             photo != null -> photo.profile()
             vivoGateHeld && rawStillOnlySession -> VivoCameraGate.highResKeys
             else -> return profile
@@ -11627,7 +11668,9 @@ class RawCameraController(
         // The session's own RAW reader is the photo output.
         if (livePhoto() != null) return
         photoReader = ImageReader.newInstance(photo.width, photo.height, photo.format, photo.buffers,
-            if (photo.cpuReadable) HardwareBuffer.USAGE_CPU_READ_OFTEN else HardwareBuffer.USAGE_GPU_DATA_BUFFER
+            if (photo.vendorUsage) RawSizePreferenceStore.VENDOR_READER_USAGE or
+                (if (photo.cpuUsage) HardwareBuffer.USAGE_CPU_READ_OFTEN else 0L)
+            else if (photo.cpuReadable) HardwareBuffer.USAGE_CPU_READ_OFTEN else HardwareBuffer.USAGE_GPU_DATA_BUFFER
         ).also { reader ->
             reader.setOnImageAvailableListener({ onPhotoImage(it, generation) }, cameraHandler)
         }
@@ -11661,7 +11704,8 @@ class RawCameraController(
     /** GPU-only reader whose images are dropped as they arrive. */
     private fun drainedReader(spec: DeviceLensProfiles.PrivateStream): ImageReader =
         (if (spec.format == android.graphics.ImageFormat.PRIVATE)
-            ImageReader.newInstance(spec.width, spec.height, spec.format, 4, HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE)
+            ImageReader.newInstance(spec.width, spec.height, spec.format, 4,
+                if (spec.videoEncode) HardwareBuffer.USAGE_VIDEO_ENCODE else HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE)
         else ImageReader.newInstance(spec.width, spec.height, spec.format, 4)).also { reader ->
             reader.setOnImageAvailableListener({ source ->
                 try {
@@ -11687,7 +11731,7 @@ class RawCameraController(
     /** The device profile's companion stream for a RAW-only viewfinder session, full-size lens or not. */
     private fun openCompanionStream() {
         if (photoControlsBeforeVideo != null || companionReader != null) return
-        val spec = DeviceLensProfiles.companion(selectedCameraId) ?: return
+        val spec = DeviceLensProfiles.companion(selectedCameraId, activeSettingsKey()) ?: return
         companionReader = drainedReader(spec)
         companionSpec = spec
         companionTargeted = true
@@ -11712,6 +11756,12 @@ class RawCameraController(
             val image = reader.acquireNextImage() ?: return
             RawImageOwnership.adopt(image, reader) { cameraHandler.post { closeRetiredRawReaders() } }
             patchHotPixelsOnArrival(image)
+            if (photoLeadPending > 0) {
+                photoLeadPending--
+                Log.i(LOG_TAG, "Full-size lead frame dropped ts=${image.timestamp}")
+                RawImageOwnership.release(image)
+                return
+            }
             livePhotoImage = true
             Log.i(LOG_TAG, "Full-size RAW image ${image.width}x${image.height} ts=${image.timestamp}")
             if (activeFramesRemaining.get() <= 0) {
@@ -11800,6 +11850,8 @@ class RawCameraController(
             cameraCaptureSequenceActive = true
             photoBusy = true
             livePhotoImage = false
+            livePhotoBinned = false
+            photoLeadPending = 0
             onState("CAPTURING ${photo.megapixels} MP")
             cancelCaptureTimeout()
             scheduleCaptureTimeout(captureId, exposureNs / 1_000_000L + FULL_SIZE_PAIR_TIMEOUT_MS)
@@ -11812,15 +11864,24 @@ class RawCameraController(
                 try {
                     Log.i(LOG_TAG, "Full-size still id=$captureId ($why) iso=$iso ns=$exposureNs")
                     if (!photo.separateSession) target.stopRepeating()
-                    target.capture(fullSizeStill(device, photo, seed, iso, exposureNs, captureId),
-                        captureCallback(generation, captureId), cameraHandler)
+                    val still = fullSizeStill(device, photo, seed, iso, exposureNs, captureId)
+                    photoLeadPending = photo.dropFrames
+                    repeat(photo.dropFrames) {
+                        target.capture(still, object : CameraCaptureSession.CaptureCallback() {
+                            // Without its image one less is dropped.
+                            override fun onCaptureFailed(s: CameraCaptureSession, r: CaptureRequest, failure: CaptureFailure) {
+                                if (photoLeadPending > 0) photoLeadPending--
+                            }
+                        }, cameraHandler)
+                    }
+                    target.capture(still, captureCallback(generation, captureId), cameraHandler)
                 } catch (failure: Exception) {
                     Log.e(LOG_TAG, "Full-size still failed", failure)
                     finishCapture("CAPTURE ERROR")
                 }
             }
             if (live) {
-                submit(currentSession, "live")
+                lockFocusThen(device, currentSession, ::live) { submit(currentSession, "live") }
                 return
             }
             if (photo.separateSession) {
@@ -11852,7 +11913,7 @@ class RawCameraController(
     private fun applyFullSizeKeys(builder: CaptureRequest.Builder, profile: VendorKeyProfile, label: String) {
         val chars = vendorKeyCharacteristics ?: return
         // Samsung's keys go on the logical request, as in rawr.
-        val physicalId = activePhysicalCameraId.takeIf { photoStream?.preview == null }
+        val physicalId = activePhysicalCameraId.takeIf { photoStream?.logicalKeys != true }
         val report = VendorKeyApply.applyRequestKeys(builder, profile, chars, physicalId) { Log.i(LOG_TAG, it) }
         Log.i(LOG_TAG, "Full-size $label keys applied=${report.applied} skipped=${report.skipped}")
     }
@@ -11886,6 +11947,7 @@ class RawCameraController(
         addTarget(checkNotNull(photoReader ?: rawReader).surface)
         // rawr includePreview=false on OPPO: the still fills the photo stream only.
         if (!photo.separateSession && photo.vivoStill) addTarget(checkNotNull(rawReader).surface)
+        if (photo.preview?.videoEncode == true) photoPreviewReader?.let { addTarget(it.surface) }
         setTag(CaptureTag(captureId, 1, 1))
         val minimumFrame = if (photo.separateSession && photo.width.toLong() * photo.height > 100_000_000L) 142_857_143L
             else maxOf(33_333_333L, photo.minFrameNs)
@@ -11901,6 +11963,7 @@ class RawCameraController(
         // — the same resolution applyStillFlash gives forward stills. Without this the flash
         // tile metered a precapture and the full-size still never fired it (F7 H1x, 2026-12-13).
         set(CaptureRequest.FLASH_MODE, resolveStillFlashModeForRequest(manualExposure = true))
+        applyOppoShadingMode(this)
         seed.get(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE)?.let { mode ->
             set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, mode)
             activePhysicalCameraId?.takeIf { physicalOisRoute }?.let { id ->
@@ -11916,10 +11979,15 @@ class RawCameraController(
                 set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
                 set(CaptureRequest.LENS_FOCUS_DISTANCE, manualFocus)
             } else {
-                val mode = coerceAfMode(CaptureRequest.CONTROL_AF_MODE_AUTO)
+                // Samsung: a mode change on the still itself may move the lens; keep the locked mode.
+                val mode = coerceAfMode(seed.get(CaptureRequest.CONTROL_AF_MODE)
+                    ?.takeIf { photo.holdFocus && liveStillFocusLocked } ?: CaptureRequest.CONTROL_AF_MODE_AUTO)
                 set(CaptureRequest.CONTROL_AF_MODE, mode)
                 // After a tap the preview is in AUTO already and holds; a cancel would drop that.
-                if (mode == CaptureRequest.CONTROL_AF_MODE_AUTO && seed.get(CaptureRequest.CONTROL_AF_MODE) != mode) {
+                // After lockFocusThen the lens is locked where the scan ended: IDLE keeps it there.
+                if (liveStillFocusLocked) {
+                    set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+                } else if (mode == CaptureRequest.CONTROL_AF_MODE_AUTO && seed.get(CaptureRequest.CONTROL_AF_MODE) != mode) {
                     set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
                 }
                 (afRegion ?: heldAfRegion)?.let { set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it)) }
@@ -11949,33 +12017,41 @@ class RawCameraController(
         }
         val keys = fullSizeVendorKeys(vendorKeys(selectedCameraId)).mergedWith(photo.scoped(VendorKeyScope.REQUEST))
         // Only the in-session route is vivo's own still pipeline and needs its per-still ids.
-        applyFullSizeKeys(this, if (photo.separateSession || !photo.vivoStill) keys
+        applyFullSizeKeys(this, if (!photo.vivoIds && (photo.separateSession || !photo.vivoStill)) keys
             else keys.mergedWith(VivoCameraGate.stillKeys(System.currentTimeMillis())), "still")
     }.build()
 
     /** A fresh session has no AF history: keep the lens where the viewfinder had it. */
     private fun holdViewfinderFocus(builder: CaptureRequest.Builder) {
+        viewfinderFocusDistance()?.let {
+            builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+            builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, it)
+        }
+    }
+
+    private fun viewfinderFocusDistance(): Float? {
         val preview = latestPreviewResult
-        (selectedFocusDistanceDiopters
+        return (selectedFocusDistanceDiopters
             ?: preview?.let { physicalCaptureResult(it, activePhysicalCameraId) }?.get(CaptureResult.LENS_FOCUS_DISTANCE)
             ?: preview?.get(CaptureResult.LENS_FOCUS_DISTANCE))
             ?.takeIf { it.isFinite() && manualSensorUsable() }
-            ?.let {
-                builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
-                builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, it)
-            }
     }
 
     private fun openPhotoSession(
         device: CameraDevice, photo: DeviceLensProfiles.Photo, live: () -> Boolean, ready: (CameraCaptureSession) -> Unit,
         afMode: Int = CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE
     ) {
-        photoSessionFocusDistance = null
+        val held = if (photo.holdFocus) viewfinderFocusDistance() else null
+        photoSessionFocusDistance = held
+        var restingFrames = 0
         val outputs = mutableListOf(boundOutput(checkNotNull(photoReader).surface, photo.useCase))
         val preview = photo.preview?.let { spec ->
             (photoPreviewReader ?: drainedReader(spec).also { photoPreviewReader = it }).surface.also {
                 outputs += boundOutput(it, spec.useCase)
             }
+        }
+        photo.idleStream?.takeIf { preview == null }?.let { spec ->
+            outputs += boundOutput((photoPreviewReader ?: drainedReader(spec).also { photoPreviewReader = it }).surface, spec.useCase)
         }
         val started = SystemClock.elapsedRealtime()
         // The HAL picks the sensor mode when the streams are configured.
@@ -11999,7 +12075,8 @@ class RawCameraController(
                     session = configured
                     Log.i(LOG_TAG, "Photo session configured in ${SystemClock.elapsedRealtime() - started} ms")
                     if (preview == null) {
-                        ready(configured)
+                        if (photo.settleMs > 0L) cameraHandler.postDelayed({ if (session === configured) ready(configured) }, photo.settleMs)
+                        else ready(configured)
                         return
                     }
                     try {
@@ -12011,7 +12088,7 @@ class RawCameraController(
                             // the full-res mode (lens moving at exposure, F7 2026-12-13).
                             // Manual focus keeps its distance; the still then holds whichever
                             // distance this session converges to (or the manual one).
-                            val manual = selectedFocusDistanceDiopters
+                            val manual = selectedFocusDistanceDiopters ?: held
                             if (manual != null) {
                                 set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
                                 set(CaptureRequest.LENS_FOCUS_DISTANCE, manual)
@@ -12021,8 +12098,15 @@ class RawCameraController(
                                 (afRegion ?: heldAfRegion)?.let { set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it)) }
                             }
                             applyFullSizeKeys(this, photo.scoped(VendorKeyScope.REQUEST), "photo preview")
-                        }.build()
-                        configured.setRepeatingRequest(request, object : CameraCaptureSession.CaptureCallback() {
+                        }
+                        val sessionAfMode = request.get(CaptureRequest.CONTROL_AF_MODE)
+                        val oneShotStart = sessionAfMode == CaptureRequest.CONTROL_AF_MODE_AUTO ||
+                            sessionAfMode == CaptureRequest.CONTROL_AF_MODE_MACRO
+                        val startRequest = if (oneShotStart) request.apply {
+                            set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
+                        }.build() else null
+                        request.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+                        val callback = object : CameraCaptureSession.CaptureCallback() {
                             override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) {
                                 result.get(CaptureResult.LENS_FOCUS_DISTANCE)?.let { photoSessionFocusDistance = it }
                                 val state = result.get(CaptureResult.CONTROL_AF_STATE)
@@ -12032,7 +12116,9 @@ class RawCameraController(
                                     ready(configured)
                                 }
                             }
-                        }, cameraHandler)
+                        }
+                        configured.setRepeatingRequest(request.build(), callback, cameraHandler)
+                        startRequest?.let { configured.capture(it, callback, cameraHandler) }
                     } catch (failure: Exception) {
                         Log.e(LOG_TAG, "Photo session preview failed", failure)
                         finishCapture("${photo.megapixels} MP PREVIEW REFUSED")
@@ -12073,7 +12159,8 @@ class RawCameraController(
         photoSessionOpen = false
         photoSessionFocusDistance = null
         if (!running || destroyed) return
-        if (!restore && !livePhotoImage && refuseLivePhoto("no image")) {
+        if (!restore && (!livePhotoImage || livePhotoBinned) &&
+            refuseLivePhoto(if (livePhotoBinned) "sensor stayed binned" else "no image")) {
             ladder.reset()
             cameraHandler.post { restartCameraForConfigurationChange() }
             return
@@ -12369,10 +12456,13 @@ class RawCameraController(
         private const val LONG_STILL_PREVIEW_CAP_NS = 100_000_000L
         private const val PAIR_TIMEOUT_MS = 5_000L
         private const val FULL_SIZE_PAIR_TIMEOUT_MS = 20_000L
+        /** Viewfinder frames that keep the locked lens distance after a live full-size still (~0.7 s at 30 fps). */
+        private const val POST_STILL_HOLD_FRAMES = 20
         /** Full-size LK-R burst: at most this many stills; a still that does not arrive in this long ends the burst. */
         private const val FULL_SIZE_BURST_MAX = 8
         private const val FULL_SIZE_BURST_STALL_MS = 45_000L
         private const val FULL_SIZE_DECISION_TIMEOUT_MS = 2_000L
+        private const val HELD_FOCUS_RESTING_FRAMES = 3
         /** P0 flash precapture: convergence wait ceiling and poll cadence. */
         private const val FLASH_PRECAPTURE_POLL_MS = 100L
         /** Bounds result-waiting RAW images to ~5 at 30 fps so a lagging HAL

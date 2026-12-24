@@ -13,8 +13,8 @@ internal object CameraWhiteBalance {
     val presets = linkedMapOf(1 to "Auto", 2 to "Incandescent", 3 to "Fluorescent",
         4 to "Warm fluorescent", 5 to "Daylight", 6 to "Cloudy daylight", 7 to "Twilight", 8 to "Shade")
     data class Setting(val gains: FloatArray, val transform: DoubleArray)
-    private fun matrix(c: CameraCharacteristics, key: CameraCharacteristics.Key<ColorSpaceTransform>): Matrix3? =
-        c.get(key)?.let { t -> Matrix3(DoubleArray(9) { t.getElement(it % 3, it / 3).toDouble() }) }
+    private fun matrix(transform: ColorSpaceTransform?): Matrix3? =
+        transform?.let { t -> Matrix3(DoubleArray(9) { t.getElement(it % 3, it / 3).toDouble() }) }
             ?.takeIf { it.isUsable() }
 
     /**
@@ -37,13 +37,14 @@ internal object CameraWhiteBalance {
      * neutral all use this, so manual WB works on phones whose HAL refuses manual gains.
      */
     fun pipelineSetting(c: CameraCharacteristics, kelvin: Int): Setting? {
+        // Repaired: a placeholder ColorMatrix (OPPO logical cameras) gives a wrong Kelvin white.
+        val color = CameraColorRepair.transforms(c)
         return calculate(
-            matrix(c, CameraCharacteristics.SENSOR_COLOR_TRANSFORM1)?.values() ?: return null,
-            matrix(c, CameraCharacteristics.SENSOR_COLOR_TRANSFORM2)?.values(),
-            matrix(c, CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM1)?.values(),
-            matrix(c, CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM2)?.values(),
-            c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1),
-            c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2)?.toInt(), kelvin)
+            matrix(color.colorMatrix1)?.values() ?: return null,
+            matrix(color.colorMatrix2)?.values(),
+            matrix(color.calibration1)?.values(),
+            matrix(color.calibration2)?.values(),
+            color.illuminant1, color.illuminant2, kelvin)
     }
 
     /** Interpolate in reciprocal temperature, then map the Planckian white to native sensor space. */

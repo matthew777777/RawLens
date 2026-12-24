@@ -690,6 +690,13 @@ class RawDevelopmentCoordinator(context: Context) {
         }
     }
 
+    /** Profile lens calibration of [metadata]'s camera on both JPEG writers (null clears it). */
+    private fun setLensDistortion(metadata: RawFrameMetadata) {
+        val cal = ProfileLensDistortion.forCamera(metadata.cameraId)
+        jpegOutput.lensDistortion = cal
+        mergedJpegOutput.lensDistortion = cal
+    }
+
     fun developJpeg(
         rawPlane: ByteBuffer,
         metadata: RawFrameMetadata,
@@ -699,6 +706,7 @@ class RawDevelopmentCoordinator(context: Context) {
     ): DevelopedJpeg = developWithTileDropRetry(
         "single-frame ${metadata.imageWidth}x${metadata.imageHeight}"
     ) {
+        setLensDistortion(metadata)
         develop(
             rawPlane,
             metadata,
@@ -729,6 +737,7 @@ class RawDevelopmentCoordinator(context: Context) {
         hdrWhite: Float = 1f
     ): DevelopedJpeg {
         amaze.chromaCleanup = outputSettings.chromaCleanup
+        setLensDistortion(metadata)
         MemoryLeakDiagnostics.stillCapture()
         metadata.rawDevelopmentUnsupportedReason?.let { throw UnsupportedOperationException(it) }
         cfa.requireAmazeCompatible()
@@ -958,6 +967,7 @@ class RawDevelopmentCoordinator(context: Context) {
         hdrWhite: Float = 1f
     ): DevelopedJpeg {
         amaze.chromaCleanup = outputSettings.chromaCleanup
+        setLensDistortion(metadata)
         MemoryLeakDiagnostics.stillCapture()
         metadata.rawDevelopmentUnsupportedReason?.let { throw UnsupportedOperationException(it) }
         cfa.requireAmazeCompatible()
@@ -1055,6 +1065,7 @@ class RawDevelopmentCoordinator(context: Context) {
         hdrWhite: Float = 1f
     ): DevelopedJpeg {
         amaze.chromaCleanup = outputSettings.chromaCleanup
+        setLensDistortion(metadata)
         MemoryLeakDiagnostics.stillCapture()
         metadata.rawDevelopmentUnsupportedReason?.let { throw UnsupportedOperationException(it) }
         val sceneMetadata = SceneLinearColorMetadata.from(metadata)
@@ -1195,6 +1206,7 @@ class RawDevelopmentCoordinator(context: Context) {
         hdrWhite: Float = 1f
     ): DevelopedJpeg {
         amaze.chromaCleanup = outputSettings.chromaCleanup
+        setLensDistortion(referenceMetadata)
         val egl = mergedEgl ?: Gles31AmazeProcessor.EglComputeContext().also { mergedEgl = it }
         egl.makeCurrent()
         val mergedTex = uploadBridgeRgba(mergedImageId, width, height)

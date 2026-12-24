@@ -21,6 +21,7 @@ class RawExposureOverlayView @JvmOverloads constructor(context: Context, attrs: 
     private var bitmapShader: BitmapShader? = null
     private var zebraShader: ComposeShader? = null
     private var zebraPixels = IntArray(0)
+    private var warpedPixels = IntArray(0)
     private val density = resources.displayMetrics.density
     // Screen-space 45-degree stripes: independent of the RAW grid, zoom, orientation and resolution.
     private val stripes = LinearGradient(0f, 0f, 7f * density, 7f * density,
@@ -54,7 +55,13 @@ class RawExposureOverlayView @JvmOverloads constructor(context: Context, attrs: 
                 for (i in value.colors.indices) zebraPixels[i] = zebraDisplayColor(value.colors[i])
                 zebraPixels
             } else value.colors
-            bitmap!!.setPixels(pixels, 0, value.cols, 0, 0, value.cols, value.rows)
+            // Lens profile warp: the cells move with the corrected picture.
+            val shown = VfLensWarp.cellMap(value.cols, value.rows)?.let { m ->
+                if (warpedPixels.size != pixels.size) warpedPixels = IntArray(pixels.size)
+                for (i in m.indices) warpedPixels[i] = pixels[m[i]]
+                warpedPixels
+            } ?: pixels
+            bitmap!!.setPixels(shown, 0, value.cols, 0, 0, value.cols, value.rows)
         }
         onMeterReading?.invoke(if (settings.spotMeter) value.spot else null, if (settings.spotMeter) value.average else null)
         contentDescription = if (!settings.spotMeter) settings.overlay.label
@@ -100,7 +107,8 @@ class RawExposureOverlayView @JvmOverloads constructor(context: Context, attrs: 
             paint.shader = null
         }
         if (settings.spotMeter) f.spot?.let { spot ->
-            val a = point(spot.left, spot.top); val b = point(spot.right, spot.bottom)
+            fun shown(u: Float, v: Float) = VfLensWarp.toCorrected(u, v).let { (cu, cv) -> point(cu, cv) }
+            val a = shown(spot.left, spot.top); val b = shown(spot.right, spot.bottom)
             val rect = RectF(minOf(a.first, b.first), minOf(a.second, b.second), maxOf(a.first, b.first), maxOf(a.second, b.second))
             val r = OverlayStyle.CORNER_DP * density
             canvas.drawRoundRect(rect, r, r, line)
