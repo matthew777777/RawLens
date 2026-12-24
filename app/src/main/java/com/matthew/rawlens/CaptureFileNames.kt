@@ -32,6 +32,7 @@ object CaptureFileNames {
     const val TYPE_LKR = "LK-R"
     const val TYPE_BURST = "BURST"
     const val TYPE_BW = "BW"
+    const val TYPE_PANO = "PANO"
 
     private const val STEM_PATTERN = "yyyyMMdd_HHmmss_SSS"
 
@@ -92,6 +93,9 @@ object CaptureFileNames {
     /** B&W photosite DNG (monochrome LinearRaw): `IMG_<ts>_BW.dng`, `IMG_<ts>_HDRPLUS_BW.dng`. */
     fun monoDng(captureTimeMillis: Long, type: String? = null): String =
         fileName(captureTimeMillis, if (type == null) TYPE_BW else "${type}_$TYPE_BW", "dng")
+
+    /** Stitched panorama: `IMG_<ts>_PANO.<extension>`. */
+    fun panorama(captureTimeMillis: Long, extension: String): String = fileName(captureTimeMillis, TYPE_PANO, extension)
 
     /** Linear RGB prime DNG from burst merge: `IMG_<ts>_LINEAR.dng`. */
     fun linearRgbDng(captureTimeMillis: Long): String = fileName(captureTimeMillis, TYPE_LINEAR, "dng")

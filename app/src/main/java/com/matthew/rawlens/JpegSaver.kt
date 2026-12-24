@@ -106,42 +106,38 @@ class JpegSaver(private val context: Context) {
             }
             val encodedAt = SystemClock.elapsedRealtime()
 
-            resolver.openFileDescriptor(uri, "rw")?.use { descriptor ->
-                ExifInterface(descriptor.fileDescriptor).apply {
-                    setAttribute(ExifInterface.TAG_MAKE, if (sourceCamera == null) Build.MANUFACTURER else sourceCamera.first)
-                    setAttribute(ExifInterface.TAG_MODEL, if (sourceCamera == null) Build.MODEL else sourceCamera.second)
-                    setAttribute(ExifInterface.TAG_SOFTWARE, "RawLens scene-referred developer")
-                    setAttribute(ExifInterface.TAG_ORIENTATION, metadata.exifOrientation.toString())
-                    // EXIF's ColorSpace tag has no Display-P3 code; Android's JPEG encoder writes
-                    // the Bitmap's ICC profile. Mark P3 as uncalibrated rather than falsely sRGB.
-                    setAttribute(
-                        ExifInterface.TAG_COLOR_SPACE,
-                        (if (developed.settings.displayP3) ExifInterface.COLOR_SPACE_UNCALIBRATED
-                        else ExifInterface.COLOR_SPACE_S_RGB).toString()
+            // Our own standard EXIF (sorted, aligned, required tags, APP1 after SOI):
+            // ExifInterface's output made strict readers drop ISO/shutter/focal/camera.
+            val app1 = JpegExif.app1Payload(
+                JpegExif.Image(
+                    make = sourceCamera?.first ?: Build.MANUFACTURER,
+                    model = sourceCamera?.second ?: Build.MODEL,
+                    software = "RawLens scene-referred developer",
+                    orientation = metadata.exifOrientation,
+                    width = bitmap.width,
+                    height = bitmap.height,
+                    // EXIF has no Display-P3 code: mark P3 uncalibrated rather than falsely sRGB.
+                    colorSpace = if (developed.settings.displayP3) 0xFFFF else 1,
+                    description = jpegImageDescription(
+                        developed.settings, typeSuffix, description, metadata,
+                        bitmap.width, bitmap.height, ultraHdrEncoded, encodedAt - insertedAt, monochromeMode
                     )
-                    setAttribute(ExifInterface.TAG_IMAGE_WIDTH, bitmap.width.toString())
-                    setAttribute(ExifInterface.TAG_IMAGE_LENGTH, bitmap.height.toString())
-                    setAttribute(ExifInterface.TAG_PIXEL_X_DIMENSION, bitmap.width.toString())
-                    setAttribute(ExifInterface.TAG_PIXEL_Y_DIMENSION, bitmap.height.toString())
-                    setAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, metadata.sensitivityIso?.toString())
-                    setAttribute(
-                        ExifInterface.TAG_EXPOSURE_TIME,
-                        metadata.exposureTimeNanos?.let { it / 1_000_000_000.0 }?.toString()
-                    )
-                    CaptureExifAttributes.writeTo(this, metadata, captureTimeMillis)
-                    setAttribute(
-                        ExifInterface.TAG_IMAGE_DESCRIPTION,
-                        jpegImageDescription(
-                            developed.settings, typeSuffix, description, metadata,
-                            bitmap.width, bitmap.height, ultraHdrEncoded, encodedAt - insertedAt, monochromeMode
-                        )
-                    )
-                    // A missing fix writes no GPS tags at all: an absent geotag
-                    // is truthful, a stale or zeroed one is not.
-                    gps?.writeTo(this)
-                    saveAttributes()
-                }
-            } ?: throw IOException("Could not reopen JPEG for EXIF metadata")
+                ),
+                metadata, captureTimeMillis,
+                // A missing fix writes no GPS tags at all: an absent geotag
+                // is truthful, a stale or zeroed one is not.
+                gps
+            )
+            val staged = java.io.File.createTempFile("exif-", ".jpg", context.cacheDir)
+            try {
+                resolver.openInputStream(uri)?.use { input -> staged.outputStream().use { input.copyTo(it, 1 shl 16) } }
+                    ?: throw IOException("Could not reopen JPEG for EXIF metadata")
+                resolver.openOutputStream(uri, "rwt")?.use { output ->
+                    staged.inputStream().use { input -> JpegExif.rewrite(input, output, app1) }
+                } ?: throw IOException("Could not reopen JPEG for EXIF metadata")
+            } finally {
+                staged.delete()
+            }
             val exifAt = SystemClock.elapsedRealtime()
 
             values.clear()

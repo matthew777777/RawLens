@@ -84,6 +84,16 @@ internal object FrameBorder {
 
     fun active(context: Context): Boolean = prefs(context).active
 
+    /** Plain border needs a width: picking it with the slider at 0 gives it a visible one. */
+    const val DEFAULT_PLAIN_PERCENT = 3f
+
+    fun setStyle(context: Context, style: FrameStyle) {
+        val p = context.getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE)
+        val edit = p.edit().putString(KEY_STYLE, style.name)
+        if (style == FrameStyle.WHITE && p.getFloat(KEY_PERCENT, 0f) <= 0f) edit.putFloat(KEY_PERCENT, DEFAULT_PLAIN_PERCENT)
+        edit.apply()
+    }
+
     // ---- shot info --------------------------------------------------------------------------
 
     fun info(

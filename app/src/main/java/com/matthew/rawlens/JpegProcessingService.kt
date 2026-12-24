@@ -12,12 +12,27 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 
 /** Keeps queued photo saves and merges active when their Activity goes into the background. */
 class JpegProcessingService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
+    private val handler = Handler(Looper.getMainLooper())
+    /** Percent in the notification; null = no bar (nothing that counts its tiles is running). */
+    private var shownPercent: Int? = null
+    private val progressTick = object : Runnable {
+        override fun run() {
+            val percent = LkrMerge.tileProgress()?.let { (it * 100).toInt() }
+            if (percent != shownPercent) {
+                shownPercent = percent
+                runCatching { getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification()) }
+            }
+            handler.postDelayed(this, PROGRESS_MS)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -27,6 +42,7 @@ class JpegProcessingService : Service() {
         // A rejected promotion (background start, service-type enforcement) stops the service
         // instead of crashing: development still finishes at background priority.
         if (!acknowledgeForeground()) return
+        handler.postDelayed(progressTick, PROGRESS_MS)
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:jpeg-processing")
             // Bounded so a missed stop (background-start rejection races) can
@@ -52,6 +68,7 @@ class JpegProcessingService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        handler.removeCallbacks(progressTick)
         DeviceImpactProbe.serviceStopped("jpeg")
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
@@ -96,10 +113,10 @@ class JpegProcessingService : Service() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Merging and saving",
+            Localization.text("Merging and saving"),
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "Shown while RawLens merges, develops and saves photos"
+            description = Localization.text("Shown while RawLens merges, develops and saves photos")
             setShowBadge(false)
         }
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
@@ -117,12 +134,13 @@ class JpegProcessingService : Service() {
         )
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_tune)
-            .setContentTitle("Merging and saving photos")
-            .setContentText("HDR+, MFSR, LK-R and photo saves continue in the background")
+            .setContentTitle(Localization.text("Merging and saving photos"))
+            .setContentText(Localization.text("HDR+, MFSR v2, LK-R v2 and photo saves continue in the background"))
             .setContentIntent(contentIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_PROGRESS)
+            .apply { shownPercent?.let { setProgress(100, it, false) } }
             .build()
     }
 
@@ -130,6 +148,7 @@ class JpegProcessingService : Service() {
         private const val TAG = "JpegProcessingService"
         private const val CHANNEL_ID = "jpeg_processing"
         private const val NOTIFICATION_ID = 1001
+        private const val PROGRESS_MS = 1_000L
         private const val ACTION_STOP = "com.matthew.rawlens.STOP_JPEG_PROCESSING"
         /** Bounded by the Android media-processing foreground-service budget. */
         private const val WAKELOCK_TIMEOUT_MS = 6L * 60L * 60L * 1000L

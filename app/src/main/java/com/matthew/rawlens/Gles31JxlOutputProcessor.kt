@@ -44,14 +44,19 @@ internal class JxlGpuOutputException(message: String) : IllegalStateException(me
  */
 class Gles31JxlOutputProcessor(context: Context) {
     private val shaderSource = context.applicationContext.assets.open(SHADER).bufferedReader().use {
-        it.readText().replace("// PHOTO_CUBE", PhotoLutGl.glsl).replace("// SIGMOID_FUNCTIONS", CameraToneBalance.glsl + "\n" + SigmoidDisplayTransform.glsl + "\n" + Aces2DisplayTransform.glsl)
+        it.readText().replace("// PHOTO_CUBE", PhotoLutGl.glsl).replace("// SIGMOID_FUNCTIONS", CameraToneBalance.glsl + "\n" + SigmoidDisplayTransform.glsl + "\n" + Aces2DisplayTransform.glsl).replace("// LTM_FUNCTIONS", GlesLtm.APPLY_GLSL)
     }.replace("binding = 1, rgba8", "binding = 1, rgba16f")
 
     // Invoked inside Gles31AmazeProcessor.process(), on its persistent writer
     // EGL context. Same per-context ownership discipline as the JPEG side.
     private val aces2 = Aces2Gl()
+    private val ltmBody = GlesLtm.load(context.applicationContext.assets)
+    /** Lives on the output worker's EGL context, like the program. */
+    private var ltm: GlesLtm? = null
+    private var programLtm = false
     private val photoLut = PhotoLutGl()
     private var program = 0
+    private var programMapper: PhotoToneMapper? = null
     private var programThread: Thread? = null
     private var framebuffer = 0
 
@@ -99,9 +104,11 @@ class Gles31JxlOutputProcessor(context: Context) {
             checkGl("JXL texture allocation")
             val allocatedAt = SystemClock.elapsedRealtime()
 
-            val outputProgram = outputProgram()
+            val withLtm = solveLtm(scene, resolvedLook)
+            val outputProgram = outputProgram(resolvedLook.toneMapper, withLtm)
             GLES31.glUseProgram(outputProgram)
             photoLut.bind(outputProgram, resolvedLook.photoLut)
+            if (withLtm) ltm!!.bindApply(outputProgram, GlesLtm.AB_UNIT, GlesLtm.CURVE_UNIT)
             GLES31.glBindImageTexture(
                 0, scene.textureId, 0, false, 0, GLES31.GL_READ_ONLY, GLES30.GL_RGBA16F
             )
@@ -188,6 +195,8 @@ class Gles31JxlOutputProcessor(context: Context) {
     fun close() {
         aces2.close()
         photoLut.close()
+        ltm?.close()
+        ltm = null
         if (program != 0) {
             check(programThread == Thread.currentThread()) {
                 "JXL output program must be closed by its owning worker thread"
@@ -307,21 +316,42 @@ class Gles31JxlOutputProcessor(context: Context) {
         return program
     }
 
-    private fun outputProgram(): Int {
+    /** Local tone mapping grid for [scene]; false (also on a GPU failure) = the program without LTM. */
+    private fun solveLtm(scene: AmazeGpuOutput, settings: JpegOutputSettings): Boolean {
+        if (!settings.localToneMapping) return false
+        return try {
+            val startedAt = SystemClock.elapsedRealtime()
+            val solved = (ltm ?: GlesLtm(ltmBody).also { ltm = it }).photo(scene.textureId, scene.width, scene.height, settings)
+            Log.i(LOG_TAG, "LTM JXL ${scene.width}x${scene.height} night=${settings.ltmNight}: submit ${SystemClock.elapsedRealtime() - startedAt}ms")
+            solved
+        } catch (failure: Exception) {
+            Log.w(LOG_TAG, "LTM failed, JXL saved without it", failure)
+            false
+        }
+    }
+
+    private fun outputProgram(mapper: PhotoToneMapper, withLtm: Boolean = false): Int {
         val thread = Thread.currentThread()
         val previousThread = programThread
         check(previousThread == null || previousThread == thread) {
             "JXL output program must stay on AMaZE's owning worker thread"
         }
+        if (program != 0 && (programMapper != mapper || programLtm != withLtm)) {
+            GLES31.glDeleteProgram(program)
+            MemoryLeakDiagnostics.glProgramReleased()
+            program = 0
+        }
         if (program == 0) {
-            program = compile(shaderSource)
+            program = compile(mapper.specialize((if (withLtm) "#define RAWLENS_LTM 1\n" else "") + shaderSource))
+            programMapper = mapper
+            programLtm = withLtm
             programThread = thread
         }
         return program
     }
 
     private fun location(program: Int, name: String): Int =
-        GLES31.glGetUniformLocation(program, name).also { check(it >= 0) { "Missing uniform $name" } }
+        GLES31.glGetUniformLocation(program, name).also { check(it >= 0 || PhotoToneMapper.ownsUniform(name)) { "Missing uniform $name" } }
 
     private fun checkGl(operation: String) {
         val error = GLES20.glGetError()
