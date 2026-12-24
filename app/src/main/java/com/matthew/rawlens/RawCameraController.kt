@@ -11355,13 +11355,30 @@ class RawCameraController(
         else -> settings
     })
 
+    /** Encoded Video mode: the viewfinder shows the take's grade instead of the photo look. */
+    private var videoVfLook: VideoVfLook? = null
+
+    internal fun setVideoLook(look: VideoVfLook?) {
+        if (!isOnCameraThread()) {
+            cameraHandler.post { setVideoLook(look) }
+            return
+        }
+        // Called on every format refresh: in photo modes a push would drop a look being previewed.
+        if (look == null && videoVfLook == null) return
+        videoVfLook = look
+        pushVfRenderState()
+    }
+
     private fun pushVfRenderState() {
         refreshWbOverride()
         val preview = photoPreviewOutput(jpegOutputSettings)
         val jpeg = !vfPreviewMode.resolve(captureFormat)
+        // The video grade does not depend on the photo format; only a pinned RAW view hides it.
+        val developed = if (videoVfLook != null) vfPreviewMode != VfPreviewMode.RAW else jpeg
         val strength = adaptivePreviewStrength(captureExposureMode, jpegOutputSettings)
         val bias = developBiasEv(captureExposureMode)
-        rawViewfinder?.setRenderJpeg(jpeg)
+        rawViewfinder?.setRenderJpeg(developed)
+        rawViewfinder?.setVideoLook(videoVfLook)
         rawViewfinder?.setAgx(preview)
         rawViewfinder?.setPreviewExposureStrength(strength, bias, developMaxLiftEv(captureExposureMode))
         bguViewfinder?.setRenderJpeg(jpeg)

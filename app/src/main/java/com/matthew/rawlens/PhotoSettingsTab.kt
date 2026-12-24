@@ -130,20 +130,6 @@ internal class PhotoSettingsTab(
                 kit.content.addView(kit.sectionDesc("DCG14: 12.5 MP DCG/DSG RAW14 output. M, S, P and Night work here (sensor ISO 50–400; 2× DSG and 16:9 up to 800, 4× DSG up to 200; shutter up to 0.4 s); video uses automatic exposure and flash is unavailable. 50 MP: verified RAW10. 2× / 4×: RAW14 sensor interface, delivered as 10-bit RAW; extra precision is unverified. 200→50 MP: one-shot DNG; the shutter reads the 200 MP sensor mode (about 20 s with camera restarts) and uses rawr same-colour sums + Quad Detail remosaic, saving a 50 MP Bayer CFA DNG. Preview stays at 12.5 MP; burst, HDR and ZSL are unavailable. Camera libraries are hash-checked before every root session; an OTA that changes them disables these modes safely."))
             }
         }
-        // JPEG XL container options, mirroring darktable's export panel:
-        // bit depth, 16-bit pixel type, quality, encoding effort, and
-        // decoding-speed tier. The develop look (AgX) is shared with JPEG.
-        kit.content.addView(SettingsSwitch(activity).apply {
-            text = "Binning (half resolution)"
-            setTextColor(activity.getColor(R.color.text_primary))
-            isChecked = host.lensPreferences().getBoolean(PhotoBinning.PREFERENCE_KEY, PhotoBinning.DEFAULT)
-            setOnCheckedChangeListener { _, enabled ->
-                host.lensPreferences().edit().putBoolean(PhotoBinning.PREFERENCE_KEY, enabled).apply()
-                host.controller.photoBinning = enabled
-                host.setStatus(if (enabled) "PHOTO BINNING ON" else "PHOTO BINNING OFF")
-            }
-        })
-        kit.content.addView(kit.sectionDesc("2x binning on every photo path (single, ZSL, HDR+, MFSR, LK-R, vivo 200 MP open gate): the RAW video kernel demosaics each 2x2 block edge-aware and remosaics to a half-resolution Bayer RAW, so 200 MP → 50 MP, 50 MP → 12.5 MP, with about half the noise per pixel and none of a plain bin's fringes. DNGs and JPEGs are both binned. Not applied when saving source-burst DNGs or HDR bracket DNGs."))
         kit.content.addView(kit.sectionTitle("Hot pixels"))
         kit.content.addView(SettingsSwitch(activity).apply {
             text = "Remove hot pixels in merges"

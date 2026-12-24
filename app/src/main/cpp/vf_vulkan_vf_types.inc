@@ -166,7 +166,7 @@ struct GradeParams {
 };
 static_assert(sizeof(GradeParams) == 96, "grade push constant layout drift");
 
-// Mirrors vf_gradeyuv.comp exactly (96 bytes): full-res dims, FP16
+// Mirrors vf_gradeyuv.comp exactly (112 bytes): full-res dims, FP16
 // source dims, WB+exposure-folded 3x3 CCM rows, bypass/strides,
 // fullRgb/outMode. Semi-planar P010 in OUR OWN buffer (tight packing
 // validated per submit).
@@ -175,9 +175,10 @@ struct GradeYuvParams {
     int32_t srcDims[2];
     float ccm[3][4];
     float misc[4];   // bypass, yStrideW, uvStrideW, uvBaseOffB
-    float misc2[4];  // fullRgb, outMode, reserved, 0
+    float misc2[4];  // fullRgb, outMode, vibrance, 0
+    float tone[4];   // shadows, highlights, contrast (applyTone), 0
 };
-static_assert(sizeof(GradeYuvParams) == 96, "grade-yuv push layout drift");
+static_assert(sizeof(GradeYuvParams) == 112, "grade-yuv push layout drift");
 
 // Mirrors vf_p010preview.comp exactly (32 bytes): preview dims, encode
 // (P010-domain) dims, P010 strides + downsample box. The record monitor
@@ -213,6 +214,16 @@ struct StabWarpParams {
 };
 static_assert(sizeof(StabWarpParams) == 104, "stab warp push layout drift");
 
+// applyTone's (shadows, highlights, contrast): packGrade slots 15, 18, 19.
+// An 18-float block is brilliance alone, which is that curve at (b, -0.7b, b).
+static void readGradeTone(JNIEnv* env, jfloatArray grade, const float* gf, float tone[4]) {
+    tone[0] = gf[15];
+    tone[1] = -0.7f * gf[15];
+    tone[2] = gf[15];
+    tone[3] = 0.0f;
+    if (env->GetArrayLength(grade) >= 20) env->GetFloatArrayRegion(grade, 18, 2, tone + 1);
+}
+
 // Fold WB gains + exposure into CCM rows (record-path order: wb=rgb*gains,
 // ccm=CCM*wb, ex=ccm*exp2(ev)): out[r][i] = ccm[r][i]*gains[i]*evMult.
 // Shared by the fused + grade-YUV submits so the two record paths agree
@@ -238,10 +249,10 @@ struct RcdParams {
 };
 static_assert(sizeof(RcdParams) == 72, "rcd push constant layout drift");
 
-// Mirrors vf_rcdyuv.comp RcdYuvParams exactly (160 bytes, std430):
+// Mirrors vf_rcdyuv.comp RcdYuvParams exactly (176 bytes, std430):
 // the RCD block (crop dims/origin/chans, per-quad black/invRange,
 // pitch) + the grade block (export dims, folded 3x3 CCM, P010
-// strides/base, fullRgb=1, profile). SSBO because 160 bytes exceeds
+// strides/base, fullRgb=1, profile). SSBO because 176 bytes exceeds
 // the 128-byte push-constant guarantee (same reason FusedParams is an
 // SSBO). GradeYuvParams field order is preserved (misc/misc2) so
 // foldGradeCcm output drops in unchanged.
@@ -256,11 +267,12 @@ struct RcdYuvParams {
     int32_t oDims[2];
     float gCcm[3][4];
     float gMisc[4];   // bypass(0), yStrideW, uvStrideW, uvBaseOffB
-    float gMisc2[4];  // fullRgb(1), outMode, reserved, 0
+    float gMisc2[4];  // fullRgb(1), outMode, vibrance, 0
+    float gTone[4];   // shadows, highlights, contrast (applyTone), 0
 };
-static_assert(sizeof(RcdYuvParams) == 160, "rcd-yuv ssbo layout drift");
+static_assert(sizeof(RcdYuvParams) == 176, "rcd-yuv ssbo layout drift");
 
-// Mirrors vf_mhcyuv.comp FusedParams exactly (192 bytes, std430): the
+// Mirrors vf_mhcyuv.comp FusedParams exactly (208 bytes, std430): the
 // MHC block (crop dims/origin/chans, FMA bias + inv-range per quad,
 // pitch) + the grade block (output dims, WB gains, folded 3x3 CCM,
 // exposure, P010 strides/base) + the lens-shading tail (map
@@ -275,15 +287,16 @@ struct FusedParams {
     float cNormBias[4];
     float cInvRange[4];
     int32_t cPitch;
-    float gBrill;  // brilliance (was pad)
+    float gBrill;  // unused
     int32_t oDims[2];
     float gGains[4];
     float gCcm[3][4];  // folded rows (shader names them gCcmR/G/B)
     float gMisc[4];  // exposureEV, yStrideW, uvStrideW, uvBaseOffB
     int32_t sDims[4];  // shade rows, cols, enable, outMode
     float sActive[4];    // shade active l, t, 1/w, 1/h (sensor px)
+    float gTone[4];      // shadows, highlights, contrast (applyTone), 0
 };
-static_assert(sizeof(FusedParams) == 192, "fused params layout drift");
+static_assert(sizeof(FusedParams) == 208, "fused params layout drift");
 
 struct ImportedImage {
     VkImage image = VK_NULL_HANDLE;

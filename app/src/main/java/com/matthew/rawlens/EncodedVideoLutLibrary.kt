@@ -18,6 +18,8 @@ internal class EncodedVideoLutLibrary(context: Context) {
     var bakeIntoRecording: Boolean
         get() = prefs.getBoolean("bake_recording", false)
         set(value) { prefs.edit().putBoolean("bake_recording", value).apply() }
+    /** True when S-Log3 takes really get a LUT baked in: only an imported cube can be. */
+    val bakes: Boolean get() = bakeIntoRecording && selected != OFF && selected != TECHNICAL
     var selected: String
         get() = prefs.getString("selected", OFF) ?: OFF
         set(value) { prefs.edit().putString("selected", value).apply() }
@@ -108,6 +110,8 @@ internal fun MainActivity.handleEncodedVideoLutResult(resultCode: Int, data: Int
         val result = runCatching { EncodedVideoLutLibrary(this).import(uri) }
         runOnUiThread {
             if (!isFinishing && !isDestroyed) {
+                refreshVideoLook()
+                lookPanel?.onLutsChanged()
                 RawLensDialogBuilder(this).setTitle(if (result.isSuccess) "LUT imported" else "LUT import failed")
                     .setMessage(if (result.isSuccess) "Selected for S-Log3. Enable LUT baking in Video settings to save the look in recorded files."
                         else result.exceptionOrNull()?.message ?: "Could not import LUT")
@@ -126,6 +130,7 @@ internal fun MainActivity.chooseEncodedVideoMonitorLut() {
     RawLensDialogBuilder(this).setTitle("S-Log3 LUT selection")
         .setSingleChoiceItems(labels.toTypedArray(), ids.indexOf(library.selected)) { dialog, which ->
             library.selected = ids[which]
+            refreshVideoLook()
             dialog.dismiss()
         }.setNegativeButton("Close", null).show()
 }
@@ -137,5 +142,6 @@ internal fun MainActivity.removeEncodedVideoMonitorLut() {
     RawLensDialogBuilder(this).setTitle("Remove imported LUT")
         .setItems(files.map { library.title(it.name) }.toTypedArray()) { _, which ->
             library.remove(files[which].name)
+            refreshVideoLook()
         }.setNegativeButton("Cancel", null).show()
 }

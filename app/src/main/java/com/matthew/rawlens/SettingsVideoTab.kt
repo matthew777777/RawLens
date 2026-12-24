@@ -309,6 +309,7 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
                     encodedVideoGainLabel.text = encodedVideoGainText(encodedVideoGainEv)
                     // Live: the camera thread reads exposureEv per frame.
                     encodedVideoRecorder?.exposureEv = encodedVideoGainEv
+                    refreshVideoLook(videoLook().copy(gainEv = encodedVideoGainEv))
                 }
                 override fun onStartTrackingTouch(seekBar: SettingsSlider) = Unit
                 override fun onStopTrackingTouch(seekBar: SettingsSlider) {
@@ -322,7 +323,7 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
         // Phones ship different color calibration, so the static CCM can land
         // flat on some; these tune the look per device. Live, including mid-take.
         fun gradeSlider(name: String, key: String, initial: Float, min: Float, maxValue: Float,
-                        apply: (EncodedVideoRecorder, Float) -> Unit) {
+                        apply: (VideoLook, Float) -> VideoLook) {
             var value = initial
             fun text(v: Float) = "Encoded Video $name: " + String.format(java.util.Locale.US, "%.2f", v)
             val label = TextView(this).apply {
@@ -340,7 +341,7 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
                         if (!fromUser) return
                         value = min + progress / 20f
                         label.text = text(value)
-                        encodedVideoRecorder?.let { apply(it, value) }
+                        refreshVideoLook(apply(videoLook(), value))
                     }
                     override fun onStartTrackingTouch(seekBar: SettingsSlider) = Unit
                     override fun onStopTrackingTouch(seekBar: SettingsSlider) {
@@ -350,9 +351,9 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
                 })
             })
         }
-        gradeSlider("saturation", KEY_ENCODED_VIDEO_SATURATION, encodedVideoSaturationPref(), 0f, 2f) { r, v -> r.saturation = v }
-        gradeSlider("vibrance", KEY_ENCODED_VIDEO_VIBRANCE, encodedVideoVibrancePref(), -1f, 1f) { r, v -> r.vibrance = v }
-        gradeSlider("brilliance", KEY_ENCODED_VIDEO_BRILLIANCE, encodedVideoBrilliancePref(), -1f, 1f) { r, v -> r.brilliance = v }
+        gradeSlider("saturation", KEY_ENCODED_VIDEO_SATURATION, encodedVideoSaturationPref(), 0f, 2f) { l, v -> l.copy(saturation = v) }
+        gradeSlider("vibrance", KEY_ENCODED_VIDEO_VIBRANCE, encodedVideoVibrancePref(), -1f, 1f) { l, v -> l.copy(vibrance = v) }
+        gradeSlider("brilliance", KEY_ENCODED_VIDEO_BRILLIANCE, encodedVideoBrilliancePref(), -1f, 1f) { l, v -> l.copy(brilliance = v) }
         content.addView(sectionDesc("Saturation scales all color about luma (1.00 = neutral). Vibrance boosts muted colors more than already-saturated ones (0.00 = neutral). Brilliance lifts shadows, holds highlights and adds midtone contrast for a less flat look (0.00 = neutral). Different phones calibrate color differently; tune per device. Applies live, including mid-take."))
         content.addView(sectionTitle("Monitoring & LUTs"))
         content.addView(sectionDesc("ACES fitted is a baked filmic approximation in Rec.709 gamma 2.4, not ACES scene data. S-Log3 uses S-Gamut3.Cine primaries; interpret data levels as Video/limited."))
@@ -375,6 +376,7 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
                     .setSingleChoiceItems(arrayOf("0%", "25%", "50%", "75%", "100%"),
                         (library.intensity * 4).toInt()) { dialog, which ->
                         library.intensity = which / 4f
+                        refreshVideoLook()
                         dialog.dismiss()
                     }.setNegativeButton("Close", null).show()
             }

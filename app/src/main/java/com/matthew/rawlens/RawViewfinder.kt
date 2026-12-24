@@ -146,6 +146,8 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         var displayP3: Boolean
         var jpeg: Boolean
         var photoLut: PhotoLutLook?
+        /** Encoded Video look shown instead of the photo pipeline; null in photo modes. */
+        var video: VideoVfLook?
         var exposureEv: Float
         var basicTone: Int
         var agxPunchy: Float
@@ -214,6 +216,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         override var displayP3 = false
         override var jpeg = false
         override var photoLut: PhotoLutLook? = null
+        override var video: VideoVfLook? = null
         override var exposureEv = 0f
         override var basicTone = 0
         override var agxPunchy = 0f
@@ -271,6 +274,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         override var displayP3 = false
         override var jpeg = false
         override var photoLut: PhotoLutLook? = null
+        override var video: VideoVfLook? = null
         override var exposureEv = 0f
         override var basicTone = 0
         override var agxPunchy = 0f
@@ -747,6 +751,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     private var jpegBound = false
     private val photoLutGl = PhotoLutGl()
     @Volatile private var previewPhotoLut: PhotoLutLook? = null
+    @Volatile private var videoLook: VideoVfLook? = null
     @Volatile private var wbOverrideNeutral: DoubleArray? = null
     @Volatile private var wbOverrideGains: FloatArray? = null
 
@@ -786,6 +791,10 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     private var positionLoc = -1
     private var uvLoc = -1
     private var jpegLoc = -1
+    private var videoLoc = -1
+    private var videoToneLoc = -1
+    private var gpuVideoLoc = -1
+    private var gpuVideoToneLoc = -1
     private var basicToneLoc = -1
     private var agxPunchyLoc = -1
     private var agxContrastLoc = -1
@@ -1139,6 +1148,11 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     /** Switch the tonemap without touching the stream. Safe to call from any thread. */
     override fun setRenderJpeg(jpeg: Boolean) {
         renderJpeg = jpeg
+    }
+
+    /** Show the Encoded Video grade instead of the photo look (null = photo). Any thread. */
+    internal fun setVideoLook(look: VideoVfLook?) {
+        videoLook = look
     }
 
     /** Force one engine (overlay tap) without touching the stream. Safe from any thread. */
@@ -1982,7 +1996,8 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         if (now - lastPreviewEvMs < PREVIEW_EV_INTERVAL_MS) return
         lastPreviewEvMs = now
         val tuning = AdaptiveExposureTuning(
-            middleGreyTarget = previewMiddleGreyTarget,
+            // Takes meter for neutral grey: the photo offset belongs to the photo tone curve.
+            middleGreyTarget = if (videoLook != null) 0.18 else previewMiddleGreyTarget,
             skyProtection = previewSkyProtection,
             useNetwork = previewUseNetwork,
             nightLook = previewNightLook,
@@ -2250,6 +2265,8 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             smoothCamToAces.copyInto(out.camToAces)
             smoothCamWhite.copyInto(out.camWhite)
         }
+        val video = videoLook.takeIf { renderJpeg }
+        if (video != null) repairVideoMatrix(c, result, out)
         // B&W photo mode: project every matrix row onto luma so the existing
         // shaders output grey. Zero extra GPU work (no pass, no branch).
         // Digital gain past the sensor ISO max (manual or PROGRAM AE): show it
@@ -2260,18 +2277,26 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             frameNanos(result),
             LapisRootSession.isoRange(c)?.upper)
         if (digitalGain != 1f && !renderJpeg) for (i in out.matrix.indices) out.matrix[i] *= digitalGain
-        if (monoPreview) {
+        if (monoPreview && video == null) {
             foldLuma(out.matrix, LUMA_709)
             foldLuma(out.camToAces, LUMA_AP1)
         }
         // Snapshot the WYSIWYG render state with the frame so AgX slider moves
         // and RAW/JPEG switches never tear a frame in flight.
         out.jpeg = renderJpeg
-        out.photoLut = previewPhotoLut
-        out.displayP3 = previewP3
+        out.video = video
+        out.photoLut = if (video != null) video.lut else previewPhotoLut
+        out.displayP3 = previewP3 && video == null
         out.lensGreenRow = VfGpuImport.lensGreenRow(channels)
         out.exposureEv = previewExposureEv +
             (if (digitalGain > 0f) (kotlin.math.ln(digitalGain.toDouble()) / kotlin.math.ln(2.0)).toFloat() else 0f)
+        // Log takes carry the gain alone: the recorder does not meter them.
+        if (video != null) out.exposureEv = video.gainEv + (if (video.log) 0f else out.exposureEv)
+        flashLog.add(flashMean, out.exposureEv.toDouble(), frameIso(c, result),
+            frameNanos(result))?.takeIf { now - flashLoggedMs > 500 }?.let {
+            flashLoggedMs = now
+            Log.w("RawViewfinder", "VF flash: $it")
+        }
         out.basicTone = basicTone
         out.agxPunchy = agxPunchy
         out.agxContrast = agxContrast
@@ -2369,7 +2394,9 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         glUniform1i(displayP3Loc, if (state.displayP3) 1 else 0)
         // JPEG preview needs the baked LUT; until the first bake lands, show the RAW preview.
         if (glEs3) photoLutGl.bind(program, state.photoLut)
-        glUniform1i(jpegLoc, if (state.jpeg && toneLutGl.bind(program, TONE_LUT_UNIT, glEs3)) 1 else 0)
+        jpegBound = state.jpeg && state.video == null && toneLutGl.bind(program, TONE_LUT_UNIT, glEs3)
+        glUniform1i(jpegLoc, if (jpegBound) 1 else 0)
+        state.video?.bind(jpegLoc, videoLoc, videoToneLoc)
         glUniform1f(exposureEvLoc, state.exposureEv)
         glUniform1i(basicToneLoc, state.basicTone)
         aces2.bind(program, state.basicTone, state.toneLook)
@@ -2958,6 +2985,69 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         }
     }
 
+    /** Selects the Bayer program for [frame], read through [eglImage]. Returns the GL error of the bind. */
+    private fun bindBayer(frame: GpuFrame, eglImage: Long): Int {
+        glUseProgram(gpuProgram)
+        glActiveTexture(GL_TEXTURE0)
+        if (bufferReads) {
+            if (!VfEglImport.bindRawBuffer(frame.buffer, rawBytes(frame))) return android.opengl.GLES20.GL_INVALID_OPERATION
+            glUniform1i(gpuPitchLoc, frame.pitch)
+            glUniform1i(gpuRaw10Loc, if (frame.raw10) 1 else 0)
+            // The rule of samplesPairs in vf_vulkan_vf_viewfinder.inc.
+            val grid = frame.left or frame.step or (if (frame.raw10) 0 else frame.pitch)
+            glUniform1i(gpuPairsLoc, if (frame.step >= 4 && grid and 3 == 0) 1 else 0)
+            // One sample per pixel; what a slightly larger frame has too much is cut on both sides.
+            val size = turned(frame)
+            if (VfPresentSize.matches(VfPresentSize.Size(viewportWidth, viewportHeight), size)) {
+                glViewport((viewportWidth - size.width) / 2, (viewportHeight - size.height) / 2, size.width, size.height)
+            }
+        } else {
+            val bindError = VfEglImport.bindEGLImageToTexture2D(eglImage, gpuBayerTexture)
+            if (bindError != GL_NO_ERROR) return bindError
+            glUniform1i(gpuBayerLoc, 0)
+        }
+        glUniform2i(gpuQuadBaseLoc, frame.left, frame.top)
+        glUniform2i(gpuFrameSizeLoc, frame.width, frame.height)
+        glUniform1i(gpuStepLoc, frame.step)
+        glUniform4i(gpuChansLoc, frame.channels[0], frame.channels[1], frame.channels[2], frame.channels[3])
+        val (blackQ, denQ) = VfLevels.toFixedQ6(frame.levels, frame.white)
+        glUniform4i(gpuBlackQLoc, blackQ[0], blackQ[1], blackQ[2], blackQ[3])
+        glUniform4i(gpuDenQLoc, denQ[0], denQ[1], denQ[2], denQ[3])
+        glUniform4fv(gpuGainsLoc, 1, frame.gains, 0)
+        glUniformMatrix3fv(gpuColorLoc, 1, false, frame.matrix, 0)
+        glUniformMatrix3fv(gpuCamToAcesLoc, 1, false, frame.camToAces, 0)
+        glUniform3fv(gpuCameraWhiteLoc, 1, frame.camWhite, 0)
+        glUniform1i(gpuDisplayP3Loc, if (frame.displayP3) 1 else 0)
+        photoLutGl.bind(gpuProgram, frame.photoLut)
+        jpegBound = frame.jpeg && frame.video == null && toneLutGl.bind(gpuProgram, TONE_LUT_UNIT, glEs3)
+        glUniform1i(gpuJpegLoc, if (jpegBound) 1 else 0)
+        frame.video?.bind(gpuJpegLoc, gpuVideoLoc, gpuVideoToneLoc)
+        glUniform1i(gpuBasicToneLoc, frame.basicTone)
+        aces2.bind(gpuProgram, frame.basicTone, frame.toneLook)
+        android.opengl.GLES20.glUniform2f(gpuCameraToneLoc, frame.shadowLift, frame.highlightRecovery)
+        glUniform1f(gpuAgxPunchyLoc, frame.agxPunchy)
+        glUniform1f(gpuAgxContrastLoc, frame.agxContrast)
+        glUniform1f(gpuAgxSaturationLoc, frame.agxSaturation)
+        glUniform1f(gpuAgxPurityLoc, frame.agxPurity)
+        glUniform1f(gpuAgxHueLoc, frame.agxHue)
+        glUniform1f(gpuAgxShadowEvLoc, frame.agxShadowEv)
+        glUniform1f(gpuAgxHighlightEvLoc, frame.agxHighlightEv)
+        glUniform1f(gpuAgxGamutLoc, frame.agxGamut)
+        glUniform1f(gpuHighlightShoulderLoc, frame.highlightShoulder)
+        glUniform1f(gpuExposureEvLoc, frame.exposureEv)
+        bindGpuLens(frame)
+        bindQuadAttribs(gpuPositionLoc, gpuUvLoc, frame.rotation, frame.mirrored)
+        return GL_NO_ERROR
+    }
+
+    /** RAW to screen in one pass, after [bindBayer]. */
+    private fun drawBayer(frame: GpuFrame) {
+        ltmPrepass(gpuProgram, gpuJpegLoc, gpuLtmLoc, gpuPositionLoc, gpuUvLoc, frame.width, frame.height) {
+            bindQuadAttribs(gpuPositionLoc, gpuUvLoc, frame.rotation, frame.mirrored)
+        }
+        drawQuad()
+    }
+
     /**
      * Drop the cached export EGLImage (stale buffer, bind failure, or GL
      * teardown). Best effort; GL worker only.
@@ -3463,6 +3553,8 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         positionLoc = glGetAttribLocation(program, "position")
         uvLoc = glGetAttribLocation(program, "uv")
         jpegLoc = glGetUniformLocation(program, "u_jpeg")
+        videoLoc = glGetUniformLocation(program, "u_video")
+        videoToneLoc = glGetUniformLocation(program, "u_videoTone")
         basicToneLoc = glGetUniformLocation(program, "u_basic")
         agxPunchyLoc = glGetUniformLocation(program, "u_agxPunchy")
         agxContrastLoc = glGetUniformLocation(program, "u_agxContrast")
@@ -3601,6 +3693,8 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             gpuPositionLoc = glGetAttribLocation(id, "position")
             gpuUvLoc = glGetAttribLocation(id, "uv")
             gpuJpegLoc = glGetUniformLocation(id, "u_jpeg")
+            gpuVideoLoc = glGetUniformLocation(id, "u_video")
+            gpuVideoToneLoc = glGetUniformLocation(id, "u_videoTone")
             gpuBasicToneLoc = glGetUniformLocation(id, "u_basic")
             gpuAgxPunchyLoc = glGetUniformLocation(id, "u_agxPunchy")
             gpuAgxContrastLoc = glGetUniformLocation(id, "u_agxContrast")
