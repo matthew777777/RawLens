@@ -402,6 +402,8 @@ class RawCameraController(
     /** Non-ZSL "save bursts for later": forward burst goes to this .craw instead of a merge. */
     private var burstCrawTarget: java.io.File? = null
     private var burstCrawOrientation = 0
+    /** Panorama in progress: later shots reuse the first dot's exposure and focus. */
+    @Volatile private var panoramaSweep: PanoramaSweepLock? = null
     private var burstCrawDone: ((BurstCrawStore.BurstDumpStats?) -> Unit)? = null
     /** "Save burst as" (Settings → Burst): [BurstSaveMode.CRAW] also archives the merge inputs beside the photo. */
     @Volatile private var burstSaveMode: BurstSaveMode = BurstSaveMode.OFF
@@ -3691,7 +3693,16 @@ class RawCameraController(
             if (fullSizeStills || photoStream != null) {
                 onState("BURST: FULL-SIZE RAW USES SINGLE CAPTURE"); return@postShutter
             }
-            val count = zslSelectedFrameCount(outputFormat).coerceAtLeast(2)
+            val sweep = panoramaSweep
+            if (sweep != null && sweep.cameraId != selectedCameraId) {
+                onState("PANORAMA: LENS CHANGED, FINISH FIRST"); return@postShutter
+            }
+            var count = zslSelectedFrameCount(outputFormat).coerceAtLeast(2)
+            if (sweep != null) {
+                count = sweep.frames
+                while (count > 2 && !photoMergeFitsReader(count)) count--
+            }
+            if (!crawQueueHasRoom(count)) { onState("QUEUE FULL"); return@postShutter }
             if (!beginCapture(outputFormat, requiredSaveSlots = 1, orientationSnapshot = orientationSnapshot)) return@postShutter
             if (!photoMergeFitsReader(count)) {
                 finishCapture("BURST UNAVAILABLE: RAW buffer capacity"); return@postShutter
@@ -3704,14 +3715,65 @@ class RawCameraController(
             onPhotoCaptureAccepted?.invoke()
             captureFrames(count, captureAlreadyStarted = true)
         }
-        // postShutter may drop the request (busy); give it a moment to start.
-        val deadline = SystemClock.elapsedRealtime() + 2_000L
-        while (!started && SystemClock.elapsedRealtime() < deadline && latch.count > 0) {
-            if (latch.await(50, java.util.concurrent.TimeUnit.MILLISECONDS)) break
+    }
+
+    /** Later [captureForwardBurstCraw] calls repeat the first one's exposure and focus until [endPanoramaSweep]. */
+    internal fun beginPanoramaSweep(frames: Int) {
+        panoramaSweep = PanoramaSweepLock(frames, selectedCameraId)
+    }
+
+    /** Releases the sweep lock (AF returns if the sweep took it) and reports what was locked. */
+    internal fun endPanoramaSweep(): org.json.JSONObject {
+        val lock = panoramaSweep
+        panoramaSweep = null
+        if (lock?.restoreAf == true) setManualControl(ManualControl.FOCUS_DISTANCE, null)
+        val c = characteristics
+        return org.json.JSONObject()
+            .put("cameraId", lock?.cameraId ?: org.json.JSONObject.NULL)
+            .put("physicalCameraId", activePhysicalCameraId ?: org.json.JSONObject.NULL)
+            .put("sensorOrientation", c?.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: org.json.JSONObject.NULL)
+            .put("lensFacing", c?.get(CameraCharacteristics.LENS_FACING) ?: org.json.JSONObject.NULL)
+            .put("focalPerSensorWidth", focalPerSensorWidth().toDouble())
+            .put("lockedIso", lock?.exposure?.iso ?: org.json.JSONObject.NULL)
+            .put("lockedExposureNanos", lock?.exposure?.exposureNanos ?: org.json.JSONObject.NULL)
+            .put("lockedFocusDiopters", lock?.focusDiopters?.toDouble() ?: org.json.JSONObject.NULL)
+            // The CRAW shading maps carry the user's vignetting strength; the stitcher needs to know it.
+            .put("lensShadingStrength", LensShadingStrength.strength.toDouble())
+            .put("manualSensor", manualSensorUsable())
+    }
+
+    /** Camera thread: every frame of a panorama shot is in, the phone may move. */
+    @Volatile internal var onPanoramaExposed: (() -> Unit)? = null
+
+    internal fun backCameraActive(): Boolean =
+        characteristics?.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+
+    internal fun panoramaSweepOrientation(): Int = burstCrawOrientation
+
+    internal fun realtimeSensorTimestamps(): Boolean = rawZslRealtimeTimestamps
+
+    /** First dot of a sweep (camera thread): keep the exposure and focus it was really taken with. */
+    private fun lockPanoramaSweep(first: List<BufferedRawFrame>) {
+        val lock = panoramaSweep ?: return
+        onPanoramaExposed?.invoke()
+        if (lock.exposure != null) return
+        val total = first.lastOrNull()?.result ?: return
+        val result = pinnedSensorResult(total) ?: total
+        val iso = result.get(CaptureResult.SENSOR_SENSITIVITY)
+        val exposure = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
+        if (iso != null && exposure != null && iso > 0 && exposure > 0L && manualSensorUsable()) {
+            lock.exposure = SensorExposure(iso, exposure)
         }
-        if (!started) return null
-        latch.await(120, java.util.concurrent.TimeUnit.SECONDS)
-        return stats
+        val focus = result.get(CaptureResult.LENS_FOCUS_DISTANCE)?.takeIf { it.isFinite() && it >= 0f }
+        lock.focusDiopters = focus
+        val movable = (characteristics?.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f) > 0f
+        // Re-centring hidden-OIS lenses move their OIS when AF is switched off (OisIntentPolicy): leave them on AF.
+        if (focus != null && movable && selectedFocusDistanceDiopters == null && !hiddenOisRecentres()) {
+            lock.restoreAf = true
+            setManualControl(ManualControl.FOCUS_DISTANCE, (focus * FOCUS_DISTANCE_SCALE).toLong())
+        }
+        Log.i(LOG_TAG, "PANORAMA_SWEEP lock iso=${lock.exposure?.iso} exposureNs=${lock.exposure?.exposureNanos} " +
+            "focusD=$focus afOff=${lock.restoreAf}")
     }
 
     private fun takeBurstCrawDone(): ((BurstCrawStore.BurstDumpStats?) -> Unit)? {
@@ -5586,7 +5648,8 @@ class RawCameraController(
         Log.i(LOG_TAG, "Submitting RAW capture id=$captureId frames=$frameCount " +
             if (pipelined) "(pipelined)" else "(serialized)")
         try {
-            val mergeExposure = if (activePhotoMerge) {
+            val sweepExposure = if (burstCrawTarget != null) panoramaSweep?.exposure else null
+            val mergeExposure = sweepExposure ?: if (activePhotoMerge) {
                 val seed = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
                 applyCameraControls(seed, applyDynamicCurve = true)
                 val manualSeed = seed.get(CaptureRequest.CONTROL_AE_MODE) == CaptureRequest.CONTROL_AE_MODE_OFF
@@ -9991,16 +10054,7 @@ class RawCameraController(
             // Queued first: the ring may only refill once these frames are counted.
             enqueueBurstCraw(selected, chars, crawTarget, orientation) { done?.invoke(it) }
             finishCapture()
-            // Encoding takes ownership of every image; keep it off the camera thread.
-            Thread({
-                val stats = try {
-                    BurstCrawStore.writeZslRingToCraw(selected, chars, rawZslRealtimeTimestamps, crawTarget, orientation, physicalId)
-                } catch (failure: Exception) {
-                    Log.w(LOG_TAG, "forward BURST craw failed", failure)
-                    null
-                }
-                done?.invoke(stats)
-            }, "BurstCrawForward").start()
+            lockPanoramaSweep(selected)
             return
         }
         if (selected.size < 2) {

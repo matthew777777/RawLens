@@ -956,6 +956,21 @@ class RawDevelopmentCoordinator(context: Context) {
         }
     }
 
+    /**
+     * A merged Bayer frame as linear camera RGB (half-float RGBA, top row first) without exposure, sharpening
+     * or look: one shot of a panorama. Blown pixels take the camera's white. Free with [HdrPlusVulkan.freeBuffer].
+     */
+    internal fun mergedCameraRgb(cfa: UnpackedRawCfa, metadata: RawFrameMetadata): ByteBuffer {
+        metadata.rawDevelopmentUnsupportedReason?.let { throw UnsupportedOperationException(it) }
+        cfa.requireAmazeCompatible()
+        amaze.chromaCleanup = JpegOutputSettings().chromaCleanup
+        val transform = SceneLinearColorProcessor.resolve(SceneLinearColorMetadata.from(metadata), 0.0)
+        return amaze.process(cfa, clipPoint = cfa.values.maxOrNull()?.coerceAtLeast(1f) ?: 1f,
+            cameraToAcescgColumnMajor = transform.glslColumnMajorMatrix(),
+            cameraWhiteNormalized = transform.glslCameraWhiteNormalized(), cameraLinear = true
+        ) { output -> amaze.readbackHalfFloat(output, nativeOwned = true) }
+    }
+
     /** Develops an unclamped, normalized CFA produced by RAW HDR merging. */
     // Future SR hook: route SR merges through this develop path.
     fun developMergedJpeg(

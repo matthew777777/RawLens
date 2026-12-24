@@ -73,6 +73,22 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
+    <!-- Panorama guide: dots, shot strip, Cancel / Undo / Done. Above the metering overlay
+         so its buttons get their taps; it holds touches back only during a sweep. -->
+    <com.matthew.rawlens.PanoramaOverlay
+        android:id="@+id/panoramaOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
+    <!-- Video HUD (format cells, timecode, sound, health, media, battery). Above the
+         metering overlay so its cells get their taps; empty areas pass touches down. -->
+    <com.matthew.rawlens.VideoHudView
+        android:id="@+id/videoHud"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
     <TextView
         android:id="@+id/recordingSleepOverlay"
         android:layout_width="match_parent"
@@ -449,6 +465,7 @@
                 <com.matthew.rawlens.QuickControlTileView android:id="@+id/formatQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="FORMAT\nJPEG" />
                 <com.matthew.rawlens.QuickControlTileView android:id="@+id/timerQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="TIMER\nOFF" />
                 <com.matthew.rawlens.QuickControlTileView android:id="@+id/releaseQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="RELEASE\nSINGLE" />
+                <com.matthew.rawlens.QuickControlTileView android:id="@+id/panoramaQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="PANORAMA\nOFF" android:contentDescription="Panorama off. Tap to turn on." />
                 <com.matthew.rawlens.QuickControlTileView android:id="@+id/lightQuick" style="@style/QuickControlTile" android:layout_marginStart="8dp" android:text="LIGHT\nOFF" />
             </LinearLayout>
             <LinearLayout android:id="@+id/photoLookQuickRow" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="3dp" android:orientation="horizontal" android:baselineAligned="false">
@@ -713,7 +730,7 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- Mode switcher under the shutter: photo, video, night (icons; gold = active). -->
+        <!-- Mode switcher under the shutter: photo, video, night, panorama (icons; gold = active). -->
         <LinearLayout
             android:id="@+id/modeSwitcher"
             android:layout_width="wrap_content"
@@ -726,6 +743,7 @@
             <com.matthew.rawlens.RotatingImageButton android:id="@+id/modePhoto" android:layout_width="64dp" android:layout_height="match_parent" android:background="@drawable/mode_segment" android:contentDescription="Photo" android:padding="8dp" android:scaleType="fitCenter" android:src="@drawable/ic_photo_mode" />
             <com.matthew.rawlens.RotatingImageButton android:id="@+id/modeVideo" android:layout_width="64dp" android:layout_height="match_parent" android:layout_marginStart="4dp" android:background="@drawable/mode_segment" android:contentDescription="Video" android:padding="8dp" android:scaleType="fitCenter" android:src="@drawable/ic_mode_video" />
             <com.matthew.rawlens.RotatingImageButton android:id="@+id/modeNight" android:layout_width="64dp" android:layout_height="match_parent" android:layout_marginStart="4dp" android:background="@drawable/mode_segment" android:contentDescription="Night" android:padding="8dp" android:scaleType="fitCenter" android:src="@drawable/ic_night_moon" />
+            <com.matthew.rawlens.RotatingImageButton android:id="@+id/modePanorama" android:layout_width="64dp" android:layout_height="match_parent" android:layout_marginStart="4dp" android:background="@drawable/mode_segment" android:contentDescription="Panorama" android:padding="8dp" android:scaleType="fitCenter" android:src="@drawable/ic_panorama" />
         </LinearLayout>
 
         <Space
