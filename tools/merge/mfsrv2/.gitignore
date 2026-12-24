@@ -1,0 +1,12 @@
+# rendered benchmark bursts and result tables
+python/bench/out/
+__pycache__/
+host/build/
+host/build-android/
+android/.gradle/
+android/build/
+android/ftl/build/
+android/local.properties
+# the M2 freeze, unpacked and built as the reference for speed work
+host/frozen/
+.venv/

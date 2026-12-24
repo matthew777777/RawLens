@@ -1,0 +1,15 @@
+RawLens MFSRv2
+Copyright 2026 The RawLens Authors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Algorithms reimplemented from published work (no code copied):
+- Wronski et al., "Handheld Multi-Frame Super-Resolution", SIGGRAPH 2019 (arXiv:1905.03277).
+- Lafenetre, Facciolo, Eboli, "Implementing Handheld Burst Super-Resolution", IPOL 13 (2023) 227-257.
+- Ideas noted from the PhotonCamera fork (GPL-3.0) are reimplemented independently from
+  written notes (research/photoncamera-study.md); no PhotonCamera code is included.
+Builds that link this code into RawLens are distributed under GPL-3.0.
+
+Model weights may be trained on datasets with non-commercial licences (Zurich RAW-to-RGB,
+DIV2K, MFIR deep-rep teacher outputs; owner decision 2026-12-16). See
+research/data/datasets-and-licences.md.
