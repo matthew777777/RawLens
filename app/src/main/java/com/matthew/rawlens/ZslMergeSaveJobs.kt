@@ -167,6 +167,7 @@ internal class HdrPlusZslSaveJob(private val context: Context, private val host:
                         gyroRadiansPerSecond = it.frame.motionRadiansPerSecond,
                         sensitivityIso = it.metadata.sensitivityIso ?: 0,
                         pixels = it.frame.staged?.buffer?.duplicate()?.also { b -> b.rewind() },
+                        pixelsPacked = it.frame.staged?.let { v -> PackedRawFormat.ofInt(v.format) },
                         exposureTimeNanos = it.metadata.exposureTimeNanos ?: 0L,
                         neutral = it.metadata.neutralColorPoint
                     )

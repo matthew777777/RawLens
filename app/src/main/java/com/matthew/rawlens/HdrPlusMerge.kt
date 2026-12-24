@@ -62,8 +62,13 @@ class HdrPlusMerge(context: Context) {
         val gyroRadiansPerSecond: Float = Float.NaN,
         /** Sensor sensitivity for the darkness term; 0 = unknown. */
         val sensitivityIso: Int = 0,
-        /** Decoded offline pixels (row-major uint16, native order). */
+        /** Decoded offline pixels (row-major uint16, native order), or a staged copy. */
         val pixels: ByteBuffer? = null,
+        /**
+         * [pixels] is a packed staged copy ([MergeInputStaging], MIPI RAW10/RAW12, tight rows of
+         * [PackedRawFormat.packedRowBytes]); null = uint16. [layout] still describes the unpacked plane.
+         */
+        val pixelsPacked: PackedRawFormat? = null,
         /** Exposure time (ns); 0 = unknown. */
         val exposureTimeNanos: Long = 0L,
         /** As-shot neutral RGB ([RawFrameMetadata.neutralColorPoint]); null = unknown. */
@@ -469,6 +474,7 @@ class HdrPlusMerge(context: Context) {
     private fun borrowFrame(frame: FrameInput): ByteBuffer? {
         val image = frame.image
         if (image != null && PackedRawFormat.ofInt(image.format) != null) return null
+        if (frame.pixelsPacked != null) return null
         val source = frame.pixels ?: image?.planes?.singleOrNull()?.buffer ?: return null
         if (!source.isDirect) return null
         val layout = frame.layout
@@ -492,12 +498,14 @@ class HdrPlusMerge(context: Context) {
         val dataOrigin = input.position()
         val layout = frame.layout
         val crop = frame.crop
-        val packed = frame.image?.let { PackedRawFormat.ofInt(it.format) }
+        val packed = frame.pixelsPacked ?: frame.image?.let { PackedRawFormat.ofInt(it.format) }
         if (packed != null) {
+            val packedRowStride = if (frame.pixelsPacked != null) packed.packedRowBytes(layout.width)
+                else requireNotNull(plane).rowStride
             val out = HdrPlusVulkan.allocBuffer(crop.width.toLong() * crop.height * U16_BYTES)
             try {
                 RawPackedUnpacker.unpackNativeCodes(input, layout.width, layout.height,
-                    requireNotNull(plane).rowStride, packed, out, crop)
+                    packedRowStride, packed, out, crop)
                 return out
             } catch (failure: Throwable) {
                 HdrPlusVulkan.freeBuffer(out)
