@@ -156,7 +156,8 @@ internal class RawFrameSaveJob(
                                     rawPlane, input.frameMetadata,
                                     settings = devSettings,
                                     look = input.outputSettings,
-                                    jxl = input.jxl
+                                    jxl = input.jxl,
+                                    networkRgb = raw?.networkRgb
                                 )
                             }
                             host.releaseRawFrame()
@@ -183,7 +184,8 @@ internal class RawFrameSaveJob(
                                 developer.developJpeg(
                                     rawPlane, input.frameMetadata,
                                     settings = devSettings,
-                                    outputSettings = input.outputSettings
+                                    outputSettings = input.outputSettings,
+                                    networkRgb = raw?.networkRgb
                                 )
                             }
                             host.releaseRawFrame()

@@ -62,6 +62,9 @@ class DevelopQueueActivity : Activity() {
     }
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        // targetSdk 36+: predictive back no longer calls onBackPressed on Android 16+.
+        if (android.os.Build.VERSION.SDK_INT >= 33) onBackInvokedDispatcher.registerOnBackInvokedCallback(
+            android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) { goBack { finishAfterTransition() } }
         DevelopQueueLook.ensureSeeded(this)
         val root=column().apply { setPadding(dp(16),dp(8),dp(16),dp(12));setBackgroundColor(getColor(R.color.surface)) }
         val header=LinearLayout(this).apply { gravity=Gravity.CENTER_VERTICAL }
@@ -369,7 +372,7 @@ class DevelopQueueActivity : Activity() {
             contentResolver.releasePersistableUriPermission(Uri.parse(uri),Intent.FLAG_GRANT_READ_URI_PERMISSION)
         } }
     }
-    private fun toast(message: String) { Toast.makeText(this,message,Toast.LENGTH_LONG).show() }
+    private fun toast(message: String) { Toast.makeText(this,Localization.text(message),Toast.LENGTH_LONG).show() }
     @Deprecated("Deprecated in Java") override fun onBackPressed() { goBack { finishAfterTransition() } }
     override fun onResume() { super.onResume();handler.post(refresh);ImmersiveMode.apply(window) }
     override fun onPause() { handler.removeCallbacks(refresh);saveExposure();super.onPause() }

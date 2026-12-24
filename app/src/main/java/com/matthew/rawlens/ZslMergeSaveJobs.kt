@@ -492,6 +492,10 @@ internal class MfsrZslSaveJob(private val context: Context, private val host: Hd
                 if (settings.engine == MfsrEngine.LKR && settings.lkrMiddleReference)
                     "auto (sharpest of the middle three, blur rejection)"
                 else "auto (sharpness and blur rejection)")
+            if (merged.cfa != null) {
+                saveBayerMerge(merged.cfa, merged, settings, outputFormat, outputSettings, denoise, captureTimeMillis, captureGps, saveSettings, provenance)
+                return
+            }
             var referenceDng: String? = null
             if (outputFormat.includesDng) {
                 referenceDng = saveMfsrDng(merged, captureTimeMillis, captureGps, provenance)
@@ -515,7 +519,7 @@ internal class MfsrZslSaveJob(private val context: Context, private val host: Hd
                     host.publishDevelopedJxlScope(developed)
                     JxlSaver(context).save(developed, merged.refMetadata, merged.refResult,
                         captureTimeMillis = captureTimeMillis,
-                        typeSuffix = settings.mergeFileSuffix(), gps = captureGps)
+                        typeSuffix = settings.usedFor(merged).mergeFileSuffix(), gps = captureGps)
                     host.reportSaveState(if (referenceDng != null) "${settings.label} MERGED+DNG • JXL" else "${settings.label} MERGED • JXL")
                 } else {
                     val developed = developer.developMfsrJpeg(merged.rgb, merged.width, merged.height,
@@ -523,7 +527,7 @@ internal class MfsrZslSaveJob(private val context: Context, private val host: Hd
                     try {
                         JpegSaver(context).save(developed, merged.refMetadata,
                             merged.refResult, captureTimeMillis = captureTimeMillis,
-                            typeSuffix = settings.mergeFileSuffix(), gps = captureGps,
+                            typeSuffix = settings.usedFor(merged).mergeFileSuffix(), gps = captureGps,
                             description = LinearRgbDngWriter.provenanceBlock(provenance))
                         host.publishDevelopedScope(developed.bitmap)
                         host.reportSaveState(if (referenceDng != null) "${settings.label} MERGED+DNG" else "${settings.label} MERGED")
