@@ -6,7 +6,7 @@ The handoff proposes residual-gated cleanup instead of reducing accepted support
 
 Reproducer: `tools/lkr-pipeline/host/lkr_notch_feasibility.py INPUT OUTPUT`.
 
-INPUT used: `/tmp/claude-501/-Users-[REDACTED]-AndroidStudioProjects-RawLens/b6ec04bc-00c2-49fb-9c0f-fa59b8212483/scratchpad/sw/guide`.
+INPUT used: the saved `sw/guide` outputs of the guide sweep (not kept).
 
 OUTPUT: `/tmp/lkr-notch-feasibility-20261113`, containing JSON measurements, float outputs, and native central 320px crop triptychs (guide / diagonal-only / all three modes). Display exposure is shared within each triptych. Inputs are not modified.
 

@@ -35,7 +35,7 @@ import kotlin.math.sqrt
  *      -PsrpLib=<libsrpipeline_jni.dylib> -i      (spv: build/host)
  */
 class MfsrKernelWidthAbTest {
-    private val dir = "/Users/[REDACTED]/Downloads/My/Photos/IMG_20260929_170823_957"
+    private val dir = System.getProperty("user.home") + "/Downloads/My/Photos/IMG_20260929_170823_957"
     private val burst = "IMG_20260929_170823_957"
     private val W = 4080
     private val H = 3060

@@ -3,12 +3,12 @@
 """Deterministic parity fixtures for the RawLens sr-pipeline Kotlin port.
 
 READ-ONLY with respect to the Python reference source: this script only
-*imports* from /Users/[REDACTED]/Handheld-Multi-Frame-Super-Resolution
+*imports* from ~/Handheld-Multi-Frame-Super-Resolution
 (via sys.path) and never writes outside this parity/ directory. Bytecode
 writing is disabled so even __pycache__ is left untouched.
 
 Run:
-    /Users/[REDACTED]/Handheld-Multi-Frame-Super-Resolution/.venv/bin/python gen_fixtures.py
+    ~/Handheld-Multi-Frame-Super-Resolution/.venv/bin/python gen_fixtures.py
 
 Outputs (all under parity/fixtures/):
   - <stage>_in*.npy / <stage>_out*.npy for EVERY cartography stage, plus one
@@ -21,10 +21,11 @@ Determinism: fixed SEED = 0 everywhere (np.random.default_rng(0) plus closed
 form sin/cos patterns). No unseeded randomness.
 """
 
+import os
 import sys
 
 sys.dont_write_bytecode = True
-sys.path.insert(0, "/Users/[REDACTED]/Handheld-Multi-Frame-Super-Resolution")
+sys.path.insert(0, os.path.expanduser("~/Handheld-Multi-Frame-Super-Resolution"))
 
 import json
 from pathlib import Path
@@ -35,8 +36,7 @@ import torch
 HERE = Path(__file__).resolve().parent
 FIX = HERE / "fixtures"
 REPORT_PATH = Path(
-    "/Users/[REDACTED]/Handheld-Multi-Frame-Super-Resolution-Vulkan"
-    "/parity/parity_gpu_report.json"
+    os.path.expanduser("~/Handheld-Multi-Frame-Super-Resolution-Vulkan/parity/parity_gpu_report.json")
 )
 SEED = 0
 ALPHA = (1e-4, 1e-4, 1e-4, 1e-4)
@@ -146,7 +146,7 @@ def stage_grey_fft():
     MANIFEST["stages"]["grey_fft"]["note"] = "FFT lowpass raw[32,32] -> grey[32,32]"
 
 
-BURST_DIR = "/Users/[REDACTED]/Downloads/Photos/Photos/IMG_20260927_134544_522"
+BURST_DIR = os.path.expanduser("~/Downloads/Photos/Photos/IMG_20260927_134544_522")
 
 
 def burst_crop(crop=512, frame=0):
@@ -428,7 +428,7 @@ def stage_robustness_crop():
     from handheld_super_resolution.utils_image import compute_grey_images
     from parity.parity_check import parity_config
     import sys
-    sys.path.insert(0, "/Users/[REDACTED]/Handheld-Multi-Frame-Super-Resolution-Vulkan")
+    sys.path.insert(0, os.path.expanduser("~/Handheld-Multi-Frame-Super-Resolution-Vulkan"))
     stack, ref_c, mov_c = burst_crop(512)
     config = parity_config(512)
     rg = compute_grey_images(ref_c, config.alignment.grey_method)
@@ -469,7 +469,7 @@ def stage_align_crop():
         upscale_lvl,
     )
     from handheld_super_resolution.utils_image import compute_grey_images
-    sys.path.insert(0, "/Users/[REDACTED]/Handheld-Multi-Frame-Super-Resolution-Vulkan")
+    sys.path.insert(0, os.path.expanduser("~/Handheld-Multi-Frame-Super-Resolution-Vulkan"))
     from parity.parity_check import parity_config
     stack, ref_c, mov_c = burst_crop(512)
     config = parity_config(512)

@@ -1,5 +1,5 @@
 import sys, os, numpy as np, tifffile
-D='/private/tmp/claude-501/s/776500811030/scratchpad/dm'; sys.path.insert(0,D)
+sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 import proto as P, app_path as A, video as V, green4 as G4
 S=P.S
 
@@ -13,7 +13,7 @@ def zone(n=512, color=None, ss=4):
     return np.clip(l[...,None]*col,0,1)
 
 def pixel_cfa():
-    raw=tifffile.TiffFile('/Users/[REDACTED]/Downloads/hdrplus_subset/IMG_20210228_133623/IMG_20210228_133623_01.dng').pages[0].asarray().astype(np.float32)
+    raw=tifffile.TiffFile(os.path.expanduser('~/Downloads/hdrplus_subset/IMG_20210228_133623/IMG_20210228_133623_01.dng')).pages[0].asarray().astype(np.float32)
     c=np.clip((raw-63.9)/(1023-63.9),0,None)[8:8+3008,8:8+4016]
     g=1/np.array([0.4521484375,1,0.625]); c[0::2,0::2]*=g[0]; c[1::2,1::2]*=g[2]
     return np.clip(c,0,1)

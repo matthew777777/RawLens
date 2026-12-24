@@ -12,8 +12,8 @@ clipped while foliage detail survived.
 
 Usage:
     python3 tools/highlights/verify_highlights.py \
-        /Users/[REDACTED]/Downloads/IMG_20260919_151022_831.dng \
-        /Users/[REDACTED]/Downloads/IMG_20260919_151022_831.jpg
+        PHOTO.dng \
+        PHOTO.jpg
 """
 import math
 import struct

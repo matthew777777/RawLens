@@ -32,7 +32,7 @@ import kotlin.math.sqrt
  * Run: ./gradlew :tools:sr-pipeline:test --tests '*C13dDftOracleTest*' -PsrpDiag=1 -i
  */
 class C13dDftOracleTest {
-    private val dir = "/Users/[REDACTED]/Downloads/My/Photos/Photos/IMG_20260929_170823_957"
+    private val dir = System.getProperty("user.home") + "/Downloads/My/Photos/Photos/IMG_20260929_170823_957"
     private val crop = 512
     private val win = 64
     private val up = 100

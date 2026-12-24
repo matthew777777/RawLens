@@ -28,7 +28,7 @@ class DngReadTest {
     private val burstDir: File
         get() = File(System.getProperty(
             "srpipeline.burst",
-            "/Users/[REDACTED]/Downloads/Photos/Photos/IMG_20260927_134544_522"))
+            System.getProperty("user.home") + "/Downloads/Photos/Photos/IMG_20260927_134544_522"))
 
     private val lib: String
         get() = System.getProperty("srpipeline.lib", "")

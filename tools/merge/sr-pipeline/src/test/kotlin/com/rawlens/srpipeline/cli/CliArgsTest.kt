@@ -10,7 +10,7 @@ import org.junit.Test
 /**
  * Unit tests for the sr-pipeline CLI argument contract.
  *
- * NOTE (scope): [Main.kt](/Users/[REDACTED]/AndroidStudioProjects/RawLens/tools/merge/sr-pipeline/src/main/kotlin/com/rawlens/srpipeline/cli/Main.kt)
+ * NOTE (scope): Main.kt
  * originally declared its arg parser (`parseArgs`/`parseCrop`) as file-`private` and
  * reports errors via `exitProcess(2)`, so it cannot be called directly from
  * a unit test. These tests therefore exercise a tiny parser defined below in

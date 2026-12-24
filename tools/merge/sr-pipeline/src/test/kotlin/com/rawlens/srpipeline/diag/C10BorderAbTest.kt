@@ -21,7 +21,7 @@ import kotlin.math.sqrt
  * Run: ./gradlew :tools:sr-pipeline:test --tests '*C10BorderAbTest*' -PsrpDiag=1 -i
  */
 class C10BorderAbTest {
-    private val dir = "/Users/[REDACTED]/Downloads/My/Photos/Photos/IMG_20260929_170823_957"
+    private val dir = System.getProperty("user.home") + "/Downloads/My/Photos/Photos/IMG_20260929_170823_957"
     private fun readCrop(frame: Int, x0: Int, y0: Int, w: Int, h: Int): Array<FloatArray> {
         RandomAccessFile("$dir/IMG_20260929_170823_957_F%02d.dng".format(frame), "r").use { f ->
             val row = ByteArray(w * 2)

@@ -6,7 +6,7 @@ import os,sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np
 from scipy.ndimage import gaussian_filter
 from lite_model import load_trace, psnr
-S="/private/tmp/claude-501/-Users-[REDACTED]-AndroidStudioProjects-RawLens/dd8e0948-6166-4022-a986-573483c43e5b/scratchpad/"
+S=os.path.join(os.environ["LKRL_WORK"],"")  # folder with ref/, lite/ and syn-* traces
 def band(z): Y=z.mean(0); return (gaussian_filter(Y,0.7)-gaussian_filter(Y,2.0))[16:-16,16:-16]
 out=[]
 for case in sys.argv[1:]:

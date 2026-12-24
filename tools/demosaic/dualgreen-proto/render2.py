@@ -1,8 +1,8 @@
-import sys, json, numpy as np, tifffile
+import os, sys, json, numpy as np, tifffile
 from PIL import Image
-sys.path.insert(0, '/private/tmp/claude-501/s/776500811030/scratchpad/dm')
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import app_path as A, green4 as G4, proto as P
-sys.path.insert(0,'/private/tmp/claude-501/s/776500811030/scratchpad/moire'); import guard as GD
+import guard as GD
 dng, cfg, outbase = sys.argv[1], json.loads(sys.argv[2]), sys.argv[3]
 raw = tifffile.TiffFile(dng).pages[0].asarray().astype(np.float32)
 bl = np.array(cfg['black'], np.float32).reshape(2, 2)

@@ -40,7 +40,7 @@ import kotlin.math.sqrt
  * Run: ./gradlew :tools:sr-pipeline:test --tests '*MultiBurst2xTest*' -PsrpDiag=1 -i
  */
 class MultiBurst2xTest {
-    private val root = "/Users/[REDACTED]/Downloads/My/Photos/Photos"
+    private val root = System.getProperty("user.home") + "/Downloads/My/Photos/Photos"
     private val bursts = listOf(
         "IMG_20260929_170823_957", "IMG_20260917_141353_404", "IMG_20260919_184641_979",
         "IMG_20260920_133434_814", "IMG_20260921_194618_520",

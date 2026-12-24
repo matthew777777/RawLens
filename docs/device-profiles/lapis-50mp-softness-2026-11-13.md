@@ -2,7 +2,7 @@
 
 > Repository context: [current source state](../CURRENT_STATE.md). This audit, plan or evidence records its original scope; historical defaults, results and pending work do not establish current app behavior.
 
-Input: `/Users/[REDACTED]/Downloads/IMG_20261112_153300_134_F00.dng`.
+Input: `~/Downloads/IMG_20261112_153300_134_F00.dng`.
 
 ## Verified observations
 
