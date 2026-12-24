@@ -15,9 +15,7 @@ produces a **source-only** build:
 - The Halide `.a` archives and other prebuilt native code are not used
   (`-DRAWLENS_PREBUILT_NATIVE=OFF`, set by the flavor). ncnn is no longer part
   of RawLens.
-- LiteRT (the LK-R UNet on the NPU) and the Hexagon QNN downloader are
-  `github`-only dependencies (`githubImplementation`, `src/githubqnn`), so the
-  F-Droid build contains no Google AI Edge libraries.
+- Neither flavor contains LiteRT or an NPU runtime (removed 2026-12-23).
 - JPEG XL is built from the `third_party/libjxl` git submodule (libjxl
   v0.12.0, BSD-3-Clause), so the recipe needs `submodules: true`; no
   configure-time download is involved.
