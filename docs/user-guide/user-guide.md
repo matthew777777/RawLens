@@ -83,6 +83,10 @@ Headroom, sky protection and shoulder controls shape how bright areas enter the 
 
 Photo look adjustments affect developed files. DNG compression and calibration are separate controls under General.
 
+### Remosaic
+
+Open **Settings → Remosaic** for everything about Quad Bayer, 50 MP and 200 MP photos: developing them with HGF-U in one step (test version), saving Quad Bayer DNGs, half-resolution binning, and the full-size RAW modes the phone supports.
+
 ### Device-specific sensor modes
 
 On supported Redmi Note 15 Pro 5G hardware, Photo may show **Redmi sensor modes**. This requires root access granted to RawLens and compatible firmware. The lens switcher then exposes the supported resolution/crop and DCG14 routes. DCG14 requires automatic exposure; manual ISO/shutter and flash are unavailable. Use the capability notes shown in the app, rather than assuming another phone supports these routes.
