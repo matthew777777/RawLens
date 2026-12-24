@@ -132,7 +132,7 @@ class EncodedVideoRecorder internal constructor(
         val previewFrames: Int,
         /** Graded frames whose monitor preview was skipped (busy worker/surface/pipeline). */
         val previewSkipped: Int,
-        /** Deepest record backlog seen (sheds only beyond QUEUE_DEPTH). */
+        /** Deepest record backlog seen (sheds only beyond RecordPressure.queueDepth). */
         val maxBacklogDepth: Int,
         /** Dumb-copy cost per frame (the only CPU pixel work). */
         val copyMsAvg: Float,
@@ -445,6 +445,12 @@ class EncodedVideoRecorder internal constructor(
     /** Set false before [start] to record silent video without asking for the mic. */
     var audioEnabled: Boolean = true
     /**
+     * Uncompressed audio: PCM16 48 kHz stereo straight into the MP4 (the
+     * pre-AAC behaviour, bfa3f1a8). Off = AAC-LC (social uploads accept it;
+     * raw PCM in MP4 breaks audio on some uploaders). Set before start().
+     */
+    var uncompressedAudio: Boolean = false
+    /**
      * Set false before [start] to skip gyro capture (OG-only takes).
      * When true, full-take gyro + the queued-frame timestamp table are
      * captured and [stop] writes the warp sidecar next to the MP4.
@@ -594,11 +600,18 @@ class EncodedVideoRecorder internal constructor(
 
     private val captureResults = VideoResultWindow<CaptureResult>()
     private data class PendingResultFrame(val reader: ImageReader, val image: Image, val deadlineMs: Long)
+    /** Camera thread blocked on a slot's previous job (ms): sum, max, frames that waited over 1 ms. */
+    private var slotWaitMs = 0f; private var slotWaitMsMax = 0f; private var slotWaits = 0
     // Camera-thread owned. Hold depth follows the measured result lag
     // ([VideoResultLag]), capped so READER_GPU_RESERVE images stay free for GPU work.
     private val pendingResultFrames = java.util.ArrayDeque<PendingResultFrame>()
     private var resultLag = VideoResultLag(AdpfHint.frameNs(30))
-    private var readerImages = READER_IMAGES_BASE
+    private var warmStart = RecordWarmStart(30)
+    private var readerImages = RecordPressure.READER_BASE
+    /** Frames waiting for the recorder thin out the monitor and overlays first (camera thread). */
+    private val pressure = RecordPressure()
+    private var pressureEnabled = true
+    private var overlayTick = 0
     private val resultDrain = Runnable { drainPendingResults() }
     /** Reused by [refreshVideoRequest]; a null callback there silently ended result pairing. */
     private var repeatingCallback: CameraCaptureSession.CaptureCallback? = null
@@ -917,6 +930,8 @@ class EncodedVideoRecorder internal constructor(
         }
         startRealtimeMs = SystemClock.elapsedRealtime()
         resultLag = VideoResultLag(AdpfHint.frameNs(fps))
+        warmStart = RecordWarmStart(fps)
+        slotWaitMs = 0f; slotWaitMsMax = 0f; slotWaits = 0
         acquired.set(0); graded.set(0); dropped.set(0); resultMiss.set(0)
         diagnosticCaptureTimestamp = 0L; diagnosticImageTimestamp = 0L
         diagnosticRawFrames = 0
@@ -1714,7 +1729,13 @@ class EncodedVideoRecorder internal constructor(
         camHandler = handler
         // Above 30 fps the result lag spans more frames (measured ~115-130 ms at 60 on MT6878); four extra buffers
         // (~75 MB at 9.4 MP) let the measured hold grow without starving GPU work.
-        readerImages = if (fps > 30) READER_IMAGES_HIGH_RATE else READER_IMAGES_BASE
+        // At 30 and below they cover short stalls (notification banner), when memory allows.
+        // debug.rawlens.rec_pressure=0: fixed 8 buffers and an unthrottled monitor, for A/B takes.
+        pressureEnabled = debugProp("debug.rawlens.rec_pressure") != "0"
+        val wantedImages = if (!pressureEnabled && fps <= 30) RecordPressure.READER_BASE else RecordPressure.readerImages(fps, 2L * size.width * size.height, spareMemoryBytes(), isLowRam())
+        readerImages = if (fps > 30) wantedImages else RecordPressure.READER_BASE
+        pressure.reset()
+        overlayTick = 0
         monitorEveryOther = fps > 30 && !monitorAllFramesProp()
         monitorTick = 0L
         monitorThrottled.set(0)
@@ -1723,6 +1744,9 @@ class EncodedVideoRecorder internal constructor(
         if (live == null) liveSession?.close()
         liveSession = null
         usesLiveSession = live != null
+        // A running session is never reopened just for depth: that would cost the fast start.
+        readerImages = if (live != null) minOf(wantedImages, live.readerImages) else wantedImages
+        Log.i(TAG, "reader images=$readerImages queue=${RecordPressure.queueDepth(readerImages)}")
         Log.i(TAG, if (live != null) "recording from the running viewfinder session" else "opening a recording session")
         if (live != null) { device = live.device; session = live.session }
         val r = live?.reader
@@ -2035,6 +2059,21 @@ class EncodedVideoRecorder internal constructor(
         if (!audioEnabled) return
         audioStartUs = Long.MIN_VALUE
         audioCapturedFrames = 0L
+        if (uncompressedAudio) {
+            val rate = AudioPcmRecorder.SAMPLE_RATE
+            // Publish the format before capture can race the drain thread.
+            audioFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_RAW, rate, 2).apply {
+                setInteger(MediaFormat.KEY_PCM_ENCODING, android.media.AudioFormat.ENCODING_PCM_16BIT)
+            }
+            aac = null
+            audioRequired = true
+            val rec = AudioPcmRecorder()
+            if (!rec.start(::onPcmChunk)) { audioRequired = false; audioFormat = null; return }
+            pcm = rec
+            hasAudioStream = true
+            Log.i(TAG, "audio uncompressed PCM16 ${rate}Hz 2ch")
+            return
+        }
         // AAC-LC in MP4 is what Instagram and other social uploaders accept.
         // Raw PCM in MP4 plays in some players but breaks their audio on upload.
         // No AAC encoder means a silent-but-valid take, never PCM.
@@ -2088,7 +2127,11 @@ class EncodedVideoRecorder internal constructor(
         val ptsUs = audioStartUs + audioCapturedFrames * 1_000_000L / AudioPcmRecorder.SAMPLE_RATE
         audioCapturedFrames += chunk.frames
         val encoder = aac
-        if (encoder != null && encoder.queue(AacAudioEncoder.Input(chunk.data, ptsUs))) {
+        val queued = if (uncompressedAudio) {
+            // Interleaved little-endian PCM16, no codec headers: one sample per chunk.
+            muxAudioQueue.offer(AudioSample(chunk.data, ptsUs))
+        } else encoder != null && encoder.queue(AacAudioEncoder.Input(chunk.data, ptsUs))
+        if (queued) {
             audioChunks.incrementAndGet()
             audioFrames.addAndGet(chunk.frames.toLong())
         } else {
@@ -2549,18 +2592,21 @@ class EncodedVideoRecorder internal constructor(
         val first = try { rd.acquireNextImage() } catch (_: Exception) { null } ?: return
         val second = try { rd.acquireNextImage() } catch (_: Exception) { null }
         if (second == null) {
+            if (pressureEnabled) pressure.onBacklog(1, SystemClock.elapsedRealtime())
             queueForResult(rd, first)
             return
         }
-        val backlog = ArrayList<Image>(8)
+        val backlog = ArrayList<Image>(readerImages)
         backlog.add(first)
         backlog.add(second)
-        while (backlog.size < 8) {
+        while (backlog.size < readerImages) {
             backlog.add(try { rd.acquireNextImage() } catch (_: Exception) { null } ?: break)
         }
         if (backlog.size > maxBacklogDepth) maxBacklogDepth = backlog.size
+        if (pressureEnabled) pressure.onBacklog(backlog.size, SystemClock.elapsedRealtime())
+        val depth = RecordPressure.queueDepth(readerImages)
         var i = 0
-        while (backlog.size - i > QUEUE_DEPTH) {
+        while (backlog.size - i > depth) {
             try { backlog[i].close() } catch (_: Exception) {}
             i++
             dropped.incrementAndGet()
@@ -2637,10 +2683,11 @@ class EncodedVideoRecorder internal constructor(
             return
         }
         RawImageOwnership.adopt(image, rd)
-        if (!monitoringSuspended) chars?.let { c -> recordingPeaking.offer(image, c,
+        val overlays = !monitoringSuspended && overlayTick++ % pressure.level.showEvery == 0
+        if (overlays) chars?.let { c -> recordingPeaking.offer(image, c,
             focusPeakingEnabled && videoManual.focusDiopters != null, onFocusPeaking,
             cropRect?.let { intArrayOf(it.left, it.top, it.width, it.height) }, result = result) }
-        if (!monitoringSuspended) chars?.let { c -> recordingExposure.offer(image, c,
+        if (overlays) chars?.let { c -> recordingExposure.offer(image, c,
             monitorCrop = cropRect?.let { intArrayOf(it.left, it.top, it.width, it.height) }, result = result, cameraId = cameraId) }
         val hb = try {
             image.hardwareBuffer
@@ -2707,7 +2754,14 @@ class EncodedVideoRecorder internal constructor(
                 Log.i(TAG, "Video image gapUs=${gap / 1000} acquired=${acquired.get()}")
             diagnosticImageTimestamp = ts
         }
-        if (timeOriginNs == Long.MIN_VALUE) timeOriginNs = ts
+        // Warm-up: the frame runs through everything but the file. The sound starts
+        // with the first kept frame, so nothing moves apart.
+        val warming = timeOriginNs == Long.MIN_VALUE && !gpuWriterMode && photoRcdRenderer == null &&
+            warmStart.hold(ts, result.get(CaptureResult.SENSOR_FRAME_DURATION) ?: 0L)
+        if (timeOriginNs == Long.MIN_VALUE && !warming) {
+            timeOriginNs = ts
+            Log.i(TAG, "file starts after ${warmStart.skipped} warm-up frames")
+        }
         // Constant frame rate for the real-time paths: PTS comes from the submit-order frame index
         // on the ideal 1/fps grid — never from the sensor timestamp. Sensor
         // jitter and AE exposure wander would otherwise bake uneven PTS
@@ -2717,7 +2771,7 @@ class EncodedVideoRecorder internal constructor(
         // RCD acceptance must retain real capture elapsed time. Missing frames
         // remain timestamp gaps, never compressed onto an ideal CFR timeline.
         // A dropped frame skips its grid slots, so the picture never runs ahead of the sound.
-        val frameSlot = nextGridIndex(gridIndex, ts - timeOriginNs, fps)
+        val frameSlot = if (warming) 0L else nextGridIndex(gridIndex, ts - timeOriginNs, fps)
         val cfrUs = if (validatePublicPhotoRcd) (ts - timeOriginNs) / 1000L else constantPtsUs(frameSlot, fps)
         val (levels, white) = blackWhite(c, result)
         // Same result feeds WB/CCM and shading, so the three never disagree.
@@ -2760,11 +2814,14 @@ class EncodedVideoRecorder internal constructor(
         // its copy+queue lands (~19ms of ~100ms slot slack, so this
         // never waits in practice). A timeout means the worker is
         // wedged — drop loudly rather than corrupt the slot.
+        val joinStartNs = SystemClock.elapsedRealtimeNanos()
         val joined = try {
             s.jobDone.await(2, TimeUnit.SECONDS)
         } catch (_: InterruptedException) {
             false
         }
+        val joinMs = (SystemClock.elapsedRealtimeNanos() - joinStartNs) / 1e6f
+        if (joinMs > 1f) { slotWaits++; slotWaitMs += joinMs; if (joinMs > slotWaitMsMax) slotWaitMsMax = joinMs }
         if (!joined) {
             Log.w(TAG, "slot $slotIndex copy stuck; dropping frame")
             frameErrors.incrementAndGet()
@@ -2839,9 +2896,9 @@ class EncodedVideoRecorder internal constructor(
         s.fd = fd
         if (photoRcdRenderer != null) photoRcdTrace?.record(3, ts, result.frameNumber, cfrUs)
         s.ptsUs = cfrUs
-        gridIndex = frameSlot
+        if (!warming) gridIndex = frameSlot
         frameCounter++
-        if (graded.incrementAndGet() == 1) {
+        if (!warming && graded.incrementAndGet() == 1) {
             EncodedVideoBreadcrumb.mark(appContext, "first-frame")
         }
         MemoryLeakDiagnostics.encodedVideoFrame()
@@ -2958,6 +3015,7 @@ class EncodedVideoRecorder internal constructor(
         // The meter undoes capture-side compensation, so the EV dial rides on top (as in photos).
         val step = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toDouble() ?: 0.0
         val bias = (manual.evIndex ?: 0) * step
+        var logReading = Double.NaN
         if (active && exact && state.meterDue(ts, videoLocks.lockExposure)) {
             val tuning = base.copy(biasEv = bias, maxLiftEv = minOf(base.maxLiftEv, VideoAutoBrightness.MAX_LIFT_EV))
             val reading = try {
@@ -3207,10 +3265,24 @@ class EncodedVideoRecorder internal constructor(
         return fd
     }
 
-    private fun monitorAllFramesProp(): Boolean = try {
-        Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
-            .invoke(null, "debug.rawlens.rec_monitor_all") == "1"
-    } catch (_: Throwable) { false }
+    private fun memoryInfo() = android.app.ActivityManager.MemoryInfo().also {
+        appContext.getSystemService(android.app.ActivityManager::class.java)?.getMemoryInfo(it)
+    }
+
+    /** Memory above the system's own low-memory line (0 when unknown). */
+    private fun spareMemoryBytes(): Long = try {
+        memoryInfo().let { (it.availMem - it.threshold).coerceAtLeast(0L) }
+    } catch (_: Exception) { 0L }
+
+    private fun isLowRam(): Boolean = try {
+        appContext.getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice ?: true
+    } catch (_: Exception) { true }
+
+    private fun debugProp(name: String): String? = try {
+        Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, name) as? String
+    } catch (_: Throwable) { null }
+
+    private fun monitorAllFramesProp(): Boolean = debugProp("debug.rawlens.rec_monitor_all") == "1"
 
     /**
      * Monitor preview for one graded frame (camera thread): a tiny
@@ -3225,7 +3297,8 @@ class EncodedVideoRecorder internal constructor(
         source: android.hardware.HardwareBuffer? = null, sourceStrides: IntArray? = null): Int {
         if (!previewEnabled || monitoringSuspended) return -1
         // Camera thread only: no sync needed on the tick.
-        if (monitorEveryOther && (monitorTick++ and 1L) != 0L) {
+        val showEvery = (if (monitorEveryOther) 2 else 1) * pressure.level.showEvery
+        if (showEvery > 1 && monitorTick++ % showEvery != 0L) {
             monitorThrottled.incrementAndGet()
             return -1
         }
@@ -4203,7 +4276,7 @@ class EncodedVideoRecorder internal constructor(
             muxerStarted = true
             Log.i(TAG, "muxer started: ${vf.getString(MediaFormat.KEY_MIME)} " +
                 "${vf.getInteger(MediaFormat.KEY_WIDTH)}x${vf.getInteger(MediaFormat.KEY_HEIGHT)}" +
-                (if (audioRequired) " +aac fmt=${audioFormat}" else ""))
+                (if (audioRequired) " +${if (uncompressedAudio) "pcm16" else "aac"} fmt=${audioFormat}" else ""))
         } catch (e: Exception) {
             Log.w(TAG, "muxer start failed: ${e.message}")
             failRecording(e)
@@ -4636,22 +4709,12 @@ class EncodedVideoRecorder internal constructor(
         private const val STAB_META_CAP = 1_000_000
         private val retainedWriterJobs = mutableListOf<CopyJob>()
 
-        /**
-         * Recorded backlog bound (frames): the callback collects what's
-         * waiting and records it in order, shedding oldest-first only
-         * beyond this. 6 absorbs ~200ms camera stalls (RT preemption,
-         * copy/GPU spikes — measured to 132ms) while the reader's 8
-         * slots leave headroom for stalls mid-catch-up.
-         */
-        private const val QUEUE_DEPTH = 6
         /** Trailing mux timestamps kept for the HUD rate: >3 s at 60 fps, >6 s at 30 fps. */
         private const val MUX_TIMES_CAP = 192
         /** Trailing window (ns) behind the HUD output-fps estimate. */
         private const val MUX_FPS_WINDOW_NS = 3_000_000_000L
-        private const val READER_IMAGES_BASE = 8
         /** APV sample buffers in flight: two copy workers + one at the muxer. */
         private const val APV_POOL_BUFFERS = 3
-        private const val READER_IMAGES_HIGH_RATE = 12
         /** Reader images never held for results: GPU copies in flight + backlog slack. */
         private const val READER_GPU_RESERVE = 4
 

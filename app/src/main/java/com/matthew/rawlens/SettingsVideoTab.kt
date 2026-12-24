@@ -407,6 +407,17 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
                 button.isChecked = lensPreferences().getBoolean(KEY_VIDEO_AUDIO, true)
             }
         })
+        content.addView(SettingsSwitch(this).apply {
+            text = "Uncompressed audio (PCM)"
+            setTextColor(getColor(R.color.text_primary))
+            isEnabled = !videoRecording
+            isChecked = lensPreferences().getBoolean(MainActivity.KEY_VIDEO_AUDIO_PCM, false)
+            setOnCheckedChangeListener { _, on ->
+                lensPreferences().edit().putBoolean(MainActivity.KEY_VIDEO_AUDIO_PCM, on).apply()
+                setStatus(if (on) "AUDIO • UNCOMPRESSED PCM — NEXT TAKE" else "AUDIO • AAC — NEXT TAKE")
+            }
+        })
+        content.addView(sectionDesc("Encoded video only. On: 48 kHz 16-bit stereo PCM in the MP4, no compression, for editing. Off (default): AAC, which social apps accept; some uploaders lose the sound of PCM files."))
         content.addView(sectionTitle("RAW Video"))
         content.addView(Button(this).apply {
             isEnabled = !videoRecording && videoRecorder == null && encodedVideoRecorder == null
@@ -484,6 +495,23 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
             }
         })
         content.addView(sectionDesc("Writes <take>.gcsv next to each .craw so Gyroflow can stabilize it directly. Gyro is always stored inside the .craw too, so the desktop decoder can rebuild the .gcsv later. On by default; N/A in Encoded Video."))
+        content.addView(sectionTitle("Notifications"))
+        content.addView(SettingsSwitch(this).apply {
+            text = "Do Not Disturb while recording"
+            setTextColor(getColor(R.color.text_primary))
+            isEnabled = !videoRecording
+            isChecked = RecordingQuiet.enabled(this@showVideoSettings)
+            setOnCheckedChangeListener { _, on ->
+                lensPreferences().edit().putBoolean(RecordingQuiet.KEY, on).apply()
+                if (on && !RecordingQuiet.granted(this@showVideoSettings)) {
+                    setStatus("ALLOW DO NOT DISTURB ACCESS FOR RAWLENS")
+                    try {
+                        startActivity(android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+                    } catch (_: Exception) { setStatus("DO NOT DISTURB SETTINGS UNAVAILABLE") }
+                } else setStatus(if (on) "DO NOT DISTURB IN TAKES" else "NOTIFICATIONS ON IN TAKES")
+            }
+        })
+        content.addView(sectionDesc("Notification banners use the GPU and can cost recorded frames. On: RawLens turns on its own Do Not Disturb rule at REC and ends it at stop; calls and alarms still come through, and your own Do Not Disturb settings stay as they are. Needs Do Not Disturb access for RawLens, which Android asks for once. RAW and Encoded Video."))
         content.addView(sectionTitle("Locks on record"))
         content.addView(SettingsSwitch(this).apply {
             text = "Lock exposure on record"

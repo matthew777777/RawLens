@@ -22,4 +22,5 @@
 #include "vf_vulkan_vf_mhc_stab.inc"  // Malvar-He-Cutler demosaic, fused MHC+grade, and the stabilization warp.
 #include "vf_vulkan_vf_stab_live.inc"  // Stabilization while recording: ring frame -> mesh warp -> encoder staging, picture tracker.
 
+#include "vf_vulkan_vf_record_prewarm.inc"  // Recorder device and pipelines built ahead of a take.
 #include "vf_vulkan_vf_record_cube_jni.inc"

@@ -13,6 +13,11 @@ import android.widget.TextView
 import java.util.Locale
 import java.util.concurrent.Executors
 
+/** Process-wide so a take's end is still delivered while its activity closes. */
+private val quietWorker = Executors.newSingleThreadExecutor { r ->
+    Thread(r, "RecordingQuiet").apply { isDaemon = true }
+}
+
 /** Activity-owned recording tools. All UI and focus requests run on the main thread. */
 internal class RecordingTools(private val activity: MainActivity) : AutoCloseable {
     private val health = RecordingHealth()
@@ -41,6 +46,9 @@ internal class RecordingTools(private val activity: MainActivity) : AutoCloseabl
         private set
     /** Free space at the destination, polled every 2 s while rolling (null until known). */
     val freeSpaceBytes: Long? get() = freeBytes
+    /** The same between takes (null when the recording drive cannot be read). */
+    var idleFreeBytes: Long? = null
+        private set
     /** Recording time left at the take's measured data rate (null until known). */
     var minutesLeft: Long? = null
         private set
@@ -53,6 +61,7 @@ internal class RecordingTools(private val activity: MainActivity) : AutoCloseabl
 
     fun bind() {
         bound = true
+        quiet { RecordingQuiet.end(it) } // a take killed mid-recording
         view(R.id.recordingSleepOverlay).setOnClickListener { wakePreview() }
         view(R.id.recordingPreviewSleep).setOnClickListener {
             if (activity.videoRecording) {
@@ -107,12 +116,20 @@ internal class RecordingTools(private val activity: MainActivity) : AutoCloseabl
         minutesLeft = null
         lastInteractionMs = now()
         lastStoragePollMs = 0L
+        quiet { RecordingQuiet.begin(it) }
+    }
+
+    /** Do Not Disturb changes in order, off the UI thread. */
+    private fun quiet(change: (Context) -> Unit) {
+        val app = activity.applicationContext
+        quietWorker.execute { change(app) }
     }
 
     fun stop() {
         generation++
         cancelFocusPull()
         wakePreview()
+        quiet { RecordingQuiet.end(it) }
     }
 
     fun onInteraction() {
@@ -124,7 +141,10 @@ internal class RecordingTools(private val activity: MainActivity) : AutoCloseabl
         if (!bound) return
         checkLens()
         refreshButtons()
-        if (!activity.videoRecording) return
+        if (!activity.videoRecording) {
+            if (activity.isVideoMode) pollIdleSpace()
+            return
+        }
         val delay = sleepDelay()
         if (!sleeping && delay > 0 && now() - lastInteractionMs >= delay * 1000L) setSleeping(true)
         if (!storagePending && now() - lastStoragePollMs >= 2_000) {
@@ -138,6 +158,20 @@ internal class RecordingTools(private val activity: MainActivity) : AutoCloseabl
                     storagePending = false
                     if (epoch == generation) freeBytes = available
                 }
+            }
+        }
+    }
+
+    /** Free space where the next take goes, read off the UI thread every 5 s. */
+    private fun pollIdleSpace() {
+        if (storagePending || (idleFreeBytes != null && now() - lastStoragePollMs < 5_000)) return
+        lastStoragePollMs = now()
+        storagePending = true
+        storageWorker.execute {
+            val available = runCatching { RecordingFolderAccess.freeBytes(activity) }.getOrNull()
+            activity.runOnUiThread {
+                storagePending = false
+                idleFreeBytes = available
             }
         }
     }
@@ -183,6 +217,7 @@ internal class RecordingTools(private val activity: MainActivity) : AutoCloseabl
             activity.setFocusPeakingVisible(false)
         }
         activity.syncScopeVisibility()
+        activity.refreshVideoHud()
         if (!value) lastInteractionMs = now()
         refreshButtons()
     }
@@ -285,7 +320,7 @@ internal class RecordingTools(private val activity: MainActivity) : AutoCloseabl
             contentDescription = "Focus pull duration $text. Tap to change duration and stop pull. Hold to clear marks."
         }
         text(R.id.recordingPreviewSleep).apply {
-            text = if (sleeping) "Wake preview" else "Preview sleep"
+            text = if (sleeping) "PREVIEW\nWAKE" else "PREVIEW\nSLEEP"
             contentDescription = if (sleeping) "Wake recording preview" else if (activity.videoRecording)
                 "Sleep recording preview now. Hold for sleep timer." else sleepSettingLabel()
         }

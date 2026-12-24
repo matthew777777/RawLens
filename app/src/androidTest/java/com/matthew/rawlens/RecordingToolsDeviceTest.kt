@@ -141,7 +141,7 @@ class RecordingToolsDeviceTest {
                     val tools = a.findViewById<View>(R.id.recordingToolsRow)
                     val rect = Rect()
                     assertFalse("Focus tools hidden until focus slider opens", tools.isShown)
-                    assertTrue(a.findViewById<TextView>(R.id.videoDebugOverlay).text.contains("HEALTH"))
+                    assertTrue("Video HUD hidden", a.findViewById<View>(R.id.videoHud).isShown)
                     report.appendLine("${if (encoded) "encoded" else "raw"} tools=$rect")
                 }
                 shot(if (encoded) "encoded-awake" else "raw-awake")
