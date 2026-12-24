@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Reference for eval_remosaic.py: the app's previous block-CFA remosaic (rawr, GPL-3.0). In place on u16.
-#include "../../../app/src/main/cpp/block_gain_flatten.h"
+#include "../../../app/src/main/cpp/common/block_gain_flatten.h"
 #include "../../../app/src/main/cpp/vivo_raw/CfaRemosaic.h"
 #include <cstdio>
 #include <cstdlib>

@@ -26,10 +26,10 @@
 #include <string>
 #include <vector>
 
-#include "color/UltraHdrParams.h"
-#include "encoding/jpeg/ParallelJpeg.h"
-#include "encoding/jpeg/UltraHdrMapFit.h"
-#include "gainmap/UltrahdrMux.h"
+#include "../color/UltraHdrParams.h"
+#include "jpeg/ParallelJpeg.h"
+#include "jpeg/UltraHdrMapFit.h"
+#include "../gainmap/UltrahdrMux.h"
 
 namespace {
 struct LockedBitmap {

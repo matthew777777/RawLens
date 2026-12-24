@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[3]
-source = (root / 'app/src/main/cpp/vf_vulkan_vf_viewfinder.inc').read_text()
+source = (root / 'app/src/main/cpp/viewfinder/vf_vulkan_vf_viewfinder.inc').read_text()
 start = source.index('extern "C" JNIEXPORT jint JNICALL\nJava_com_matthew_rawlens_VfVulkan_uploadLutNative(')
 end = source.index('\nextern "C"', start + 1)
 production = source[start:end]

@@ -12,7 +12,7 @@ string(APPEND CMAKE_C_FLAGS " ${RAWLENS_PREFIX_MAP}")
 string(APPEND CMAKE_CXX_FLAGS " ${RAWLENS_PREFIX_MAP}")
 string(APPEND CMAKE_ASM_FLAGS " ${RAWLENS_PREFIX_MAP}")
 
-add_library(rawLensLapis SHARED lapis_root_camera_jni.cpp)
+add_library(rawLensLapis SHARED lapis/lapis_root_camera_jni.cpp)
 target_compile_options(rawLensLapis PRIVATE -O3)
 target_link_options(rawLensLapis PRIVATE "-Wl,-z,max-page-size=16384")
 target_link_libraries(rawLensLapis PRIVATE log)
@@ -40,7 +40,7 @@ target_compile_options(rawLensFullSizeRaw PRIVATE -O3)
 target_link_libraries(rawLensFullSizeRaw PRIVATE nativewindow android log)
 target_link_options(rawLensFullSizeRaw PRIVATE "-Wl,-z,max-page-size=16384")
 
-add_library(rawLensFocusPeaking SHARED focus_peaking_jni.cpp monitor/overlays/cpu_reference.cpp)
+add_library(rawLensFocusPeaking SHARED meters/focus_peaking_jni.cpp monitor/overlays/cpu_reference.cpp)
 target_compile_features(rawLensFocusPeaking PRIVATE cxx_std_17)
 target_compile_options(rawLensFocusPeaking PRIVATE -O3 -fno-fast-math -ffp-contract=off)
 target_link_options(rawLensFocusPeaking PRIVATE "-Wl,-z,max-page-size=16384")
@@ -62,8 +62,8 @@ add_custom_command(OUTPUT "${AMAZE_GENERATED}"
     DEPENDS "${AMAZE_ROOT}/tools/demosaic/build_amaze_reference.py"
         "${AMAZE_ROOT}/references/RawTherapee/amaze_demosaic_RT.cc")
 add_library(rawTherapeeAmaze SHARED "${AMAZE_GENERATED}"
-    amaze_reference_api.cpp amaze_reference_jni.cpp)
-target_include_directories(rawTherapeeAmaze PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    amaze/amaze_reference_api.cpp amaze/amaze_reference_jni.cpp)
+target_include_directories(rawTherapeeAmaze PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/amaze")
 target_compile_options(rawTherapeeAmaze PRIVATE -O2 -ffp-contract=off -fno-fast-math)
 target_link_options(rawTherapeeAmaze PRIVATE "-Wl,-z,max-page-size=16384")
 
@@ -73,7 +73,7 @@ target_link_options(rawTherapeeAmaze PRIVATE "-Wl,-z,max-page-size=16384")
 # Populate its source tree during *configure* so jpeglib.h already exists when Android/NDK
 # generates dngCreator's compile rules, then build the library as an independent project.
 # This keeps libjpeg-turbo isolated while avoiding the race where ExternalProject downloads
-# jpeglib.h only after native_jpeg_encoder.cpp has already been scheduled for compilation.
+# jpeglib.h only after encoding/native_jpeg_encoder.cpp has already been scheduled for compilation.
 include(FetchContent)
 include(ExternalProject)
 set(LIBJPEG_TURBO_VERSION "3.2.0")
@@ -144,14 +144,14 @@ set_target_properties(jpeg_turbo_static PROPERTIES
 add_dependencies(jpeg_turbo_static libjpeg_turbo_external)
 
 # JPEG JNI keeps its existing library name; RAW DNG uses rawLensDng below.
-# ultra_hdr_writer.cpp is the RAWR-parity Ultra HDR file writer: dual
+# encoding/ultra_hdr_writer.cpp is the RAWR-parity Ultra HDR file writer: dual
 # libjpeg-turbo encode (SDR base + fitted gain map) + UltrahdrMux assembly
 # (MPF + GContainer XMP + hdrgm + ISO 21496-1). gainmap/UltrahdrMux.cpp is the
 # container mux (byte logic via RAWR from google/libultrahdr); color/ and
 # encoding/ headers are header-only (UltraHdrParams, UltraHdrMapFit).
 add_library(dngCreator SHARED
-    "${CMAKE_CURRENT_SOURCE_DIR}/native_jpeg_encoder.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/ultra_hdr_writer.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/encoding/native_jpeg_encoder.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/encoding/ultra_hdr_writer.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/gainmap/UltrahdrMux.cpp")
 add_dependencies(dngCreator libjpeg_turbo_external)
 target_include_directories(dngCreator PRIVATE
@@ -177,7 +177,7 @@ target_link_options(dngCreator PRIVATE "-Wl,-z,max-page-size=16384")
 # Without libjxl the jxlEncoder bridge still builds, but every encode call
 # returns a "not bundled" error string that NativeJxlEncoder surfaces as
 # an IOException (never a crash).
-add_library(jxlEncoder SHARED "${CMAKE_CURRENT_SOURCE_DIR}/native_jxl_encoder.cpp")
+add_library(jxlEncoder SHARED "${CMAKE_CURRENT_SOURCE_DIR}/encoding/native_jxl_encoder.cpp")
 target_link_libraries(jxlEncoder PRIVATE log)
 target_link_options(jxlEncoder PRIVATE "-Wl,-z,max-page-size=16384")
 option(RAWLENS_ENABLE_JXL "Bundle the libjxl JPEG XL encoder" ON)
@@ -303,7 +303,7 @@ target_link_options(rawLensRawDn PRIVATE "-Wl,-z,max-page-size=16384")
 # tools/video/apv-vk, referenced by path; SPIR-V in assets spirv/apv, built by
 # tools/video/apv-vk/build_app_spv.sh.
 set(APV_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/video/apv-vk")
-add_library(rawLensApv SHARED apv/apv_jni.cpp vulkan_pipeline_cache.cpp "${APV_DIR}/apv_encoder.cpp")
+add_library(rawLensApv SHARED apv/apv_jni.cpp common/vulkan_pipeline_cache.cpp "${APV_DIR}/apv_encoder.cpp")
 target_include_directories(rawLensApv PRIVATE "${APV_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_options(rawLensApv PRIVATE -O2 -Wall -Werror=return-type)
 target_link_libraries(rawLensApv PRIVATE ${RAWDN_VULKAN_LIB} ${RAWDN_LOG_LIB} ${RAWDN_ANDROID_LIB})
@@ -335,7 +335,7 @@ add_library(hdrplus SHARED
     "${CMAKE_CURRENT_SOURCE_DIR}/hdrplus/hdrplus_host.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/hdrplus/hdrplus_run.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/hdrplus/hdrplus_jni.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/vulkan_pipeline_cache.cpp")
+    "${CMAKE_CURRENT_SOURCE_DIR}/common/vulkan_pipeline_cache.cpp")
 target_include_directories(hdrplus PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/hdrplus"
     "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -362,11 +362,11 @@ target_link_libraries(tinydng_v3 PUBLIC z)
 target_compile_definitions(tinydng_v3 PRIVATE
     TINYDNG_NO_BASELINE_JPEG TINYDNG_NO_PSD TINYDNG_DISABLE_THREADS)
 # Camera package spoof: hidden-API exemption (PackageSpoof.kt).
-add_library(rawLensHiddenApi SHARED hidden_api_jni.cpp)
+add_library(rawLensHiddenApi SHARED common/hidden_api_jni.cpp)
 target_link_libraries(rawLensHiddenApi PRIVATE log)
 target_link_options(rawLensHiddenApi PRIVATE "-Wl,-z,max-page-size=16384")
 
-add_library(rawLensDng SHARED tinydng_jni.cpp dng_import/dng_import_jni.cpp)
+add_library(rawLensDng SHARED dng/tinydng_jni.cpp dng_import/dng_import_jni.cpp)
 target_link_libraries(rawLensDng PRIVATE tinydng_v3)
 target_link_options(rawLensDng PRIVATE "-Wl,-z,max-page-size=16384")
 # JXL-compressed DNG strips reuse the libjxl wired above for the still
@@ -400,23 +400,23 @@ endif()
 # Encoder and decoder are separate libraries: they are independent
 # implementations of the spec and share type names.
 set(CRAW_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/craw")
-include("${CMAKE_CURRENT_SOURCE_DIR}/craw_fd_writer.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/craw/craw_fd_writer.cmake")
 add_library(rawLensCraw SHARED
     ${CRAW_DIR}/encoder/src/AutoCodec.cpp
     ${CRAW_DIR}/encoder/src/Encoder.cpp
     ${CRAW_DIR}/encoder/src/Noise.cpp
     ${CRAW_DIR}/encoder/src/Dense.cpp
     ${CMAKE_CURRENT_BINARY_DIR}/craw-fd/src/Writer.cpp
-    craw_payload_jni.cpp
-    craw_preview_jni.cpp
-    craw_writer_jni.cpp)
+    craw/craw_payload_jni.cpp
+    craw/craw_preview_jni.cpp
+    craw/craw_writer_jni.cpp)
 target_include_directories(rawLensCraw PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/craw-fd/include"
     "${CRAW_DIR}/encoder/include" "${CRAW_DIR}/encoder/src")
 add_library(rawLensCrawReader SHARED
     ${CRAW_DIR}/decoder/src/Decoder.cpp
     ${CRAW_DIR}/decoder/src/Dense.cpp
     ${CRAW_DIR}/decoder/src/Reader.cpp
-    craw_reader_jni.cpp)
+    craw/craw_reader_jni.cpp)
 target_include_directories(rawLensCrawReader PRIVATE "${CRAW_DIR}/decoder/include")
 # As upstream: no fused multiply-add in the weight fit, so every build writes the same bytes.
 set_source_files_properties(${CRAW_DIR}/encoder/src/Dense.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
@@ -455,14 +455,14 @@ if(NOT EXISTS "${BGU_LOOK_LIB}")
 endif()
 add_library(halide_bgu_look STATIC IMPORTED GLOBAL)
 set_target_properties(halide_bgu_look PROPERTIES IMPORTED_LOCATION "${BGU_LOOK_LIB}")
-add_library(rawLensBgu SHARED halide_bgu_jni.cpp halide_bgu_fit_jni.cpp halide_bgu_look_jni.cpp)
+add_library(rawLensBgu SHARED bgu/halide_bgu_jni.cpp bgu/halide_bgu_fit_jni.cpp bgu/halide_bgu_look_jni.cpp)
 target_include_directories(rawLensBgu PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(rawLensBgu PRIVATE halide_bgu_spike halide_bgu_fit halide_bgu_look log)
 target_link_options(rawLensBgu PRIVATE "-Wl,-z,max-page-size=16384")
 else()
 # Source-only builds: same rawLensBgu JNI surface on the portable C++
 # filters (bgu_cpu.cpp, Halide parity: tools/gpu/halide/check_bgu_cpu.sh).
-add_library(rawLensBgu SHARED bgu_cpu_jni.cpp bgu_cpu.cpp)
+add_library(rawLensBgu SHARED bgu/bgu_cpu_jni.cpp bgu/bgu_cpu.cpp)
 target_include_directories(rawLensBgu PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_options(rawLensBgu PRIVATE -O3)
 target_link_libraries(rawLensBgu PRIVATE log)
@@ -480,7 +480,7 @@ if(NOT EXISTS "${METER_FILTER_LIB}")
 endif()
 add_library(halide_hdrplus_meter STATIC IMPORTED GLOBAL)
 set_target_properties(halide_hdrplus_meter PROPERTIES IMPORTED_LOCATION "${METER_FILTER_LIB}")
-add_library(rawLensHdrMeter SHARED halide_meter_jni.cpp)
+add_library(rawLensHdrMeter SHARED meters/halide_meter_jni.cpp)
 target_include_directories(rawLensHdrMeter PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(rawLensHdrMeter PRIVATE halide_hdrplus_meter log)
 target_link_options(rawLensHdrMeter PRIVATE "-Wl,-z,max-page-size=16384")
@@ -498,7 +498,7 @@ if(NOT EXISTS "${SCOPE_FILTER_LIB}")
 endif()
 add_library(halide_scope_meter STATIC IMPORTED GLOBAL)
 set_target_properties(halide_scope_meter PROPERTIES IMPORTED_LOCATION "${SCOPE_FILTER_LIB}")
-add_library(rawLensScopeMeter SHARED halide_scope_jni.cpp)
+add_library(rawLensScopeMeter SHARED meters/halide_scope_jni.cpp)
 target_include_directories(rawLensScopeMeter PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(rawLensScopeMeter PRIVATE halide_scope_meter log)
 target_link_options(rawLensScopeMeter PRIVATE "-Wl,-z,max-page-size=16384")
@@ -509,10 +509,10 @@ endif()
 # Zero-copy viewfinder: EGL import bridge, the Vulkan superpixel compute
 # module (import HAL RAW -> RGBA8 superpixel export buffer), and the NEON CPU
 # fallback sampler (fast native replacement for the old Kotlin copy).
-add_library(rawLensVfEgl SHARED vf_egl_jni.cpp vf_vulkan_vf.cpp vf_cpu_neon.cpp vulkan_pipeline_cache.cpp bgu_slice_cpu.cpp)
-# NOTE: dual_raw_vulkan.cpp textually includes vf_vulkan_vf.cpp, so it
+add_library(rawLensVfEgl SHARED viewfinder/vf_egl_jni.cpp viewfinder/vf_vulkan_vf.cpp viewfinder/vf_cpu_neon.cpp common/vulkan_pipeline_cache.cpp bgu/bgu_slice_cpu.cpp)
+# NOTE: viewfinder/dual_raw_vulkan.cpp textually includes vf_vulkan_vf.cpp, so it
 # needs every translation unit the viewfinder module uses.
-add_library(rawLensDualRaw SHARED dual_raw_vulkan.cpp vulkan_pipeline_cache.cpp)
+add_library(rawLensDualRaw SHARED viewfinder/dual_raw_vulkan.cpp common/vulkan_pipeline_cache.cpp)
 target_link_libraries(rawLensDualRaw PRIVATE android log vulkan)
 target_link_options(rawLensDualRaw PRIVATE "-Wl,-z,max-page-size=16384")
 target_link_libraries(rawLensVfEgl PRIVATE EGL GLESv2 android log vulkan)

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Parity: portable C++ BGU filters (app/src/main/cpp/bgu_cpu.cpp) vs the
+// Parity: portable C++ BGU filters (app/src/main/cpp/bgu/bgu_cpu.cpp) vs the
 // Halide AOT host builds of bgu_spike_downsample, bgu_look and bgu_fit.
 // Build + run: tools/gpu/halide/check_bgu_cpu.sh. Exits non-zero on mismatch.
 #include <chrono>

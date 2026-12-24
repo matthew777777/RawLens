@@ -23,12 +23,12 @@ Java_com_matthew_rawlens_LapisRootCameraNative_activeSensorFormat(JNIEnv* env, j
 
 #include <chrono>
 
-#include "hexa/rawr_reduced.h"
-#include "hgfu/hgfu.h"
-#include "block_gain_flatten.h"
+#include "../hexa/rawr_reduced.h"
+#include "../hgfu/hgfu.h"
+#include "../common/block_gain_flatten.h"
 #include <android/log.h>
 #include <array>
-#include "hexa/third_party/rawr/CfaRemosaic.h"
+#include "../hexa/third_party/rawr/CfaRemosaic.h"
 #include <vector>
 #include <exception>
 
@@ -85,7 +85,7 @@ Java_com_matthew_rawlens_LapisRootCameraNative_hexaReduced(JNIEnv* env, jclass, 
 #include <cmath>
 #include <android/log.h>
 
-#include "block_gain_flatten.h"
+#include "../common/block_gain_flatten.h"
 
 namespace {
 // S5KHPE 4x4 sub-pixel pattern (canvas texture at 2x/4x): see block_gain_flatten.h.

@@ -16,8 +16,8 @@ for name in bgu_spike_downsample bgu_fit bgu_look; do
     [ "$name" = bgu_spike_downsample ] && rt=
     "$WORK/gen-$name" -g "$name" -o "$WORK/host" -e static_library,h "target=host$rt"
 done
-c++ -std=c++17 -O2 -I "$HALIDE/include" -I "$WORK/host" -I "$ROOT/app/src/main/cpp" \
-    "$ROOT/tools/gpu/halide/bgu_cpu_parity.cpp" "$ROOT/app/src/main/cpp/bgu_cpu.cpp" \
+c++ -std=c++17 -O2 -I "$HALIDE/include" -I "$WORK/host" -I "$ROOT/app/src/main/cpp/bgu" \
+    "$ROOT/tools/gpu/halide/bgu_cpu_parity.cpp" "$ROOT/app/src/main/cpp/bgu/bgu_cpu.cpp" \
     "$WORK/host/bgu_spike_downsample.a" "$WORK/host/bgu_fit.a" "$WORK/host/bgu_look.a" \
     -lpthread -ldl -o "$WORK/bgu_cpu_parity"
 "$WORK/bgu_cpu_parity"

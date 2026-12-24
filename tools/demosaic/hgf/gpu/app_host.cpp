@@ -2,7 +2,7 @@
 // Host / adb test of the app engine: app_host IN.u16 W H BLOCK ORDER BLACK WHITE HALF OUT.u16 [REPEATS]. Output on the source code scale.
 // NO_GAIN=1, NO_VIEWS=1 switch those corrections off; NOISE_SCALE=2: stronger noise removal. RGB_OUT=file: also the one-step RGB (11/11/10-bit sqrt words, hgfu.h).
 #include "../../../../app/src/main/cpp/hgfu/hgfu.h"
-#include "../../../../app/src/main/cpp/block_gain_flatten.h"
+#include "../../../../app/src/main/cpp/common/block_gain_flatten.h"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>

@@ -10,7 +10,7 @@ import java.nio.ByteBuffer
  *
  * The old Kotlin sampler is gone: per-sample `ByteBuffer.getShort` bounds
  * checks cost ~100+ ms per frame. This path runs in
- * `app/src/main/cpp/vf_cpu_neon.cpp` (scalar integer core, threaded row
+ * `app/src/main/cpp/viewfinder/vf_cpu_neon.cpp` (scalar integer core, threaded row
  * bands, no allocation and no per-sample checks) — single-digit milliseconds
  * for a 1080px frame.
  *

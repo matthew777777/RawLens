@@ -16,7 +16,7 @@
 #include <android/log.h>
 
 #include "CfaRemosaic.h"
-#include "../block_gain_flatten.h"
+#include "../common/block_gain_flatten.h"
 #include "../hgfu/hgfu.h"
 
 namespace {

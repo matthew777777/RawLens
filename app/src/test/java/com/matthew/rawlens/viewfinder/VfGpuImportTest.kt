@@ -307,7 +307,7 @@ class VfGpuImportTest {
         val raw = slots.findAll(VfGpuImport.gpuFragmentShader(fromBuffer = true)).map { it.groupValues[1].toInt() }.toList()
         assertEquals(setOf(0, 1, 2, 3, 4), ltm)
         assertEquals(listOf(VfEglImport.RAW_BINDING), raw)
-        assertTrue(java.io.File("src/main/cpp/vf_egl_jni.cpp").readText().contains("RAW_BINDING = ${VfEglImport.RAW_BINDING};"))
+        assertTrue(java.io.File("src/main/cpp/viewfinder/vf_egl_jni.cpp").readText().contains("RAW_BINDING = ${VfEglImport.RAW_BINDING};"))
         assertTrue(VfEglImport.RAW_BINDING !in ltm)
     }
 

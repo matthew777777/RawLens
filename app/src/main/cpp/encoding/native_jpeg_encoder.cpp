@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-#include "encoding/jpeg/ParallelJpeg.h"
+#include "jpeg/ParallelJpeg.h"
 
 namespace {
 jstring error(JNIEnv* env, const std::string& text) { return env->NewStringUTF(text.c_str()); }
