@@ -6,33 +6,6 @@ package com.matthew.rawlens
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/** Densely packed Bayer formats advertised by Camera2. */
-enum class PackedRawFormat(val bitsPerPixel: Int) {
-    RAW10(10),
-    RAW12(12),
-    RAW14(14);
-
-    /** Packed data bytes per row, excluding padding. */
-    fun packedRowBytes(width: Int): Int = width * bitsPerPixel / 8
-
-    /** Camera2 stream value for session configuration. */
-    fun toImageFormat(): Int = when (this) {
-        RAW10 -> android.graphics.ImageFormat.RAW10
-        RAW12 -> android.graphics.ImageFormat.RAW12
-        RAW14 -> IMAGE_FORMAT_RAW14
-    }
-
-    companion object {
-        /** Known packed formats by Camera2 stream value; null covers `RAW_SENSOR` and anything refused. */
-        fun ofInt(format: Int): PackedRawFormat? = when (format) {
-            android.graphics.ImageFormat.RAW10 -> RAW10
-            android.graphics.ImageFormat.RAW12 -> RAW12
-            IMAGE_FORMAT_RAW14 -> RAW14
-            else -> null
-        }
-    }
-}
-
 /**
  * Candidate layouts for comparing vendor RAW14 output with a RAW_SENSOR reference.
  * Bytes 0..3 of each 7-byte group hold the top 8 bits of P0..P3 (per the
@@ -194,31 +167,34 @@ object RawPackedUnpacker {
          * unpack per cache miss, and concurrent readers are safe (absolute gets only).
          */
         fun pointCodeAt(x: Int, y: Int): Int {
-            val row = origin + y * rowStrideBytes
-            return when (format) {
-                PackedRawFormat.RAW10 -> {
-                    val base = row + (x ushr 2) * 5
-                    val i = x and 3
-                    ((input.get(base + i).toInt() and 0xff) shl 2) or
-                        (((input.get(base + 4).toInt() and 0xff) ushr (2 * i)) and 0x03)
-                }
-                PackedRawFormat.RAW12 -> {
-                    val base = row + (x ushr 1) * 3
-                    val i = x and 1
-                    ((input.get(base + i).toInt() and 0xff) shl 4) or
-                        (((input.get(base + 2).toInt() and 0xff) ushr (4 * i)) and 0x0f)
-                }
-                PackedRawFormat.RAW14 -> {
-                    val base = row + (x ushr 2) * 7
-                    val i = x and 3
-                    val low = (input.get(base + 4).toInt() and 0xff) or
-                        ((input.get(base + 5).toInt() and 0xff) shl 8) or
-                        ((input.get(base + 6).toInt() and 0xff) shl 16)
-                    ((input.get(base + i).toInt() and 0xff) shl 6) or ((low ushr (6 * i)) and 0x3f)
-                }
-            }
+            return pointCode(input, origin + y * rowStrideBytes, x, format)
         }
     }
+
+    /** Native code of sample [x] in the packed row starting at byte [row]; absolute gets only. */
+    internal fun pointCode(input: ByteBuffer, row: Int, x: Int, format: PackedRawFormat): Int =
+        when (format) {
+            PackedRawFormat.RAW10 -> {
+                val base = row + (x ushr 2) * 5
+                val i = x and 3
+                ((input.get(base + i).toInt() and 0xff) shl 2) or
+                    (((input.get(base + 4).toInt() and 0xff) ushr (2 * i)) and 0x03)
+            }
+            PackedRawFormat.RAW12 -> {
+                val base = row + (x ushr 1) * 3
+                val i = x and 1
+                ((input.get(base + i).toInt() and 0xff) shl 4) or
+                    (((input.get(base + 2).toInt() and 0xff) ushr (4 * i)) and 0x0f)
+            }
+            PackedRawFormat.RAW14 -> {
+                val base = row + (x ushr 2) * 7
+                val i = x and 3
+                val low = (input.get(base + 4).toInt() and 0xff) or
+                    ((input.get(base + 5).toInt() and 0xff) shl 8) or
+                    ((input.get(base + 6).toInt() and 0xff) shl 16)
+                ((input.get(base + i).toInt() and 0xff) shl 6) or ((low ushr (6 * i)) and 0x3f)
+            }
+        }
 
     private fun decodeRow(
         input: ByteBuffer,
