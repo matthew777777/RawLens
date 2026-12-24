@@ -35,9 +35,10 @@ internal object VfVideoGrade {
         if (f16Math) "shaders/vf/vf_mhcyuv_f16.spv" else "shaders/vf/vf_mhcyuv.spv"
 
     /**
-     * Pack grade params. C++ reads dims[2] + up to 18 floats
-     * (gains[4], ccm row-major[9], exposure, bypass01, contrast,
-     * brilliance, vibrance, outMode). Slot 15 carries [brilliance]; [contrast] is unused. [saturation] is
+     * Pack grade params. C++ reads dims[2] + up to 20 floats
+     * (gains[4], ccm row-major[9], exposure, bypass01, shadows,
+     * vibrance, outMode, highlights, contrast). Slots 15, 18 and 19 are the tone
+     * curve of [VideoToneCurve] ([brilliance] folded with [tone]). [saturation] is
      * folded into the CCM rows here (exact: a linear blend about BT.709 luma
      * on the developed linear-sRGB value); slot 16 carries [vibrance], which
      * the record shaders apply per pixel (0 = neutral). Slot 17 is
@@ -55,16 +56,19 @@ internal object VfVideoGrade {
         profile: EncodedVideoProfile = EncodedVideoProfile.BT709,
         vibrance: Float = DEFAULT_VIBRANCE,
         brilliance: Float = DEFAULT_BRILLIANCE,
+        tone: VideoTone = VideoTone(),
     ): Pair<IntArray, FloatArray> {
         require(dims.size == 2 && gains.size == 4 && ccm.size == 9)
         val iparams = intArrayOf(dims[0], dims[1])
-        val fparams = FloatArray(18)
+        val fparams = FloatArray(20)
         gains.copyInto(fparams, 0)
         saturateCcm(ccm, saturation).copyInto(fparams, 4)
         fparams[13] = exposureEv
         fparams[14] = if (bypass) 1f else 0f
-        // Slot 15 (old reserved contrast, never read) now carries brilliance.
-        fparams[15] = brilliance
+        val curve = VideoToneCurve.coefficients(brilliance, tone)
+        fparams[15] = curve[0]
+        fparams[18] = curve[1]
+        fparams[19] = curve[2]
         fparams[16] = vibrance
         fparams[17] = profile.wireId.toFloat()
         return iparams to fparams
@@ -467,8 +471,8 @@ internal object VfVideoGrade {
     external fun setDualGreenNative(on: Boolean): Int
 
     /**
-     * DualGreen colour-moire guard on/off for following fused submits
-     * (Encoded Video setting, default on). Off skips the guard area pass.
+     * DualGreen false-colour guard on/off for following fused submits
+     * (Encoded Video setting, default on).
      */
     external fun setDualGreenGuardNative(on: Boolean)
 

@@ -2791,7 +2791,7 @@ class MainActivity : Activity() {
         val recordLocks = videoRecordLocks()
         val profile = encodedVideoProfile()
         val lutLibrary = EncodedVideoLutLibrary(this)
-        val bakedLut = if (profile == EncodedVideoProfile.SLOG3 && lutLibrary.bakeIntoRecording) {
+        val bakedLut = if (profile == EncodedVideoProfile.SLOG3 && lutLibrary.bakes) {
             try {
                 requireNotNull(lutLibrary.load()) { "Select an imported cube for recording" }
             } catch (failure: Exception) {
@@ -2848,6 +2848,7 @@ class MainActivity : Activity() {
             saturation = encodedVideoSaturationPref()
             vibrance = encodedVideoVibrancePref()
             brilliance = encodedVideoBrilliancePref()
+            tone = VideoLook.loadTone(lensPreferences())
             orientationHintDegrees = runCatching {
                 // Lens rows can be "logical/physical" identities that Camera2 itself cannot look up.
                 val chars = requireNotNull(resolveVideoCameraRoute(manager, cameraId)) {
@@ -3535,7 +3536,7 @@ class MainActivity : Activity() {
 
     internal fun encodedVideoOutputProfileLabel(): String {
         val profile = encodedVideoProfile()
-        return if (profile == EncodedVideoProfile.SLOG3 && EncodedVideoLutLibrary(this).bakeIntoRecording)
+        return if (profile == EncodedVideoProfile.SLOG3 && EncodedVideoLutLibrary(this).bakes)
             "LUT709" else profile.hudLabel
     }
 
@@ -4225,6 +4226,8 @@ class MainActivity : Activity() {
 
     internal fun refreshCaptureFormatControl() {
         refreshFormatTile()
+        lookPanel?.onAvailabilityChanged()
+        refreshVideoLook()
         // Same authority rule as the info labels: in VIDEO mode the badge
         // follows the video format regardless of stills state updates.
         if (isVideoMode) {

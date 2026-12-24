@@ -323,11 +323,29 @@ void destroyFused(Context* ctx) {
     }
     if(ctx->fusedGreenPipeline!=VK_NULL_HANDLE) vkDestroyPipeline(ctx->device,ctx->fusedGreenPipeline,nullptr);
     ctx->fusedGreenPipeline=VK_NULL_HANDLE;
-    for (VkPipeline* p : {&ctx->dgGreenPipes[0], &ctx->dgGreenPipes[1], &ctx->dgGreenPipes[2], &ctx->dgMoirePipe, &ctx->dgFusedPipeline,
-                          &ctx->dgFusedPathPipelines[0], &ctx->dgFusedPathPipelines[1], &ctx->dgFusedPathPipelines[2]}) {
+    if (ctx->dgGreenModule != VK_NULL_HANDLE) vkDestroyShaderModule(ctx->device, ctx->dgGreenModule, nullptr);
+    ctx->dgGreenModule = VK_NULL_HANDLE;
+    for (int i = 0; i < 8; ++i) {
+        VkPipeline& p = ctx->dgGreenFixed[i / 4][i % 4];
+        if (p != VK_NULL_HANDLE) vkDestroyPipeline(ctx->device, p, nullptr);
+        p = VK_NULL_HANDLE;
+        ctx->dgGreenFixedTried[i / 4][i % 4] = false;
+    }
+    if (ctx->dgFusedModule != VK_NULL_HANDLE) vkDestroyShaderModule(ctx->device, ctx->dgFusedModule, nullptr);
+    ctx->dgFusedModule = VK_NULL_HANDLE;
+    for (int i = 0; i < 32; ++i) {
+        VkPipeline& p = ctx->dgFusedFixed[i / 16][i / 4 % 4][i % 4];
+        if (p != VK_NULL_HANDLE) vkDestroyPipeline(ctx->device, p, nullptr);
+        p = VK_NULL_HANDLE;
+        ctx->dgFusedFixedTried[i / 16][i / 4 % 4][i % 4] = false;
+    }
+    for (VkPipeline* p : {&ctx->dgGreenPipes[0], &ctx->dgGreenPipes[1], &ctx->dgGreenPipes[2], &ctx->dgFusedPipeline,
+                          &ctx->dgFusedScaled[0][0], &ctx->dgFusedScaled[0][1], &ctx->dgFusedScaled[0][2], &ctx->dgFusedScaled[0][3],
+                          &ctx->dgFusedScaled[1][0], &ctx->dgFusedScaled[1][1], &ctx->dgFusedScaled[1][2], &ctx->dgFusedScaled[1][3]}) {
         if (*p != VK_NULL_HANDLE) vkDestroyPipeline(ctx->device, *p, nullptr);
         *p = VK_NULL_HANDLE;
     }
+    for (auto& row : ctx->dgFusedScaledTried) for (bool& t : row) t = false;
     ctx->dgReady = false; ctx->dgLogged = -1;
     if (ctx->fusedPipeline != VK_NULL_HANDLE) vkDestroyPipeline(ctx->device, ctx->fusedPipeline, nullptr);
     if (ctx->fusedQueries != VK_NULL_HANDLE) vkDestroyQueryPool(ctx->device, ctx->fusedQueries, nullptr);
@@ -351,6 +369,7 @@ void destroyFused(Context* ctx) {
 }
 
 void destroyStab(Context* ctx);
+void destroyStabLive(Context* ctx);
 void destroyGrade(Context* ctx) {
     VkCommandBuffer twins[21] = {
         ctx->twinComputeCmd[0], ctx->twinComputeCmd[1], ctx->twinComputeCmd[2],
@@ -541,6 +560,7 @@ void destroyGrade(Context* ctx) {
     ctx->gradePool = VK_NULL_HANDLE;
     ctx->gradeSet = VK_NULL_HANDLE;
     destroyStab(ctx);
+    destroyStabLive(ctx);
 }
 
 // Post-record stab warp teardown (null-safe): fence, command buffer,

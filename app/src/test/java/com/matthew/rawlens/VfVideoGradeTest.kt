@@ -15,13 +15,13 @@ class VfVideoGradeTest {
             VfVideoGrade.IDENTITY_CCM,
             0f, false
         )
-        // C++ reads dims[2] + 18 floats (gains[4], ccm row-major[9],
-        // exposure, bypass, contrast, saturation, outMode); neutral knobs
+        // C++ reads dims[2] + 20 floats (gains[4], ccm row-major[9],
+        // exposure, bypass, shadows, vibrance, outMode, highlights, contrast); neutral knobs
         // and BT709 when omitted.
         assertEquals(2, ip.size)
         assertEquals(960, ip[0])
         assertEquals(540, ip[1])
-        assertEquals(18, fp.size)
+        assertEquals(20, fp.size)
         assertEquals(1.9f, fp[0], 0f)
         assertEquals(1f, fp[4], 0f) // ccm[0]
         assertEquals(0f, fp[5], 0f) // ccm[1]
