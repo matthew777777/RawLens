@@ -1,6 +1,6 @@
 #version 450
 // SPDX-License-Identifier: Apache-2.0
-// APV 422-10 pass 1: forward 8x8 integer DCT (partial butterfly) + dead-zone
+// APV 422-10 pass 1 of the two-pass encoder (pass 2: encode.comp -DLEVELS_IN): forward 8x8 integer DCT (partial butterfly) + dead-zone
 // quantiser. 4 threads per block, 16 blocks per 64-thread workgroup:
 // thread t transforms rows 2t, 2t+1, then frequency columns 2t, 2t+1.
 // Input: 16-bit samples, 2 per uint, plane layout.
@@ -14,8 +14,8 @@
 layout(local_size_x = 64) in;
 
 layout(std430, binding = 0) readonly buffer Src { uvec4 src4[]; };
-layout(std430, binding = 1) writeonly buffer Lvl { uvec4 lvl4[]; };
-layout(std430, binding = 3) readonly buffer JobBase { uint jobBase[]; };
+layout(std430, binding = 4) writeonly buffer Lvl { uvec4 lvl4[]; };
+layout(std430, binding = 3) readonly buffer JobBase { uint tables[32]; uint jobBase[]; };
 layout(std430, binding = 7) writeonly buffer Mask { uvec2 mask[]; };
 
 layout(push_constant) uniform PC {

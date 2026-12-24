@@ -1,0 +1,392 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// APV 422-10 single-pass encoder: pixels in, finished bits out. One workgroup
+// codes one (tile, component) job in chunks of CH blocks, one thread per
+// block. Coefficients never leave shared memory: the older dct_quant +
+// entropy pair wrote 128 B per block to RAM and read them back (~66 MB per 4K
+// frame, the real cost on phones), this one only reads the source and writes
+// the bitstream.
+//
+// Per chunk:
+//   1. 8x8 DCT + dead-zone quantiser -> levels in shared memory, AC mask in
+//      registers. Float arithmetic, but exact: every intermediate is an
+//      integer below 2^24 (10-bit samples, 10-bit quantiser scale), so the
+//      result equals the integer CPU reference (apv_ref.h) on any GPU.
+//   2. one walk over the nonzero levels codes the block (RFC 9924 sec
+//      5.3.14-5.3.16, 7.1) into a staging area, at bit 0. Its contexts come
+//      from the neighbours: PrevDC / PrevDcDiff from blocks i-1, i-2;
+//      Prev1stAcLevel from the nearest earlier block that has an AC level.
+//   3. sum of the lengths -> bit offsets; every thread shifts its words into
+//      the job's own slot of the output (slotWords per block, at jobBase[j] *
+//      slotWords). A word shared by several blocks is written once, by the
+//      block that completes it: it collects the earlier blocks' last bits
+//      from sTail. So no atomics, no clearing.
+// Barriers were the largest cost on Mali (~0.5 ms per 4K frame for each one
+// in the chunk loop), so there are only two per chunk: values that cross
+// chunks sit in slots that alternate, and every thread sums the lengths
+// itself (all threads read the same words: cheap) instead of a log scan.
+// The host writes the tile headers and gathers the slots. jobs[j].x = job
+// bits; more than the slot = overflow (host grows the slots and repeats).
+// No subgroup operations (they miscounted on Adreno 750).
+#ifndef CH
+#define CH 32
+#endif
+#ifndef SW
+// Staging words per block in shared memory, and in all: enough for the longest
+// possible block (64 levels of at most 14 bits: <= 31 bits + sign + 1 bit run
+// each = 66 words). Few blocks need more than SW: the rest goes to a side
+// buffer, because shared memory per thread is expensive on Mali (72 words
+// here doubled the frame time).
+#define SW 16
+#endif
+#define MAXW 72
+layout(local_size_x = CH) in;
+
+layout(std430, binding = 0) readonly buffer Src { uvec4 src4[]; };
+layout(std430, binding = 1) buffer Side { uint side[]; };                // [job][word - SW][block of the chunk]
+layout(std430, binding = 2) buffer Out { uint outw[]; };
+layout(std430, binding = 3) readonly buffer JobBase {
+    uint scan[16];    // scan position -> raster y * 8 + x, four per word. Not a
+                      // const array: Mali copies those to every thread's stack.
+    uvec4 colPos[4];  // columns 2q, 2q + 1: scan positions, one byte each,
+                      // row r column c at byte r * 2 + c
+    uint jobBase[];   // numJobs + 1
+};
+#ifdef LEVELS_IN
+// Two-pass build: dct_quant.comp has already written the levels and masks.
+// While other GPU work runs beside the encoder (a recording: demosaic,
+// preview) this is the cheaper shape on Mali: a third of the shared memory,
+// no stack, and the DCT runs with all threads (see README).
+layout(std430, binding = 4) readonly buffer Lvl { uint lvl[]; };     // 32 per block: x * 4 + (y >> 1)
+layout(std430, binding = 7) readonly buffer Mask { uvec2 mask[]; };
+#endif
+layout(std430, binding = 5) writeonly buffer Jobs { uvec2 jobs[]; };      // bits, unused
+
+layout(push_constant) uniform PC {
+    float qs, qoff, qinv;       // level = floor((|c| * qs + qoff) * qinv)
+    uint cols, tw, th, wMbs;    // tile grid (macroblocks)
+    uint yStride4, cStride4;    // plane strides in uvec4 (8 samples)
+    uint cbOff4, crOff4;        // plane starts (P010/P210: both = the UV plane)
+    uint frameH;                // P010/P210: rows past it repeat the last row
+    uint slotWords;             // output words per block (the job's slot = blocks * this)
+} pc;
+
+const uint N = uint(CH);
+// Interleaved by block ([place][block], [word][block]): threads of one
+// subgroup then share cache lines instead of touching one line each.
+#ifdef LEVELS_IN
+uint gBlk;                      // this thread's block in Lvl / Mask
+#else
+shared uvec2 sL[16 * CH];       // levels: [row pair * 4 + column pair], int16 (y, y+1)
+#define LV(k, t) sL[(k) * N + (t)]
+#endif
+shared uint sC[SW * CH];        // coded bits, MSB first, from bit 0
+shared int sDc[CH];             // DCs
+shared uint sF[CH];             // first AC |level| (0 = none)
+shared uint sLen[CH];           // coded bits per block
+shared uint sTail[CH];          // last 32 coded bits, right-aligned
+// carried from chunk k - 1 to chunk k, slot k & 1
+shared ivec2 sKeepDc[2];        // DC of blocks i-1, i-2
+shared uint sKeepF[2];          // nearest first AC |level|
+shared uint sKeepW[2];          // bits of the unfinished word, right-aligned
+
+#ifndef LEVELS_IN
+// ---- transform -----------------------------------------------------------
+
+// 8-point forward DCT with the RFC 9924 basis, in place, two lanes at once.
+// Two lanes, not four: the whole block state then stays in registers (four
+// lanes spilled ~300 B per thread to the stack on Mali).
+void dct8(inout vec2 s0, inout vec2 s1, inout vec2 s2, inout vec2 s3,
+          inout vec2 s4, inout vec2 s5, inout vec2 s6, inout vec2 s7) {
+    vec2 o0 = s0 - s7, o1 = s1 - s6, o2 = s2 - s5, o3 = s3 - s4;
+    vec2 e0 = s0 + s7, e1 = s1 + s6, e2 = s2 + s5, e3 = s3 + s4;
+    s1 = 89.0 * o0 + 75.0 * o1 + 50.0 * o2 + 18.0 * o3;
+    s3 = 75.0 * o0 - 18.0 * o1 - 89.0 * o2 - 50.0 * o3;
+    s5 = 50.0 * o0 - 89.0 * o1 + 18.0 * o2 + 75.0 * o3;
+    s7 = 18.0 * o0 - 50.0 * o1 + 75.0 * o2 - 89.0 * o3;
+    vec2 a = e0 + e3, b = e1 + e2, c = e0 - e3, d = e1 - e2;
+    s0 = 64.0 * (a + b);
+    s4 = 64.0 * (a - b);
+    s2 = 84.0 * c + 35.0 * d;
+    s6 = 35.0 * c - 84.0 * d;
+}
+
+// One row of 8 samples as (even, odd) halves, 10 bits each.
+void fetchRow(uint comp, uint x8, uint y, out uvec4 a, out uvec4 b) {
+#ifdef INPUT_P010
+    y = min(y, pc.frameH - 1u);
+    if (comp == 0u) {
+        uvec4 w = src4[y * pc.yStride4 + x8];
+        a = (w >> 6) & 0x3FFu; b = w >> 22;
+        return;
+    }
+#ifndef INPUT_P210
+    y >>= 1;  // 4:2:0 -> 4:2:2 by row repeat
+#endif
+    uint at = pc.cbOff4 + y * pc.cStride4 + x8 * 2u;
+    uvec4 u = src4[at], v = src4[at + 1u];
+    uint sh = comp == 1u ? 6u : 22u;  // U low half, V high half
+    u = (u >> sh) & 0x3FFu; v = (v >> sh) & 0x3FFu;
+    a = uvec4(u.xz, v.xz); b = uvec4(u.yw, v.yw);
+#else
+    uvec4 w = src4[comp == 0u ? y * pc.yStride4 + x8
+                              : (comp == 1u ? pc.cbOff4 : pc.crOff4) + y * pc.cStride4 + x8];
+    a = w & 0xFFFFu; b = w >> 16;
+#endif
+}
+
+// Rows y0, y0 + 1 -> two words per column, (row, row + 1) as an int16 pair.
+uint rnd(vec2 v) {
+    v = floor((v + 8.0) * 0.0625);
+    return (uint(int(v.x)) & 0xFFFFu) | (uint(int(v.y)) << 16);
+}
+void rows2(uint comp, uint x8, uint y0, uint t, uint at) {
+    uvec4 a0, b0, a1, b1;
+    fetchRow(comp, x8, y0, a0, b0); fetchRow(comp, x8, y0 + 1u, a1, b1);
+    vec2 s0 = vec2(a0.x, a1.x) - 512.0, s1 = vec2(b0.x, b1.x) - 512.0;
+    vec2 s2 = vec2(a0.y, a1.y) - 512.0, s3 = vec2(b0.y, b1.y) - 512.0;
+    vec2 s4 = vec2(a0.z, a1.z) - 512.0, s5 = vec2(b0.z, b1.z) - 512.0;
+    vec2 s6 = vec2(a0.w, a1.w) - 512.0, s7 = vec2(b0.w, b1.w) - 512.0;
+    dct8(s0, s1, s2, s3, s4, s5, s6, s7);
+    LV(at, t) = uvec2(rnd(s0), rnd(s1));
+    LV(at + 1u, t) = uvec2(rnd(s2), rnd(s3));
+    LV(at + 2u, t) = uvec2(rnd(s4), rnd(s5));
+    LV(at + 3u, t) = uvec2(rnd(s6), rnd(s7));
+}
+
+vec2 lo16(uvec2 v) { return vec2(ivec2(v << 16) >> 16); }
+vec2 hi16(uvec2 v) { return vec2(ivec2(v) >> 16); }
+vec2 quant(vec2 d) {
+    vec2 c = floor((d + 256.0) * (1.0 / 512.0));
+    return floor((abs(c) * pc.qs + pc.qoff) * pc.qinv) * sign(c);
+}
+uvec2 pack(vec2 lo, vec2 hi) { return (uvec2(ivec2(lo)) & 0xFFFFu) | (uvec2(ivec2(hi)) << 16); }
+
+// Adds the scan position bits of the nonzero levels a, b of one column pair;
+// pos = the four positions (row r: x, y; row r + 1: x, y), a byte each.
+void mark(inout uvec2 m, vec2 a, vec2 b, uint pos) {
+    uvec4 p = uvec4(pos, pos >> 8, pos >> 16, pos >> 24);
+    uvec4 bit = mix(uvec4(0u), uvec4(1u) << (p & 31u), notEqual(vec4(a, b), vec4(0.0)));
+    bvec4 hi = notEqual(p & 32u, uvec4(0u));
+    uvec4 h = mix(uvec4(0u), bit, hi), l = bit ^ h;
+    m |= uvec2(l.x | l.y | l.z | l.w, h.x | h.y | h.z | h.w);
+}
+
+// Block t of the chunk: levels -> LV(0..15, t), returns the nonzero AC mask
+// in APV scan order. Loops, not unrolled: the program must fit the
+// instruction cache.
+uvec2 transformBlock(uint t, uint comp, uint x8, uint y, out int dc) {
+    for (uint r = 0u; r < 4u; ++r) rows2(comp, x8, y + r * 2u, t, r * 4u);
+    uvec2 m = uvec2(0u);
+    for (uint q = 0u; q < 4u; ++q) {
+        vec2 s0, s1, s2, s3, s4, s5, s6, s7;
+        uvec2 w;
+        w = LV(q, t);       s0 = lo16(w); s1 = hi16(w);
+        w = LV(q + 4u, t);  s2 = lo16(w); s3 = hi16(w);
+        w = LV(q + 8u, t);  s4 = lo16(w); s5 = hi16(w);
+        w = LV(q + 12u, t); s6 = lo16(w); s7 = hi16(w);
+        dct8(s0, s1, s2, s3, s4, s5, s6, s7);
+        uvec4 pos = colPos[q];
+        s0 = quant(s0); s1 = quant(s1); LV(q, t) = pack(s0, s1);       mark(m, s0, s1, pos.x);
+        if (q == 0u) dc = int(s0.x);
+        s2 = quant(s2); s3 = quant(s3); LV(q + 4u, t) = pack(s2, s3);  mark(m, s2, s3, pos.y);
+        s4 = quant(s4); s5 = quant(s5); LV(q + 8u, t) = pack(s4, s5);  mark(m, s4, s5, pos.z);
+        s6 = quant(s6); s7 = quant(s7); LV(q + 12u, t) = pack(s6, s7); mark(m, s6, s7, pos.w);
+    }
+    m.x &= ~1u;  // DC is coded on its own
+    return m;
+}
+
+#endif
+// ---- entropy -------------------------------------------------------------
+
+int levelAt(uint t, uint p) {
+    uint r = scan[p >> 2] >> ((p & 3u) * 8u);
+#ifdef LEVELS_IN
+    uint w = lvl[gBlk * 32u + (r & 7u) * 4u + ((r >> 4) & 3u)];
+#else
+    uint w = LV(((r >> 2) & 12u) | ((r >> 1) & 3u), t)[r & 1u];
+#endif
+    return (r & 8u) == 0u ? int(w << 16) >> 16 : int(w) >> 16;
+}
+
+uint bswap(uint v) {
+    return (v >> 24) | ((v >> 8) & 0xFF00u) | ((v << 8) & 0xFF0000u) | (v << 24);
+}
+
+// Selects instead of branches here and below: the threads of a warp disagree
+// nearly every time, and Mali pays for each divergent branch.
+// h(v), RFC 9924 sec 7.1.4, as one codeword: s < 2^k: '1' s[k];
+// s < 2^(k+1): '00' (s - 2^k)[k]; else u = s - 2^k, n = msb(u):
+// '01', n - k zeros, u[n + 1 bits].
+void vlc(uint s, uint k, out uint v, out uint n) {
+    uint one = 1u << k, u = s - one;
+    uint z = 2u * uint(findMSB(u | 1u)) - k;
+    bool a = s < one, b = u < one;
+    v = a ? one | s : b ? u : (2u << (z & 31u)) | u;
+    n = a ? k + 1u : b ? k + 2u : z + 3u;
+}
+
+uint sideAt(uint k) {
+    return (gl_WorkGroupID.x * uint(MAXW - SW) + k - uint(SW)) * N + gl_LocalInvocationID.x;
+}
+void stage(uint k, uint word) {
+    if (k < uint(SW)) sC[k * N + gl_LocalInvocationID.x] = word;
+    else if (k < uint(MAXW)) side[sideAt(k)] = word;
+}
+uint staged(uint k) { return k < uint(SW) ? sC[k * N + gl_LocalInvocationID.x] : side[sideAt(k)]; }
+uint acc, nAcc, wpos, lastWord;
+void flushWord(uint word) {
+    stage(wpos, word);
+    lastWord = word;
+    wpos++;
+}
+void putBits(uint v, uint n) {  // 1 <= n <= 32, v < 2^n
+    uint total = nAcc + n, spill = total & 31u;   // spill only used on a flush
+    bool full = total >= 32u;
+    if (full) flushWord((nAcc == 0u ? 0u : acc << ((32u - nAcc) & 31u)) | (v >> spill));
+    acc = full ? v & ((1u << spill) - 1u) : (acc << (n & 31u)) | v;
+    nAcc = full ? total - 32u : total;
+}
+
+// Codes block t: DC difference, then (run, level, sign) per nonzero AC.
+void codeBlock(uint t, uvec2 mk, int dcDiff, uint prevDcDiff, uint prev1st) {
+    uint v, n;
+    uint ad = uint(abs(dcDiff));
+    vlc(ad, min(5u, prevDcDiff >> 1), v, n);
+    if (ad != 0u) { v = (v << 1) | (dcDiff < 0 ? 1u : 0u); n++; }
+    putBits(v, n);
+    uint last = 0u, prevRun = 0u, prevLevel = prev1st;
+    while ((mk.x | mk.y) != 0u) {
+        bool lo = mk.x != 0u;
+        uint mw = lo ? mk.x : mk.y;
+        uint p = uint(findLSB(mw)) + (lo ? 0u : 32u);
+        mw &= mw - 1u;
+        mk = uvec2(lo ? mw : 0u, lo ? mk.y : mw);
+        uint run = p - last - 1u;
+        last = p;
+        uint rv, rn;
+        vlc(run, min(2u, prevRun >> 2), rv, rn);   // at most 13 bits
+        prevRun = run;
+        int lv = levelAt(t, p);
+        uint a = uint(abs(lv));
+        vlc(a - 1u, min(4u, prevLevel >> 2), v, n);
+        prevLevel = a;
+        v = (v << 1) | (uint(lv) >> 31); n++;
+        if (rn + n > 32u) { putBits(rv, rn); rv = 0u; rn = 0u; }   // rare
+        putBits(v | (rv << (n & 31u)), n + rn);
+    }
+    if (last < 63u) {
+        vlc(63u - last, min(2u, prevRun >> 2), v, n);
+        putBits(v, n);
+    }
+}
+
+// The bits before position s in its word, right-aligned: the ends of blocks
+// t-1, t-2, ... and of the previous chunk.
+uint bitsBefore(uint t, uint s, uint slot) {
+    uint need = s & 31u, got = 0u, v = 0u;
+    while (got < need) {
+        if (t == 0u) { v |= sKeepW[slot] << got; break; }
+        --t;
+        uint take = min(sLen[t], need - got);
+        v |= (sTail[t] & ((1u << take) - 1u)) << got;   // take < 32
+        got += take;
+    }
+    return v;
+}
+
+void main() {
+    uint j = gl_WorkGroupID.x, t = gl_LocalInvocationID.x;
+    uint base = jobBase[j], n = jobBase[j + 1u] - base;
+    uint bitPos = base * pc.slotWords * 32u, slotEnd = (base + n) * pc.slotWords;
+    uint comp = j % 3u, tile = j / 3u;
+    uint bpmX = comp == 0u ? 2u : 1u, bpm = bpmX * 2u;  // 8x8 blocks per macroblock
+    uint tc = tile % pc.cols, tr = tile / pc.cols;
+    uint mbw = min(pc.tw, pc.wMbs - tc * pc.tw);
+    if (t == 0u) { sKeepDc[0] = ivec2(0); sKeepF[0] = 0u; sKeepW[0] = 0u; }
+    uint slot = 0u, jobBits = 0u;
+    for (uint start = 0u; start < n; start += N) {
+        uint i = start + t;
+        bool live = i < n;
+        uvec2 mk = uvec2(0u);
+        int dc = 0;
+        uint first = 0u;
+        if (live) {
+#ifdef LEVELS_IN
+            gBlk = base + i;
+            mk = mask[gBlk];
+            dc = int(lvl[gBlk * 32u] << 16) >> 16;
+#else
+            uint mb = i / bpm, sub = i % bpm;
+            uint x8 = (tc * pc.tw + mb % mbw) * bpmX + sub % bpmX;
+            uint y8 = (tr * pc.th + mb / mbw) * 2u + sub / bpmX;
+            mk = transformBlock(t, comp, x8, y8 * 8u, dc);
+#endif
+            if ((mk.x | mk.y) != 0u)
+                first = uint(abs(levelAt(t, mk.x != 0u ? uint(findLSB(mk.x)) : uint(findLSB(mk.y)) + 32u)));
+        }
+        sDc[t] = dc;
+        sF[t] = first;
+        barrier();
+        uint len = 0u, prev1st = 0u, prevDcDiff = 20u;
+        int dcDiff = 0;
+        if (live) {
+            int d1 = t > 0u ? sDc[t - 1u] : sKeepDc[slot].x;
+            int d2 = t > 1u ? sDc[t - 2u] : t == 1u ? sKeepDc[slot].x : sKeepDc[slot].y;
+            dcDiff = dc - d1;
+            if (i > 0u) prevDcDiff = uint(abs(d1 - d2));
+            // nearest earlier first level; only needed by blocks with AC
+            // and by the chunk's last thread, which carries it on
+            if (first != 0u || t == N - 1u) {
+                uint q = t;
+                while (prev1st == 0u && q > 0u) prev1st = sF[--q];
+                if (prev1st == 0u) prev1st = sKeepF[slot];
+            }
+            if (t == N - 1u) {
+                sKeepDc[slot ^ 1u] = ivec2(dc, d1);
+                sKeepF[slot ^ 1u] = first != 0u ? first : prev1st;
+            }
+            wpos = 0u; acc = 0u; nAcc = 0u; lastWord = 0u;
+            codeBlock(t, mk, dcDiff, prevDcDiff, prev1st);
+            len = wpos * 32u + nAcc;
+            if (nAcc > 0u) stage(wpos, acc << (32u - nAcc));
+            sTail[t] = nAcc == 0u ? lastWord : (lastWord << nAcc) | acc;
+        }
+        sLen[t] = len;
+        barrier();
+        uint before = 0u, all = 0u;
+        for (uint q = 0u; q < N; ++q) {
+            uint l = sLen[q];
+            all += l;
+            before += q < t ? l : 0u;
+        }
+        if (live) {
+            uint s = bitPos + before, e = s + len, w = s >> 5, sh = s & 31u;
+            bool lastBlock = t == N - 1u || i + 1u == n;
+            if ((e >> 5) != w || lastBlock) {
+                uint prev = bitsBefore(t, s, slot);
+                uint words = (e >> 5) - w;   // words this block completes
+                for (uint k = 0u; k < words; ++k) {
+                    uint cur = k * 32u < len ? staged(k) : 0u;
+                    if (w + k < slotEnd) outw[w + k] = bswap(sh == 0u ? cur : (prev << (32u - sh)) | (cur >> sh));
+                    prev = cur;
+                }
+                if (lastBlock) {   // the unfinished word: carried on, or the job's last
+                    uint r = e & 31u, v = 0u;
+                    if (r != 0u) {
+                        v = bitsBefore(t + 1u, e, slot);
+                        if (i + 1u == n && (e >> 5) < slotEnd) outw[e >> 5] = bswap(v << (32u - r));
+                    }
+                    sKeepW[slot ^ 1u] = v;
+                }
+            }
+        }
+        bitPos += all;
+        jobBits += all;
+        // Written every round: read after the loop, the total was 0 on Adreno 830
+        // (driver loses the last value of a loop-carried sum).
+        if (t == 0u) jobs[j].x = jobBits;
+        slot ^= 1u;
+    }
+}
