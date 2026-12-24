@@ -4,120 +4,58 @@
 package com.matthew.rawlens
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import kotlin.math.abs
 
 class ScopeStyleTest {
     @Test
-    fun paletteIsSunlightLegibleDarkPill() {
-        // No grid: the scope sits on a near-opaque scrim (not sheer glass, so
-        // the bright preview cannot wash the traces out) with a hairline
-        // baseline and modern primaries tuned for dark glass.
-        assertEquals(0xFF080808.toInt(), ScopeStyle.SCRIM)
-        assertEquals(0x33FFFFFF, ScopeStyle.BASELINE)
-        assertEquals(0xFFFF6B62.toInt(), ScopeStyle.RED)
-        assertEquals(0xFF3DDC84.toInt(), ScopeStyle.GREEN)
-        assertEquals(0xFF5AA9FF.toInt(), ScopeStyle.BLUE)
+    fun curveIsSmoothFlatAndIgnoresTheEndBins() {
+        val out = FloatArray(256)
+        ScopeStyle.histogramCurve(IntArray(256) { if (it == 0 || it == 255) 100000 else 40 }, out)
+        for (value in out) assertEquals(40f, value, 1e-3f)
+        ScopeStyle.histogramCurve(IntArray(256) { if (it % 2 == 0) 80 else 0 }, out)
+        for (bin in 20..235) assertEquals(40f, out[bin], 1f)
     }
 
     @Test
-    fun hlgOetfAnchorsAndMonotonic() {
-        assertEquals(0f, ScopeStyle.hlgOetf(0f), 0f)
-        assertEquals(1f, ScopeStyle.hlgOetf(1f), 1e-3f)
-        val boundary = 1f / 12f
-        assertTrue(abs(ScopeStyle.hlgOetf(boundary + 1e-5f) - ScopeStyle.hlgOetf(boundary - 1e-5f)) < 1e-3f)
-        var previous = -1f
-        var value = 0f
-        while (value <= 1f) {
-            val encoded = ScopeStyle.hlgOetf(value)
-            assertTrue("not monotonic at $value", encoded >= previous)
-            previous = encoded
-            value += 0.01f
+    fun clippingNeedsMoreThanAFewSamples() {
+        assertFalse(ScopeStyle.isClipped(IntArray(256)))
+        assertFalse(ScopeStyle.isClipped(IntArray(256).also { it[100] = 9990; it[255] = 10 }))
+        assertTrue(ScopeStyle.isClipped(IntArray(256).also { it[100] = 9900; it[255] = 100 }))
+        assertEquals(ScopeStyle.RED, ScopeStyle.mix(booleanArrayOf(true, false, false)))
+        assertEquals(0xFFFFFFFF.toInt(), ScopeStyle.mix(booleanArrayOf(true, true, true)))
+    }
+
+    /** One column with [r], [g], [b] of its 480 points at the only shared level. */
+    private fun cell(r: Int, g: Int, b: Int): Int {
+        val levels = ScopeSampler.WAVE_LEVELS
+        val counts = arrayOf(r, g, b).map { n -> IntArray(levels).also { it[levels - 1] = n; it[0] = 480 - n } }
+        return IntArray(levels).also { ScopeStyle.paintWaveform(counts.toTypedArray(), 1, levels, it) }[0]
+    }
+
+    @Test
+    fun waveformUsesPurePrimariesInProportionToTheCount() {
+        assertEquals(0, cell(0, 0, 0))
+        assertEquals(0xFFFFFFFF.toInt(), cell(200, 200, 200))
+        assertEquals(0xFFFFFF00.toInt(), cell(200, 200, 0))
+        val one = cell(0, 0, 1)
+        assertEquals(0x0000FF, one and 0xFFFFFF)
+        assertTrue("a single point is a visible tint", (one ushr 24) in 12..40)
+        assertEquals(3f, (cell(0, 0, 3) ushr 24) / (one ushr 24).toFloat(), 0.2f)
+    }
+
+    @Test
+    fun whiteLevelIsPaintedAtTheTop() {
+        val columns = 160
+        val levels = 101
+        val counts = Array(3) { IntArray(columns * levels) }
+        for (column in 0 until columns) counts[1][column * levels + levels - 1] = 9
+        val out = IntArray(columns * levels)
+        ScopeStyle.paintWaveform(counts, columns, levels, out)
+        for (x in 0 until columns) {
+            assertEquals(0xFF00FF00.toInt(), out[x])
+            assertEquals(0, out[(levels - 1) * columns + x])
         }
-        // Perceptual lift: faint densities stay visible.
-        assertTrue(ScopeStyle.hlgOetf(0.025f) > 0.15f)
-    }
-
-    @Test
-    fun areaScaleIsZeroWithoutSamplesAndDimsUniformSpread() {
-        assertEquals(0f, ScopeStyle.areaScale(48, 96, 0), 0f)
-        // Uniform spread over every cell lands dim; a concentrated cell lands bright.
-        val uniformPerCell = 10
-        val total = uniformPerCell * 96 * 48
-        val scale = ScopeStyle.areaScale(48, 96, total)
-        val uniformLinear = (uniformPerCell * scale).coerceAtMost(1f)
-        val concentratedLinear = (uniformPerCell * 48 * scale).coerceAtMost(1f)
-        assertTrue("uniform $uniformLinear should stay dim", uniformLinear < 0.05f)
-        assertEquals(1f, concentratedLinear, 0f)
-    }
-
-    @Test
-    fun emptyPixelIsTransparentAndFullOverlapIsBright() {
-        assertEquals(0, ScopeStyle.compositeWaveformPixel(0f, 0f, 0f))
-        val white = ScopeStyle.compositeWaveformPixel(1f, 1f, 1f)
-        val a = white ushr 24 and 0xFF
-        val r = white shr 16 and 0xFF
-        val g = white shr 8 and 0xFF
-        val b = white and 0xFF
-        assertEquals(255, a)
-        assertTrue("overlap $r,$g,$b should be bright", r > 200 && g > 200 && b > 200)
-        // Sequential per-channel passes leave some asymmetry (the last channel
-        // ends brightest), same loop-order character as darktable's own code.
-        assertTrue("overlap $r,$g,$b should be near-neutral",
-            abs(r - g) <= 32 && abs(g - b) <= 32 && abs(r - b) <= 32)
-    }
-
-    @Test
-    fun faintPixelStaysVisibleAboveAlphaFloor() {
-        // The ~30% alpha floor keeps faint traces alive in glare: visible, but
-        // still clearly dimmer than a fully lit cell.
-        val faint = ScopeStyle.compositeWaveformPixel(0.2f, 0f, 0f)
-        val a = faint ushr 24 and 0xFF
-        assertTrue("faint alpha $a should stay above the floor", a >= 70)
-        val full = ScopeStyle.compositeWaveformPixel(1f, 0f, 0f)
-        assertTrue("faint $a should stay dimmer than full", a < (full ushr 24 and 0xFF))
-    }
-
-    @Test
-    fun edgeTaperRoundsBothEnds() {
-        val size = 64
-        assertEquals(0f, ScopeStyle.edgeTaper(0, size), 0f)
-        assertEquals(0f, ScopeStyle.edgeTaper(size - 1, size), 0f)
-        assertEquals(1f, ScopeStyle.edgeTaper(size / 2, size), 0f)
-        // Smooth ramp up, never overshooting.
-        var previous = 0f
-        for (index in 0..8) {
-            val taper = ScopeStyle.edgeTaper(index, size)
-            assertTrue("taper $taper out of range", taper in 0f..1f)
-            assertTrue("taper should rise", taper >= previous)
-            previous = taper
-        }
-    }
-
-    @Test
-    fun rasterEdgeFadeDissolvesBordersKeepsCenter() {
-        assertEquals(0f, ScopeStyle.rasterEdgeFade(0, 24, 96, 48), 0f)
-        assertEquals(0f, ScopeStyle.rasterEdgeFade(95, 24, 96, 48), 0f)
-        assertEquals(0f, ScopeStyle.rasterEdgeFade(48, 0, 96, 48), 0f)
-        assertEquals(0f, ScopeStyle.rasterEdgeFade(48, 47, 96, 48), 0f)
-        assertEquals(1f, ScopeStyle.rasterEdgeFade(48, 24, 96, 48), 0f)
-        val faded = ScopeStyle.applyEdgeFade(0xFF808080.toInt(), 0f)
-        assertEquals(0, faded ushr 24 and 0xFF)
-        assertEquals(0xFF808080.toInt(), ScopeStyle.applyEdgeFade(0xFF808080.toInt(), 1f))
-    }
-
-    @Test
-    fun singleChannelMaskStaysInItsHue() {
-        val red = ScopeStyle.compositeWaveformPixel(1f, 0f, 0f)
-        val r = red shr 16 and 0xFF
-        val g = red shr 8 and 0xFF
-        val b = red and 0xFF
-        assertTrue("red-dominant $r,$g,$b expected", r > g && r > b && r > 150)
-        val green = ScopeStyle.compositeWaveformPixel(0f, 1f, 0f)
-        val gr = green shr 16 and 0xFF
-        val gg = green shr 8 and 0xFF
-        val gb = green and 0xFF
-        assertTrue("green-dominant $gr,$gg,$gb expected", gg > gr && gg > gb && gg > 150)
     }
 }

@@ -3,48 +3,29 @@
 
 package com.matthew.rawlens
 
+import kotlin.math.exp
+
 /**
- * Shared histogram/waveform scope rendering.
+ * Shared look of the histogram and waveform scopes, after PhotonCamera's gallery histogram
+ * (`gallery/views/Histogram.java`, GPL-3.0-or-later): solid red, green and blue that add
+ * up to white, no outline, inside a hairline frame with two lines at the thirds. Unlike
+ * there the curves are smoothed.
  *
- * The data pipeline follows darktable's scopes module (GPL-3.0-or-later,
- * darktable-org/darktable `src/libs/scopes/histogram.c`,
- * `src/libs/scopes/waveform.c`): area-normalized waveform density
- * (`brightness / samplesPerColumn`, with `brightness = tones / 40`) lifted
- * perceptually with the HLG OETF, composited in two passes (ADD pure
- * primaries, then HARD_LIGHT near-white channel tints).
- *
- * Presentation is tuned for direct sunlight on a phone: an opaque
- * near-black plate (a sheer glass lets the bright preview wash the traces
- * out), level lines on the waveform only, and data inset from the rounded wall so the
- * 0 % and 100 % edges — where clipping lives — are never faded or clipped.
- * The histogram follows darktable's look (overlapping RGB fills blended
- * additively, so overlaps read yellow / cyan / magenta / white, log
- * vertical scale by default with linear as the option, no grid); the waveform follows RawTherapee's (bright
- * traces on black with faint 25 / 50 / 75 % level lines; clipping only as red
- * cells on the 100 % row).
+ * The waveform is drawn like RawTherapee's (GPL-3.0-or-later, `rtgui/histogrampanel.cc`,
+ * `HistogramArea::drawWaveform`): brightness in proportion to the count, the channels
+ * added up and the strongest one the opacity.
  */
 object ScopeStyle {
-    /** Opaque near-black plate shared by both scopes: identical in every scene, never washed out by the preview. */
-    const val SCRIM = 0xFF080808.toInt()
+    /** See-through dark plate behind the frame. */
+    const val PLATE = 0xC4121417.toInt()
+    const val CORNER_DP = 15f
+    const val INSET_DP = 6f
 
-    /** Waveform 25 / 50 / 75 % level lines (white at ~18%). */
-    const val GRID = 0x2EFFFFFF
+    /** Frame and thirds lines, one hairline wide. */
+    const val FRAME = 0x64FFFFFF
 
-    /** Highlight clip marker (histogram dot, waveform 100 % cells). */
-    const val CLIP_HIGH = 0xFFFF4D4D.toInt()
-
-    /** Share of a channel's samples in its extreme bin that counts as clipped. */
-    const val CLIP_FRACTION = 0.005f
-
-    /**
-     * Data floats in an inner rounded window this far from the wall, so the
-     * 0 % / 100 % edges stay fully visible and no trace meets a square edge.
-     */
-    const val PLOT_INSET_X_DP = 5f
-    const val PLOT_INSET_Y_DP = 5f
-
-    /** Inner window radius: concentric with the outer wall, never sharp. */
-    fun plotCornerRadiusDp(): Float = (CORNER_RADIUS_DP - PLOT_INSET_X_DP).coerceAtLeast(4f) + 1f
+    /** Dashes of the waveform's level lines at every quarter, like RawTherapee's. */
+    const val DASH_DP = 2.5f
 
     /** Gap kept between the scope and the first vertical thirds line. */
     const val GRID_CLEARANCE_DP = 4f
@@ -60,159 +41,88 @@ object ScopeStyle {
     fun slotWidthPx(parentPx: Int, marginStartPx: Int, density: Float): Int =
         (parentPx / 3 - marginStartPx - (GRID_CLEARANCE_DP * density).toInt()).coerceAtLeast(0)
 
-    /** Waveform density gain over darktable's area scale: brighter traces for glare. */
-    const val WAVEFORM_GAIN = 2f
-
-    /** Hairline baseline anchoring the bottom edge (white at ~20%). */
-    const val BASELINE = 0x33FFFFFF
-
-    /** Single-piece scope surface: small radius so data can run close to the edge. */
-    const val CORNER_RADIUS_DP = 10f
-    const val BORDER = 0x4DFFFFFF
-    const val BORDER_WIDTH_DP = 1f
-
-    /** Modern primaries tuned for dark glass (sRGB). */
-    const val RED = 0xFFFF6B62.toInt()
-    const val GREEN = 0xFF3DDC84.toInt()
-    const val BLUE = 0xFF5AA9FF.toInt()
-
-    /** Waveform ADD pass alpha (`alpha_chroma`). */
-    const val WAVEFORM_CHROMA_ALPHA = 0.75f
-
-    /** Waveform HARD_LIGHT pass alpha (`alpha_over`). */
-    const val WAVEFORM_OVER_ALPHA = 0.35f
-
-    /** HARD_LIGHT tint for the two off-channels (`desat_over`). */
-    const val WAVEFORM_DESAT_OVER = 0.75f
-
-    /** Histogram fill alpha per channel, blended ADD (darktable-style overlap mixing). */
-    const val HISTOGRAM_FILL_ALPHA = 52
-
-    /** Histogram top-edge trace alpha (SRC_OVER, per channel): crisp outline in glare. */
-    const val HISTOGRAM_LINE_ALPHA = 255
-
-    /** Area-bias divisor shared with darktable (`num_tones / 40`). */
-    const val BRIGHTNESS_DIVISOR = 40f
-
-    /**
-     * Edge taper width for scope traces, in bins/columns. Curves and rasters
-     * fade to nothing over this many samples at every edge so data never hits
-     * the pill wall as a hard clipped line.
-     */
-    const val HISTOGRAM_EDGE_BINS = 4
-    const val WAVEFORM_EDGE_FADE = 3
-
-    /**
-     * Smooth 0..1 window for sample [index] of [size]: 0 at both extreme
-     * samples, ramping to 1 over [edgeBins] via smoothstep. Multiplied into
-     * trace heights so curves land on the baseline before the view edge.
-     */
-    fun edgeTaper(index: Int, size: Int, edgeBins: Int = HISTOGRAM_EDGE_BINS): Float {
-        if (size <= 0) return 0f
-        if (edgeBins <= 0) return 1f
-        val distance = minOf(index, size - 1 - index).coerceAtLeast(0).toFloat() / edgeBins
-        val t = distance.coerceIn(0f, 1f)
-        return t * t * (3f - 2f * t)
-    }
-
-    /**
-     * 2D edge fade for a waveform raster cell: smooth 0..1 over [fade] cells
-     * at all four raster borders, 1 inside. Applied to pixel alpha so dense
-     * edge columns/levels dissolve instead of drawing a hard frame.
-     */
-    fun rasterEdgeFade(
-        column: Int,
-        level: Int,
-        columns: Int,
-        levels: Int,
-        fade: Int = WAVEFORM_EDGE_FADE,
-        fadeLevels: Boolean = true,
-    ): Float {
-        if (columns <= 0 || levels <= 0) return 0f
-        if (fade <= 0) return 1f
-        fun axisTaper(at: Int, extent: Int): Float {
-            val distance = minOf(at, extent - 1 - at).coerceAtLeast(0).toFloat() / fade
-            val t = distance.coerceIn(0f, 1f)
-            return t * t * (3f - 2f * t)
-        }
-        return axisTaper(column, columns) * (if (fadeLevels) axisTaper(level, levels) else 1f)
-    }
-
-    /** Scales only the alpha channel of an ARGB [pixel] by [fade] 0..1. */
-    fun applyEdgeFade(pixel: Int, fade: Float): Int {
-        val t = fade.coerceIn(0f, 1f)
-        if (t >= 1f) return pixel
-        val alpha = ((pixel ushr 24 and 0xFF) * t + 0.5f).toInt().coerceIn(0, 255)
-        return (alpha shl 24) or (pixel and 0x00FFFFFF)
-    }
-
+    /** PhotonCamera's colours, with a lighter blue: its own is too dark for daylight. */
+    const val RED = 0xFFFF0700.toInt()
+    const val GREEN = 0xFF00C90D.toInt()
+    const val BLUE = 0xFF2B50FF.toInt()
     val PRIMARIES = intArrayOf(RED, GREEN, BLUE)
 
+    /** Dot at the bright end when more than this share of a channel's samples is clipped. */
+    const val CLIP_SHARE = 0.002f
+    const val CLIP_DOT_DP = 4f
+
+    /** Bins either side that shape the smooth curve, and its Gaussian width in bins. */
+    private const val CURVE_RADIUS = 10
+    private const val CURVE_SIGMA = 3.5f
+    private val CURVE_KERNEL = FloatArray(CURVE_RADIUS + 1) {
+        exp(-0.5f * (it / CURVE_SIGMA) * (it / CURVE_SIGMA))
+    }
+
     /**
-     * Approximate HLG OETF (ARIB STD-B67 reference), standing in for darktable's
-     * borrowed HLG Rec.2020 LUT. Maps linear density 0..1 to a perceptual mask.
+     * Smooth curve through [counts]. The first and last bin hold everything crushed or
+     * clipped and would bend the curve, so they are left out; clipping has its own mark.
      */
-    fun hlgOetf(linear: Float): Float {
-        val x = linear.coerceIn(0f, 1f)
-        return if (x <= 1f / 12f) {
-            kotlin.math.sqrt(3f * x)
-        } else {
-            (HLG_A * kotlin.math.ln(12f * x - HLG_B) + HLG_C).toFloat()
+    fun histogramCurve(counts: IntArray, out: FloatArray) {
+        for (bin in counts.indices) {
+            var sum = 0f
+            var weight = 0f
+            for (at in maxOf(1, bin - CURVE_RADIUS)..minOf(counts.size - 2, bin + CURVE_RADIUS)) {
+                val k = CURVE_KERNEL[if (at < bin) bin - at else at - bin]
+                sum += k * counts[at]
+                weight += k
+            }
+            out[bin] = if (weight > 0f) sum / weight else 0f
         }
     }
 
-    /**
-     * Area-based density scale: expected samples per column over [columns], so a
-     * uniformly spread column lands dim and a concentrated trace lands bright,
-     * independent of the frame's hottest cell.
-     */
-    fun areaScale(levels: Int, columns: Int, channelSamples: Int): Float {
-        if (channelSamples <= 0 || columns <= 0) return 0f
-        val brightness = levels / BRIGHTNESS_DIVISOR
-        return brightness * columns / channelSamples
+    fun isClipped(counts: IntArray): Boolean {
+        var total = 0L
+        for (count in counts) total += count
+        return total > 0L && counts[counts.size - 1] > total * CLIP_SHARE
     }
 
-    /**
-     * One waveform pixel composited over transparency. [masks] holds the three
-     * HLG-encoded densities 0..1; empty cells are fully transparent so the
-     * scrim shows through, lit cells fade in with density. Returns ARGB.
-     */
-    fun compositeWaveformPixel(redMask: Float, greenMask: Float, blueMask: Float): Int {
-        var r = 0f
-        var g = 0f
-        var b = 0f
-        val masks = floatArrayOf(redMask, greenMask, blueMask)
-        for (channel in 0..2) {
-            val mask = masks[channel].coerceIn(0f, 1f)
-            if (mask <= 0f) continue
-            // Pass 1: ADD pure primary at alpha_chroma, masked by density.
-            val add = WAVEFORM_CHROMA_ALPHA * mask
-            if (channel == 0) r += add else if (channel == 1) g += add else b += add
-            // Pass 2: HARD_LIGHT near-white channel tint at alpha_over.
-            // All tint stops sit above 0.5, so only the upper branch applies.
-            val tint = floatArrayOf(WAVEFORM_DESAT_OVER, WAVEFORM_DESAT_OVER, WAVEFORM_DESAT_OVER)
-            tint[channel] = 1f
-            val mix = WAVEFORM_OVER_ALPHA * mask
-            r += (hardLightUp(r, tint[0]) - r) * mix
-            g += (hardLightUp(g, tint[1]) - g) * mix
-            b += (hardLightUp(b, tint[2]) - b) * mix
+    /** Sum of the colours of the channels in [on], opaque: all three give white. */
+    fun mix(on: BooleanArray): Int {
+        var out = 0xFF000000.toInt()
+        for (shift in intArrayOf(16, 8, 0)) {
+            var sum = 0
+            for (channel in 0..2) if (on[channel]) sum += PRIMARIES[channel] ushr shift and 255
+            out = out or (sum.coerceAtMost(255) shl shift)
         }
-        val peak = maxOf(masks[0], masks[1], masks[2])
-        if (peak <= 0f) return 0
-        // Alpha floor: any nonzero density starts at ~45% so faint traces
-        // survive direct sunlight instead of dissolving into the plate.
-        val alpha = 0.45f + 0.55f * peak.coerceIn(0f, 1f)
-        // Manual ARGB packing keeps this object pure JVM (unit-testable without Robolectric).
-        val aq = (alpha * 255f + 0.5f).toInt().coerceIn(0, 255)
-        val rq = (r.coerceIn(0f, 1f) * 255f + 0.5f).toInt().coerceIn(0, 255)
-        val gq = (g.coerceIn(0f, 1f) * 255f + 0.5f).toInt().coerceIn(0, 255)
-        val bq = (b.coerceIn(0f, 1f) * 255f + 0.5f).toInt().coerceIn(0, 255)
-        return (aq shl 24) or (rq shl 16) or (gq shl 8) or bq
+        return out
     }
 
-    private fun hardLightUp(dst: Float, src: Float): Float = 1f - 2f * (1f - src) * (1f - dst)
+    /**
+     * Brightness for a density relative to an evenly filled column. RawTherapee's default is
+     * 1/8 (32 over its 256 levels); this is higher, for daylight.
+     */
+    const val WAVEFORM_BRIGHTNESS = 0.26f
 
-    private const val HLG_A = 0.17883277
-    private const val HLG_B = 0.28466892
-    private const val HLG_C = 0.55991073
+    /**
+     * Paints the channels' [counts] (`column * levels + level`) into [out], [columns] x
+     * [levels], white level at the top. As in RawTherapee each channel is one pure primary,
+     * bright in proportion to its count, and the strongest one is the opacity. RawTherapee
+     * writes premultiplied pixels; Android's setPixels takes straight alpha.
+     */
+    fun paintWaveform(counts: Array<IntArray>, columns: Int, levels: Int, out: IntArray) {
+        val (reds, greens, blues) = counts
+        for (column in 0 until columns) {
+            val start = column * levels
+            var total = 0
+            for (cell in start until start + levels) total += greens[cell]
+            val scale = if (total > 0) 255f * WAVEFORM_BRIGHTNESS * levels / total else 0f
+            for (level in 0 until levels) {
+                val cell = start + level
+                val r = minOf(reds[cell] * scale, 255f)
+                val g = minOf(greens[cell] * scale, 255f)
+                val b = minOf(blues[cell] * scale, 255f)
+                val peak = maxOf(r, g, b)
+                out[column + (levels - 1 - level) * columns] = if (peak < 1f) 0 else {
+                    val full = 255f / peak
+                    (peak.toInt() shl 24) or ((r * full + 0.5f).toInt() shl 16) or
+                        ((g * full + 0.5f).toInt() shl 8) or (b * full + 0.5f).toInt()
+                }
+            }
+        }
+    }
 }

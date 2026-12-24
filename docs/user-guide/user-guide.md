@@ -22,7 +22,7 @@ Tap the ISO, shutter, white-balance or focus chip to open its controls. The quic
 
 Tap the subject to focus. Move the exposure target to meter another part of the scene. Face-priority AF/AE can follow a face when enabled; an explicit tap target takes priority. Fixed-focus lenses do not offer a focus-distance slider.
 
-Use the histogram or waveform to judge brightness. The SCOPE quick control toggles scopes; hold it to change the graph. RAW zebras, false colour and the RAW exposure meter are enabled under **General**. These measure sensor data before the display look. They can differ from the brightness of the developed image, and sparse measurements may miss tiny clipped highlights.
+Use the histogram or waveform to judge brightness. The SCOPE quick control toggles scopes; hold it to change the graph. RAW zebras and false colour are enabled under **General**. The RAW exposure meter is always on in photo manual mode (M), in the METER cell, and off in other modes. These measure sensor data before the display look. They can differ from the brightness of the developed image, and sparse measurements may miss tiny clipped highlights.
 
 Grid, level, timer, torch and OIS controls help with framing and capture. Tap GRID to turn the guide on or off, and hold it to choose another one, such as a 4×4 grid, which crosses in the exact middle. Focus peaking highlights detail during manual or tap focus; use it as an aid alongside the preview.
 

@@ -59,14 +59,7 @@ class VideoScopeSeatTest {
             instrumentation.runOnMainSync { view(R.id.videoRecordButton).performClick() }
             SystemClock.sleep(1500)
             instrumentation.runOnMainSync {
-                // The audio meter lives inside the stats box now: box visible
-                // with its AUD line means video chrome is up.
-                val stats = view(R.id.videoDebugOverlay) as TextView
-                assertTrue("Video chrome never appeared", stats.visibility == View.VISIBLE)
-                assertTrue(
-                    "Stats box has no audio line",
-                    stats.text.toString().contains("AUD")
-                )
+                assertTrue("Video HUD never appeared", view(R.id.videoHud).visibility == View.VISIBLE)
             }
             assertScopeAbovePanel(activity, "video")
 

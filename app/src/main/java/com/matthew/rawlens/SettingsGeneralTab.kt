@@ -270,7 +270,7 @@ internal fun MainActivity.showGeneralSettings(p: SettingsPage) {
                 lensPreferences().edit().putBoolean(MainActivity.KEY_PREVIEW_PANEL_SWIPE, enabled).apply()
             }
         })
-        content.addView(sectionDesc("A quick, long swipe down opens Settings, up opens quick controls. Swipes that start next to a ruler or the histogram, while the focus loupe is up, or within a second of tapping to focus are ignored. In Settings, swipe right from anywhere to go back. Double-tap a settings slider to reset it; hold ISO, SS, AF or EV to set it back to Auto; ALL AUTO in quick controls resets them all. On a ruler, moving it means manual; the button beside it shows AUTO, MANUAL (tap = back to Auto) or LOCKED; hold it to lock (focus ruler = AF-ON, exposure rulers = AE-L)."))
+        content.addView(sectionDesc("A quick, long swipe down opens Settings, up opens quick controls. Swiping up on the capture controls opens the look panel (tone, style and LUTs, when saving JPEG or JXL). Swipes that start next to a ruler or the histogram, while the focus loupe is up, or within a second of tapping to focus are ignored. In Settings, swipe right from anywhere to go back. Double-tap a settings slider to reset it; hold ISO, SS, AF or EV to set it back to Auto; ALL AUTO in quick controls resets them all. On a ruler, moving it means manual; the button beside it shows AUTO, MANUAL (tap = back to Auto) or LOCKED; hold it to lock (focus ruler = AF-ON, exposure rulers = AE-L)."))
         content.addView(sectionTitle("Focus assist"))
         content.addView(SettingsSwitch(this).apply {
             text = "Focus peaking"

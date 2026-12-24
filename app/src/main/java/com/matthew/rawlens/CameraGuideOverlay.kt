@@ -56,6 +56,41 @@ class CameraGuideOverlay @JvmOverloads constructor(
             field = value
             invalidate()
         }
+    /** A take is running: the recorded frame gets a red outline. */
+    var recording: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+    /**
+     * Crop mode frame lines: the photo is the centred 1/[cropFrame] of the view. The rest stays visible but dimmed,
+     * so what is just outside the frame helps composing (rangefinder style). 1 = off.
+     */
+    var cropFrame: Float = 1f
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+    /** Focal length printed inside the frame's top-left corner, e.g. "35mm". */
+    var cropLabel: String? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+    private val cropMaskPaint = Paint().apply { color = 0x8C000000.toInt() }
+    private val cropEdgePaint = OverlayStyle.stroke(OverlayStyle.STROKE_SECONDARY, OverlayStyle.HAIRLINE_DP, density)
+    private val cropCornerPaint = OverlayStyle.stroke(OverlayStyle.STROKE, OverlayStyle.STROKE_DP, density)
+    private val cropLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = OverlayStyle.STROKE
+        textSize = 11f * density
+        typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+        letterSpacing = 0.06f
+        setShadowLayer(OverlayStyle.SHADOW_RADIUS_DP * density, 0f, 0.5f * density, OverlayStyle.SHADOW)
+    }
+    private val tallyPaint = OverlayStyle.stroke(context.getColor(R.color.record), 2f, density, shadow = false)
     private var previewFrameWidth = 0
     private var previewFrameHeight = 0
     private var previewRotationDegrees = 90
@@ -79,13 +114,21 @@ class CameraGuideOverlay @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (gridEnabled) drawGuide(canvas)
-        if (videoActive) drawVideoLetterbox(canvas)
+        val framed = !videoActive && cropFrame > 1.001f
+        if (gridEnabled) drawGuide(canvas, if (framed) cropFrame else 1f)
+        if (framed) drawCropFrame(canvas)
+        if (videoActive) {
+            drawVideoLetterbox(canvas)
+            if (recording) drawTally(canvas)
+        }
     }
 
-    private fun drawGuide(canvas: Canvas) {
-        val w = (width - contentEnd).coerceAtLeast(0f)
-        val h = (height - contentBottom - contentTop).coerceAtLeast(0f)
+    private fun drawGuide(canvas: Canvas, frame: Float = 1f) {
+        val fullW = (width - contentEnd).coerceAtLeast(0f)
+        val fullH = (height - contentBottom - contentTop).coerceAtLeast(0f)
+        // With frame lines the grid divides the photo, not the whole view.
+        val w = fullW / frame
+        val h = fullH / frame
         if (guidePathFor != guide || guidePathWidth != w || guidePathHeight != h) {
             guidePath.rewind()
             for (line in guide.polylines(w, h)) {
@@ -97,9 +140,48 @@ class CameraGuideOverlay @JvmOverloads constructor(
             guidePathHeight = h
         }
         canvas.save()
-        canvas.translate(0f, contentTop)
+        canvas.translate((fullW - w) / 2f, contentTop + (fullH - h) / 2f)
         canvas.drawPath(guidePath, gridPaint)
         canvas.restore()
+    }
+
+    private fun drawCropFrame(canvas: Canvas) {
+        val fullW = (width - contentEnd).coerceAtLeast(0f)
+        val fullH = (height - contentBottom - contentTop).coerceAtLeast(0f)
+        if (fullW <= 0f || fullH <= 0f) return
+        val w = fullW / cropFrame
+        val h = fullH / cropFrame
+        val l = (fullW - w) / 2f
+        val t = contentTop + (fullH - h) / 2f
+        val r = l + w
+        val b = t + h
+        canvas.drawRect(0f, contentTop, fullW, t, cropMaskPaint)
+        canvas.drawRect(0f, b, fullW, contentTop + fullH, cropMaskPaint)
+        canvas.drawRect(0f, t, l, b, cropMaskPaint)
+        canvas.drawRect(r, t, fullW, b, cropMaskPaint)
+        canvas.drawRect(l, t, r, b, cropEdgePaint)
+        val c = minOf(w, h) * 0.06f
+        for ((x, dx) in listOf(l to c, r to -c)) for ((y, dy) in listOf(t to c, b to -c)) {
+            canvas.drawLine(x, y, x + dx, y, cropCornerPaint)
+            canvas.drawLine(x, y, x, y + dy, cropCornerPaint)
+        }
+        cropLabel?.let { canvas.drawText(it, l + 8f * density, t + 8f * density - cropLabelPaint.ascent(), cropLabelPaint) }
+    }
+
+    private fun drawTally(canvas: Canvas) {
+        val w = width - contentEnd
+        val h = height - contentBottom
+        val bars = videoCrop?.ratio?.let {
+            val frame = if (previewFrameWidth > 0 && previewFrameHeight > 0) VfAspectFit.fill(w.toInt().coerceAtLeast(1),
+                (h - contentTop).toInt().coerceAtLeast(1), previewFrameWidth, previewFrameHeight, previewRotationDegrees)
+            else intArrayOf(0, 0, w.toInt(), (h - contentTop).toInt())
+            VideoLetterbox.compute(frame[2].toFloat(), frame[3].toFloat(), it.toFloat(), previewRotationDegrees)
+                ?.let { b -> if (b.topBottom) 0f to frame[1] + b.bar else frame[0] + b.bar to 0f }
+        } ?: (0f to 0f)
+        val inset = tallyPaint.strokeWidth / 2f
+        val x = bars.first.coerceAtLeast(0f) + inset
+        val y = bars.second.coerceAtLeast(0f) + inset
+        canvas.drawRect(x, contentTop + y, w - x, h - y, tallyPaint)
     }
 
     /** Map the recorder's crop into the same aspect-fill frame used by the preview. */

@@ -518,12 +518,12 @@ class MainActivity : Activity() {
         histogramView.isFocusable = true
         histogramView.setOnClickListener { toggleScopeMode() }
         // Long-press: linear (default) <-> logarithmic vertical scale.
-        histogramView.logScale = lensPreferences().getBoolean(KEY_HISTOGRAM_LOG, true)
+        histogramView.softScale = lensPreferences().getBoolean(KEY_HISTOGRAM_LOG, true)
         histogramView.setOnLongClickListener { view ->
-            histogramView.logScale = !histogramView.logScale
-            lensPreferences().edit().putBoolean(KEY_HISTOGRAM_LOG, histogramView.logScale).apply()
+            histogramView.softScale = !histogramView.softScale
+            lensPreferences().edit().putBoolean(KEY_HISTOGRAM_LOG, histogramView.softScale).apply()
             view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-            setStatus(if (histogramView.logScale) "HISTO LOG" else "HISTO LINEAR")
+            setStatus(if (histogramView.softScale) "HISTO SOFT" else "HISTO LINEAR")
             true
         }
         waveformView.isClickable = true
@@ -2016,7 +2016,7 @@ class MainActivity : Activity() {
             (view.layoutParams as? FrameLayout.LayoutParams)?.let { params ->
                 params.gravity = Gravity.BOTTOM or (if (yieldEnd) Gravity.END else Gravity.START)
                 params.marginStart = if (yieldEnd) 0 else dp(SCOPE_EDGE_DP)
-                params.marginEnd = if (yieldEnd) dp(SCOPE_EDGE_DP) else 0
+                params.marginEnd = if (yieldEnd) dp(SCOPE_EDGE_DP) + squareRailPx else 0
                 params.bottomMargin = bottomMargin
                 view.layoutParams = params
             }

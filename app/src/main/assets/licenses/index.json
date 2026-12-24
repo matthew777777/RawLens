@@ -18,7 +18,7 @@
     {"name": "PhotonCamera", "license": "GPL-3.0-or-later", "copyright": "Copyright (C) 2020-2022 Eszdman and contributors", "url": "https://github.com/eszdman/PhotonCamera",
      "usage": "GLES AMaZE demosaic shaders, Quad-Bayer green/colour shaders, noise model; ZSL and exposure-policy research.", "texts": ["LICENSE"]},
     {"name": "RawTherapee", "license": "GPL-3.0-or-later", "copyright": "Copyright (c) 2008-2010 Emil Martinec; (c) 2017-2020 Luis Sanz Rodriguez and Ingo Weyrich; (c) 2019-2025 Ingo Weyrich, Jacques Desmis; (c) 2004-2010 Gabor Horvath; RawTherapee contributors", "url": "https://github.com/RawTherapee/RawTherapee",
-     "usage": "AMaZE reference library and shaders, RCD demosaic, Capture Sharpening, highlight reconstruction, guided filter helpers.", "texts": ["LICENSE"]},
+     "usage": "AMaZE reference library and shaders, RCD demosaic, Capture Sharpening, highlight reconstruction, guided filter helpers, waveform scope colours.", "texts": ["LICENSE"]},
     {"name": "darktable", "license": "GPL-3.0-or-later", "copyright": "Copyright (C) 2022-2026 darktable developers", "url": "https://github.com/darktable-org/darktable",
      "usage": "Inpaint-opposed highlight reconstruction (Kotlin and Vulkan), exposure-bracket radiance merge, float DNG layout, sigmoid tone mapper.", "texts": ["LICENSE"]},
     {"name": "OpenDRT", "license": "GPL-3.0-or-later", "copyright": "Copyright (C) Jed Smith", "url": "https://github.com/jedypod/open-display-transform",
