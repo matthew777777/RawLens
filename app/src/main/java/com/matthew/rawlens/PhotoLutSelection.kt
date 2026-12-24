@@ -79,19 +79,21 @@ internal fun MainActivity.showPhotoLutSettings() {
             if (which >= ids.size) removePhotoLut()
             else updatePhotoLut { ids[which] to library.load(ids[which]) }
         }
-        .setNeutralButton("Import .cube") { _, _ ->
-            @Suppress("DEPRECATION")
-            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                type = "*/*"
-                addCategory(Intent.CATEGORY_OPENABLE)
-            }, PHOTO_LUT_PICK_REQUEST)
-        }
+        .setNeutralButton("Import .cube") { _, _ -> pickPhotoLut() }
         .setNegativeButton("Close", null)
     val id = photoLuts.selected
     photoLuts.current()?.let { look ->
         builder.setPositiveButton("Adjust") { _, _ -> showPhotoLutAdjustments(id, look) }
     }
     builder.show()
+}
+
+internal fun MainActivity.pickPhotoLut() {
+    @Suppress("DEPRECATION")
+    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+        type = "*/*"
+        addCategory(Intent.CATEGORY_OPENABLE)
+    }, PHOTO_LUT_PICK_REQUEST)
 }
 
 /** Lists imported LUTs (shared with video) for deletion. */
@@ -105,7 +107,7 @@ private fun MainActivity.removePhotoLut() {
         }.setNegativeButton("Cancel", null).show()
 }
 
-private fun MainActivity.confirmRemovePhotoLut(id: String) {
+internal fun MainActivity.confirmRemovePhotoLut(id: String, after: () -> Unit = { showPhotoLutSettings() }) {
     val library = photoLuts.library
     RawLensDialogBuilder(this).setTitle("Remove ${library.title(id)}?")
         .setMessage("Deletes this LUT from RawLens for photos and video. Saved photos are not changed.")
@@ -116,13 +118,13 @@ private fun MainActivity.confirmRemovePhotoLut(id: String) {
                     .setMessage(it.message).setPositiveButton("OK", null).show()
                 return@setPositiveButton
             }
-            if (photoLuts.selected == id) updatePhotoLut { EncodedVideoLutLibrary.OFF to null }
-            showPhotoLutSettings()
+            if (photoLuts.selected == id) updatePhotoLut(after) { EncodedVideoLutLibrary.OFF to null }
+            else after()
         }
         .setNegativeButton("Cancel", null).show()
 }
 
-private fun MainActivity.showPhotoLutAdjustments(id: String, look: PhotoLutLook) {
+internal fun MainActivity.showPhotoLutAdjustments(id: String, look: PhotoLutLook) {
     val inset = RawLensUi.dp(this, 16)
     val fields = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
@@ -187,7 +189,7 @@ private fun MainActivity.showPhotoLutAdjustments(id: String, look: PhotoLutLook)
             photoLuts.commit(id, adjusted)
             dialog.dismiss()
         } else {
-            android.widget.Toast.makeText(this, "Try again after saving finishes", android.widget.Toast.LENGTH_SHORT).show()
+            android.widget.Toast.makeText(this, Localization.text("Try again after saving finishes"), android.widget.Toast.LENGTH_SHORT).show()
         }
     }
 }
@@ -195,10 +197,11 @@ private fun MainActivity.showPhotoLutAdjustments(id: String, look: PhotoLutLook)
 internal fun MainActivity.handlePhotoLutResult(resultCode: Int, data: Intent?) {
     if (resultCode != Activity.RESULT_OK) return
     val uri = data?.data ?: return
-    updatePhotoLut { photoLuts.library.import(uri, selectForVideo = false) }
+    updatePhotoLut({ lookPanel?.onLutsChanged() }) { photoLuts.library.import(uri, selectForVideo = false) }
 }
 
-private fun MainActivity.updatePhotoLut(select: () -> Pair<String, CubeLut?>) {
+/** Loads and applies a LUT off the UI thread; [after] runs on it whether or not the LUT was applied. */
+internal fun MainActivity.updatePhotoLut(after: () -> Unit = {}, select: () -> Pair<String, CubeLut?>) {
     val selection = photoLuts
     val request = selection.nextRequest()
     Thread({
@@ -219,6 +222,7 @@ private fun MainActivity.updatePhotoLut(select: () -> Pair<String, CubeLut?>) {
                 RawLensDialogBuilder(this).setTitle("Could not load photo LUT")
                     .setMessage(error.message).setPositiveButton("OK", null).show()
             })
+            after()
         }
     }, "PhotoLutLoad").start()
 }

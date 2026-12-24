@@ -676,6 +676,18 @@ internal fun MainActivity.cycleQuickMono() {
     setStatus(if (next.enabled) "B&W • ${next.label.uppercase(Locale.US)}" else "COLOR")
 }
 
+/** Cycles the saved-photo frame style (JPEG / JXL only; never the DNG). */
+internal fun MainActivity.cycleQuickFrame() {
+    if (isVideoMode) return
+    val current = FrameBorder.prefs(this)
+    val styles = FrameStyle.entries
+    val next = styles[(styles.indexOf(current.style) + 1) % styles.size]
+    FrameBorder.setStyle(this, next)
+    updateQuickControls()
+    lookPanel?.onFrameChanged()
+    setStatus(if (next == FrameStyle.OFF) "FRAME • OFF" else "FRAME • ${next.label.uppercase(Locale.US)}")
+}
+
 /** Photo viewfinder previews B&W by folding luma into its colour matrix (zero GPU cost). */
 internal fun MainActivity.applyMonoPreview() {
     findViewById<RawViewfinder>(R.id.rawViewfinder)?.monoPreview =

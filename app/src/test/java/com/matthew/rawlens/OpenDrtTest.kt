@@ -58,8 +58,8 @@ class OpenDrtTest {
 
     @Test fun presetsAndPrefsRoundTrip() {
         assertEquals(OpenDrtParam.entries.size, OpenDrtSettings().values.size)
-        for (i in OpenDrt.LOOKS.indices) assertEquals(OpenDrt.LOOKS[i].second.size + 3, OpenDrt.preset(i).size)
-        assertEquals(24 * 4, ToneLook.values(JpegOutputSettings()).size)
+        for (i in OpenDrt.LOOKS.indices) assertEquals(OpenDrt.LOOKS[i].second.size + 4, OpenDrt.preset(i).size)
+        assertEquals(ToneLook.VEC4_COUNT * 4, ToneLook.values(JpegOutputSettings()).size)
         val grey = OpenDrt.map(floatArrayOf(.18f, .18f, .18f), ToneLook.values(JpegOutputSettings(toneMapper = PhotoToneMapper.OPENDRT)), false)
         assertTrue(grey[0] > 0.05f && grey[0] < 0.25f)
     }

@@ -77,12 +77,14 @@ internal object VfToneLut {
         return FloatArray(3) { if (linear[it].isFinite()) BasicDisplayTransform.signedOetf(linear[it].coerceIn(-4f, 64f)) else 0f }
     }
 
-    /** RGBA float atlas: width SIZE_C*SIZE_I (slice i, column x), height SIZE_C (row y). */
-    fun bake(settings: JpegOutputSettings, sizeI: Int = SIZE_I, sizeC: Int = SIZE_C, parallel: Boolean = false): FloatArray {
+    /** Incomplete once [cancelled] says so; the caller drops it then. RGBA float atlas: width SIZE_C*SIZE_I (slice i, column x), height SIZE_C (row y). */
+    fun bake(settings: JpegOutputSettings, sizeI: Int = SIZE_I, sizeC: Int = SIZE_C, parallel: Boolean = false,
+             cancelled: () -> Boolean = { false }): FloatArray {
         val r = AgxDisplayTransform.Prepared(settings)
         val out = FloatArray(sizeI * sizeC * sizeC * 4)
         // Slices write disjoint texels and every stage is pure, so slices can run concurrently.
         val slice = java.util.function.IntConsumer { i ->
+            if (cancelled()) return@IntConsumer
             for (y in 0 until sizeC) for (x in 0 until sizeC) {
                 val e = bakeValue(node(i / (sizeI - 1f), x / (sizeC - 1f), y / (sizeC - 1f)), r)
                 val o = (y * sizeC * sizeI + i * sizeC + x) * 4
@@ -91,6 +93,36 @@ internal object VfToneLut {
         }
         val range = java.util.stream.IntStream.range(0, sizeI)
         (if (parallel) range.parallel() else range).forEach(slice)
+        return out
+    }
+
+    /** Chromaticity grid of a [draft]. */
+    const val DRAFT_C = 25
+
+    /**
+     * Quick LUT for a moving slider: every intensity step, but a coarse chromaticity grid spread
+     * over the full one. About a quarter of the work of [bake]; works for every control.
+     */
+    fun draft(settings: JpegOutputSettings, parallel: Boolean = false): FloatArray {
+        val small = bake(settings, SIZE_I, DRAFT_C, parallel)
+        val out = FloatArray(SIZE_I * SIZE_C * SIZE_C * 4)
+        val at = IntArray(SIZE_C); val part = FloatArray(SIZE_C)
+        for (n in 0 until SIZE_C) {
+            val p = n * (DRAFT_C - 1f) / (SIZE_C - 1f)
+            at[n] = min(p.toInt(), DRAFT_C - 2); part[n] = p - at[n]
+        }
+        val row = DRAFT_C * SIZE_I * 4
+        for (y in 0 until SIZE_C) for (i in 0 until SIZE_I) for (x in 0 until SIZE_C) {
+            val a = (at[y] * DRAFT_C * SIZE_I + i * DRAFT_C + at[x]) * 4
+            val o = (y * SIZE_C * SIZE_I + i * SIZE_C + x) * 4
+            val fx = part[x]; val fy = part[y]
+            for (c in 0..2) {
+                val top = small[a + c] + (small[a + 4 + c] - small[a + c]) * fx
+                val low = small[a + row + c] + (small[a + row + 4 + c] - small[a + row + c]) * fx
+                out[o + c] = top + (low - top) * fy
+            }
+            out[o + 3] = 1f
+        }
         return out
     }
 
@@ -111,6 +143,30 @@ internal object VfToneLut {
             out[ch] = acc.coerceIn(0f, 1f)
         }
         return out
+    }
+
+    /** [lookup] at the standard size without allocating: R, G, B go to [out] at [at], [at] + [stride], [at] + 2 [stride]. */
+    fun lookupInto(lut: FloatArray, red: Float, green: Float, blue: Float, out: FloatArray, at: Int, stride: Int) {
+        val r = max(red, 0f); val g = max(green, 0f); val b = max(blue, 0f)
+        val sum = r + g + b
+        val seen = sum > 1e-12f
+        val pi = (if (seen) shaper(sum).coerceIn(0f, 1f) else 0f) * (SIZE_I - 1)
+        val px = (if (seen) r / sum else 1f / 3f) * (SIZE_C - 1)
+        val py = (if (seen) b / sum else 1f / 3f) * (SIZE_C - 1)
+        val i0 = min(pi.toInt(), SIZE_I - 2); val x0 = min(px.toInt(), SIZE_C - 2); val y0 = min(py.toInt(), SIZE_C - 2)
+        val fi = pi - i0; val fx = px - x0; val fy = py - y0
+        val row = SIZE_C * SIZE_I * 4
+        val near = (y0 * SIZE_C * SIZE_I + i0 * SIZE_C + x0) * 4
+        val far = near + SIZE_C * 4
+        for (c in 0..2) {
+            fun slice(o: Int): Float {
+                val top = lut[o + c] + (lut[o + 4 + c] - lut[o + c]) * fx
+                val low = lut[o + row + c] + (lut[o + row + 4 + c] - lut[o + row + c]) * fx
+                return top + (low - top) * fy
+            }
+            val a = slice(near)
+            out[at + c * stride] = (a + (slice(far) - a) * fi).coerceIn(0f, 1f)
+        }
     }
 
     /**

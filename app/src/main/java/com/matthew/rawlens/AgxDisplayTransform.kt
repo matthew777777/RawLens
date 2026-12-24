@@ -60,6 +60,7 @@ object AgxDisplayTransform {
         val aces = settings.toneMapper == PhotoToneMapper.ACES_2
         val sigmoidLook = settings.toneLook.bounded()
         val sigmoidParams = SigmoidDisplayTransform.Params.of(sigmoidLook)
+        val agxZones = ToneZones.pack(PhotoToneMapper.AGX, sigmoidLook.zones.agx)
         val whiteLog2 = 0f // white at scene-linear 1.0 (the removed "highlight headroom" default)
 
         fun outputLinear(acescg: FloatArray): FloatArray = acescgToOutputLinear(acescg, outputMatrix, settings, this)
@@ -107,16 +108,17 @@ object AgxDisplayTransform {
         }
         var value = softScene
         value = map(AGX_INSET, value)
+        val zones = prepared?.agxZones ?: ToneZones.pack(PhotoToneMapper.AGX, settings.toneLook.zones.agx)
         val minimumEv = MIDDLE_GRAY_LOG2 - settings.effectiveAgxShadowEv
         val maximumEv = MIDDLE_GRAY_LOG2 + settings.agxHighlightEv
         val evRange = maximumEv - minimumEv
         for (channel in 0..2) {
             val logValue = log2(max(value[channel], 1e-10f))
-            val normalized = ((logValue - minimumEv) / evRange).coerceIn(0f, 1f)
             val pivot = settings.effectiveAgxShadowEv / evRange
+            val normalized = agxBend((logValue - minimumEv) / evRange, pivot, evRange, zones).coerceIn(0f, 1f)
             value[channel] = (pivot + (normalized - pivot) * settings.agxContrast).coerceIn(0f, 1f)
         }
-        value = FloatArray(3) { contrast(value[it]) }
+        value = FloatArray(3) { agxMidtones(contrast(value[it]), zones) }
         if (settings.agxLook == AgxLook.PUNCHY) {
             val luma = dot(value, SRGB_LUMA)
             value = FloatArray(3) { luma + 1.4f * (max(0f, value[it]).pow(1.35f) - luma) }
@@ -189,10 +191,10 @@ object AgxDisplayTransform {
         }
         val minimumEv = MIDDLE_GRAY_LOG2 - resolved.effectiveAgxShadowEv
         val evRange = resolved.effectiveAgxShadowEv + resolved.agxHighlightEv
-        val normalized = ((log2(max(soft, 1e-10f)) - minimumEv) / evRange).coerceIn(0f, 1f)
         val pivot = resolved.effectiveAgxShadowEv / evRange
+        val normalized = agxBend((log2(max(soft, 1e-10f)) - minimumEv) / evRange, pivot, evRange, p.agxZones).coerceIn(0f, 1f)
         val contrasted = (pivot + (normalized - pivot) * resolved.agxContrast).coerceIn(0f, 1f)
-        val sigmoid = contrast(contrasted)
+        val sigmoid = agxMidtones(contrast(contrasted), p.agxZones)
         val looked = if (resolved.agxLook == AgxLook.PUNCHY)
             sigmoid + 1.4f * (max(0f, sigmoid).pow(1.35f) - sigmoid) else sigmoid
         val displayLinear = max(0f, looked).pow(2.2f).coerceIn(0f, 1f)
@@ -224,6 +226,13 @@ object AgxDisplayTransform {
         if (lut == null) return linear
         val exposed = if (exposureGain != 1.0) linear * exposureGain else linear
         return scopeLutLookup(lut, exposed).toDouble()
+    }
+
+    /** [scopeEncode] between LUT entries: shadows that local tone mapping lifts lie below the first few. */
+    fun scopeEncodeSmooth(linear: Double, lut: FloatArray): Double {
+        val at = linear.coerceIn(0.0, 1.0) * (lut.size - 1)
+        val i = at.toInt().coerceAtMost(lut.size - 2)
+        return lut[i] + (lut[i + 1] - lut[i]) * (at - i)
     }
 
     /**
@@ -279,6 +288,15 @@ object AgxDisplayTransform {
             ((encoded + dither) * 255f + 0.5f).toInt().coerceIn(0, 255).toByte()
         }
     }
+
+    /** Shadows / highlights: AgX's log curve bent below / above its pivot. Mirrors agx_base(). */
+    private fun agxBend(normalized: Float, pivot: Float, evRange: Float, zones: FloatArray): Float =
+        if (zones[0] == 0f && zones[1] == 0f) normalized
+        else pivot + ToneZones.bend((normalized - pivot) * evRange, zones[0], zones[1]) / evRange
+
+    /** Midtones: power in AgX's look stage, so black and white stay. Mirrors agx_base(). */
+    private fun agxMidtones(encoded: Float, zones: FloatArray): Float =
+        if (zones[2] == 0f) encoded else max(0f, encoded).pow(1f + zones[2])
 
     private fun contrast(x: Float): Float {
         val x2 = x * x
