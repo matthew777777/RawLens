@@ -370,6 +370,12 @@ add_subdirectory("../../../../tools/merge/sr-pipeline/src/main/cpp" srpipeline)
 # 2026-11-14): builds liblkrpipeline.so with the same JNI symbols, so LkrBridge is unchanged.
 # Links srpipeline for the shared Vulkan context / DNG I/O.
 add_subdirectory("../../../../tools/merge/lkr-lite/src/main/cpp" lkrlite)
+# LK-R Lite v2 tile solver (tools/merge/lkr-v2, 2026-12-18): joins liblkrpipeline, replaces Lite's solver at 1x and 2x (LkrBridge.nativeSetV2).
+include("${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/merge/lkr-v2/app.cmake")
+# MFSRv2 (tools/merge/mfsrv2, Mfsrv2Merge.kt): libmfsrv2.so, 64-bit only (whole-frame buffers).
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/merge/mfsrv2/app.cmake")
+endif()
 
 # Cinematic RAW Studio (.CRAW) RAW video / burst container (vendored,
 # Apache-2.0; see third_party/craw/SOURCE.md, refresh with tools/video/sync_craw.sh).
@@ -480,22 +486,6 @@ target_link_libraries(rawLensScopeMeter PRIVATE halide_scope_meter log)
 target_link_options(rawLensScopeMeter PRIVATE "-Wl,-z,max-page-size=16384")
 else()
 message(STATUS "rawlens: source-only build, rawLensScopeMeter skipped")
-endif()
-
-# MFSR CPU tile aligner (HalideAligner.kt): PhotonCamera's Halide burst aligner
-# (tools/gpu/halide/generators/photon_align, AOT by tools/gpu/halide/build_aot.sh
-# photon_align) + phase recovery. arm64 only; elsewhere MFSR aligns on the GPU.
-if(RAWLENS_PREBUILT_NATIVE AND ANDROID_ABI STREQUAL "arm64-v8a")
-set(PHOTON_ALIGN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/halide/photon_align/arm64-v8a")
-add_library(rawlens_halide_align SHARED "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/gpu/halide/burst_alignment_probe.cpp")
-target_include_directories(rawlens_halide_align PRIVATE "${PHOTON_ALIGN_DIR}")
-target_compile_options(rawlens_halide_align PRIVATE -O3)
-set_target_properties(rawlens_halide_align PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-foreach(k alignburst_base_f16 alignburst_f16_global alignburst_f16_l0 alignflow_base alignflow_f16 halide_runtime_photon_align)
-    target_link_libraries(rawlens_halide_align PRIVATE "${PHOTON_ALIGN_DIR}/${k}.a")
-endforeach()
-target_link_libraries(rawlens_halide_align PRIVATE log)
-target_link_options(rawlens_halide_align PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,--no-undefined")
 endif()
 
 # Zero-copy viewfinder: EGL import bridge, the Vulkan superpixel compute

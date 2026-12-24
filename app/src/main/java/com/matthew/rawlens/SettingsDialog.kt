@@ -126,7 +126,7 @@ internal fun MainActivity.showSettings(initialTab: Int = SETTINGS_ROOT) {
         "Video" to "Codec, resolution, frame rate, sound, stabilisation",
         "Exposure" to "Shutter limits, auto exposure, HDR brackets",
         "Burst & ZSL" to "Zero shutter lag, motion data, offline merges",
-        "Multi-frame" to "HDR+, MFSR and LK-R: several shots merged into one",
+        "Multi-frame" to "HDR+, MFSR v2 and LK-R v2: several shots merged into one",
         "Noise & detail" to "Noise reduction and sharpening",
         "Lenses" to "",
         "Advanced" to "App log, camera diagnostics, debug frames",

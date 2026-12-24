@@ -10,119 +10,6 @@ plugins {
     id("com.android.application")
 }
 
-abstract class CompileSrpShaders : DefaultTask() {
-    @get:InputDirectory
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val shaderDirectory: DirectoryProperty
-
-    @get:InputFile
-    @get:PathSensitive(PathSensitivity.NONE)
-    abstract val compiler: RegularFileProperty
-
-    @get:OutputDirectory
-    abstract val outputDirectory: DirectoryProperty
-
-    @get:Inject
-    abstract val execOperations: ExecOperations
-
-    @TaskAction
-    fun compile() {
-        val sources = shaderDirectory.get().asFile.listFiles()
-            .orEmpty().filter { it.extension == "comp" }.sortedBy { it.name }
-        check(sources.isNotEmpty()) { "No SR pipeline shader sources found" }
-        val destination = outputDirectory.get().dir("sr_spv").asFile
-        destination.mkdirs()
-        for (source in sources) {
-            execOperations.exec {
-                commandLine(
-                    compiler.get().asFile.absolutePath,
-                    "--target-env=vulkan1.0", "-fshader-stage=compute",
-                    source.absolutePath, "-o", destination.resolve("${source.nameWithoutExtension}.spv")
-                )
-            }
-            // fp16-storage twin for MobileMerge's intermediate images (shaders marked srp:half).
-            val text = source.readText()
-            if (Regex("srp:half\\b").containsMatchIn(text)) execOperations.exec {
-                commandLine(
-                    compiler.get().asFile.absolutePath,
-                    "--target-env=vulkan1.0", "-fshader-stage=compute", "-DSRP_HALF",
-                    source.absolutePath, "-o", destination.resolve("${source.nameWithoutExtension}_h.spv")
-                )
-            }
-            // Per-op variants (shaders marked "srp:variants a b"): <name>_a.spv with -DSRP_V_A, so each pass only
-            // carries its own registers and shared memory (Mali occupancy).
-            Regex("srp:variants ([a-z0-9 ]+)").find(text)?.groupValues?.get(1)?.trim()?.split(Regex(" +"))?.forEach { v ->
-                execOperations.exec {
-                    commandLine(
-                        compiler.get().asFile.absolutePath,
-                        "--target-env=vulkan1.0", "-fshader-stage=compute", "-DSRP_V_${v.uppercase()}",
-                        source.absolutePath, "-o", destination.resolve("${source.nameWithoutExtension}_$v.spv")
-                    )
-                }
-            }
-            // Image twins of shaders outside srp:bda (marked "srp:img"): <name>_i.spv and, with per-op variants,
-            // <name>_<v>_i.spv (-DSRP_IMG): output-sized arrays as flat R32F storage images (Adreno 2x, 192 MiB buffers).
-            if (Regex("srp:img\\b").containsMatchIn(text)) {
-                val variants = Regex("srp:variants ([a-z0-9 ]+)").find(text)?.groupValues?.get(1)?.trim()?.split(Regex(" +")).orEmpty()
-                for (v in listOf("") + variants) execOperations.exec {
-                    commandLine(
-                        listOf(compiler.get().asFile.absolutePath, "--target-env=vulkan1.0", "-fshader-stage=compute", "-DSRP_IMG") +
-                            (if (v.isEmpty()) emptyList() else listOf("-DSRP_V_${v.uppercase()}")) +
-                            listOf(source.absolutePath, "-o",
-                                destination.resolve("${source.nameWithoutExtension}${if (v.isEmpty()) "" else "_$v"}_i.spv").absolutePath)
-                    )
-                }
-            }
-            // Packed fp16 merge accumulators (rawr-style; shaders marked srp:halfacc).
-            if (text.contains("srp:halfacc")) execOperations.exec {
-                commandLine(
-                    compiler.get().asFile.absolutePath,
-                    "--target-env=vulkan1.0", "-fshader-stage=compute", "-DSRP_HALF_ACC",
-                    source.absolutePath, "-o", destination.resolve("${source.nameWithoutExtension}_a.spv")
-                )
-            }
-            // Device-address twins (shaders marked srp:bda; _ab = with packed accumulators too): MFSR
-            // buffers beyond maxStorageBufferRange (Adreno 128 MiB). Vulkan 1.2 SPIR-V (buffer_reference).
-            if (text.contains("srp:bda")) {
-                val twins = mutableListOf("_b" to listOf("-DSRP_BDA"))
-                if (text.contains("srp:halfacc")) twins += "_ab" to listOf("-DSRP_BDA", "-DSRP_HALF_ACC")
-                for ((suffix, defs) in twins) execOperations.exec {
-                    commandLine(
-                        listOf(compiler.get().asFile.absolutePath, "--target-env=vulkan1.2", "-fshader-stage=compute") +
-                            defs + listOf(source.absolutePath, "-o", destination.resolve("${source.nameWithoutExtension}$suffix.spv").absolutePath)
-                    )
-                }
-                // Image twins (_i, _ai): the same arrays as flat R32 storage images, for GPUs without buffer device
-                // address (old Adreno drivers); Vulkan 1.0 SPIR-V.
-                val imgTwins = mutableListOf("_i" to listOf("-DSRP_IMG"))
-                if (text.contains("srp:halfacc")) imgTwins += "_ai" to listOf("-DSRP_IMG", "-DSRP_HALF_ACC")
-                for ((suffix, defs) in imgTwins) execOperations.exec {
-                    commandLine(
-                        listOf(compiler.get().asFile.absolutePath, "--target-env=vulkan1.0", "-fshader-stage=compute") +
-                            defs + listOf(source.absolutePath, "-o", destination.resolve("${source.nameWithoutExtension}$suffix.spv").absolutePath)
-                    )
-                }
-            }
-        }
-    }
-}
-
-// Use the pinned Android NDK's compiler: a fresh checkout needs neither
-// a desktop Vulkan SDK nor precompiled files in the host proof build tree.
-val compileSrpShaders = tasks.register<CompileSrpShaders>("compileSrpShaders") {
-    shaderDirectory.set(rootProject.layout.projectDirectory.dir("tools/merge/sr-pipeline/src/main/cpp/shaders"))
-    val host = when {
-        System.getProperty("os.name").startsWith("Mac", ignoreCase = true) -> "darwin-x86_64"
-        System.getProperty("os.name").startsWith("Windows", ignoreCase = true) -> "windows-x86_64"
-        else -> "linux-x86_64"
-    }
-    val executable = if (host.startsWith("windows")) "glslc.exe" else "glslc"
-    compiler.set(androidComponents.sdkComponents.ndkDirectory.map {
-        it.file("shader-tools/$host/$executable")
-    })
-    outputDirectory.set(layout.buildDirectory.dir("generated/srpspv"))
-}
-
 abstract class CompilePhotoRcdShader : DefaultTask() {
     @get:InputFile @get:PathSensitive(PathSensitivity.NONE)
     abstract val source: RegularFileProperty
@@ -163,7 +50,16 @@ val compilePhotoRcdShader = tasks.register<CompilePhotoRcdShader>("compilePhotoR
         "${rootProject.projectDir}/tools/demosaic/photo-rcd/build_oracle.py",
         "${rootProject.projectDir}/tools/demosaic/photo-rcd/prepare_recording_candidate.py",
         "${rootProject.projectDir}/tools/demosaic/rcd-baseline/fast-20261026/vf_rcd_measured_200ms.comp")
-    compiler.set(compileSrpShaders.flatMap { it.compiler })
+    // The pinned NDK's compiler: a fresh checkout needs no desktop Vulkan SDK.
+    val host = when {
+        System.getProperty("os.name").startsWith("Mac", ignoreCase = true) -> "darwin-x86_64"
+        System.getProperty("os.name").startsWith("Windows", ignoreCase = true) -> "windows-x86_64"
+        else -> "linux-x86_64"
+    }
+    val executable = if (host.startsWith("windows")) "glslc.exe" else "glslc"
+    compiler.set(androidComponents.sdkComponents.ndkDirectory.map {
+        it.file("shader-tools/$host/$executable")
+    })
     outputDirectory.set(layout.buildDirectory.dir("generated/photo-rcd-assets"))
 }
 
@@ -610,8 +506,7 @@ tasks.matching { it.name == "preGithubReleaseBuild" || it.name == "preFdroidRele
 
 dependencies {
     implementation("com.google.android.material:material:1.14.0")
-    // Unified SR pipeline (Kotlin stages + SrpBridge JNI facade, single
-    // truth with tools/merge/sr-pipeline; its native half builds as
+    // sr-pipeline: SrpBridge (native buffers, Vulkan context for LK-R, DNG I/O); its native half builds as
     // libsrpipeline.so from the same sources via app CMake).
     implementation(project(":tools:sr-pipeline"))
     implementation("androidx.media3:media3-muxer:1.11.1")
@@ -631,9 +526,6 @@ dependencies {
 androidComponents.onVariants { variant ->
     variant.sources.assets?.addGeneratedSourceDirectory(
         compilePhotoRcdShader, CompilePhotoRcdShader::outputDirectory
-    )
-    variant.sources.assets?.addGeneratedSourceDirectory(
-        compileSrpShaders, CompileSrpShaders::outputDirectory
     )
     // Preserve updater-compatible APK names in the standard output directory.
     // Split version codes above the universal APK's (see splits block):

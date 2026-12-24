@@ -4,65 +4,19 @@
 package com.matthew.rawlens
 
 /**
- * Sharp-merge mode: takes a fresh Photo burst or the ZSL ring, reorders sharpest-first,
- * and merges at native sensor resolution through the shared SR engine
- * (tools/merge/sr-pipeline, scale 1) instead of the HDR+ merge. Output is
- * linear RGB: one linear DNG plus one developed JPEG (Amaze bypassed —
- * the merge output is already RGB — through the shared AGX/JPEG tail).
- *
- * HDR+ is pattern reference only (settings shape, quick tile states,
- * shutter discipline); the merge itself never runs here. Mutually
- * exclusive with HDR+, RAW SR and the HDR bracket tile in the quick
- * panel (all own the shutter): enabling one turns
- * the others off.
+ * Sharp-merge mode: takes a fresh Photo burst or the ZSL ring, orders it sharpest-first and merges it with
+ * MFSRv2 or LK-R v2 ([engine]). Output: one linear DNG plus one developed JPEG (no demosaic: the merge is
+ * already RGB), or a Bayer DNG for MFSRv2's CFA RAW. Mutually exclusive with HDR+ in the quick panel.
  */
 data class MfsrSettings(
     val enabled: Boolean = false,
     /** Also save every source frame as DNG alongside the merge. */
     val keepSourceBurst: Boolean = false,
+    /** Settings -> Merge: what MFSR v2 gives. */
+    val mfsrv2Output: Mfsrv2Output = Mfsrv2Output.AUTO,
     /**
-     * Wronski supplement S.3 high-frequency artefact rejection in the
-     * robustness stage (default on, as measured in docs/refactor/
-     * mfsr-s3.md). Off gives 1:1 parity with the IPOL reference, which
-     * has no S.3.
-     */
-    val s3: Boolean = true,
-    /**
-     * Noise model for the merge (GAT, SNR -> tile/kernel params, robustness
-     * LUT). On (default): the learned per-device model
-     * (RawNoiseModel store, rawlens_noise::fit) sets the green level, the
-     * Camera2 profile only the R/B-to-G shape; until the model is trained
-     * it falls back to the profile. Off: the Camera2 profile as reported
-     * (this phone's overstates base-ISO noise 4-14x in variance,
-     * docs/refactor/wavelet-rawlens-wiener.md).
-     */
-    val learnedNoise: Boolean = true,
-    /**
-     * Z1 zipper fix: colour-difference accumulation (sr-pipeline ColourDiff:
-     * R/B splat as wb*C - G_hat, rebuilt after the divide). Default on; off =
-     * the plain Wronski Eq. 1 merge (previous output, bit for bit).
-     */
-    val zipperFix: Boolean = true,
-    val greenFit: Boolean = true,
-    /** Green fit at 2x too (green_gather2x.comp): sharper fine detail, ~8 B per output pixel more, slower. Off by default. */
-    val greenFit2x: Boolean = false,
-    /** Learned merge kernels (KernelNet, sr-pipeline kn_*.comp) instead of Wronski's hand-made ones. On by default. */
-    val kernelNet: Boolean = true,
-    /** Halide CPU tile aligner instead of the GPU aligner: faster on some phones, a little less accurate. */
-    val halideAlign: Boolean = false,
-    /** Rexturation (rawr detail fit) at 1x; on by default like rawr. */
-    val rexturation: Boolean = true,
-    val rtSharpen: Boolean = false,
-    /**
-     * Two-band reconstruction (sr-pipeline TwoBandReconstruction on Vulkan):
-     * low band = wide Gaussian, high band = narrow Gaussian residual with an
-     * overlapped DCT Wiener, no per-frame kernels. Needs the zipper fix
-     * (colour differences); off = the Wronski kernel merge.
-     */
-    val twoBand: Boolean = false,
-    /**
-     * Merge engine behind the same shutter / ZSL / save path: Wronski MFSR
-     * (sr-pipeline) or LK-Reloaded (tools/merge/lkr-lite = LK-R Lite, after Lecouat et al. 2021).
+     * Merge engine behind the same shutter / ZSL / save path: MFSRv2
+     * (tools/merge/mfsrv2, after Wronski et al. 2019) or LK-Reloaded (tools/merge/lkr-lite = LK-R Lite, after Lecouat et al. 2021).
      * Each engine has its own quick tile (MFSR, LK-R); turning one on
      * switches the shared sharp-merge path to that engine.
      */
@@ -70,7 +24,7 @@ data class MfsrSettings(
     /** LK-R: regularise with the Vulkan sliding-DCT x-step; false (default) = no prior. */
     val lkrDctPrior: Boolean = false,
     /** LK-R: learned post-fit network (colour dots / colour zipper; colour only). Stored default: on with
-     *  an NPU (LkrBridge.nativeHasNpu); this constructor default only applies before settings load. */
+     *  an NPU; this constructor default only applies before settings load. */
     val lkrNetwork: Boolean = false,
     val lkrNpuDenoise: Boolean = false,
     val lkrNoPrior: Boolean = false,
@@ -119,27 +73,15 @@ data class MfsrSettings(
     fun withSuperResolution2x(on: Boolean): MfsrSettings = copy(mfsrFullRes = on, lkrFullRes = on)
 
     /** Quick-tile / status label of the active engine. */
-    val label: String get() = if (engine == MfsrEngine.LKR) "LK-R" else "MFSR"
+    val label: String get() = if (engine == MfsrEngine.LKR) LKR_SHORT_NAME else SHORT_NAME
     /** Follow the shared burst / ZSL frame count, up to the active engine's ceiling. */
     fun activeFrameCount(configuredCount: Int): Int =
         configuredCount.coerceIn(MIN_MERGE_FRAMES, maxFrames(engine, if (lkrFullRes && lkrZoom == LkrZoom.X1) LkrZoom.FULL_2X else lkrZoom))
 
-    internal val useGreenFit: Boolean
-        get() = greenFit && (!mfsrFullRes || greenFit2x) && zipperFix && !twoBand
-
     fun toPreferences(): Map<String, Any> = mapOf(
         KEY_ENABLED to enabled,
         "mfsr_keep_source_burst" to keepSourceBurst,
-        "mfsr_s3" to s3,
-        "mfsr_learned_noise" to learnedNoise,
-        "mfsr_zipper_fix" to zipperFix,
-        "mfsr_green_fit" to greenFit,
-        "mfsr_green_fit_2x" to greenFit2x,
-        "mfsr_kernelnet" to kernelNet,
-        "mfsr_halide_align" to halideAlign,
-        "mfsr_rexturation" to rexturation,
-        KEY_RT_SHARPEN to rtSharpen,
-        KEY_EXPERIMENTAL_TWO_BAND to twoBand,
+        "mfsrv2_output" to mfsrv2Output.name,
         "mfsr_engine" to engine.name,
         "lkr_dct_prior" to lkrDctPrior,
         "lkr_network" to lkrNetwork,
@@ -160,7 +102,7 @@ data class MfsrSettings(
 
     fun quickText(
         which: MfsrEngine, count: Int, buffered: Int, available: Boolean?, busy: Boolean, zsl: Boolean = true
-    ): String = (if (which == MfsrEngine.LKR) "LK-R" else "MFSR") + "\n" + when {
+    ): String = (if (which == MfsrEngine.LKR) LKR_SHORT_NAME else SHORT_NAME) + "\n" + when {
         !isOn(which) -> "OFF"
         busy -> "MERGING"
         available == false -> "UNAVAILABLE"
@@ -170,23 +112,26 @@ data class MfsrSettings(
     }
 
     companion object {
+        /**
+         * RAW above this is already a full-resolution mode (50 MP Quad Res, PhotonCamera 50 MP,
+         * Full resolution). 2× of it would be ~200 MP, which does not run on phones.
+         */
+        const val MAX_SUPER_RESOLUTION_RAW_PIXELS = 30_000_000L
+
+        fun superResolutionAllowed(rawPixels: Long): Boolean =
+            rawPixels <= 0 || rawPixels <= MAX_SUPER_RESOLUTION_RAW_PIXELS
+
+        /** The user's choice stays saved; only this shot drops to 1× (LK-R crop zooms keep their sensor-size solve off too). */
+        fun clampSuperResolutionForRaw(settings: MfsrSettings, rawPixels: Long): MfsrSettings =
+            if (superResolutionAllowed(rawPixels)) settings
+            else settings.copy(mfsrFullRes = false, lkrFullRes = false,
+                lkrZoom = if (settings.lkrZoom == LkrZoom.FULL_2X) LkrZoom.X1 else settings.lkrZoom)
+
         const val KEY_ENABLED = "mfsr_enabled"
-        // The old key could contain the former default from a bulk settings save.
-        const val KEY_RT_SHARPEN = "mfsr_rt_sharpen"
-        const val KEY_EXPERIMENTAL_TWO_BAND = "mfsr_experimental_two_band"
         fun fromPreferences(values: Map<String, *>): MfsrSettings = MfsrSettings(
             enabled = values[KEY_ENABLED] as? Boolean ?: false,
             keepSourceBurst = values["mfsr_keep_source_burst"] as? Boolean ?: false,
-            s3 = values["mfsr_s3"] as? Boolean ?: true,
-            learnedNoise = values["mfsr_learned_noise"] as? Boolean ?: true,
-            zipperFix = values["mfsr_zipper_fix"] as? Boolean ?: true,
-            greenFit = values["mfsr_green_fit"] as? Boolean ?: true,
-            greenFit2x = values["mfsr_green_fit_2x"] as? Boolean ?: false,
-            kernelNet = values["mfsr_kernelnet"] as? Boolean ?: true,
-            halideAlign = values["mfsr_halide_align"] as? Boolean ?: false,
-            rexturation = values["mfsr_rexturation"] as? Boolean ?: true,
-            rtSharpen = values[KEY_RT_SHARPEN] as? Boolean ?: false,
-            twoBand = values[KEY_EXPERIMENTAL_TWO_BAND] as? Boolean ?: false,
+            mfsrv2Output = Mfsrv2Output.entries.firstOrNull { it.name == values["mfsrv2_output"] } ?: Mfsrv2Output.AUTO,
             engine = MfsrEngine.entries.firstOrNull { it.name == values["mfsr_engine"] } ?: MfsrEngine.MFSR,
             lkrDctPrior = false,   // legacy DCT switches removed 2026-12-06: the learned path always runs; stored values ignored
             // Default: on for phones with an NPU (nearly free there; colour-only since d1affb09, no luma
@@ -207,6 +152,10 @@ data class MfsrSettings(
             lkrHdr = LkrHdrMode.entries.firstOrNull { it.name == values["lkr_hdr"] } ?: LkrHdrMode.OFF
         )
 
+        /** LK-R Lite v2 on tiles, chips and status lines; Settings and the photo info use the full name. */
+        const val LKR_SHORT_NAME = "LK-R v2"
+        /** MFSRv2 on tiles, chips, status lines and in Settings. */
+        const val SHORT_NAME = "MFSR v2"
         const val MIN_MERGE_FRAMES = 2
         const val MAX_MERGE_FRAMES = 30
         /** LK-R at x1 follows the largest burst the app captures. */

@@ -56,7 +56,14 @@ internal class BurstMergeRunner(private val appContext: Context) {
         val developedFormat: DevelopedFormat = DevelopedFormat.JPEG,
         val frameSelection: OfflineFrameSelection = OfflineFrameSelection(),
         val rotation: ExportRotation = ExportRotation.FROM_DNG,
-    )
+    ) {
+        /** Brightness as for the same merge from the shutter: the scene meter, when Auto exposure is on. */
+        internal fun mergedRgbDevelopment() = RawDevelopmentSettings(
+            denoise = denoise,
+            adaptiveExposureStrength = if (jpeg.adaptiveExposureAuto) 1f else 0f,
+            adaptiveExposureTuning = AdaptiveExposureTuning.fromOutputSettings(jpeg)
+        )
+    }
 
     fun interface Listener {
         fun onProgress(progress: Progress)
@@ -145,6 +152,55 @@ internal class BurstMergeRunner(private val appContext: Context) {
         }
     }
 
+    /** [take]'s frames as uint16 buffers, reference order as captured; freed when [use] returns. */
+    fun <T> decoded(take: File, frameCap: Int, use: (List<OfflineBurstFrame>) -> T): T {
+        val handle = CrawReader.open(take.absolutePath)
+        val buffers = ArrayList<ByteBuffer>()
+        try {
+            val times = checkNotNull(CrawReader.frameTimestamps(handle)) { "Frame index unreadable: ${take.name}" }.take(frameCap)
+            check(times.size >= 2) { "Take holds fewer than 2 frames" }
+            val container = checkNotNull(CrawReader.containerMetadata(handle)) { "Container metadata unreadable: ${take.name}" }
+            return use(times.mapIndexed { i, ts ->
+                val meta = checkNotNull(CrawReader.frameMetadata(handle, ts)) { "Frame metadata unreadable ts=$ts" }
+                val json = org.json.JSONObject(meta)
+                val w = json.getInt("width")
+                val h = json.getInt("height")
+                val need = w.toLong() * h * 2
+                val buf = HdrPlusVulkan.allocBuffer(need).order(ByteOrder.nativeOrder())
+                buffers += buf
+                val off = buf.position()
+                prepareDecodedPixels(buf, off, CrawReader.decodeFrame(handle, ts, buf, off, buf.remaining()), need)
+                val metadata = OfflineBurstMetadata.synthesize(container, meta, i)
+                OfflineBurstFrame(buf, w, h, w * 2, ts, metadata.exposureTimeNanos ?: 0L, metadata.sensitivityIso ?: 0,
+                    metadata, OfflineBurstMetadata.normalizationFor(metadata))
+            })
+        } finally {
+            buffers.forEach { runCatching { HdrPlusVulkan.freeBuffer(it) } }
+            runCatching { CrawReader.closeReader(handle) }
+        }
+    }
+
+    class HdrPlusMerged(val cfa: UnpackedRawCfa, val metadata: RawFrameMetadata, val decision: HdrPlusAutoDecision)
+
+    /** HDR+ of decoded frames to a shading-corrected Bayer frame, middle frame as reference. */
+    fun mergeHdrPlus(processor: HdrPlusMerge, frames: List<OfflineBurstFrame>, settings: HdrPlusSettings): HdrPlusMerged {
+        val inputs = frames.map { frame ->
+            HdrPlusMerge.FrameInput(image = null, layout = RawPlaneLayout(frame.width, frame.height, frame.rowStride, 2, 0, 0),
+                crop = RawCrop(0, 0, frame.width, frame.height), normalization = frame.normalization,
+                timestampNanos = frame.timestampNanos, gyroRadiansPerSecond = Float.NaN,
+                sensitivityIso = frame.sensitivityIso, pixels = frame.pixels,
+                exposureTimeNanos = frame.metadata.exposureTimeNanos ?: 0L, neutral = frame.metadata.neutralColorPoint)
+        }
+        val reference = inputs.size / 2
+        val raw = AdpfHint.boosted(appContext) { processor.merge(inputs, reference, settings,
+            noiseSource = RawNoiseModel.Source.of(frames[reference].metadata)) } ?: throw IllegalStateException("HDR+ merge failed")
+        val decision = processor.lastDecision?.takeIf { d -> d.keepIndices.isNotEmpty() && d.keepIndices.all { it in frames.indices } && d.refIndex in d.keepIndices.indices }
+            ?: HdrPlusAutoDecision(strength = HdrPlusSettings.DEFAULT_STRENGTH, highQuality = settings.highQuality, keepIndices = frames.indices.toList(),
+                refIndex = reference, droppedIndices = emptyList(), strengthAuto = false, pathAuto = false)
+        val metadata = frames[decision.keepIndices[decision.refIndex]].metadata
+        return HdrPlusMerged(requireNotNull(RawPreDemosaicPipeline.process(raw, metadata, PreDemosaicSettings()).cfa), metadata, decision)
+    }
+
     private fun runMfsr(
         take: File,
         frames: List<OfflineBurstFrame>,
@@ -156,10 +212,10 @@ internal class BurstMergeRunner(private val appContext: Context) {
     ): Completed {
         val captureId = take.lastModified()
         val ordered = MfsrMerge.prepareDecoded(frames, keepOrder)
-            ?: throw IllegalStateException("No usable frames for MFSR")
+            ?: throw IllegalStateException("No usable frames for MFSR v2")
         val tMerge = SystemClock.elapsedRealtime()
         val merged = AdpfHint.boosted(appContext) { MfsrMerge.mergeDecoded(appContext, ordered, inputs.mfsr) }
-            ?: throw IllegalStateException("MFSR merge failed")
+            ?: throw IllegalStateException("MFSR v2 merge failed")
         try {
             val mergeMs = SystemClock.elapsedRealtime() - tMerge
             reportSaving(listener, t0, take, merged.width, merged.height, format, Method.MFSR)
@@ -168,6 +224,7 @@ internal class BurstMergeRunner(private val appContext: Context) {
             val outputMetadata = merged.refMetadata.let {
                 it.copy(exifOrientation = inputs.rotation.applyTo(it.exifOrientation))
             }
+            val suffix = inputs.mfsr.copy(engine = MfsrEngine.MFSR).usedFor(merged).mergeFileSuffix()
             val outputs = ArrayList<String>()
             if (format.includesDng) {
                 merged.rgb.rewind()
@@ -183,18 +240,18 @@ internal class BurstMergeRunner(private val appContext: Context) {
                 val developer = RawDevelopmentCoordinator(appContext)
                 if (inputs.developedFormat == DevelopedFormat.JXL) {
                     val developed = developer.developMfsrJxl(merged.rgb, merged.width, merged.height,
-                        outputMetadata, RawDevelopmentSettings(denoise = inputs.denoise),
+                        outputMetadata, inputs.mergedRgbDevelopment(),
                         look = inputs.jpeg, jxl = inputs.jxl, hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f)
                     outputs += JxlSaver(appContext).save(developed, outputMetadata, null,
                         captureTimeMillis = captureId,
-                        typeSuffix = CaptureFileNames.TYPE_MFSR)
+                        typeSuffix = suffix)
                 } else {
                     val developed = developer.developMfsrJpeg(merged.rgb, merged.width, merged.height,
-                        outputMetadata, RawDevelopmentSettings(denoise = inputs.denoise), inputs.jpeg, hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f)
+                        outputMetadata, inputs.mergedRgbDevelopment(), inputs.jpeg, hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f)
                     try {
                         outputs += JpegSaver(appContext).save(developed, outputMetadata, null,
                             captureTimeMillis = captureId,
-                            typeSuffix = CaptureFileNames.TYPE_MFSR, gps = null,
+                            typeSuffix = suffix, gps = null,
                             description = LinearRgbDngWriter.provenanceBlock(provenance))
                     } finally {
                         developed.bitmap.recycle()
@@ -248,13 +305,13 @@ internal class BurstMergeRunner(private val appContext: Context) {
                 val developer = RawDevelopmentCoordinator(appContext)
                 if (inputs.developedFormat == DevelopedFormat.JXL) {
                     val developed = developer.developMfsrJxl(merged.rgb, merged.width, merged.height,
-                        outputMetadata, RawDevelopmentSettings(denoise = inputs.denoise),
+                        outputMetadata, inputs.mergedRgbDevelopment(),
                         look = inputs.jpeg, jxl = inputs.jxl, hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f)
                     outputs += JxlSaver(appContext).save(developed, outputMetadata, null,
                         captureTimeMillis = captureId, typeSuffix = CaptureFileNames.TYPE_LKR)
                 } else {
                     val developed = developer.developMfsrJpeg(merged.rgb, merged.width, merged.height,
-                        outputMetadata, RawDevelopmentSettings(denoise = inputs.denoise), inputs.jpeg, hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f)
+                        outputMetadata, inputs.mergedRgbDevelopment(), inputs.jpeg, hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f)
                     try {
                         outputs += JpegSaver(appContext).save(developed, outputMetadata, null,
                             captureTimeMillis = captureId, typeSuffix = CaptureFileNames.TYPE_LKR, gps = null,

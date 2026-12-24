@@ -103,7 +103,7 @@ ZSL buffers full-resolution RAW with matching capture metadata. Wait for an acti
 
 ## 6. Merge settings
 
-Use the **MFSR**, **LK-R** or **HDR+** quick control to choose a merge, then configure it under **Settings → Multi-frame**. AUTO, PROGRAM and MANUAL capture fresh frames after the shutter; ZSL uses buffered frames, with top-up/reference behavior where enabled. Flash capture uses its supported single-frame path.
+Use the **MFSR**, **LK-R v2** or **HDR+** quick control to choose a merge, then configure it under **Settings → Multi-frame**. AUTO, PROGRAM and MANUAL capture fresh frames after the shutter; ZSL uses buffered frames, with top-up/reference behavior where enabled. Flash capture uses its supported single-frame path.
 
 Keep the camera steady while frames are being collected. More frames can reduce noise but extend processing and do not guarantee more detail when the subject is moving.
 
@@ -135,7 +135,7 @@ HDR+ burst merging and HDR exposure bracketing are separate features.
 
 1. Open **Settings → Burst & ZSL → Open merges**.
 2. Select a staged burst. Ordinary RAW Video recordings are excluded from this list.
-3. Choose **MFSR**, **LK-R** or **HDR+**, then the available zoom and source-frame options.
+3. Choose **MFSR**, **LK-R v2** or **HDR+**, then the available zoom and source-frame options.
 4. Choose DNG, developed output, or both. JPEG is the initial output choice; choose JPEG or JXL as the developed format and set its quality.
 5. Use **Fine-tune method** if needed, then start the merge and watch the progress/status display.
 

@@ -75,7 +75,7 @@ internal fun MainActivity.showBurstSettings(p: SettingsPage) {
         content.removeAllViews()
         content.addView(sectionTitle("Offline burst merges"))
         content.addView(sectionDesc(
-            "Staged IMG_<ts>_BURST.craw takes merge here later via MFSR, LK-R or HDR+, " +
+            "Staged IMG_<ts>_BURST.craw takes merge here later via MFSR v2, LK-R v2 or HDR+, " +
                 "to DNG, JPEG, or both. RAW Video never lists."
         ))
         content.addView(p.kit.navRow("Merges", "Develop saved bursts") { openMerges() })
@@ -90,7 +90,7 @@ internal fun MainActivity.showBurstSettings(p: SettingsPage) {
             }
         })
         content.addView(sectionDesc(
-            "CRAW + photo saves the merged photo (HDR+/MFSR/LK-R bursts) and keeps its " +
+            "CRAW + photo saves the merged photo (HDR+/MFSR v2/LK-R v2 bursts) and keeps its " +
                 "exact frames as one IMG_<ts>_BURST.craw for a later offline merge. " +
                 "CRAW only saves that burst and skips the photo: the whole ring in ZSL, " +
                 "a fresh burst of the selected frame count in other modes. Single frames " +

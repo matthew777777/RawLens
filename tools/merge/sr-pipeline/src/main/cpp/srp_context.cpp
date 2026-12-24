@@ -69,6 +69,7 @@ struct Context {
   // Buffer device address enabled (only when the limit is small, or SRP_BDA=1 / debug.srp.bda=1):
   // every buffer then carries SHADER_DEVICE_ADDRESS usage.
   bool bda = false;
+  bool storage16 = false;   // storageBuffer16BitAccess enabled on the device
   PFN_vkGetBufferDeviceAddress get_address = nullptr;
   char device_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE] = {};
   // Dispatch caches (lifetime/placement only: same SPIR-V, same order;
@@ -263,6 +264,20 @@ Status Create(Context** out_ctx) {
     bda_features.bufferDeviceAddressMultiDevice = VK_FALSE;
     if (want_bda) device_info.pNext = &bda_features;
   }
+  // Half floats in storage buffers (LK-R v2's sample planes), enabled wherever the driver has them
+  VkPhysicalDevice16BitStorageFeatures s16{};
+  s16.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES;
+  bool want_s16 = false;
+  if (chosen_props.apiVersion >= VK_API_VERSION_1_1) {
+    VkPhysicalDeviceFeatures2 f2{};
+    f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    f2.pNext = &s16;
+    vkGetPhysicalDeviceFeatures2(chosen, &f2);
+    want_s16 = s16.storageBuffer16BitAccess == VK_TRUE;
+    s16.uniformAndStorageBuffer16BitAccess = s16.storagePushConstant16 = s16.storageInputOutput16 = VK_FALSE;
+    s16.pNext = const_cast<void*>(device_info.pNext);
+    if (want_s16) device_info.pNext = &s16;
+  }
 
   // Merge queue priority: default (2026-12-09, user: LOW slowed the merges). The viewfinder stays ahead through its own
   // HIGH contexts (EGL_IMG_context_priority / Vulkan VF global priority HIGH) and the merge-light 480p VF, so the merge
@@ -378,6 +393,7 @@ Status Create(Context** out_ctx) {
                       static_cast<unsigned long long>(chosen_props.limits.maxStorageBufferRange >> 20),
                       chosen_props.vendorID, ctx->bda ? "on" : "off");
 #endif
+  ctx->storage16 = want_s16;
   ctx->compute_family = compute_family;
   ctx->subgroup_size = static_cast<uint32_t>(subgroup.subgroupSize);
   for (size_t i = 0; i < sizeof(ctx->device_name); ++i) {
@@ -1501,6 +1517,8 @@ VkPhysicalDevice NativePhysicalDevice(const Context* ctx) {
   if (ctx == nullptr) return VK_NULL_HANDLE;
   return ctx->physical;
 }
+
+bool HasStorage16(const Context* ctx) { return ctx != nullptr && ctx->storage16; }
 
 uint32_t ComputeQueueFamily(const Context* ctx) {
   if (ctx == nullptr) return 0;

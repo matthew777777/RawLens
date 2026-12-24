@@ -456,11 +456,10 @@ internal class MfsrZslSaveJob(private val context: Context, private val host: Hd
             host.releaseInputs()
             return
         }
-        onMergeOrder?.let { archive ->
-            try { archive(ordered.map { it.frame }) } catch (failure: Exception) {
-                Log.w(LOG_TAG, "burst archive failed; photo unaffected", failure)
-            }
-        }
+        val archive = onMergeOrder?.let { save -> BesideMerge("RawLensBurstArchive") { save(ordered.map { it.frame }) } }
+        // LK-R frees the frames while it merges, so the archive must be done first. MFSRv2 only reads them:
+        // the archive runs beside it (it held the merge back 7 s for 16 x 12 MP on the Lapis, 2026-12-23).
+        if (settings.engine == MfsrEngine.LKR) archive?.join()
         host.releaseDevelopCaches()
         val merged = try {
             // Same shutter / ZSL / save tail for both engines; only the merge differs.
@@ -540,6 +539,50 @@ internal class MfsrZslSaveJob(private val context: Context, private val host: Hd
         }
     }
 
+
+    /** MFSRv2 CFA RAW: a 16-bit Bayer DNG and / or the normal Bayer develop, the tail the HDR+ merge uses. */
+    private fun saveBayerMerge(
+        raw: UnpackedRawCfa, merged: MfsrMerge.MfsrResult, settings: MfsrSettings, outputFormat: CaptureFormat,
+        outputSettings: JpegOutputSettings, denoise: DenoiseSettings, captureTimeMillis: Long, captureGps: GpsLocation?,
+        saveSettings: ZslMergeSaveSettings, provenance: MergeProvenance
+    ) {
+        val metadata = merged.refMetadata.copy(compositeSourceCount = provenance.selectedFrames, compositeUsedCount = merged.keptCount)
+        val cfa = requireNotNull(RawPreDemosaicPipeline.process(raw, metadata, PreDemosaicSettings()).cfa)
+        val text = LinearRgbDngWriter.provenanceBlock(provenance)
+        if (outputFormat.includesDng) {
+            DngSaver(context).saveMerged(cfa, metadata, captureTimeMillis, gps = captureGps,
+                displayName = CaptureFileNames.fileName(captureTimeMillis, settings.mergeFileSuffix(), "dng"),
+                sixteenBit = true, description = text, dngCompression = saveSettings.dngCompression)
+            host.reportSaveState("${settings.label} DNG SAVED")
+        }
+        if (!outputFormat.includesJpeg) return
+        val development = RawDevelopmentSettings(
+            denoise = denoise,
+            exposureEv = 0.0,
+            adaptiveExposureStrength = adaptivePreviewStrength(saveSettings.exposureMode, outputSettings),
+            adaptiveExposureTuning = AdaptiveExposureTuning.fromOutputSettings(
+                outputSettings, saveSettings.focusView, saveSettings.exposureBiasEv, saveSettings.exposureMaxLiftEv)
+        )
+        val done = if (outputFormat.includesDng) "${settings.label} MERGED+DNG" else "${settings.label} MERGED"
+        if (saveSettings.developedFormat == DevelopedFormat.JXL) {
+            val developed = host.developer().developMergedJxl(cfa, metadata, development, look = outputSettings, jxl = saveSettings.jxl)
+            host.publishDevelopedJxlScope(developed)
+            JxlSaver(context).save(developed, metadata, merged.refResult, captureTimeMillis = captureTimeMillis,
+                typeSuffix = settings.mergeFileSuffix(), gps = captureGps)
+            host.reportSaveState("$done • JXL")
+            return
+        }
+        val developed = host.developer().developMergedJpeg(cfa, metadata, development, outputSettings)
+        try {
+            JpegSaver(context).save(developed, metadata, merged.refResult, captureTimeMillis = captureTimeMillis,
+                typeSuffix = settings.mergeFileSuffix(), gps = captureGps, description = text)
+            host.publishDevelopedScope(developed.bitmap)
+            host.reportSaveState(done)
+        } finally {
+            recycleUltraHdrGainmapContents(developed)
+            developed.bitmap.recycle()
+        }
+    }
 
     private fun saveMfsrDng(
         merged: MfsrMerge.MfsrResult,

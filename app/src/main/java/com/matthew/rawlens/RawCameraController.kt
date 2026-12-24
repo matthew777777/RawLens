@@ -3116,6 +3116,7 @@ class RawCameraController(
         HotPixelMap.init(context)
         // LK-R selected from a previous session: build its pipelines now, not on the first shutter.
         if (initialMfsrSettings.enabled && initialMfsrSettings.engine == MfsrEngine.LKR) LkrMerge.prewarm(context)
+        Mfsrv2Merge.prewarm(context, initialMfsrSettings)
         rawViewfinder?.onBlackMismatch = { cameraHandler.post { autoPackedForBlackMismatch() } }
         rawViewfinder?.onStarvation = {
             cameraHandler.post {
@@ -3338,6 +3339,18 @@ class RawCameraController(
             onState("BURST ERROR")
             null
         }
+    }
+
+    /** Memory the waiting CRAW copies must leave free: the encoder's own, or a pending merge's when that is more. */
+    private fun crawReserveBytes(px: Long, frames: Int): Long = maxOf(MergeMemoryBudget.crawWorkingSetBytes(px),
+        if (pendingMergeCount.get() > 0) MergeMemoryBudget.mergeWorkingSetBytes(px, frames, lkrOutputScale(mfsrSettings)) else 0L)
+
+    private fun crawQueueHasRoom(frames: Int): Boolean {
+        val pending = pendingCrawCount.get()
+        if (pending == 0) return true
+        val reader = rawReader ?: return pending < MergeMemoryBudget.FALLBACK_MERGE_QUEUE
+        return pending < burstQueueLimit(reader, pending, frames,
+            crawReserveBytes(reader.width.toLong() * reader.height, frames), maySpool = true)
     }
 
     /**
@@ -3729,6 +3742,7 @@ class RawCameraController(
             mfsrSettings = settings
         }
         if (settings.enabled && settings.engine == MfsrEngine.LKR) LkrMerge.prewarm(context)
+        Mfsrv2Merge.prewarm(context, settings)
         if (!isOnCameraThread()) {
             cameraHandler.post { applyMfsrCameraState(settings) }
             return true
@@ -3787,7 +3801,9 @@ class RawCameraController(
             if (merging == 0) fullSizeIdleBytes = FullSizeBurstQueue.residentBytes()
             fullSizeBurst = FullSizeBurst(photo, fullSizeFrames, outputFormat, orientationSnapshot,
                 activeOutputOrientation,
-                mfsrSettings, activeJpegOutputSettings, activeDenoiseSettings, lifecycleGeneration,
+                mfsrSettings, activeJpegOutputSettings,
+                mergedRgbDevelopment(activeCaptureExposureMode, activeJpegOutputSettings, activeDenoiseSettings),
+                lifecycleGeneration,
                 residentFrames = queued?.residentFrames ?: 0)
             Log.i(LOG_TAG, "Full-size ${mfsrSettings.label} burst: $fullSizeFrames stills" +
                 (queued?.let { " (queued behind $merging, ${it.residentFrames} in memory)" } ?: ""))
@@ -3906,7 +3922,7 @@ class RawCameraController(
         val photo: DeviceLensProfiles.Photo, val target: Int, val outputFormat: CaptureFormat,
         /** Device degrees at the press (for the next still's request) and the EXIF code the DNG / JPEG need. */
         val orientation: Int, val exifOrientation: Int,
-        val mfsr: MfsrSettings, val jpeg: JpegOutputSettings, val denoise: DenoiseSettings, val generation: Int,
+        val mfsr: MfsrSettings, val jpeg: JpegOutputSettings, val development: RawDevelopmentSettings, val generation: Int,
         /** > 0: taken while earlier bursts merge; stills go to storage, at most this many copies in memory. */
         val residentFrames: Int,
     ) {
@@ -4089,10 +4105,9 @@ class RawCameraController(
                             first.rowStride, norm, meta, settings)
                     } ?: error("LK-R merge failed")
                 } else {
-                    // Classic MFSR over the collected Bayer copies (POCO F7 H1x): the decoded engine
-                    // unpacks one frame at a time, exactly as the offline-take path does. The burst
+                    // MFSR v2 over the collected Bayer copies (POCO F7 H1x), as the offline-take path does. The burst
                     // gate only admits block-1 lenses here, so no Quad remosaic belongs on this path.
-                    require(!first.quadBayer) { "classic MFSR full-size burst is for Bayer frames only" }
+                    require(!first.quadBayer) { "MFSR v2 full-size burst is for Bayer frames only" }
                     val offline = stills.mapIndexed { index, view ->
                         val meta = burst.metadata[index]
                         OfflineBurstFrame(
@@ -4105,17 +4120,17 @@ class RawCameraController(
                             normalization = OfflineBurstMetadata.normalizationFor(meta)
                         )
                     }
-                    val prepared = MfsrMerge.prepareDecoded(offline) ?: error("MFSR prepare failed")
+                    val prepared = MfsrMerge.prepareDecoded(offline) ?: error("MFSR v2 prepare failed")
                     AdpfHint.boosted(context) { MfsrMerge.mergeDecoded(context, prepared, m) }
-                        ?: error("MFSR merge failed")
+                        ?: error("MFSR v2 merge failed")
                 }
                 views.forEach(PhotoBinning::free); views.clear()
                 burst.views.forEach(FullSizeFrame::free)
                 try {
                     val out = LkrMergeOutput.save(context, merged, m, burst.metadata,
                         if (m.engine == MfsrEngine.LKR) "first full-size still" else "sharpest full-size still",
-                        burst.outputFormat, burst.jpeg, burst.denoise, burst.captureTime,
-                        if (m.engine == MfsrEngine.LKR) CaptureFileNames.TYPE_LKR else CaptureFileNames.TYPE_MFSR,
+                        burst.outputFormat, burst.jpeg, burst.development, burst.captureTime,
+                        m.usedFor(merged).mergeFileSuffix(),
                         provenanceEngine = m.engine)
                     Log.i(LOG_TAG, "Full-size $engineLabel burst saved: ${out.joinToString()} (${merged.width}x${merged.height}, merge ${merged.mergeMs} ms)")
                     val wanted = (if (burst.outputFormat.includesDng) 1 else 0) + (if (burst.outputFormat.includesJpeg) 1 else 0)
@@ -4147,8 +4162,24 @@ class RawCameraController(
         val px = reader.width.toLong() * reader.height
         // LK-R Full 2x outputs 4x the pixels (LkrMerge: FULL_2X, or full-res at 1x zoom).
         val outputScale = lkrOutputScale(mfsrSettings)
-        val limit = MergeMemoryBudget.mergeQueueLimit(
-            MergeMemoryBudget.systemHeadroomBytes(context), pending, px, frames, outputScale)
+        // keepSourceBurst saves from the camera buffers, so those bursts cannot wait on disk.
+        return burstQueueLimit(reader, pending, frames, MergeMemoryBudget.mergeWorkingSetBytes(px, frames, outputScale),
+            maySpool = !(if (mfsrSettings.enabled) mfsrSettings.keepSourceBurst else hdrPlusSettings.keepSourceBurst))
+    }
+
+    /** Bursts of [frames] that may be in flight with [workingSet] bytes kept free: in RAM, then on disk ([MergeSpool]). */
+    private fun burstQueueLimit(reader: ImageReader, pending: Int, frames: Int, workingSet: Long, maySpool: Boolean): Int {
+        val px = reader.width.toLong() * reader.height
+        val packed = PackedRawFormat.ofInt(reader.imageFormat)
+        val bits = packed?.bitsPerPixel ?: 16
+        val headroom = MergeMemoryBudget.systemHeadroomBytes(context)
+        val inUse = headroom?.let { MergeMemoryInUse.bytes(it, workingSet) } ?: 0L
+        val ramLimit = MergeMemoryBudget.mergeQueueLimit(headroom, pending, px, frames, inUse, workingSet, bits)
+        val limit = MergeSpool.queueLimit(ramLimit, pending) {
+            maySpool && VfCpuNeon.available &&
+                (packed != null || reader.imageFormat == android.graphics.ImageFormat.RAW_SENSOR) &&
+                MergeSpool.fits(context, MergeMemoryBudget.stagedBurstBytes(px, frames, bits))
+        }
         if (limit != lastMergeQueueLimit) {
             lastMergeQueueLimit = limit
             Log.i(LOG_TAG, "merge queue limit $limit (in flight $pending, ${frames}x${px / 1_000_000}MP, " +
@@ -4339,7 +4370,9 @@ class RawCameraController(
         activeAdaptiveExposure = SharedAdaptiveExposure()
         synchronized(photoModeLock) {
             activeJpegOutputSettings = modeOutputSettings(jpegOutputSettings)
-            activeMfsrSettings = mfsrSettings
+            activeMfsrSettings = rawReader?.let { reader ->
+                MfsrSettings.clampSuperResolutionForRaw(mfsrSettings, reader.width.toLong() * reader.height)
+            } ?: mfsrSettings
         }
         activeJxlOutputSettings = jxlOutputSettings
         activeDevelopedFormat = developedFormat
@@ -4796,7 +4829,9 @@ class RawCameraController(
         val inputs = mergeInputs(selected, keepSourceBurst = settings.keepSourceBurst,
             outputScale = lkrOutputScale(settings),
             // LK-R block-CFA merge (Quad crop lenses): the staged frames also keep the sensor's own samples.
-            keepOriginal = settings.engine == MfsrEngine.LKR && settings.lkrBlockCfa)
+            keepOriginal = settings.engine == MfsrEngine.LKR && settings.lkrBlockCfa,
+            // LK-R unpacks a packed burst all at once (outside its working set).
+            allowPacked = settings.engine != MfsrEngine.LKR)
         fun releaseInputs() = inputs.release()
         beginPendingSave()
         if (outputFormat.includesJpeg) beginJpegProcessing()
@@ -6457,6 +6492,57 @@ class RawCameraController(
             meteringInFlight.set(false)
             runCatching { RawImageOwnership.release(image) }
         }
+    }
+
+    /** PROGRAM reads often while the light changes, at the old pace at rest; a costly sample keeps a 1:4 duty. */
+    private fun programMeteringInterval(): Long =
+        (if (program.settled) PROGRAM_UPDATE_INTERVAL_MS else PROGRAM_MOVING_INTERVAL_MS)
+            .coerceAtLeast(lastMeteringSampleMs * 4)
+
+    // Smart exposure ([ExposureQuality]). Camera thread only.
+    private var motionPairOpen = false
+    private var programNoiseMs = 0L
+    private var programNoise: ExposureQuality.Noise? = null
+    private var programNoiseGeneration = -1
+
+    private fun smartExposureActive(): Boolean = programAeProfile.smartExposure &&
+        (captureExposureMode == CaptureExposureMode.PROGRAM || captureExposureMode == CaptureExposureMode.SHUTTER_PRIORITY)
+
+    /** What [ExposureQuality] needs for the next press; null in NIGHT (its own schedule), when off or before a noise fit. */
+    private fun exposureConditions(profile: ProgramAeProfile, flickerPeriodNanos: Long): ExposureQuality.Conditions? {
+        if (!smartExposureActive()) return null
+        val noise = programNoise?.takeIf { programNoiseGeneration == lifecycleGeneration } ?: return null
+        val merge = !fullSizeStills && (hdrPlusSettings.enabled || mfsrSettings.enabled)
+        // Only while the develop meter sets the photo's brightness in full; a RAW-only
+        // or "as shot" picture would simply come out darker.
+        val protect = captureFormat.includesJpeg &&
+            adaptivePreviewStrength(captureExposureMode, jpegOutputSettings) == 1f &&
+            profile.metering != ProgramMetering.HIGHLIGHT_WEIGHTED &&
+            profile.brightnessTuning != ProgramBrightnessTuning.HIGHLIGHTS &&
+            jpegOutputSettings.activeDLighting == ActiveDLighting.OFF
+        return ExposureQuality.Conditions(
+            noise = noise,
+            radPerSec = if (captureExposureMode == CaptureExposureMode.PROGRAM)
+                nightMotion.predictedRadPerSec(SystemClock.elapsedRealtimeNanos()) else null,
+            blurBudget = RawEttrMeter.BASE_BLUR_ALLOWANCE_RADIANS * nightMotionFocalScale().coerceIn(0.25, 2.0),
+            frames = if (merge) zslSelectedFrameCount(captureFormat).coerceAtLeast(1) else 1,
+            mayProtect = protect,
+            flickerPeriodNanos = flickerPeriodNanos,
+        )
+    }
+
+    /** Tapped point, else the tracked face, in pixels of a RAW image [width] x [height]. */
+    private fun programSubject(result: CaptureResult, width: Int, height: Int): IntArray? {
+        val active = meteringActiveArray(result) ?: return null
+        val rect = aeRegion?.rect ?: faces.region?.let { Rect(it.left, it.top, it.right, it.bottom) } ?: return null
+        val spanX = (active.right - active.left).toDouble()
+        val spanY = (active.bottom - active.top).toDouble()
+        if (spanX <= 0.0 || spanY <= 0.0) return null
+        val left = ((rect.left - active.left) / spanX * width).toInt().coerceIn(0, width)
+        val top = ((rect.top - active.top) / spanY * height).toInt().coerceIn(0, height)
+        val right = ((rect.right - active.left) / spanX * width).toInt().coerceIn(0, width)
+        val bottom = ((rect.bottom - active.top) / spanY * height).toInt().coerceIn(0, height)
+        return if (right - left >= 16 && bottom - top >= 16) intArrayOf(left, top, right, bottom) else null
     }
 
     /**

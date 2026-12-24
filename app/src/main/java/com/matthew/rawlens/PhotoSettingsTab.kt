@@ -200,7 +200,7 @@ internal class PhotoSettingsTab(
                 host.setStatus(if (enabled) "MERGE HOT PIXEL FIX ON" else "MERGE HOT PIXEL FIX OFF")
             }
         })
-        kit.content.addView(kit.sectionDesc("Bright single-colour dots that sit at the same spot in every photo. Merges (HDR+, MFSR, LK-R) find them in each burst and remove them, merged DNGs included. Single-frame photos and the viewfinder are cleaned with the saved map below; single-frame DNGs always keep the sensor's original pixels."))
+        kit.content.addView(kit.sectionDesc("Bright single-colour dots that sit at the same spot in every photo. Merges (HDR+, MFSR v2, LK-R v2) find them in each burst and remove them, merged DNGs included. Single-frame photos and the viewfinder are cleaned with the saved map below; single-frame DNGs always keep the sensor's original pixels."))
         val calibrate = Button(activity)
         fun refreshCalibrate() {
             val n = HotPixelMap.savedCount()
