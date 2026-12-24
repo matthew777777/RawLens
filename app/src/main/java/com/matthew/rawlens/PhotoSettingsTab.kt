@@ -88,10 +88,6 @@ internal class PhotoSettingsTab(
             }
         })
         kit.content.addView(kit.sectionDesc("How the RAW stream buffer is requested. Auto uses PhotonCamera's flag only on phones that hide RAW from apps (Samsung Galaxy M35), which lets the camera accept RAW anyway. Try another option if the viewfinder stays black or the camera fails to start."))
-        kit.content.addView(kit.sectionTitle("RAW & DNG tools"))
-        kit.content.addView(kit.navRow("Develop DNGs", "Import photos and export developed images") {
-            activity.startActivity(android.content.Intent(activity, DevelopQueueActivity::class.java))
-        })
         if (LapisRootProfile.supported()) {
             val profile = LapisRootProfile.preferences(activity)
             kit.content.addView(kit.sectionTitle("Redmi Note 15 Pro 5G"))
@@ -195,6 +191,9 @@ internal class PhotoSettingsTab(
             } }
         })
         val jpegQualityIndex = kit.content.childCount
+        // JPEG XL container options, mirroring darktable's export panel:
+        // bit depth, 16-bit pixel type, quality, encoding effort, and
+        // decoding-speed tier. The develop look (AgX) is shared with JPEG.
         if (host.developedFormat == DevelopedFormat.JXL) {
             kit.showJxlSettings(host.jxlOutputSettings(), host::setStatus) { settings ->
                 if (!host.controller.setJxlOutputSettings(settings)) {

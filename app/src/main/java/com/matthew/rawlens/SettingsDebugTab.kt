@@ -174,4 +174,5 @@ internal fun MainActivity.showDebugSettings(p: SettingsPage) {
         addSettingsBackupRows(p.kit)
         markActive(debugTab)
         polish()
+        p.kit.collapseSection("Settings backup", "Backup & reset", "Export, import or reset all settings")
 }

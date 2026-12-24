@@ -269,13 +269,7 @@ internal fun MainActivity.showGeneralSettings(p: SettingsPage) {
             setTextColor(getColor(R.color.text_primary))
             isChecked = focusPeakingEnabled
             setOnCheckedChangeListener { _, enabled ->
-                focusPeakingEnabled = enabled
-                lensPreferences().edit().putBoolean(KEY_FOCUS_PEAKING, enabled).apply()
-                controller.setFocusPeakingEnabled(enabled)
-                videoRecorder?.focusPeakingEnabled = enabled
-                encodedVideoRecorder?.focusPeakingEnabled = enabled
-                if (!enabled) setFocusPeakingVisible(false)
-                setStatus(if (enabled) "PEAKING ON" else "PEAKING OFF")
+                setFocusPeaking(enabled)
             }
         })
         content.addView(sectionDesc("Draws thin colored contours along sharp edges during manual focus and tap-to-focus. The highlights appear only in the viewfinder."))
@@ -345,5 +339,4 @@ internal fun MainActivity.showGeneralSettings(p: SettingsPage) {
         polish()
         p.kit.collapseSection("RAW capture", "RAW capture", "OIS mode, per-lens settings")
         p.kit.collapseSection("Viewfinder", "Viewfinder", "Camera streams, preview, exposure overlay and RAW meter")
-        p.kit.collapseSection("Settings backup", "Backup & restore", "Export or import your preferences")
 }

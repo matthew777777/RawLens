@@ -80,6 +80,6 @@ class SettingsSnapshotDeviceTest {
 
     private companion object {
         /** General, Photo, Video, Exposure, Burst, Denoise, Lenses, Debug, About. */
-        const val TAB_COUNT = 9
+        const val TAB_COUNT = 11
     }
 }

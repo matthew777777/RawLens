@@ -10,7 +10,7 @@ import android.widget.LinearLayout
 /**
  * The Settings dialog locals each tab page uses (Settings*Tab.kt): the page
  * [content] column, the shared [kit], and one handle per page in the order
- * General, Photo, Video, Exposure, Burst, Merge, Denoise, Lenses, Debug, About.
+ * General, Photo, Video, Exposure, Burst, Merge, Denoise, Lenses, Debug, About, Remosaic.
  * A page calls [markActive] with its own handle once it has filled [content].
  */
 internal class SettingsPage(

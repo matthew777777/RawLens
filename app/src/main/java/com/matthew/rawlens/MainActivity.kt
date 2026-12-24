@@ -122,7 +122,7 @@ class MainActivity : Activity() {
     internal lateinit var modeButton: CaptureModeDial
     internal lateinit var rawBadge: TextView
     private lateinit var rawStatusGroup: View
-    private var captureFormat = CaptureFormat.DNG_ONLY
+    internal var captureFormat = CaptureFormat.DNG_ONLY
     internal var developedFormat = DevelopedFormat.JPEG
     private var vfPreviewMode = VfPreviewMode.FOLLOW
     internal var vfResolution = VfResolution.MAX
