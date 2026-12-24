@@ -28,7 +28,7 @@ class RawExposureAssistUiTest {
         val savedVideo = prefs.all.filterKeys { it in videoKeys }
         var ownTakeUri: android.net.Uri? = null
         val old = RawExposureAssistSettings(RawExposureOverlayMode.fromName(prefs.getString(RawExposureAssistSettings.KEY_OVERLAY, null)),
-            prefs.getBoolean(RawExposureAssistSettings.KEY_SPOT, true),
+            false,
             RawExposureMeterMode.fromName(prefs.getString(RawExposureAssistSettings.KEY_METER_MODE, null)))
         inst.runOnMainSync { context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         var resumed: MainActivity? = null

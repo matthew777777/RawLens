@@ -435,7 +435,7 @@ internal fun MainActivity.refreshVideoChip(control: ManualControl) {
     when (control) {
         ManualControl.ISO -> isoControl.text = controlText("ISO", range.current.toString())
         ManualControl.SHUTTER -> shutterControl.text =
-            controlText("S", formatShutter(range.current))
+            controlText(shutterLabel(range.current), formatShutter(range.current))
         ManualControl.WHITE_BALANCE -> wbControl.text =
             controlText("WB", if (range.automatic) "Auto" else "${range.current} K")
         ManualControl.FOCUS_DISTANCE -> refreshFocusReadout()
@@ -488,6 +488,7 @@ internal fun MainActivity.showManualControl(control: ManualControl, allowToggle:
     showRulerActions(control)
     refreshRuleSliderAccessibility()
     refreshWbTintRow()
+    refreshShutterAngleRow()
     manualPanel.visibility = View.VISIBLE
     recordingTools.show()
     updateOverlayStack()

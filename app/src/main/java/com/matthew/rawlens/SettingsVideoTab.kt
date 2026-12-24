@@ -287,7 +287,7 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
         content.addView(p.kit.settingsCheck("DualGreen colour-moire guard", videoDualGreenGuardPref()).apply {
             setOnCheckedChangeListener { _, checked ->
                 lensPreferences().edit().putBoolean(KEY_VIDEO_DG_GUARD, checked).apply()
-                setStatus("DUALGREEN MOIRE GUARD • ${if (checked) "ON" else "OFF"} — NEXT TAKE")
+                setStatus("DUALGREEN FALSE-COLOUR GUARD • ${if (checked) "ON" else "OFF"} — NEXT TAKE")
             }
         })
         content.addView(sectionDesc("DualGreen is the default video demosaic: an edge-aware, ratio-corrected green gives crisper fine detail and far fewer zipper/maze edges than MHC, and a colour-moire guard calms false colour on fine repeating patterns. It runs at about MHC's GPU cost or less and falls back to MHC on GPUs that cannot run it. MHC is the previous demosaic. Super pixel bins each 2x2 Bayer quad into one pixel: faster processing with half the detail. The former video RCD backend has been removed; saved RCD choices use DualGreen."))

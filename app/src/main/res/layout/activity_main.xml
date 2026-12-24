@@ -137,17 +137,7 @@
         android:textSize="10sp"
         android:visibility="gone" />
 
-    <!-- RAW Video HUD (Blackmagic language): a stats strip over the same
-         3:4 viewport and top island as photo (the top-bar gear opens
-         Settings at the Video tab). Shown in VIDEO mode only. No top text: the record timecode lives as the
-         first line of the stats strip (red while rolling); fps/profile
-         switches live in the Settings Video tab. Meter and REC stay fixed
-         like reference hardware. -->
-    <!-- RAW Video stats strip: same mono contract as rawVfDebugOverlay
-         (fps / encode ms / drops / queue / MB/s / audio+gyro rates) with the
-         record timecode as its first line (red while rolling), laid out as
-         a wide rounded strip over a translucent fill so the viewfinder
-         shows through. -->
+    <!-- Engineering counters of a take; shown only with Settings > Debug overlay. -->
     <TextView
         android:id="@+id/videoDebugOverlay"
         android:layout_width="wrap_content"
@@ -348,6 +338,24 @@
         </LinearLayout>
     </LinearLayout>
 
+    <!-- Photo: format, size and special mode in the top bar, turning in place (placeTopInfo). -->
+    <com.matthew.rawlens.TopInfoView
+        android:id="@+id/topInfo"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:layout_gravity="top|left"
+        android:visibility="gone" />
+
+    <!-- Pro view: assist tools over the top bar, in every orientation (VideoHudControls.kt). -->
+    <LinearLayout
+        android:id="@+id/videoToolRail"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:visibility="gone" />
+
     <!-- Floating scope (histogram / waveform share one slot): sized by the
          views to fit the bottom-left thirds cell. seatScopeSlot places it above
          the visible panel and adds clearance for rotation in landscape. -->
@@ -419,6 +427,8 @@
         <!-- WB preset icons (Auto, bulb, fluorescent, sun, cloud, shade): Kelvin shortcuts
              for the ruler below; chips are built in WhiteBalancePresetRow.kt. -->
         <LinearLayout android:id="@+id/wbPresetRow" android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginBottom="4dp" android:gravity="center" android:orientation="horizontal" android:visibility="gone" />
+        <!-- Video: shutter angles above the shutter ruler (VideoHudControls.kt). -->
+        <LinearLayout android:id="@+id/shutterAngleRow" android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginBottom="4dp" android:gravity="center" android:orientation="horizontal" android:visibility="gone" />
         <!-- Green / magenta tint ruler, shown only with the WB ruler. -->
         <LinearLayout android:id="@+id/wbTintRow" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="4dp" android:gravity="center_vertical" android:orientation="horizontal" android:visibility="gone">
             <com.matthew.rawlens.RotatingButton android:id="@+id/wbTintReset" android:layout_width="wrap_content" android:layout_height="48dp" android:background="@drawable/capture_control_round" android:layout_marginStart="6dp" android:minWidth="48dp" android:minHeight="48dp" android:paddingStart="6dp" android:paddingEnd="6dp" android:text="TINT 0" android:textColor="@color/accent" android:textSize="10sp" android:textStyle="bold" />
@@ -443,11 +453,10 @@
         <!-- Every tab shows exactly two 48dp rows, so the panel never changes height.
              arrangeQuickControlRows seats the tiles photo and video share. -->
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
-            <TextView android:id="@+id/videoQuickHeading" style="@style/QuickSectionLabel" android:text="Dimmed settings locked" android:visibility="gone" />
-            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
-                <com.matthew.rawlens.QuickControlTileView android:id="@+id/mergeQuickTab" style="@style/QuickControlTile" android:background="@drawable/quick_tab" android:text="Merge" android:textSize="11sp" />
-                <com.matthew.rawlens.QuickControlTileView android:id="@+id/captureQuickTab" style="@style/QuickControlTile" android:background="@drawable/quick_tab" android:text="Capture" android:textSize="11sp" />
-                <com.matthew.rawlens.QuickControlTileView android:id="@+id/monitorQuickTab" style="@style/QuickControlTile" android:background="@drawable/quick_tab" android:text="Monitor" android:textSize="11sp" />
+            <LinearLayout android:id="@+id/quickTabs" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="-4dp" android:orientation="horizontal">
+                <com.matthew.rawlens.LookText android:id="@+id/mergeQuickTab" style="@style/QuickControlTab" android:text="Merge" />
+                <com.matthew.rawlens.LookText android:id="@+id/captureQuickTab" style="@style/QuickControlTab" android:text="Capture" />
+                <com.matthew.rawlens.LookText android:id="@+id/monitorQuickTab" style="@style/QuickControlTab" android:text="Monitor" />
             </LinearLayout>
             <View android:layout_width="match_parent" android:layout_height="1dp" android:layout_marginBottom="4dp" android:background="@color/outline" />
             <!-- Photo: multi-frame and HDR first, the settings changed most often -->

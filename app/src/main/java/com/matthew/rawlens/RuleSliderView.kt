@@ -179,7 +179,7 @@ class RuleSliderView @JvmOverloads constructor(
                 1 -> referenceLabels?.first
                 2 -> valueLabel
                 else -> referenceLabels?.second
-            } ?: continue
+            }?.let(Localization::text) ?: continue
             labelPaint.color = if (index == 2) accentColor else labelColor
             val x = startX + span * index / 4f
             val y = if (sideways) (labelTop + labelBottom) / 2f

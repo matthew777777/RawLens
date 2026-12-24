@@ -80,7 +80,7 @@ class EncodedVideoHudFpsDeviceTest {
             SystemClock.sleep(2000)
             var hudVisible = false
             instrumentation.runOnMainSync {
-                hudVisible = view(R.id.videoDebugOverlay).visibility == View.VISIBLE
+                hudVisible = view(R.id.videoHud).visibility == View.VISIBLE
             }
             assertTrue("Video HUD never appeared", hudVisible)
             // Roll past bring-up: ~5s of muxed output behind the readout.

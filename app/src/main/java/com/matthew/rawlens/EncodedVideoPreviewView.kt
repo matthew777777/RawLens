@@ -105,7 +105,7 @@ class EncodedVideoPreviewView @JvmOverloads constructor(context: Context, attrs:
                 library.load(selected)
             }.onFailure {
                 Log.w(TAG, "Monitor LUT unavailable; showing unassisted log", it)
-                post { android.widget.Toast.makeText(context, "Monitor LUT unavailable; showing log", android.widget.Toast.LENGTH_LONG).show() }
+                post { android.widget.Toast.makeText(context, Localization.text("Monitor LUT unavailable; showing log"), android.widget.Toast.LENGTH_LONG).show() }
             }.getOrNull() else null
         }
     }
@@ -319,6 +319,7 @@ class EncodedVideoPreviewView @JvmOverloads constructor(context: Context, attrs:
         val texW = previewWidth
         val texH = previewHeight
         check(texW > 0 && texH > 0) { "preview size unset" }
+        eglWindowSize(display, surface)?.let { (w, h) -> viewportWidth = w; viewportHeight = h }
         // Full-surface black first (letterbox bars), then the fitted
         // image. glClear is viewport-scissored, so reset to the full
         // surface first — otherwise the bars keep stale buffer content
@@ -355,13 +356,21 @@ class EncodedVideoPreviewView @JvmOverloads constructor(context: Context, attrs:
      * order and [RawPreviewGeometry.sensorPoint] mapping as the RAW
      * viewfinder's proven present path. GL worker only.
      */
+    @Volatile private var crop = 0.0
+    private var quadKeep = 1f
+
+    /** Shows the frame without [margin] on each side: the framing a live-stabilized take records. */
+    fun setCrop(margin: Double) { crop = margin }
+
     private fun quadFor(rotation: Int, mirrored: Boolean): java.nio.FloatBuffer {
-        if (quadRotation != rotation || quadMirrored != mirrored) {
+        val keep = (1.0 - 2.0 * crop).toFloat()
+        if (quadRotation != rotation || quadMirrored != mirrored || quadKeep != keep) {
+            quadKeep = keep
             quad.clear()
             val pos = floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
             val uv = arrayOf(0f to 1f, 1f to 1f, 0f to 0f, 1f to 0f).map { (x, y) ->
                 RawPreviewGeometry.sensorPoint(x, y, rotation, mirrored)
-            }
+            }.map { (u, v) -> (0.5f + (u - 0.5f) * keep) to (0.5f + (v - 0.5f) * keep) }
             for (i in 0 until 4) {
                 quad.put(pos[i * 2]).put(pos[i * 2 + 1]).put(uv[i].first).put(uv[i].second)
             }
@@ -421,7 +430,7 @@ class EncodedVideoPreviewView @JvmOverloads constructor(context: Context, attrs:
             if (monitorLut != null || technicalAssist) {
                 monitorLut = null
                 technicalAssist = false
-                post { android.widget.Toast.makeText(context, "Display assist unavailable; showing log", android.widget.Toast.LENGTH_LONG).show() }
+                post { android.widget.Toast.makeText(context, Localization.text("Display assist unavailable; showing log"), android.widget.Toast.LENGTH_LONG).show() }
             }
             releaseGl()
             return false

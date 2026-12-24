@@ -30,6 +30,16 @@ internal object RecordingFolderAccess {
         }.getOrDefault(false)
     }
 
+    /** Free space on the volume the next take goes to; null when it cannot be read. */
+    fun freeBytes(context: Context): Long? {
+        val volume = writableTreeUri(context)?.let {
+            android.provider.DocumentsContract.getTreeDocumentId(it).substringBefore(':')
+        } ?: "primary"
+        val root = if (volume == "primary") android.os.Environment.getExternalStorageDirectory()
+            else java.io.File("/storage/$volume")
+        return root.usableSpace.takeIf { it > 0 }
+    }
+
     /** Selecting a standard parent puts takes in its RawLens child. */
     fun needsRawLensChild(documentId: String): Boolean =
         documentId.substringAfter(':').trimEnd('/').substringAfterLast('/') in

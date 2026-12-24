@@ -22,8 +22,14 @@ import org.junit.runner.RunWith
  * Guards the 2026-12-10 report (phone frozen for 10+ s during a 4K take).
  *
  * Opt-in: `-e rawlensEncodedUi true [-e takes 2] [-e seconds 10]`.
- * `adb shell setprop debug.rawlens.recprio high` restores the old GPU priority
- * for an A/B run.
+ * `-e stab LIVE` stabilizes while recording; `-e res HD1080|QHD1440|UHD4K` picks the size.
+ * `-e banners true` posts a heads-up notification every 8 s of the take (-e dnd true: with
+ * Do Not Disturb while recording; grant it first with `cmd notification allow_dnd <pkg>`).
+ * `adb shell setprop debug.rawlens.rec_pressure 0` is the take without monitor back-pressure.
+ * `-e codec APV [-e demosaic DUALGREEN]` picks the codec; `-e apvPrio high` runs the APV
+ * encoder at high GPU priority for an A/B run.
+ * `adb shell setprop debug.rawlens.recprio high|default|low` overrides the recorder's GPU
+ * priority for an A/B run (set it to "" afterwards).
  */
 @RunWith(AndroidJUnit4::class)
 class EncodedVideoTakeUiTest {
@@ -37,7 +43,18 @@ class EncodedVideoTakeUiTest {
         context.getSharedPreferences("rawlens_settings", android.content.Context.MODE_PRIVATE).edit()
             .putBoolean("lens_setup_complete", true)
             .putBoolean(MainActivity.KEY_ENCODED_VIDEO, true)
+            .putString(MainActivity.KEY_VIDEO_STAB_OUTPUT, args.getString("stab") ?: "OG_ONLY")
+            .apply {
+                args.getString("res")?.let { putString(MainActivity.KEY_ENCODED_VIDEO_RES, it) }
+                args.getString("fps")?.let { putInt(MainActivity.KEY_ENCODED_VIDEO_FPS, it.toInt()) }
+            }
+            .apply {
+                args.getString("codec")?.let { putString(MainActivity.KEY_VIDEO_CODEC, it) }
+                args.getString("demosaic")?.let { putString(MainActivity.KEY_VIDEO_DEMOSAIC, it) }
+            }
+            .putBoolean(RecordingQuiet.KEY, args.getString("dnd") == "true")
             .putString(MainActivity.KEY_ENCODED_VIDEO_PROFILE, args.getString("profile") ?: "ACES").commit()
+        ApvVideoEncoder.highPriority = args.getString("apvPrio") == "high"
         val activity = instrumentation.startActivitySync(
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         ) as MainActivity
@@ -82,7 +99,25 @@ class EncodedVideoTakeUiTest {
                     SystemClock.sleep(20)
                 }
             }.apply { start() }
-            SystemClock.sleep(seconds * 1000)
+            if (args.getString("banners") == "true") {
+                val notifications = context.getSystemService(android.app.NotificationManager::class.java)
+                notifications.createNotificationChannel(android.app.NotificationChannel(
+                    "banner_test", "Banner test", android.app.NotificationManager.IMPORTANCE_HIGH))
+                val until = SystemClock.elapsedRealtime() + seconds * 1000
+                SystemClock.sleep(3_000)
+                var id = 0
+                while (SystemClock.elapsedRealtime() < until) {
+                    val before = recorder.snapshot()
+                    notifications.notify("banner", ++id, android.app.Notification.Builder(context, "banner_test")
+                        .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("Banner $id")
+                        .setContentText("Encoded Video take test").build())
+                    SystemClock.sleep((until - SystemClock.elapsedRealtime()).coerceIn(0, 8_000))
+                    val after = recorder.snapshot()
+                    Log.i(TAG, "BANNER take=$take n=$id graded=${after.framesGraded - before.framesGraded} " +
+                        "dropped=${after.framesDropped - before.framesDropped} preview=${after.previewFrames - before.previewFrames}")
+                }
+                notifications.cancelAll()
+            } else SystemClock.sleep(seconds * 1000)
             val end = recorder.snapshot()
             rolling.set(false)
             ping.join()

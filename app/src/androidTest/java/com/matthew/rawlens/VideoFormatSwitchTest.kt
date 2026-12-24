@@ -29,14 +29,9 @@ class VideoFormatSwitchTest {
                     activity.refreshCaptureFormatControl()
                     assertTrue(activity.findViewById<TextView>(R.id.rawBadge).text.startsWith("LOG"))
                     assertNull(activity.findViewById<CameraGuideOverlay>(R.id.guideOverlay).videoCrop)
-                    assertEquals(View.GONE, activity.findViewById<View>(R.id.videoBinningQuick).visibility)
-                    assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.releaseQuick).visibility)
-                    assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.videoFormatQuickRow).visibility)
                     activity.setEncodedVideoMode(false)
                     assertEquals("CRAW", activity.findViewById<TextView>(R.id.rawBadge).text.toString())
                     assertEquals(VideoCrop.SCOPE_2_39, activity.findViewById<CameraGuideOverlay>(R.id.guideOverlay).videoCrop)
-                    assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.videoBinningQuick).visibility)
-                    assertEquals(View.GONE, activity.findViewById<View>(R.id.videoFormatQuickRow).visibility)
                 }
                 activity.videoRecording = true
                 activity.setEncodedVideoMode(true)

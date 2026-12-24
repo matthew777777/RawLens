@@ -14,11 +14,11 @@ internal fun MainActivity.setEncodedVideoMode(enabled: Boolean) {
     encodedVideoEnabled = enabled
     lensPreferences().edit().putBoolean(MainActivity.KEY_ENCODED_VIDEO, enabled).apply()
     if (isVideoMode) {
-        if (enabled) RecordPipelinePrewarm.start(applicationContext)
+        if (enabled) RecordPipelinePrewarm.start(applicationContext, recordPipelineTake())
         findViewById<CameraGuideOverlay>(R.id.guideOverlay).videoCrop = if (enabled) encodedVideoCrop() else videoCrop
         refreshCaptureFormatControl()
         refreshVideoSensorInfo()
-        refreshVideoAudioDescription()
+        refreshVideoHud()
         findViewById<View>(R.id.shutter).contentDescription =
             if (enabled) "Record Encoded Video" else "Record RAW Video"
     }
@@ -26,24 +26,11 @@ internal fun MainActivity.setEncodedVideoMode(enabled: Boolean) {
     setStatus(if (enabled) "${encodedVideoProfile().hudLabel} • ${encodedCodecShortLabel().uppercase()}" else "VIDEO READY")
 }
 
-internal fun MainActivity.wireVideoQuickControls() {
-    findViewById<View>(R.id.videoModeQuick).setOnClickListener {
-        setEncodedVideoMode(!encodedVideoEnabled)
-    }
-    findViewById<View>(R.id.videoCodecQuick).setOnClickListener { cycleEncodedVideoCodec() }
-    findViewById<View>(R.id.videoBinningQuick).setOnClickListener {
-        if (videoRecording || encodedVideoEnabled) return@setOnClickListener
-        val enabled = !lensPreferences().getBoolean(MainActivity.KEY_VIDEO_BINNING, MainActivity.VIDEO_BINNING_DEFAULT)
-        lensPreferences().edit().putBoolean(MainActivity.KEY_VIDEO_BINNING, enabled).apply()
-        refreshVideoSensorInfo()
-        updateQuickControls()
-        setStatus(if (enabled) "BINNING ON" else "BINNING OFF")
-    }
-    findViewById<View>(R.id.encodedVideoCropQuick).setOnClickListener { cycleEncodedVideoCrop() }
-    findViewById<View>(R.id.videoResolutionQuick).setOnClickListener { cycleEncodedVideoRes() }
-    findViewById<View>(R.id.videoFpsQuick).setOnClickListener {
-        if (encodedVideoEnabled) cycleEncodedVideoFps() else chooseRawVideoFrameRate()
-    }
+internal fun MainActivity.setRawVideoBinning(enabled: Boolean) {
+    lensPreferences().edit().putBoolean(MainActivity.KEY_VIDEO_BINNING, enabled).apply()
+    refreshVideoSensorInfo()
+    updateQuickControls()
+    setStatus(if (enabled) "BINNING ON" else "BINNING OFF")
 }
 
 /** Seats the tiles photo and video share in the current mode's rows. */
@@ -55,45 +42,32 @@ internal fun MainActivity.arrangeQuickControlRows() {
         row.addView(tile, index)
     }
     if (isVideoMode) {
-        seat(releaseQuick, row(R.id.videoModeQuickRow), 0)
-        seat(findViewById(R.id.lightQuick), row(R.id.videoModeQuickRow), 2)
+        seat(findViewById(R.id.lightQuick), row(R.id.videoQuickRow), 0)
         seat(ettrQuick, row(R.id.assistQuickRow), 1)
     } else {
-        seat(releaseQuick, row(R.id.photoCaptureQuickRow), 2)
-        seat(findViewById(R.id.lightQuick), row(R.id.photoCaptureQuickRow), 3)
+        seat(findViewById(R.id.lightQuick), row(R.id.photoCaptureQuickRow), 4)
         seat(ettrQuick, row(R.id.photoLookQuickRow), 0)
     }
 }
 
-/** Quick panel tabs. Each shows exactly two rows per mode, so switching never resizes the panel. */
-internal enum class QuickTab(val tab: Int, val photoRows: List<Int>, val videoRows: List<Int>) {
-    MERGE(R.id.mergeQuickTab, listOf(R.id.photoMergeQuickRow, R.id.photoToneQuickRow), emptyList()),
-    CAPTURE(R.id.captureQuickTab, listOf(R.id.photoCaptureQuickRow, R.id.photoLookQuickRow),
-        listOf(R.id.videoFormatQuickRow, R.id.videoModeQuickRow)),
-    MONITOR(R.id.monitorQuickTab, listOf(R.id.monitorQuickRow, R.id.assistQuickRow),
-        listOf(R.id.monitorQuickRow, R.id.assistQuickRow));
-
-    fun rows(video: Boolean) = if (video) videoRows else photoRows
+/**
+ * Quick panel tabs. Each shows exactly two rows, so switching never resizes the panel.
+ * Video needs no tabs: the HUD has its recording settings and viewfinder tools.
+ */
+internal enum class QuickTab(val tab: Int, val rows: List<Int>) {
+    MERGE(R.id.mergeQuickTab, listOf(R.id.photoMergeQuickRow, R.id.photoToneQuickRow)),
+    CAPTURE(R.id.captureQuickTab, listOf(R.id.photoCaptureQuickRow, R.id.photoLookQuickRow)),
+    MONITOR(R.id.monitorQuickTab, listOf(R.id.assistQuickRow, R.id.monitorQuickRow))
 }
 
-internal fun MainActivity.wireQuickTabs() {
-    for (tab in QuickTab.entries) findViewById<View>(tab.tab).setOnClickListener {
-        if (isVideoMode) videoQuickTab = tab else photoQuickTab = tab
-        layoutQuickControlRows()
-    }
-}
+private val VIDEO_QUICK_ROWS = listOf(R.id.assistQuickRow, R.id.videoQuickRow)
 
-/** Shows the selected tab's rows; the first visible tile of a row carries no leading gap. */
+/** Shows the selected tab's rows, or the video rows; the first visible tile of a row carries no leading gap. */
 internal fun MainActivity.layoutQuickControlRows() {
-    val selected = if (isVideoMode) videoQuickTab else photoQuickTab
-    val shown = selected.rows(isVideoMode)
-    for (tab in QuickTab.entries) findViewById<TextView>(tab.tab).apply {
-        visibility = if (tab.rows(isVideoMode).isEmpty()) View.GONE else View.VISIBLE
-        isSelected = tab == selected
-        setTextColor(getColor(if (isSelected) R.color.accent_dark else R.color.text_primary))
-        if (tab == QuickTab.CAPTURE) setTextIfChanged(if (isVideoMode) "Record" else "Capture")
-    }
-    for (id in QuickTab.entries.flatMap { it.photoRows + it.videoRows }.distinct()) {
+    val shown = if (isVideoMode) VIDEO_QUICK_ROWS else photoQuickTab.rows
+    findViewById<View>(R.id.quickTabs).visibility = if (isVideoMode) View.GONE else View.VISIBLE
+    styleQuickTabs()
+    for (id in (QuickTab.entries.flatMap { it.rows } + VIDEO_QUICK_ROWS).distinct()) {
         val row = findViewById<android.view.ViewGroup>(id)
         row.visibility = if (id in shown) View.VISIBLE else View.GONE
         var first = true
@@ -112,54 +86,8 @@ internal fun MainActivity.layoutQuickControlRows() {
 }
 
 internal fun MainActivity.updateVideoQuickControls() {
-    val idle = !videoRecording && videoRecorder == null && encodedVideoRecorder == null
+    refreshVideoHud()
     findViewById<View>(R.id.recordingPreviewSleep).visibility = if (isVideoMode) View.VISIBLE else View.GONE
-    findViewById<View>(R.id.videoQuickHeading).visibility =
-        if (isVideoMode && !idle) View.VISIBLE else View.GONE
-    fun tile(id: Int, label: String, active: Boolean, enabled: Boolean) {
-        findViewById<QuickControlTileView>(id).apply {
-            valueFirst = true
-            setTextSize(14f)
-            setTextIfChanged(label)
-            isEnabled = enabled
-            alpha = if (enabled) 1f else .4f
-            contentDescription = label.replace('\n', ' ')
-            setQuickTileState(this, active)
-        }
-    }
-    tile(R.id.videoModeQuick, "Format\n${if (encodedVideoEnabled) "ENCODED" else "CRAW"}", encodedVideoEnabled, idle)
-    findViewById<View>(R.id.videoBinningQuick).visibility = if (encodedVideoEnabled) View.GONE else View.VISIBLE
-    findViewById<View>(R.id.videoCodecQuick).visibility = if (isVideoMode && encodedVideoEnabled) View.VISIBLE else View.GONE
-    tile(R.id.videoCodecQuick, "Codec\n${encodedCodecShortLabel().replace(" 8-bit", " 8").replace(" 10-bit", " 10")}", false, idle)
-    findViewById<View>(R.id.encodedVideoCropQuick).visibility =
-        if (isVideoMode && encodedVideoEnabled) View.VISIBLE else View.GONE
-    val crop = encodedVideoCrop()
-    val cropLabel = when (crop) {
-        VideoCrop.OPEN_GATE -> "GATE"
-        VideoCrop.WIDE_16_9 -> "16:9"
-        VideoCrop.SCOPE_2_39 -> "2.39"
-        VideoCrop.UNIVISIUM_2_00 -> "2.00"
-    }
-    tile(R.id.encodedVideoCropQuick, "CROP\n$cropLabel", crop != VideoCrop.WIDE_16_9, idle)
-    val binning = lensPreferences().getBoolean(MainActivity.KEY_VIDEO_BINNING, MainActivity.VIDEO_BINNING_DEFAULT)
-    tile(R.id.videoBinningQuick, "BINNING\n${if (binning) "ON" else "OFF"}", binning, idle)
-    findViewById<View>(R.id.videoResolutionQuick).visibility = if (encodedVideoEnabled) View.VISIBLE else View.GONE
-    val res = encodedVideoResPref()
-    val size = when (res.width) {
-        3840 -> "4K"
-        2560 -> "QHD"
-        1920 -> "FHD"
-        else -> "${res.width}×${res.height}"
-    }
-    tile(R.id.videoResolutionQuick, "Size\n$size", false, idle)
-    findViewById<View>(R.id.videoResolutionQuick).contentDescription = "Size ${res.width} by ${res.height}"
-    tile(R.id.videoFpsQuick, "Frame rate\n${if (encodedVideoEnabled) encodedVideoFpsPref().toString() else rawVideoFrameRateLabel()}", false, idle)
-    (releaseQuick as QuickControlTileView).apply {
-        valueFirst = isVideoMode
-        setTextSize(if (isVideoMode) 14f else 13f)
-    }
-    releaseQuick.isEnabled = if (isVideoMode) !encodedVideoEnabled || idle else !dualRawEnabled
-    releaseQuick.alpha = if (releaseQuick.isEnabled) 1f else .4f
 }
 
 internal fun MainActivity.rawVideoFpsPref(): Int {
@@ -333,23 +261,22 @@ private fun MainActivity.showRawFrameRateDialog(
     }
 }
 
-/** Codec choices for the quick tile: (codec, HEVC bit depth). APV_ANDROID needs Android 16. */
-private fun encodedCodecChoices(): List<Pair<VideoCodec, Int>> = buildList {
+/** Codec choices for the quick tile: (codec, HEVC bit depth). APV_ANDROID only with a hardware APV encoder. */
+internal fun encodedCodecChoices(): List<Pair<VideoCodec, Int>> = buildList {
     add(VideoCodec.H264 to 8)
     add(VideoCodec.HEVC to 8)
     add(VideoCodec.HEVC to 10)
     add(VideoCodec.APV to 10)
-    if (android.os.Build.VERSION.SDK_INT >= 36) add(VideoCodec.APV_ANDROID to 10)
+    add(VideoCodec.CINEFORM to 10)
+    if (ApvEncoderPool.encoders().isNotEmpty()) add(VideoCodec.APV_ANDROID to 10)
 }
 
-/** Quick tile: step to the next encoded-video codec (applies to the next take). */
-internal fun MainActivity.cycleEncodedVideoCodec() {
+internal fun MainActivity.currentCodecChoice(): Pair<VideoCodec, Int> = videoCodecPref().let { codec ->
+    codec to if (codec == VideoCodec.HEVC) videoBitDepthPref() else if (codec == VideoCodec.H264) 8 else 10
+}
+
+internal fun MainActivity.setEncodedVideoCodec(next: Pair<VideoCodec, Int>) {
     if (videoRecording || videoRecorder != null || encodedVideoRecorder != null) return
-    val choices = encodedCodecChoices()
-    val codec = videoCodecPref()
-    val depth = if (codec == VideoCodec.HEVC) videoBitDepthPref() else if (codec == VideoCodec.H264) 8 else 10
-    val at = choices.indexOfFirst { it.first == codec && it.second == depth }
-    val next = choices[(at + 1).mod(choices.size)]
     val edit = lensPreferences().edit().putString(MainActivity.KEY_VIDEO_CODEC, next.first.name)
     if (next.first == VideoCodec.HEVC) {
         edit.putInt(MainActivity.KEY_VIDEO_BIT_DEPTH, next.second)
