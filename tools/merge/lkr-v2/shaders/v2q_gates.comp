@@ -1,0 +1,73 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// v2q_gateq.comp for plain Bayer (2026-12-23), same maths: a row holds green and one other colour in fixed columns, so nothing is tested
+// per sample and colour, and only two colours are live at a time (v2q_consq.comp). The prediction is raw + residual.
+layout(push_constant) uniform CheckParams {   // same block in the C++ host: v2_params.h, generated from here (params.cmake)
+  int h;   // tile, sensor px
+  int w;
+  int K;   // frames
+  int k0;   // reference frame
+  int sample_k_milli;   // per sample: Cauchy k x 1000
+  int sample_c_milli;   // per sample: contrast tolerance x 1000
+  int mode;   // MODE_* bits
+  int unused0;
+  float box_c;   // window mean: contrast tolerance
+  float box_k;   // window mean: Cauchy k
+  float noise_a;   // noise variance = noise_a x value + noise_b
+  float noise_b;
+} pc;
+#include "v2q_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 2) readonly buffer EB { LR4 res[]; };
+layout(std430, binding = 3) readonly buffer YB { LR4 y[]; };
+layout(std430, binding = 4) buffer MB { float gm[]; };
+struct Sum { vec4 n, r, f, f2, v; };   // per window: samples (0,0) (0,1) (1,0) (1,1) of the quad
+const Sum ZERO = Sum(vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
+vec2 evn(vec3 a) { float m = a.y + a.z; return vec2(a.x + m, m); }    // columns j - 2, j, j + 2 -> (left window, right window)
+vec2 oddc(vec3 a) { float m = a.x + a.y; return vec2(m, m + a.z); }   // columns j - 1, j + 1, j + 3
+void add(inout Sum s, vec4 tb, vec2 n, vec2 r, vec2 f, vec2 f2, vec2 v) {
+  s.n += tb * n.xyxy; s.r += tb * r.xyxy; s.f += tb * f.xyxy; s.f2 += tb * f2.xyxy; s.v += tb * v.xyxy;
+}
+void row(inout Sum g, inout Sum c, int b, int d, bool odd, bool okA, bool okB) {
+  vec4 A = vec4(0.0), B = vec4(0.0);
+  if (okA) A = vec4(res[b]);
+  if (okB) B = vec4(res[b + 1]);
+  vec3 re = odd ? vec3(A.xz, B.x) : vec3(A.z, B.xz), ro = odd ? vec3(A.yw, B.y) : vec3(A.w, B.yw);
+  if (okA) A = vec4(y[b]);
+  if (okB) B = vec4(y[b + 1]);
+  vec3 oe = vec3(SEEN(re)), oo = vec3(SEEN(ro));
+  re *= oe / RSC; ro *= oo / RSC;
+  vec3 fe = oe * (re + (odd ? vec3(A.xz, B.x) : vec3(A.z, B.xz))), fo = oo * (ro + (odd ? vec3(A.yw, B.y) : vec3(A.w, B.yw)));
+  vec4 tb = vec4(vec2(d < 3 ? 1.0 : 0.0), vec2(d > -2 ? 1.0 : 0.0));   // the upper / lower samples' windows
+  if (((d + CFA_DX + CFA_DY) & 1) != 0) {   // green sits on the even columns of this row
+    add(g, tb, evn(oe), evn(re), evn(fe), evn(fe * fe), evn(max(fe, 0.0)));
+    add(c, tb, oddc(oo), oddc(ro), oddc(fo), oddc(fo * fo), oddc(max(fo, 0.0)));
+  } else {
+    add(c, tb, evn(oe), evn(re), evn(fe), evn(fe * fe), evn(max(fe, 0.0)));
+    add(g, tb, oddc(oo), oddc(ro), oddc(fo), oddc(fo * fo), oddc(max(fo, 0.0)));
+  }
+}
+vec4 close(Sum s, float kn, float kc) {
+  vec4 rn = 1.0 / max(s.n, 1.0), mn = s.f * rn, sd = sqrt(max(s.f2 * rn - mn * mn, 0.0));
+  vec4 t = s.r * rn / (kn * sqrt(pc.noise_a * s.v + pc.noise_b * s.n) * rn + kc * sd);
+  return mix(vec4(0.0), t * t, greaterThanEqual(s.n, vec4(2.0)));
+}
+void main() {
+  int j = 2 * int(gl_GlobalInvocationID.x), i = 2 * int(gl_GlobalInvocationID.y);
+  if (j >= pc.w || i >= pc.h) return;
+  int W4 = pc.w >> 2, cx = (j - 2) >> 2, o = pc.h * pc.w, b = (pc.k0 * pc.h + i) * W4 + cx;
+  bool odd = (j & 2) != 0, okA = cx >= 0, okB = cx + 1 < W4;
+  float kn = gm[o], kc = gm[o + 1];
+  Sum g = ZERO, c = ZERO;
+  [[dont_unroll]] for (int d = -2; d <= 2; d += 2) if (i + d >= 0 && i + d < pc.h) row(g, c, b + d * W4, d, odd, okA, okB);
+  vec4 t2 = close(c, kn, kc);
+  c = ZERO;
+  [[dont_unroll]] for (int d = -1; d <= 3; d += 2) if (i + d >= 0 && i + d < pc.h) row(g, c, b + d * W4, d, odd, okA, okB);
+  t2 = sqrt(max(t2, max(close(c, kn, kc), close(g, kn, kc))));
+  int q = i * pc.w + j;
+  if ((pc.mode & 262144) == 0) t2 = max(t2, vec4(gm[q], gm[q + 1], gm[q + pc.w], gm[q + pc.w + 1]));   // latched; MODE_FRESH = this round alone
+  gm[q] = t2.x; gm[q + 1] = t2.y; gm[q + pc.w] = t2.z; gm[q + pc.w + 1] = t2.w;
+}

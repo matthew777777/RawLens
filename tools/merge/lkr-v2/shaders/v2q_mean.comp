@@ -1,0 +1,66 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// Mean of each channel of an HR plane set without a host read-back of the planes.
+// mode 0: partial sums, one workgroup per 32 x 32 HR block and channel -> o[4 + c * ng + wg]; mode 1 (one workgroup):
+// o[c] = mean of channel c, o[3] = mean of all. blocks_x x blocks_y = blocks per channel.
+layout(push_constant) uniform MeanParams {   // same block in the C++ host: v2_params.h, generated from here (params.cmake)
+  int h;   // tile, sensor px
+  int w;
+  int K;   // frames
+  int unused0;
+  int blocks_x;   // 32 px blocks
+  int blocks_y;
+  int mode;   // 0 block sums, 1 means
+  int unused1;
+  float unused2;
+  float unused3;
+  float unused4;
+  float unused5;
+} pc;
+#include "v2q_common.glsl"
+#ifndef COV   // COV: the coverage; else an image
+#undef HR4
+#define HR4 vec4
+#endif
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 2) readonly buffer IB { HR4 v[]; };
+layout(std430, binding = 3) buffer OB { float o[]; };
+shared float sh[64];
+void main() {
+  uint li = gl_LocalInvocationIndex;
+  int ng = pc.blocks_x * pc.blocks_y;
+  if (pc.mode == 0) {
+    int c = int(gl_WorkGroupID.z), X = int(gl_GlobalInvocationID.x) * 4, Y = int(gl_GlobalInvocationID.y) * 4;
+    vec4 s = vec4(0.0);
+    for (int dy = 0; dy < 4; dy += 2)
+      for (int dx = 0; dx < 4; dx += 2)
+        if (X + dx < WW && Y + dy < HH) s += vec4(v[hrQuad(c, Y + dy, X + dx)]);
+    float t = subgroupAdd(s.x + s.y + s.z + s.w);
+    if (subgroupElect()) sh[gl_SubgroupID] = t;
+    barrier();
+    if (li == 0u) {
+      float a = 0.0;
+      for (uint q = 0u; q < gl_NumSubgroups; ++q) a += sh[q];
+      o[4 + c * ng + int(gl_WorkGroupID.y) * pc.blocks_x + int(gl_WorkGroupID.x)] = a;
+    }
+    return;
+  }
+  int c = int(li) / 21, lane = int(li) % 21;   // 21 lanes per channel share the partial sums
+  float s = 0.0;
+  if (c < 3) for (int q = lane; q < ng; q += 21) s += o[4 + c * ng + q];
+  sh[li] = s;
+  barrier();
+  if (li == 0u) {
+    float all = 0.0;
+    for (int cc = 0; cc < 3; ++cc) {
+      float a = 0.0;
+      for (int q = 0; q < 21; ++q) a += sh[cc * 21 + q];
+      o[cc] = a / float(HH * WW);
+      all += a;
+    }
+    o[3] = all / float(3 * HH * WW);
+  }
+}

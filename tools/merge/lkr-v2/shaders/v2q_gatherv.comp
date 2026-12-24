@@ -1,0 +1,149 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// v2q_gather.comp at 2x, vector form (2026-12-17): the same adjoint, the four samples of an LR quad at once. One fp32 warp per quad
+// (its centre, relative to the HR block's centre); samples sit at +-1/2 and sub-samples at +-1/4 LR px of the local Jacobian columns
+// (cross term kept for the samples, dropped for the sub-samples as there), everything after the warp in half precision. Samples
+// outside the search box weigh 0 by their tents.   DUAL: U^T R and U^T R2 from the same weights.
+layout(push_constant) uniform GatherParams {   // same block in the C++ host: v2_params.h, generated from here (params.cmake)
+  int h;   // tile, sensor px
+  int w;
+  int K;   // frames
+  int unused0;
+  int unused1;
+  int unused2;
+  int mode;   // MODE_* bits
+  int unused3;
+  float unused4;
+  float unused5;
+  float eta;   // step size (ZUPD)
+  float mu;   // pull to x (ZUPD)
+} pc;
+#include "v2q_common.glsl"
+#define MARG 0.1
+#define EMAX 2.5
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 2) readonly buffer RB { LR4 R[]; };
+layout(std430, binding = 2) readonly buffer RBF { LR1 Rf[]; };
+layout(std430, binding = 3) writeonly buffer GO { HR4 gout[]; };
+#ifdef DUAL
+layout(std430, binding = 4) readonly buffer RB2 { LR4 R2[]; };
+layout(std430, binding = 4) readonly buffer RB2F { LR1 R2f[]; };
+layout(std430, binding = 5) writeonly buffer GO2 { HR4 gout2[]; };
+#endif
+// Torn field: the cells that really land on an 8 x 8 output block (Graph::buildLanding); even = smooth, search by the inverse warp
+layout(std430, binding = 6) readonly buffer LB_ { uint land[]; };
+layout(std430, binding = 7) readonly buffer PB { uvec4 posb[]; };   // v2q_pos.comp
+vec2 unwarpStep(Cell c, vec2 u, vec2 r) {
+  vec2 v = u - c.org, e = r - (c.c0 + c.cx * v.x + c.cy * v.y + c.cxy * (v.x * v.y));
+  vec2 jx = c.cx + c.cxy * v.y, jy = c.cy + c.cxy * v.x;
+  return u + vec2(jy.y * e.x - jy.x * e.y, jx.x * e.y - jx.y * e.x) / (jx.x * jy.y - jy.x * jx.y);
+}
+void main() {
+  int X0 = 2 * int(gl_GlobalInvocationID.x), Y0 = 2 * int(gl_GlobalInvocationID.y);
+  if (X0 >= WW || Y0 >= HH) return;
+  mediump vec4 g0 = vec4(0.0), g1 = vec4(0.0), g2 = vec4(0.0);
+#ifdef DUAL
+  mediump vec4 h0 = vec4(0.0), h1 = vec4(0.0), h2 = vec4(0.0);
+#endif
+  const vec2 ctr = vec2(X0 + 1, Y0 + 1), rstar = ctr / float(S);
+  ivec2 idr = cellId(rstar);
+  ivec2 cn = cellN();
+  int lb = cn.x * cn.y * 4, hb = (Y0 >> 3) * cn.x * 2 + (X0 >> 3);   // 8 x 8 output blocks
+  [[dont_unroll]] for (int k = 0; k < pc.K; ++k) {
+    uint head = land[k * lb + hb];
+    int nc = int(head >> 1) & 127, nit = (head & 1u) == 0u ? 1 : nc;
+    [[dont_unroll]] for (int t = 0; t < nit; ++t) {
+    ivec2 id, cmin = ivec2(0), cmax = ivec2(WW, HH) - 1;
+    Cell cl;
+    vec2 u;
+    if ((head & 1u) == 0u) {
+      id = idr; cl = cellLoad(k, id);
+      u = unwarpStep(cl, rstar, rstar);
+      ivec2 id1 = cellId(u);
+      if (id1 != id) { id = id1; cl = cellLoad(k, id); }
+      u = unwarpStep(cl, u, rstar);
+    } else {   // one listed cell: solve inside it, only its own samples
+      int ci = int(land[pc.K * lb + int(head >> 8) + t]);
+      id = ivec2(ci % cn.x, ci / cn.x); cl = cellLoad(k, id);
+      u = unwarpStep(cl, cl.org, rstar);
+      u = unwarpStep(cl, clamp(u, cl.org - 5.0, cl.org + 5.0), rstar);
+      cmin = id * 2 * CELL; cmax = cmin + 2 * CELL - 1;
+    }
+    vec2 gc = u * float(S), w2 = (head & 1u) == 0u ? u : clamp(u, cl.org - 4.0, cl.org + 4.0);
+    vec2 jcx = cl.cx + cl.cxy * (w2.y - cl.org.y), jcy = cl.cy + cl.cxy * (w2.x - cl.org.x), ax = abs(jcx), ay = abs(jcy);
+    float det = jcx.x * jcy.y - jcy.x * jcx.y;
+    vec2 e = min(1.5 * vec2(ay.y + ay.x, ax.x + ax.y) / max(det, 0.25), vec2(EMAX)) + MARG;
+    if ((head & 1u) != 0u && (det < 0.5 || any(greaterThan(abs(cl.cxy), vec2(0.02))))) e = vec2(64.0);   // folded: all of the cell
+    ivec2 lo = max(ivec2(ceil(clamp(gc - 0.5 - e, -1e4, 1e4))), cmin), hi = min(ivec2(floor(clamp(gc - 0.5 + e, -1e4, 1e4))), cmax);
+    if (hi.x < lo.x || hi.y < lo.y) continue;
+#ifdef QUADLOOP
+    ivec2 q0 = lo >> 2, q1 = hi >> 2;   // LR quads (S = 2)
+    [[dont_unroll]] for (int qi = q0.y; qi <= q1.y; ++qi)
+      [[dont_unroll]] for (int qj = q0.x; qj <= q1.x; ++qj) {
+        vec2 uc = vec2(2 * qj + 1, 2 * qi + 1);
+        ivec2 id2 = cellId(uc);
+        if (id2 != id) { id = id2; cl = cellLoad(k, id); }
+        int qd = lrQuad(k, 2 * qi, 2 * qj);
+        mediump vec4 rq = vec4(R[qd]);
+#ifdef DUAL
+        mediump vec4 rq2 = vec4(R2[qd]);
+#endif
+        vec2 v = uc - cl.org;
+        mediump vec2 d = warp(cl, uc) - ctr;
+        mediump vec2 jx = cl.cx + cl.cxy * v.y, jy = cl.cy + cl.cxy * v.x, cr = 0.5 * cl.cxy;   // S x 1/2 LR px = 1 x the column
+        mediump vec4 cx = d.x + vec4(-jx.x - jy.x + cr.x, jx.x - jy.x - cr.x, -jx.x + jy.x - cr.x, jx.x + jy.x + cr.x);
+        mediump vec4 cy = d.y + vec4(-jx.y - jy.y + cr.y, jx.y - jy.y - cr.y, -jx.y + jy.y - cr.y, jx.y + jy.y + cr.y);
+        mediump vec2 sp = 0.5 * (jx + jy), sm = 0.5 * (jx - jy);
+        mediump vec4 ox = vec4(-sp.x, sm.x, -sm.x, sp.x), oy = vec4(-sp.y, sm.y, -sm.y, sp.y);
+        for (int s = 0; s < 4; ++s) {
+          mediump vec4 x = cx[s] + ox, y = cy[s] + oy;
+          mediump vec4 tx0 = max(1.0 - abs(x + 0.5), vec4(0.0)), tx1 = max(1.0 - abs(x - 0.5), vec4(0.0));
+          mediump vec4 ty0 = max(1.0 - abs(y + 0.5), vec4(0.0)), ty1 = max(1.0 - abs(y - 0.5), vec4(0.0));
+          mediump vec4 m = vec4(dot(tx0, ty0), dot(tx1, ty0), dot(tx0, ty1), dot(tx1, ty1)), f = rq[s] * m;
+          int c = dataChannel((CFA_SHIFT == 0 ? 0 : 2 * qi) + (s >> 1), (CFA_SHIFT == 0 ? 0 : 2 * qj) + (s & 1));   // Bayer: known when the pipeline is built
+          if (c == 0) g0 += f; else if (c == 1) g1 += f; else g2 += f;
+#ifdef DUAL
+          f = rq2[s] * m;
+          if (c == 0) h0 += f; else if (c == 1) h1 += f; else h2 += f;
+#endif
+        }
+      }
+#else
+    // 2026-12-21: only the LR pixels whose sub-samples lie in the search box (the quad loop above also evaluated the samples
+    // outside it, weight 0 by their tents), and their positions from v2q_pos.comp (once per motion update) instead of a cell
+    // lookup + warp per sample: gather 3.3x faster on the Mac, 93.6 dB from the quad loop. Same quad-centre Jacobian.
+    ivec2 p0 = lo >> 1, p1 = hi >> 1;   // LR pixels (S = 2)
+    [[dont_unroll]] for (int pi = p0.y; pi <= p1.y; ++pi)
+      [[dont_unroll]] for (int pj = p0.x; pj <= p1.x; ++pj) {
+        int qd = lrIdx(k, pi, pj);
+        uvec4 pp = posb[qd];   // v2q_pos.comp
+        mediump float rs = float(Rf[qd]);
+#ifdef DUAL
+        mediump float rs2 = float(R2f[qd]);
+#endif
+        mediump vec2 c2 = uintBitsToFloat(pp.xy) - ctr, sp = unpackHalf2x16(pp.z), sm = unpackHalf2x16(pp.w);
+        mediump vec4 x = c2.x + vec4(-sp.x, sm.x, -sm.x, sp.x), y = c2.y + vec4(-sp.y, sm.y, -sm.y, sp.y);
+        mediump vec4 tx0 = max(1.0 - abs(x + 0.5), vec4(0.0)), tx1 = max(1.0 - abs(x - 0.5), vec4(0.0));
+        mediump vec4 ty0 = max(1.0 - abs(y + 0.5), vec4(0.0)), ty1 = max(1.0 - abs(y - 0.5), vec4(0.0));
+        mediump vec4 m = vec4(dot(tx0, ty0), dot(tx1, ty0), dot(tx0, ty1), dot(tx1, ty1));
+        int c = dataChannel(pi, pj);
+        mediump vec4 f = rs * m;
+        if (c == 0) g0 += f; else if (c == 1) g1 += f; else g2 += f;
+#ifdef DUAL
+        f = rs2 * m;
+        if (c == 0) h0 += f; else if (c == 1) h1 += f; else h2 += f;
+#endif
+      }
+#endif
+    }
+  }
+  const float sc = 1.0 / float(S * S);
+  int n = hrQuad(0, Y0, X0), P = (HH >> 1) * (WW >> 1);
+  gout[n] = HR4(vec4(g0) * sc); gout[n + P] = HR4(vec4(g1) * sc); gout[n + 2 * P] = HR4(vec4(g2) * sc);
+#ifdef DUAL
+  gout2[n] = HR4(vec4(h0) * sc); gout2[n + P] = HR4(vec4(h1) * sc); gout2[n + 2 * P] = HR4(vec4(h2) * sc);
+#endif
+}

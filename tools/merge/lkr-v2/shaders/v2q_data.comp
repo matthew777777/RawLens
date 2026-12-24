@@ -1,0 +1,123 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// Data passes of the tile graph, one thread per LR sample (gl z = frame), v = fwd at the current z and motion:
+//   VAR 0 (Z step)   R = g W (v - y)
+//   VAR 1 (weights)  W, R = g W (v - y) for the Z step that follows, fwd, G = g^2 W (brackets: coverage input), res (MODE_RES)
+//   VAR 3 (weights with the reference self-check) W, fwd, res and resr = the residual against the reference-only image zr, one
+//                    warp for both; no R / G (v2q_rboxq.comp writes R)
+//   VAR 2 (P1 seed)  N = w g y, G = w g^2, w = Cauchy agreement with the reference demosaic in z
+// W = valid clip (a m + b) / var [/ (1 + (r / (k sqrt var))^2)], var = a max(v, 0) + b; clip: y < 1, or with MODE_CENSOR a
+// clipped sample counts while v < 1. Parameters: DataParams below.
+layout(push_constant) uniform DataParams {   // same block in the C++ host: v2_params.h, generated from here (params.cmake)
+  int h;   // tile, sensor px
+  int w;
+  int K;   // frames
+  int k0;   // reference frame
+  int unused0;
+  int unused1;
+  int mode;   // MODE_* bits
+  int unused2;
+  float level;   // noise_a x level of the data weights + noise_b
+  float robust_k;   // Cauchy k, 0 = off
+  float noise_a;   // noise variance = noise_a x value + noise_b
+  float noise_b;
+} pc;
+#include "v2q_common.glsl"
+#ifndef VAR
+#define VAR 0
+#endif
+#if VAR == 12   // VAR 2 at 2x from the image of 2 x 2 means (v2q_toimg.comp)
+#undef VAR
+#define VAR 2
+#define TEXZ
+#endif
+layout(local_size_x = 16, local_size_y = 16) in;
+#ifdef TEXZ
+layout(binding = 2) uniform highp sampler2D zt;
+#define ZTEX zt
+#else
+layout(std430, binding = 2) readonly buffer ZB { vec4 z[]; };
+#endif
+layout(std430, binding = 3) readonly buffer YB { LR1 y[]; };
+#if VAR == 0
+layout(std430, binding = 4) readonly buffer WB { LR1 wsq[]; };
+#elif VAR == 1 || VAR == 3
+layout(std430, binding = 4) writeonly buffer WB { LR1 wsq[]; };
+#endif
+#if VAR == 3
+layout(std430, binding = 5) readonly buffer ZR { vec4 zr[]; };
+layout(std430, binding = 6) writeonly buffer RR { LR1 resr[]; };
+#else
+layout(std430, binding = 5) writeonly buffer RB { LR1 R[]; };
+#endif
+#if VAR == 1 || VAR == 2
+layout(std430, binding = 6) writeonly buffer GO { LR1 Gw[]; };
+#endif
+#if VAR == 1 || VAR == 3
+layout(std430, binding = 7) writeonly buffer FO { LR1 fwd[]; };
+layout(std430, binding = 8) writeonly buffer EO { LR1 res[]; };
+#endif
+#define MODE_RANGE 4194304   // VAR 3: resr = distance of the sample to the reference image's range over its taps (LKRV2_RANGE)
+#define MODE_KEEPR 8388608   // VAR 3: the reference image and the motion are those of the last pass, resr is kept
+#define MODE_NOCLIP 4096   // brackets with the self-check: the reference frame's (pc.k0) clipped samples carry res 0, they say nothing about
+                           // what the other exposures rebuilt there; the other frames keep theirs (a clipped mover must stay rejectable)
+#include "v2q_fwd.glsl"
+#if VAR == 3
+#undef ZSRC
+#define ZSRC zr
+#define zAt zrAt
+#define tapsAt tapsAtR
+#define taps4 taps4R
+#define forward forwardR
+#define forwardRange forwardRangeR
+#include "v2q_fwd.glsl"
+#undef forward
+#undef forwardRange
+#endif
+// Work order: all frames of one band of rows, then the next band (workgroup y = frame, z = band). Frame by frame every pass read the whole
+// image from memory K times; a band (32 HR rows x 3 colours) stays in the GPU's cache. Graph::lrb dispatches it.
+void main() {
+  int j = int(gl_GlobalInvocationID.x), i = int(gl_WorkGroupID.z * gl_WorkGroupSize.y + gl_LocalInvocationID.y), k = int(gl_WorkGroupID.y);
+  if (j >= pc.w || i >= pc.h) return;
+  Cell cl = cellLoad(k, cellId(vec2(j, i) + 0.5));
+  bool ok;
+  float g = gainOf(k), v = g * forward(cl, i, j, ok);
+  int n = (k * pc.h + i) * pc.w + j, q = lrIdx(k, i, j);
+  float yy = float(y[n]);
+#if VAR == 0
+  R[q] = LR1(ok ? g * ((v - yy) * float(wsq[q])) : 0.0);
+#elif VAR == 1 || VAR == 3
+  float var = pc.noise_a * max(v, 0.0) + pc.noise_b;
+  float act = yy < 1.0 ? 1.0 : 0.0;
+  if (yy >= 1.0 && (pc.mode & MODE_CENSOR) != 0) act = 1.0 / (1.0 + exp(-(1.0 - v) / sqrt(max(pc.noise_a + pc.noise_b, 1e-12))));
+  float wv = ok ? act * pc.level / var : 0.0;
+  if (pc.robust_k > 0.0) { float t = (v - yy) / (pc.robust_k * sqrt(var)); wv /= 1.0 + t * t; }
+  wsq[q] = LR1(wv);
+#if VAR == 3
+  res[n] = LR1(RSC * (ok ? v - yy : 0.0));
+  if ((pc.mode & MODE_KEEPR) != 0) {   // resr still holds this motion's values
+  } else if ((pc.mode & MODE_RANGE) != 0) {   // range test: 0 while the sample lies inside the reference image's local range (misalignment,
+    bool okr; vec2 r = g * forwardRangeR(cl, i, j, okr);   // aliasing), the distance to it otherwise (something the reference lacks)
+    resr[n] = LR1(RSC * (ok && okr ? clamp(yy, r.x, r.y) - yy : 0.0));
+  } else
+    resr[n] = LR1(RSC * (ok ? g * forwardR(cl, i, j, ok) - yy : 0.0));
+  fwd[n] = LR1(v);
+  return;
+#else
+  R[q] = LR1(ok ? g * ((v - yy) * wv) : 0.0);
+  if ((pc.mode & MODE_GAIN) != 0) Gw[q] = LR1(g * g * wv);
+  if ((pc.mode & MODE_RES) != 0) res[n] = LR1(RSC * (ok && !((pc.mode & MODE_NOCLIP) != 0 && k == pc.k0 && yy >= 1.0) ? v - yy : 0.0));
+  fwd[n] = LR1(v);
+#endif
+#else
+  float var = pc.noise_a * max(v, 0.0) + pc.noise_b;
+  float r = v - yy;
+  if (v >= 0.97 * g) r = max(r, 0.0);
+  float t = r / (pc.robust_k * sqrt(var));
+  float w = (ok && yy < 1.0) ? 1.0 / (1.0 + t * t) : 0.0;
+  R[q] = LR1(g * yy * w);
+  Gw[q] = LR1(g * g * w);
+#endif
+}

@@ -1,0 +1,64 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// The part of v2q_cdv.comp that only depends on the image x it smooths along (2026-12-24): window statistics of its luma, the edge
+// tolerance and the colour ratios. x changes twice per tile at 2x, the step runs eight times.
+// stat: per quad 4 vec4 = window mean of the luma (relative, x LSC), 1 / tolerance, red / green, blue / green; lum: the luma itself.
+layout(push_constant) uniform SpreadParams {   // same block in the C++ host: v2_params.h, generated from here (params.cmake)
+  int h;   // tile, sensor px
+  int w;
+  int K;   // frames
+  int unused0;
+  int noise_a_bits;   // float bits
+  int noise_b_bits;   // float bits
+  int mode;   // green share x 4 | 4 << 8 with the reference pull | frames_end x 10 << 16
+  int level_bits;   // float bits
+  float spread_frames;   // T: how many frames the neighbours count for
+  float edge;   // edge tolerance
+  float eta;   // step size
+  float mu_or_pull;   // >= 0 pull to x; < 0 = -(pull to the reference), minus 1e4 more at the restart
+} pc;
+#include "v2q_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 2) readonly buffer XB { vec4 x[]; };
+layout(std430, binding = 3) writeonly buffer SB { HR4 stat[]; };
+layout(std430, binding = 4) writeonly buffer LB { vec4 lum[]; };
+const float LSC = 8.0;
+void main() {
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy), n = ivec2(WW >> 1, HH >> 1);
+  if (p.x >= n.x || p.y >= n.y) return;
+  int P = n.x * n.y, i = p.y * n.x + p.x;
+  vec4 xr = x[i], xg = x[P + i], xb = x[2 * P + i], y0 = 0.25 * xr + 0.5 * xg + 0.25 * xb;
+  float ref = dot(y0, vec4(0.25));
+  ivec2 lo = max(ivec2(-1), -p), hi = min(ivec2(1), n - 1 - p);
+  mediump vec4 s1 = vec4(0.0), s2 = vec4(0.0), mr = vec4(0.0), mg = vec4(0.0), mb = vec4(0.0);
+  mediump vec2 swx = vec2(0.0), swy = vec2(0.0);
+  [[dont_unroll]] for (int b = lo.y; b <= hi.y; ++b) {
+    mediump vec2 ya = max(3.0 - abs(vec2(2 * b) - vec2(0.0, 1.0)), vec2(0.0)), yb = max(3.0 - abs(vec2(2 * b + 1) - vec2(0.0, 1.0)), vec2(0.0));
+    mediump vec4 h1 = vec4(0.0), h2 = vec4(0.0), hr = vec4(0.0), hg = vec4(0.0), hb = vec4(0.0);   // (row 0: col 0, col 1; row 1: col 0, col 1)
+    swx = vec2(0.0);
+    [[dont_unroll]] for (int a = lo.x; a <= hi.x; ++a) {
+      mediump vec2 xa = max(3.0 - abs(vec2(2 * a) - vec2(0.0, 1.0)), vec2(0.0)), xc = max(3.0 - abs(vec2(2 * a + 1) - vec2(0.0, 1.0)), vec2(0.0));
+      int j = i + b * n.x + a;
+      vec4 r0 = x[j], q0 = x[P + j], b0 = x[2 * P + j];
+      mediump vec4 l = (0.25 * r0 + 0.5 * q0 + 0.25 * b0 - ref) * LSC, l2 = l * l, r = r0, q = q0, bl = b0;
+      h1 += l.xxzz * xa.xyxy + l.yyww * xc.xyxy; h2 += l2.xxzz * xa.xyxy + l2.yyww * xc.xyxy;
+      hr += r.xxzz * xa.xyxy + r.yyww * xc.xyxy; hg += q.xxzz * xa.xyxy + q.yyww * xc.xyxy; hb += bl.xxzz * xa.xyxy + bl.yyww * xc.xyxy;
+      swx += xa + xc;
+    }
+    s1 += h1.xyxy * ya.xxyy + h1.zwzw * yb.xxyy; s2 += h2.xyxy * ya.xxyy + h2.zwzw * yb.xxyy;
+    mr += hr.xyxy * ya.xxyy + hr.zwzw * yb.xxyy; mg += hg.xyxy * ya.xxyy + hg.zwzw * yb.xxyy; mb += hb.xyxy * ya.xxyy + hb.zwzw * yb.xxyy;
+    swy += ya + yb;
+  }
+  mediump vec4 isw = 1.0 / (swx.xyxy * swy.xxyy);
+  s1 *= isw; s2 *= isw;
+  float na = intBitsToFloat(pc.noise_a_bits), nb = intBitsToFloat(pc.noise_b_bits);
+  vec4 s1f = vec4(s1);
+  mediump vec4 inv = min(1.0 / (pc.edge * max(vec4(s2) - s1f * s1f, 0.0) + (LSC * LSC) * (na * max(y0, 0.0) + nb + 1e-12)), 3e4);   // below fp16's inf
+  mediump vec4 ir = 1.0 / max(mg, vec4(1e-3));
+  lum[i] = y0;
+  stat[4 * i] = HR4(s1); stat[4 * i + 1] = HR4(inv);
+  stat[4 * i + 2] = HR4(clamp(mr * ir, 0.05, 8.0)); stat[4 * i + 3] = HR4(clamp(mb * ir, 0.05, 8.0));
+}

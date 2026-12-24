@@ -1,0 +1,73 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// Gauss-Newton normal equations of the 6 affine parameters (Lecouat'21 Eq.7), one thread per LR sample:
+// J = d(fwd)/dp (exact in-cell bilinear derivative x S x dW/dp, sub-sample mean, gain, validity),
+// per workgroup the 27 sums (21 of J^T J upper triangle, 6 of J^T res), optionally weighted by wsq
+// (pc.p0 > 0). Partials: part[(k * nwg + wg) * 27 + m], summed on the host in double.
+// mode bit4 (16): also write per-sample J (debug / fixture check).
+// Each lane accumulates JPL samples (rows i, i + 16, ... of its column) before one reduction (Lite jac.comp lesson).
+#include "v2_common.glsl"
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(std430, binding = 3) readonly buffer ZB { float z[]; };
+layout(std430, binding = 4) readonly buffer EB { float res[]; };
+layout(std430, binding = 5) readonly buffer WB { float wsq[]; };
+layout(std430, binding = 6) writeonly buffer PO { float part[]; };
+layout(std430, binding = 7) writeonly buffer JO { float jdbg[]; };
+shared float sh[27][64];   // up to 64 subgroups (subgroup size >= 4)
+#ifndef JPL
+#define JPL 32
+#endif
+void main() {
+  int j = int(gl_GlobalInvocationID.x), k = int(gl_GlobalInvocationID.z);
+  int i0 = int(gl_WorkGroupID.y) * 16 * JPL + int(gl_LocalInvocationID.y);
+  float v[27];
+  for (int q = 0; q < 27; ++q) v[q] = 0.0;
+  Geo geo = geoLoad(k);
+  for (int rep = 0; rep < JPL; ++rep) {
+    int i = i0 + 16 * rep;
+    if (j >= pc.w || i >= pc.h) continue;
+    float J[6] = float[6](0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    int plane = dataChannel(i, j) * HH * WW;
+    bool ok = true;
+    for (int oy = 0; oy < S; ++oy)
+      for (int ox = 0; ox < S; ++ox) {
+        vec2 u = subPos(i, j, ox, oy);
+        ivec2 x0; vec2 f;
+        ok = taps(warpQ(geo, u), x0, f) && ok;
+        x0 = clamp(x0, ivec2(0), ivec2(WW - 2, HH - 2));
+        int b = plane + x0.y * WW + x0.x;
+        float v00 = z[b], v01 = z[b + 1], v10 = z[b + WW], v11 = z[b + WW + 1];
+        float sx = ((v01 - v00) * (1.0 - f.y) + (v11 - v10) * f.y) * float(S);
+        float sy = ((v10 - v00) * (1.0 - f.x) + (v11 - v01) * f.x) * float(S);
+        J[0] += sx * u.x; J[1] += sx * u.y; J[2] += sx;
+        J[3] += sy * u.x; J[4] += sy * u.y; J[5] += sy;
+      }
+    int n = (k * pc.h + i) * pc.w + j;
+    float g = ok ? gainOf(k) / float(S * S) : 0.0;
+    for (int m = 0; m < 6; ++m) J[m] *= g;
+    float r = res[n];
+    float wt = ok ? (pc.p0 > 0.0 ? wsq[n] : 1.0) : 0.0;
+    if ((pc.mode & 16) != 0)
+      for (int m = 0; m < 6; ++m) jdbg[n * 6 + m] = J[m];
+    int m = 0;
+    for (int a = 0; a < 6; ++a)
+      for (int b = a; b < 6; ++b) v[m++] += wt * J[a] * J[b];
+    for (int a = 0; a < 6; ++a) v[21 + a] += wt * J[a] * r;
+  }
+  uint sg = gl_SubgroupID, nsg = gl_NumSubgroups;
+  for (int q = 0; q < 27; ++q) {
+    float s = subgroupAdd(v[q]);
+    if (subgroupElect()) sh[q][sg] = s;
+  }
+  barrier();
+  uint lid = gl_LocalInvocationIndex;
+  if (lid < 27u) {
+    float s = 0.0;
+    for (uint t = 0u; t < nsg; ++t) s += sh[lid][t];
+    int wg = int(gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x);
+    part[(k * pc.nwg + wg) * 27 + int(lid)] = s;
+  }
+}

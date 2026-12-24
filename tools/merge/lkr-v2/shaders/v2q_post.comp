@@ -1,0 +1,794 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// The host's image steps after the solve on the GPU (2026-12-24): top cut (v2_topcut.h), noise removal (v2_shrink.h), contrast
+// (nodes/contrast), texture add-back (nodes/grain). Same kernels, edges and order as the host code, which stays as reference and for the
+// settings PostChain::On leaves to it. One dispatch per STEP; a filter reads its tile once into shared memory and works there:
+//   0 low-pass of the 2x top cut     1 notch of the top cut, to luma / R - G / B - G / frames kept
+//   2 split off the finest size      3 luma: the next two sizes      4 powers on 2 x 2 means, luma strengths
+//   5, 6, 7 colour: coarser sizes    8 put together                  9 contrast        10 texture add-back      11 frames kept per sample
+// Floors and finish (finish/*.cpp), image = R, G, B, noise scale:
+//   12 demosaic of the reference where few frames merged   13 clip and ringing floors, noise scale, that demosaic blended in, checks
+//   14 .. 19 colour of lost frames (finish/lost_chroma): three box means, rows then columns        then v2q_look.comp
+// A half-size plane holds 2 x 2 means.
+layout(push_constant) uniform PostParams {   // same block in the C++ host: v2_params.h, generated from here (params.cmake)
+  int h;   // tile, sensor px
+  int w;
+  int K;   // frames
+  int k0;   // reference frame
+  int mode;   // MODE_* bits
+  int step;   // notch: distance of its taps
+  int last;   // contrast, texture add-back: 1 = planar output, the last step
+  int pepper;
+  float noise_a;   // noise variance = noise_a x value + noise_b
+  float noise_b;
+  float level;   // noise_a x level of the data weights + noise_b
+  float keep_l;   // shrink: k luma
+  float keep_c;   // k colour
+  float floor0;   // luma grain that always stays, finest size
+  float floor1;   // the second size
+  float up;   // share of the next size's excess
+  float gain;   // contrast
+  float sigma;
+  float quiet;   // taken from what is only noise
+  float kn;   // 0 = the plain mask
+  float grain;
+  float wb_r;
+  float wb_g;
+  float wb_b;
+  float clip_level;   // a reference sample at it is clipped; huge = none is
+  float ring_k;   // ringing floor: sigmas under the darkest sample
+  float ring_lo;
+  float ring_hi;
+  float clip;
+  float few;   // few-frame fallback ends at this many frames, 0 = off
+  float slim;   // 1 = prediction is raw + residual
+} pc;
+#include "v2q_common.glsl"
+#if STEP >= 14 && STEP <= 19
+layout(local_size_x = 16) in;
+#else
+layout(local_size_x = 16, local_size_y = 16) in;
+#endif
+const float K5[3] = float[3](6.0 / 16.0, 4.0 / 16.0, 1.0 / 16.0);
+// noise each size keeps, share of one frame's sigma (nodes/shrink.cpp nl, nc; v2_shrink.h kHalf)
+#if S == 1
+const float NL[3] = float[3](0.80, 0.23, 0.10), NC[4] = float[4](0.33, 0.08, 0.06, 0.04);
+#else
+const float NL[3] = float[3](0.72, 0.48, 0.19), NC[4] = float[4](0.27, 0.15, 0.10, 0.07);
+#endif
+const float KH[4] = float[4](1.0, 0.717, 0.929, 0.982);
+int refl(int i, int n) { i = abs(i); return i >= n ? 2 * n - 2 - i : i; }
+#define EACH(N) for (int t = int(gl_LocalInvocationIndex); t < (N); t += 256)
+// The local place of the reflected / clamped neighbour of l + d along an axis: o = the tile's first pixel, n = the plane's size
+#define RF(l, d, o, n) (refl((o) + (l) + (d), n) - (o))
+#define CL(l, d, o, n) (clamp((o) + (l) + (d), 0, (n) - 1) - (o))
+#define HX (WW >> 1)
+#define HY (HH >> 1)
+
+#if STEP == 0
+// v - (1 - P)^4 v, P = [1 2 1] x [1 2 1] / 16
+layout(std430, binding = 2) readonly buffer IB { float ip[]; };
+layout(std430, binding = 3) writeonly buffer OB { vec4 op[]; };
+#define N 24
+shared vec4 r[N * N], u[N * N];
+void main() {
+  ivec2 o = ivec2(gl_WorkGroupID.xy) * 16 - 4;
+  EACH(N * N) {
+    ivec2 l = ivec2(t % N, t / N), g = ivec2(refl(o.x + l.x, WW), refl(o.y + l.y, HH));
+    int i = clamp(g.y, 0, HH - 1) * WW + clamp(g.x, 0, WW - 1);
+    r[t] = vec4(ip[i], ip[HH * WW + i], ip[2 * HH * WW + i], 0.0);
+  }
+  // loaded through the reflection, so the tile's own neighbours are right everywhere
+  [[dont_unroll]] for (int k = 1; k <= 4; ++k) {
+    barrier();
+    EACH(N * N) { ivec2 l = ivec2(t % N, t / N); if (l.x >= k && l.x < N - k) u[t] = 0.5 * r[t] + 0.25 * (r[t - 1] + r[t + 1]); }
+    barrier();
+    EACH(N * N) { ivec2 l = ivec2(t % N, t / N); if (min(l.x, l.y) >= k && max(l.x, l.y) < N - k) r[t] -= 0.5 * u[t] + 0.25 * (u[t - N] + u[t + N]); }
+  }
+  barrier();
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy), l = ivec2(gl_LocalInvocationID.xy) + 4;
+  if (p.x >= WW || p.y >= HH) return;
+  int i = p.y * WW + p.x;
+  op[i] = vec4(ip[i], ip[HH * WW + i], ip[2 * HH * WW + i], 0.0) - r[l.y * N + l.x];
+}
+
+#elif STEP == 1
+#if S == 1
+layout(std430, binding = 2) readonly buffer IB { float ip[]; };
+vec4 at(int i) { return vec4(ip[i], ip[HH * WW + i], ip[2 * HH * WW + i], 0.0); }
+#else
+layout(std430, binding = 2) readonly buffer IB { vec4 ip[]; };
+vec4 at(int i) { return ip[i]; }
+#endif
+layout(std430, binding = 3) writeonly buffer OB { vec4 op[]; };
+layout(std430, binding = 4) readonly buffer DB { HR4 d[]; };
+#define N 24
+shared vec4 r[N * N], u[N * 16];
+const float KB[3] = float[3](6.0 / 16.0, -4.0 / 16.0, 1.0 / 16.0);
+void main() {
+  ivec2 o = ivec2(gl_WorkGroupID.xy) * 16 - 4;
+  EACH(N * N) { ivec2 l = ivec2(t % N, t / N); r[t] = at(clamp(refl(o.y + l.y, HH), 0, HH - 1) * WW + clamp(refl(o.x + l.x, WW), 0, WW - 1)); }
+  barrier();
+  int e = pc.step;
+  EACH(N * 16) { int q = (t / 16) * N + t % 16 + 4; u[t] = KB[0] * r[q] + KB[1] * (r[q - e] + r[q + e]) + KB[2] * (r[q - 2 * e] + r[q + 2 * e]); }
+  barrier();
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy), l = ivec2(gl_LocalInvocationID.xy);
+  if (p.x >= WW || p.y >= HH) return;
+  int q = (l.y + 4) * 16 + l.x;
+  vec3 v = (r[(l.y + 4) * N + l.x + 4] - (KB[0] * u[q] + KB[1] * (u[q - 16 * e] + u[q + 16 * e]) + KB[2] * (u[q - 32 * e] + u[q + 32 * e]))).xyz;
+  float L = 0.25 * (v.x + v.z) + 0.5 * v.y;
+  int c = (p.y & 1) * 2 + (p.x & 1);
+  float cov = vec4(d[hrQuad(0, p.y, p.x)])[c] + vec4(d[hrQuad(1, p.y, p.x)])[c] + vec4(d[hrQuad(2, p.y, p.x)])[c];
+  op[p.y * WW + p.x] = vec4(L, v.x - v.y, v.z - v.y, min(cov * float(S * S) * (pc.noise_a * max(L, 0.0) + pc.noise_b) / pc.level, float(pc.K)));
+}
+
+#elif STEP == 2
+layout(std430, binding = 2) readonly buffer IB { vec4 ip[]; };
+layout(std430, binding = 3) writeonly buffer OB { vec4 lo[]; };   // smoothed luma, colours; frames
+layout(std430, binding = 4) writeonly buffer H1 { vec4 h1[]; };   // half size: powers of the finest size (luma, colours), luma
+layout(std430, binding = 5) writeonly buffer H2 { vec4 h2[]; };   // half size: smoothed colours, frames
+#define N 24
+shared vec4 r[N * N], u[N * 16], f[256];
+void main() {
+  ivec2 o = ivec2(gl_WorkGroupID.xy) * 16 - 4;
+  EACH(N * N) { ivec2 l = ivec2(t % N, t / N); r[t] = ip[clamp(refl(o.y + l.y, HH), 0, HH - 1) * WW + clamp(refl(o.x + l.x, WW), 0, WW - 1)]; }
+  barrier();
+  // image: taps 1 px apart, frames (w): 2 px
+  EACH(N * 16) {
+    int q = (t / 16) * N + t % 16 + 4;
+    vec4 a = r[q - 2] + r[q + 2];
+    u[t] = K5[0] * r[q] + vec4(K5[1] * (r[q - 1].xyz + r[q + 1].xyz) + K5[2] * a.xyz, K5[1] * a.w + K5[2] * (r[q - 4].w + r[q + 4].w));
+  }
+  barrier();
+  EACH(256) {
+    int q = t + 64;
+    vec4 a = u[q - 32] + u[q + 32];
+    f[t] = K5[0] * u[q] + vec4(K5[1] * (u[q - 16].xyz + u[q + 16].xyz) + K5[2] * a.xyz, K5[1] * a.w + K5[2] * (u[q - 64].w + u[q + 64].w));
+  }
+  barrier();
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy), l = ivec2(gl_LocalInvocationID.xy);
+  if (p.x >= WW || p.y >= HH) return;
+  lo[p.y * WW + p.x] = f[l.y * 16 + l.x];
+  if (((p.x | p.y) & 1) != 0) return;
+  vec4 e = vec4(0.0), m = vec4(0.0);
+  for (int k = 0; k < 4; ++k) {
+    ivec2 a = l + ivec2(k & 1, k >> 1);
+    vec4 s = r[(a.y + 4) * N + a.x + 4], b = f[a.y * 16 + a.x];
+    vec3 v = s.xyz - b.xyz;
+    e += 0.25 * vec4(v * v, s.x); m += 0.25 * b;
+  }
+  int i = (p.y >> 1) * HX + (p.x >> 1);
+  h1[i] = e; h2[i] = vec4(m.yz, m.w, 0.0);
+}
+
+#elif STEP == 3
+layout(std430, binding = 2) readonly buffer IB { vec4 lo[]; };
+layout(std430, binding = 3) writeonly buffer OB { float lo2[]; };
+layout(std430, binding = 4) writeonly buffer H3 { vec2 h3[]; };   // half size: powers of the second and third size
+#define N 40
+#define M 32
+shared float a[N * N], u[N * M], b[M * M], w[M * 16], c[256];
+void main() {
+  ivec2 o = ivec2(gl_WorkGroupID.xy) * 16;
+  EACH(N * N) { ivec2 l = ivec2(t % N, t / N) - 12; a[t] = lo[clamp(refl(o.y + l.y, HH), 0, HH - 1) * WW + clamp(refl(o.x + l.x, WW), 0, WW - 1)].x; }
+  barrier();
+  EACH(N * M) { int q = (t / M) * N + t % M + 4; u[t] = K5[0] * a[q] + K5[1] * (a[q - 2] + a[q + 2]) + K5[2] * (a[q - 4] + a[q + 4]); }
+  barrier();
+  EACH(M * M) { int q = t + 4 * M; b[t] = K5[0] * u[q] + K5[1] * (u[q - 2 * M] + u[q + 2 * M]) + K5[2] * (u[q - 4 * M] + u[q + 4 * M]); }
+  barrier();
+  EACH(M * 16) { int q = (t / 16) * M + t % 16 + 8; w[t] = K5[0] * b[q] + K5[1] * (b[q - 4] + b[q + 4]) + K5[2] * (b[q - 8] + b[q + 8]); }
+  barrier();
+  EACH(256) { int q = t + 128; c[t] = K5[0] * w[q] + K5[1] * (w[q - 64] + w[q + 64]) + K5[2] * (w[q - 128] + w[q + 128]); }
+  barrier();
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy), l = ivec2(gl_LocalInvocationID.xy);
+  if (p.x >= WW || p.y >= HH) return;
+  lo2[p.y * WW + p.x] = b[(l.y + 8) * M + l.x + 8];
+  if (((p.x | p.y) & 1) != 0) return;
+  vec2 e = vec2(0.0);
+  for (int k = 0; k < 4; ++k) {
+    ivec2 g = l + ivec2(k & 1, k >> 1);
+    float s = b[(g.y + 8) * M + g.x + 8];
+    vec2 v = vec2(a[(g.y + 12) * N + g.x + 12] - s, s - c[g.y * 16 + g.x]);
+    e += 0.25 * v * v;
+  }
+  h3[(p.y >> 1) * HX + (p.x >> 1)] = e;
+}
+
+#elif STEP == 4
+layout(std430, binding = 2) readonly buffer H1 { vec4 h1[]; };
+layout(std430, binding = 3) readonly buffer H2 { vec4 h2[]; };
+layout(std430, binding = 4) readonly buffer H3 { vec2 h3[]; };
+layout(std430, binding = 5) writeonly buffer UB { vec4 st[]; };   // luma strengths of the two sizes, noise
+layout(std430, binding = 6) writeonly buffer CB1 { vec4 cb[]; };  // colour: first band, what is left
+layout(std430, binding = 7) writeonly buffer EB { vec2 e0[]; };   // colour: power of the finest size
+#define N 24
+shared vec4 r[N * N], u[N * 16];
+shared vec4 r2[N * N], u2[N * 16];
+void main() {
+  ivec2 o = ivec2(gl_WorkGroupID.xy) * 16 - 4;
+  EACH(N * N) {
+    ivec2 l = ivec2(t % N, t / N);
+    int i = clamp(refl(o.y + l.y, HY), 0, HY - 1) * HX + clamp(refl(o.x + l.x, HX), 0, HX - 1);
+    vec4 a = h1[i];
+    vec2 b = h3[i], c = h2[i].xy;
+    r[t] = vec4(a.x, b.x, a.w, c.x); r2[t] = vec4(b.y, a.yz, c.y);   // r and r2.w: taps 1 apart; r2.xyz: 2
+  }
+  barrier();
+  EACH(N * 16) {
+    int q = (t / 16) * N + t % 16 + 4;
+    vec4 a = r2[q - 2] + r2[q + 2];
+    u[t] = K5[0] * r[q] + K5[1] * (r[q - 1] + r[q + 1]) + K5[2] * (r[q - 2] + r[q + 2]);
+    u2[t] = K5[0] * r2[q] + vec4(K5[1] * a.xyz + K5[2] * (r2[q - 4].xyz + r2[q + 4].xyz), K5[1] * (r2[q - 1].w + r2[q + 1].w) + K5[2] * a.w);
+  }
+  barrier();
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy), l = ivec2(gl_LocalInvocationID.xy);
+  if (p.x >= HX || p.y >= HY) return;
+  int q = (l.y + 4) * 16 + l.x, i = p.y * HX + p.x, c = (l.y + 4) * N + l.x + 4;
+  vec4 a = u2[q - 32] + u2[q + 32];
+  vec4 s1 = K5[0] * u[q] + K5[1] * (u[q - 16] + u[q + 16]) + K5[2] * (u[q - 32] + u[q + 32]);
+  vec4 s2 = K5[0] * u2[q] + vec4(K5[1] * a.xyz + K5[2] * (u2[q - 64].xyz + u2[q + 64].xyz), K5[1] * (u2[q - 16].w + u2[q + 16].w) + K5[2] * a.w);
+  float nv = (pc.noise_a * max(s1.z, 0.0) + pc.noise_b) / max(h2[i].z, 1.0);
+  vec3 e = vec3(s1.xy, s2.x), n = vec3(NL[0], NL[1], NL[2]) * vec3(NL[0], NL[1], NL[2]), x = e - pc.keep_l * n * nv;
+  vec2 s = max(x.xy, pc.up * x.yz);
+  s = max(s / max(s + n.xy * nv, 1e-20), vec2(pc.floor0, pc.floor1));
+  st[i] = vec4(s, nv, 0.0);
+  vec2 lo1 = vec2(s1.w, s2.w);
+  cb[i] = vec4(vec2(r[c].w, r2[c].w) - lo1, lo1);
+  e0[i] = s2.yz;
+}
+
+#elif STEP == 5
+layout(std430, binding = 2) readonly buffer CB1 { vec4 cb[]; };
+layout(std430, binding = 3) readonly buffer EB { vec2 e0[]; };
+layout(std430, binding = 4) readonly buffer UB { vec4 st[]; };
+layout(std430, binding = 5) writeonly buffer SB { vec4 sc[]; };   // strength of the finest colour size; power of the second
+layout(std430, binding = 6) writeonly buffer CB2 { vec4 c2[]; };  // second band, what is left
+#define N 24
+shared vec4 r[N * N], u[N * 16];
+void main() {
+  ivec2 o = ivec2(gl_WorkGroupID.xy) * 16 - 4;
+  EACH(N * N) {
+    ivec2 l = ivec2(t % N, t / N);
+    vec4 a = cb[clamp(refl(o.y + l.y, HY), 0, HY - 1) * HX + clamp(refl(o.x + l.x, HX), 0, HX - 1)];
+    r[t] = vec4(a.xy * a.xy, a.zw);
+  }
+  barrier();
+  EACH(N * 16) { int q = (t / 16) * N + t % 16 + 4; u[t] = K5[0] * r[q] + K5[1] * (r[q - 2] + r[q + 2]) + K5[2] * (r[q - 4] + r[q + 4]); }
+  barrier();
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy), l = ivec2(gl_LocalInvocationID.xy);
+  if (p.x >= HX || p.y >= HY) return;
+  int q = (l.y + 4) * 16 + l.x, i = p.y * HX + p.x;
+  vec4 f = K5[0] * u[q] + K5[1] * (u[q - 32] + u[q + 32]) + K5[2] * (u[q - 64] + u[q + 64]);
+  float nv = st[i].z, n0 = NC[0] * NC[0] * KH[0] * nv, n1 = NC[1] * NC[1] * KH[1] * nv;
+  vec2 s = max(e0[i] - pc.keep_c * n0, pc.up * (f.xy - pc.keep_c * n1));
+  sc[i] = vec4(max(s / max(s + n0, 1e-20), 0.0), f.xy);
+  c2[i] = vec4(r[(l.y + 4) * N + l.x + 4].zw - f.zw, f.zw);
+}
+
+#elif STEP == 6
+layout(std430, binding = 2) readonly buffer CB2 { vec4 c2[]; };
+layout(std430, binding = 3) writeonly buffer PB { vec4 pw[]; };   // squares of the second and third band
+#define N 32
+shared vec2 r[N * N], u[N * 16];
+void main() {
+  ivec2 o = ivec2(gl_WorkGroupID.xy) * 16 - 8;
+  EACH(N * N) { ivec2 l = ivec2(t % N, t / N); r[t] = c2[clamp(refl(o.y + l.y, HY), 0, HY - 1) * HX + clamp(refl(o.x + l.x, HX), 0, HX - 1)].zw; }
+  barrier();
+  EACH(N * 16) { int q = (t / 16) * N + t % 16 + 8; u[t] = K5[0] * r[q] + K5[1] * (r[q - 4] + r[q + 4]) + K5[2] * (r[q - 8] + r[q + 8]); }
+  barrier();
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy), l = ivec2(gl_LocalInvocationID.xy);
+  if (p.x >= HX || p.y >= HY) return;
+  int q = (l.y + 8) * 16 + l.x, i = p.y * HX + p.x;
+  vec2 b = r[(l.y + 8) * N + l.x + 8] - (K5[0] * u[q] + K5[1] * (u[q - 64] + u[q + 64]) + K5[2] * (u[q - 128] + u[q + 128])), a = c2[i].xy;
+  pw[i] = vec4(a * a, b * b);
+}
+
+#elif STEP == 7
+layout(std430, binding = 2) readonly buffer PB { vec4 pw[]; };
+layout(std430, binding = 3) readonly buffer CB1 { vec4 cb[]; };
+layout(std430, binding = 4) readonly buffer CB2 { vec4 c2[]; };
+layout(std430, binding = 5) readonly buffer UB { vec4 st[]; };
+layout(std430, binding = 6) buffer SB { vec4 sc[]; };   // zw out: change of the coarser colour
+#define N 24
+shared vec4 r[N * N], u[N * 16];
+void main() {
+  ivec2 o = ivec2(gl_WorkGroupID.xy) * 16 - 4;
+  EACH(N * N) { ivec2 l = ivec2(t % N, t / N); r[t] = pw[clamp(refl(o.y + l.y, HY), 0, HY - 1) * HX + clamp(refl(o.x + l.x, HX), 0, HX - 1)]; }
+  barrier();
+  EACH(N * 16) { int q = (t / 16) * N + t % 16 + 4; u[t] = K5[0] * r[q] + K5[1] * (r[q - 2] + r[q + 2]) + K5[2] * (r[q - 4] + r[q + 4]); }
+  barrier();
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy), l = ivec2(gl_LocalInvocationID.xy);
+  if (p.x >= HX || p.y >= HY) return;
+  int q = (l.y + 4) * 16 + l.x, i = p.y * HX + p.x;
+  vec4 f = K5[0] * u[q] + K5[1] * (u[q - 32] + u[q + 32]) + K5[2] * (u[q - 64] + u[q + 64]);
+  float nv = st[i].z;
+  vec3 n = vec3(NC[1] * NC[1] * KH[1], NC[2] * NC[2] * KH[2], NC[3] * NC[3] * KH[3]) * nv;
+  vec2 x1 = sc[i].zw - pc.keep_c * n.x, x2 = f.xy - pc.keep_c * n.y, x3 = f.zw - pc.keep_c * n.z;
+  vec2 s1 = max(x1, pc.up * x2), s2 = max(x2, pc.up * x3);
+  s1 = max(s1 / max(s1 + n.x, 1e-20), 0.0); s2 = max(s2 / max(s2 + n.y, 1e-20), 0.0);
+  sc[i].zw = -(cb[i].xy * (1.0 - s1) + c2[i].xy * (1.0 - s2));
+}
+
+#elif STEP == 8
+layout(std430, binding = 2) readonly buffer IB { vec4 ip[]; };
+layout(std430, binding = 3) readonly buffer LB { vec4 lo[]; };
+layout(std430, binding = 4) readonly buffer L2 { float lo2[]; };
+layout(std430, binding = 5) readonly buffer UB { vec4 st[]; };
+layout(std430, binding = 6) readonly buffer SB { vec4 sc[]; };
+layout(std430, binding = 7) writeonly buffer OB { vec4 op[]; };   // luma, colours; coverage of green
+layout(std430, binding = 8) readonly buffer DB { HR4 d[]; };
+void main() {
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+  if (p.x >= WW || p.y >= HH) return;
+  int i = p.y * WW + p.x;
+  ivec2 a = p >> 1, b = clamp(a + (p & 1) * 2 - 1, ivec2(0), ivec2(HX, HY) - 1);
+  int q0 = a.y * HX + a.x, q1 = a.y * HX + b.x, q2 = b.y * HX + a.x, q3 = b.y * HX + b.x;
+  vec2 g = 0.5625 * st[q0].xy + 0.1875 * (st[q1].xy + st[q2].xy) + 0.0625 * st[q3].xy;
+  vec4 c = 0.5625 * sc[q0] + 0.1875 * (sc[q1] + sc[q2]) + 0.0625 * sc[q3];
+  vec3 s = lo[i].xyz, v = ip[i].xyz - s;
+  float l2 = lo2[i];
+  op[i] = vec4(v.x * g.x + (s.x - l2) * g.y + l2, v.yz * c.xy + s.yz + c.zw, vec4(d[hrQuad(1, p.y, p.x)])[(p.y & 1) * 2 + (p.x & 1)] * float(S * S));
+}
+
+#elif STEP == 9
+layout(std430, binding = 2) readonly buffer IB { vec4 ip[]; };
+layout(std430, binding = 3) writeonly buffer OB { vec4 op[]; };
+layout(std430, binding = 4) writeonly buffer PB { float planar[]; };
+#define N 36
+#define M 34
+#define Q 28
+shared float a[N * N], b[M * M], u[M * Q], v[Q * Q], w[Q * 16];
+void main() {
+  ivec2 o = ivec2(gl_WorkGroupID.xy) * 16;
+  EACH(N * N) { ivec2 l = ivec2(t % N, t / N) - 10; a[t] = ip[clamp(o.y + l.y, 0, HH - 1) * WW + clamp(o.x + l.x, 0, WW - 1)].x; }
+  barrier();
+  // Single pixels under all 8 neighbours: lifted to the lowest one, by at most 4 sigma. Places outside the image repeat its edge, which
+  // is never lifted.
+  EACH(M * M) {
+    ivec2 l = ivec2(t % M, t / M), g = o + l - 9;
+    int q = (l.y + 1) * N + l.x + 1;
+    float x = a[q];
+    if (pc.pepper != 0 && g.x > 0 && g.y > 0 && g.x < WW - 1 && g.y < HH - 1) {
+      float mn = min(min(min(a[q - N - 1], a[q - N]), min(a[q - N + 1], a[q - 1])), min(min(a[q + 1], a[q + N - 1]), min(a[q + N], a[q + N + 1])));
+      if (x < mn) x += min(mn - x, 4.0 * sqrt(pc.noise_a * max(mn, 0.0) + pc.noise_b));
+    }
+    b[t] = x;
+  }
+  barrier();
+  vec4 k = exp(vec4(0.0, -0.5, -2.0, -4.5) / (pc.sigma * pc.sigma));
+  k /= k.x + 2.0 * (k.y + k.z + k.w);
+  EACH(M * Q) { int q = (t / Q) * M + t % Q + 3; u[t] = k.x * b[q] + k.y * (b[q - 1] + b[q + 1]) + k.z * (b[q - 2] + b[q + 2]) + k.w * (b[q - 3] + b[q + 3]); }
+  barrier();
+  EACH(Q * Q) {   // the band L - blur
+    int q = t + 3 * Q;
+    v[t] = b[(t / Q + 3) * M + t % Q + 3] - (k.x * u[q] + k.y * (u[q - Q] + u[q + Q]) + k.z * (u[q - 2 * Q] + u[q + 2 * Q]) + k.w * (u[q - 3 * Q] + u[q + 3 * Q]));
+  }
+  barrier();
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy), l = ivec2(gl_LocalInvocationID.xy);
+  // its local power, sigma 2
+  float k2[7], ks = 0.0;
+  for (int e = 0; e < 7; ++e) { k2[e] = exp(-0.125 * float(e * e)); ks += e == 0 ? k2[e] : 2.0 * k2[e]; }
+  if (pc.kn > 0.0) {
+    EACH(Q * 16) {
+      ivec2 g = ivec2(t % 16, t / 16);
+      float s = 0.0;
+      for (int e = -6; e <= 6; ++e) { float x = v[g.y * Q + CL(g.x, e, o.x, WW) + 6]; s += k2[abs(e)] * x * x; }
+      w[t] = s / ks;
+    }
+    barrier();
+  }
+  if (p.x >= WW || p.y >= HH) return;
+  float band = v[(l.y + 6) * Q + l.x + 6], y = b[(l.y + 9) * M + l.x + 9], dl = pc.gain * band;
+  int i = p.y * WW + p.x;
+  vec4 s = ip[i];
+  if (pc.kn > 0.0) {
+    float V = 0.0;
+    for (int e = -6; e <= 6; ++e) V += k2[abs(e)] * w[(CL(l.y, e, o.y, HH) + 6) * 16 + l.x];
+    V /= ks;
+    float nv = (pc.noise_a * max(y - band, 0.0) + pc.noise_b) / max(s.w, 0.25), g = max(1.0 - pc.kn * nv / max(V, 1e-20), 0.0);
+    dl = (pc.gain * g - pc.quiet * (1.0 - g)) * band;
+  }
+  float G = y + dl - 0.25 * (s.y + s.z);
+  vec3 c = vec3(G + s.y, G, G + s.z);
+  if (pc.last != 0) { planar[i] = c.x; planar[HH * WW + i] = c.y; planar[2 * HH * WW + i] = c.z; }
+  else op[i] = vec4(c, 0.0);
+}
+
+#elif STEP == 10
+layout(std430, binding = 2) readonly buffer IB { vec4 ip[]; };
+layout(std430, binding = 3) readonly buffer ZB { vec4 z[]; };   // the data image, quads
+layout(std430, binding = 4) writeonly buffer PB { float planar[]; };
+layout(std430, binding = 5) writeonly buffer OB { vec4 op[]; };
+#define N 24
+shared float r[N * N], u[N * 16];
+const float KG[5] = float[5](186.0 / 256.0, 56.0 / 256.0, -28.0 / 256.0, 8.0 / 256.0, -1.0 / 256.0);
+void main() {
+  ivec2 o = ivec2(gl_WorkGroupID.xy) * 16 - 4;
+  vec3 wb = vec3(pc.wb_r, pc.wb_g, pc.wb_b);
+  EACH(N * N) {
+    ivec2 g = clamp(o + ivec2(t % N, t / N), ivec2(0), ivec2(WW, HH) - 1);
+    int c = (g.y & 1) * 2 + (g.x & 1);
+    vec3 a = vec3(z[hrQuad(0, g.y, g.x)][c], z[hrQuad(1, g.y, g.x)][c], z[hrQuad(2, g.y, g.x)][c]) - ip[g.y * WW + g.x].xyz;
+    r[t] = dot(vec3(0.25, 0.5, 0.25) * wb, a);
+  }
+  barrier();
+  EACH(N * 16) { int q = (t / 16) * N + t % 16 + 4; float s = KG[0] * r[q]; for (int e = 1; e < 5; ++e) s += KG[e] * (r[q - e] + r[q + e]); u[t] = s; }
+  barrier();
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy), l = ivec2(gl_LocalInvocationID.xy);
+  if (p.x >= WW || p.y >= HH) return;
+  int q = (l.y + 4) * 16 + l.x, i = p.y * WW + p.x;
+  float s = KG[0] * u[q];
+  for (int e = 1; e < 5; ++e) s += KG[e] * (u[q - 16 * e] + u[q + 16 * e]);
+  vec3 c = ip[i].xyz + pc.grain * s / wb;
+  if (pc.last != 0) { planar[i] = c.x; planar[HH * WW + i] = c.y; planar[2 * HH * WW + i] = c.z; }
+  else op[i] = vec4(c, 0.0);
+}
+
+#elif STEP == 11
+// 1 + the kept fraction of every frame but the first (nodes/weights_out, finish/few_frames): prediction = raw + residual
+layout(std430, binding = 2) readonly buffer WB { LR4 wsq[]; };
+layout(std430, binding = 3) readonly buffer YB { LR4 y[]; };
+layout(std430, binding = 4) readonly buffer EB { LR4 res[]; };
+layout(std430, binding = 5) writeonly buffer OB { vec4 kept[]; };   // planar, 4 samples of a row
+void main() {
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy);   // 4 x 2 samples
+  int W4 = pc.w >> 2, i = 2 * p.y, j = 4 * p.x;
+  if (j >= pc.w || i >= pc.h) return;
+  vec4 a = vec4(1.0), b = vec4(1.0);
+  [[dont_unroll]] for (int k = 1; k < pc.K; ++k) {
+    int q = lrQuad(k, i, j), n = (k * pc.h + i) * W4 + p.x;
+    vec4 w0 = vec4(wsq[q]), w1 = vec4(wsq[q + 1]);
+    vec4 f0 = vec4(y[n]) + pc.slim * vec4(res[n]) / RSC, f1 = vec4(y[n + W4]) + pc.slim * vec4(res[n + W4]) / RSC;
+    a += clamp(vec4(w0.xy, w1.xy) * (pc.noise_a * max(f0, 0.0) + pc.noise_b) / pc.level, 0.0, 1.0);
+    b += clamp(vec4(w0.zw, w1.zw) * (pc.noise_a * max(f1, 0.0) + pc.noise_b) / pc.level, 0.0, 1.0);
+  }
+  kept[i * W4 + p.x] = a; kept[(i + 1) * W4 + p.x] = b;
+}
+
+#elif STEP == 12
+// Demosaic of the reference (lkrl_mhc.cpp), each channel inside its own samples' 5 x 5 range, and how much of the solve stays
+layout(std430, binding = 2) readonly buffer RB { float ref[]; };
+layout(std430, binding = 3) readonly buffer KB { float kept[]; };
+layout(std430, binding = 4) writeonly buffer OB { vec4 fb[]; };
+#define N 22
+shared float r[N * N], g[N * N];
+int siteOf(int x, int y) { return ((x | y) & 1) == 0 ? 0 : ((x & y & 1) != 0 ? 2 : 1); }
+float half16(float v) {   // rounded to a half float, ties to even
+  if (v < 0.00006103515625) return roundEven(v * 16777216.0) / 16777216.0;
+  uint b = floatBitsToUint(v);
+  return uintBitsToFloat((b + 0xfffu + ((b >> 13) & 1u)) & 0xFFFFE000u);
+}
+void main() {
+  ivec2 o = ivec2(gl_WorkGroupID.xy) * 16 - 3;
+  EACH(N * N) { ivec2 l = ivec2(t % N, t / N); r[t] = ref[clamp(refl(o.y + l.y, pc.h), 0, pc.h - 1) * pc.w + clamp(refl(o.x + l.x, pc.w), 0, pc.w - 1)]; }
+  barrier();
+  EACH(N * N) {   // green, 1 px further than the tile
+    ivec2 l = ivec2(t % N, t / N), q = o + l;
+    if (min(l.x, l.y) < 2 || max(l.x, l.y) >= N - 2) continue;
+    float c = clamp(r[t], 0.0, 1.0), v = c;
+    if (((q.x ^ q.y) & 1) == 0) {
+      vec4 a = clamp(vec4(r[t - 1], r[t + 1], r[t - N], r[t + N]), 0.0, 1.0), b = clamp(vec4(r[t - 2], r[t + 2], r[t - 2 * N], r[t + 2 * N]), 0.0, 1.0);
+      float ch = 2.0 * c - b.x - b.y, cv = 2.0 * c - b.z - b.w;
+      float gh = 0.5 * (a.x + a.y) + 0.25 * ch, gv = 0.5 * (a.z + a.w) + 0.25 * cv;
+      float dh = abs(a.x - a.y) + 0.5 * abs(ch), dv = abs(a.z - a.w) + 0.5 * abs(cv);
+      float hh = dh * dh + 1e-8, vv = dv * dv + 1e-8;
+      v = max(0.0, (gh * vv + gv * hh) / (hh + vv));
+    }
+    g[t] = half16(v);
+  }
+  barrier();
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy), l = ivec2(gl_LocalInvocationID.xy) + 3;
+  if (p.x >= pc.w || p.y >= pc.h) return;
+  int i = p.y * pc.w + p.x, q = l.y * N + l.x, site = siteOf(p.x, p.y);
+  float inf = kept[i], tt = clamp((inf - 1.0) / (pc.few - 1.0), 0.0, 1.0), conf = tt * tt * (3.0 - 2.0 * tt);
+  // where one frame is clean enough the solve stays
+  float m = 0.0;
+  vec3 mn = vec3(1e30), mx = vec3(-1e30);
+  for (int dy = -2; dy <= 2; ++dy)
+    for (int dx = -2; dx <= 2; ++dx) {
+      ivec2 a = clamp(p + ivec2(dx, dy), ivec2(0), ivec2(pc.w, pc.h) - 1), b = a - o;
+      int k = b.y * N + b.x, s = siteOf(a.x, a.y);
+      float v = r[k];
+      mn[s] = min(mn[s], v); mx[s] = max(mx[s], v);
+      if (max(abs(dx), abs(dy)) <= 1) m += s == 1 ? clamp(v, 0.0, 1.0) : g[k];
+    }
+  m = max(m / 9.0, 0.0);
+  float snr = clamp((m / sqrt(max(pc.noise_a * m + pc.noise_b, 1e-20)) - 3.0) / 5.0, 0.0, 1.0);
+  conf += (1.0 - conf) * snr * snr * (3.0 - 2.0 * snr);
+  float c = clamp(r[q], 0.0, 1.0), y = site == 1 ? c : g[q];
+  vec3 v;
+  if (site == 1) {
+    vec4 a = clamp(vec4(r[q - 1], r[q + 1], r[q - N], r[q + N]), 0.0, 1.0), b = clamp(vec4(r[q - 2], r[q + 2], r[q - 2 * N], r[q + 2 * N]), 0.0, 1.0);
+    vec4 e = vec4(g[q - 1], g[q + 1], g[q - N], g[q + N]);
+    float ww = 0.001 + abs(y - e.y) + abs(c - b.y), we = 0.001 + abs(y - e.x) + abs(c - b.x);
+    float wn = 0.001 + abs(y - e.w) + abs(c - b.w), ws = 0.001 + abs(y - e.z) + abs(c - b.z);
+    float ew = y + (ww * (a.x - e.x) + we * (a.y - e.y)) / (ww + we), ns = y + (wn * (a.z - e.z) + ws * (a.w - e.w)) / (wn + ws);
+    v = (p.y & 1) == 0 ? vec3(ew, y, ns) : vec3(ns, y, ew);
+  } else {
+    vec4 a = clamp(vec4(r[q - N - 1], r[q - N + 1], r[q + N - 1], r[q + N + 1]), 0.0, 1.0), e = vec4(g[q - N - 1], g[q - N + 1], g[q + N - 1], g[q + N + 1]);
+    float d0 = abs(a.x - a.w), d1 = abs(a.y - a.z);
+    vec4 w = 1.0 / (0.001 + abs(y - e) + vec4(d0, d1, d1, d0));
+    float x = y + dot(w, a - e) / (w.x + w.y + w.z + w.w);
+    v = site == 0 ? vec3(c, y, x) : vec3(x, y, c);
+  }
+  fb[i] = vec4(clamp(clamp(v, 0.0, 4.0), mn, mx), conf);
+}
+
+#elif STEP == 13
+layout(std430, binding = 2) readonly buffer IB { vec4 ip[]; };
+layout(std430, binding = 3) readonly buffer RB { float ref[]; };
+layout(std430, binding = 4) readonly buffer KB { float kept[]; };
+layout(std430, binding = 5) readonly buffer FB { vec4 fb[]; };
+layout(std430, binding = 6) writeonly buffer OB { vec4 op[]; };
+layout(std430, binding = 7) writeonly buffer KS { vec4 check[]; };   // per 16 px block: solved sums, cells; reference sums, bad values
+#define T (16 / S)
+#define N (T + 4)
+shared float r[N * N];
+shared uint found;   // 1 a clipped sample, 2 a place with few frames, 4 a bad value
+shared int sum[7];
+#if S == 2
+shared vec4 f[N * N];
+#endif
+int siteOf(ivec2 p) { return ((p.x | p.y) & 1) == 0 ? 0 : ((p.x & p.y & 1) != 0 ? 2 : 1); }
+#define FIVE(A, B) for (int B = -2; B <= 2; ++B) for (int A = -2; A <= 2; ++A)
+// The samples of colour ch in the 5 x 5 round c, inside the tile: every second one of a row; green in each row, the others in every second
+#define OWN(A, B) for (int B = ch == 1 ? -2 : -2 + ((c.y + ch / 2) & 1); B <= 2; B += ch == 1 ? 1 : 2) \
+  for (int A = -2 + (ch == 1 ? (c.x ^ c.y ^ B ^ 1) & 1 : (c.x + ch / 2) & 1); A <= 2; A += 2) \
+    if (min(c.x + A, c.y + B) >= 0 && c.x + A < pc.w && c.y + B < pc.h)
+float sd(float v) { return sqrt(max(pc.noise_a * max(v, 0.0) + pc.noise_b, 0.0)); }
+// How far the brightest sample stands above the local median, against the dark side (nodes/ring_floor). 0 needs no median: with the
+// spread sd(lo) <= sd(median) the median must lie under `most` for more than ring_lo, and one count tells whether it does.
+float speck(int ch, ivec2 c, ivec2 o) {
+  int m = 0, q = (c.y - o.y) * N + c.x - o.x, under = 0;
+  float lo = 1e30, hi = -1e30, med = 0.0;
+  OWN(x, y) { float v = r[q + y * N + x]; ++m; lo = min(lo, v); hi = max(hi, v); }
+  if (m < 3) return 1.0;
+  float most = (hi + pc.ring_lo * (lo - 2.0 * sd(lo))) / (1.0 + pc.ring_lo);
+  if (most < lo) return 0.0;
+  OWN(x, y) if (r[q + y * N + x] <= most) ++under;
+  if (under <= m / 2) return 0.0;
+  OWN(x, y) {
+    float v = r[q + y * N + x];
+    if (v > most) continue;
+    int less = 0, upTo = 0;
+    OWN(x1, y1) { float w = r[q + y1 * N + x1]; less += w < v ? 1 : 0; upTo += w <= v ? 1 : 0; }
+    if (less <= m / 2 && m / 2 < upTo) { med = v; break; }
+  }
+  return clamp(((hi - med) / (med - lo + 2.0 * sd(med) + 1e-9) - pc.ring_lo) / max(pc.ring_hi - pc.ring_lo, 1e-3), 0.0, 1.0);
+}
+void main() {
+  ivec2 o = ivec2(gl_WorkGroupID.xy) * T - 2, lim = ivec2(pc.w, pc.h) - 1;
+  if (gl_LocalInvocationIndex == 0u) { found = 0u; for (int k = 0; k < 7; ++k) sum[k] = 0; }
+  barrier();
+  uint flags = 0u;
+  EACH(N * N) {   // mirrored borders: the same samples are near as with repeated ones
+    ivec2 a = clamp(ivec2(refl(o.x + t % N, pc.w), refl(o.y + t / N, pc.h)), ivec2(0), lim);
+    float v = ref[a.y * pc.w + a.x];
+    r[t] = v;
+    if (v >= pc.clip_level) flags |= 1u;
+#if S == 2
+    if (pc.few > 0.0) {
+      a = clamp(o + ivec2(t % N, t / N), ivec2(0), lim);
+      vec4 q = fb[a.y * pc.w + a.x];
+      f[t] = q;
+      if (q.w < 1.0) flags |= 2u;
+    }
+#endif
+  }
+  if (flags != 0u) atomicOr(found, flags);
+  barrier();
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+  if (p.x < WW && p.y < HH) {
+    int i = p.y * WW + p.x;
+    vec3 v = ip[i].xyz;
+    ivec2 c = p / S;
+    int q = (c.y - o.y) * N + c.x - o.x;
+    uvec3 e = floatBitsToUint(v) & 0x7f800000u;
+    if (max(e.x, max(e.y, e.z)) == 0x7f800000u) atomicOr(found, 4u);
+    // each colour's darkest sample in 3 x 3
+    bool gs = ((c.x ^ c.y) & 1) != 0;
+    float lr = min(r[q - 1], r[q + 1]), ud = min(r[q - N], r[q + N]);
+    float dg = min(min(r[q - N - 1], r[q - N + 1]), min(r[q + N - 1], r[q + N + 1]));
+    float own = gs ? lr : r[q], oth = gs ? ud : dg, mg = gs ? min(r[q], dg) : min(lr, ud);
+    vec3 mn = (c.y & 1) == 0 ? vec3(own, mg, oth) : vec3(oth, mg, own);
+    if ((found & 1u) != 0u) {   // nodes/clip_floor
+      vec3 wb = vec3(pc.wb_r, pc.wb_g, pc.wb_b), n = vec3(0.0), cl = vec3(0.0);
+      bool near = false;
+      FIVE(x, y) {
+        ivec2 a = clamp(c + ivec2(x, y), ivec2(0), lim), d = a - o;
+        bool full = r[d.y * N + d.x] >= pc.clip_level;
+        near = near || full;
+        if (max(abs(x), abs(y)) <= 1) { int s = siteOf(a); n[s] += 1.0; cl[s] += full ? 1.0 : 0.0; }
+      }
+      if (near) {
+        v = max(v, mn);
+        float neutral = -1.0;
+        for (int k = 0; k < 3; ++k) if (cl[k] <= 0.0) neutral = max(neutral, v[k] * wb[k]);
+        for (int k = 0; k < 3; ++k) {
+          if (cl[k] <= 0.0) continue;
+          float lb = pc.clip_level * cl[k] / n[k];
+          if (neutral >= 0.0) lb = min(lb, neutral / wb[k]);
+          v[k] = max(v[k], lb);
+        }
+      }
+    }
+    if (pc.ring_k > 0.0) {
+      vec3 fl = mn - pc.ring_k * sqrt(max(pc.noise_a * max(mn, 0.0) + pc.noise_b, 0.0));
+      if (any(lessThan(v, fl)))
+        for (int k = 0; k < 3; ++k) if (v[k] < fl[k]) v[k] += speck(k, c, o) * (fl[k] - v[k]);
+    }
+    float ns = min(sqrt(max(0.8 / max(min(kept[c.y * pc.w + c.x] / float(pc.K), 1.0), 1e-3), 1.0)), sqrt(float(pc.K)));
+#if S == 2
+    if ((found & 2u) != 0u) {   // Catmull-Rom, no overshoot
+      ivec2 b = ((p + 1) >> 1) - 1;   // floor((p + 0.5) / 2 - 0.5)
+      const vec4 w0 = vec4(-0.0703125, 0.8671875, 0.2265625, -0.0234375);   // a quarter past the sample; the odd pixels
+      vec4 wx = (p.x & 1) == 1 ? w0 : w0.wzyx, wy = (p.y & 1) == 1 ? w0 : w0.wzyx;
+      // even pixels lie three quarters past the sample before them
+      vec4 s = vec4(0.0);
+      vec3 lo = vec3(1e30), hi = vec3(-1e30);
+      for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 4; ++x) {
+          ivec2 a = clamp(b + ivec2(x, y) - 1, ivec2(0), lim) - o;
+          vec4 q = f[a.y * N + a.x];
+          s += wy[y] * wx[x] * q;
+          if ((x == 1 || x == 2) && (y == 1 || y == 2)) { lo = min(lo, q.xyz); hi = max(hi, q.xyz); }
+        }
+      float cf = clamp(s.w, 0.0, 1.0);
+      if (cf < 1.0) {
+        float m0 = ns * ns;
+        ns = sqrt(m0 * cf + max(0.8 * float(pc.K), m0) * (1.0 - cf));
+        vec3 a = clamp(s.xyz, lo, hi);
+        v = a + (v - a) * cf;
+      }
+    }
+#endif
+    op[i] = vec4(v, ns);
+    // finish/colour_check: one place per raw 2 x 2 cell, none of its samples clipped
+    if ((p.x & (2 * S - 1)) == 0 && (p.y & (2 * S - 1)) == 0) {
+      float full = 0.95 * pc.clip;
+      vec4 cell = vec4(r[q], r[q + 1], r[q + N], r[q + N + 1]);
+      if (max(max(cell.x, cell.y), max(cell.z, cell.w)) < full && max(v.x, max(v.y, v.z)) < full) {
+        ivec3 a = ivec3(clamp(v, -64.0, 64.0) * 65536.0), b = ivec3(clamp(vec3(cell.x, 0.5 * (cell.y + cell.z), cell.w), -64.0, 64.0) * 65536.0);
+        for (int k = 0; k < 3; ++k) { atomicAdd(sum[k], a[k]); atomicAdd(sum[3 + k], b[k]); }
+        atomicAdd(sum[6], 1);
+      }
+    }
+  }
+  barrier();
+  if (gl_LocalInvocationIndex != 0u) return;
+  int g = 4 * int(gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x);
+  check[g] = vec4(sum[0], sum[1], sum[2], sum[6] * 65536) / 65536.0;
+  check[g + 1] = vec4(vec3(sum[3], sum[4], sum[5]) / 65536.0, (found & 4u) != 0u ? 1.0 : 0.0);
+}
+
+#elif STEP >= 14 && STEP <= 19
+// Box means over 16 s + 1 px (finish/lost_chroma) on cells of 2 x 2 px: 2 RAD + 1 cells with repeated borders. The moments of a cell are
+// those of its 4 pixels, so only the window's edge (1 px wider) and the bilinear way back differ from the host's.
+// One invocation makes a run of BOX outputs of one line: every window is the end of one block of BOX inputs and the start of the next, so
+// nothing is ever subtracted and single precision is enough. Variances are taken around the run's middle value and put together from the
+// rows' own and the spread of the rows' means.
+#define RAD (4 * S)
+#define BOX (2 * RAD + 1)
+#define ROWS (STEP == 14 || STEP == 16 || STEP == 18)
+#if STEP == 14
+layout(std430, binding = 2) readonly buffer IB { vec4 ip[]; };
+layout(std430, binding = 3) writeonly buffer OA { vec4 oa[]; };   // means of Y, U, V; variance of Y
+layout(std430, binding = 4) writeonly buffer OC { vec2 oc[]; };   // covariances U Y, V Y
+#elif STEP == 15
+layout(std430, binding = 2) readonly buffer IA { vec4 ia[]; };
+layout(std430, binding = 3) readonly buffer IC { vec2 ic[]; };
+layout(std430, binding = 4) writeonly buffer OA { vec4 oa[]; };   // colour = a Y + b
+layout(std430, binding = 5) writeonly buffer OC { vec2 oc[]; };   // mean and variance of Y
+#elif STEP == 16
+layout(std430, binding = 2) readonly buffer IA { vec4 ia[]; };
+layout(std430, binding = 3) writeonly buffer OA { vec4 oa[]; };
+#elif STEP == 17
+layout(std430, binding = 2) readonly buffer IA { vec4 ia[]; };
+layout(std430, binding = 3) readonly buffer IB { vec4 ip[]; };
+layout(std430, binding = 4) writeonly buffer OA { vec4 oa[]; };   // the smoothed model
+layout(std430, binding = 5) writeonly buffer OC { vec2 oc[]; };   // squares of what it leaves
+#elif STEP == 18
+layout(std430, binding = 2) readonly buffer IC { vec2 ic[]; };
+layout(std430, binding = 3) writeonly buffer OC { vec2 oc[]; };
+#else
+layout(std430, binding = 2) readonly buffer IC { vec2 ic[]; };
+layout(std430, binding = 3) readonly buffer MV { vec2 mv[]; };
+layout(std430, binding = 4) writeonly buffer OA { vec4 oa[]; };   // those squares' mean; mean and variance of Y
+#endif
+vec3 yuv(vec3 c) { float y = 0.25 * (c.x + c.z) + 0.5 * c.y; return vec3(y, c.x - y, c.z - y); }
+shared vec4 sa[16][BOX];
+#if STEP <= 15
+shared vec2 sb[16][BOX];
+#define KEEP_B(k) sb[id][k] = u;
+#define OLD_B(k) sb[id][k]
+#else
+#define KEEP_B(k)
+#define OLD_B(k) vec2(0.0)
+#endif
+int line, start;
+int at(int k) { int n = ROWS ? HX : HY; k = clamp(start + k, 0, n - 1); return ROWS ? line * HX + k : k * HX + line; }
+int pixel(int k) { int n = ROWS ? HX : HY; k = clamp(start + k, 0, n - 1); return 2 * (ROWS ? line * WW + k : k * WW + line); }   // a cell's first
+vec4 mid;
+void load(int k, out vec4 a, out vec2 b) {   // the values added up
+  b = vec2(0.0);
+#if STEP == 14
+  int i = pixel(k);
+  vec3 v = yuv(ip[i].xyz) - mid.xyz, w = yuv(ip[i + 1].xyz) - mid.xyz, x = yuv(ip[i + WW].xyz) - mid.xyz, y = yuv(ip[i + WW + 1].xyz) - mid.xyz;
+  a = 0.25 * (vec4(v, v.x * v.x) + vec4(w, w.x * w.x) + vec4(x, x.x * x.x) + vec4(y, y.x * y.x));
+  b = 0.25 * (v.yz * v.x + w.yz * w.x + x.yz * x.x + y.yz * y.x);
+#elif STEP == 15
+  int i = at(k);
+  vec4 q = ia[i];
+  vec3 v = q.xyz - mid.xyz;
+  a = vec4(v, v.x * v.x + q.w); b = v.yz * v.x + ic[i];
+#elif STEP == 16 || STEP == 17
+  a = ia[at(k)];
+#else
+  a = vec4(ic[at(k)], 0.0, 0.0);
+#endif
+}
+void main() {
+  line = int(gl_GlobalInvocationID.x); start = int(gl_WorkGroupID.y) * BOX;
+  int n = ROWS ? HX : HY, id = int(gl_LocalInvocationID.x);
+  if (line >= (ROWS ? HY : HX)) return;
+#if STEP == 14
+  mid = vec4(yuv(ip[pixel(RAD)].xyz), 0.0);
+#elif STEP == 15
+  mid = ia[at(RAD)];
+#endif
+  vec4 a, s = vec4(0.0);
+  vec2 b, u = vec2(0.0);
+  [[dont_unroll]] for (int k = BOX - 1; k >= 0; --k) { load(k - RAD, a, b); s += a; u += b; sa[id][k] = s; KEEP_B(k) }
+  s = vec4(0.0); u = vec2(0.0);
+  [[dont_unroll]] for (int k = 0; k < BOX; ++k) {
+    if (start + k >= n) break;
+    if (k > 0) { load(k + RAD, a, b); s += a; u += b; }
+    vec4 m = (sa[id][k] + s) * (1.0 / float(BOX));
+    vec2 q = (OLD_B(k) + u) * (1.0 / float(BOX));
+    int i = at(k);
+#if STEP == 14
+    oa[i] = vec4(m.xyz + mid.xyz, max(m.w - m.x * m.x, 0.0)); oc[i] = q - m.x * m.yz;
+#elif STEP == 15
+    float vy = max(m.w - m.x * m.x, 0.0);
+    vec2 cv = q - m.x * m.yz;
+    vec3 e = m.xyz + mid.xyz;
+    vec2 g = cv / (vy + max(pc.noise_a * max(e.x, 0.0) + pc.noise_b, 1e-12));
+    oa[i] = vec4(g.x, e.y - g.x * e.x, g.y, e.z - g.y * e.x); oc[i] = vec2(e.x, vy);
+#elif STEP == 16
+    oa[i] = m;
+#elif STEP == 17
+    int p = pixel(k);
+    vec2 z = vec2(0.0);
+    for (int j = 0; j < 4; ++j) { vec3 c = yuv(ip[p + (j & 1) + (j >> 1) * WW].xyz); vec2 d = c.yz - (m.xz * c.x + m.yw); z += 0.25 * d * d; }
+    oa[i] = m; oc[i] = z;
+#elif STEP == 18
+    oc[i] = m.xy;
+#else
+    oa[i] = vec4(m.xy, mv[i]);
+#endif
+  }
+}
+
+#elif STEP == 20
+layout(std430, binding = 2) readonly buffer FT { vec4 fit[]; };
+layout(std430, binding = 3) readonly buffer EB { vec4 left[]; };
+layout(std430, binding = 4) buffer IB { vec4 ip[]; };   // the image, changed in place
+void main() {
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+  if (p.x >= WW || p.y >= HH) return;
+  int i = p.y * WW + p.x;
+  ivec2 a = p >> 1, b = clamp(a + (p & 1) * 2 - 1, ivec2(0), ivec2(HX, HY) - 1);
+  int q0 = a.y * HX + a.x, q1 = a.y * HX + b.x, q2 = b.y * HX + a.x, q3 = b.y * HX + b.x;
+  vec4 f = 0.5625 * fit[q0] + 0.1875 * (fit[q1] + fit[q2]) + 0.0625 * fit[q3];
+  vec4 m = 0.5625 * left[q0] + 0.1875 * (left[q1] + left[q2]) + 0.0625 * left[q3];
+  vec4 px = ip[i];
+  float y = 0.25 * (px.x + px.z) + 0.5 * px.y, w = max(px.w, 1.0);
+  float e1 = max(pc.noise_a * max(m.z, 0.0) + pc.noise_b, 0.0), nv = e1 * w * w / (0.8 * float(pc.K));
+  vec2 su = max(m.xy - nv, 0.0), l = f.xz * y + f.yw;
+  vec2 d = l + max(su / (su + nv + 1e-20), m.w / (m.w + max(e1, 1e-12))) * (px.xz - y - l);
+  ip[i] = vec4(y + d.x, y - 0.5 * (d.x + d.y), y + d.y, px.w);
+}
+#endif

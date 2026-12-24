@@ -1,0 +1,116 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// v2q_data.comp VAR 0 and VAR 3, one thread per 4 x 2 LR block (2026-12-22): same maths per sample, but the motion cell (8 px, so a
+// block lies in one), the samples, the weights and all results are one vec4 access per row or quad instead of one per sample: at 1x
+// 42 loads and stores per block instead of 88. Needs w % 4 == 0, h % 2 == 0; no MODE_RANGE, no paper bits (host falls back).
+layout(push_constant) uniform DataParams {   // same block in the C++ host: v2_params.h, generated from here (params.cmake)
+  int h;   // tile, sensor px
+  int w;
+  int K;   // frames
+  int k0;   // reference frame
+  int unused0;
+  int unused1;
+  int mode;   // MODE_* bits
+  int unused2;
+  float level;   // noise_a x level of the data weights + noise_b
+  float robust_k;   // Cauchy k, 0 = off
+  float noise_a;   // noise variance = noise_a x value + noise_b
+  float noise_b;
+} pc;
+#include "v2q_common.glsl"
+#if VAR >= 10   // 10, 13 = VAR 0, 3 with the images read through the texture unit
+#define TEXZ
+#endif
+#define VARN (VAR % 10)   // 4 = 3 for v2q_conss.comp: only the residuals; prediction = raw + residual, the weights follow there
+#define MODE_KEEPR 8388608
+layout(local_size_x = 8, local_size_y = 8) in;
+#ifdef TEXZ
+layout(binding = 2) uniform highp sampler2D zt;
+#define ZTEX zt
+#else
+layout(std430, binding = 2) readonly buffer ZB { vec4 z[]; };
+#endif
+layout(std430, binding = 3) readonly buffer YB { LR4 y[]; };
+#if VARN == 0
+layout(std430, binding = 4) readonly buffer WB { LR4 wsq[]; };
+layout(std430, binding = 5) writeonly buffer RO { LR4 R[]; };
+#else
+#if VARN == 3
+layout(std430, binding = 4) writeonly buffer WB { LR4 wsq[]; };
+layout(std430, binding = 7) writeonly buffer FO { LR4 fwd[]; };
+#endif
+#ifdef TEXZ
+layout(binding = 5) uniform highp sampler2D zrt;
+#else
+layout(std430, binding = 5) readonly buffer ZR { vec4 zr[]; };
+#endif
+layout(std430, binding = 6) writeonly buffer ER { LR4 resr[]; };
+layout(std430, binding = 8) writeonly buffer EO { LR4 res[]; };
+#endif
+#include "v2q_fwd.glsl"
+#if VARN >= 3
+#undef ZSRC
+#undef ZTEX
+#define ZTEX zrt
+#define ZSRC zr
+#define zAt zrAt
+#define tapsAt tapsAtR
+#define taps4 taps4R
+#define forward forwardR
+#define forwardRange forwardRangeR
+#include "v2q_fwd.glsl"
+#undef forward
+#undef forwardRange
+#endif
+// Work order: all frames of one band of rows, then the next band (workgroup y = frame, z = band). Frame by frame every pass read the whole
+// image from memory K times; a band (32 HR rows x 3 colours) stays in the GPU's cache. Graph::lrb dispatches it.
+void main() {
+  int j = 4 * int(gl_GlobalInvocationID.x), i = 2 * int(gl_WorkGroupID.z * gl_WorkGroupSize.y + gl_LocalInvocationID.y), k = int(gl_WorkGroupID.y);
+  if (j >= pc.w || i >= pc.h) return;
+  Cell cl = cellLoad(k, cellId(vec2(j, i) + 0.5));
+  float g = gainOf(k);
+  int W4 = pc.w >> 2, n = (k * pc.h + i) * W4 + (j >> 2), q = lrQuad(k, i, j);
+  vec4 up = vec4(0.0);   // the upper row's result until its quads are complete
+  // row by row: both rows at once spill registers on Mali
+  [[dont_unroll]] for (int t = 0; t < 2; ++t) {
+    vec4 v, e;
+    bvec4 in4;
+    [[unroll]] for (int s = 0; s < 4; ++s) { bool ok; v[s] = g * forward(cl, i + t, j + s, ok); in4[s] = ok; }
+    vec4 yy = vec4(y[n + t * W4]);
+    e = mix(vec4(0.0), v - yy, in4);
+#if VARN == 4
+    // 0 = outside the image. EXACT0 (v2q_common.glsl) = the image meets the sample exactly (blown out areas: both 1): it keeps its weight
+    // but is no evidence for the checks. Other tiny values stay above it and above the half denormals, which a driver may flush.
+    e *= RSC;
+    vec4 mag = max(abs(e), vec4(6.6e-5));
+    mag = mix(mag, vec4(EXACT0), lessThan(abs(e), vec4(6e-8)));
+    res[n + t * W4] = LR4(mix(vec4(0.0), mix(mag, -mag, lessThan(e, vec4(0.0))), in4));
+    continue;
+#elif VARN == 3
+    fwd[n + t * W4] = LR4(v); res[n + t * W4] = LR4(RSC * (e));
+    vec4 var = pc.noise_a * max(v, 0.0) + pc.noise_b, act = vec4(lessThan(yy, vec4(1.0)));
+    if ((pc.mode & MODE_CENSOR) != 0) act = max(act, 1.0 / (1.0 + exp(-(1.0 - v) / sqrt(max(pc.noise_a + pc.noise_b, 1e-12)))));
+    e = (v - yy) / (max(pc.robust_k, 1e-6) * sqrt(var));
+    e = mix(vec4(0.0), act * pc.level / var, in4) / (pc.robust_k > 0.0 ? 1.0 + e * e : vec4(1.0));
+#endif
+    if (t == 0) { up = e; continue; }
+#if VARN == 0
+    R[q] = LR4(g * (vec4(up.xy, e.xy) * vec4(wsq[q])));
+    R[q + 1] = LR4(g * (vec4(up.zw, e.zw) * vec4(wsq[q + 1])));
+#elif VARN == 3
+    wsq[q] = LR4(vec4(up.xy, e.xy)); wsq[q + 1] = LR4(vec4(up.zw, e.zw));
+#endif
+  }
+#if VARN >= 3
+  if ((pc.mode & MODE_KEEPR) != 0) return;   // resr still holds this motion's values
+  [[dont_unroll]] for (int t = 0; t < 2; ++t) {
+    vec4 v;
+    bvec4 in4;
+    [[unroll]] for (int s = 0; s < 4; ++s) { bool ok; v[s] = g * forwardR(cl, i + t, j + s, ok); in4[s] = ok; }
+    resr[n + t * W4] = LR4(RSC * (mix(vec4(0.0), v - vec4(y[n + t * W4]), in4)));
+  }
+#endif
+}

@@ -1,0 +1,95 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// v2q_gather.comp at 1x, one thread per 4 x 2 pixels (2026-12-22): the same transpose with fewer loads and warps per pixel (a quad of
+// samples reaches several pixels) and one warp per sample quad: its 4 samples sit at the centre +- half the cell's Jacobian columns,
+// exactly (bilinear cell). Bayer only (CFA_SHIFT 0), W % 4 == 0.
+#undef S
+#define S 1
+layout(push_constant) uniform GatherParams {   // same block in the C++ host: v2_params.h, generated from here (params.cmake)
+  int h;   // tile, sensor px
+  int w;
+  int K;   // frames
+  int unused0;
+  int unused1;
+  int unused2;
+  int mode;   // MODE_* bits
+  int unused3;
+  float unused4;
+  float unused5;
+  float eta;   // step size (ZUPD)
+  float mu;   // pull to x (ZUPD)
+} pc;
+#include "v2q_common.glsl"
+#define MARG 0.1
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 2) readonly buffer RB { LR4 R[]; };
+layout(std430, binding = 3) writeonly buffer GO { HR4 gout[]; };
+#ifdef DUAL
+layout(std430, binding = 4) readonly buffer RB2 { LR4 R2[]; };
+layout(std430, binding = 5) writeonly buffer GO2 { HR4 gout2[]; };
+#endif
+vec2 unwarpStep(Cell c, vec2 u, vec2 r) {
+  vec2 v = u - c.org, e = r - (c.c0 + c.cx * v.x + c.cy * v.y + c.cxy * (v.x * v.y));
+  vec2 jx = c.cx + c.cxy * v.y, jy = c.cy + c.cxy * v.x;
+  return u + vec2(jy.y * e.x - jy.x * e.y, jx.x * e.y - jx.y * e.x) / (jx.x * jy.y - jy.x * jx.y);
+}
+const mediump vec4 PX = vec4(1.5, 0.5, -0.5, -1.5);
+mediump vec4 tx(mediump float x) { return max(1.0 - abs(x + PX), vec4(0.0)); }
+mediump vec2 ty(mediump float y) { return max(1.0 - abs(y + vec2(0.5, -0.5)), vec2(0.0)); }
+void main() {
+  int X0 = 4 * int(gl_GlobalInvocationID.x), Y0 = 2 * int(gl_GlobalInvocationID.y);
+  if (X0 >= WW || Y0 >= HH) return;
+  // per channel: the upper and the lower row of 4
+  mediump vec4 r0 = vec4(0.0), r1 = vec4(0.0), g0 = vec4(0.0), g1 = vec4(0.0), b0 = vec4(0.0), b1 = vec4(0.0);
+#ifdef DUAL
+  mediump vec4 R0 = vec4(0.0), R1 = vec4(0.0), G0 = vec4(0.0), G1 = vec4(0.0), B0 = vec4(0.0), B1 = vec4(0.0);
+#endif
+  vec2 rstar = vec2(X0 + 2, Y0 + 1);
+  ivec2 qmax = ivec2(pc.w, pc.h) / 2 - 1;
+  for (int k = 0; k < pc.K; ++k) {
+    ivec2 id = cellId(rstar);
+    Cell cl = cellLoad(k, id);
+    vec2 u = unwarpStep(cl, rstar, rstar);
+    ivec2 id1 = cellId(u);
+    if (id1 != id) { id = id1; cl = cellLoad(k, id); }
+    u = unwarpStep(cl, u, rstar);
+    // half size of the block's tap box (2.5 x 1.5 px) pulled back through the cell's Jacobian
+    vec2 jx = abs(cl.cx + cl.cxy * (u.y - cl.org.y)), jy = abs(cl.cy + cl.cxy * (u.x - cl.org.x));
+    vec2 e = min(vec2(jy.y * 2.5 + jy.x * 1.5, jx.x * 1.5 + jx.y * 2.5) / max(jx.x * jy.y - jy.x * jx.y, 0.25), vec2(3.5, 2.5)) + MARG;
+    ivec2 lo = max(ivec2(ceil(u - 0.5 - e)) >> 1, ivec2(0)), hi = min(ivec2(floor(u - 0.5 + e)) >> 1, qmax);   // in quads
+    for (int qi = lo.y; qi <= hi.y; ++qi)
+      for (int qj = lo.x; qj <= hi.x; ++qj) {
+        vec2 uc = vec2(2 * qj + 1, 2 * qi + 1);
+        ivec2 id2 = ivec2(qj, qi) / (CELL / 2);
+        if (id2 != id) { id = id2; cl = cellLoad(k, id); }
+        int qd = lrQuad(k, 2 * qi, 2 * qj);
+        mediump vec4 rq = vec4(R[qd]);
+        vec2 v = uc - cl.org;
+        mediump vec2 d = warp(cl, uc) - rstar, ja = 0.5 * (cl.cx + cl.cxy * v.y), jb = 0.5 * (cl.cy + cl.cxy * v.x), jc = 0.25 * cl.cxy;
+        mediump vec2 da = d - ja - jb + jc, db = d + ja - jb - jc, dc = d - ja + jb - jc, dd = d + ja + jb + jc;
+        mediump vec4 xa = tx(da.x), xb = tx(db.x), xc = tx(dc.x), xd = tx(dd.x);
+        mediump vec2 ya = ty(da.y), yb = ty(db.y), yc = ty(dc.y), yd = ty(dd.y), t, s;
+        t = rq.x * ya; r0 += t.x * xa; r1 += t.y * xa;
+        t = rq.y * yb; s = rq.z * yc; g0 += t.x * xb + s.x * xc; g1 += t.y * xb + s.y * xc;
+        t = rq.w * yd; b0 += t.x * xd; b1 += t.y * xd;
+#ifdef DUAL
+        rq = vec4(R2[qd]);
+        t = rq.x * ya; R0 += t.x * xa; R1 += t.y * xa;
+        t = rq.y * yb; s = rq.z * yc; G0 += t.x * xb + s.x * xc; G1 += t.y * xb + s.y * xc;
+        t = rq.w * yd; B0 += t.x * xd; B1 += t.y * xd;
+#endif
+      }
+  }
+  int n = hrQuad(0, Y0, X0), P = (HH >> 1) * (WW >> 1);
+  gout[n] = HR4(vec4(r0.xy, r1.xy)); gout[n + 1] = HR4(vec4(r0.zw, r1.zw));
+  gout[n + P] = HR4(vec4(g0.xy, g1.xy)); gout[n + P + 1] = HR4(vec4(g0.zw, g1.zw));
+  gout[n + 2 * P] = HR4(vec4(b0.xy, b1.xy)); gout[n + 2 * P + 1] = HR4(vec4(b0.zw, b1.zw));
+#ifdef DUAL
+  gout2[n] = HR4(vec4(R0.xy, R1.xy)); gout2[n + 1] = HR4(vec4(R0.zw, R1.zw));
+  gout2[n + P] = HR4(vec4(G0.xy, G1.xy)); gout2[n + P + 1] = HR4(vec4(G0.zw, G1.zw));
+  gout2[n + 2 * P] = HR4(vec4(B0.xy, B1.xy)); gout2[n + 2 * P + 1] = HR4(vec4(B0.zw, B1.zw));
+#endif
+}

@@ -1,0 +1,122 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// Adjoint of v2q_data's forward projection, one thread per 2 x 2 HR block (= one quad of each output plane).
+// Candidates: sub-samples whose taps can touch the block, q in [X0 - 0.5, X0 + 2.5), found from the inverse warp and its local
+// stretch (2026-12-16: a fixed +-0.1 missed samples where the local field is steep, so the transpose was not exact there).
+// Weight of sub-sample q at pixel X = the tent max(1 - |q - 0.5 - X|, 0), the exact transpose of the bilinear taps
+// (a sample with any tap outside the image has R = 0).
+//   default: out = U^T R;  ZUPD: z <- z - eta (U^T R + mu (z - x)) / (D + mu);  DUAL: U^T R and U^T R2
+layout(push_constant) uniform GatherParams {   // same block in the C++ host: v2_params.h, generated from here (params.cmake)
+  int h;   // tile, sensor px
+  int w;
+  int K;   // frames
+  int unused0;
+  int unused1;
+  int unused2;
+  int mode;   // MODE_* bits
+  int unused3;
+  float unused4;
+  float unused5;
+  float eta;   // step size (ZUPD)
+  float mu;   // pull to x (ZUPD)
+} pc;
+#include "v2q_common.glsl"
+#ifndef MARG
+#define MARG 0.1
+#define EMAX 2.5   // torn field (neighbour blocks tens of px apart): no search can be exact there, keep the window small
+#endif
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 2) readonly buffer RB { LR4 R[]; };
+#ifdef ZUPD
+layout(std430, binding = 3) buffer ZO { vec4 zz[]; };
+layout(std430, binding = 4) readonly buffer XB { vec4 xx[]; };
+layout(std430, binding = 5) readonly buffer DB { HR4 dd[]; };
+#else
+layout(std430, binding = 3) writeonly buffer GO { HR4 gout[]; };
+#ifdef DUAL
+layout(std430, binding = 4) readonly buffer RB2 { LR4 R2[]; };
+layout(std430, binding = 5) writeonly buffer GO2 { HR4 gout2[]; };
+#endif
+#endif
+vec2 unwarpStep(Cell c, vec2 u, vec2 r) {
+  vec2 v = u - c.org, e = r - (c.c0 + c.cx * v.x + c.cy * v.y + c.cxy * (v.x * v.y));
+  vec2 jx = c.cx + c.cxy * v.y, jy = c.cy + c.cxy * v.x;
+  return u + vec2(jy.y * e.x - jy.x * e.y, jx.x * e.y - jx.y * e.x) / (jx.x * jy.y - jy.x * jx.y);
+}
+void main() {
+  int X0 = 2 * int(gl_GlobalInvocationID.x), Y0 = 2 * int(gl_GlobalInvocationID.y);
+  if (X0 >= WW || Y0 >= HH) return;
+  vec4 g0 = vec4(0.0), g1 = vec4(0.0), g2 = vec4(0.0);   // one quad per channel
+#ifdef DUAL
+  vec4 h0 = vec4(0.0), h1 = vec4(0.0), h2 = vec4(0.0);
+#endif
+  vec2 rstar = vec2(X0 + 1, Y0 + 1) / float(S);
+  for (int k = 0; k < pc.K; ++k) {
+    // inverse warp: one Newton step in the cell at rstar, one more in the cell it lands in (a cell is bilinear, nearly affine)
+    ivec2 id = cellId(rstar);
+    Cell cl = cellLoad(k, id);
+    vec2 u = unwarpStep(cl, rstar, rstar);
+    ivec2 id1 = cellId(u);
+    if (id1 != id) { id = id1; cl = cellLoad(k, id); }
+    u = unwarpStep(cl, u, rstar);
+    vec2 gc = u * float(S);
+    // half size of the block's tap box (1.5 HR px) pulled back through the cell's Jacobian: a steep local field spreads it
+    vec2 jx = abs(cl.cx + cl.cxy * (u.y - cl.org.y)), jy = abs(cl.cy + cl.cxy * (u.x - cl.org.x));
+    vec2 e = min(1.5 * vec2(jy.y + jy.x, jx.x + jx.y) / max(jx.x * jy.y - jy.x * jx.y, 0.25), vec2(EMAX)) + MARG;
+    ivec2 lo = max(ivec2(ceil(gc - 0.5 - e)), ivec2(0));
+    ivec2 hi = min(ivec2(floor(gc - 0.5 + e)), ivec2(S * pc.w - 1, S * pc.h - 1));
+    if (hi.x < lo.x || hi.y < lo.y) continue;
+    ivec2 p0 = lo / S, p1 = hi / S;   // LR samples, walked quad by quad: one load per quad, 4 values held
+    for (int qi = p0.y >> 1; qi <= p1.y >> 1; ++qi)
+      for (int qj = p0.x >> 1; qj <= p1.x >> 1; ++qj) {
+        int qd = lrQuad(k, 2 * qi, 2 * qj);
+        vec4 rq = vec4(R[qd]);
+#ifdef DUAL
+        vec4 rq2 = vec4(R2[qd]);
+#endif
+        ivec2 id2 = cellId(vec2(2 * qj, 2 * qi) + 1.0);   // a quad never straddles a cell border
+        if (id2 != id) { id = id2; cl = cellLoad(k, id); }
+        for (int i = max(p0.y, 2 * qi); i <= min(p1.y, 2 * qi + 1); ++i)
+          for (int j = max(p0.x, 2 * qj); j <= min(p1.x, 2 * qj + 1); ++j) {
+            // one fp32 warp of the sample centre relative to the block centre; its sub-samples sit at +-S/4 of the local
+            // Jacobian columns (the bilinear cell's cross term, < cxy / 16, dropped). Weights in half precision.
+            vec2 uc = vec2(j, i) + 0.5, v = uc - cl.org;
+            mediump vec2 d = warp(cl, uc) - vec2(X0 + 1, Y0 + 1);
+#if S == 2
+            mediump vec2 ja = 0.5 * (cl.cx + cl.cxy * v.y), jb = 0.5 * (cl.cy + cl.cxy * v.x);
+            mediump vec2 sp = ja + jb, sm = ja - jb;
+            mediump vec4 x = d.x + vec4(-sp.x, sm.x, -sm.x, sp.x), y = d.y + vec4(-sp.y, sm.y, -sm.y, sp.y);
+            mediump vec4 tx0 = max(1.0 - abs(x + 0.5), vec4(0.0)), tx1 = max(1.0 - abs(x - 0.5), vec4(0.0));
+            mediump vec4 ty0 = max(1.0 - abs(y + 0.5), vec4(0.0)), ty1 = max(1.0 - abs(y - 0.5), vec4(0.0));
+            mediump vec4 m = vec4(dot(tx0, ty0), dot(tx1, ty0), dot(tx0, ty1), dot(tx1, ty1));   // summed tap weights
+#else
+            mediump vec4 t = max(1.0 - abs(d.xxyy + vec4(0.5, -0.5, 0.5, -0.5)), vec4(0.0));
+            mediump vec4 m = t.xyxy * t.zzww;
+#endif
+            int c = dataChannel(i, j);
+            bool ei = (i & 1) == 0, ej = (j & 1) == 0;
+            vec4 e = (ei ? (ej ? rq.x : rq.y) : (ej ? rq.z : rq.w)) * m;
+            if (c == 0) g0 += e; else if (c == 1) g1 += e; else g2 += e;
+#ifdef DUAL
+            e = (ei ? (ej ? rq2.x : rq2.y) : (ej ? rq2.z : rq2.w)) * m;
+            if (c == 0) h0 += e; else if (c == 1) h1 += e; else h2 += e;
+#endif
+          }
+      }
+  }
+  const float sc = 1.0 / float(S * S);
+  int n = hrQuad(0, Y0, X0), P = (HH >> 1) * (WW >> 1);
+#ifdef ZUPD
+  vec4 z0 = zz[n], z1 = zz[n + P], z2 = zz[n + 2 * P];
+  zz[n] = z0 - pc.eta * (g0 * sc + pc.mu * (z0 - xx[n])) / (vec4(dd[n]) + pc.mu);
+  zz[n + P] = z1 - pc.eta * (g1 * sc + pc.mu * (z1 - xx[n + P])) / (vec4(dd[n + P]) + pc.mu);
+  zz[n + 2 * P] = z2 - pc.eta * (g2 * sc + pc.mu * (z2 - xx[n + 2 * P])) / (vec4(dd[n + 2 * P]) + pc.mu);
+#else
+  gout[n] = HR4(g0 * sc); gout[n + P] = HR4(g1 * sc); gout[n + 2 * P] = HR4(g2 * sc);
+#ifdef DUAL
+  gout2[n] = HR4(h0 * sc); gout2[n + P] = HR4(h1 * sc); gout2[n + 2 * P] = HR4(h2 * sc);
+#endif
+#endif
+}

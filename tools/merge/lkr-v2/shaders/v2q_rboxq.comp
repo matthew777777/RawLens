@@ -1,0 +1,108 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// Rejection, production form (2026-12-17): v2q_rbox.comp with the reference self-check (MODE_ANCHOR) and the per-sample Cauchy, same
+// maths, one thread per 2 x 2 samples. The four 5 x 5 windows are 6 x 6 samples = 6 rows x 2 vec4 per plane: 36 loads per quad
+// instead of 300 scalar ones. The self-check's neighbourhood maximum comes ready from v2q_gate.comp's second mode (gmd), and
+// R = W (v - y) is written here, so the Z step that follows needs no forward pass of its own (z is unchanged since v2q_data).
+// No gains, learned weights, spreading or temporal test: the host uses v2q_rbox.comp for those. Needs w % 4 == 0, h % 2 == 0.
+layout(push_constant) uniform CheckParams {   // same block in the C++ host: v2_params.h, generated from here (params.cmake)
+  int h;   // tile, sensor px
+  int w;
+  int K;   // frames
+  int k0;   // reference frame
+  int sample_k_milli;   // per sample: Cauchy k x 1000
+  int sample_c_milli;   // per sample: contrast tolerance x 1000
+  int mode;   // MODE_* bits
+  int unused0;
+  float box_c;   // window mean: contrast tolerance
+  float box_k;   // window mean: Cauchy k
+  float noise_a;   // noise variance = noise_a x value + noise_b
+  float noise_b;
+} pc;
+#include "v2q_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 2) readonly buffer EB { vec4 res[]; };
+layout(std430, binding = 3) readonly buffer FB { vec4 fwd[]; };
+layout(std430, binding = 4) buffer WB { vec4 wsq[]; };
+layout(std430, binding = 5) writeonly buffer RB { vec4 R[]; };
+layout(std430, binding = 6) readonly buffer RR { vec4 resr[]; };
+layout(std430, binding = 7) readonly buffer MB { float gm[]; };
+layout(std430, binding = 8) readonly buffer MD { float gmd[]; };
+void main() {
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy), n2 = ivec2(pc.w, pc.h) >> 1;
+  if (p.x >= n2.x || p.y >= n2.y) return;
+  int k = int(gl_GlobalInvocationID.z), j = 2 * p.x, i = 2 * p.y, q = (k * n2.y + p.y) * n2.x + p.x, o = pc.h * pc.w;
+  vec4 w0 = wsq[q];
+  int W4 = pc.w >> 2, fr = k * pc.h;
+  if (k == pc.k0) {
+    int c = (fr + i) * W4 + (j >> 2);
+    vec4 a = res[c], b = res[c + W4];
+    if (gm[o + 5] > 1.0) {
+      int m = i * pc.w + j;
+      w0 *= mix(vec4(1.0), vec4(gm[o + 5]), smoothstep(vec4(gm[o + 2]), vec4(gm[o + 3]), vec4(gm[m], gm[m + 1], gm[m + pc.w], gm[m + pc.w + 1])));
+      wsq[q] = w0;
+    }
+    R[q] = w0 * ((j & 2) != 0 ? vec4(a.zw, b.zw) : vec4(a.xy, b.xy));
+    return;
+  }
+  if (all(lessThanEqual(w0, vec4(0.0)))) { R[q] = vec4(0.0); return; }
+  bool odd = (j & 2) != 0;                    // columns j - 2 .. j + 3 = the last two of one vec4 + the next, or one + the first two
+  int cx = (j - 2) >> 2;                      // arithmetic shift: -1 left of the image
+  bool okA = cx >= 0, okB = cx + 1 < W4;
+  vec4 sr = vec4(0.0), sv = vec4(0.0), n = vec4(0.0), sf = vec4(0.0), sf2 = vec4(0.0), sa = vec4(0.0);   // samples (0,0) (0,1) (1,0) (1,1)
+  vec4 rc = vec4(0.0), fc = vec4(0.0), ac = vec4(0.0);
+  int lo = max(-2, -i), hi = min(3, pc.h - 1 - i);
+  [[dont_unroll]] for (int d = lo; d <= hi; ++d) {
+    int b = (fr + i + d) * W4 + cx;
+    vec4 rA = vec4(0.0), fA = vec4(0.0), aA = vec4(0.0), rB = vec4(0.0), fB = vec4(0.0), aB = vec4(0.0);
+    if (okA) { rA = res[b]; fA = fwd[b]; aA = resr[b]; }
+    if (okB) { rB = res[b + 1]; fB = fwd[b + 1]; aB = resr[b + 1]; }
+    // m = columns j - 1 .. j + 2 (in both windows), e = columns j - 2 and j + 3
+    vec4 rm = odd ? vec4(rA.yzw, rB.x) : vec4(rA.w, rB.xyz), fm = odd ? vec4(fA.yzw, fB.x) : vec4(fA.w, fB.xyz), am = odd ? vec4(aA.yzw, aB.x) : vec4(aA.w, aB.xyz);
+    vec2 re = odd ? vec2(rA.x, rB.y) : vec2(rA.z, rB.w), fe = odd ? vec2(fA.x, fB.y) : vec2(fA.z, fB.w), ae = odd ? vec2(aA.x, aB.y) : vec2(aA.z, aB.w);
+    vec4 om = vec4(notEqual(rm, vec4(0.0)));   // invalid samples carry res 0
+    vec2 oe = vec2(notEqual(re, vec2(0.0)));
+    vec4 tb = vec4(vec2(d < 3 ? 1.0 : 0.0), vec2(d > -2 ? 1.0 : 0.0));   // the upper / lower samples' windows
+    n += tb * (dot(om, om) + oe).xyxy;
+    sr += tb * (dot(rm, om) + re * oe).xyxy;
+    sa += tb * (dot(am, om) + ae * oe).xyxy;
+    sf += tb * (dot(fm, om) + fe * oe).xyxy;
+    sf2 += tb * (dot(fm * fm, om) + fe * fe * oe).xyxy;
+    sv += tb * (dot(max(fm, 0.0), om) + max(fe, 0.0) * oe).xyxy;
+    if (d == 0) { rc.xy = rm.yz; fc.xy = fm.yz; ac.xy = am.yz; }
+    if (d == 1) { rc.zw = rm.yz; fc.zw = fm.yz; ac.zw = am.yz; }
+  }
+  vec4 rn = 1.0 / max(n, 1.0);
+  sv = pc.noise_a * sv + pc.noise_b * n;
+  vec4 mn = sf * rn, sd = sqrt(max(sf2 * rn - mn * mn - sv * rn, 0.0)), sm = sqrt(sv) * rn;
+  vec4 vc = pc.noise_a * max(fc, 0.0) + pc.noise_b;
+  vec4 t = sr * rn / (pc.box_k * sm + pc.box_c * sd), ts = rc / (float(pc.sample_k_milli) * 1e-3 * sqrt(vc) + float(pc.sample_c_milli) * 1e-3 * sd);
+  vec4 f = 1.0 / ((1.0 + t * t) * (1.0 + ts * ts));
+  Cell cl = cellLoad(k, cellId(vec2(j, i) + 0.5));
+  ivec2 mx = ivec2(pc.w, pc.h) - 1;
+  vec4 g;
+  for (int s = 0; s < 4; ++s) {
+    ivec2 u = clamp(ivec2(floor(warp(cl, vec2(j + (s & 1), i + (s >> 1)) + 0.5) / float(S))), ivec2(0), mx);
+    g[s] = gmd[u.y * pc.w + u.x];
+  }
+  float cr = gm[o + 4];
+  // Aliasing-aware split (2026-12-21, research bits 22..25 = pm, LKRV2_REFALL=1,pm): aliasing differs per frame sample by sample but
+  // averages out over the 5 x 5 window; a mover shifts the window mean. tm (window mean) keeps cr; the per-sample term tp gets pm x cr
+  // (pm 0 = 1 x, 15 = off).
+  int pm = (pc.mode >> 22) & 15;
+  vec4 tm = sa * rn / (2.0 * sqrt(2.0) * sm + cr * sd), tp = pm == 15 ? vec4(0.0) : ac / (2.0 * sqrt(2.0 * vc) + float(max(pm, 1)) * cr * sd), fa = 1.0 / (1.0 + tm * tm + tp * tp);
+  // mode bit 21 (LKRV2_REFALL, research 2026-12-21): the reference test on every frame from the first pass, not only where the
+  // self-check failed: movers drop out before the full-size steps can pull them in (eta 1: +0.07 truth detail, ghosts +10 %).
+  if ((pc.mode & 2097152) != 0) g = vec4(1.0);
+  f *= mix(vec4(1.0), fa * fa, g);
+  // One factor per Bayer quad (2026-12-20, user: purple checkerboard ghost on 133623's road; Wronski et al. 2019 compute robustness
+  // per 2 x 2 block): a mover in 16 of 20 frames pulled z's sparse R / B toward it, its R / B samples then passed the per-sample test
+  // their quad's greens failed, and the merge kept ~20 % of the mover in R / B only. mode bit 20 (host LKRV2_QUADMIN=1; off by default: the purple ghost's real cause was the non-robust first pass, rob0).
+  if ((pc.mode & 1048576) != 0) { vec4 fv = mix(vec4(1.0), f, greaterThanEqual(n, vec4(1.0))); f = vec4(min(min(fv.x, fv.y), min(fv.z, fv.w))); }
+  w0 *= mix(vec4(1.0), f, greaterThanEqual(n, vec4(1.0)));
+  wsq[q] = w0;
+  R[q] = w0 * rc;
+}

@@ -1,0 +1,96 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// Learned demosaic (tools/demosaic/hgf) for v2's start image on the GPU (2026-12-18): the same arithmetic as host/v2_hgf.h
+// (the CPU reference), weights from a buffer (any exported file runs, no generated code). One invocation = one 2 x 2 Bayer
+// cell of the padded cell grid (pad P cells, mirror on the mosaic; the convolutions zero-pad at the grid's edge, as the CPU).
+// Features: 4 channels per vec4, planes [group][Hp][Wp]. Weights: mat4 blocks (4 vec4 columns = inputs), packed by Graph::hgf:
+//   head  [W/4 groups][9 taps]           hg  [W/4] vec4
+//   block [W/4][9] (grouped conv)  mix [W/4 out][W/4 in]  gate [W/4] vec4      tail [2][W/4]   skip [2][9]
+// step 0: pack (sqrt mosaic)  1: head + gate  2: block (number = block) (ping-pong a/b)  3: tail + skip, square, measured samples copied, RGB out
+// Parameters: DemosaicParams below.
+layout(push_constant) uniform DemosaicParams {   // same block in the C++ host: v2_params.h, generated from here (params.cmake)
+  int h;   // padded cell grid
+  int w;
+  int width;   // channels
+  int block;   // block number, or the depth in step 3
+  int raw_h;   // mosaic
+  int raw_w;
+  int step;   // 0 pack, 1 head, 2 block, 3 tail
+  int pad;   // cells
+  float unused0;
+  float unused1;
+  float unused2;
+  float unused3;
+} pc;
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 0) readonly buffer WB { vec4 wt[]; };
+layout(std430, binding = 1) readonly buffer VB { float view[]; };
+layout(std430, binding = 2) buffer IB { vec4 inp[]; };
+layout(std430, binding = 3) buffer XA { vec4 xa[]; };
+layout(std430, binding = 4) buffer XB { vec4 xb[]; };
+layout(std430, binding = 5) writeonly buffer OB { float rgb[]; };
+const int MAXG = 8;
+
+int mir(int i, int m) { if (i < 0) i = -i; return i >= m ? 2 * (m - 1) - i : i; }
+mat4 M(int i) { return mat4(wt[i], wt[i + 1], wt[i + 2], wt[i + 3]); }
+vec4 ld(int buf, int g, int Y, int X) {   // zero outside the padded grid
+  if (Y < 0 || X < 0 || Y >= pc.h || X >= pc.w) return vec4(0.0);
+  int q = (g * pc.h + Y) * pc.w + X;
+  return buf == 0 ? inp[q] : (buf == 1 ? xa[q] : xb[q]);
+}
+vec4 gate(vec4 a, vec4 s) { return max(a, 0.0) + min(a, 0.0) * s; }
+
+void main() {
+  int X = int(gl_GlobalInvocationID.x), Y = int(gl_GlobalInvocationID.y);
+  if (X >= pc.w || Y >= pc.h) return;
+  int G = pc.width / 4, n = pc.h * pc.w, q = Y * pc.w + X, P = pc.pad, h0 = pc.raw_h, w0 = pc.raw_w;
+  // offsets in vec4 units
+  int oHg = G * 9 * 4, oBlk = oHg + G, blkSz = G * 9 * 4 + G * G * 4 + G;
+  if (pc.step == 0) {
+    vec4 v;
+    for (int c = 0; c < 4; ++c) v[c] = view[mir(2 * (Y - P) + (c >> 1), h0) * w0 + mir(2 * (X - P) + (c & 1), w0)];
+    inp[q] = sign(v) * sqrt(abs(v));
+    return;
+  }
+  if (pc.step == 1) {
+    vec4 t[9];
+    [[unroll]] for (int k = 0; k < 9; ++k) t[k] = ld(0, 0, Y + k / 3 - 1, X + k % 3 - 1);
+    for (int g = 0; g < G; ++g) {
+      vec4 a = vec4(0.0);
+      [[unroll]] for (int k = 0; k < 9; ++k) a += M((g * 9 + k) * 4) * t[k];
+      xa[g * n + q] = gate(a, wt[oHg + g]);
+    }
+    return;
+  }
+  if (pc.step == 2) {
+    int src = (pc.block & 1) == 0 ? 1 : 2, o = oBlk + pc.block * blkSz, om = o + G * 36, og = om + G * G * 4;
+    vec4 tg[MAXG];
+    for (int g = 0; g < G; ++g) {
+      vec4 a = vec4(0.0);
+      [[unroll]] for (int k = 0; k < 9; ++k) a += M(o + (g * 9 + k) * 4) * ld(src, g, Y + k / 3 - 1, X + k % 3 - 1);
+      tg[g] = a;
+    }
+    for (int go = 0; go < G; ++go) {
+      vec4 u = ld(src, go, Y, X);
+      for (int gi = 0; gi < G; ++gi) u += M(om + (go * G + gi) * 4) * tg[gi];
+      u = gate(u, wt[og + go]);
+      if (src == 1) xb[go * n + q] = u; else xa[go * n + q] = u;
+    }
+    return;
+  }
+  if (Y < P || X < P || Y >= P + h0 / 2 || X >= P + w0 / 2) return;
+  int src = (pc.block & 1) == 0 ? 1 : 2, ot = oBlk + pc.block * blkSz, os = ot + 2 * G * 4;
+  vec4 a0 = vec4(0.0), a1 = vec4(0.0);
+  for (int g = 0; g < G; ++g) { vec4 x = ld(src, g, Y, X); a0 += M(ot + g * 4) * x; a1 += M(ot + (G + g) * 4) * x; }
+  [[unroll]] for (int k = 0; k < 9; ++k) { vec4 t = ld(0, 0, Y + k / 3 - 1, X + k % 3 - 1); a0 += M(os + k * 4) * t; a1 += M(os + (9 + k) * 4) * t; }
+  a0 = max(a0, 0.0); a1 = max(a1, 0.0); a0 *= a0; a1 *= a1;
+  int y0 = 2 * (Y - P), x0 = 2 * (X - P), m = h0 * w0;
+  int r00 = y0 * w0 + x0, r01 = r00 + 1, r10 = r00 + w0, r11 = r10 + 1;
+  // measured: p0 R, p1 G, p2 G, p3 B; missing order (0,G)(0,B)(1,R)(1,B)(2,R)(2,B)(3,R)(3,G)
+  rgb[r00] = view[r00];         rgb[m + r00] = a0.x;      rgb[2 * m + r00] = a0.y;
+  rgb[r01] = a0.z;              rgb[m + r01] = view[r01]; rgb[2 * m + r01] = a0.w;
+  rgb[r10] = a1.x;              rgb[m + r10] = view[r10]; rgb[2 * m + r10] = a1.y;
+  rgb[r11] = a1.z;              rgb[m + r11] = a1.w;      rgb[2 * m + r11] = view[r11];
+}

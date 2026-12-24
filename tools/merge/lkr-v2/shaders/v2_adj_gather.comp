@@ -1,0 +1,56 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// Atomic-free adjoint: one thread per HR location gathers g_c = sum_k sum_samples R * tap / S^2 for all
+// three colour planes. Candidates = sub-sample grid points around the inverse warp of the location
+// (affine inverse, one field fixed-point step), margin MARG grid units each side of the exact band
+// q in [X - 0.5, X + 1.5); each candidate's taps are recomputed with the SAME warpQ / subPos / taps as
+// v2_resid, so the result is the exact transpose of the forward pass (checked: v2_adjoint_check).
+#include "v2_common.glsl"
+#ifndef MARG
+#define MARG 0.1
+#endif
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(std430, binding = 3) readonly buffer RB { float R[]; };      // K x h x w
+layout(std430, binding = 4) writeonly buffer GO { float gout[]; };  // 3 x HH x WW
+void main() {
+  int X = int(gl_GlobalInvocationID.x), Y = int(gl_GlobalInvocationID.y);
+  if (X >= WW || Y >= HH) return;
+  vec3 acc = vec3(0.0);
+  vec2 rstar = (vec2(X, Y) + 0.5) / float(S);
+  for (int k = 0; k < pc.K; ++k) {
+    Geo geo = geoLoad(k);
+    mat2 A = mat2(geo.r0.x, geo.r1.x, geo.r0.y, geo.r1.y);   // column major: A u = (a11 ux + a12 uy, ...)
+    vec2 t = geo.t;
+    mat2 Ai = inverse(A);
+    vec2 u = Ai * (rstar - t);
+    if ((pc.mode & MODE_FIELD) != 0) u = Ai * (rstar - t - blockOffset(geo, u));
+    vec2 gpos = u * float(S);
+    ivec2 lo = ivec2(ceil(gpos - 1.5 - MARG)), hi = ivec2(floor(gpos + 0.5 + MARG));
+    lo = max(lo, ivec2(0));
+    hi = min(hi, ivec2(S * pc.w - 1, S * pc.h - 1));
+    for (int gy = lo.y; gy <= hi.y; ++gy) {
+      int i = gy / S, oy = gy - i * S;
+      for (int gx = lo.x; gx <= hi.x; ++gx) {
+        int j = gx / S, ox = gx - j * S;
+        ivec2 x0; vec2 f;
+        taps(warpQ(geo, subPos(i, j, ox, oy)), x0, f);
+        x0 = clamp(x0, ivec2(0), ivec2(WW - 2, HH - 2));
+        float wx = x0.x == X ? 1.0 - f.x : (x0.x == X - 1 ? f.x : 0.0);
+        float wy = x0.y == Y ? 1.0 - f.y : (x0.y == Y - 1 ? f.y : 0.0);
+        float wt = wx * wy;
+        if (wt != 0.0) {
+          float r = R[(k * pc.h + i) * pc.w + j] * wt;
+          int c = dataChannel(i, j);
+          acc += vec3(c == 0 ? r : 0.0, c == 1 ? r : 0.0, c == 2 ? r : 0.0);
+        }
+      }
+    }
+  }
+  acc /= float(S * S);
+  int n = Y * WW + X;
+  gout[n] = acc.x;
+  gout[HH * WW + n] = acc.y;
+  gout[2 * HH * WW + n] = acc.z;
+}

@@ -1,0 +1,63 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// Output image: quads -> planar R, G, B, at 2x without the two-pixel pattern (2026-12-17). The camera model averages 2 x 2 output
+// pixels per sample, so no number of frames measures period 2 along x or y; what the solve and the prior leave there is a fine
+// grid. Per axis 1 - sin^8(pi f): zero at period 2, 0.94 at period 4, 9 taps. Synthetic s902 +0.33 dB, no scene worse.
+// mode 0: rows, quads in; mode 1: columns, planar in. order: notch order (2x), 0 = copy.
+// mode 2: quads out = planar in - b (quads); mode 3: out = in + b (both quads): the change of a filter, and adding it back.
+layout(push_constant) uniform GridFilterParams {   // same block in the C++ host: v2_params.h, generated from here (params.cmake)
+  int h;   // tile, sensor px
+  int w;
+  int K;   // frames
+  int unused0;
+  int order;   // notch order, 1 = the fixed 9 taps, 0 = copy
+  int unused1;
+  int mode;   // 0 rows, 1 columns
+  int unused2;
+  float unused3;
+  float unused4;
+  float unused5;
+  float unused6;
+} pc;
+#include "v2q_common.glsl"
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(std430, binding = 2) readonly buffer AI { float ai[]; };
+layout(std430, binding = 3) writeonly buffer AO { float ao[]; };
+layout(std430, binding = 4) readonly buffer BI { float bi[]; };
+int c, X, Y;
+float at(int t) {
+  if (pc.mode == 0) {
+    int x = clamp(X + t, 0, WW - 1);
+    return ai[((c * (HH / 2) + (Y >> 1)) * (WW / 2) + (x >> 1)) * 4 + (Y & 1) * 2 + (x & 1)];
+  }
+  return ai[(c * HH + clamp(Y + t, 0, HH - 1)) * WW + X];
+}
+void main() {
+  X = int(gl_GlobalInvocationID.x); Y = int(gl_GlobalInvocationID.y); c = int(gl_GlobalInvocationID.z);
+  if (X >= WW || Y >= HH) return;
+  int qi = ((c * (HH / 2) + (Y >> 1)) * (WW / 2) + (X >> 1)) * 4 + (Y & 1) * 2 + (X & 1);
+  if (pc.mode == 2) { ao[qi] = ai[(c * HH + Y) * WW + X] - bi[qi]; return; }
+  if (pc.mode == 3) { ao[qi] = ai[qi] + bi[qi]; return; }
+  float v = at(0);
+  if (pc.order == 1)
+    v = (186.0 * v + 56.0 * (at(-1) + at(1)) - 28.0 * (at(-2) + at(2)) + 8.0 * (at(-3) + at(3)) - (at(-4) + at(4))) * (1.0 / 256.0);
+  else if (pc.order >= 2) {
+    // Narrower notch (2026-12-20, user: v2 softer than Lite on asphalt / twigs, IMG_20260919_184641_979): order n = pc.order (even),
+    // 1 - cos^n(pi (f - 1/2)) = v - sum_t (-1)^t C(n, n/2 + t) / 2^n v(t). n = 8 is the filter above (period 2.5 kept 33 %);
+    // n = 32 keeps period 2.5 at 80 % and period 3 at 99 %, period 2 still removed.
+    int n = pc.order, h = n / 2;
+    float cw = 1.0;   // C(n, h + t) / C(n, h), t = 0, 1, ...
+    float c0 = 1.0;
+    for (int k = 0; k < h; ++k) c0 *= float(n - k) / float(k + 1);   // C(n, h)
+    float scale = c0 * exp2(-float(n));
+    float acc = at(0);
+    for (int t = 1; t <= h; ++t) {
+      cw *= float(h - t + 1) / float(h + t);
+      acc += ((t & 1) == 1 ? -cw : cw) * (at(-t) + at(t));
+    }
+    v -= scale * acc;
+  }
+  ao[(c * HH + Y) * WW + X] = v;
+}

@@ -1,0 +1,170 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// Sub-pixel fit of every 8 px block against the start image (2026-12-17): LK-R Lite's finelk.comp (same tests, constants and steps) on
+// v2's quad-packed image and motion cells, 4 loads per raw sample instead of 16, one thread per (frame, block). A robust Gauss-Newton
+// fit of a 2-parameter shift; only blocks that misfit more than the lower quartile of the 7 x 7 blocks around them, kept by BIC.
+// Brackets: samples and noise in the reference's units (y / gain, var / gain^2).
+// mode bit 4 = misfit pass, else the fit; noise_scale = 2 (the template's own noise). Parameters: FineAlignParams below.
+layout(push_constant) uniform FineAlignParams {   // same block in the C++ host: v2_params.h, generated from here (params.cmake)
+  int h;   // tile, sensor px
+  int w;
+  int K;   // frames
+  int k0;   // reference frame
+  int unused0;
+  int unused1;
+  int mode;   // MODE_* bits
+  int unused2;
+  float clip;   // samples from here on are clipped
+  float noise_scale;   // the start image has noise too
+  float noise_a;   // noise variance = noise_a x value + noise_b
+  float noise_b;
+} pc;
+#include "v2q_common.glsl"
+layout(local_size_x = 16, local_size_y = 4) in;   // work order as in v2q_data.comp: all frames of a band of rows, then the next band
+#ifdef TEXZ
+layout(binding = 2) uniform highp sampler2D zt;
+#define ZTEX zt
+#else
+layout(std430, binding = 2) readonly buffer ZB { vec4 z[]; };
+#endif
+layout(std430, binding = 3) readonly buffer YB { LR1 y[]; };
+layout(std430, binding = 4) writeonly buffer DO { float dout[]; };   // the shift found (x, y), 0 = not moved; not vec2[]: the Adreno 840 compiler (AOC 7.1.0) crashes on it
+layout(std430, binding = 5) buffer MS { float misfit[]; };
+#include "v2q_fwd.glsl"
+const int ITERS = 4;
+const float MAX_SHIFT = 1.5;
+bool predict(Cell cl, int i, int j, vec2 d, out vec3 v) {   // value, d/dx, d/dy (LR px)
+  int c = dataChannel(i, j);
+  v = vec3(0.0);
+#if S == 2 && defined(TEXZ)
+  ivec2 p; vec2 f;
+  if (!meanAt(warp(cl, vec2(j, i) + 0.5) + 2.0 * d, p, f)) return false;
+  v = bilGrad(tapsAt(c, p), f) * vec3(1.0, 2.0, 2.0);
+#elif S == 2 && defined(HF)   // forward()'s box form and its slope: +-1 on the trapezoid's flanks
+  ivec2 b; mediump vec4 kx, ky;
+  vec2 q = warp(cl, vec2(j, i) + 0.5) + 2.0 * d;
+  if (!boxAt(q, b, kx, ky)) return false;
+  int n = (c * (HH >> 1) + b.y) * (WW >> 1) + b.x, m = n + (WW >> 1);
+  mediump vec2 e = q - vec2(2 * b);
+  const vec4 px = vec4(0.5, 1.5, 2.5, 3.5);
+  mediump vec4 ax = px - e.x, ay = px - e.y;   // slope of 1.5 - |a| against e = sign(a), 0 on the flat top and outside
+  mediump vec4 gx = sign(ax) * vec4(lessThan(abs(abs(ax) - 1.0), vec4(0.5))), gy = sign(ay) * vec4(lessThan(abs(abs(ay) - 1.0), vec4(0.5)));
+  vec4 a0 = z[n], a1 = z[n + 1], a2 = z[m], a3 = z[m + 1];
+  // rows first: the four rows' sums along x of the value and of the slope
+  vec4 rv = vec4(dot(a0.xy, kx.xy) + dot(a1.xy, kx.zw), dot(a0.zw, kx.xy) + dot(a1.zw, kx.zw), dot(a2.xy, kx.xy) + dot(a3.xy, kx.zw), dot(a2.zw, kx.xy) + dot(a3.zw, kx.zw));
+  vec4 rx = vec4(dot(a0.xy, gx.xy) + dot(a1.xy, gx.zw), dot(a0.zw, gx.xy) + dot(a1.zw, gx.zw), dot(a2.xy, gx.xy) + dot(a3.xy, gx.zw), dot(a2.zw, gx.xy) + dot(a3.zw, gx.zw));
+  v = vec3(dot(rv, ky), dot(rx, ky), dot(rv, gy)) * vec3(0.25, 0.5, 0.5);
+#elif S == 2
+  ivec2 p0, p1, p2, p3; vec2 f0, f1, f2, f3;
+  bool ok = taps(warp(cl, subPos(i, j, 0, 0)) + 2.0 * d, p0, f0);
+  ok = taps(warp(cl, subPos(i, j, 1, 0)) + 2.0 * d, p1, f1) && ok;
+  ok = taps(warp(cl, subPos(i, j, 0, 1)) + 2.0 * d, p2, f2) && ok;
+  ok = taps(warp(cl, subPos(i, j, 1, 1)) + 2.0 * d, p3, f3) && ok;
+  if (!ok) return false;
+  vec4 t0, t1, t2, t3;
+  taps4(c, p0, p1, p2, p3, t0, t1, t2, t3);
+  v = (bilGrad(t0, f0) + bilGrad(t1, f1) + bilGrad(t2, f2) + bilGrad(t3, f3)) * vec3(0.25, 0.5, 0.5);
+#else
+  ivec2 p0; vec2 f0;
+  if (!taps(warp(cl, subPos(i, j, 0, 0)) + d, p0, f0)) return false;
+  v = bilGrad(tapsAt(c, p0), f0);
+#endif
+  return true;
+}
+float vscale = 1.0;
+// The field around block b as Lite fits against it: offsets bilinear between block centres, one patch per quarter of the block
+// (fitting a block by its own constant offset lost 0.15 dB on the synthetic foliage). Outside the image: the block's own gradient.
+vec2 centre(int k, ivec2 q, ivec2 b, Cell o) {
+  ivec2 n = cellN();
+  if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, n))) { vec2 t = vec2(q - b) * 8.0; return o.c0 + o.cx * t.x + o.cy * t.y; }
+  return cells[((k * n.y + q.y) * n.x + q.x) * 2].xy;
+}
+bool half_set = false;   // misfit pass at 1x: every second 2 x 2 quad (32 of 64 samples, all colours) is enough to screen a block
+void accumulate(Cell own, int k, ivec2 b, vec2 d, out vec3 A, out vec2 bv, out float chi, out float n) {   // A = (xx, xy, yy)
+  A = vec3(0.0); bv = vec2(0.0); chi = 0.0; n = 0.0;
+  float ig = 1.0 / gainOf(k), va = vscale * pc.noise_scale * pc.noise_a * ig, vb = vscale * pc.noise_scale * pc.noise_b * ig * ig;
+  [[dont_unroll]] for (int h = 0; h < 4; ++h) {
+    ivec2 sd = ivec2(h & 1, h >> 1) * 2 - 1;
+    vec2 fs = vec2(sd) / 8.0, cx1 = centre(k, b + ivec2(sd.x, 0), b, own) - own.c0, cy1 = centre(k, b + ivec2(0, sd.y), b, own) - own.c0;
+    vec2 cc = centre(k, b + sd, b, own) - own.c0;
+    Cell cl = Cell(own.org, own.c0, cx1 * fs.x, cy1 * fs.y, (cc - cx1 - cy1) * fs.x * fs.y);
+    ivec2 org = b * 8 + ivec2(h & 1, h >> 1) * 4;
+    [[dont_unroll]] for (int t = 0; t < 16; ++t) {
+      if (half_set && t >= 8) break;   // the 4 x 4's quads (0, 0) and (1, 1)
+      int o2 = 2 * (t >> 2), j = org.x + (half_set ? (t & 1) + o2 : t & 3), i = org.y + (half_set ? ((t >> 1) & 1) + o2 : t >> 2);
+      if (j >= pc.w || i >= pc.h) continue;
+      float o = float(y[(k * pc.h + i) * pc.w + j]);
+      if (!(o < pc.clip)) continue;
+      vec3 v;
+      if (!predict(cl, i, j, d, v)) continue;
+      o *= ig;
+      float iv = 1.0 / max(va * max(o, 0.0) + vb, 1e-12), e = o - v.x, r2 = e * e * iv, w = 1.0 / (1.0 + r2 / (2.385 * 2.385)), q = w * iv;
+      A += q * vec3(v.y * v.y, v.y * v.z, v.z * v.z); bv += q * e * v.yz;
+      chi += w * r2; n += 1.0;
+    }
+  }
+}
+float misfitScale(int k, ivec2 b, ivec2 nn) {   // lower quartile of the neighbourhood's misfits, at least 1
+  float v[49];
+  int n = 0;
+  for (int dy = -3; dy <= 3; ++dy)
+    for (int dx = -3; dx <= 3; ++dx) {
+      ivec2 q = b + ivec2(dx, dy);
+      if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, nn))) continue;
+      float m = misfit[(k * nn.y + q.y) * nn.x + q.x];
+      if (m > 0.0) v[n++] = m;
+    }
+  if (n == 0) return 1.0;
+  int want = n / 4;
+  for (int a = 0; a <= want; ++a) {
+    int lo = a;
+    for (int c = a + 1; c < n; ++c) if (v[c] < v[lo]) lo = c;
+    float t = v[a]; v[a] = v[lo]; v[lo] = t;
+  }
+  return max(v[want], 1.0);
+}
+void main() {
+  ivec2 b = ivec2(gl_GlobalInvocationID.x, gl_WorkGroupID.z * gl_WorkGroupSize.y + gl_LocalInvocationID.y), nn = cellN();
+  int k = int(gl_WorkGroupID.y);
+  if (b.x >= nn.x || b.y >= nn.y) return;
+  int i = (k * nn.y + b.y) * nn.x + b.x;
+  Cell cl = cellLoad(k, b);
+  vec3 A; vec2 bv; float chi0, n0;
+  if ((pc.mode & 4) != 0) {   // misfit pass
+    float m = 0.0;
+#if S == 1
+    half_set = true;
+#endif
+    if (k != pc.k0) { accumulate(cl, k, b, vec2(0.0), A, bv, chi0, n0); m = n0 >= 16.0 ? chi0 / n0 : 0.0; }
+    misfit[i] = m;
+    return;
+  }
+  dout[2 * i] = 0.0; dout[2 * i + 1] = 0.0;
+  if (k == pc.k0) return;
+  float m0 = misfit[i];
+  if (m0 <= 0.0) return;
+  // with the noise scaled by s >= 1 the misfit can only fall, so a block that fits at scale 1 needs no second look (tested first: the
+  // neighbourhood's quartile is 49 loads and a sort)
+  const bool all_b = (pc.mode & 128) != 0;   // research (LKRV2_FLK_ALL): every block tries, wider and longer; BIC still decides
+  if (m0 <= 1.0 && !all_b) return;
+  vscale = (pc.mode & 64) != 0 ? 1.0 : misfitScale(k, b, nn);   // mode 64 (research, LKRV2_FLK_NOISE): the measured noise, no neighbourhood scale
+  if (m0 <= vscale && !all_b) return;   // no worse than its neighbourhood (screening pass)
+  accumulate(cl, k, b, vec2(0.0), A, bv, chi0, n0);
+  if (n0 < 16.0 || (!all_b && !(chi0 > n0 + 3.0 * sqrt(2.0 * n0)))) return;
+  vec2 d = vec2(0.0);
+  const int iters = all_b ? 2 * ITERS : ITERS; const float maxs = all_b ? 2.5 : MAX_SHIFT;
+  [[dont_unroll]] for (int it = 0; it < iters; ++it) {
+    if (it > 0) { float c, n; accumulate(cl, k, b, d, A, bv, c, n); }
+    float dm = 1e-3 * (A.x + A.z) + 1e-20, xx = A.x + dm, yy = A.z + dm, det = xx * yy - A.y * A.y;
+    if (!(det > 0.0)) break;
+    vec2 st = vec2(yy * bv.x - A.y * bv.y, xx * bv.y - A.y * bv.x) / det;
+    d = clamp(d + st, vec2(-maxs), vec2(maxs));
+    if (dot(st, st) < 1e-6) break;
+  }
+  float chi1, n1;
+  accumulate(cl, k, b, d, A, bv, chi1, n1);
+  if (n1 >= n0 - n0 / 10.0 && chi1 * (n0 / max(n1, 1.0)) < chi0 - 2.0 * log(n0)) { dout[2 * i] = d.x; dout[2 * i + 1] = d.y; }
+}

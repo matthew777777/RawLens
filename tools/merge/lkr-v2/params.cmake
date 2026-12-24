@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: 2026 RawLens contributors
+# SPDX-License-Identifier: Apache-2.0
+# Push constant blocks of the shaders -> C++ structs with the same names and members:
+#   cmake -DOUT=v2_params.h "-DSHADERS=a.comp;b.comp" -P params.cmake
+# A shader writes its block as "layout(push_constant) uniform NAME {", one "int x;" or "float x;" per line (comment after it), "} pc;".
+# Only 4-byte scalars, so the C++ layout is the GLSL one. Shaders may share a block: the members must then be the same.
+set(_names "")
+set(_body "")
+foreach(_f ${SHADERS})
+  file(READ "${_f}" _t)
+  if(NOT _t MATCHES "layout\\(push_constant\\) uniform ([A-Za-z0-9]+) {([^}]*)} pc")
+    message(FATAL_ERROR "${_f}: no push constant block")
+  endif()
+  set(_name "${CMAKE_MATCH_1}")
+  set(_in "${CMAKE_MATCH_2}")
+  string(REGEX REPLACE "//[^\n]*" "" _in "${_in}")
+  string(REGEX MATCHALL "(int|float) +[a-zA-Z0-9_]+ *;" _all "${_in}")   # "int x" "" "float y" "" ...
+  string(REGEX REPLACE "(int|float) +[a-zA-Z0-9_]+ *;" "" _rest "${_in}")
+  string(STRIP "${_rest}" _rest)
+  if(NOT _rest STREQUAL "")
+    message(FATAL_ERROR "${_f}: block ${_name}: only 'int x;' and 'float x;' lines, found: ${_rest}")
+  endif()
+  set(_m "")
+  set(_n 0)
+  foreach(_v ${_all})
+    string(APPEND _m "  ${_v} = 0@\n")
+    math(EXPR _n "${_n} + 1")
+  endforeach()
+  if(_name IN_LIST _names)
+    if(NOT _m STREQUAL _m_${_name})
+      message(FATAL_ERROR "${_f}: block ${_name} differs from the one in ${_f_${_name}}")
+    endif()
+  else()
+    list(APPEND _names "${_name}")
+    set(_m_${_name} "${_m}")
+    set(_f_${_name} "${_f}")
+    math(EXPR _b "4 * ${_n}")
+    get_filename_component(_src "${_f}" NAME)
+    string(APPEND _body "struct ${_name} {   // ${_src}\n${_m}}@\nstatic_assert(sizeof(${_name}) == ${_b}, \"${_name}\")@\n")
+  endif()
+endforeach()
+string(REPLACE "@" ";" _body "${_body}")
+file(WRITE "${OUT}" "// Generated from the shaders by params.cmake: do not edit.\n#pragma once\nnamespace lkrv2 {\n${_body}}  // namespace lkrv2\n")
