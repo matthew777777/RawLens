@@ -3,35 +3,44 @@
 package com.matthew.rawlens
 
 import android.content.Context
+import android.os.Build
 import android.os.Process
 import android.util.Log
 import kotlin.math.roundToInt
 
 /**
- * CRAW Auto: measures how many megapixels per second this phone encodes with each
- * lossless codec, then records with the one that makes the smallest files in time.
- * Measured once per app start while Auto is selected, about 0.75 s in the
- * background. The last result is kept, for a take that starts before that.
+ * CRAW Auto: the lossless codec with the smallest files that this phone records in time.
+ * Low-end phones ([lowEnd]) always record CRAW Live. The others are measured once per
+ * app start while Auto is selected, about 0.75 s in the background, and use CRAW Dense
+ * wherever it fits: mid-range phones at 30 fps, faster ones at 60 fps too.
  */
 internal object CrawAuto {
     private const val TAG = "CrawAuto"
-    private const val KEY_SPEEDS = "craw_auto_speeds"
+    /** "id,MP/s,...;id,MP/s,...": the last [HISTORY] measurements. */
+    private const val KEY_SPEEDS = "craw_auto_speeds_v2"
     private const val START_DELAY_MS = 4_000L
+    private const val HISTORY = 5
 
     /** Recorder worker count for the codec Auto may pick (Dense): the speeds must describe the take that uses them. */
     private val WORKERS: Int
         get() = RawVideoPerformance.workers(30, Runtime.getRuntime().availableProcessors(), CrawWriter.CODEC_DENSE)
 
+    /** Too few fast cores for Dense next to the camera, or a chip known for it: decided by the CRAW library. */
+    private val lowEnd: Boolean by lazy {
+        CrawWriter.available && CrawWriter.lowEndPhone(if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else Build.HARDWARE)
+    }
+
     @Volatile private var speeds: DoubleArray? = null
     private var started = false
 
-    /** [delayMs]: at app start, let the camera open first. [busy] = a take is running: measure another time. */
+    /** [delayMs]: at app start, let the camera open first. [busy] = a take is running: measure after it. */
     @Synchronized
     fun measure(context: Context, delayMs: Long = START_DELAY_MS, busy: () -> Boolean) {
-        if (started || !CrawWriter.available) return
+        if (started || !CrawWriter.available || lowEnd) return
         started = true
         val prefs = context.applicationContext.getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE)
-        if (speeds == null) speeds = parse(prefs.getString(KEY_SPEEDS, null))
+        val history = parseHistory(prefs.getString(KEY_SPEEDS, null))
+        speeds = fastest(history)
         Thread({
             try {
                 Thread.sleep(delayMs)
@@ -41,10 +50,10 @@ internal object CrawAuto {
                 }
                 // The encode workers' priority; the measuring threads inherit it.
                 Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY)
-                val measured = fastest(CrawWriter.measureSpeeds(WORKERS), speeds)
-                if (parse(measured.joinToString(",")) == null) return@Thread
-                speeds = measured
-                prefs.edit().putString(KEY_SPEEDS, measured.joinToString(",")).apply()
+                val measured = parse(CrawWriter.measureSpeeds(WORKERS).joinToString(",")) ?: return@Thread
+                val recent = (history + measured).takeLast(HISTORY)
+                speeds = fastest(recent)
+                prefs.edit().putString(KEY_SPEEDS, recent.joinToString(";") { it.joinToString(",") }).apply()
                 Log.i(TAG, describe() ?: "no result")
             } catch (e: Exception) {
                 Log.w(TAG, "codec speed measurement failed", e)
@@ -54,39 +63,80 @@ internal object CrawAuto {
 
     /** The codec for a take of [width] x [height] sensor samples at [fps]. */
     fun choose(width: Int, height: Int, fps: Int): Int {
+        if (lowEnd) return CrawWriter.CODEC_LIVE
         val known = speeds ?: return CrawWriter.CODEC_LIVE
         return CrawWriter.chooseCodec(known, width, height, fps.toDouble())
             .takeIf { it in CrawWriter.recordingCodecs } ?: CrawWriter.CODEC_LIVE
     }
 
     /** "CRAW Live 1500 MP/s, CRAW Dense 700 MP/s", or null before the first measurement. */
-    fun describe(): String? = speeds?.toList()?.chunked(2)
+    fun describe(): String? = if (lowEnd) "always CRAW Live" else speeds?.toList()?.chunked(2)
         ?.joinToString(", ") { (id, rate) -> "${CrawWriter.codecDisplayName(id.toInt())} ${rate.roundToInt()} MP/s" }
 
     /**
-     * The better speed per codec: the camera and other apps slow single measurements
-     * down by a third, and [QueueGuard] covers a phone that is really slower today.
+     * The best recent speed per codec: the camera and other apps slow single measurements
+     * down by a third. Old results drop out, so one lucky run does not count forever.
      */
-    internal fun fastest(now: DoubleArray, before: DoubleArray?): DoubleArray {
-        val old = before?.toList()?.chunked(2)?.associate { (id, rate) -> id to rate }.orEmpty()
-        return now.toList().chunked(2).flatMap { (id, rate) -> listOf(id, maxOf(rate, old[id] ?: 0.0)) }.toDoubleArray()
+    internal fun fastest(history: List<DoubleArray>): DoubleArray? {
+        val latest = history.lastOrNull() ?: return null
+        val all = history.flatMap { it.toList().chunked(2) }
+        return latest.toList().chunked(2)
+            .flatMap { (id, _) -> listOf(id, all.filter { it[0] == id }.maxOf { it[1] }) }.toDoubleArray()
     }
 
-    /** {id, MP/s, ...} from preferences; null unless complete and positive. */
+    internal fun parseHistory(text: String?): List<DoubleArray> = text?.split(";")?.mapNotNull(::parse).orEmpty()
+
+    /** {id, MP/s, ...}; null unless complete and positive. */
     internal fun parse(text: String?): DoubleArray? = text?.split(",")?.map { it.toDoubleOrNull() ?: return null }
         ?.takeIf { v -> v.size >= 2 && v.size % 2 == 0 && v.all { it.isFinite() && it > 0.0 } }?.toDoubleArray()
 
     /**
-     * Second guard, for heat or other load: while the encode queue is half full,
-     * frames use the fastest codec; back once it has drained. Camera thread only.
+     * Second guard, for heat or other load: when [high] frames wait, or frames take longer
+     * than [maxEncodeMs] on average (the camera then starts to leave frames out, long
+     * before the queue fills), frames use the fastest codec for at least [HOLD_MS] and until the queue has drained. Each new
+     * fallback holds twice as long as the last, up to [MAX_HOLD_MS], so a phone that is
+     * too slow today settles on that codec; [CALM_MS] without one resets this.
+     * Encode workers ask as they start a frame, so frames already waiting benefit too.
      */
-    class QueueGuard(private val high: Int, private val low: Int = 1) {
-        var active = false
-            private set
+    class QueueGuard(private val high: Int, private val maxEncodeMs: Float, private val low: Int = 1) {
+        private var fallback = false
+        private var sinceMs = 0L
+        private var holdMs = HOLD_MS
+        private var encodeMs = 0f
+        private var timedFrames = 0
 
-        fun codec(preferred: Int, fastest: Int, queued: Int): Int {
-            if (queued >= high) active = true else if (queued <= low) active = false
-            return if (active) fastest else preferred
+        /** Every encoded frame's [codec] and time; only the preferred codec's times count. */
+        @Synchronized fun encoded(codec: Int, preferred: Int, ms: Float) {
+            if (codec != preferred || fallback) return
+            timedFrames++
+            encodeMs += (ms - encodeMs) / minOf(timedFrames, AVERAGE_FRAMES)
+        }
+
+        @Synchronized fun codec(preferred: Int, fastest: Int, waiting: Int, nowMs: Long): Int {
+            if (fallback) {
+                if (waiting <= low && nowMs - sinceMs >= holdMs) {
+                    fallback = false
+                    sinceMs = nowMs
+                    holdMs = minOf(holdMs * 2, MAX_HOLD_MS)
+                }
+            } else {
+                if (holdMs > HOLD_MS && nowMs - sinceMs >= CALM_MS) holdMs = HOLD_MS
+                if (waiting >= high || (timedFrames >= AVERAGE_FRAMES && encodeMs > maxEncodeMs)) {
+                    fallback = true
+                    timedFrames = 0
+                    encodeMs = 0f
+                    sinceMs = nowMs
+                }
+            }
+            return if (fallback) fastest else preferred
+        }
+
+        companion object {
+            const val HOLD_MS = 1_000L
+            const val MAX_HOLD_MS = 30_000L
+            const val CALM_MS = 30_000L
+            /** Half a second at 30 fps: the first frames of a take start on slow cores. */
+            const val AVERAGE_FRAMES = 15
         }
     }
 }

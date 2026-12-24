@@ -151,7 +151,7 @@ internal class RawVideoRecorder(
     private var takeCodec: Int = CrawWriter.CODEC_LIVE
     /** CRAW Auto only: single frames fall back to CRAW Live while the encode queue backs up. */
     private var autoGuard: CrawAuto.QueueGuard? = null
-    private var autoLiveFrames = 0
+    private val autoLiveFrames = AtomicInteger(0)
 
     /** Switchable any time, including mid-recording; no session reconfig. */
     @Volatile var crop: VideoCrop = VideoCrop.OPEN_GATE
@@ -343,7 +343,6 @@ internal class RawVideoRecorder(
         val timestampNs: Long,
         val frameJson: String,
         val shading: CrawLensShading.Grid?,
-        val codec: Int,
         /** [RawDct] slot holding the denoised crop rows, or -1 (encode [src] as is). */
         val dctSlot: Int = -1,
     )
@@ -512,9 +511,9 @@ internal class RawVideoRecorder(
         encodeWorkers = workers
         workerHealth=RawVideoWorkerHealth(MAX_WORKERS,SKIP_TIMEOUT_MS)
         queueLimit = if (workers > 3) QUEUE_CAP_LOW else QUEUE_CAP
-        autoLiveFrames = 0
+        autoLiveFrames.set(0)
         autoGuard = if (compressionCodec == CrawWriter.CODEC_AUTO && takeCodec != CrawWriter.CODEC_LIVE)
-            CrawAuto.QueueGuard(queueLimit - 2) else null
+            CrawAuto.QueueGuard(AUTO_FALLBACK_QUEUE, workers * 1000f / fps * AUTO_MAX_LOAD) else null
         outputFile = output
         acquired.set(0)
         previewFramesOffered = 0
@@ -823,10 +822,6 @@ internal class RawVideoRecorder(
                         else if (slot < 0) d.resetHistory()
                     }
                 }
-                val frameCodec = autoGuard?.codec(takeCodec, CrawWriter.CODEC_LIVE, encodeQueue.size) ?: takeCodec
-                if (frameCodec != takeCodec && autoLiveFrames++ == 0) {
-                    Log.w(TAG, "CRAW Auto: encoder behind, using CRAW Live until the queue drains")
-                }
                 val task = EncodeTask(
                     seq = nextSeq++,
                     image = img,
@@ -840,11 +835,10 @@ internal class RawVideoRecorder(
                     timestampNs = ts,
                     frameJson = "{\"width\":$encW," +
                         "\"height\":$encH," +
-                        "\"codec\":\"${CrawWriter.codecName(frameCodec)}\",\"timestamp\":$ts," +
+                        "\"timestamp\":$ts," +
                         "\"crop\":\"${crop.name}\"" +
                         "}",
                     shading = shadingGrid,
-                    codec = frameCodec,
                     dctSlot = dctSlot,
                 )
                 if (encodeQueue.size >= queueLimit || !encodeQueue.offer(task)) {
@@ -1373,11 +1367,18 @@ internal class RawVideoRecorder(
                             ?.flatMap { listOf(it.first, it.second) }?.toDoubleArray())
                 }
                 stage = "RAW encoding"
+                val codec = autoGuard?.codec(takeCodec, CrawWriter.CODEC_LIVE, encodeQueue.size,
+                    SystemClock.elapsedRealtime()) ?: takeCodec
+                if (codec != takeCodec && autoLiveFrames.getAndIncrement() == 0) {
+                    Log.w(TAG, "CRAW Auto: encoder behind, using CRAW Live until it has caught up")
+                }
+                val encodeStarted = SystemClock.elapsedRealtimeNanos()
                 val bytes = CrawWriter.encodeFrame(
                     encSrc, encSize, task.width, encHeight, encStride,
                     encTop, task.cropHeight, buf, binActive, binCfa, crawBitDepth,
-                    task.codec, binRgbActive, noise
+                    codec, binRgbActive, noise
                 )
+                autoGuard?.encoded(codec, takeCodec, (SystemClock.elapsedRealtimeNanos() - encodeStarted) / 1e6f)
                 val elapsedNs=SystemClock.elapsedRealtimeNanos()-t0
                 cpuHint.report(elapsedNs)
                 payloadPool.wrote(buf, bytes)
@@ -1404,7 +1405,8 @@ internal class RawVideoRecorder(
                     }
                 }
                 val baseFrameJson =
-                    CrawMetadata.frame(task.frameJson, result, timeOriginNs, videoRoute.characteristics) {
+                    CrawMetadata.frame(CrawMetadata.withMember(task.frameJson, "codec",
+                        "\"${CrawWriter.codecName(codec)}\""), result, timeOriginNs, videoRoute.characteristics) {
                         val chars = videoRoute.characteristics
                         val cfa = chars.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
                         val black = chars.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)
@@ -1981,6 +1983,10 @@ internal class RawVideoRecorder(
         private const val READER_MAX_IMAGES = 15
         private const val QUEUE_CAP = 8
         private const val QUEUE_CAP_LOW = 6
+        /** CRAW Auto falls back to CRAW Live while this many raw frames wait: half of the smaller queue. */
+        private const val AUTO_FALLBACK_QUEUE = QUEUE_CAP_LOW / 2
+        /** Encode workers busier than this take CPU time from the camera: an MT6878 lost no extra frames at 0.56, 6 % at 0.8. */
+        private const val AUTO_MAX_LOAD = 0.7f
         /** Trailing committed frames behind the HUD fps estimate: ~3 s at 30 fps, ~1.5 s at 60 fps. */
         private const val FPS_WINDOW_FRAMES = 90
         private const val AUDIO_QUEUE_CAP = 32

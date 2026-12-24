@@ -4,8 +4,16 @@
 #include <craw/Encoder.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
+#include <fstream>
+#include <string>
 #include <thread>
+
+#ifdef __linux__
+#include <sched.h>
+#include <unistd.h>
+#endif
 
 namespace craw {
 namespace {
@@ -30,7 +38,73 @@ std::vector<uint16_t> testFrame() {
     return raw;
 }
 
+// Chips with four fast cores that still count as low-end. Codec 5 fits their
+// processor alone, but not a whole recording.
+constexpr std::string_view kLowEndSocs[] = {
+    "s5e8835",  // Exynos 1380: Galaxy M35, A35, A54
+};
+constexpr size_t kMinFastCores = 4;
+
+std::vector<long> deviceCapacity() {
+    std::vector<long> v;
+#ifdef __linux__
+    const long n = sysconf(_SC_NPROCESSORS_CONF);
+    for (long c = 0; c < n; ++c) {
+        std::ifstream f("/sys/devices/system/cpu/cpu" + std::to_string(c) + "/cpu_capacity");
+        long value = 0;
+        if (!(f >> value)) return {};
+        v.push_back(value);
+    }
+#endif
+    return v;
+}
+
 }  // namespace
+
+std::vector<unsigned> fastCores(const std::vector<long>& capacity) {
+    if (capacity.empty() || *std::min_element(capacity.begin(), capacity.end()) <= 0) return {};
+    const long slowest = *std::min_element(capacity.begin(), capacity.end());
+    // One group can span several clusters with nearly the same speed. The next
+    // group starts at the first core that is clearly faster than the slowest.
+    long next = 0;
+    for (long c : capacity)
+        if (c * 10 >= slowest * 16 && (next == 0 || c < next)) next = c;
+    std::vector<unsigned> cores;
+    for (size_t i = 0; i < capacity.size(); ++i)
+        if (next == 0 || capacity[i] >= next) cores.push_back(unsigned(i));
+    return cores;
+}
+
+const std::vector<unsigned>& deviceFastCores() {
+    static const std::vector<unsigned> cores = fastCores(deviceCapacity());
+    return cores;
+}
+
+void pinToFastCores() {
+#ifdef __linux__
+    thread_local bool done = false;
+    if (done) return;
+    done = true;
+    const std::vector<unsigned>& cores = deviceFastCores();
+    if (cores.empty() || long(cores.size()) == sysconf(_SC_NPROCESSORS_CONF)) return;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    for (unsigned c : cores) CPU_SET(c, &set);
+    sched_setaffinity(0, sizeof set, &set);  // best effort
+#endif
+}
+
+bool lowEndPhone(const std::vector<unsigned>& fast, std::string_view socModel) {
+    if (!fast.empty() && fast.size() < kMinFastCores) return true;
+    const auto same = [](char a, char b) {
+        return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
+    };
+    for (std::string_view soc : kLowEndSocs)
+        if (std::equal(soc.begin(), soc.end(), socModel.begin(), socModel.end(), same)) return true;
+    return false;
+}
+
+bool lowEndPhone(std::string_view socModel) { return lowEndPhone(deviceFastCores(), socModel); }
 
 std::vector<CodecSpeed> measureCodecSpeeds(unsigned workers, unsigned milliseconds) {
     using Clock = std::chrono::steady_clock;
@@ -47,6 +121,7 @@ std::vector<CodecSpeed> measureCodecSpeeds(unsigned workers, unsigned millisecon
     const auto t0 = Clock::now();
     auto work = [&](unsigned i) {
         try {
+            pinToFastCores();
             const std::vector<uint16_t> raw = frame;  // own copy, like a recorder
             std::vector<uint8_t> out(raw.size() * 2 + (1u << 20));
             std::vector<double> busy(speeds.size(), 0.0);
@@ -95,7 +170,8 @@ uint8_t chooseCodec(const std::vector<CodecSpeed>& speeds, uint32_t width, uint3
             }
     for (const CodecInfo& codec : kCodecs)  // later entries make smaller files
         for (const CodecSpeed& s : speeds)
-            if (codec.lossless && s.id == codec.id && s.mpPerSecond * load >= need) chosen = s.id;
+            if (codec.lossless && s.id == codec.id && s.mpPerSecond >= kMinAutoSpeed && s.mpPerSecond * load >= need)
+                chosen = s.id;
     return chosen;
 }
 

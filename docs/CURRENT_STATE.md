@@ -34,7 +34,8 @@ and tags. It is intentionally not repeated in the README.
 - Vignetting (lens shading) has a 0–150 % strength, per-lens pre-shaded
   detection, and maps scaled below 1 are rescaled instead of dropped.
 - RAW Video uses `.craw`: CRAW Auto (default) picks Dense (codec 5) or Live
-  (codec 3) per take; CRAW Live VL (codec 6) rounds by noise measured during the
+  (codec 3) per take from the measured encode speed; low-end phones (fewer than four
+  fast cores, or a listed chip such as Exynos 1380) always record Live; CRAW Live VL (codec 6) rounds by noise measured during the
   take (`CrawNoiseTracker`). Encoded Video records HEVC 8/10-bit, H.264 or APV
   4:2:2 10-bit on its own Vulkan device, with DualGreen demosaic by default (MHC
   and Super pixel remain) and Rec.709, S-Log3, HLG and ACES profiles.
