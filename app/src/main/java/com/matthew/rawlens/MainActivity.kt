@@ -238,7 +238,6 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        ForkLocalization.installOn(application)
         restoreLaunchState()
 
         // Full-screen immersive mode (re-applied on resume/focus: permission
@@ -4089,7 +4088,7 @@ class MainActivity : Activity() {
             }
             else -> {
                 applyCaptureExposureMode(fallback)
-                Toast.makeText(this, "Shutter priority requires manual sensor control on this lens.",
+                Toast.makeText(this, Localization.text("Shutter priority requires manual sensor control on this lens."),
                     Toast.LENGTH_SHORT).show()
             }
         }
