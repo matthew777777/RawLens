@@ -252,6 +252,13 @@ internal object LogcatFileWriter {
 
     fun isRunning(): Boolean = running
 
+    /** Every kept session file, oldest first, written out up to this moment. */
+    fun sessions(context: Context): List<File> = synchronized(lock) {
+        flushLocked()
+        val dir = logDir ?: resolveDir(context) ?: return emptyList()
+        dir.listFiles().orEmpty().filter { isSessionName(it.name) }.sortedBy { it.name }
+    }
+
     /**
      * Installs the global uncaught-exception handler without starting logcat
      * streaming. Safe to call on every process start: idempotent and cheap.

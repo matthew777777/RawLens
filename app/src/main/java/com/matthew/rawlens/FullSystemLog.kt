@@ -40,6 +40,8 @@ object FullSystemLog {
     fun grantCommand(context: Context): String =
         "adb shell pm grant ${context.packageName} android.permission.READ_LOGS"
 
+    fun suAvailable(): Boolean = SU_PATHS.any { File(it).exists() }
+
     fun access(context: Context): Access = when {
         context.checkSelfPermission("android.permission.READ_LOGS") == PackageManager.PERMISSION_GRANTED -> Access.GRANTED
         SU_PATHS.any { File(it).exists() } -> Access.ROOT

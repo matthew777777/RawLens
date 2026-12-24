@@ -11,5 +11,7 @@ rootProject.name = "RawLens"
 include(":app")
 include(":tools:sr-pipeline")
 project(":tools:sr-pipeline").projectDir = file("tools/merge/sr-pipeline")
+include(":tools:camera-probe")
+project(":tools:camera-probe").projectDir = file("tools/device/camera-probe")
 // Future SR hook: re-add :tools:mosaic-desktop, :tools:sr-vulkan,
 // :tools:linear-sr-desktop here when SR returns.
