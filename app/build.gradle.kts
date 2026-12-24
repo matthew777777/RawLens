@@ -314,6 +314,11 @@ android {
             if (project.hasProperty("crawCheck")) applicationIdSuffix = ".crawcheck"
             // Isolated MFSR speed bench (MergeMemoryDeviceTest, 8/16-frame bursts headless).
             if (project.hasProperty("mfsrBench")) applicationIdSuffix = ".mfsrbench"
+            // Learned demosaic / remosaic test next to the normal app.
+            if (project.hasProperty("hgfCheck")) {
+                applicationIdSuffix = ".hgfcheck"
+                manifestPlaceholders["appLabel"] = "RawLens HGF"
+            }
             if (project.hasProperty("stabCheck")) {
                 applicationIdSuffix = ".stabcheck"
                 manifestPlaceholders["appLabel"] = "RawLens Stab"

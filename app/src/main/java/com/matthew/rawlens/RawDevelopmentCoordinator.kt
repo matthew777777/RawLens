@@ -5,6 +5,7 @@ package com.matthew.rawlens
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.opengl.GLES30
 import android.opengl.GLES31
 import android.os.SystemClock
@@ -15,6 +16,11 @@ import java.nio.ByteOrder
 data class RawDevelopmentSettings(
     val preDemosaic: PreDemosaicSettings = PreDemosaicSettings(),
     val exposureEv: Double = 0.0,
+    /**
+     * Merged RGB only: BaselineExposure of an imported linear DNG, whose samples were divided by 2^this to fit
+     * the file. Applied like [exposureEv], but the meter sees it too; otherwise it would lift the picture twice.
+     */
+    val baselineExposureEv: Double = 0.0,
     val denoise: DenoiseSettings = DenoiseSettings(),
     val adaptiveExposureStrength: Float = 0f,
     val sharedAdaptiveExposure: SharedAdaptiveExposure? = null,
@@ -141,13 +147,17 @@ class RawDevelopmentCoordinator(context: Context) {
         rgb: ByteBuffer, width: Int, height: Int, settings: RawDevelopmentSettings,
         metadata: RawFrameMetadata, output: JpegOutputSettings
     ): Double {
-        if (settings.adaptiveExposureStrength <= 0f) return settings.exposureEv
+        val fixed = settings.exposureEv + settings.baselineExposureEv
+        if (settings.adaptiveExposureStrength <= 0f) {
+            ltmNight = 0f // no meter: day, never the last capture's night
+            return fixed
+        }
         val result = AdaptiveDevelopmentExposure.analyzeRgb(
             rgb, width, height, adaptiveWorkspace, settings.adaptiveExposureTuning,
-            CaptureExposure.from(metadata)
-        )
+            CaptureExposure.from(metadata), Math.pow(2.0, settings.baselineExposureEv)
+        ).forLtm(settings)
         val correction = result.correctionEv
-        return settings.exposureEv + correction *
+        return fixed + correction *
             settings.adaptiveExposureStrength.coerceIn(0f, 1f)
     }
     private val rawDenoiser = RawDenoiser(appContext)
@@ -229,6 +239,8 @@ class RawDevelopmentCoordinator(context: Context) {
         settings: RawDevelopmentSettings = RawDevelopmentSettings(),
         fusedOutputSettings: JpegOutputSettings? = null,
         allowOutputFusion: Boolean = true,
+        /** One-step HGF-U: the network's RGB of this frame (RawImageView.networkRgb), made with [rawPlane]. */
+        networkRgb: ByteBuffer? = null,
         consume: (SceneLinearGpuFrame) -> T
     ): T {
         // Hot pixels: develop from one patched native copy; the camera plane (and DNG) stay untouched.
@@ -240,11 +252,12 @@ class RawDevelopmentCoordinator(context: Context) {
                 metadata.timestampNanos, metadata.hotPixels,
                 geometry0?.sensorOriginX ?: 0, geometry0?.sensorOriginY ?: 0, if (metadata.quadBayer) 4 else 2)
         }.getOrNull()
-        if (clean == null) return developUnpatched(rawPlane, metadata, settings, fusedOutputSettings, allowOutputFusion, consume)
+        if (clean == null) return developUnpatched(rawPlane, metadata, settings, fusedOutputSettings, allowOutputFusion, networkRgb, consume)
+        networkRgb?.let { HotPixelMap.patchNetworkRgb(it, metadata.imageWidth, metadata.imageHeight, clean.indices) }
         Log.i(LOG_TAG, "single-frame hot pixels patched: ${clean.patched}")
         return clean.use {
             developUnpatched(it.buffer, metadata.copy(hotPixels = emptyList()), settings, fusedOutputSettings,
-                allowOutputFusion, consume)
+                allowOutputFusion, networkRgb, consume)
         }
     }
 
@@ -254,6 +267,7 @@ class RawDevelopmentCoordinator(context: Context) {
         settings: RawDevelopmentSettings,
         fusedOutputSettings: JpegOutputSettings?,
         allowOutputFusion: Boolean,
+        networkRgb: ByteBuffer?,
         consume: (SceneLinearGpuFrame) -> T
     ): T {
         fusedOutputSettings?.let { amaze.chromaCleanup = it.chromaCleanup }
@@ -261,6 +275,11 @@ class RawDevelopmentCoordinator(context: Context) {
         val startedAt = SystemClock.elapsedRealtime()
         if (metadata.quadBayer &&
             metadata.rawDevelopmentUnsupportedReason == RawBayerLayout.QUAD_REQUIRES_DEMOSAIC) {
+            learnedQuadToBayer(rawPlane, metadata, wantRgb = fusedOutputSettings?.quadDirect == true && !settings.denoise.rawDenoise.active)?.let { (view, bayer) ->
+                try {
+                    return developUnpatched(requireNotNull(view.buffer), bayer, settings, fusedOutputSettings, allowOutputFusion, view.networkRgb, consume)
+                } finally { PhotoBinning.free(view) }
+            }
             return developQuadBayer(rawPlane, metadata, settings, consume)
         }
         metadata.rawDevelopmentUnsupportedReason?.let { throw UnsupportedOperationException(it) }
@@ -274,8 +293,9 @@ class RawDevelopmentCoordinator(context: Context) {
             settings.denoise.rawDenoise
         ) else null
         return (denoised ?: Closeable {}).use {
+            // The RAW denoiser works on the Bayer frame, so a denoised photo keeps the two-step route.
             developBayer(rawPlane, denoised, geometry, normalization, metadata, settings, fusedOutputSettings,
-                allowOutputFusion, startedAt, consume)
+                allowOutputFusion, startedAt, networkRgb.takeIf { denoised == null && fusedOutputSettings?.quadDirect == true }, consume)
         }
     }
 
@@ -284,7 +304,7 @@ class RawDevelopmentCoordinator(context: Context) {
         sensorPlane: ByteBuffer, denoised: DenoisedRaw?, geometry: RawBufferGeometry.Supported,
         sensorNormalization: RawNormalization, metadata: RawFrameMetadata, settings: RawDevelopmentSettings,
         fusedOutputSettings: JpegOutputSettings?, allowOutputFusion: Boolean, startedAt: Long,
-        consume: (SceneLinearGpuFrame) -> T
+        networkRgb: ByteBuffer?, consume: (SceneLinearGpuFrame) -> T
     ): T {
         val rawPlane = denoised?.plane ?: sensorPlane
         val normalization = denoised?.normalization ?: sensorNormalization
@@ -316,7 +336,7 @@ class RawDevelopmentCoordinator(context: Context) {
         // so its clip evidence still needs the CPU path; RCD has no GPU opposed yet.
         // RCD reads clamped sensor codes, so RCD + opposed needs the CPU float CFA; past
         // ~25 MP that plane no longer fits the Java heap: develop with AMaZE + GPU opposed.
-        val rcdRequested = fusedOutputSettings?.demosaic == JpegDemosaic.RCD
+        val rcdRequested = fusedOutputSettings?.demosaic == JpegDemosaic.RCD && networkRgb == null
         val useRcd = rcdRequested && !(opposedEnabled && denoised == null && GPU_OPPOSED &&
             metadata.imageWidth.toLong() * metadata.imageHeight > RCD_OPPOSED_CPU_MAX_PIXELS)
         if (rcdRequested && !useRcd) Log.i(LOG_TAG, "RCD + highlights at ${metadata.imageWidth}x${metadata.imageHeight}: AMaZE with GPU opposed")
@@ -416,21 +436,25 @@ class RawDevelopmentCoordinator(context: Context) {
         val tapWhiteWindow = if (opposedEnabled) SceneLinearColorProcessor.WHITE_WINDOW_OFF
         else floatArrayOf(SceneLinearColorProcessor.WHITE_WINDOW_LDR_START,
             SceneLinearColorProcessor.WHITE_WINDOW_LDR_END)
-        fun runAmaze(): T {
+        fun runAmaze(hgf: Boolean = false, oneStep: Boolean = false): T {
             return if (directGpu) {
                 // directGpu needs pixelStride 2, which packed planes never
                 // have, so layout is non-null on exactly this branch.
+                val gpuInput = GpuRawAmazeInput(
+                    rawPlane, requireNotNull(layout), geometry.processingCrop, normalization, lensModel,
+                    opposedBalance = if (gpuOpposed) opposedBalance(metadata) else null,
+                    networkRgb = if (oneStep) networkRgb else null
+                )
                 amaze.processRaw(
-                    GpuRawAmazeInput(
-                        rawPlane, requireNotNull(layout), geometry.processingCrop, normalization, lensModel,
-                        opposedBalance = if (gpuOpposed) opposedBalance(metadata) else null
-                    ),
+                    gpuInput,
                     cameraToAcescgColumnMajor = transform.glslColumnMajorMatrix(),
                     cameraWhiteNormalized = transform.glslCameraWhiteNormalized(),
                     fusedOutputSettings = effectiveFused,
                     whiteWindow = tapWhiteWindow,
                     cameraLinear = cameraLinearPlan,
                     luma = luma,
+                    hgf = hgf,
+                    hgfNoise = if (hgf) HgfWeights.estimate(gpuInput) else null,
                     consume = consumeOutput
                 )
             } else {
@@ -442,15 +466,27 @@ class RawDevelopmentCoordinator(context: Context) {
                     whiteWindow = tapWhiteWindow,
                     cameraLinear = cameraLinearPlan,
                     luma = luma,
+                    hgf = hgf,
+                    hgfNoise = if (hgf) HgfWeights.estimate(requireNotNull(demosaicCfa)) else null,
                     consume = consumeOutput
                 )
             }
         }
         // Still-JPEG demosaic backend (Quad-Bayer always stays AMaZE).
-        // RCD failures fall back to AMaZE: the JPEG must never fail for
+        // RCD and HGF failures fall back to AMaZE: the JPEG must never fail for
         // a demosaic choice.
         var demosaicUsed = "AMAZE"
-        val result = if (useRcd) {
+        val result = if (networkRgb != null && directGpu) {
+            try {
+                demosaicUsed = "HGF_ONE_STEP"
+                runAmaze(oneStep = true)
+            } catch (e: Exception) {
+                Log.w(LOG_TAG, "One-step HGF-U JPEG failed, falling back to AMaZE", e)
+                discardDevelopGlSession()
+                demosaicUsed = "AMAZE(fallback)"
+                runAmaze()
+            }
+        } else if (useRcd) {
             try {
                 demosaicUsed = "RCD"
                 if (directGpu) {
@@ -478,6 +514,18 @@ class RawDevelopmentCoordinator(context: Context) {
                 }
             } catch (e: Exception) {
                 Log.w(LOG_TAG, "RCD JPEG failed, falling back to AMaZE", e)
+                demosaicUsed = "AMAZE(fallback)"
+                runAmaze()
+            }
+        } else if (fusedOutputSettings?.demosaic == JpegDemosaic.HGF && HgfCheck.usable(appContext, amaze)) {
+            try {
+                demosaicUsed = "HGF"
+                runAmaze(hgf = true)
+            } catch (e: Exception) {
+                Log.w(LOG_TAG, "HGF JPEG failed, falling back to AMaZE", e)
+                HgfCheck.photoFailed()
+                // The failure may have taken the GL context with it.
+                discardDevelopGlSession()
                 demosaicUsed = "AMAZE(fallback)"
                 runAmaze()
             }
@@ -564,6 +612,27 @@ class RawDevelopmentCoordinator(context: Context) {
         }
     }
 
+    /**
+     * Quad samples through the HGF-U remosaic: the frame then takes the whole Bayer path (chosen demosaic, highlight
+     * reconstruction, denoise). Null = the GPU or the frame does not allow it; the Quad demosaic below takes over.
+     */
+    private fun learnedQuadToBayer(rawPlane: ByteBuffer, metadata: RawFrameMetadata, wantRgb: Boolean): Pair<RawImageView, RawFrameMetadata>? {
+        val geometry = metadata.bufferGeometry as? RawBufferGeometry.Supported ?: return null
+        val norm = metadata.normalizationOrNull() ?: return null
+        val width = metadata.imageWidth
+        val height = metadata.imageHeight
+        // The network expects the buffer to start on the 4 x 4 period.
+        if ((width or height or geometry.sensorOriginX or geometry.sensorOriginY) and 3 != 0 || !rawPlane.isDirect) return null
+        val black = norm.blackLevels.average().toFloat()
+        val source = RawImageView(width, height, metadata.rawImageFormat, metadata.timestampNanos, Rect(0, 0, width, height),
+            rawPlane, metadata.rawPlaneRowStride ?: return null, metadata.rawPlanePixelStride ?: 0, 1)
+        val view = runCatching {
+            QuadCrop.remosaic(source, norm.sensorPattern.ordinal, levelBlack = black, levelWhite = norm.whiteLevel.toFloat(), learnedOnly = true, wantRgb = wantRgb,
+                noiseScale = HgfNoise.level.scale)
+        }.onFailure { Log.w(LOG_TAG, "Learned Quad remosaic failed", it) }.getOrNull() ?: return null
+        return view to metadata.withoutQuadMosaic().copy(rawImageFormat = view.format, rawPlaneRowStride = view.rowStride, rawPlanePixelStride = 2)
+    }
+
     private fun <T> developQuadBayer(
         rawPlane: ByteBuffer, metadata: RawFrameMetadata, settings: RawDevelopmentSettings,
         consume: (SceneLinearGpuFrame) -> T
@@ -625,7 +694,8 @@ class RawDevelopmentCoordinator(context: Context) {
         rawPlane: ByteBuffer,
         metadata: RawFrameMetadata,
         settings: RawDevelopmentSettings = RawDevelopmentSettings(),
-        outputSettings: JpegOutputSettings = JpegOutputSettings()
+        outputSettings: JpegOutputSettings = JpegOutputSettings(),
+        networkRgb: ByteBuffer? = null
     ): DevelopedJpeg = developWithTileDropRetry(
         "single-frame ${metadata.imageWidth}x${metadata.imageHeight}"
     ) {
@@ -688,7 +758,7 @@ class RawDevelopmentCoordinator(context: Context) {
                 clipPoint = reconstructedCfa.values.maxOrNull()?.coerceAtLeast(1f) ?: 1f,
                 cameraToAcescgColumnMajor = transform.glslColumnMajorMatrix(),
                 cameraWhiteNormalized = transform.glslCameraWhiteNormalized(),
-                fusedOutputSettings = if (cameraLinearPlan || cpuTailOn(outputSettings)) null else outputSettings,
+                fusedOutputSettings = if (cameraLinearPlan || fusionOff(outputSettings)) null else outputSettings,
                 whiteWindow = tapWhiteWindow,
                 cameraLinear = cameraLinearPlan
             ) { output ->
@@ -995,20 +1065,8 @@ class RawDevelopmentCoordinator(context: Context) {
         val mergedHdr = hdrWhite > 1.02f
         val guardedExposure = resolveMfsrExposure(rgb, width, height, settings, metadata, outputSettings)
         // Night Sight tone mapping runs once, in finishJpeg -> clipProtect (ACEScg half readback).
-        if (mergedHdr && outputSettings.localHighlightCompression && !outputSettings.ultraHdr) {
-            // In place: the DNG tail has already written these samples.
-            val t0 = android.os.SystemClock.elapsedRealtime()
-            runCatching {
-                LocalHighlightCompression.apply(rgb, width, height,
-                    SceneLinearColorProcessor.resolve(sceneMetadata).cameraToAcescg.toDoubleArray(),
-                    guardedExposure, outputSettings.highlightSoftHeadroom.toDouble().coerceIn(0.5, 1.0),
-                    1.0)
-            }.onSuccess { r ->
-                Log.i(LOG_TAG, if (r == null) "Local highlight compression: nothing over white" else
-                    "Local highlight compression: excess %.2f EV, min gain %.2f EV, touched %.3f %% in %d ms".format(
-                        r.excessEv, r.minGainEv, r.touched * 100, android.os.SystemClock.elapsedRealtime() - t0))
-            }.onFailure { Log.w(LOG_TAG, "Local highlight compression skipped", it) }
-        }
+        if ((mergedHdr || settings.baselineExposureEv > MERGED_HDR_EV) && !outputSettings.ultraHdr)
+            compressMergedHighlights(rgb, width, height, sceneMetadata, guardedExposure, outputSettings)
         val transform = SceneLinearColorProcessor.resolve(sceneMetadata, guardedExposure)
         return amaze.processMfsrRgb(
             rgb, width, height,
@@ -1021,6 +1079,24 @@ class RawDevelopmentCoordinator(context: Context) {
                 capturePattern(metadata),
                 settings.denoise.captureSharpening, metadata) { aces -> finishJpeg(aces, outputSettings) }
         }
+    }
+
+    /** [JpegOutputSettings.localHighlightCompression] on merged RGB, in place: the DNG tail has already written these samples. */
+    private fun compressMergedHighlights(
+        rgb: ByteBuffer, width: Int, height: Int, sceneMetadata: SceneLinearColorMetadata,
+        exposureEv: Double, look: JpegOutputSettings
+    ) {
+        if (!look.localHighlightCompression) return
+        val t0 = SystemClock.elapsedRealtime()
+        runCatching {
+            LocalHighlightCompression.apply(rgb, width, height,
+                SceneLinearColorProcessor.resolve(sceneMetadata).cameraToAcescg.toDoubleArray(),
+                exposureEv, look.highlightSoftHeadroom.toDouble().coerceIn(0.5, 1.0), 1.0)
+        }.onSuccess { r ->
+            Log.i(LOG_TAG, if (r == null) "Local highlight compression: nothing over white" else
+                "Local highlight compression: excess %.2f EV, min gain %.2f EV, touched %.3f %% in %d ms".format(
+                    r.excessEv, r.minGainEv, r.touched * 100, SystemClock.elapsedRealtime() - t0))
+        }.onFailure { Log.w(LOG_TAG, "Local highlight compression skipped", it) }
     }
 
     /**
@@ -1216,11 +1292,12 @@ class RawDevelopmentCoordinator(context: Context) {
         metadata: RawFrameMetadata,
         settings: RawDevelopmentSettings = RawDevelopmentSettings(),
         look: JpegOutputSettings = JpegOutputSettings(),
-        jxl: JxlOutputSettings = JxlOutputSettings()
+        jxl: JxlOutputSettings = JxlOutputSettings(),
+        networkRgb: ByteBuffer? = null
     ): DevelopedJxl = developJxlWithTileDropRetry(
         "single-frame JXL ${metadata.imageWidth}x${metadata.imageHeight}"
     ) {
-        develop(rawPlane, metadata, settings, fusedOutputSettings = look, allowOutputFusion = false) { frame ->
+        develop(rawPlane, metadata, settings, fusedOutputSettings = look, allowOutputFusion = false, networkRgb = networkRgb) { frame ->
             finishJxl(frame.texture, look, jxl)
         }
     }
@@ -1471,6 +1548,8 @@ class RawDevelopmentCoordinator(context: Context) {
                     .invoke(null, "debug.rawlens.gpuopposed") as String
             }.getOrNull() != "0"
         private const val LOG_TAG = "RawLensDevelop"
+        /** log2(1.02): an imported merge DNG scaled by more than this carries highlights above the sensor clip. */
+        private const val MERGED_HDR_EV = 0.0286
         private const val RCD_OPPOSED_CPU_MAX_PIXELS = 25_000_000L
         /**
          * HDR-merge highlight-shoulder ceiling: full strength flattens rescued

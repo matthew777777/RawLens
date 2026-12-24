@@ -57,6 +57,9 @@ internal const val SETTINGS_ROOT = -1
 /** [showSettings] index of Lenses: not a page, the list row opens lens discovery itself. */
 internal const val SETTINGS_LENSES_TAB = 7
 
+/** Page index of Remosaic (Quad Bayer, 4x4 and full-size RAW). */
+internal const val SETTINGS_REMOSAIC_TAB = 10
+
 /**
  * Fullscreen Settings. Opens on the category list, like system settings: a row per
  * page, tap to open it, back to return. [initialTab] opens one page directly (see
@@ -131,19 +134,19 @@ internal fun MainActivity.showSettings(initialTab: Int = SETTINGS_ROOT) {
         "Lenses" to "",
         "Advanced" to "App log, camera diagnostics, debug frames",
         "About" to "Version, licences, updates",
+        "Remosaic" to "Quad Bayer, 50 MP and 200 MP photos",
     )
     val pageIcons = listOf(
         R.drawable.ic_tune, R.drawable.ic_set_photo, R.drawable.ic_set_video, R.drawable.ic_set_exposure,
         R.drawable.ic_set_burst, R.drawable.ic_set_merge, R.drawable.ic_set_denoise, R.drawable.ic_set_lenses,
-        R.drawable.ic_set_debug, R.drawable.ic_set_about,
+        R.drawable.ic_set_debug, R.drawable.ic_set_about, R.drawable.ic_set_remosaic,
     )
     // The list as cards (rawr-style): what you shoot, how it is processed, the
     // camera, then the app. Everyday pages first; diagnostics last as "Advanced".
     val pageGroups = listOf(
-        "Capture" to listOf(1, 2, 3),
-        "Processing" to listOf(5, 6, 4),
-        "Camera" to listOf(SETTINGS_LENSES_TAB, 0),
-        "App" to listOf(9, 8),
+        "Capture" to listOf(0, 1, 2, 4),
+        "Processing" to listOf(SETTINGS_REMOSAIC_TAB, 5, 3, 6),
+        "Camera & app" to listOf(SETTINGS_LENSES_TAB, 8, 9),
     )
     // Page handles: the Settings*Tab pages identify themselves by these when they
     // report that they have filled the content column. They are never displayed.
@@ -247,6 +250,18 @@ internal fun MainActivity.showSettings(initialTab: Int = SETTINGS_ROOT) {
         override fun applyPhotoOutputSettings(settings: JpegOutputSettings) =
             this@showSettings.applyPhotoOutputSettings(settings)
         override fun onMonoChanged(mono: MonoSettings) = this@showSettings.updateQuickControls()
+    }
+    photoTab = PhotoSettingsTab(kit, photoHost)
+    lateinit var remosaicTab: RemosaicSettingsTab
+    fun showRemosaicTab() {
+        remosaicTab.show()
+        markActive(allTabs[SETTINGS_REMOSAIC_TAB])
+    }
+    remosaicTab = RemosaicSettingsTab(kit, object : PhotoSettingsTab.Host by photoHost {
+        override fun reshow() {
+            currentTab = SETTINGS_REMOSAIC_TAB
+            showRemosaicTab()
+        }
     })
     val tabPages: List<() -> Unit> = listOf(
         { showGeneralTab() },
@@ -258,7 +273,8 @@ internal fun MainActivity.showSettings(initialTab: Int = SETTINGS_ROOT) {
         { showDenoiseSettings(page) },
         { },
         { showDebugSettings(page) },
-        { showAboutSettings(page) }
+        { showAboutSettings(page) },
+        { showRemosaicTab() }
     )
     // Opened straight onto a page (swipe from the camera, video/PROGRAM page): back from
     // that page returns to the camera in one step instead of detouring via the list.

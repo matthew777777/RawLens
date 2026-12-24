@@ -9,9 +9,10 @@ import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/** Streaming CFA DNG export for rawr Hexadeca sums + Quad Detail remosaic. */
+/** Streaming CFA DNG export of the 200 MP 4x4 readout after its remosaic to Bayer. */
 object LapisHexaDng {
-    const val ALGORITHM = "rawr-49b013db/Hexadeca-sum-Quad-Detail"
+    const val ALGORITHM = "RawLens HGF-U 4x4 network"
+    const val FALLBACK_ALGORITHM = "rawr-49b013db/Hexadeca-sum-Quad-Detail"
 
     /** Built while the camera Image is still open (the factory reads its plane geometry). */
     @JvmStatic
@@ -141,17 +142,55 @@ object LapisHexaDng {
         }
     }
 
+    /**
+     * Own sensor zoom: the output covers the centre 1/zoom of the field, so the shading map is
+     * resampled to that region (bilinear, same grid size) and the focal length scaled.
+     */
+    @JvmStatic
+    fun zoomed(metadata: Any, zoom: Int): Any {
+        val m = metadata as RawFrameMetadata
+        if (zoom <= 1) return m
+        val map = RawShadingCalibration.readoutMap(m.lensShadingMap)
+        val cropped = map?.let { src ->
+            val out = FloatArray(src.rows * src.columns * 4)
+            fun at(r: Int, c: Int, ch: Int) = src.gains[(r * src.columns + c) * 4 + ch]
+            for (r in 0 until src.rows) for (c in 0 until src.columns) {
+                // Map point centres span the full field; take the same lattice over the centre crop.
+                val fy = (if (src.rows > 1) r.toFloat() / (src.rows - 1) else 0.5f)
+                    .let { 0.5f + (it - 0.5f) / zoom } * (src.rows - 1)
+                val fx = (if (src.columns > 1) c.toFloat() / (src.columns - 1) else 0.5f)
+                    .let { 0.5f + (it - 0.5f) / zoom } * (src.columns - 1)
+                val y0 = fy.toInt().coerceIn(0, maxOf(0, src.rows - 2)); val x0 = fx.toInt().coerceIn(0, maxOf(0, src.columns - 2))
+                val y1 = minOf(y0 + 1, src.rows - 1); val x1 = minOf(x0 + 1, src.columns - 1)
+                val ty = (fy - y0).coerceIn(0f, 1f); val tx = (fx - x0).coerceIn(0f, 1f)
+                for (ch in 0 until 4) out[(r * src.columns + c) * 4 + ch] =
+                    (at(y0, x0, ch) * (1 - tx) + at(y0, x1, ch) * tx) * (1 - ty) +
+                    (at(y1, x0, ch) * (1 - tx) + at(y1, x1, ch) * tx) * ty
+            }
+            LensShadingSnapshot(src.rows, src.columns, ImmutableFloatValues(out))
+        }
+        return m.copy(lensShadingMap = cropped ?: m.lensShadingMap,
+            focalLengthMm = m.focalLengthMm?.let { it * zoom })
+    }
+
     @JvmStatic
     fun write(file: File, bayer16: ByteBuffer, width: Int, height: Int, metadata: Any,
-              timestampNs: Long, black: Float, phaseFit: Boolean) {
+              timestampNs: Long, black: Float, phaseFit: Boolean, zoom: Int = 1, learned: Boolean = true) {
         val m = metadata as RawFrameMetadata
         require(width > 0 && height > 0 && bayer16.capacity().toLong() >= width.toLong() * height * 2)
         val time = System.currentTimeMillis()
-        val description = "$ALGORITHM; source 16320x12240 RAW10, 4x4 GBRG; " +
-            "exact 2x2 same-colour sums to Quad; Detail remosaic to ${width}x${height} GBRG CFA; " +
+        val description = "${if (learned) ALGORITHM else FALLBACK_ALGORITHM}; source 16320x12240 RAW10, 4x4 GBRG; " +
+            (if (learned) when (zoom) {
+                4 -> "own 4x sensor zoom: centre ${width}x${height} crop at full resolution, DN x4; "
+                2 -> "own 2x sensor zoom: centre ${width * 2}x${height * 2} crop, network RGB 2x2 mean, then GBRG CFA; "
+                else -> "network RGB 2x2 mean, then ${width}x${height} GBRG CFA; "
+            } else when (zoom) {
+                4 -> "own 4x sensor zoom: centre ${width}x${height} crop, rawr High 4x4-block remosaic, DN x4; "
+                2 -> "own 2x sensor zoom: centre ${width * 2}x${height * 2} crop, exact 2x2 same-colour sums to Quad, Detail remosaic to ${width}x${height}; "
+                else -> "exact 2x2 same-colour sums to Quad; Detail remosaic to ${width}x${height} GBRG CFA; "
+            }) +
             "phase fit=$phaseFit; x4 source code scale, black=${black * 4}, white=4092; " +
-            "reference timestamp=$timestampNs ns; single frame, CPU reference; " +
-            "no RGB intermediate; shading=" +
+            "reference timestamp=$timestampNs ns; single frame; shading=" +
             (if (m.lensShadingMap != null && !m.lensShadingAlreadyApplied) "matched-frame GainMap opcode" else
                 if (m.lensShadingAlreadyApplied) "already applied" else "map unavailable") +
             "; distortion calibration unavailable."

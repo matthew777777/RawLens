@@ -198,9 +198,22 @@ class RawDenoiser(context: Context) : Closeable {
                 else { measured[1] = maxOf(measured[1], quantFloor); bSource = "floor" }
             }
             // Only a measured b goes into the store all merges (HDR+, MFSR, LK-R) read as their prior.
-            if (identity != null && measured != null && bMeasured) RawNoiseModel.record(appContext, identity,
+            if (identity != null && measured != null && bMeasured &&
+                gatRange(measured[0], measured[1]) <= GAT_RANGE_MAX) RawNoiseModel.record(appContext, identity,
                 RawNoiseEstimate(measured[0].toDouble(), measured[1].toDouble(), measured[2].toInt(), DoubleArray(0)))
             val noise = combined ?: measured
+            // Degenerate shot-noise slope (sensor-remosaiced frames such as the Redmi 2x in-sensor crop: the
+            // correlated noise fits a ~ 0, clamped to 1e-9). The GAT is (2/a)·sqrt(a·x + b): at a = 1e-9 the planes
+            // reach ~1e6, overflow fp16 and the JPEG comes out as posterised false colour (2026-12-19). Take this
+            // sensor's measured a at this ISO if there is one, then keep the GAT range (2/a)·sqrt(a + b) <= 1024
+            // (frozen v1's normal frames sit at ~500).
+            if (noise != null && noise[0] > 0f && noise[1] >= 0f && gatRange(noise[0], noise[1]) > GAT_RANGE_MAX) {
+                val before = noise[0]
+                store?.let { RawNoiseModel.predictNoise(it, identity.iso.toFloat()) }?.get(0)
+                    ?.takeIf { it.isFinite() && it > noise[0] }?.let { noise[0] = it }
+                while (gatRange(noise[0], noise[1]) > GAT_RANGE_MAX) noise[0] *= 1.25f
+                Log.i(TAG, "RAW denoise: degenerate shot noise a=$before -> ${noise[0]} (GAT range limit)")
+            }
             val modelAt = System.nanoTime()
             if (noise == null || !(noise[0] > 0f) || !(noise[1] >= 0f)) {
                 Log.i(TAG, "RAW denoise skipped: no noise estimate for this frame")
@@ -289,6 +302,10 @@ class RawDenoiser(context: Context) : Closeable {
 
     companion object {
         private const val TAG = "RawDenoiser"
+        /** Largest GAT value the fp16 planes take with resolution to spare; frozen v1 frames sit at ~500. */
+        private const val GAT_RANGE_MAX = 1024f
+        /** GAT of white: (2/a)·sqrt(a + b), the largest plane value [nativeProcess] produces. */
+        private fun gatRange(a: Float, b: Float): Float = 2f / a * kotlin.math.sqrt(a + maxOf(b, 0f))
 
         @JvmStatic private external fun nativeOutputBuffer(output: Long, which: Int, stride: Int, h: Int): ByteBuffer?
         /** Any thread; also after [close]: the GPU device stays until its last output is released. */

@@ -18,7 +18,12 @@ data class GpuRawAmazeInput(
      * Non-null: opposed highlight reconstruction runs on the GPU from the sensor codes
      * (shaders/raw/opposed.glsl) with these per-channel neutral balances (1 / camera white).
      */
-    val opposedBalance: FloatArray? = null
+    val opposedBalance: FloatArray? = null,
+    /**
+     * One-step HGF-U ([JpegOutputSettings.quadDirect]): the network's own RGB of the whole [layout] frame, one 32-bit
+     * word per pixel (cpp/hgfu/hgfu.h). It replaces the demosaic; [buffer] still serves metering and highlights.
+     */
+    val networkRgb: ByteBuffer? = null
 ) {
     val width: Int get() = crop.width
     val height: Int get() = crop.height
@@ -33,6 +38,7 @@ data class GpuRawAmazeInput(
         require(layout.rowStride % Short.SIZE_BYTES == 0) {
             "Direct GPU RAW upload requires an even byte row stride"
         }
+        require(networkRgb == null || networkRgb.capacity().toLong() >= layout.width.toLong() * layout.height * 4) { "Network RGB is truncated" }
         require(crop.left + crop.width <= layout.width && crop.top + crop.height <= layout.height)
     }
 }

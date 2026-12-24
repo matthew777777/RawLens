@@ -55,6 +55,52 @@ data class LensShadingModel(
         return top * (1f - ty) + bottom * ty
     }
 
+    /**
+     * [gainAt] for many pixels of one image row: the two map rows around a sensor row are interpolated
+     * along x once and reused until the sensor row leaves that map cell. Same arithmetic, same values.
+     */
+    inner class RowGains(private val sensorX: IntArray) {
+        private var top = FloatArray(sensorX.size * CHANNEL_COUNT)
+        private var bottom = FloatArray(sensorX.size * CHANNEL_COUNT)
+        private var topRow = -1
+        private var bottomRow = -1
+        private var ty = 0f
+
+        fun seek(sensorY: Int) {
+            val ny = if (activeArray.height == 1) 0f else
+                (sensorY - activeArray.top).toFloat() / (activeArray.height - 1).toFloat()
+            val mapY = ny.coerceIn(0f, 1f) * (rows - 1)
+            val y0 = floor(mapY).toInt()
+            ty = mapY - y0
+            if (y0 == topRow) return
+            if (y0 == bottomRow) {
+                val t = top; top = bottom; bottom = t
+            } else expand(y0, top)
+            topRow = y0
+            bottomRow = min(y0 + 1, rows - 1)
+            expand(bottomRow, bottom)
+        }
+
+        /** Channel in map order: R, G-even, G-odd, B. */
+        fun at(index: Int, channel: Int): Float {
+            val i = index * CHANNEL_COUNT + channel
+            return top[i] * (1f - ty) + bottom[i] * ty
+        }
+
+        private fun expand(row: Int, out: FloatArray) {
+            for (i in sensorX.indices) {
+                val nx = if (activeArray.width == 1) 0f else
+                    (sensorX[i] - activeArray.left).toFloat() / (activeArray.width - 1).toFloat()
+                val mapX = nx.coerceIn(0f, 1f) * (columns - 1)
+                val x0 = floor(mapX).toInt()
+                val x1 = min(x0 + 1, columns - 1)
+                val tx = mapX - x0
+                for (c in 0 until CHANNEL_COUNT)
+                    out[i * CHANNEL_COUNT + c] = gain(row, x0, c) * (1f - tx) + gain(row, x1, c) * tx
+            }
+        }
+    }
+
     private fun gain(row: Int, column: Int, channel: Int): Float =
         gains[((row * columns + column) * CHANNEL_COUNT) + channel]
 

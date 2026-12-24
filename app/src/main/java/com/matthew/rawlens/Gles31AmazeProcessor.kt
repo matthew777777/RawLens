@@ -93,12 +93,15 @@ class Gles31AmazeProcessor(
         ),
         cameraLinear: Boolean = false,
         luma: RawLumaResidual? = null,
+        hgf: Boolean = false,
+        /** Own estimate of the mosaic's noise (never the DNG profile); picks the HGF weights and feeds the network. */
+        hgfNoise: RawNoiseEstimate? = null,
         consume: (AmazeGpuOutput) -> T
     ): T {
         AmazePipelineContract.validateInput(input)
         return processInput(
             CpuAmazeInput(input), clipPoint, cameraToAcescgColumnMajor, cameraWhiteNormalized,
-            fusedOutputSettings, whiteWindow, cameraLinear, luma, consume
+            fusedOutputSettings, whiteWindow, cameraLinear, luma, hgf, hgfNoise, consume
         )
     }
 
@@ -114,6 +117,9 @@ class Gles31AmazeProcessor(
         ),
         cameraLinear: Boolean = false,
         luma: RawLumaResidual? = null,
+        hgf: Boolean = false,
+        /** Own estimate of the mosaic's noise (never the DNG profile); picks the HGF weights and feeds the network. */
+        hgfNoise: RawNoiseEstimate? = null,
         consume: (AmazeGpuOutput) -> T
     ): T {
         require(input.width >= 4 && input.height >= 4 && input.width % 2 == 0 && input.height % 2 == 0) {
@@ -121,7 +127,7 @@ class Gles31AmazeProcessor(
         }
         return processInput(
             DirectRawAmazeInput(input), clipPoint, cameraToAcescgColumnMajor, cameraWhiteNormalized,
-            fusedOutputSettings, whiteWindow, cameraLinear, luma, consume
+            fusedOutputSettings, whiteWindow, cameraLinear, luma, hgf, hgfNoise, consume
         )
     }
 
@@ -1011,6 +1017,9 @@ class Gles31AmazeProcessor(
         ),
         cameraLinear: Boolean = false,
         luma: RawLumaResidual? = null,
+        hgf: Boolean = false,
+        /** Own estimate of the mosaic's noise (never the DNG profile); picks the HGF weights and feeds the network. */
+        hgfNoise: RawNoiseEstimate? = null,
         consume: (AmazeGpuOutput) -> T
     ): T {
         require(clipPoint.isFinite() && clipPoint > 0f) { "AMaZE clip point must be finite and positive" }
@@ -1065,7 +1074,9 @@ class Gles31AmazeProcessor(
                 session.programs,
                 session.textures,
                 session.uploads,
-                chromaCleanup
+                chromaCleanup,
+                hgf,
+                hgfNoise
             ).use { executor ->
                 val preparedAt = SystemClock.elapsedRealtime()
                 executor.run()
@@ -1089,7 +1100,7 @@ class Gles31AmazeProcessor(
                 val completedAt = SystemClock.elapsedRealtime()
                 Log.i(
                     LOG_TAG,
-                    "AMaZE ${input.width}x${input.height}: prepareCpu=${preparedAt - startedAt}ms " +
+                    "${if ((input as? DirectRawAmazeInput)?.raw?.networkRgb != null) "HGF one-step" else if (hgf) "HGF" else "AMaZE"} ${input.width}x${input.height}: prepareCpu=${preparedAt - startedAt}ms " +
                         "submitCpu=${submittedAt - preparedAt}ms downstream=${completedAt - submittedAt}ms " +
                         "textureHits=${session.textures.hits - hitsBefore} " +
                         "textureMisses=${session.textures.misses - missesBefore} " +
@@ -1177,8 +1188,12 @@ class Gles31AmazeProcessor(
         private val programs: ProgramCache,
         private val texturePool: TexturePool,
         private val uploadBuffers: UploadBuffers,
-        private val chromaCleanup: ChromaCleanup
+        private val chromaCleanup: ChromaCleanup,
+        /** HGF network (tools/demosaic/hgf) instead of the AMaZE passes; same input, final pass and output. */
+        private val hgf: Boolean,
+        hgfNoise: RawNoiseEstimate?
     ) : Closeable {
+        private val networkRaw = (input as? DirectRawAmazeInput)?.raw?.takeIf { it.networkRgb != null }
         private val textures = ArrayList<GlTexture>()
         private val window = AmazePipelineContract.WINDOW
         private val cfaUniform = AmazePipelineContract.cfaUniform(input.pattern)
@@ -1196,6 +1211,9 @@ class Gles31AmazeProcessor(
             val minNeutral = minOf(safe[0], safe[1], safe[2])
             FloatArray(3) { minNeutral / safe[it] }
         }
+
+        /** HGF-U weight set and network noise input, in the balanced units the shaders see. */
+        private val hgfChoice = HgfWeights.choose(hgfNoise, demosaicBalance[1], HgfNoise.level.scale)
 
         // Pre-balancing is a change of camera-space basis D.  Compensate with M*D^-1
         // after demosaic so the final ACEScg transform remains colorimetrically identical.
@@ -1373,11 +1391,14 @@ class Gles31AmazeProcessor(
                 runQuad(input.frame)
                 return
             }
-            prepareTileScratch()
+            if (networkRaw != null) arrayOf(hgfRgb, networkTile, networkLens)
+            else if (hgf) arrayOf(hgfA, hgfB, hgfRgb) else prepareTileScratch()
             val source = inputTexture
             for (tileY in 0 until ceilDiv(input.height, AmazePipelineContract.TILE)) {
                 for (tileX in 0 until ceilDiv(input.width, AmazePipelineContract.TILE)) {
-                    runTile(tileX * AmazePipelineContract.TILE, tileY * AmazePipelineContract.TILE, source)
+                    if (networkRaw != null) runNetworkTile(networkRaw, tileX * AmazePipelineContract.TILE, tileY * AmazePipelineContract.TILE, source)
+                    else if (hgf) runHgfTile(tileX * AmazePipelineContract.TILE, tileY * AmazePipelineContract.TILE, source)
+                    else runTile(tileX * AmazePipelineContract.TILE, tileY * AmazePipelineContract.TILE, source)
                     // One GPU submission per tile. Unflushed, the whole frame (12 tiles x ~20
                     // passes at 12 MP) reaches KGSL as one command at the first fence; on
                     // Adreno 610 that ran >2 s, tripped the GPU fault ("IOCTL_KGSL_GPU_COMMAND
@@ -1429,6 +1450,86 @@ class Gles31AmazeProcessor(
          */
         private fun prepareTileScratch() {
             arrayOf(cfa, grad, slotB, slotC, slotD, half0, half1, nyq2, rbpm, pmrbint)
+        }
+
+        private val hgfA by lazy { texture(HGF_CELLS, HGF_CELLS, GLES30.GL_RGBA16F, HGF_LAYERS + 1) }
+        private val hgfB by lazy { texture(HGF_CELLS, HGF_CELLS, GLES30.GL_RGBA16F, HGF_LAYERS) }
+        private val hgfRgb by lazy { texture(2 * HGF_CELLS, 2 * HGF_CELLS, GLES30.GL_RGBA16F) }
+
+        private val networkTile by lazy {
+            val side = AmazePipelineContract.TILE + 2 * NETWORK_HALO
+            texture(minOf(side, input.width), minOf(side, input.height), GLES30.GL_R32UI)
+        }
+        private val networkLens by lazy {
+            val model = networkRaw?.lensShading
+            texture(model?.columns ?: 1, model?.rows ?: 1, GLES30.GL_RGBA32F).also {
+                it.uploadRgba32f(model?.gains ?: floatArrayOf(1f, 1f, 1f, 1f), uploadBuffers)
+            }
+        }
+
+        /** One tile of the RGB the network already made (one-step HGF-U): upload, lens shading, highlights, final pass. */
+        private fun runNetworkTile(raw: GpuRawAmazeInput, originX: Int, originY: Int, source: GlTexture) {
+            val tileWidth = minOf(AmazePipelineContract.TILE, input.width - originX)
+            val tileHeight = minOf(AmazePipelineContract.TILE, input.height - originY)
+            // The window slides inwards at the right and bottom edge, so the upload always fills the texture.
+            val left = (originX - NETWORK_HALO).coerceIn(0, input.width - networkTile.width)
+            val top = (originY - NETWORK_HALO).coerceIn(0, input.height - networkTile.height)
+            networkTile.uploadR32ui(requireNotNull(raw.networkRgb), raw.layout.width, raw.crop.left + left, raw.crop.top + top)
+            val model = raw.lensShading
+            val active = model?.activeArray ?: IntRectSnapshot(0, 0, 1, 1)
+            BoundProgram(programs.get("raw/network_rgb.glsl")).apply {
+                unsignedSampler("u_rgb", networkTile)
+                sampler("u_cfa", source)
+                sampler("u_lens", networkLens)
+                ivec2("u_size", input.width, input.height)
+                ivec2("u_window", tileWidth + 2 * NETWORK_HALO, tileHeight + 2 * NETWORK_HALO)
+                ivec2("u_origin", originX - NETWORK_HALO, originY - NETWORK_HALO)
+                ivec2("u_upload", left, top)
+                ivec2("u_sensor_origin", raw.sensorCropLeft, raw.sensorCropTop)
+                ivec4("u_fc", cfaUniform)
+                ivec2("u_lens_size", model?.columns ?: 1, model?.rows ?: 1)
+                ivec4("u_active", intArrayOf(active.left, active.top, active.right, active.bottom))
+                integer("u_apply_lens", if (model != null && !model.alreadyApplied) 1 else 0)
+                integer("u_rebuilt", if (raw.opposedBalance != null) 1 else 0)
+                vec3("u_balance", demosaicBalance)
+                image(0, hgfRgb, GLES30.GL_RGBA16F)
+                dispatch(tileWidth + 2 * NETWORK_HALO, tileHeight + 2 * NETWORK_HALO)
+            }
+            runFinal(originX, originY, tileWidth, tileHeight, NETWORK_HALO, NETWORK_HALO)
+        }
+
+        /**
+         * One tile through the HGF network: RAW -> head -> blocks (A/B ping-pong) -> RGB window ->
+         * the shared final pass. Cells must start on red, so the window moves by the CFA phase.
+         */
+        private fun runHgfTile(originX: Int, originY: Int, source: GlTexture) {
+            val tileWidth = minOf(AmazePipelineContract.TILE, input.width - originX)
+            val tileHeight = minOf(AmazePipelineContract.TILE, input.height - originY)
+            val red = cfaUniform.indexOf(0)
+            val innerX = HGF_HALO - (red and 1)
+            val innerY = HGF_HALO - (red shr 1)
+            val cellsX = ceilDiv(tileWidth + 2 * HGF_HALO, 2)
+            val cellsY = ceilDiv(tileHeight + 2 * HGF_HALO, 2)
+            fun hgfPass(name: String, output: GlTexture, block: BoundProgram.() -> Unit) = timed("${hgfChoice.assetDir}/$name.glsl") {
+                BoundProgram(programs.get("${hgfChoice.assetDir}/$name.glsl")).apply {
+                    ivec2("u_size", cellsX, cellsY)
+                    block()
+                    image(0, output, GLES30.GL_RGBA16F)
+                    dispatch(cellsX, cellsY)
+                }
+            }
+            hgfPass("head", hgfA) {
+                sampler("u_raw", source)
+                ivec2("u_raw_size", input.width, input.height)
+                ivec2("u_origin", originX - innerX, originY - innerY)
+                vec3("u_balance", demosaicBalance)
+                noise(hgfChoice.noise)
+            }
+            repeat(HGF_BLOCKS) { k ->
+                hgfPass("block$k", if (k % 2 == 0) hgfB else hgfA) { sampler("u_src", if (k % 2 == 0) hgfA else hgfB) }
+            }
+            hgfPass("tail", hgfRgb) { sampler("u_src", hgfA); noise(hgfChoice.noise) }
+            runFinal(originX, originY, tileWidth, tileHeight, innerX, innerY)
         }
 
         private fun runTile(originX: Int, originY: Int, source: GlTexture) {
@@ -1499,9 +1600,15 @@ class Gles31AmazeProcessor(
                 sampler("u_gd3", greenD3); image(0, dgrb01, vecFormat)
                 dispatch(window, window)
             }
+            runFinal(originX, originY, tileWidth, tileHeight,
+                AmazePipelineContract.PAD + AmazePipelineContract.BORDER, AmazePipelineContract.PAD + AmazePipelineContract.BORDER)
+        }
+
+        /** Cleanup, highlight blend, colour and (fused) display output; HGF feeds it finished RGB. */
+        private fun runFinal(originX: Int, originY: Int, tileWidth: Int, tileHeight: Int, innerX: Int, innerY: Int) {
             val finalAsset = if (fusedSettings == null) "amaze/final.glsl" else "amaze/final_display.glsl"
-            val finalProgram = BoundProgram(programs.get(finalAsset)).apply {
-                ivec4("u_fc", cfaUniform)
+            val finalProgram = BoundProgram(programs.get(finalAsset, fusedSettings?.toneMapper, rgbInput = hgf || networkRaw != null)).apply {
+                if (!hgf && networkRaw == null) ivec4("u_fc", cfaUniform)
                 mat3("u_camera_to_acescg", demosaicCameraToAcescg)
                 vec3("u_camera_white_normalized", demosaicCameraWhiteNormalized)
                 vec2("u_white_window", whiteWindow)
@@ -1514,14 +1621,10 @@ class Gles31AmazeProcessor(
                     "u_demosaic_unbalance",
                     FloatArray(3) { 1f / demosaicBalance[it].coerceAtLeast(1e-6f) }
                 )
-                ivec2(
-                    "u_inner",
-                    AmazePipelineContract.PAD + AmazePipelineContract.BORDER,
-                    AmazePipelineContract.PAD + AmazePipelineContract.BORDER
-                )
+                ivec2("u_inner", innerX, innerY)
                 ivec2("u_outsize", tileWidth, tileHeight)
                 ivec2("u_outoff", originX, originY)
-                sampler("u_chroma", dgrb01); sampler("u_hvwt", hvwt3)
+                if (hgf || networkRaw != null) sampler("u_chroma", hgfRgb) else { sampler("u_chroma", dgrb01); sampler("u_hvwt", hvwt3) }
                 sampler("u_luma", lumaTexture); sampler("u_lens", lumaLens)
                 lumaUniforms.bind(id)
             }
@@ -1561,7 +1664,16 @@ class Gles31AmazeProcessor(
                 finalProgram.image(0, requireNotNull(encodedOutput), GLES30.GL_RGBA8)
                 gainmapOutput?.let { finalProgram.image(1, it, GLES30.GL_RGBA8) }
             }
-            finalProgram.dispatch(tileWidth, tileHeight)
+            timed(finalAsset) { finalProgram.dispatch(tileWidth, tileHeight) }
+        }
+
+        private inline fun timed(asset: String, block: () -> Unit) {
+            if (!AmazeProfiler.enabled) return block()
+            GLES31.glFinish()
+            val t0 = System.nanoTime()
+            block()
+            GLES31.glFinish()
+            AmazeProfiler.add(asset, (System.nanoTime() - t0) / 1e6)
         }
 
         private inline fun pass(
@@ -1583,15 +1695,7 @@ class Gles31AmazeProcessor(
                     AmazePipelineContract.balancedClipPoint(clipPoint, demosaicBalance)
                 )
             }
-            if (AmazeProfiler.enabled) {
-                GLES31.glFinish()
-                val t0 = System.nanoTime()
-                bound.block()
-                GLES31.glFinish()
-                AmazeProfiler.add(asset, (System.nanoTime() - t0) / 1e6)
-            } else {
-                bound.block()
-            }
+            timed(asset) { bound.block() }
         }
 
         private fun scalar() = texture(window, window, GLES30.GL_R32F)
@@ -1601,8 +1705,8 @@ class Gles31AmazeProcessor(
         private fun vector() = texture(window, window, vecFormat)
         private fun halfScalar() = texture(window / 2, window, GLES30.GL_R32F)
         private fun halfVector() = texture(window / 2, window, vecFormat)
-        private fun texture(width: Int, height: Int, format: Int): GlTexture =
-            texturePool.acquire(width, height, format).also(textures::add)
+        private fun texture(width: Int, height: Int, format: Int, layers: Int = 1): GlTexture =
+            texturePool.acquire(width, height, format, layers).also(textures::add)
 
         private fun releaseTexture(texture: GlTexture) {
             if (textures.remove(texture)) texturePool.release(texture)
@@ -1632,7 +1736,7 @@ class Gles31AmazeProcessor(
             fun unsignedSampler(name: String, texture: GlTexture) = sampler(name, texture)
 
             fun image(unit: Int, texture: GlTexture, format: Int) {
-                GLES31.glBindImageTexture(unit, texture.id, 0, false, 0, GLES31.GL_WRITE_ONLY, format)
+                GLES31.glBindImageTexture(unit, texture.id, 0, texture.layers > 1, 0, GLES31.GL_WRITE_ONLY, format)
             }
 
             fun imageRead(unit: Int, texture: GlTexture, format: Int) {
@@ -1662,6 +1766,11 @@ class Gles31AmazeProcessor(
                 GLES31.glUniform3f(location(name), values[0], values[1], values[2])
             fun vec2(name: String, values: FloatArray) =
                 GLES31.glUniform2f(location(name), values[0], values[1])
+            /** The clean HGF set ignores the noise input (zero weights), and drivers then remove the uniform. */
+            fun noise(values: FloatArray) {
+                val at = GLES31.glGetUniformLocation(id, "u_noise")
+                if (at >= 0) GLES31.glUniform2f(at, values[0], values[1])
+            }
             fun mat3(name: String, columnMajor: FloatArray) =
                 GLES31.glUniformMatrix3fv(location(name), 1, false, columnMajor, 0)
 
@@ -1670,7 +1779,7 @@ class Gles31AmazeProcessor(
                 // settled, so no allocation in this pass can disturb sampler bindings.
                 pendingSamplers.forEachIndexed { unit, (name, texture) ->
                     GLES31.glActiveTexture(GLES31.GL_TEXTURE0 + unit)
-                    GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, texture.id)
+                    GLES31.glBindTexture(texture.target, texture.id)
                     GLES31.glUniform1i(location(name), unit)
                 }
                 toneMode?.let { programs.bindAces2(id, it, toneLook) }
@@ -1685,7 +1794,7 @@ class Gles31AmazeProcessor(
             }
 
             private fun location(name: String): Int = GLES31.glGetUniformLocation(id, name).also {
-                check(it >= 0) { "AMaZE shader uniform '$name' is missing" }
+                check(it >= 0 || PhotoToneMapper.ownsUniform(name)) { "AMaZE shader uniform '$name' is missing" }
             }
         }
 
@@ -1709,13 +1818,17 @@ class Gles31AmazeProcessor(
             )
         }
 
-        fun get(asset: String): Int = programs.getOrPut(asset) {
-            val body = read("shaders/$asset")
+        /** [mapper]: for shaders with the display transform, build only that one. */
+        fun get(asset: String, mapper: PhotoToneMapper? = null, rgbInput: Boolean = false): Int = programs.getOrPut(
+            (if (mapper == null) asset else "$asset@$mapper") + if (rgbInput) "@rgb" else ""
+        ) {
+            val body = (if (rgbInput) "#define RGB_INPUT\n" else "").plus(read("shaders/$asset"))
                 .replace("#import amaze", common)
                 .replace("#import quad", if ("quad/" in asset) read("shaders/quad/common.glsl") else "")
                 .replace("#import agx_output", agxOutputCommon)
                 .replace("#import cleanup", cleanupCommon)
                 .replace("#import luma", lumaCommon)
+                .let { mapper?.specialize(it) ?: it }
             val sized = if (AMAZE_F16 && asset.startsWith("amaze/")) body.replace("rgba32f", "rgba16f") else body
             val source = if (sized.startsWith("#version")) sized else "#version 310 es\n$sized"
             compile(if (slicedDispatch) GpuScheduling.shaderSource(source) else source, asset)
@@ -1764,9 +1877,11 @@ class Gles31AmazeProcessor(
     internal class GlTexture(
         val width: Int,
         val height: Int,
-        val internalFormat: Int
+        val internalFormat: Int,
+        val layers: Int = 1
     ) : Closeable {
-        val byteSize: Long = width.toLong() * height * when (internalFormat) {
+        val target: Int = if (layers > 1) GLES30.GL_TEXTURE_2D_ARRAY else GLES20.GL_TEXTURE_2D
+        val byteSize: Long = width.toLong() * height * layers * when (internalFormat) {
             GLES30.GL_R32F -> 4L
             GLES30.GL_R32UI -> 4L
             GLES30.GL_RGBA16F -> 8L
@@ -1781,12 +1896,13 @@ class Gles31AmazeProcessor(
 
         init {
             check(id != 0) { "Could not allocate AMaZE texture" }
-            GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, id)
-            GLES31.glTexParameteri(GLES31.GL_TEXTURE_2D, GLES31.GL_TEXTURE_MIN_FILTER, GLES31.GL_NEAREST)
-            GLES31.glTexParameteri(GLES31.GL_TEXTURE_2D, GLES31.GL_TEXTURE_MAG_FILTER, GLES31.GL_NEAREST)
-            GLES31.glTexParameteri(GLES31.GL_TEXTURE_2D, GLES31.GL_TEXTURE_WRAP_S, GLES31.GL_CLAMP_TO_EDGE)
-            GLES31.glTexParameteri(GLES31.GL_TEXTURE_2D, GLES31.GL_TEXTURE_WRAP_T, GLES31.GL_CLAMP_TO_EDGE)
-            GLES31.glTexStorage2D(GLES31.GL_TEXTURE_2D, 1, internalFormat, width, height)
+            GLES31.glBindTexture(target, id)
+            GLES31.glTexParameteri(target, GLES31.GL_TEXTURE_MIN_FILTER, GLES31.GL_NEAREST)
+            GLES31.glTexParameteri(target, GLES31.GL_TEXTURE_MAG_FILTER, GLES31.GL_NEAREST)
+            GLES31.glTexParameteri(target, GLES31.GL_TEXTURE_WRAP_S, GLES31.GL_CLAMP_TO_EDGE)
+            GLES31.glTexParameteri(target, GLES31.GL_TEXTURE_WRAP_T, GLES31.GL_CLAMP_TO_EDGE)
+            if (layers > 1) GLES30.glTexStorage3D(target, 1, internalFormat, width, height, layers)
+            else GLES31.glTexStorage2D(target, 1, internalFormat, width, height)
             checkGl("texture allocation")
             MemoryLeakDiagnostics.glTextureAllocated(byteSize)
         }
@@ -1816,6 +1932,23 @@ class Gles31AmazeProcessor(
                 GLES31.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 4)
             }
             checkGl("RGBA16F upload")
+        }
+
+        /** Window of a tight plane of 32-bit words with [stride] words per row. */
+        fun uploadR32ui(source: ByteBuffer, stride: Int, left: Int, top: Int) {
+            require(internalFormat == GLES30.GL_R32UI && left >= 0 && top >= 0 && left + width <= stride)
+            val input = source.duplicate().order(ByteOrder.nativeOrder())
+            input.position((top * stride + left) * 4)
+            require(input.remaining() >= ((height - 1) * stride + width) * 4) { "Network RGB is truncated" }
+            GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, id)
+            GLES31.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, stride)
+            try {
+                GLES31.glTexSubImage2D(GLES31.GL_TEXTURE_2D, 0, 0, 0, width, height,
+                    GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_INT, input)
+            } finally {
+                GLES31.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, 0)
+            }
+            checkGl("network RGB upload")
         }
 
         /** Crop of a half-float plane with [stride] values per row. */
@@ -1892,16 +2025,16 @@ class Gles31AmazeProcessor(
         var misses: Long = 0L
             private set
 
-        fun acquire(width: Int, height: Int, format: Int): GlTexture {
+        fun acquire(width: Int, height: Int, format: Int, layers: Int = 1): GlTexture {
             val index = available.indexOfFirst {
-                it.width == width && it.height == height && it.internalFormat == format
+                it.width == width && it.height == height && it.internalFormat == format && it.layers == layers
             }
             if (index >= 0) {
                 hits++
                 return available.removeAt(index).also { retainedBytes -= it.byteSize }
             }
             misses++
-            return GlTexture(width, height, format)
+            return GlTexture(width, height, format, layers)
         }
 
         fun release(texture: GlTexture) {
@@ -1909,7 +2042,8 @@ class Gles31AmazeProcessor(
                 texture.width == AmazePipelineContract.WINDOW / 2) &&
                 texture.height == AmazePipelineContract.WINDOW &&
                 (texture.internalFormat == GLES30.GL_R32F ||
-                    texture.internalFormat == GLES30.GL_RGBA32F)
+                    texture.internalFormat == GLES30.GL_RGBA32F) ||
+                texture.layers > 1
             if (fixedTileScratch && texture.byteSize <= maxRetainedBytes - retainedBytes) {
                 available += texture
                 retainedBytes += texture.byteSize
@@ -2054,6 +2188,17 @@ internal class RgbLensShading(val model: LensShadingModel, val sensorLeft: Int, 
 
 /** Row segment of shaders/raw/opposed.glsl mode 2 (keep in sync with SEG). */
 private const val OPPOSED_SEGMENT = 512
+
+/**
+ * HGF-U tile window (shaders/hgf and shaders/hgf_noisy, generated by tools/demosaic/hgf/gpu/gen_gles_u.py). Each pass reaches one
+ * 2x2 cell: 9 cells, plus 2 px for the chroma cleanup and 1 px of CFA phase = 21 px of halo needed.
+ */
+private const val HGF_HALO = 24
+private const val HGF_BLOCKS = 8
+private const val NETWORK_HALO = 4  // the final pass reads 2 pixels around the tile
+/** RGBA layers of one feature map; array A carries one more, the packed sqrt mosaic. */
+private const val HGF_LAYERS = 7  // network width 28 / 4
+private val HGF_CELLS = AmazePipelineContract.TILE / 2 + HGF_HALO
 
 /** Vulkan RCD edge limit (VFVK_MAX_EDGE) and tile overlap for [Gles31AmazeProcessor] tiled RCD. */
 private const val RCD_VULKAN_EDGE = 4096

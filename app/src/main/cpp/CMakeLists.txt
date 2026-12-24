@@ -542,6 +542,22 @@ find_program(GLSLC NAMES glslc
 add_subdirectory(capture_sharpening/capture_sharpening)
 target_link_libraries(rawLensSharpen PRIVATE rawr::capture_sharpening)
 
+# HGF-U learned remosaic for Quad / 4x4 block CFAs (tools/demosaic/hgf/gpu/gen_app_u.py writes the shaders).
+file(GLOB HGFU_SHADERS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/hgfu/shaders/*.comp")
+set(HGFU_GENERATED "${CMAKE_CURRENT_BINARY_DIR}/hgfu")
+file(MAKE_DIRECTORY "${HGFU_GENERATED}")
+add_custom_command(OUTPUT "${HGFU_GENERATED}/hgfu_spv.h"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/hgfu/embed_spv.py" "${GLSLC}" "${HGFU_GENERATED}/hgfu_spv.h"
+    DEPENDS ${HGFU_SHADERS} "${CMAKE_CURRENT_SOURCE_DIR}/hgfu/embed_spv.py"
+    VERBATIM)
+add_library(rawLensHgfu STATIC hgfu/hgfu.cpp "${HGFU_GENERATED}/hgfu_spv.h")
+target_compile_features(rawLensHgfu PRIVATE cxx_std_17)
+target_compile_options(rawLensHgfu PRIVATE -O3 -fvisibility=hidden)
+target_include_directories(rawLensHgfu PRIVATE "${HGFU_GENERATED}")
+target_link_libraries(rawLensHgfu PUBLIC vulkan)
+target_link_libraries(rawLensFullSizeRaw PRIVATE rawLensHgfu)
+target_link_libraries(rawLensLapis PRIVATE rawLensHgfu)
+
 # Coherent video MHC green prepass: source -> pinned NDK SPIR-V -> native
 # constant. Building from source cannot silently reuse a stale blob.
 set(MHC_GREEN_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../assets/shaders/vf/vf_mhc_green.comp")
