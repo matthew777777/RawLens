@@ -1559,7 +1559,8 @@ Java_com_matthew_rawlens_VfVulkan_setRecordSessionNative(JNIEnv*, jobject, jbool
     if (record == recordSessionActive) return;
     // Switch roles: drop the outgoing role's buffers, park its device and bring
     // back the other one (null the first time: initNative creates it).
-    if (joinVfCompute(vkGuard)) {
+    const bool joined = joinVfCompute(vkGuard);
+    if (joined) {
         releaseSessionResources(g);
     } else {
         // A wedged viewfinder worker still waits on this device; it stays intact while parked.
@@ -1573,9 +1574,8 @@ Java_com_matthew_rawlens_VfVulkan_setRecordSessionNative(JNIEnv*, jobject, jbool
         // A queue's priority is fixed: after a codec change initNative makes the device again.
         if (joined && g != nullptr && g->arm && g->forGpuEncoder != recordForGpuEncoder) teardownContext();
     }
-    parkedCtx = ctx;
-    LOGI("vf-vk: recorder pipelines ready ahead of the take");
-    return VFVK_OK;
+    // Prewarmed for the other kind of take (with / without a burned-in LUT): this one builds its own.
+    if (record && g != nullptr && g->prewarmedLut != (bakeLut == JNI_TRUE)) releaseSessionResources(g);
 }
 
 extern "C" JNIEXPORT void JNICALL

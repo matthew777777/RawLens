@@ -32,6 +32,8 @@ internal class LiveScopes(
         fun jpegOutputSettings(): JpegOutputSettings
         /** Active VF's stats, or null without a VF. May throw; callers guard. */
         fun vfStats(): RawVfStats?
+        /** Local tone mapping of the picture the VF shows, or null without. May throw; callers guard. */
+        fun ltmLive(): LtmLive? = null
         fun manualFocusSet(): Boolean
         fun touchFocusActive(): Boolean
         fun onRawHistogram(histogram: RgbHistogram)
@@ -145,6 +147,7 @@ internal class LiveScopes(
         // value to 1 first freezes all highlights at scopeCurve(1).
         val scopeEv = if (agxApplied) liveScopeExposureEv() else 0.0
         val lut = if (agxApplied) lutCache.get(host.jpegOutputSettings(), scopeEv) else null
+        val ltm = if (agxApplied) runCatching { host.ltmLive() }.getOrNull() else null
         val physicalResults = if (Build.VERSION.SDK_INT >= 31 && result is TotalCaptureResult) {
             runCatching { result.physicalCameraTotalResults }.getOrNull()
         } else null
@@ -164,11 +167,8 @@ internal class LiveScopes(
         fun scan() {
             val scanStartNs = System.nanoTime()
             guard.run("scope") {
-                if (scopeMode == ScopeMode.WAVEFORM) {
-                    RawWaveformSampler.sample(image, cameraCharacteristics, lut, 0.0, dynamicBlack, dynamicWhite)?.let(host::onRawWaveform)
-                } else {
-                    RawHistogramSampler.sample(image, cameraCharacteristics, lut, 0.0, dynamicBlack, dynamicWhite)?.let(host::onRawHistogram)
-                }
+                ScopeSampler.sample(image, cameraCharacteristics, scopeMode, lut, dynamicBlack, dynamicWhite, ltm)
+                    ?.let(::publish)
             }
             noteScopeSample(now, lutNs, System.nanoTime() - scanStartNs)
         }
@@ -185,6 +185,11 @@ internal class LiveScopes(
         } catch (t: java.util.concurrent.RejectedExecutionException) {
             lease.close(); scanInFlight.set(false)
         }
+    }
+
+    private fun publish(scope: ScopeFrame) {
+        scope.histogram?.let(host::onRawHistogram)
+        scope.waveform?.let(host::onRawWaveform)
     }
 
     private val scanInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -246,9 +251,7 @@ internal class LiveScopes(
     fun publishDevelopedScope(bitmap: Bitmap) {
         if (!histogramEnabled) return
         guard.run("developed-scope") {
-            val scope = DevelopedScopeSampler.sampleBitmap(bitmap) ?: return@run
-            host.onRawHistogram(scope.histogram)
-            host.onRawWaveform(scope.waveform)
+            ScopeSampler.sample(bitmap, mode)?.let(::publish)
         }
     }
 
@@ -272,9 +275,7 @@ internal class LiveScopes(
             )
             try {
                 bitmap.copyPixelsFromBuffer(rgba8)
-                val scope = DevelopedScopeSampler.sampleBitmap(bitmap) ?: return@run
-                host.onRawHistogram(scope.histogram)
-                host.onRawWaveform(scope.waveform)
+                ScopeSampler.sample(bitmap, mode)?.let(::publish)
             } finally {
                 bitmap.recycle()
             }

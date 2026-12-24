@@ -100,23 +100,6 @@ internal fun MainActivity.cycleAeMeteringMode() {
     updateQuickControls()
 }
 
-internal fun MainActivity.toggleQuickControls() {
-    if (quickPanel.visibility == View.VISIBLE) hideQuickControls() else showQuickControls()
-}
-
-internal fun MainActivity.showQuickControls() {
-    hideManualControl()
-    updateQuickControls()
-    quickPanel.alpha = 0f
-    quickPanel.visibility = View.VISIBLE
-    findViewById<View>(R.id.quickButton).isSelected = true
-    positionQuickPanel()
-    quickPanel.animate().alpha(1f).setDuration(160L).start()
-    quickPanel.post { positionQuickPanel(); updateOverlayStack() }
-    armQuickAutoHide()
-}
-
-
 internal fun MainActivity.closeFloatingPanels() {
     hideManualControl()
     hideQuickControls()

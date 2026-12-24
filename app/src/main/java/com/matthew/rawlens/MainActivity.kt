@@ -232,7 +232,6 @@ class MainActivity : Activity() {
     private lateinit var videoDebugOverlay: TextView
     /** Peak-held mic level feeding the stats-box audio line (HUD tick decays it). */
     /** Stereo meter peak hold [L, R] in dBFS. */
-    private val videoAudioPeakDb = floatArrayOf(AudioPcmRecorder.METER_MIN_DB, AudioPcmRecorder.METER_MIN_DB)
 
     private var photoCaptureFeedback: PhotoCaptureFeedback? = null
 
@@ -443,16 +442,15 @@ class MainActivity : Activity() {
         quickPanel = findViewById(R.id.quickSettingsPanel)
         wireQuickTabs()
         quickPanel.setOnScrollChangeListener { _, _, _, _, _ ->
-            if (quickPanel.visibility == View.VISIBLE) armQuickAutoHide()
+            if (quickPanelOpen) armQuickAutoHide()
+        }
+        quickPanel.addOnLayoutChangeListener { _, _, t, _, b, _, ot, _, ob ->
+            if (b - t != ob - ot) updateOverlayStack()
         }
         for (id in intArrayOf(R.id.gridQuick, R.id.histogramQuick, R.id.aeMeteringQuick,
             R.id.timerQuick, R.id.releaseQuick, R.id.lightQuick, R.id.monoQuick, R.id.frameQuick,
             R.id.dLightingQuick, R.id.formatQuick)) {
             findViewById<QuickControlTileView>(id).showsChoice = true
-        }
-        quickPanel.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            positionQuickPanel()
-            updateOverlayStack()
         }
         gridQuick = findViewById(R.id.gridQuick)
         histogramQuick = findViewById(R.id.histogramQuick)
@@ -1722,6 +1720,10 @@ class MainActivity : Activity() {
         // Reserve real screen space for controls.  The preview and its overlays are measured
         // only in the remaining viewport, so neither the image nor the thirds grid continues
         // behind ISO/shutter controls.
+        if (fitBottomChromeWidth(panel, root.width)) {
+            // New sizes need a measure pass before the height below means anything.
+            panel.post { if (!isFinishing && !isDestroyed) positionViewfinderOverlays() }
+        }
         // minimumHeight includes the previous layout's spare space. Derive the
         // intrinsic vertical stack instead, so resizing can shrink the island too.
         var contentHeight = panel.paddingTop + panel.paddingBottom
@@ -2764,7 +2766,7 @@ class MainActivity : Activity() {
     private fun doStartEncodedVideo(withAudio: Boolean) {
         // First use after an install or of a new setting: the GPU programs are still compiling. The tap is kept
         // and the take starts by itself, instead of freezing the app for those seconds.
-        if (RecordPipelinePrewarm.start(applicationContext)) {
+        if (RecordPipelinePrewarm.start(applicationContext, recordPipelineTake())) {
             setStatus("PREPARING VIDEO… (ONCE)")
             RecordPipelinePrewarm.whenReady {
                 if (isVideoMode && encodedVideoEnabled && activityResumed && !videoRecording &&
@@ -2835,6 +2837,7 @@ class MainActivity : Activity() {
         val recorder = EncodedVideoRecorder(manager, cameraId, applicationContext, lapisRecordingLease, liveSession).apply {
             captureGps = currentGpsLocation()
             audioEnabled = withAudio
+            uncompressedAudio = lensPreferences().getBoolean(KEY_VIDEO_AUDIO_PCM, false)
             // Gyro + row-timing sidecar only when a stabilized copy is wanted.
             // No stabilized copy of CineForm takes: Android has no CFHD decoder to warp from.
             stabLiveRequested = stabOutputMode() == StabOutputMode.LIVE
@@ -5339,6 +5342,8 @@ class MainActivity : Activity() {
         const val BINNING_RGB = "rgb"
         const val BINNING_CFA = "cfa"
         const val KEY_VIDEO_AUDIO = "video_audio"
+        /** Encoded video: uncompressed PCM16 audio instead of AAC (default off). */
+        const val KEY_VIDEO_AUDIO_PCM = "video_audio_pcm"
         const val KEY_VIDEO_STAB_OUTPUT = "video_stab_output"
         const val KEY_VIDEO_DEMOSAIC = "video_demosaic"
         const val KEY_VIDEO_CODEC = "video_codec"

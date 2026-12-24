@@ -92,7 +92,7 @@ class EncodedVideoUiTest {
             var hudVisible = false
             var recBadge = ""
             instrumentation.runOnMainSync {
-                hudVisible = view(R.id.videoDebugOverlay).visibility == View.VISIBLE
+                hudVisible = view(R.id.videoHud).visibility == View.VISIBLE
                 recBadge = (activity.findViewById<TextView>(R.id.rawBadge)).text.toString()
             }
             assertTrue("Video HUD never appeared", hudVisible)

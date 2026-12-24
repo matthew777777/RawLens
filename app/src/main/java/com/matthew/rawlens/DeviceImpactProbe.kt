@@ -311,7 +311,8 @@ object DeviceImpactProbe {
             } catch (_: InterruptedException) {
                 return@Thread
             }
-            runCatching { auditOffThread("bg-late", extra, alreadyOffThread = true) }
+            // Back in the foreground: [extra] describes the paused app and would read as "camera=closed".
+            if (!foreground) runCatching { auditOffThread("bg-late", extra, alreadyOffThread = true) }
         }, "rawlens-perf-audit").apply { isDaemon = true; start() }
     }
 

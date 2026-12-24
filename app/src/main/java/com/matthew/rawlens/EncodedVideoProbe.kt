@@ -39,6 +39,9 @@ object EncodedVideoProbe {
         val colorStandard: Int = MediaFormat.COLOR_STANDARD_BT709,
         val colorTransfer: Int = MediaFormat.COLOR_TRANSFER_SDR_VIDEO,
         val colorRange: Int = MediaFormat.COLOR_RANGE_LIMITED,
+        // HEVC: CBR, 1 s GOP. APV (intra-only): VBR, interval 0 (rawr 17U fork).
+        val bitrateMode: Int = MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR,
+        val iFrameIntervalS: Float = I_FRAME_INTERVAL_S.toFloat(),
     )
 
     data class EncoderCandidate(
@@ -150,16 +153,13 @@ object EncodedVideoProbe {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat)
             setInteger(MediaFormat.KEY_BIT_RATE, t.bitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE, t.fps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, I_FRAME_INTERVAL_S)
+            setFloat(MediaFormat.KEY_I_FRAME_INTERVAL, t.iFrameIntervalS)
             setInteger(MediaFormat.KEY_PROFILE, t.profile)
             // CBR: stable encode ms + steady file growth (VBR's quality
             // hunting shows up as jumpy per-frame cost). GOP is 1s = 30
             // frames at the record rate.
             if (Build.VERSION.SDK_INT >= 21) {
-                setInteger(
-                    MediaFormat.KEY_BITRATE_MODE,
-                    MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
-                )
+                setInteger(MediaFormat.KEY_BITRATE_MODE, t.bitrateMode)
             }
             if (Build.VERSION.SDK_INT >= 29) {
                 setInteger(MediaFormat.KEY_COLOR_STANDARD, t.colorStandard)

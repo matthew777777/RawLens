@@ -372,6 +372,9 @@ struct Context {
     bool hasF16Math = false;
     bool hasExtendedStorageFormats = false;
     VkPipelineCache pipelineCache = VK_NULL_HANDLE;
+    bool arm = false;
+    bool prewarmedLut = false;   // the ready-made record pipelines are the burned-in LUT ones
+    bool forGpuEncoder = false;  // recorder device made for a take our GPU encoder codes
     std::string pipelineCachePath;  // empty = in-memory cache only
     std::map<AHardwareBuffer*, ImportedBuffer> inputs;
     std::vector<AHardwareBuffer*> inputOrder;

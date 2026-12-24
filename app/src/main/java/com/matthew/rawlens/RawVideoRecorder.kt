@@ -255,6 +255,11 @@ internal class RawVideoRecorder(
     var videoMeteredIso: Int = 100
     var videoMeteredShutterNanos: Long = 10_000_000L
     var videoMeteredFocus: Float? = null
+    /** Exposure of the newest frame, for the on-screen readout only; 0 until a result arrives. */
+    @Volatile var liveIso = 0
+        private set
+    @Volatile var liveShutterNanos = 0L
+        private set
 
     fun configureVideoManual(
         snapshot: VideoManualSnapshot,
@@ -480,7 +485,9 @@ internal class RawVideoRecorder(
         MemoryLeakDiagnostics.sampleAsync("rawvideo-start")
         check(device == null) { "Already started" }
         lapisLease?.spec?.let { fps=it.recordingFps(fps) }
-        require(fps in listOf(24,30,48,50,60)) { "Unsupported recording frame rate: $fps" }
+        // 120 only on the Lapis root high-speed mode (video120); every other route stays <= 60.
+        val allowed = if (lapisLease?.spec?.video == true) listOf(24,30,48,50,60,120) else listOf(24,30,48,50,60)
+        require(fps in allowed) { "Unsupported recording frame rate: $fps" }
         require(CrawWriter.available) { "craw native library unavailable" }
         val reserve = storageReserveBytes
         val free = directOutput?.freeBytes() ?: freeBytes(requireNotNull(output))
@@ -869,11 +876,14 @@ internal class RawVideoRecorder(
                 Thread({ workerLoop(index) }, "RawVideoEncode-$index").apply { start() }
             }
             val charsAtStart = chars
-            val req = device!!.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+            tapFocus.reset()
+            val startDevice = device!!
+            fun recordRequest() = startDevice.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
                 addTarget(r.surface)
                 sensorPreview?.surface?.let { addTarget(it) }
                 applyVideoManualToRequest(this, charsAtStart)
-            }.build()
+            }
+            val req = recordRequest().build()
             val afTrace = AfTrace(TAG, "RAW Video")
             val callback = object : CameraCaptureSession.CaptureCallback() {
                 private val diagnostics = CameraResultDiagnostics(cameraId, "raw-video")
@@ -883,6 +893,8 @@ internal class RawVideoRecorder(
                     afTrace.onResult(result)
                     val frameResult = videoRoute.frameResult(result)
                     val ts = frameResult.get(CaptureResult.SENSOR_TIMESTAMP) ?: return
+                    LapisRootSession.realIso(videoRoute.characteristics, frameResult.get(CaptureResult.SENSOR_SENSITIVITY))?.let { liveIso = it }
+                    frameResult.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { liveShutterNanos = it }
                     sensorFrameNs = frameResult.get(CaptureResult.SENSOR_FRAME_DURATION) ?: 0L
                     synchronized(resultLock) {
                         captureResults[ts] = frameResult
@@ -893,6 +905,7 @@ internal class RawVideoRecorder(
             }
             repeatingCallback = callback
             session!!.setRepeatingRequest(req, callback, handler)
+            sendTapTriggers(session!!, req, tapped = false, handler, ::recordRequest)
         } catch (e: Exception) {
             abortPipelineThreads()
             teardown()
@@ -1139,7 +1152,7 @@ internal class RawVideoRecorder(
         refreshVideoRequest()
     }
 
-    private fun refreshVideoRequest() {
+    private fun refreshVideoRequest(tapped: Boolean = false) {
         val handler = camHandler ?: return
         val dev = device ?: return
         val sess = session ?: return
@@ -1155,12 +1168,14 @@ internal class RawVideoRecorder(
         }
         handler.post {
             try {
-                val req = dev.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+                fun recordRequest() = dev.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
                     addTarget(surf)
                     sensorPreview?.surface?.let { addTarget(it) }
                     applyVideoManualToRequest(this, chars)
-                }.build()
+                }
+                val req = recordRequest().build()
                 sess.setRepeatingRequest(req, repeatingCallback, handler)
+                sendTapTriggers(sess, req, tapped, handler, ::recordRequest)
             } catch (e: Exception) {
                 Log.w(TAG, "video manual refresh failed: ${e.message}")
             }
@@ -1193,7 +1208,44 @@ internal class RawVideoRecorder(
             streamMinFrameDurationNanos = if(lapisLease?.spec?.video==true || exactAdvertised) 1_000_000_000L/fps else runCatching { chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
                 ?.getOutputMinFrameDuration(android.graphics.ImageFormat.RAW_SENSOR, frameSize) }.getOrNull() ?: 0L,
         )
+        tapFocus.applyRegions(builder, videoRoute, openedCharacteristics)
         lapisLease?.spec?.applyRequest(builder,fps)
+    }
+
+    /** Tap-to-focus while rolling; see [VideoTapFocus]. */
+    private val tapFocus = VideoTapFocus(TAG)
+
+    /** The opened (logical on composite routes) device: region coordinates for the request. */
+    private val openedCharacteristics: CameraCharacteristics? by lazy {
+        runCatching { cameraManager.getCameraCharacteristics(videoRoute.openCameraId) }.getOrNull()
+    }
+
+    /**
+     * Tap in the recording preview box (0..1 each axis): AF (and AE, unless exposure is locked
+     * or manual) follow that point for the rest of the take. The monitor shows the whole RAW
+     * frame (crops are encoder-side), so no gate applies.
+     */
+    fun focusAt(viewX: Float, viewY: Float) {
+        val c = try { vfChars ?: videoRoute.characteristics } catch (_: Exception) { return }
+        tapFocus.setTap(viewX, viewY, c)
+        refreshVideoRequest(tapped = true)
+    }
+
+    /** Back to full-frame AF/AE for the rest of the take. */
+    fun clearFocusPoint() {
+        if (tapFocus.point == null) return
+        tapFocus.clear()
+        refreshVideoRequest(tapped = true)
+    }
+
+    private fun sendTapTriggers(sess: CameraCaptureSession, req: CaptureRequest, tapped: Boolean,
+                                handler: Handler, oneShot: () -> CaptureRequest.Builder) {
+        val triggers = tapFocus.triggersFor(req.get(CaptureRequest.CONTROL_AF_MODE), tapped)
+        try {
+            tapFocus.send(sess, triggers, videoRoute, openedCharacteristics, repeatingCallback, handler, oneShot)
+        } catch (e: Exception) {
+            Log.w(TAG, "video AF trigger failed: ${e.message}")
+        }
     }
 
     fun snapshot(): VideoStats = VideoStats(
@@ -1352,7 +1404,7 @@ internal class RawVideoRecorder(
                     }
                 }
                 val baseFrameJson =
-                    CrawMetadata.frame(task.frameJson, result, timeOriginNs) {
+                    CrawMetadata.frame(task.frameJson, result, timeOriginNs, videoRoute.characteristics) {
                         val chars = videoRoute.characteristics
                         val cfa = chars.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
                         val black = chars.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)
