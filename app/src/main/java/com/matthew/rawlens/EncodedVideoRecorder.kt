@@ -1729,13 +1729,16 @@ class EncodedVideoRecorder internal constructor(
                 device = openCamera(handler)
                 session = createSession(handler)
             }
-            val req = device!!.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+            tapFocus.reset()
+            val startDevice = device!!
+            fun recordRequest() = startDevice.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
                 addTarget(r.surface)
                 sensorPreview?.surface?.let { addTarget(it) }
                 // Sensor exposure/WB/focus tiles + lock-on-record switches;
                 // shading map is applied inside the helper.
                 applyVideoManualToRequest(this, c)
-            }.build()
+            }
+            val req = recordRequest().build()
             EncodedVideoBreadcrumb.mark(appContext, "session-repeating")
             val afTrace = AfTrace(TAG, "Encoded Video")
             val callback = object : CameraCaptureSession.CaptureCallback() {
@@ -1764,6 +1767,7 @@ class EncodedVideoRecorder internal constructor(
             }
             repeatingCallback = callback
             session!!.setRepeatingRequest(req, callback, handler)
+            sendTapTriggers(session!!, req, tapped = false, handler, ::recordRequest)
         } catch (e: Exception) {
             teardown()
             throw e
@@ -1901,7 +1905,7 @@ class EncodedVideoRecorder internal constructor(
         refreshVideoRequest()
     }
 
-    private fun refreshVideoRequest() {
+    private fun refreshVideoRequest(tapped: Boolean = false) {
         val handler = camHandler ?: return
         val dev = device ?: return
         val sess = session ?: return
@@ -1917,12 +1921,14 @@ class EncodedVideoRecorder internal constructor(
         }
         handler.post {
             try {
-                val req = dev.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+                fun recordRequest() = dev.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
                     addTarget(surf)
                     sensorPreview?.surface?.let { addTarget(it) }
                     applyVideoManualToRequest(this, c)
-                }.build()
+                }
+                val req = recordRequest().build()
                 sess.setRepeatingRequest(req, repeatingCallback, handler)
+                sendTapTriggers(sess, req, tapped, handler, ::recordRequest)
             } catch (e: Exception) {
                 Log.w(TAG, "video manual refresh failed: ${e.message}")
             }
@@ -1971,6 +1977,7 @@ class EncodedVideoRecorder internal constructor(
         } catch (_: IllegalArgumentException) {
             Log.w(TAG, "lens-shading map request rejected; take runs unshaded")
         }
+        tapFocus.applyRegions(builder, videoRoute, openedCharacteristics)
         // Last: DCG14 owns AE/fps/HDR keys and overrides manual exposure.
         lapisLease?.spec?.applyRequest(builder,fps)
     }

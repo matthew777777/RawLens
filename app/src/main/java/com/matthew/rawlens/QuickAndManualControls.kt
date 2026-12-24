@@ -438,8 +438,7 @@ internal fun MainActivity.refreshVideoChip(control: ManualControl) {
             controlText("S", formatShutter(range.current))
         ManualControl.WHITE_BALANCE -> wbControl.text =
             controlText("WB", if (range.automatic) "Auto" else "${range.current} K")
-        ManualControl.FOCUS_DISTANCE -> focusControl.text =
-            controlText("AF", if (range.automatic) "AF" else formatFocusDistance(range.current))
+        ManualControl.FOCUS_DISTANCE -> refreshFocusReadout()
         ManualControl.EXPOSURE_COMPENSATION -> {
             val isManualExposure = runCatching {
                 (videoRecorder?.videoManual ?: encodedVideoRecorder?.videoManual)?.let {
@@ -630,6 +629,27 @@ internal fun MainActivity.formatManualValue(control: ManualControl, value: Long)
         val stops = if (videoRecording) videoEvStops(value) else controller.exposureCompensationStops(value)
         if (stops != null) String.format(Locale.US, "%+.1f EV", stops) else "Step $value"
     }
+}
+
+/** Focus cell: "MF" with the set distance, or "AF" with the distance the lens reports now. */
+internal fun MainActivity.refreshFocusReadout() {
+    val c = controllerIfReady ?: return
+    val range = manualRangeFor(ManualControl.FOCUS_DISTANCE)
+    // During a take the recorder owns the camera and the preview's last distance is stale.
+    val live = !videoRecording && c.snapshotVideoMeteredFocus() != null
+    val (label, value) = focusReadout(range, c.isFixedFocus(), live) { formatFocusDistance(it) }
+    focusControl.setTextIfChanged(controlText(label, value))
+}
+
+/** Label and value of the focus cell; a lens that reports no distance reads "Auto". */
+internal fun focusReadout(
+    range: ManualControlRange?, fixed: Boolean?, live: Boolean, format: (Long) -> String
+): Pair<String, String> = when {
+    fixed == true -> "AF" to "Fixed"
+    range == null -> "AF" to if (fixed == null) "--" else "Auto"
+    !range.automatic -> "MF" to format(range.current).replace(" ", "")
+    live -> "AF" to format(range.current).replace(" ", "")
+    else -> "AF" to "Auto"
 }
 
 internal fun MainActivity.formatFocusDistance(scaledDiopters: Long): String {

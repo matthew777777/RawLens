@@ -103,8 +103,11 @@ object FacePriority {
             if (active.width <= 0) 0f else ((px - active.left).toFloat() / active.width).coerceIn(0f, 1f)
         fun v(px: Int): Float =
             if (active.height <= 0) 0f else ((px - active.top).toFloat() / active.height).coerceIn(0f, 1f)
-        val p0 = RawPreviewGeometry.viewPoint(u(face.left), v(face.top), rotation, mirrored)
-        val p1 = RawPreviewGeometry.viewPoint(u(face.right), v(face.bottom), rotation, mirrored)
+        // Corrected picture (lens profile warp): the box corners move with the drawn image.
+        fun view(px: Float, py: Float) = VfLensWarp.toCorrected(px, py)
+            .let { (cu, cv) -> RawPreviewGeometry.viewPoint(cu, cv, rotation, mirrored) }
+        val p0 = view(u(face.left), v(face.top))
+        val p1 = view(u(face.right), v(face.bottom))
         return FaceViewBox(
             left = minOf(p0.first, p1.first),
             top = minOf(p0.second, p1.second),

@@ -568,6 +568,7 @@ class MainActivity : Activity() {
                     isoControl.setTextIfChanged(controlText(isoLabel, iso.toString()))
                     shutterControl.setTextIfChanged(controlText(shutterLabel, formatShutter(shutterSpeed)))
                     wbControl.setTextIfChanged(controlText("WB", controller.whiteBalanceLabel()))
+                    refreshFocusReadout()
                     updateAutomaticPanelValue(iso, shutterSpeed, wb)
                 }
             },
@@ -599,7 +600,7 @@ class MainActivity : Activity() {
                     rawStatusGroup.alpha = if (enabled) 1f else 0.6f
                 }
             },
-            { iso, shutterSpeed, wb, focus, ev, _, flash, flashEnabled ->
+            { iso, shutterSpeed, wb, _, ev, _, flash, flashEnabled ->
                 runOnUiThread {
                     // Automatic ISO/shutter/WB are driven by every TotalCaptureResult through
                     // onMetadata above. The initial/static controls publication can arrive after
@@ -609,8 +610,9 @@ class MainActivity : Activity() {
                         shutterControl.text = controlText("S", shutterSpeed)
                     }
                     if (wb != "WB A" && wb != "A") wbControl.text = controlText("WB", wb)
-                    focusControl.text = controlText("AF", focus)
-                    evControl.text = controlText("EV", ev)
+                    refreshFocusReadout()
+                    lastEvText = ev
+                    if (!photoMeterInEvCell()) evControl.text = controlText("EV", ev)
                     flashControl.text = flash
                     flashControl.isEnabled = flashEnabled
                     flashControl.alpha = if (flashEnabled) 1f else 0.4f
@@ -1044,6 +1046,8 @@ class MainActivity : Activity() {
             // on the camera thread and confirms via onMeteringReleased.
             meteringOverlay.clearTargets()
             focusPeakingOverlay.resetTarget()
+            videoRecorder?.clearFocusPoint()
+            encodedVideoRecorder?.clearFocusPoint()
             controller.resetMeteringTargets()
             setStatus("AE/AF RESET")
             hideQuickControls()
@@ -1065,17 +1069,17 @@ class MainActivity : Activity() {
         meteringOverlay.onTapBoth = { x, y ->
             focusPeakingOverlay.setTarget(x, y, meteringOverlay)
             val (bx, by) = warpTapToBox(x, y, viewfinder)
-            controller.setFocusAndMeteringPoint(bx, by)
+            if (!focusRecorderAt(bx, by, viewfinder)) controller.setFocusAndMeteringPoint(bx, by)
         }
         meteringOverlay.onBothDragged = { x, y ->
             focusPeakingOverlay.setTarget(x, y, meteringOverlay)
             val (bx, by) = warpTapToBox(x, y, viewfinder)
-            controller.setFocusAndMeteringPoint(bx, by)
+            if (!focusRecorderAt(bx, by, viewfinder)) controller.setFocusAndMeteringPoint(bx, by)
         }
         meteringOverlay.onAfDragged = { x, y ->
             focusPeakingOverlay.setTarget(x, y, meteringOverlay)
             val (bx, by) = warpTapToBox(x, y, viewfinder)
-            controller.setAfPoint(bx, by)
+            if (!focusRecorderAt(bx, by, viewfinder)) controller.setAfPoint(bx, by)
         }
         // The loupe follows the AF square live; the camera retargets on lift.
         meteringOverlay.onAfDragging = { x, y -> focusPeakingOverlay.setTarget(x, y, meteringOverlay) }
@@ -1086,10 +1090,12 @@ class MainActivity : Activity() {
         meteringOverlay.onAfLockHold = { x, y ->
             focusPeakingOverlay.setTarget(x, y, meteringOverlay)
             val (bx, by) = warpTapToBox(x, y, viewfinder)
-            controller.setFocusAndMeteringHold(bx, by)
+            if (!focusRecorderAt(bx, by, viewfinder)) controller.setFocusAndMeteringHold(bx, by)
         }
         meteringOverlay.onTargetsCleared = {
             focusPeakingOverlay.resetTarget()
+            videoRecorder?.clearFocusPoint()
+            encodedVideoRecorder?.clearFocusPoint()
             controller.resetMeteringTargets()
         }
         meteringOverlay.onOverlayTouched = { closeFloatingPanels() }

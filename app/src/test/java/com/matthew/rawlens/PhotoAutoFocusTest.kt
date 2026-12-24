@@ -69,6 +69,8 @@ class PhotoAutoFocusTest {
             locks += Triple(locked, indefinite, deadlineMs)
         }
         override fun onMeteringReleased() { released++ }
+        var sweepRange: Float? = null
+        override fun tapSweepMaxDiopters() = sweepRange
 
         /** Runs and removes the first pending runnable posted with [delayMs]. */
         fun fire(delayMs: Long) {
@@ -114,6 +116,11 @@ class PhotoAutoFocusTest {
         result(99, focused); result(100, focused, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
         assertTrue(af.scanning)
         result(101, focused)
+        assertTrue(af.completed)
+    }
+    @Test fun resultWithoutAfModeStillCompletesScan() {
+        val run = tap(); af.onStartFrame(run, 100)
+        result(100, focused, mode = null)
         assertTrue(af.completed)
     }
     @Test fun instantLockDoesNotRequireActiveScanOrDelay() {
@@ -394,4 +401,127 @@ class PhotoAutoFocusTest {
         assertTrue(host.delayed.isEmpty())
     }
 
+
+    /** Plays a lens [delay] frames behind the request; [detail] is the sharpness at the tap. */
+    private fun sweepWith(hal: Float, state: Int = focused, delay: Int = 5, detail: (Float) -> Double) {
+        host.sweepRange = 2.5f
+        af.onStartFrame(tap(), 100)
+        af.onResult(100, auto, state, hal)
+        val requests = ArrayDeque(List(delay) { hal })
+        var t = 1L
+        while (af.sweepPoint != null && t < 200) {
+            requests.addLast(host.selectedFocusDistanceDiopters ?: hal)
+            val d = requests.removeFirst()
+            val score = detail(d) * (1 + 0.01 * (t % 3))
+            af.onSweepDistance(t, d)
+            af.onSweepImage(t, TapSharpness(score, score))
+            t++
+        }
+        assertTrue("sweep must end by itself, took $t frames", t < 80)
+    }
+    private fun peak(at: Float): (Float) -> Double = { 1.0 / (0.05 + (it - at) * (it - at)) }
+
+    @Test fun ignoredTapRegionIsCorrectedToTheTappedSubject() {
+        sweepWith(4.74f, detail = peak(0.39f)) // S26 Ultra 3x: HAL on the tape, tap on the buildings
+        assertEquals("FOCUS LOCKED", host.states.last())
+        assertEquals(0.39f, host.selectedFocusDistanceDiopters!!, 0.11f)
+        host.fire(PhotoAutoFocus.LOCK_HOLD_MS)
+        assertNull(host.selectedFocusDistanceDiopters)
+    }
+    @Test fun correctHalFocusBeyondTheManualRangeIsRestoredByTheHal() {
+        sweepWith(4.74f, detail = peak(4.74f))
+        assertNull(host.selectedFocusDistanceDiopters)
+        assertEquals(4, host.triggers.size)
+        assertTrue(af.scanning)
+        af.onStartFrame(host.triggers.last().second, 300)
+        af.onResult(300, auto, focused, 4.74f)
+        assertEquals("FOCUS LOCKED", host.states.last())
+        assertNull(af.sweepPoint)
+    }
+    @Test fun flatSubjectKeepsTheHalDistance() {
+        sweepWith(1.2f) { 1.0 }
+        assertEquals(1.2f, host.selectedFocusDistanceDiopters)
+        assertEquals("FOCUS LOCKED", host.states.last())
+    }
+    @Test fun failedHalScanOnFlatSubjectStaysFailed() {
+        sweepWith(1.2f, missed) { 1.0 }
+        assertNull(host.selectedFocusDistanceDiopters)
+        assertEquals("FOCUS NOT LOCKED", host.states.last())
+    }
+    @Test fun sweepWithoutFramesFallsBackToTheHal() {
+        host.sweepRange = 2.5f
+        af.onStartFrame(tap(), 100); af.onResult(100, auto, focused, 1.2f)
+        host.fire(PhotoAutoFocus.SWEEP_TIMEOUT_MS)
+        assertEquals(1.2f, host.selectedFocusDistanceDiopters)
+        assertEquals("FOCUS LOCKED", host.states.last())
+    }
+    @Test fun manualFocusAndResetStopTheSweep() {
+        host.sweepRange = 2.5f
+        af.onStartFrame(tap(), 100); af.onResult(100, auto, focused, 1.2f)
+        assertTrue(af.sweepPoint != null)
+        af.dropForManualFocus()
+        assertNull(af.sweepPoint)
+        assertTrue(host.delayed.isEmpty())
+    }
+    @Test fun routesWithWorkingRegionsNeverSweep() {
+        af.onStartFrame(tap(), 100); af.onResult(100, auto, focused, 1.2f)
+        assertNull(af.sweepPoint)
+        assertNull(host.selectedFocusDistanceDiopters)
+    }
+    @Test fun sharpnessFollowsDetailNotBrightness() {
+        // Bars 8 px wide, box-blurred over [soft] px.
+        fun edges(gain: Float, soft: Int) = FloatArray(48 * 48) { i ->
+            gain * (0 until soft).map { if ((i % 48 + it) / 8 % 2 == 0) 100f else 200f }.average().toFloat()
+        }
+        val sharp = TapFocusSweep.sharpness(edges(1f, 1), 48, 48)
+        assertEquals(sharp.fine, TapFocusSweep.sharpness(edges(3f, 1), 48, 48).fine, sharp.fine * 1e-3)
+        assertTrue(sharp.fine > TapFocusSweep.sharpness(edges(1f, 7), 48, 48).fine)
+    }
+
+    @Test fun continuousPointTapFocusesOnceThenFollowsTheSpot() {
+        for (locked in listOf(true, false)) {
+            val host = FakeHost()
+            val af = PhotoAutoFocus(host).apply { continuousPoint = true }
+            af.start(1f, 1f, indefinite = false)
+            assertTrue(af.scanning)
+            assertEquals(CameraMetadata.CONTROL_AF_MODE_AUTO, af.requestedMode)
+            assertFalse(af.continuousPointActive)
+            val run = host.triggers.last().second
+            assertEquals(CameraMetadata.CONTROL_AF_TRIGGER_START, host.triggers.last().first)
+            af.onStartFrame(run, 10)
+            af.onResult(11, CameraMetadata.CONTROL_AF_MODE_AUTO, if (locked) CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
+                else CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED)
+            assertFalse(af.active)
+            assertTrue(af.continuousPointActive)
+            assertTrue(host.afRegion != null)
+            assertEquals(CameraMetadata.CONTROL_AF_TRIGGER_CANCEL, host.triggers.last().first)
+            assertTrue(host.delayed.isEmpty()) // no 10 s hold, no stale timeout
+        }
+    }
+
+    @Test fun continuousPointWaitsForARunningStill() {
+        val host = FakeHost()
+        val af = PhotoAutoFocus(host).apply { continuousPoint = true }
+        af.start(1f, 1f, indefinite = false)
+        af.onStartFrame(host.triggers.last().second, 10)
+        host.busy = true
+        val sent = host.triggers.size
+        af.onResult(11, CameraMetadata.CONTROL_AF_MODE_AUTO, CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED)
+        assertEquals(sent, host.triggers.size)
+        assertTrue(af.active)
+        host.busy = false
+        host.delayed.single().also { host.delayed.clear() }.runnable.run()
+        assertTrue(af.continuousPointActive)
+        assertFalse(af.active)
+    }
+
+    @Test fun continuousPointHoldStillLocksOneShot() {
+        val host = FakeHost()
+        val af = PhotoAutoFocus(host).apply { continuousPoint = true }
+        af.start(1f, 1f, indefinite = true)
+        af.onStartFrame(host.triggers.last().second, 10)
+        af.onResult(11, CameraMetadata.CONTROL_AF_MODE_AUTO, CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED)
+        assertTrue(af.holdingIndefinitely)
+        assertFalse(af.continuousPointActive)
+    }
 }
