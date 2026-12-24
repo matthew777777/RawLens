@@ -238,7 +238,7 @@ internal fun MainActivity.showGeneralSettings(p: SettingsPage) {
                 }
             }
         })
-        content.addView(sectionDesc("RAW values before white balance, tone mapping or LOG gain. Spot follows the photo AE target; recording uses centre. Average shows the whole frame's mean EV and estimated clipped area (any RAW channel); recording measures its crop. Sparse sampling can miss tiny clipped highlights. This readout does not change exposure. Zebras mark clipping and the measured noise floor with diagonal stripes, using a learned model when available; without a reliable estimate they mark the black floor. False colour maps −10 to 0 RAW EV. Waiting means no fresh RAW data."))
+        content.addView(sectionDesc("RAW values before white balance, tone mapping or LOG gain. The RAW meter runs in photo manual mode (M) and shows in the METER cell. Spot follows the photo AE target; Average uses the whole frame. Sparse sampling can miss tiny clipped highlights. This readout does not change exposure. Zebras mark clipping and the measured noise floor with diagonal stripes, using a learned model when available; without a reliable estimate they mark the black floor. False colour maps −10 to 0 RAW EV. Waiting means no fresh RAW data."))
         content.addView(sectionTitle("Gestures"))
         content.addView(SettingsSwitch(this).apply {
             text = "Swipe on the viewfinder opens panels"

@@ -129,6 +129,7 @@ internal object DualRawSaver {
                 DualRawDngWriter.write(out, output, width, height, frameMetadata,
                     headroom.toDouble(), orientation, gps, captureTime)
             }
+            DngCaptureMetadata.applyCrop(context, uri, OutputCrop.factor(frameMetadata))
             values.clear(); values.put(MediaStore.Images.Media.IS_PENDING,0)
             check(resolver.update(uri,values,null,null) == 1) { "Could not publish dual RAW DNG" }
         } catch (failure: Throwable) {

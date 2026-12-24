@@ -260,11 +260,15 @@ class RawCameraController(
         return opticalMetric(id).takeIf(LensZoom::isKnown)?.times(36f * sensorZoom)
     }
 
+    /** Equivalent focal length of the open lens, rounded to mm; null where crop mode is not offered. */
+    fun outputCropNativeMm(): Int? = cropNativeMm()?.let { Math.round(it) }?.takeIf { outputCropChoices().isNotEmpty() }
+
     /** Crop-mode focal lengths for the open lens (empty = not offered here). */
     fun outputCropChoices(): List<Int> = cropNativeMm()?.let(OutputCrop::choices).orEmpty()
 
     /** Crop mode of the open lens in mm, 0 = off. */
-    fun outputCropMm(): Int = OutputCrop.savedMm(context, activeSettingsKey()).takeIf { it in outputCropChoices() } ?: 0
+    fun outputCropMm(): Int = OutputCrop.savedMm(context, activeSettingsKey()).takeIf { mm ->
+        cropNativeMm()?.let { OutputCrop.valid(mm, it) } == true } ?: 0
 
     fun setOutputCropMm(mm: Int) {
         val key = activeSettingsKey() ?: return
@@ -1016,6 +1020,12 @@ class RawCameraController(
     private var photoBusy = false
     /** A [DeviceLensProfiles.Photo.live] still delivered its image. */
     private var livePhotoImage = false
+    /** The live session's still came back binned: the separate photo session takes over once the capture ends. */
+    private var livePhotoBinned = false
+    /** [DeviceLensProfiles.Photo.dropFrames] on their way: their images are dropped. */
+    private var photoLeadPending = 0
+    /** Open lens whose crop pixels are still unknown ([DeviceLensProfiles.Lens.quadCheck]). */
+    private var quadCheck: QuadCrop.Check? = null
     /** Lenses (settings keys) whose live photo session or still failed: separate session for this process. */
     private val livePhotoRefused = mutableSetOf<String>()
     /** The separate photo session replaced the viewfinder's. */
@@ -2036,6 +2046,13 @@ class RawCameraController(
                             // Best effort: verdicts never break streaming.
                         }
                     }
+                }
+                quadCheck?.takeIf { activeFramesRemaining.get() <= 0 && it.due(rawStreamImages) }?.let { check ->
+                    val block = runCatching { SensorModeProbe.blockIn(image) }.getOrDefault(0)
+                    val quad = check.add(block)
+                    Log.i(LOG_TAG, "Crop lens $selectedCameraId pixels: block=$block frame=$rawStreamImages quad=$quad")
+                    if (quad != null) quadCheck = null
+                    if (quad == false) QuadCrop.activeOrder = -1
                 }
                 if (fpsProbeArmed) {
                     if (rawStreamImages == 1) {
@@ -9122,6 +9139,20 @@ class RawCameraController(
     }
 
     /** Request the exact per-frame gain map for both forward RAW and repeating RAW ZSL. */
+    /**
+     * OPPO photos: state SHADING_MODE FAST on every request instead of relying on the template. With the mode
+     * off the HAL may return a flat map, which leaves the corners dark (Find X9 Ultra camera 2 looked too bright
+     * in the centre, tester 2026-12-16). Sent before the lens's own vendor keys, so those still win. In-sensor
+     * crops keep the HAL's choice: a full-sensor map does not fit them.
+     */
+    private fun applyOppoShadingMode(builder: CaptureRequest.Builder) {
+        if (!android.os.Build.MANUFACTURER.equals("OPPO", ignoreCase = true) || QuadCrop.activeOrder >= 0) return
+        val modes = characteristics?.get(CameraCharacteristics.SHADING_AVAILABLE_MODES) ?: return
+        if (CameraMetadata.SHADING_MODE_FAST !in modes) return
+        runCatching { builder.set(CaptureRequest.SHADING_MODE, CameraMetadata.SHADING_MODE_FAST) }
+            .onFailure { Log.w(LOG_TAG, "SHADING_MODE FAST rejected", it) }
+    }
+
     private fun requestLensShadingMap(builder: CaptureRequest.Builder) {
         val shadingModes = characteristics?.get(
             CameraCharacteristics.STATISTICS_INFO_AVAILABLE_LENS_SHADING_MAP_MODES

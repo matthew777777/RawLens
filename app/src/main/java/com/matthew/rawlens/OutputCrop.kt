@@ -17,7 +17,7 @@ import kotlin.math.roundToInt
  */
 internal object OutputCrop {
     /** Equivalent focal lengths offered, in mm (the switcher's width-based equivalent). */
-    val CHOICES = intArrayOf(28, 35, 40, 50, 75)
+    val CHOICES = intArrayOf(28, 35, 40, 50, 75, 90, 105, 135, 200, 300, 400, 600, 800)
     private const val PREFS = "rawlens_output_crop"
 
     /** Saved choice for a lens settings key, 0 = off. */
@@ -31,13 +31,37 @@ internal object OutputCrop {
         }.apply()
     }
 
-    /** Choices longer than the lens itself ([nativeMm]); a few percent tighter does not count. */
+    private const val KEY_FRAME_LINES = "frame_lines"
+
+    /**
+     * Viewfinder style (all lenses): false = Fill (the view is zoomed to the photo), true = frame lines (whole view,
+     * outside the photo dimmed, as on a rangefinder). The saved photo is the same either way.
+     */
+    fun frameLines(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_FRAME_LINES, false)
+
+    fun setFrameLines(context: Context, on: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_FRAME_LINES, on).apply()
+    }
+
+    /** Tightest crop on any lens, as a factor of the lens itself (past it too few pixels are left). */
+    const val MAX_FACTOR = 4f
+
+    /** Longest crop pinch reaches on a [nativeMm] lens, in mm. */
+    fun maxMm(nativeMm: Float): Int = (nativeMm * MAX_FACTOR).toInt()
+
+    /** Any whole-mm crop from just past the lens itself ([choices]' threshold) to [maxMm]; presets are only stops. */
+    fun valid(mm: Int, nativeMm: Float): Boolean =
+        nativeMm.isFinite() && nativeMm > 0f && mm >= nativeMm * 1.08f && mm <= maxMm(nativeMm)
+
+    /** Choices longer than the lens itself ([nativeMm]) up to [maxMm]; a few percent tighter does not count. */
     fun choices(nativeMm: Float): List<Int> =
-        if (!nativeMm.isFinite() || nativeMm <= 0f) emptyList() else CHOICES.filter { it >= nativeMm * 1.08f }
+        if (!nativeMm.isFinite() || nativeMm <= 0f) emptyList()
+        else CHOICES.filter { it >= nativeMm * 1.08f && it <= maxMm(nativeMm) }
 
     /** Crop factor for [mm] on a [nativeMm] lens; 1 = none. */
     fun factorFor(mm: Int, nativeMm: Float): Float =
-        if (mm <= 0 || !nativeMm.isFinite() || nativeMm <= 0f) 1f else (mm / nativeMm).coerceIn(1f, 8f)
+        if (mm <= 0 || !nativeMm.isFinite() || nativeMm <= 0f) 1f else (mm / nativeMm).coerceIn(1f, MAX_FACTOR)
 
     private data class Entry(val cameraId: String, val sinceNs: Long, val factor: Float)
     private val entries = ArrayDeque<Entry>()
@@ -51,7 +75,9 @@ internal object OutputCrop {
     @Synchronized fun factor(cameraId: String?, timestampNs: Long): Float =
         entries.lastOrNull { it.cameraId == cameraId && it.sinceNs <= timestampNs }?.factor ?: 1f
 
-    fun factor(metadata: RawFrameMetadata): Float = factor(metadata.cameraId, metadata.timestampNanos)
+    /** An explicit [RawFrameMetadata.outputCrop] wins over the registry (root and synthesized-metadata paths). */
+    fun factor(metadata: RawFrameMetadata): Float =
+        if (metadata.outputCrop > 0f) metadata.outputCrop else factor(metadata.cameraId, metadata.timestampNanos)
 
     @Synchronized internal fun clearForTest() = entries.clear()
 

@@ -118,7 +118,7 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
                     { encodedVideoCrop().label }, { cycleEncodedVideoCrop() }) { refresh() }
             }
         })
-        content.addView(sectionDesc("HEVC 10-bit MP4 instead of RAW .craw: BT.709, ACES fitted BT.709, S-Log3, or HLG in this tab or the Profile quick tile. Selectable recording crop, live RAW viewfinder; sound follows the Sound toggle."))
+        content.addView(sectionDesc("HEVC 10-bit MP4 instead of RAW .craw: BT.709, ACES fitted BT.709, S-Log3, or HLG in this tab or under LOOK on the video screen. Selectable recording crop, live RAW viewfinder; sound follows the Sound toggle."))
         content.addView(Button(this).apply {
             fun refresh() {
                 text = "Output profile: ${encodedVideoProfile().description}"

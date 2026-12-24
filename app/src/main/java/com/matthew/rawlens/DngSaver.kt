@@ -170,6 +170,10 @@ class DngSaver(private val context: Context) {
                 "${metadata.blackLevels?.toList()?.joinToString(",")} white=${metadata.whiteLevel}); " +
                 "forcing TinyDNG backend for $displayName")
             DngWriterBackend.TINY_DNG
+        } else if (ProfileLensDistortion.forCamera(metadata.cameraId) != null &&
+            backend != DngWriterBackend.TINY_DNG) {
+            // DngCreator writes only Camera2's (zero) distortion; TinyDNG carries the profile warp.
+            DngWriterBackend.TINY_DNG
         } else if (metadata.whiteBalanceFallback && backend != DngWriterBackend.TINY_DNG) {
             // DngCreator copies the HAL's NaN AsShotNeutral (no AWB on this
             // stream); TinyDNG writes the gray-world estimate instead.

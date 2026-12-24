@@ -237,10 +237,9 @@ internal fun MainActivity.refreshLensSwitcher() {
             // it stays readable inside the disc instead of being clipped off.
             val zoom = option.label.substringBefore(" · ")
             val routeId = option.label.substringAfter(" · ", "")
-            text = if (routeId.isEmpty()) zoom else android.text.SpannableString("$zoom\n$routeId").apply {
-                setSpan(android.text.style.RelativeSizeSpan(0.62f), zoom.length + 1, length,
-                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            }
+            text = lensDiscText(zoom, routeId)
+            // Crop mode relabels the selected disc in place (applyLensCropLabel) from these.
+            tag = LensDiscLabel(zoom, routeId, option.selected)
             setLineSpacing(0f, 0.85f)
             setTextColor(getColor(if (option.selected) R.color.accent else R.color.text_secondary))
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, if (option.selected) 13f else 12f)
@@ -267,11 +266,23 @@ internal fun MainActivity.refreshLensSwitcher() {
                     setStatus("STOP TO SWITCH LENS")
                     return@setOnClickListener
                 }
+                // Tapping the lens already in use steps its crop mode (24 -> 28 -> 35 ... -> 24).
+                if (option.selected && !isVideoMode && controllerIfReady?.outputCropNativeMm() != null) {
+                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    cycleOutputCrop()
+                    return@setOnClickListener
+                }
                 performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 hideManualControl()
                 lensPreferences().edit().putString(KEY_LAST_CAMERA_ID, option.cameraId).apply()
                 controller.selectLens(option.cameraId,option.readout)
             }
+        }
+        if (option.selected) button.setOnLongClickListener {
+            if (isVideoMode || controllerIfReady?.outputCropNativeMm() == null) return@setOnLongClickListener false
+            it.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            openCropPicker()
+            true
         }
         lensSwitcher.addView(button, LinearLayout.LayoutParams(discSize, discSize).apply {
             if (index > 0) marginStart = gap
@@ -292,6 +303,58 @@ internal fun MainActivity.refreshLensSwitcher() {
         scroll.post {
             scroll.smoothScrollTo(selected.left + selected.width / 2 - scroll.width / 2, 0)
         }
+    }
+}
+
+internal data class LensDiscLabel(val zoom: String, val routeId: String, val selected: Boolean)
+
+/** Keeps the focal length clear of the disc's rim: at most 80 % of its width. */
+private fun fitLensDiscText(disc: TextView, zoom: String, selected: Boolean, discSize: Int) {
+    disc.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, if (selected) 13f else 12f)
+    val width = disc.paint.measureText(zoom)
+    if (width > discSize * 0.8f)
+        disc.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, disc.textSize * discSize * 0.8f / width)
+}
+
+private fun lensDiscText(zoom: String, routeId: String): CharSequence =
+    if (routeId.isEmpty()) zoom else android.text.SpannableString("$zoom\n$routeId").apply {
+        setSpan(android.text.style.RelativeSizeSpan(0.62f), zoom.length + 1, length,
+            android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
+
+/**
+ * The selected disc's zoom label under crop mode: "24mm" -> "35mm", or for "1x" style labels the zoom times the
+ * crop ("1.5x"). [mm] 0 = no crop (the disc's own label).
+ */
+internal fun croppedLensLabel(zoom: String, mm: Int, nativeMm: Int): String {
+    if (mm <= 0 || nativeMm <= 0) return zoom
+    val m = Regex("""^([0-9]+(?:\.[0-9]+)?)\s*(mm|x|×)$""").find(zoom.trim()) ?: return "${mm}mm"
+    if (m.groupValues[2] == "mm") return "${mm}mm"
+    val value = m.groupValues[1].toFloat() * mm / nativeMm
+    val text = if (kotlin.math.abs(value - Math.round(value)) < 0.05f) "${Math.round(value)}"
+        else String.format(java.util.Locale.US, "%.1f", value)
+    return text + m.groupValues[2]
+}
+
+/** Relabels the selected lens disc for crop mode (in place: no rebuild, so pinching never re-animates it). */
+internal fun MainActivity.applyLensCropLabel() {
+    val lensSwitcher = runCatching { lensSwitcher }.getOrNull() ?: return
+    val c = controllerIfReady
+    val native = if (isVideoMode) null else c?.outputCropNativeMm()
+    val mm = if (native == null) 0 else c?.outputCropMm() ?: 0
+    for (i in 0 until lensSwitcher.childCount) {
+        val disc = lensSwitcher.getChildAt(i) as? TextView ?: continue
+        val label = disc.tag as? LensDiscLabel ?: continue
+        if (!label.selected) continue
+        val zoom = croppedLensLabel(label.zoom, mm, native ?: 0)
+        val text = lensDiscText(zoom, label.routeId)
+        if (text.toString() != disc.text.toString()) {
+            disc.text = text
+            fitLensDiscText(disc, zoom, label.selected, disc.layoutParams.width)
+        }
+        disc.contentDescription = if (mm > 0) "$zoom crop of the ${label.zoom} lens. Tap for the next crop, " +
+            "long-press for all, pinch the viewfinder to zoom." else if (native != null)
+            "${label.zoom} lens in use. Tap to crop to a longer focal length, long-press for all." else disc.contentDescription
     }
 }
 

@@ -136,6 +136,21 @@ internal fun MainActivity.showDngLevelsEditor(cameraId: String, defaults: DngMet
             // black alone keeps white automatic, so merged/deeper outputs
             // keep their own white (16383/65535) instead of a pinned 1023.
             val blackValues = values.take(4)
+            val whiteInput = inputs[4]
+            when {
+                values[4] < DngMetadataOverrides.MIN_WHITE_LEVEL || values[4] > DngMetadataOverrides.MAX_WHITE_LEVEL -> {
+                    whiteInput.error = "White must be ${DngMetadataOverrides.MIN_WHITE_LEVEL.toInt()}–${DngMetadataOverrides.MAX_WHITE_LEVEL.toInt()} (10-bit sensor = 1023)"
+                    return@showDngGroupDialog false
+                }
+                blackValues.any { it < 0.0 } -> {
+                    inputs[blackValues.indexOfFirst { it < 0.0 }].error = "Black must not be negative"
+                    return@showDngGroupDialog false
+                }
+                blackValues.any { values[4] - it < DngMetadataOverrides.MIN_LEVEL_RANGE } -> {
+                    whiteInput.error = "White must be well above every black level"
+                    return@showDngGroupDialog false
+                }
+            }
             val pinBlack = defaults.blackLevels?.let { declared ->
                 declared.size != 4 || declared.indices.any { abs(declared[it] - blackValues[it]) > 1e-6 }
             } ?: true

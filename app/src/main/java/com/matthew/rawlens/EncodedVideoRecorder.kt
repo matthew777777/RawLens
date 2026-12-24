@@ -1975,6 +1975,46 @@ class EncodedVideoRecorder internal constructor(
         lapisLease?.spec?.applyRequest(builder,fps)
     }
 
+    /** Tap-to-focus while rolling; see [VideoTapFocus]. */
+    private val tapFocus = VideoTapFocus(TAG)
+
+    /** The opened (logical on composite routes) device: region coordinates for the request. */
+    private val openedCharacteristics: CameraCharacteristics? by lazy {
+        runCatching { cameraManager.getCameraCharacteristics(videoRoute.openCameraId) }.getOrNull()
+    }
+
+    /**
+     * Tap in the recording preview box (0..1 each axis): AF (and AE, unless exposure is locked
+     * or manual) follow that point for the rest of the take. Camera thread work is posted.
+     */
+    fun focusAt(viewX: Float, viewY: Float) {
+        val c = try { chars ?: videoRoute.characteristics } catch (_: Exception) { return }
+        val raw = rawSize
+        val gate = cropRect?.takeIf { raw != null && raw.width > 0 && raw.height > 0 }?.let {
+            floatArrayOf(it.left.toFloat() / raw!!.width, it.top.toFloat() / raw.height,
+                (it.left + it.width).toFloat() / raw.width, (it.top + it.height).toFloat() / raw.height)
+        }
+        tapFocus.setTap(viewX, viewY, c, gate)
+        refreshVideoRequest(tapped = true)
+    }
+
+    /** Back to full-frame AF/AE for the rest of the take. */
+    fun clearFocusPoint() {
+        if (tapFocus.point == null) return
+        tapFocus.clear()
+        refreshVideoRequest(tapped = true)
+    }
+
+    private fun sendTapTriggers(sess: CameraCaptureSession, req: CaptureRequest, tapped: Boolean,
+                                handler: Handler, oneShot: () -> CaptureRequest.Builder) {
+        val triggers = tapFocus.triggersFor(req.get(CaptureRequest.CONTROL_AF_MODE), tapped)
+        try {
+            tapFocus.send(sess, triggers, videoRoute, openedCharacteristics, repeatingCallback, handler, oneShot)
+        } catch (e: Exception) {
+            Log.w(TAG, "video AF trigger failed: ${e.message}")
+        }
+    }
+
     private fun startAudio() {
         audioRequired = false
         hasAudioStream = false

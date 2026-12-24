@@ -271,12 +271,8 @@ internal class JpegLookSettingsSection(
                 })
             })
             kit.content.addView(kit.sectionDesc(
-                "Border or info card on the saved JPEG / JXL. Plain border is darktable's framing " +
-                    "(size = % of the longer side, every edge). Info strip, Gallery and Postcard add the " +
-                    "phone name, focal length (35 mm equiv.), aperture, shutter and ISO, plus date and " +
-                    "location if on; Text on photo prints them over the picture. Border size auto = a " +
-                    "slim default for the card styles. Framed files are saved upright. The DNG is never " +
-                    "framed. Not applied with Ultra HDR."
+                "Border or info card on the saved JPEG / JXL, never the DNG. Size, dark frame, date " +
+                    "and location are in the Look panel (swipe up > Frame)."
             ))
         }
         kit.content.addView(kit.sectionTitle("Processing"))
