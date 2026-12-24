@@ -14,7 +14,7 @@ nice -n 15 $P -I gen.py $S/train.npz 30000 1 --workers 4 --h 192 --w 256
 # + extra batches of the hard types (append with numpy, see docs):
 #   --kinds sun_glare,indoor_lamp (7000)   --kinds plain_surface (4000)
 nice -n 15 $P -I train.py $S/train.npz $S/val.npz $S/sae.bin        # prints NEW vs OLD per scene type
-$P -I export_kotlin.py $S/sae.bin ../../../app/src/main/java/com/matthew/rawlens/SceneExposureWeights.kt
+$P -I export_kotlin.py $S/sae.bin ../../../app/src/main/java/com/matthew/rawlens/exposure/SceneExposureWeights.kt
 # real DNG test set + Kotlin parity fixture (the fixture must be rebuilt after every retrain)
 nice -n 15 $P -I make_dngs.py $S/dng 60 5 --weights $S/sae.bin \
     --parity ../../../app/src/test/resources/scene-ae/parity.bin

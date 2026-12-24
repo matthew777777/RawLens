@@ -20,7 +20,7 @@ def run(work):
     jars=[jar(cache/'org.jetbrains.kotlin',module,'2.2.21') for module in ['kotlin-compiler-embeddable','kotlin-stdlib','kotlin-script-runtime']]
     jars += [jar(cache/'org.jetbrains.kotlin','kotlin-reflect','1.6.10'),jar(cache/'org.jetbrains.kotlinx','kotlinx-coroutines-core-jvm','1.8.1')]
     jars += [jar(cache/'org.jetbrains','annotations','13.0')]
-    reference=ROOT.parents[2]/'app/src/main/java/com/matthew/rawlens/RcdReference.kt'
+    reference=ROOT.parents[2]/'app/src/main/java/com/matthew/rawlens/demosaic/RcdReference.kt'
     output=work/'photo.jar'
     command=['java','-cp',':'.join(map(str,jars)),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',str(jars[1]),str(reference),str(ROOT/'PhotoComparison.kt'),'-d',str(output)]
     subprocess.run(command,check=True)

@@ -81,7 +81,7 @@ User requested hidden MediaTek DCG/DSG, ISZ, full-resolution and quad-Bayer came
 - Final device check: SELinux **Enforcing**, bootloader locked (`ro.boot.flash.locked=1`), KernelSU module still loaded. No reboot at stop, no camera libraries/configuration patched or mounted over stock files.
 - Temporary diagnostic root workers were stopped. Latest worker PID 23674 is a zombie, not an active root command server. Some earlier exploit victim processes park indefinitely; do not mistake those for a usable shell.
 - Normal RawLens package was not replaced. Only the existing isolated instrumentation package `com.matthew.rawlens.rcdcheck.test` was updated. No activity/UI was used for this camera investigation.
-- One tracked source change remains: `app/src/androidTest/java/com/matthew/rawlens/SensorModeProbeInstrumentedTest.kt`. No commits made.
+- One tracked source change remains: `app/src/androidTest/java/com/matthew/rawlens/probe/SensorModeProbeInstrumentedTest.kt`. No commits made.
 
 ## Durable local evidence
 

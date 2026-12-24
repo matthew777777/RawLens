@@ -14,7 +14,7 @@ Based on Wronski et al. (2019) and its IPOL description (2023), written from the
 
 It replaced the earlier MFSR in the app on 2026-12-23. That engine remains as a desktop tool.
 
-[MFSR v2 and its command line](../tools/merge/mfsrv2/README.md) · [Android integration](../app/src/main/java/com/matthew/rawlens/Mfsrv2Merge.kt) · [Earlier desktop MFSR CLI](../tools/merge/sr-pipeline/README.md)
+[MFSR v2 and its command line](../tools/merge/mfsrv2/README.md) · [Android integration](../app/src/main/java/com/matthew/rawlens/merge/mfsr/Mfsrv2Merge.kt) · [Earlier desktop MFSR CLI](../tools/merge/sr-pipeline/README.md)
 
 ## LK-R Lite v2
 
@@ -22,4 +22,4 @@ Inspired by Lucas–Kanade Reloaded (Lecouat, Ponce and Mairal, ICCV 2021). RawL
 
 A small learned demosaic gives the start image; no other network is used. Every frame is then tested against the current solve and the reference frame, with limits taken from the noise measured in the burst, so moving things are left out while still detail stays. Noise removal works per detail size with the same measured noise. The settings page's **LK-R Lite v2 Lab** and the CLI's `--tune` share one table of strengths.
 
-[Interactive research comparisons](https://matthew777777.github.io/RawLens/) · [LK-R Lite v2 solver and CLI](../tools/merge/lkr-v2/README.md) · [front end shared with LK-R Lite](../tools/merge/lkr-lite/README.md) · [Android integration](../app/src/main/java/com/matthew/rawlens/LkrMerge.kt) · [Original research](https://bruno-31.github.io/lkburst2/index.html)
+[Interactive research comparisons](https://matthew777777.github.io/RawLens/) · [LK-R Lite v2 solver and CLI](../tools/merge/lkr-v2/README.md) · [front end shared with LK-R Lite](../tools/merge/lkr-lite/README.md) · [Android integration](../app/src/main/java/com/matthew/rawlens/merge/lkr/LkrMerge.kt) · [Original research](https://bruno-31.github.io/lkburst2/index.html)

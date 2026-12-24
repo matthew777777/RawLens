@@ -42,8 +42,10 @@ if not classes.exists():
 with tempfile.TemporaryDirectory(prefix='rawlens-preview-bench-') as temp:
     work = Path(temp)
     sources = []
+    baseline_files = subprocess.check_output(
+        ['git', 'ls-tree', '-r', '--name-only', args.baseline, 'app/src/main/java'], cwd=ROOT, text=True).splitlines()
     for name in ('VfLevels', 'BguSample', 'BguSlice'):
-        path = f'app/src/main/java/com/matthew/rawlens/{name}.kt'
+        path = next(p for p in baseline_files if p.endswith(f'/{name}.kt'))
         text = subprocess.check_output(['git', 'show', f'{args.baseline}:{path}'], cwd=ROOT, text=True)
         dest = work / f'{name}Baseline.kt'
         dest.write_text(text.replace(name, name + 'Baseline'))

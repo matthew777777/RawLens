@@ -24,7 +24,7 @@ iPhone 11 DNGs are excluded: darktable's "as shot" fails there (absurd ratios).
     cut -f1 $W/dtwb_ratio.tsv > $W/labelled.txt
     $P extract.py $W/lab.pkl $W/labelled.txt
     $P train.py $W/lab.pkl $W/dtwb_ratio.tsv $W/awb.pt --folds 5 --epochs 40 --exclude iPhone --dump $W/cv.tsv
-    $P export_kotlin.py $W/awb.pt ../../../app/src/main/java/com/matthew/rawlens/AwbNetWeights.kt \
+    $P export_kotlin.py $W/awb.pt ../../../app/src/main/java/com/matthew/rawlens/color/AwbNetWeights.kt \
        ../../../app/src/test/resources/awb-net $W/rawdump/manifest.tsv
 
 ## Benchmark vs the app's posterior (same photos, Kotlin)

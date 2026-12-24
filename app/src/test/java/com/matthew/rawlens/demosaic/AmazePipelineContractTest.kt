@@ -222,7 +222,7 @@ class AmazePipelineContractTest {
         // executor must fold the balance minimum in. Binding the raw
         // clipPoint disables the highlight guards for single-channel
         // clipping (purple highlight halos).
-        val source = File("src/main/java/com/matthew/rawlens/Gles31AmazeProcessor.kt").readText()
+        val source = File("src/main/java/com/matthew/rawlens/demosaic/Gles31AmazeProcessor.kt").readText()
         assertTrue(source.contains("balancedClipPoint(clipPoint, demosaicBalance)"))
     }
 

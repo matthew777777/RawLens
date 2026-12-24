@@ -237,7 +237,7 @@ def from_layout(path):
 def collect():
     seen, where = {}, []
     files = [LAYOUTS / f for f in ("activity_welcome.xml", "activity_main.xml")]
-    files += [SRC / f for f in RULES["files"]]
+    files += [next(SRC.rglob(f)) for f in RULES["files"]]
     for path in files:
         rows = from_layout(path) if path.suffix == ".xml" else from_kotlin(path)
         for line, key in rows:
