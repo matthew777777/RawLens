@@ -1097,6 +1097,7 @@ class MainActivity : Activity() {
             val loc = IntArray(2).also(meteringOverlay::getLocationInWindow)
             previewSwipeAllowedAt(x + loc[0], y + loc[1])
         }
+        lookPanel = LookPanel(this).apply { onAvailabilityChanged() }
         setupWbTintSlider()
         manualSlider.max = SLIDER_STEPS
         manualSlider.onProgressChanged = {
@@ -4882,6 +4883,7 @@ class MainActivity : Activity() {
 
     private fun openPreviewPanel(action: PreviewPanelSwipe.Action) {
         closeFloatingPanels()
+        lookPanel?.close()
         when (action) {
             PreviewPanelSwipe.Action.QUICK_CONTROLS -> showQuickControls()
             PreviewPanelSwipe.Action.SETTINGS ->

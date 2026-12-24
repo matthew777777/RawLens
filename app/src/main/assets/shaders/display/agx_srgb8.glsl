@@ -86,6 +86,12 @@ const highp mat3 REC2020_TO_DISPLAY_P3 = mat3(
     -0.061398582051, -0.010490463088,  1.016776707234
 );
 
+// SIGMOID_FUNCTIONS
+#ifdef RAWLENS_LTM
+// Shared local tone mapping (GlesLtm.APPLY_GLSL): gain in EV from the grid the LTM passes solved.
+// LTM_FUNCTIONS
+#endif
+
 highp vec3 agx_contrast(highp vec3 x) {
     highp vec3 x2 = x * x;
     highp vec3 x4 = x2 * x2;
@@ -113,10 +119,15 @@ highp vec3 agx_base(highp vec3 acescg) {
     highp float minimumEv = -2.473931188 - u_agx_shadow_ev;
     highp float evRange = u_agx_shadow_ev + u_agx_highlight_ev;
     highp vec3 normV = (v - vec3(minimumEv)) / evRange;
-    v = clamp(normV, 0.0, 1.0);
     highp float pivot = u_agx_shadow_ev / evRange;
+    // Shadows / highlights: the log curve bent below / above the pivot (ToneZones.bend).
+    if (TL_ZONES.xy != vec2(0.0))
+        for (int c = 0; c < 3; ++c) normV[c] = pivot + tl_bend((normV[c] - pivot) * evRange) / evRange;
+    v = clamp(normV, 0.0, 1.0);
     highp vec3 contrastV = vec3(pivot) + (v - vec3(pivot)) * u_agx_contrast;
     v = agx_contrast(clamp(contrastV, 0.0, 1.0));
+    // Midtones: power in the look stage, black and white stay.
+    if (TL_ZONES.z != 0.0) v = pow(max(v, vec3(0.0)), vec3(1.0 + TL_ZONES.z));
     if (u_agx_punchy != 0) {
         highp float lookLuma = dot(v, vec3(0.2126, 0.7152, 0.0722));
         v = vec3(lookLuma) + 1.4 * (pow(max(v, vec3(0.0)), vec3(1.35)) - vec3(lookLuma));
@@ -156,8 +167,6 @@ highp vec3 srgb_oetf(highp vec3 linear) {
     highp vec3 hi = 1.055 * pow(linear, vec3(1.0 / 2.4)) - 0.055;
     return mix(hi, lo, low);
 }
-
-// SIGMOID_FUNCTIONS
 
 // sRGB EOTF (decode after the photo cube).
 highp vec3 basic_decode(highp vec3 encoded) {
@@ -240,6 +249,16 @@ void main() {
         sceneSample.rgb = sum * (1.0 / 16.0);
     }
     highp vec3 sceneAcescg = sceneSample.rgb;
+    #ifdef RAWLENS_LTM
+    // Gain-map texels sit at the centre of their 4 x 4 box, pixels at their own centre.
+    highp float ltmEv = ltm_gain(vec2(scenePixel) + (EFFECTIVE_GAINMAP_ONLY != 0 ? vec2(0.0) : vec2(0.5)), sceneAcescg);
+    // HDR renditions keep the shadow lift but not the highlight compression: the SDR base only needs it.
+    highp vec3 ltmHdrAcescg = sceneAcescg * exp2(max(ltmEv, 0.0));
+    sceneAcescg *= exp2(ltmEv);
+    #define LTM_HDR_REC2020 (ACESCG_TO_REC2020_D65 * camera_tone_balance(ltmHdrAcescg))
+    #else
+    #define LTM_HDR_REC2020 balancedRec2020
+    #endif
     ivec2 gainPixel = pixel;
     bool writeGain = EFFECTIVE_WRITE_GAINMAP != 0 && EFFECTIVE_GAINMAP_ONLY != 0;
     highp vec3 balancedAcescg = camera_tone_balance(sceneAcescg);
@@ -262,7 +281,7 @@ void main() {
             ? inverse(REC2020_TO_DISPLAY_P3) : inverse(REC2020_TO_SRGB);
         highp vec3 gradedRec2020 = max(toRec2020 * graded, vec3(0.0));
         highp vec3 hdr = hdr_highlights(
-            gradedRec2020, dot(gradedRec2020, vec3(0.2627, 0.6780, 0.0593)), balancedRec2020);
+            gradedRec2020, dot(gradedRec2020, vec3(0.2627, 0.6780, 0.0593)), LTM_HDR_REC2020);
         encoded = pq_oetf(hdr * vec3(203.0));
     }
     #endif
@@ -298,7 +317,7 @@ void main() {
     // expands the graded base instead of undoing its look.
     if (writeGain) {
         highp vec3 sdrLin = baseLinear;
-        highp vec3 hdrLin = hdr_gainmap_target(sdrLin, balancedRec2020);
+        highp vec3 hdrLin = hdr_gainmap_target(sdrLin, LTM_HDR_REC2020);
         highp float sdrMaxChan = max(sdrLin.x, max(sdrLin.y, sdrLin.z));
         highp float sdrMinChan = min(sdrLin.x, min(sdrLin.y, sdrLin.z));
         highp float sdrSat = (sdrMaxChan - sdrMinChan) / max(sdrMaxChan, 1e-3);

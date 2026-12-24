@@ -29,6 +29,20 @@ class CubeLut private constructor(
         VfVideoGrade.floatToHalfBits(if (i % 4 == 3) 1f else values[i / 4 * 3 + i % 4]).toShort()
     }
 
+    /** This cube at [intensity] baked in (0 = identity), for passes without a mix uniform. */
+    fun withIntensity(intensity: Float): CubeLut {
+        require(intensity.isFinite() && intensity in 0f..1f)
+        if (intensity == 1f) return this
+        val step = 1f / (size - 1)
+        val mixed = FloatArray(values.size) { i ->
+            val c = i % 3
+            val index = i / 3 / (if (c == 0) 1 else if (c == 1) size else size * size) % size
+            val source = minimum[c] + index * step * (maximum[c] - minimum[c])
+            source + intensity * (values[i] - source)
+        }
+        return CubeLut(title, size, minimum, maximum, mixed)
+    }
+
     private val halfBuffer by lazy {
         val half = rgbaHalfBits()
         ByteBuffer.allocateDirect(half.size * 2).order(ByteOrder.nativeOrder()).apply {

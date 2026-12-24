@@ -12,7 +12,9 @@ import java.util.concurrent.atomic.AtomicReference
  * Owns the viewfinder's [VfToneLut].
  *
  * - The bake runs off the GL thread on two background-priority workers, so it never starves
- *   the camera or VF threads. The latest request wins, so a slider drag never queues stale bakes. The half-float conversion also happens there; the GL
+ *   the camera or VF threads. The latest request wins, so a slider drag never queues stale bakes;
+ *   a quick [VfToneLut.draft] is shown first, so the picture follows the finger for every
+ *   control of every mapper, and the full bake replaces it once no newer request waits. The half-float conversion also happens there; the GL
  *   thread only uploads.
  * - The last LUT is cached for the whole process and on disk, keyed by the resolved settings.
  *   GL context loss, a second VF instance or an app restart reuse it instead of re-baking, so
@@ -27,6 +29,13 @@ internal class VfToneLutGl(private val cacheDir: File?) {
     private var texture = 0
     private var textureEs3 = false
     @Volatile private var uploadedKey: String? = null
+    /** Key last handed to the GL thread; bakes stop once it is the requested one. */
+    @Volatile private var publishedKey: String? = null
+
+    private fun publish(baked: Baked) {
+        publishedKey = baked.key
+        ready.set(baked)
+    }
 
     /** Any thread. Schedules a bake if [settings] changes the tone pipeline. */
     fun request(settings: JpegOutputSettings) {
@@ -34,32 +43,45 @@ internal class VfToneLutGl(private val cacheDir: File?) {
         if (resolved == requested.getAndSet(resolved)) return
         val key = keyOf(resolved)
         // Memory hit (other VF instance, context loss): ready immediately, no bake.
-        memory?.takeIf { it.key == key }?.let { ready.set(it); return }
+        memory?.takeIf { it.key == key }?.let { publish(it); return }
         executor.execute { bakeLatest() }
     }
 
     private fun bakeLatest() {
         val target = requested.get() ?: return
         val key = keyOf(target)
-        if (ready.get()?.key == key || uploadedKey == key) return
+        if (publishedKey == key) return
+        fun superseded() = requested.get() != target
         try {
-            val baked = memory?.takeIf { it.key == key } ?: loadDisk(key) ?: run {
+            val known = memory?.takeIf { it.key == key } ?: if (memory == null) loadDisk(key) else null
+            val baked = known ?: run {
                 val t0 = System.nanoTime()
                 // Parallel streams run inside the pool that submits them: 2 background threads.
-                val rgba = bakePool.submit(java.util.concurrent.Callable { VfToneLut.bake(target, parallel = true) }).get()
-                val half = ByteBuffer.allocateDirect(rgba.size * 2).order(ByteOrder.nativeOrder())
-                val shorts = half.asShortBuffer()
-                for (v in rgba) shorts.put(toHalf(v))
-                android.util.Log.i("VfToneLut", "baked ${target.toneMapper} in ${(System.nanoTime() - t0) / 1_000_000} ms")
-                Baked(key, half).also { saveDisk(it) }
+                fun <T> pooled(work: () -> T): T = bakePool.submit(java.util.concurrent.Callable { work() }).get()
+                // Always shown, even when a newer request is waiting: during a drag one always is.
+                publish(Baked("draft:$key", halves(pooled { VfToneLut.draft(target, parallel = true) })))
+                val t1 = System.nanoTime()
+                if (superseded()) return executor.execute { bakeLatest() }
+                val full = pooled { VfToneLut.bake(target, parallel = true, cancelled = ::superseded) }
+                if (superseded()) return executor.execute { bakeLatest() }
+                android.util.Log.i("VfToneLut", "baked ${target.toneMapper}: draft ${(t1 - t0) / 1_000_000} ms, full ${(System.nanoTime() - t1) / 1_000_000} ms")
+                Baked(key, halves(full))
             }
             memory = baked
-            // A newer request may have arrived while baking; publish only if still wanted.
-            if (requested.get()?.let(::keyOf) == key) ready.set(baked)
-            else executor.execute { bakeLatest() }
+            publish(baked)
+            if (superseded()) executor.execute { bakeLatest() }
+            // Write the settled look only, not every step of a drag.
+            else executor.schedule({ if (memory === baked) saveDisk(baked) }, 1500, java.util.concurrent.TimeUnit.MILLISECONDS)
         } catch (t: Throwable) {
             android.util.Log.w("VfToneLut", "bake failed", t)
         }
+    }
+
+    private fun halves(rgba: FloatArray): ByteBuffer {
+        val half = ByteBuffer.allocateDirect(rgba.size * 2).order(ByteOrder.nativeOrder())
+        val shorts = half.asShortBuffer()
+        for (v in rgba) shorts.put(toHalf(v))
+        return half
     }
 
     /**
@@ -81,6 +103,20 @@ internal class VfToneLutGl(private val cacheDir: File?) {
         } finally {
             GL.glActiveTexture(GL.GL_TEXTURE0)
         }
+    }
+
+    private var floats: FloatArray? = null
+    private var floatsKey: String? = null
+
+    /** For an instance without GL, one thread: the newest LUT for [VfToneLut.lookupInto], null before the first exists. */
+    fun cpu(): FloatArray? {
+        val pending = ready.getAndSet(null) ?: if (floats == null) memory else null
+        if (pending != null && pending.key != floatsKey) {
+            val shorts = pending.half.duplicate().order(ByteOrder.nativeOrder()).apply { position(0) }.asShortBuffer()
+            floats = FloatArray(shorts.remaining()) { fromHalf(shorts.get(it)) }
+            floatsKey = pending.key
+        }
+        return floats
     }
 
     private fun upload(baked: Baked, es3: Boolean) {
@@ -143,7 +179,8 @@ internal class VfToneLutGl(private val cacheDir: File?) {
             tmp.outputStream().use { out ->
                 out.write(baked.key.toByteArray())
                 val copy = ByteArray(baked.half.capacity())
-                baked.half.position(0); baked.half.get(copy); baked.half.position(0)
+                // Own position: the GL thread may be uploading from the same buffer.
+                baked.half.duplicate().apply { position(0) }.get(copy)
                 out.write(copy)
             }
             tmp.renameTo(f)
@@ -156,10 +193,10 @@ internal class VfToneLutGl(private val cacheDir: File?) {
         private const val GLES30_RGBA16F = 0x881A
         private const val GLES30_HALF_FLOAT = 0x140B
         /** Bump when the LUT layout, shaper or bake pipeline changes meaning. */
-        private const val FORMAT_VERSION = 1
+        private const val FORMAT_VERSION = 2
 
         /** Process-wide: one bake thread and the last LUT, shared by every VF instance. */
-        private val executor = Executors.newSingleThreadExecutor { r ->
+        private val executor = Executors.newSingleThreadScheduledExecutor { r ->
             Thread({ android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND); r.run() },
                 "VfToneLutBake").apply { isDaemon = true }
         }
@@ -173,6 +210,13 @@ internal class VfToneLutGl(private val cacheDir: File?) {
             }.apply { isDaemon = true; name = "VfToneLutBake-w" }
         }, null, false)
         @Volatile private var memory: Baked? = null
+
+        /** [resolved] without what acts before or after the LUT (LTM, photo LUT), so those never re-bake it. */
+        fun toneOnly(resolved: JpegOutputSettings): JpegOutputSettings {
+            val zones = resolved.toneLook.zones
+            return resolved.copy(photoLut = null, localToneMapping = false, ltmNight = 0f, toneLook = resolved.toneLook.copy(
+                zones = zones.with(resolved.toneMapper, zones[resolved.toneMapper].copy(clarity = 0f))))
+        }
 
         /** Stable key: every resolved setting plus the LUT geometry (the data class prints all fields). */
         private fun keyOf(resolved: JpegOutputSettings): String =

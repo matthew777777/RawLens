@@ -23,7 +23,7 @@ import kotlin.math.sqrt
 /** One OpenDRT parameter. [toggle] params are 0/1, [choices] params are an index. */
 enum class OpenDrtParam(val label: String, val min: Float, val max: Float, val group: String,
                         val toggle: Boolean = false, val choices: List<String>? = null, val hidden: Boolean = false) {
-    TN_CON("Contrast", 1f, 2f, "Tonescale"),
+    TN_CON("Contrast", 0.7f, 3f, "Tonescale"),
     TN_SH("Shoulder clip", 0f, 1f, "Tonescale"),
     TN_TOE("Toe", 0f, 0.1f, "Tonescale"),
     TN_OFF("Offset", 0f, 0.02f, "Tonescale"),
@@ -90,7 +90,9 @@ enum class OpenDrtParam(val label: String, val min: Float, val max: Float, val g
     // Display (not part of look presets).
     TN_LG("Display grey luminance (nits)", 3f, 25f, "Display"),
     TN_SU("Surround", 0f, 2f, "Display", choices = listOf("Dark", "Dim", "Bright")),
-    EOTF22("2.2 power display encoding", 0f, 1f, "Display", toggle = true);
+    EOTF22("2.2 power display encoding", 0f, 1f, "Display", toggle = true),
+    // RawLens addition: scales the purity OpenDRT has worked out for a pixel. 1 = upstream, 0 = no colour.
+    PURITY("Overall purity", 0f, 1.6f, "Colour");
 
     val key get() = "odrt_" + name.lowercase()
 }
@@ -169,7 +171,7 @@ internal object OpenDrt {
         "Marvelous Tonescape" to floatArrayOf(1.5f, 0.5f, 0.003f, 0.01f, 1.0f, 0.25f, 0.0f, 4.0f, 1.0f, 1.0f, 1.0f),
         "DaGrinchi Tonegroan" to floatArrayOf(1.2f, 0.5f, 0.02f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.6f),
     )
-    private val DISPLAY_DEFAULTS = floatArrayOf(10f, 2f, 1f)
+    private val DISPLAY_DEFAULTS = floatArrayOf(10f, 2f, 1f, 1f)
 
     fun preset(index: Int): List<Float> = LOOKS[index].second.toList() + DISPLAY_DEFAULTS.toList()
 
@@ -200,12 +202,13 @@ internal object OpenDrt {
     }
 
     /** Packs the 21 vec4 that follow ToneLook's first 3 (u_tone_look[3..23]). */
-    fun pack(settings: OpenDrtSettings): FloatArray {
+    fun pack(settings: OpenDrtSettings, zones: ToneZones = ToneZones()): FloatArray {
         val s = settings.bounded()
         fun g(p: OpenDrtParam) = s[p].toDouble()
         fun inv(p: OpenDrtParam) = (1.0 / max(g(p), 1e-3)).toFloat()
         val con = g(OpenDrtParam.TN_CON); val toe = g(OpenDrtParam.TN_TOE); val off = g(OpenDrtParam.TN_OFF)
-        val lg = g(OpenDrtParam.TN_LG); val su = g(OpenDrtParam.TN_SU)
+        // Midtones move the display grey; shadows and highlights are in ToneZones.pack.
+        val lg = g(OpenDrtParam.TN_LG) * 2.0.pow(0.8 * zones.midtones); val su = g(OpenDrtParam.TN_SU)
         // Tonescale constraints, SDR Lp = 100 nits (grey boost and HDR purity are no-ops there).
         val x1 = 2.0.pow(6 * g(OpenDrtParam.TN_SH) + 4); val y1 = 1.0; val x0 = 0.18 + off
         val y0 = lg / 100.0; val s0 = toeQuadInv(y0, toe); val p = con / (1 + su * 0.05)
@@ -236,7 +239,7 @@ internal object OpenDrt {
             f(g(OpenDrtParam.HS_R), g(OpenDrtParam.HS_G), g(OpenDrtParam.HS_B), g(OpenDrtParam.PTM_ENABLE)) +
             listOf(inv(OpenDrtParam.HS_R_RNG), inv(OpenDrtParam.HS_G_RNG), inv(OpenDrtParam.HS_B_RNG), s[OpenDrtParam.PTL_ENABLE]) +
             f(g(OpenDrtParam.HS_C), g(OpenDrtParam.HS_M), g(OpenDrtParam.HS_Y), g(OpenDrtParam.BRLP_ENABLE)) +
-            listOf(inv(OpenDrtParam.HS_C_RNG), inv(OpenDrtParam.HS_M_RNG), inv(OpenDrtParam.HS_Y_RNG), 0f) +
+            listOf(inv(OpenDrtParam.HS_C_RNG), inv(OpenDrtParam.HS_M_RNG), inv(OpenDrtParam.HS_Y_RNG), s[OpenDrtParam.PURITY]) +
             f(g(OpenDrtParam.PT_LML), g(OpenDrtParam.PT_LML_R), g(OpenDrtParam.PT_LML_G), g(OpenDrtParam.PT_LML_B)) +
             f(g(OpenDrtParam.PT_LMH), g(OpenDrtParam.PT_LMH_R), g(OpenDrtParam.PT_LMH_B), ptmLow) +
             f(1 / max(g(OpenDrtParam.PTM_LOW_RNG), 1e-3), max(g(OpenDrtParam.PTM_LOW_ST), 1e-3), ptmHigh, 1 / max(4 * g(OpenDrtParam.PTM_HIGH_RNG), 1e-3)) +
@@ -282,6 +285,12 @@ internal object OpenDrt {
             val exf = (U(3, 1) + U(4, 0) * ha[0] + U(4, 1) * ha[1] + U(4, 2) * ha[2]) * pw(ach, U(3, 3))
             tsn *= 2f.pow(exf * (if (exf < 0f) tsf else 1f - tsf))
         }
+        // Shadows / highlights: tonescale input bent below / above its grey point (colour ratios untouched).
+        val bend = ToneLook.ZONES_SLOT * 4
+        if (tsn > 1e-9f && (u[bend] != 0f || u[bend + 1] != 0f)) {
+            val grey = u[bend + 2]
+            tsn = grey * 2f.pow(ToneZones.bend((ln(tsn / grey) / ln(2f)), u[bend], u[bend + 1]))
+        }
         if (U(4, 3) > 0.5f) { val m = U(5, 0); val lw = U(5, 1); val x = tsn * U(5, 2); tsn = if (m == 1f) x else x * (x * x + m * lw) / (x * x + lw) }
         if (U(5, 3) > 0.5f && tsn >= U(6, 0)) {
             tsn = if (tsn > U(7, 0)) U(7, 1) * (tsn - U(7, 0)) + U(7, 2) else U(6, 3) * pw(tsn, U(6, 1)) + U(6, 2)
@@ -308,6 +317,7 @@ internal object OpenDrt {
             val hi = 1f + U(15, 2) * exp(-2f * ach * ach / U(16, 0)) * pw(tsPt, U(15, 3))
             ptf *= lo * hi
         }
+        ptf *= U(12, 3)
         rgb = FloatArray(3) { rgb[it] * ptf + 1f - ptf }
         L = rgb[0] * w[0] + rgb[1] * w[1] + rgb[2] * w[2]
         rgb = FloatArray(3) { (L * rsSa - rgb[it]) / (rsSa - 1f) }
@@ -360,6 +370,8 @@ vec3 odrt(vec3 scene2020, int displayP3) {
         float exf = (ODU(3).y + dot(ODU(4).xyz, ha)) * odrt_pw(ach, ODU(3).w);
         tsn *= exp2(exf * (exf < 0.0 ? tsf : 1.0 - tsf));
     }
+    // Shadows / highlights: tonescale input bent below / above its grey point (colour ratios untouched).
+    if (tsn > 1e-9 && TL_ZONES.xy != vec2(0.0)) tsn = TL_ZONES.z * exp2(tl_bend(log2(tsn / TL_ZONES.z)));
     if (ODU(4).w > 0.5) {
         float m = ODU(5).x; float lw = ODU(5).y; float x = tsn * ODU(5).z;
         tsn = m == 1.0 ? x : x * (x * x + m * lw) / (x * x + lw);
@@ -395,6 +407,7 @@ vec3 odrt(vec3 scene2020, int displayP3) {
         float hi = 1.0 + ODU(15).z * exp(-2.0 * ach * ach / ODU(16).x) * odrt_pw(tsPt, ODU(15).w);
         ptf *= lo * hi;
     }
+    ptf *= ODU(12).w;
     rgb = rgb * ptf + vec3(1.0 - ptf);
     rgb = (vec3(dot(rgb, w) * rsSa) - rgb) / (rsSa - 1.0);
     float cf = odrt_pw(max(tsConst, 1e-10), ODU(20).w);

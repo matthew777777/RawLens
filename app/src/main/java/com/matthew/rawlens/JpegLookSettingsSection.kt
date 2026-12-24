@@ -499,15 +499,16 @@ internal class JpegLookSettingsSection(
             setOnClickListener {
                 val cur = currentJpegSettings
                 val d = JpegOutputSettings()
+                val own = cur.toneLook.zones.with(cur.toneMapper, ToneZones())
                 val next = when (cur.toneMapper) {
                     PhotoToneMapper.AGX -> cur.copy(
                         agxLook = d.agxLook, agxPurityBoost = d.agxPurityBoost, agxContrast = d.agxContrast,
                         agxSaturation = d.agxSaturation, agxHuePreservation = d.agxHuePreservation,
                         agxShadowEv = d.agxShadowEv, agxHighlightEv = d.agxHighlightEv,
-                        agxGamutCompression = d.agxGamutCompression)
-                    PhotoToneMapper.OPENDRT -> cur.copy(toneLook = cur.toneLook.copy(
+                        agxGamutCompression = d.agxGamutCompression, toneLook = cur.toneLook.copy(zones = own))
+                    PhotoToneMapper.OPENDRT -> cur.copy(toneLook = cur.toneLook.copy(zones = own,
                         openDrt = OpenDrtSettings().withLook(cur.toneLook.openDrt.look)))
-                    else -> cur.copy(toneLook = ToneLookSettings(openDrt = cur.toneLook.openDrt))
+                    else -> cur.copy(toneLook = ToneLookSettings(openDrt = cur.toneLook.openDrt, zones = own))
                 }
                 if (next == cur) host.setStatus("${cur.toneMapper.label.uppercase()} • ALREADY DEFAULT")
                 else if (applyJpegOutputSettings(next)) {
@@ -704,8 +705,9 @@ internal class JpegLookSettingsSection(
                 text = "Reset ${currentJpegSettings.toneMapper.label} look"
                 setOnClickListener {
                     val look = currentJpegSettings.toneLook
-                    val reset = if (currentJpegSettings.toneMapper == PhotoToneMapper.OPENDRT) look.copy(openDrt = OpenDrtSettings().withLook(look.openDrt.look))
-                        else ToneLookSettings(openDrt = look.openDrt)
+                    val own = look.zones.with(currentJpegSettings.toneMapper, ToneZones())
+                    val reset = if (currentJpegSettings.toneMapper == PhotoToneMapper.OPENDRT) look.copy(openDrt = OpenDrtSettings().withLook(look.openDrt.look), zones = own)
+                        else ToneLookSettings(openDrt = look.openDrt, zones = own)
                     if (applyJpegOutputSettings(currentJpegSettings.copy(toneLook = reset))) host.reshow()
                 }
             })

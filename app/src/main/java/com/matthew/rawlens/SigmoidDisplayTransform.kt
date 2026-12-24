@@ -15,7 +15,9 @@ internal object SigmoidDisplayTransform {
 
     data class Params(
         val magnitude: Float, val paperExposure: Float, val filmFog: Float,
-        val filmPower: Float, val paperPower: Float
+        val filmPower: Float, val paperPower: Float,
+        /** Bend of the film response below / above middle grey ([ToneZones.bend]). */
+        val toe: Float = 0f, val shoulder: Float = 0f
     ) {
         companion object {
             private fun gll(x: Double, mag: Double, pexp: Double, fog: Double, fp: Double, pp: Double): Double {
@@ -26,6 +28,7 @@ internal object SigmoidDisplayTransform {
             /** sigmoid.c commit_params: grey slope fixed by contrast, ends fixed by targets. */
             fun of(t: ToneLookSettings): Params {
                 val b = t.bounded()
+                val zones = ToneZones.pack(PhotoToneMapper.SIGMOID, b.zones.sigmoid)
                 val contrast = b.sigmoidContrast.toDouble()
                 val white = b.sigmoidWhite.toDouble()
                 val black = b.sigmoidBlack.toDouble().coerceAtLeast(1e-7)
@@ -34,21 +37,28 @@ internal object SigmoidDisplayTransform {
                 val refSlope = (gll(GREY + d, 1.0, refExp, 0.0, contrast, 1.0) -
                     gll(GREY - d, 1.0, refExp, 0.0, contrast, 1.0)) / (2 * d)
                 val pp = 5.0.pow(-b.sigmoidSkew.toDouble())
-                val wg = (white / GREY).pow(1.0 / pp) - 1.0
+                // Midtones: where middle grey lands on the display; the contrast around it is kept.
+                val lift = 2.0.pow(0.8 * b.zones.sigmoid.midtones)
+                val wg = (white / (GREY * lift)).pow(1.0 / pp) - 1.0
                 val tExp = GREY * wg
                 val tSlope = (gll(GREY + d, white, tExp, 0.0, 1.0, pp) -
                     gll(GREY - d, white, tExp, 0.0, 1.0, pp)) / (2 * d)
-                val fp = refSlope / tSlope
+                val fp = refSlope * lift / tSlope
                 val wb = (black / white).pow(-1.0 / pp) - 1.0
                 val fog = GREY * wg.pow(1.0 / fp) / (wb.pow(1.0 / fp) - wg.pow(1.0 / fp))
                 val pexp = (fog + GREY).pow(fp) * wg
-                return Params(white.toFloat(), pexp.toFloat(), fog.toFloat(), fp.toFloat(), pp.toFloat())
+                return Params(white.toFloat(), pexp.toFloat(), fog.toFloat(), fp.toFloat(), pp.toFloat(), zones[0], zones[1])
             }
         }
     }
 
     fun curve(value: Float, p: Params = Params.of(ToneLookSettings())): Float {
-        val film = (value.coerceAtLeast(0f) + p.filmFog).toDouble().pow(p.filmPower.toDouble())
+        var x = value.coerceAtLeast(0f)
+        if (x > 1e-9f && (p.toe != 0f || p.shoulder != 0f)) {
+            val stops = (kotlin.math.ln(x / GREY) / kotlin.math.ln(2.0)).toFloat()
+            x = (GREY * 2.0.pow(ToneZones.bend(stops, p.toe, p.shoulder).toDouble())).toFloat()
+        }
+        val film = (x + p.filmFog).toDouble().pow(p.filmPower.toDouble())
         return (p.magnitude * (film / (p.paperExposure + film)).pow(p.paperPower.toDouble())).toFloat()
     }
 
@@ -95,14 +105,17 @@ internal object SigmoidDisplayTransform {
         val y = rgb[0] * LUM[0] + rgb[1] * LUM[1] + rgb[2] * LUM[2]
         val s = maxOf(kotlin.math.abs(rgb[0] - y), kotlin.math.abs(rgb[1] - y), kotlin.math.abs(rgb[2] - y)) /
             y.coerceAtLeast(1e-4f)
-        val k = 1f + (amount - 1f) / (1f + s)
+        // More colour spares what is already saturated; less colour goes evenly down to none.
+        val k = if (amount < 1f) amount else 1f + (amount - 1f) / (1f + s)
         return FloatArray(3) { (y + (rgb[it] - y) * k).coerceAtLeast(0f) }
     }
 
     // Shared by still export and both GLES viewfinders; parameters from ToneLook (u_tone_look).
     val glsl: String = """
 float dt_sigmoid_curve(float x) {
-    float film = pow(max(x,0.0) + u_tone_look[0].z, u_tone_look[0].w);
+    x = max(x, 0.0);
+    if (x > 1e-9 && TL_ZONES.xy != vec2(0.0)) x = 0.1845 * exp2(tl_bend(log2(x / 0.1845)));
+    float film = pow(x + u_tone_look[0].z, u_tone_look[0].w);
     return u_tone_look[0].x * pow(film / (u_tone_look[0].y + film), u_tone_look[1].x);
 }
 vec3 dt_sigmoid(vec3 value) {
@@ -138,7 +151,7 @@ vec3 dt_sigmoid(vec3 value) {
         float y=dot(result,vec3(0.2627,0.6780,0.0593));
         vec3 c=result-vec3(y);
         float s=max(abs(c.r),max(abs(c.g),abs(c.b)))/max(y,1e-4);
-        result=max(vec3(y)+c*(1.0+(amount-1.0)/(1.0+s)),vec3(0.0));
+        result=max(vec3(y)+c*(amount<1.0 ? amount : 1.0+(amount-1.0)/(1.0+s)),vec3(0.0));
     }
     return result;
 }

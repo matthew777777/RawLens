@@ -4196,6 +4196,7 @@ class RawCameraController(
             return
         }
         val resolved = settings.resolvedForPlatform()
+        shownLook = resolved
         val strength = adaptivePreviewStrength(captureExposureMode, resolved)
         val bias = developBiasEv(captureExposureMode)
         val preview = photoPreviewOutput(resolved)
@@ -6850,7 +6851,7 @@ class RawCameraController(
     private inline fun <T> sampleSafely(tag: String, block: () -> T?): T? = samplerGuard.run(tag, block)
 
     private inner class LiveScopesHost : LiveScopes.Host {
-        override fun jpegOutputSettings(): JpegOutputSettings = this@RawCameraController.jpegOutputSettings
+        override fun jpegOutputSettings(): JpegOutputSettings = shownLook ?: this@RawCameraController.jpegOutputSettings
         override fun vfStats(): RawVfStats? = activeVf()?.snapshot()
         override fun ltmLive(): LtmLive? = activeVf()?.ltmLive()
         override fun manualFocusSet(): Boolean =
@@ -11374,6 +11375,7 @@ class RawCameraController(
 
     private fun pushVfRenderState() {
         refreshWbOverride()
+        shownLook = null // The stored look is shown again.
         val preview = photoPreviewOutput(jpegOutputSettings)
         val jpeg = !vfPreviewMode.resolve(captureFormat)
         // The video grade does not depend on the photo format; only a pinned RAW view hides it.
