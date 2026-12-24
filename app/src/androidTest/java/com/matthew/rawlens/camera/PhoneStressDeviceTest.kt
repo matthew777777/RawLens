@@ -1,0 +1,198 @@
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+package com.matthew.rawlens
+
+import android.content.Context
+import android.content.Intent
+import android.os.SystemClock
+import android.provider.MediaStore
+import android.util.Log
+import android.view.View
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.util.concurrent.atomic.AtomicInteger
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * Fast use of the whole app, for one run per phone model. [ordinaryUseAtAFastPace] (about 90 s): start, photos,
+ * leaving and coming back, every lens, exposure modes, hasty lens switches, restart. [mergesAndVideo] (3 to 4 min):
+ * every merge, a bracket, encoded and RAW video. A failed step is noted and the next one still runs.
+ * Read the "STEP" and "RESULT" lines (tag PhoneStress). Opt-in: -e rawlensStress true
+ */
+@RunWith(AndroidJUnit4::class)
+class PhoneStressDeviceTest {
+    private val ins = InstrumentationRegistry.getInstrumentation()
+    private val context = ins.targetContext
+    private val failed = ArrayList<String>()
+    private lateinit var activity: MainActivity
+    private lateinit var controller: RawCameraController
+
+    private fun get(target: Any, name: String): Any? =
+        target.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(target)
+
+    private fun fps(): Float = listOf("rawViewfinder", "bguViewfinder").maxOf { name ->
+        (get(controller, name)?.let { get(it, "statFps") } as? Float) ?: 0f
+    }
+
+    /** RAW frames arrive now, and either viewfinder draws them. */
+    private fun live(): Boolean = (get(controller, "rawStreamImages") as Int) >= 5 && fps() > 0f &&
+        SystemClock.elapsedRealtime() - (get(controller, "lastRawImageReceivedMs") as Long) < 1000
+
+    private fun wait(limitMs: Long, check: () -> Boolean): Boolean {
+        val end = SystemClock.elapsedRealtime() + limitMs
+        while (SystemClock.elapsedRealtime() < end) { if (check()) return true; SystemClock.sleep(50) }
+        return check()
+    }
+
+    private fun step(name: String, limitMs: Long, action: () -> Unit = {}, check: () -> Boolean = ::live) {
+        val start = SystemClock.elapsedRealtime()
+        val ok = runCatching { action(); wait(limitMs, check) }.getOrElse { Log.w(TAG, name, it); false }
+        if (!ok) failed += name
+        Log.i(TAG, "STEP $name ${if (ok) "ok" else "FAILED"} ${SystemClock.elapsedRealtime() - start}ms fps=${fps()} " +
+            "lens=${get(controller, "selectedCameraId")} images=${get(controller, "rawStreamImages")} pss=${android.os.Debug.getPss() / 1024}MB")
+    }
+
+    private fun open() {
+        val monitor = ins.addMonitor(MainActivity::class.java.name, null, false)
+        show()
+        activity = ins.waitForMonitorWithTimeout(monitor, 20_000) as? MainActivity ?: throw AssertionError("the app did not open")
+        ins.removeMonitor(monitor)
+        controller = get(activity, "controller") as RawCameraController
+    }
+
+    private fun show() = ins.uiAutomation.executeShellCommand("am start -n ${context.packageName}/${MainActivity::class.java.name}").close()
+
+    private fun files(): Int = context.contentResolver.query(MediaStore.Files.getContentUri("external"),
+        arrayOf(MediaStore.Files.FileColumns._ID),
+        "${MediaStore.Files.FileColumns.RELATIVE_PATH} LIKE ? AND ${MediaStore.Files.FileColumns.IS_PENDING}=0",
+        arrayOf("%RawLens%"), null)?.use { it.count } ?: 0
+
+    private fun saved() = (get(controller, "pendingSaveCount") as AtomicInteger).get() == 0
+
+    /** Opens the app; false on a phone without a RAW camera, which RawLens does not support. */
+    private fun begin(): Boolean {
+        assumeTrue("Pass -e rawlensStress true", InstrumentationRegistry.getArguments().getString("rawlensStress") == "true")
+        for (p in listOf("CAMERA", "RECORD_AUDIO"))
+            ins.uiAutomation.executeShellCommand("pm grant ${context.packageName} android.permission.$p").close()
+        SystemClock.sleep(1000)
+        context.getSharedPreferences("rawlens_settings", Context.MODE_PRIVATE).edit().putBoolean("lens_setup_complete", true).commit()
+        Log.i(TAG, "PHONE ${android.os.Build.MODEL} api=${android.os.Build.VERSION.SDK_INT} ${android.os.Build.HARDWARE}")
+        open()
+        // Phones without any RAW camera are not supported; say so instead of failing every step.
+        if (!wait(15_000) { controller.switcherCameraIds().isNotEmpty() }) {
+            Log.i(TAG, "RESULT no RAW camera on this phone")
+            ins.runOnMainSync { activity.finish() }
+            return false
+        }
+        return true
+    }
+
+    private fun end() {
+        Log.i(TAG, "RESULT ${if (failed.isEmpty()) "all steps ok" else "FAILED: $failed"}")
+        ins.runOnMainSync { activity.finish() }
+    }
+
+    @Test fun ordinaryUseAtAFastPace() {
+        assumeTrue("no RAW camera", begin())
+        try {
+            step("start", 25_000)
+            for (format in listOf(CaptureFormat.DNG_ONLY, CaptureFormat.JPEG_DNG)) {
+                val before = files()
+                step("photo $format", 25_000, {
+                    ins.runOnMainSync { controller.setCaptureFormat(format) }
+                    wait(5_000) { activity.findViewById<View>(R.id.shutter).isEnabled }
+                    ins.runOnMainSync { controller.capture() }
+                }) { files() > before && saved() }
+                step("viewfinder after $format", 8_000)
+            }
+            step("leave and return", 12_000, {
+                context.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                SystemClock.sleep(1500)
+                show()
+                SystemClock.sleep(1000)
+            })
+            val lenses = controller.switcherCameraIds()
+            Log.i(TAG, "LENSES $lenses")
+            val home = get(controller, "selectedCameraId") as String
+            for (id in lenses.filter { it != home }.take(4) + home)
+                step("lens $id", 12_000, { controller.selectLens(id); SystemClock.sleep(300) }) { get(controller, "selectedCameraId") == id && live() }
+            for (mode in listOf(CaptureExposureMode.PROGRAM, CaptureExposureMode.ZSL, CaptureExposureMode.NIGHT, CaptureExposureMode.AUTO))
+                step("mode $mode", 12_000, { ins.runOnMainSync { activity.applyCaptureExposureMode(mode) }; SystemClock.sleep(1000) })
+            if (lenses.size > 1) step("hasty lens switches", 15_000, {
+                for (id in lenses.take(3) + home) { controller.selectLens(id); SystemClock.sleep(250) }
+            }) { get(controller, "selectedCameraId") == home && live() }
+            step("restart", 15_000, { ins.runOnMainSync { activity.finish() }; SystemClock.sleep(1500); open() })
+        } finally { end() }
+        assertTrue("failed steps: $failed", failed.isEmpty())
+    }
+
+    private fun shutter() = ins.runOnMainSync { activity.findViewById<View>(R.id.shutter).performClick() }
+
+    /** Newest video of this app: name, size, length and whether a frame decodes (RAW video has no player: size only). */
+    private fun newestVideoPlays(): Boolean = context.contentResolver.query(MediaStore.Files.getContentUri("external"),
+        arrayOf(MediaStore.Files.FileColumns._ID, MediaStore.Files.FileColumns.DISPLAY_NAME, MediaStore.Files.FileColumns.SIZE),
+        "${MediaStore.Files.FileColumns.RELATIVE_PATH} LIKE ?", arrayOf("%RawLens%"),
+        "${MediaStore.Files.FileColumns._ID} DESC")?.use { c ->
+        while (c.moveToNext()) {
+            val name = c.getString(1) ?: continue
+            if (!name.endsWith(".mp4") && !name.endsWith(".mov") && !name.endsWith(".craw")) continue
+            val size = c.getLong(2)
+            if (name.endsWith(".craw")) { Log.i(TAG, "VIDEO $name size=$size"); return@use size > 1_000_000 }
+            val media = android.media.MediaMetadataRetriever()
+            return@use try {
+                media.setDataSource(context, android.content.ContentUris.withAppendedId(MediaStore.Files.getContentUri("external"), c.getLong(0)))
+                val ms = media.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0
+                val count = media.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)
+                val frame = media.getFrameAtTime(1_000_000L)
+                Log.i(TAG, "VIDEO $name size=$size length=${ms}ms frames=$count decodes=${frame != null}")
+                ms > 2000 && frame != null
+            } finally { media.release() }
+        }
+        false
+    } ?: false
+
+    @Test fun mergesAndVideo() {
+        assumeTrue("no RAW camera", begin())
+        try {
+            step("start", 25_000)
+            ins.runOnMainSync { activity.applyCaptureExposureMode(CaptureExposureMode.PROGRAM); controller.setCaptureFormat(CaptureFormat.JPEG_DNG) }
+            val plus = controller.hdrPlusSettings(); val sharp = controller.mfsrSettings()
+            fun merge(name: String, limitMs: Long, on: () -> Boolean, off: () -> Boolean = { true }, press: () -> Unit = { controller.capture() }) {
+                val before = files()
+                step(name, limitMs, {
+                    wait(10_000) { saved() && on() }
+                    SystemClock.sleep(1000)
+                    ins.runOnMainSync(press)
+                }) { files() > before && saved() }
+                wait(10_000) { saved() && off() }
+                step("viewfinder after $name", 10_000)
+            }
+            merge("HDR+", 45_000, { controller.setHdrPlusSettings(plus.copy(enabled = true)) }, { controller.setHdrPlusSettings(plus.copy(enabled = false)) })
+            for (engine in MfsrEngine.entries) merge("merge $engine", 75_000,
+                { controller.setMfsrSettings(sharp.copy(enabled = true, engine = engine)) }, { controller.setMfsrSettings(sharp.copy(enabled = false)) })
+            merge("HDR bracket", 30_000, { true }) { controller.captureHdrBracket() }
+            for (encoded in listOf(true, false)) {
+                val name = if (encoded) "video" else "RAW video"
+                val before = files()
+                step("$name starts", 40_000, {
+                    ins.runOnMainSync { activity.encodedVideoEnabled = encoded; activity.enterVideoMode() }
+                    SystemClock.sleep(2500)
+                    shutter()
+                }) { activity.videoRecording }
+                if (activity.videoRecording) {
+                    SystemClock.sleep(5000)
+                    step("$name saves", 30_000, { shutter() }) {
+                        !activity.videoRecording && files() > before && newestVideoPlays()
+                    }
+                }
+                step("photo after $name", 20_000, { ins.runOnMainSync { activity.exitVideoMode() }; SystemClock.sleep(1000) })
+            }
+        } finally { end() }
+        assertTrue("failed steps: $failed", failed.isEmpty())
+    }
+
+    private companion object { const val TAG = "PhoneStress" }
+}
