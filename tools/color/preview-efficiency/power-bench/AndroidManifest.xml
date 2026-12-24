@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-FileCopyrightText: 2026 RawLens contributors
+     SPDX-License-Identifier: GPL-3.0-or-later -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.matthew.vfpower" android:versionCode="1" android:versionName="1">
+  <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="36"/>
+  <uses-permission android:name="android.permission.CAMERA"/>
+  <application android:label="VF power bench" android:debuggable="true">
+    <activity android:name=".Bench" android:exported="true" android:screenOrientation="portrait" android:launchMode="singleTask"
+      android:configChanges="orientation|screenSize|keyboardHidden|uiMode|screenLayout" android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+      <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+    </activity>
+  </application>
+</manifest>

@@ -245,6 +245,85 @@ internal class SettingsKit(
         if (openSubPageTitle() == title) openSubPage?.invoke(title, body)
     }
 
+    /** The visible label of a row: its text, or a nav row's title. */
+    private fun rowLabel(view: android.view.View): String? = when (view) {
+        is TextView -> view.text?.toString()
+        is LinearLayout -> (0 until view.childCount).asSequence().map { view.getChildAt(it) }
+            .mapNotNull { rowLabel(it) }.firstOrNull()
+        else -> null
+    }
+
+    private fun rowsMatching(prefixes: Array<out String>): List<android.view.View> =
+        (0 until content.childCount).map { content.getChildAt(it) }.filter { child ->
+            child.tag != SettingsCardColumn.SECTION_TAG && child.tag != SUBPAGE_LINK_TAG &&
+                rowLabel(child)?.let { label -> prefixes.any { label.startsWith(it) } } == true
+        }
+
+    /**
+     * Pulls the everyday rows starting with [prefixes] out of their sections into a new
+     * section [title] at child index [at], so they stay on the page when the rest of
+     * their section moves to a sub-page. Listeners stay attached: rows only move.
+     */
+    fun hoist(title: String, at: Int, vararg prefixes: String) {
+        val rows = rowsMatching(prefixes)
+        if (rows.isEmpty()) return
+        var index = at.coerceIn(0, content.childCount)
+        content.addView(sectionTitle(title), index++)
+        rows.forEach { row ->
+            val params = row.layoutParams
+            content.removeView(row)
+            content.addView(row, index++, params)
+        }
+    }
+
+    /** Moves the rows starting with [prefixes], wherever they are, onto one sub-page at the end. */
+    fun collapseRows(title: String, summary: String?, vararg prefixes: String) {
+        val rows = rowsMatching(prefixes)
+        if (rows.isEmpty()) return
+        rows.forEach { row ->
+            val params = row.layoutParams
+            content.removeView(row)
+            content.addView(row, params)
+        }
+        collapseRange(content.childCount - rows.size, content.childCount, title, summary)
+    }
+
+    /** Gathers the whole sections titled [titles] (those present) onto one sub-page at the end. */
+    fun collapseSections(label: String, summary: String?, vararg titles: String) {
+        val moved = mutableListOf<android.view.View>()
+        titles.forEach { title ->
+            val start = (0 until content.childCount).firstOrNull {
+                val child = content.getChildAt(it)
+                child is TextView && child.tag == SettingsCardColumn.SECTION_TAG &&
+                    child.text.toString().removeSuffix("  ⓘ") == title
+            } ?: return@forEach
+            val end = (start + 1 until content.childCount).firstOrNull {
+                val tag = content.getChildAt(it).tag
+                tag == SettingsCardColumn.SECTION_TAG || tag == SUBPAGE_LINK_TAG
+            } ?: content.childCount
+            val views = (start until end).map { content.getChildAt(it) }
+            views.forEach { view ->
+                val params = view.layoutParams
+                content.removeView(view)
+                content.addView(view, params)
+            }
+            moved += views
+        }
+        if (moved.isNotEmpty()) collapseRange(content.childCount - moved.size, content.childCount, label, summary)
+    }
+
+    /** Hides section headings left with no visible rows under them after rows moved. */
+    fun dropEmptySections() {
+        val children = (0 until content.childCount).map { content.getChildAt(it) }
+        children.forEachIndexed { i, child ->
+            if (child.tag != SettingsCardColumn.SECTION_TAG) return@forEachIndexed
+            val next = children.drop(i + 1).takeWhile {
+                it.tag != SettingsCardColumn.SECTION_TAG && it.tag != SUBPAGE_LINK_TAG
+            }
+            if (next.none { it.visibility == android.view.View.VISIBLE }) child.visibility = android.view.View.GONE
+        }
+    }
+
     fun collapseSection(title: String, label: String, summary: String? = null) {
         val start = (0 until content.childCount).firstOrNull {
             val child = content.getChildAt(it)

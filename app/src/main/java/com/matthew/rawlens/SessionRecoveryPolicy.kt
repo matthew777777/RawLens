@@ -16,6 +16,16 @@ internal object SessionRecoveryPolicy {
     /** Request-level recoveries before a stillborn stream rebuilds the session. */
     internal const val RAW_PREVIEW_COMPAT_ESCALATION_FAILURES = 1
 
+    /** Failed captures before any image that convict a reader with GPU usage, without waiting for the health check. */
+    internal const val GPU_READER_CAPTURE_FAILURES = 60
+
+    /**
+     * Galaxy S24 (Exynos) fails about a thousand captures a second with such a reader, and the 3 s health check
+     * left the screen black for 13 s. Phones that stream report no failed capture here. True once per session.
+     */
+    internal fun shouldRejectFailingGpuReader(failures: Int, images: Int, results: Int, gpuReader: Boolean): Boolean =
+        gpuReader && failures == GPU_READER_CAPTURE_FAILURES && images == 0 && results == 0
+
     /** Gralloc producer bit (GRALLOC_USAGE_HW_CAMERA_WRITE) the HAL adds at allocation. */
     internal const val GRALLOC_USAGE_HW_CAMERA_WRITE = 0x20000L
 
@@ -78,6 +88,18 @@ internal object SessionRecoveryPolicy {
             GRALLOC_USAGE_HW_CAMERA_WRITE
 
     /**
+     * RAW rows the GPU may read as a plain buffer. Adreno's GLES takes camera buffers as storage buffers only
+     * with this bit; it read RAW16 and RAW10 exactly on Adreno 750, 830, 840 and PowerVR D (Test Lab, 2026-12-23).
+     * MT6878's gralloc refuses it, and Mali reads the CPU-only buffers anyway.
+     */
+    internal const val DATA_READER_USAGE = HardwareBuffer.USAGE_CPU_READ_OFTEN or HardwareBuffer.USAGE_GPU_DATA_BUFFER
+
+    /** Allocator probe of [DATA_READER_USAGE] with the camera as the writer. */
+    internal fun dataReaderProbeUsage(): Long = withCameraWrite(DATA_READER_USAGE)
+
+    internal fun withCameraWrite(usage: Long): Long = usage or GRALLOC_USAGE_HW_CAMERA_WRITE
+
+    /**
      * Stillborn-in-compat escalation: the compat rebuild already proved
      * request toggles cannot revive this session, so a RAW stream that
      * still delivers zero buffers advances the session fallback ladder
@@ -135,6 +157,22 @@ internal object SessionRecoveryPolicy {
         if (msSinceDeviceFault != null && msSinceDeviceFault in 0 until HAL_RESTART_GRACE_MS) return false
         return openId !in openedOnceOpenIds
     }
+
+    /** Request-level recoveries before a stream that had been delivering rebuilds its session. */
+    internal const val STALLED_SESSION_FAILURES = 2
+    /** Session rebuilds for a stalled stream before giving up; a stable stream earns them back. */
+    internal const val STALLED_SESSION_REBUILDS = 2
+    /** RAW images after a recovery that prove it worked; one late in-flight frame does not. */
+    internal const val RECOVERED_IMAGES = 3
+    /** RAW images in one session that prove the stream stable. */
+    internal const val STABLE_STREAM_IMAGES = 60
+
+    /**
+     * A stream that delivered buffers and then stopped: the stillborn rules above never fire for it, and
+     * new requests alone cannot revive a stuck HAL, so after [STALLED_SESSION_FAILURES] the session is rebuilt.
+     */
+    internal fun shouldRebuildStalledSession(failures: Int, deliveredImages: Int, rebuilds: Int): Boolean =
+        deliveredImages > 0 && failures >= STALLED_SESSION_FAILURES && rebuilds < STALLED_SESSION_REBUILDS
 
     /** Window after a device error/disconnect in which open rejections are transient. */
     internal const val HAL_RESTART_GRACE_MS = 15_000L

@@ -679,6 +679,15 @@ class RawCameraController(
     private fun physicalPreviewOopses(): Boolean =
         activePhysicalCameraId != null && Build.DEVICE.equals("rothko", ignoreCase = true)
 
+    /**
+     * rothko: a RAW-only session parks the lens (PASSIVE_UNFOCUSED, never moves),
+     * so an AF lens needs the preview stream from the first session. Routes that
+     * [physicalPreviewOopses] cannot have one and stay RAW-only.
+     */
+    private fun rothkoAfNeedsPreview(): Boolean =
+        Build.DEVICE.equals("rothko", ignoreCase = true) && !physicalPreviewOopses() &&
+            (characteristics?.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f) > 0f
+
     internal fun physicalCameraCompatibilityEnabled(): Boolean =
         rawStreamPreferences.getBoolean(
             PHYSICAL_CAMERA_COMPATIBILITY_KEY, Build.DEVICE.equals("ishtar", ignoreCase = true)
@@ -931,6 +940,9 @@ class RawCameraController(
     // Session ladder, stream health and ISP probe state (camera thread).
     private var rawPreviewRetryUntilMs = 0L
     private var rawPreviewFailures = 0
+    /** RAW images since the last recovery attempt, and session rebuilds spent on a stalled stream. */
+    private var rawImagesSinceRecovery = 0
+    private var stalledSessionRebuilds = 0
     private var rawOnlyStillTemplate = false
     @Volatile private var rawPreviewUnavailable = false
     /**
@@ -1481,7 +1493,8 @@ class RawCameraController(
             // degrading combos, but a vendor composite may still open through
             // its direct-physical route. Contention and policy errors are
             // terminal: retrying those would only spin.
-            if (session == null &&
+            // With a RAW reader the open itself worked; [recoverDeviceFault] looks at the reader first.
+            if (session == null && !(rawReader != null && sessionDataReader && dataReaderArmed) &&
                 error != CameraDevice.StateCallback.ERROR_CAMERA_IN_USE &&
                 error != CameraDevice.StateCallback.ERROR_MAX_CAMERAS_IN_USE &&
                 error != CameraDevice.StateCallback.ERROR_CAMERA_DISABLED &&
@@ -1541,7 +1554,8 @@ class RawCameraController(
             val failed = selectedCameraId ?: return@post
             val failedOpenId = if (ladder.altRouteActive) sessionAltRoute?.openCameraId
                 else sessionPrimaryRoute?.openCameraId
-            if (session == null && failedOpenId != null && advancePastFailedOpen(failedOpenId)) return@post
+            val retryReader = rawReader != null && rawStreamImages == 0 && dropGpuReaderUsage(reason)
+            if (!retryReader && session == null && failedOpenId != null && advancePastFailedOpen(failedOpenId)) return@post
             val verified = runCatching { lensVerdicts.verifiedIds() }.getOrDefault(emptySet())
             val retryUnpacked = retryUnpackedOnStarvation && session != null && rawStreamImages == 0 &&
                 clearPackedFormatPreference(reason)
@@ -1713,7 +1727,8 @@ class RawCameraController(
             XiaomiUltraRaw50.is13Ultra()
         // "Always ISP viewfinder" skips lenses whose HAL starves RAW + preview
         // (realme RMX5011 camera 4: RAW16 + 1440x1080 never delivers a frame).
-        val ispForcedWanted = ispPreviewAlways && ispForcedState != ISP_FORCED_STILLBORN
+        val ispForcedWanted = ispForcedState != ISP_FORCED_STILLBORN && (ispPreviewAlways || lowPowerVf == LowPowerVf.DIRECT ||
+            (lowPowerVf == LowPowerVf.FITTED && selectedCameraId !in ispLookRefused && photoControlsBeforeVideo == null))
         ispForcedPreviewSession = false
         if (mode == RawStreamMode.AUTO && ladder.comboIndex == 0 && photoStream == null &&
             (previewNeededByPlan || ispForcedWanted)
@@ -1787,6 +1802,24 @@ class RawCameraController(
             viewfinder.post { viewfinder.setAspectRatio(ps.height, ps.width) }
         }
 
+        // RAW-only combos skip the preview surface entirely: the session runs
+        // a single RAW stream and the RAW viewfinder is the only display.
+        val surface: Surface? = combo.preview?.let { pv ->
+            val size = Size(pv.width, pv.height)
+            beginLowPowerSession(c, rawSize, size)?.let { return@let it }
+            val live = viewfinder.surface
+            if (live == null || !viewfinder.hasBufferSize(size)) {
+                // Camera outputs must be a supported size: pin the SurfaceView buffer
+                // and resume from its surfaceChanged callback (PhotonCamera's order).
+                // Checked before the RAW reader exists: a cold start always lands here once.
+                rawReaderMaxImages = 0
+                Log.i(LOG_TAG, "Session deferred: ISP SurfaceView buffer -> ${pv.width}x${pv.height}")
+                viewfinder.post { viewfinder.requestBufferSize(size) }
+                return
+            }
+            live
+        }
+
         // maxImages must fit the whole ring plus frames still waiting for their
         // capture result (~5 at 30 fps with ZSL_PAIR_TIMEOUT_MS) plus transition
         // slack, plus a small rearm overlap so the ring refills during the drain
@@ -1844,11 +1877,11 @@ class RawCameraController(
                 Log.i(LOG_TAG, "Forced ISP preview on camera $selectedCameraId; CPU-only reader")
             }
             sessionGpuReader = gpuReader
-            val baseUsage = if (gpuReader)
+            val baseUsage = if (dataReader) SessionRecoveryPolicy.DATA_READER_USAGE
+            else if (gpuReader)
                 HardwareBuffer.USAGE_CPU_READ_OFTEN or HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE
             else HardwareBuffer.USAGE_CPU_READ_OFTEN
-            val usageMode = RawReaderUsage.mode(context)
-            val rawAdvertised = runCatching { map.getOutputSizes(sessionRawFormat)?.isNotEmpty() == true }.getOrDefault(false)
+            Log.i(LOG_TAG, "RAW reader for the GPU: ${if (dataReader) "data buffer" else if (gpuReader) "sampled image" else "CPU only"}")
             val usage = RawReaderUsage.override(usageMode, rawAdvertised, baseUsage)
                 ?: baseUsage.takeIf { gpuReader }
             if (usage != null && usage != baseUsage) {
@@ -1872,6 +1905,8 @@ class RawCameraController(
         }, cameraHandler)
         rawStreamImages = 0
         lastRawImageReceivedMs = 0L
+        pendingPreviewNanos = 0L
+        rawImagesSinceRecovery = 0
         rawStreamResults = 0
         rawStreamFailures = 0
         // Arm the ISP frame-rate probe on the raw-only default step while
@@ -1893,23 +1928,6 @@ class RawCameraController(
         threeAProbeFirstMs = 0L
         threeAProbeAfFrames = 0
         logRawStreamCombo(map, rawSize, previewSize, combo.label, ladder.comboIndex, combos.size)
-        // RAW-only combos skip the preview surface entirely: the session runs
-        // a single RAW stream and the RAW viewfinder is the only display.
-        val surface: Surface? = combo.preview?.let { pv ->
-            val size = Size(pv.width, pv.height)
-            val live = viewfinder.surface
-            if (live == null || !viewfinder.hasBufferSize(size)) {
-                // Camera outputs must be a supported size: pin the SurfaceView buffer
-                // and resume from its surfaceChanged callback (PhotonCamera's order).
-                reader.setOnImageAvailableListener(null, null)
-                reader.close()
-                rawReaderMaxImages = 0
-                Log.i(LOG_TAG, "Session deferred: ISP SurfaceView buffer -> ${pv.width}x${pv.height}")
-                viewfinder.post { viewfinder.requestBufferSize(size) }
-                return
-            }
-            live
-        }
         synchronized(cameraStateLock) {
             if (!isCurrent(generation) || camera !== device) {
                 reader.setOnImageAvailableListener(null, null)
@@ -2027,9 +2045,11 @@ class RawCameraController(
                         }
                     }
                 }
-                if (activeFramesRemaining.get() <= 0 && rawPreviewFailures > 0 && !rawPreviewUnavailable) {
+                if (activeFramesRemaining.get() <= 0 && rawPreviewFailures > 0 && !rawPreviewUnavailable &&
+                    ++rawImagesSinceRecovery >= SessionRecoveryPolicy.RECOVERED_IMAGES) {
                     rawPreviewFailures = 0
                 }
+                if (rawStreamImages >= SessionRecoveryPolicy.STABLE_STREAM_IMAGES) stalledSessionRebuilds = 0
                 if (activeFramesRemaining.get() <= 0 && rawStreamImages++ == 0) {
                     selectedCameraId?.let(deviceFaultRecovery::onFrames)
                     if (companionTargeted) {
@@ -2083,6 +2103,14 @@ class RawCameraController(
                     Log.w(LOG_TAG, "Forced ISP preview streams with CPU-only reader on camera $ispForcedCpuTrialCameraId; persisted")
                     ispForcedCpuTrialCameraId = null
                 }
+                if (dataReaderConvicted) {
+                    dataReaderConvicted = false
+                    runCatching {
+                        context.getSharedPreferences(VF_GPU_READER_PREFS, Context.MODE_PRIVATE)
+                            .edit().putBoolean(DATA_READER_STARVED_KEY, true).apply()
+                    }
+                    Log.w(LOG_TAG, "Data-buffer reader convicted; not asked for again on this device")
+                }
                 if (vfGpuTrialConvicted) {
                     // Control verdict: the trial delivered zero, the
                     // disarmed session delivers — GPU usage starves
@@ -2114,8 +2142,9 @@ class RawCameraController(
                 }
                 // The dual-RAW worker owns these allocations through Vulkan completion;
                 // don't concurrently hand the same AHB to the viewfinder GPU context.
-                if (!activeDualRaw && !ispDisplayShown) characteristics?.let {
-                    activeVf()?.apply {
+                VfLensWarp.current = if (activeVf() != null && !ispDisplayShown) vfLensDistortion() else null
+                if (!activeDualRaw && (!ispDisplayShown || ispDirectSession)) characteristics?.let {
+                    (if (ispDirectSession) bguViewfinder else activeVf())?.apply {
                         setSensorLevels(dngMetadataOverrides(selectedCameraId))
                         setLensDistortion(vfLensDistortion())
                         offer(image, it, sensorResult)
@@ -2238,6 +2267,7 @@ class RawCameraController(
         rawReader = null
         rawReaderMaxImages = 0
         previewSurface = null
+        endLowPowerSession()
         reader.setOnImageAvailableListener(null, null)
         reader.close()
         closePhotoOutputs()
@@ -2582,6 +2612,11 @@ class RawCameraController(
             return
         }
         if (!isCurrent(generation)) return
+        // Before any stream is made smaller: the reader's extra usage may be all the HAL refuses.
+        if (dropGpuReaderUsage(reason)) {
+            restartCameraForConfigurationChange()
+            return
+        }
         if (advanceSessionLadder("Session setup failed ($reason)")) return
         if (refuseLivePhoto("session: $reason")) {
             ladder.reset()
@@ -2606,6 +2641,36 @@ class RawCameraController(
         if (downgradePackedFormatToAuto("Session setup failed ($reason)")) return
         Log.e(LOG_TAG, reason)
         onState("SESSION ERROR")
+    }
+
+    /** Every capture fails with this session's GPU usage: the next smaller usage now, not after the health check. */
+    private fun rejectFailingGpuReader() {
+        val reason = "RAW captures fail before the first image (failures=$rawStreamFailures)"
+        if (!dropGpuReaderUsage(reason)) {
+            if (vendorRawReaderActive || vivoUltraStream() != null || !vfGpuReaderTrialArmed) return
+            vfGpuReaderTrialArmed = false
+            vfGpuTrialConvicted = true
+            ladder.comboIndex = 0
+            Log.w(LOG_TAG, "$reason; retrying without GPU usage")
+            onState("RECOVERING PREVIEW")
+        }
+        restartCameraForConfigurationChange()
+    }
+
+    /**
+     * The session's RAW reader asked for more than older versions did, and the HAL refused it or died before
+     * the first image: drop that usage. False when there is none to drop. The verdict persists
+     * once a reader without it delivers. Camera-thread only.
+     */
+    private fun dropGpuReaderUsage(reason: String): Boolean {
+        if (vendorRawReaderActive || vivoUltraStream() != null) return false
+        if (!sessionDataReader || !dataReaderArmed) return false
+        dataReaderArmed = false
+        dataReaderConvicted = true
+        ladder.comboIndex = 0
+        Log.w(LOG_TAG, "$reason; retrying without the data-buffer reader")
+        onState("RECOVERING PREVIEW")
+        return true
     }
 
     /**
@@ -3245,6 +3310,18 @@ class RawCameraController(
         if (!running || camera == null || session == null || captureInProgress.get() ||
             rawPreviewUnavailable || SystemClock.elapsedRealtime() < rawPreviewRetryUntilMs) return
         if (recoverForcedIspPreview()) return
+        // The newest usage bits are the first suspects of a session without images.
+        if (!vendorRawReaderActive && vivoUltraStream() == null && sessionDataReader &&
+            SessionRecoveryPolicy.shouldDisarmVfGpuReaderTrial(rawPreviewFailures, rawStreamImages, dataReaderArmed)
+        ) {
+            dataReaderArmed = false
+            dataReaderConvicted = true
+            ladder.comboIndex = 0
+            Log.w(LOG_TAG, "RAW preview stillborn with a data-buffer reader (results=$rawStreamResults failures=$rawStreamFailures); retrying without")
+            onState("RECOVERING PREVIEW")
+            restartCameraForConfigurationChange()
+            return
+        }
         // A stillborn GPU-usage trial resolves first: the usage axis, not
         // the plan axis, starved this session. Disarm and rebuild with the
         // default reader; the first delivered image persists the verdict.
@@ -3333,7 +3410,16 @@ class RawCameraController(
                 return
             }
         }
+        if (SessionRecoveryPolicy.shouldRebuildStalledSession(rawPreviewFailures, rawStreamImages, stalledSessionRebuilds)) {
+            stalledSessionRebuilds++
+            Log.w(LOG_TAG, "RAW stream stalled after $rawStreamImages images (results=$rawStreamResults " +
+                "failures=$rawStreamFailures); rebuilding the session, attempt $stalledSessionRebuilds")
+            onState("RECOVERING PREVIEW")
+            restartCameraForConfigurationChange()
+            return
+        }
         val generation = lifecycleGeneration
+        rawImagesSinceRecovery = 0
         rawPreviewFailures++
         val delayMs = 1000L * rawPreviewFailures
         rawPreviewRetryUntilMs = if (rawPreviewFailures <= 3) SystemClock.elapsedRealtime() + delayMs else Long.MAX_VALUE
@@ -3385,6 +3471,12 @@ class RawCameraController(
                 // while a take owns the camera.
                 if (!running || camera == null || session == null ||
                     activeVf() !== bguViewfinder || !hasRecentRawPreviewImage()) return@post
+                if (ispLookSession) {
+                    selectedCameraId?.let(ispLookRefused::add)
+                    Log.w(LOG_TAG, "ISP look failed on camera $selectedCameraId; RAW viewfinder on this lens")
+                    restartCameraForConfigurationChange()
+                    return@post
+                }
                 // BGU is the last AUTO rung: any persistent failure marks
                 // it dead and routing returns to legacy (last resort).
                 if (!bguDead) {
@@ -3406,7 +3498,7 @@ class RawCameraController(
 
 
     private fun activeVf(): VfEngine? =
-        if (resolveVfRoute(
+        if (ispLookSession || resolveVfRoute(
                 vfGlobalMode, legacyDead, bguDead,
                 bguViewfinder != null, rawViewfinder != null
             )
@@ -3417,7 +3509,7 @@ class RawCameraController(
         }
 
     private fun notifyVfRoute() {
-        val isBgu = resolveVfRoute(
+        val isBgu = ispLookSession || resolveVfRoute(
             vfGlobalMode, legacyDead, bguDead,
             bguViewfinder != null, rawViewfinder != null
         )
@@ -3451,6 +3543,7 @@ class RawCameraController(
 
 
     private fun postShutter(action: () -> Unit) {
+        onUserActivity()
         if (!running || captureInProgress.get() ||
             !shutterDispatchPending.compareAndSet(false, true)) return
         val generation = lifecycleGeneration
@@ -8222,7 +8315,8 @@ class RawCameraController(
             RawStreamPlan.Inputs(
                 allowRawZsl = allowRawZsl,
                 zslRestartFitsReader = zslRestartFitsReader(),
-                zslRequested = rawZslRequested && !xiaomiFullResRawActive && !extendedStillExposure(),
+                // At rest the few RAW frames are seconds apart: useless for a burst. The ring refills on wake.
+                zslRequested = rawZslRequested && !(rawDuty.resting && restsByInterleaving) && !xiaomiFullResRawActive && !extendedStillExposure() && !longShutterPriority(),
                 zslBlocked = isRawZslBlocked(),
                 zslCapacity = rawZslCapacity,
                 readerPresent = reader != null,
@@ -8274,6 +8368,9 @@ class RawCameraController(
             // these PREVIEW-template frames back a zero-shutter-lag pipeline.
             val template = if (surface == null && rawOnlyStillTemplate) CameraDevice.TEMPLATE_STILL_CAPTURE
                 else CameraDevice.TEMPLATE_PREVIEW
+            val rawPeriod = if (surface == null || !restsByInterleaving) RAW_ZSL_REQUEST_PERIOD else rawDuty.period
+            // Same intent and frame rate at rest: a switch would make some HALs stumble.
+            val zslIntent = useRawZsl || (rawDuty.resting && restsByInterleaving && rawZslRequested)
             val explicitFps = runCatching { vendorKeys(selectedCameraId).rawPreviewFps }.getOrDefault(0)
             // 13 Ultra: the HAL's own frame rate on every lens, as on its pinned route.
             val ultra13Photo = photoControlsBeforeVideo == null && XiaomiUltraRaw50.is13Ultra()
@@ -8322,7 +8419,7 @@ class RawCameraController(
                 val useDeviceAeRange = deviceAeRange != null &&
                     get(CaptureRequest.CONTROL_AE_MODE) == CaptureRequest.CONTROL_AE_MODE_ON
                 // Retain the existing RAW cadence when flexible device AE is unavailable.
-                if (!useDeviceAeRange && !xiaomiRaw50Session && (includeRaw || useRawZsl) &&
+                if (!useDeviceAeRange && !xiaomiRaw50Session && (includeRaw || zslIntent || rawPeriod > 1) &&
                     ((!rawStreamCompatMode && !pinnedPhysicalRoute && !ultra13Photo) || explicitFps != 0)
                 ) {
                     rawZslTargetFpsRange?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
@@ -8334,10 +8431,10 @@ class RawCameraController(
                 // the capture rebuild cannot switch intent around an exposure; the
                 // rawOnlyStillTemplate rung sets it explicitly too (its template is STILL_CAPTURE).
                 val recentres = hiddenOisRecentres()
-                if (useRawZsl || recentres) {
+                if (zslIntent || recentres) {
                     set(
                         CaptureRequest.CONTROL_CAPTURE_INTENT,
-                        OisIntentPolicy.repeatingIntent(useRawZsl, includeRaw, profilePreviewIntent, recentres)
+                        OisIntentPolicy.repeatingIntent(zslIntent, includeRaw || rawPeriod > 1, profilePreviewIntent, recentres)
                     )
                 }
                 // VF preview applies the same lens-shading correction as saves (zero-copy
@@ -8350,6 +8447,8 @@ class RawCameraController(
                     set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_OFF)
                     set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF)
                 }
+                applyLowPowerIsp(this)
+                if (rawDuty.resting && !restsByInterleaving) applySlowRest(this)
                 applyPhysical3a(this)
                 val requestPair = sensorPair()
                 repeatingSensorExposure = longPriorityPair ?: requestPair
@@ -8369,13 +8468,15 @@ class RawCameraController(
                 // refreshes at the full requested rate (30 fps) instead of one RAW frame
                 // per interleave cycle. Histogram sampling itself is throttled to a few
                 // updates per second downstream.
-                val requests = ArrayList<CaptureRequest>(RAW_ZSL_REQUEST_PERIOD).apply {
+                // At rest (low-power viewfinder) only one request in [RawDutyCycle.REST_PERIOD] does.
+                val requests = ArrayList<CaptureRequest>(rawPeriod).apply {
                     add(previewRequest(includeRaw = true))
-                    repeat(RAW_ZSL_REQUEST_PERIOD - 1) {
+                    if (rawPeriod > 1) {
                         // RAW-only sessions have no preview target to interleave
                         // with: every request carries RAW (a targetless request
                         // is illegal).
-                        add(previewRequest(includeRaw = surface == null))
+                        val between = previewRequest(includeRaw = surface == null)
+                        repeat(rawPeriod - 1) { add(between) }
                     }
                 }
                 if (requests.size == 1) {
@@ -8498,10 +8599,24 @@ class RawCameraController(
         else if (status != null) onState(status)
     }
 
+    /**
+     * Result trace of one camera session. Not per request: AE and AF rebuild the repeating request many
+     * times a second, which reset the trace each time (1000+ duplicate log lines in 5 minutes, and the 2 s
+     * frame-rate measurement never finished while the exposure moved).
+     */
+    private class PreviewTrace(val generation: Int, route: String) {
+        val diagnostics = CameraResultDiagnostics(route, "photo-preview")
+        val cadence = SensorCadence()
+    }
+    private var previewTrace: PreviewTrace? = null
+    private fun previewTrace(generation: Int): PreviewTrace =
+        previewTrace?.takeIf { it.generation == generation }
+            ?: PreviewTrace(generation, selectedCameraId.orEmpty()).also { previewTrace = it }
+
     private fun previewCaptureCallback(generation: Int, rawSurface: Surface?, requestEpoch: Long) =
         object : CameraCaptureSession.CaptureCallback() {
-            private val diagnostics = CameraResultDiagnostics(selectedCameraId.orEmpty(), "photo-preview")
-            private val displayCadence = SensorCadence()
+            private val diagnostics = previewTrace(generation).diagnostics
+            private val displayCadence = previewTrace(generation).cadence
             private var resultFpsWarned = false
             override fun onCaptureCompleted(
                 session: CameraCaptureSession,
@@ -8546,6 +8661,8 @@ class RawCameraController(
                 bguViewfinder?.expectFrameInterval(maxOf(shutter, sensor(CaptureResult.SENSOR_FRAME_DURATION) ?: 0L))
                 result.get(CaptureResult.SENSOR_TIMESTAMP)?.let { ts ->
                     lastPreviewSensorTimestamp = ts
+                    if (ispLookSession) ispVf?.ispExposure(ts, shutter, iso,
+                        sensor(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) ?: 100)
                     val shadingLens = selectedCameraId to activeSettingsKey()
                     if (shadingLens != shadingLensRecorded) {
                         shadingLensRecorded = shadingLens
@@ -8580,6 +8697,12 @@ class RawCameraController(
                 }
                 val firstPreviewResult = latestPreviewResult == null
                 latestPreviewResult = result
+                tickRawDuty()
+                if (postStillFocusHold != null && !photoBusy && --postStillHoldFrames <= 0) {
+                    postStillFocusHold = null
+                    Log.i(LOG_TAG, "Post-still focus hold released")
+                    updateRepeatingRequest(preserveRawZslBuffer = true, light = true)
+                }
                 selectedCameraId?.let { id ->
                     StillAwbRepair.notePreview(id,
                         RawFrameMetadataFactory.previewPhysicalId(result, activePhysicalCameraId),
@@ -8727,6 +8850,9 @@ class RawCameraController(
                     if (rawStreamFailures <= 3) {
                         Log.w(LOG_TAG, "Repeating RAW capture failed (${failure.reason}) #$rawStreamFailures")
                     }
+                    if (SessionRecoveryPolicy.shouldRejectFailingGpuReader(rawStreamFailures, rawStreamImages, rawStreamResults, sessionGpuReader)) {
+                        cameraHandler.post { if (isCurrent(generation) && rawStreamImages == 0) rejectFailingGpuReader() }
+                    }
                     if (rawZslStreaming) {
                         cooldownRawZslForRetry("repeating RAW capture failed (${failure.reason})")
                     }
@@ -8810,6 +8936,7 @@ class RawCameraController(
         deviceAeFpsRange: Range<Int>? = null
     ) {
         builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
+        applyLowPowerIsp(builder)
         rawMeteringDistortionMode()?.let { builder.set(CaptureRequest.DISTORTION_CORRECTION_MODE, it) }
         // Our viewfinders own rotation; framework auto-rotation must not remap regions/faces.
         if (Build.VERSION.SDK_INT >= 31 && characteristics
@@ -11457,6 +11584,7 @@ class RawCameraController(
             closePhotoOutputs()
             closeRetiredRawReaders()
             session = null; camera = null; rawReader = null; previewSurface = null
+            endLowPowerSession()
             xiaomiRaw50Session = false
             rawStillOnlySession = false
             photoStream = null
@@ -12330,6 +12458,17 @@ class RawCameraController(
                         request.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
                         val callback = object : CameraCaptureSession.CaptureCallback() {
                             override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) {
+                                val lens = result.get(CaptureResult.LENS_STATE)
+                                if (held != null) {
+                                    // The still repeats this request's focus, so it commands no move of its own.
+                                    restingFrames = if (lens == CameraMetadata.LENS_STATE_STATIONARY) restingFrames + 1 else 0
+                                    if (restingFrames == HELD_FOCUS_RESTING_FRAMES) {
+                                        Log.i(LOG_TAG, "Photo session lens rests fd=$held after " +
+                                            "${SystemClock.elapsedRealtime() - started} ms")
+                                        ready(configured)
+                                    }
+                                    return
+                                }
                                 result.get(CaptureResult.LENS_FOCUS_DISTANCE)?.let { photoSessionFocusDistance = it }
                                 val state = result.get(CaptureResult.CONTROL_AF_STATE)
                                 if (state == CameraMetadata.CONTROL_AF_STATE_PASSIVE_FOCUSED ||
@@ -12721,6 +12860,10 @@ class RawCameraController(
         /** RAW target on every repeating request (RAW viewfinder): the
          * ZSL ring fills at the full requested 30 fps. Raise above 1 only to trade RAW
          * rate for preview smoothness on HALs whose full-resolution RAW readout is slow. */
+        /** Longer frames than this keep every RAW: rested ones would come seconds apart. */
+        private const val REST_MAX_EXPOSURE_NS = 67_000_000L
+        private const val ISP_CURVE_INTERVAL_MS = 200L
+        private const val ISP_CURVE_STEP = 0.004f
         private const val RAW_ZSL_REQUEST_PERIOD = 1
 
         /**
@@ -12755,6 +12898,7 @@ class RawCameraController(
         private const val STILL_BURST_PREFS = "still_burst"
         private const val STILL_BURST_PIPELINED_REFUSED_KEY = "pipelined_refused"
         private const val VF_GPU_READER_STARVED_KEY = "starved"
+        private const val DATA_READER_STARVED_KEY = "data_buffer_starved"
         /**
          * Private ISP preview-request verdict store (deliberately outside
          * [SettingsBackup.KNOWN_STORES]): the 20 fps stall is a property of

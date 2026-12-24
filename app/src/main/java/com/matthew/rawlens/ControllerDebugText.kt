@@ -133,8 +133,9 @@ internal object ControllerDebugText {
             "JPG " + String.format(java.util.Locale.US, "%+.1fEV", stats.exposureEv)
         } else "RAW"
         val vfText = if (stats.vfWidth > 0 && stats.vfHeight > 0) {
-            val path = if (stats.gpu) "GPU" else "NEON"
-            "VF: ${stats.vfWidth}×${stats.vfHeight} $path ${stats.engine.shortLabel()} ⇄ $modeText"
+            val path = if (stats.lowPower != LowPowerVf.OFF) stats.lowPower.label
+                else (if (stats.gpu) "GPU" else "NEON") + " " + stats.engine.shortLabel()
+            "VF: ${stats.vfWidth}×${stats.vfHeight} $path ⇄ $modeText"
         } else "VF: --"
         val rawText = if (stats.rawWidth > 0 && stats.rawHeight > 0) {
             "RAW: ${stats.rawWidth}×${stats.rawHeight}"

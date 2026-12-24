@@ -113,7 +113,9 @@ data class RawVfStats(
     /** Adaptive preview EV applied by the JPEG tonemap (0 in RAW mode). */
     val exposureEv: Float = 0f,
     /** Engine override selected by tapping the RAW VF debug overlay. */
-    val engine: VfEngineMode = VfEngineMode.AUTO
+    val engine: VfEngineMode = VfEngineMode.AUTO,
+    /** Not OFF: the ISP makes the picture. */
+    val lowPower: LowPowerVf = LowPowerVf.OFF
 )
 
 /**
@@ -699,7 +701,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     private val resizePresent = Runnable {
         if (width > 0 && height > 0) {
             val edge = VfResolution.effectiveEdge(targetLongEdge, recordMode, powerSave)
-            val size = VfPresentSize.forLayout(width, height, edge)
+            val size = presentSize(edge)
             if (size.width != presentBufferWidth || size.height != presentBufferHeight) {
                 presentBufferWidth = size.width
                 presentBufferHeight = size.height
@@ -772,10 +774,12 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     override fun onAttachedToWindow() { super.onAttachedToWindow(); post(watch) }
     override fun onDetachedFromWindow() {
         removeCallbacks(watch)
-        invalidateSession()
+        // The activity disposes before the window detaches: the GL thread is gone by then.
+        if (!disposed) invalidateSession()
         super.onDetachedFromWindow()
     }
-    override fun dispose() { removeCallbacks(resizePresent); invalidateSession(); MemoryLeakDiagnostics.sampleAsync("raw-vf-disposed"); worker.post { worker.removeCallbacks(vulkanRecoverRunnable); releaseGl(); thread.quitSafely() } }
+    private var disposed = false
+    override fun dispose() { removeCallbacks(resizePresent); invalidateSession(); disposed = true; MemoryLeakDiagnostics.sampleAsync("raw-vf-disposed"); worker.post { worker.removeCallbacks(vulkanRecoverRunnable); releaseGl(); thread.quitSafely() } }
 
     override fun invalidateSession() {
         // A queued draw that never runs (dispose) must not pin the idle gate.
@@ -852,6 +856,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         // Evict cached Vulkan imports (session buffers are gone); the export buffer
         // and device persist and are re-imported on demand.
         worker.post {
+            if (VfEglImport.available) VfEglImport.releaseRawBuffers()
             try {
                 VfVulkan.resetNative()
             } catch (_: Exception) {
@@ -2171,6 +2176,9 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
      * the (first-frame) clear. GL worker only.
      */
     private fun coverPresentViewport(frameW: Int, frameH: Int, rotation: Int) {
+        // The window can take its new size only after a swap: a size read once at
+        // init would leave the picture in a corner of the surface.
+        eglWindowSize(display, surface)?.let { (w, h) -> viewportWidth = w; viewportHeight = h }
         glViewport(0, 0, viewportWidth, viewportHeight)
         glClearColor(0f, 0f, 0f, 1f)
         glClear(GL_COLOR_BUFFER_BIT)
@@ -2345,6 +2353,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     private val gpuDraw = Runnable {
         val drawStarted = SystemClock.elapsedRealtime()
         var computeMs = 0L
+        var drewOnePass = false
         val frame = synchronized(lock) { gpuPending.also { gpuPending = null } } ?: return@Runnable
         try {
             if (frame.epoch != synchronized(lock) { epoch } || window == null || !hasSurface) return@Runnable
@@ -2358,7 +2367,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             var vkImage = false
             // Primary: sampled R16_UINT image import. Adreno-safe
             // zero-copy; rejection or black output advances the ladder.
-            if (!vulkanDisabledForSession && !vulkanImageDisabled) {
+            if (importBuffer == null && !vulkanDisabledForSession && !vulkanImageDisabled) {
                 val computeStarted = SystemClock.elapsedRealtime()
                 val code = runVulkanSuperpixel(frame, VulkanTier.IMAGE)
                 computeMs = SystemClock.elapsedRealtime() - computeStarted
@@ -2484,7 +2493,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                 noteGpuFailure("no-gpu-tier")
                 return@Runnable
             }
-            if (!bayer && importBuffer === vulkanExport) {
+            if (!bayer && importBuffer === vulkanExport && !trial) {
                 // The Vulkan compute fence-waited inside runVulkanSuperpixel,
                 // so the HAL input and its camera lease are fully consumed:
                 // GL samples only the export from here. Releasing now
@@ -2519,7 +2528,8 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                     0L
                 }
                 if (eglImage == 0L) {
-                    if (bayer) noteGpuFailure("egl-import") else noteVulkanFailure("egl-import", presentedTier)
+                    if (onePass) refuseOnePass(onePassKey(frame), "import")
+                    else if (bayer) noteGpuFailure("egl-import") else noteVulkanFailure("egl-import", presentedTier)
                     return@Runnable
                 }
                 if (cacheable) {
@@ -2550,7 +2560,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                     glActiveTexture(GL_TEXTURE0)
                     val bindError = VfEglImport.bindEGLImageToTexture2D(eglImage, gpuBayerTexture)
                     if (bindError != GL_NO_ERROR) {
-                        noteGpuFailure("egl-bind=$bindError")
+                        if (onePass) refuseOnePass(onePassKey(frame), "bind=$bindError") else noteGpuFailure("egl-bind=$bindError")
                         return@Runnable
                     }
                     glUniform1i(gpuBayerLoc, 0)
@@ -2632,6 +2642,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                 }
             }
         } catch (failure: Exception) {
+            if (drewOnePass && hasSurface) banOnePass(onePassKey(frame))
             noteGlFailure("GPU GL failed", failure)
         } finally {
             vfWorkOutstanding = false
@@ -2960,6 +2971,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         null
     }
 
+    private var adreno = false
     /** Black-output probation for the sampled-image tier. GL worker only. */
     private fun probeImageTier(): Boolean {
         if (vulkanImageVerified) return true
@@ -3112,6 +3124,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         // Let SurfaceFlinger pace this window. swapInterval=0 flooded the Mali
         // BLAST queue during SR work, producing NO_BUFFER_AVAILABLE/fence storms.
         check(EGL14.eglSwapInterval(display, 1)) { "VF swap interval setup failed" }
+        target.hintCameraFrameRate()
         Log.i("RawViewfinder", "VF vsync-paced present (swapInterval=1)")
         fun shader(type: Int, source: String): Int {
             val id = glCreateShader(type)
@@ -3295,6 +3308,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             Log.w("RawViewfinder", "VF GPU program failed; NEON fallback covers", failure)
             gpuProgram = 0
             gpuBayerTexture = 0
+            return false
         }
     }
 

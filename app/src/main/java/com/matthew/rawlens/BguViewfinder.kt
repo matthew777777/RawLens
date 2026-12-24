@@ -12,6 +12,7 @@ import android.media.Image
 import android.opengl.EGL14
 import android.os.SystemClock
 import android.util.AttributeSet
+import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import java.nio.ByteBuffer
@@ -41,7 +42,7 @@ import kotlin.math.max
 class BguViewfinder @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null
-) : SurfaceView(context, attrs), SurfaceHolder.Callback, VfEngine {
+) : SurfaceView(context, attrs), SurfaceHolder.Callback, VfEngine, IspVfHost {
 
     // ------------------------------------------------------------------ seam
 
@@ -140,6 +141,7 @@ class BguViewfinder @JvmOverloads constructor(
         val r = settings.resolvedForPlatform()
         tone.setLook(r)
         photoLut = r.photoLut
+        ispView?.setPhotoLut(r.photoLut)
         agx = floatArrayOf(
             r.agxContrast, r.agxSaturation, r.agxPurityBoost, r.agxHuePreservation,
             r.effectiveAgxShadowEv, r.agxHighlightEv, r.agxGamutCompression, r.highlightShoulder, if (r.agxLook == AgxLook.PUNCHY) 1f else 0f,
@@ -181,7 +183,9 @@ class BguViewfinder @JvmOverloads constructor(
         val quad: FloatArray, val lowW: Int, val lowH: Int,
         val lens: FloatArray, val lensCols: Int, val lensRows: Int,
         val wb: FloatArray, val ccm: FloatArray, val aces: FloatArray, val white: FloatArray,
-        val fparams: FloatArray, val iparams: IntArray
+        val fparams: FloatArray, val iparams: IntArray,
+        /** ISP viewfinder only: the RAW frame's sensor timestamp, guide size and whether to fit. */
+        val sensorTsNs: Long = 0L, val guideW: Int = 0, val guideH: Int = 0
     )
 
     private data class RenderJob(
@@ -208,6 +212,8 @@ class BguViewfinder @JvmOverloads constructor(
     private val fitBuffers = BguFitBuffers()
     private val renderQueue = ArrayBlockingQueue<Any>(4)
     private object Poison
+    /** Only wakes the render loop. */
+    private object Wake
 
     private val gridExchange = BguGridExchange()
     /** Throttled look-params snapshot (handler-owned; see offer). */
@@ -220,6 +226,9 @@ class BguViewfinder @JvmOverloads constructor(
     @Volatile private var disposed = false
     @Volatile private var fatal: String? = null
     @Volatile private var surfaceAlive = false
+    /** Set on a surface size change: some drivers keep the old EGL window size until it is recreated. */
+    @Volatile private var surfaceResized = false
+    private var surfaceSize = 0L // UI thread only
 
     @Volatile private var lastOfferMs = 0L
     @Volatile private var firstOfferMs = 0L
@@ -578,13 +587,16 @@ class BguViewfinder @JvmOverloads constructor(
         } else lastPairedResult.takeIf { lastPairedChars === c }
         val generation = gridExchange.generation
         val now = SystemClock.elapsedRealtime()
+        val isp = ispView != null || ispCurve != null
         val floorMs = when {
+            isp -> 60L
             recordMode -> 100L
             powerSave -> 66L
             else -> 15L
         }
         if (now - lastOfferMs < floorMs) return
         if (firstOfferMs == 0L) firstOfferMs = now
+        offerSteps = if (isp && lastOfferMs != 0L) ((now - lastOfferMs + 16L) / 33L).toInt().coerceIn(1, 30) else 1
         lastOfferMs = now
         // Backlog guard: the reader drains FIFO, so when the render thread
         // falls far behind, every further frame is stale before it can
@@ -593,7 +605,7 @@ class BguViewfinder @JvmOverloads constructor(
         // before any sampling, until the presenter catches up. Threshold is
         // generous (5 frames): at 2-3 the guard itself juddered pans by
         // dropping frames the presenter was about to show (field report).
-        if (seq - lastRenderedSeq > 5) {
+        if (!isp && seq - lastRenderedSeq > 5) {
             statBusy++
             return
         }
@@ -619,7 +631,7 @@ class BguViewfinder @JvmOverloads constructor(
             MemoryLeakDiagnostics.sample("bgu-vf-preview", extra = "offers=$seq")
         }
         val offerT0 = SystemClock.elapsedRealtimeNanos()
-        if (!VfVulkan.available) {
+        if (!isp && !VfVulkan.available) {
             fail("vulkan-unavailable")
             return
         }
@@ -737,7 +749,7 @@ class BguViewfinder @JvmOverloads constructor(
             // at 30 fps — invisible tone lag), reuse the immutable snapshot
             // between (fit jobs consume them sequentially on one thread).
             val params = if (cachedParams == null || cachedParamsCam !== c ||
-                seq - cachedParamsSeq >= 3
+                seq - cachedParamsSeq >= 3 || isp
             ) {
                 snapshotParams(
                     c, result, buf, rowStride, pixelStride, image.width, image.height,
@@ -763,6 +775,12 @@ class BguViewfinder @JvmOverloads constructor(
             val parMs = (SystemClock.elapsedRealtimeNanos() - parT0) / 1e6f
             statParMs = if (statParMs == 0f) parMs else statParMs * 0.9f + parMs * 0.1f
 
+            if (isp) {
+                statRawW = image.width
+                statRawH = image.height
+                transferred = offerIsp(quad, lowW, lowH, params, geo, image.timestamp, generation, now)
+                return
+            }
             val slot = (seq % 3).toInt()
             if (!guideSlots.tryWrite(slot)) { statBusy++; return }
             try {
@@ -1291,6 +1309,10 @@ class BguViewfinder @JvmOverloads constructor(
         return if (white > 255) white.toFloat() else 1023f
     }
 
+    /** [alpha] is per parameter refresh (three 33 ms steps); the same speed when offers are further apart. */
+    private fun eased(alpha: Double): Double =
+        if (ispView == null && ispCurve == null) alpha else 1 - Math.pow(1 - alpha, offerSteps / 3.0)
+
     private fun snapshotParams(
         c: CameraCharacteristics, result: CaptureResult?,
         buf: java.nio.ByteBuffer, rowStride: Int, pixelStride: Int,
@@ -1427,7 +1449,7 @@ class BguViewfinder @JvmOverloads constructor(
         if (expNs != null && iso != null) {
             val cur = aeExposureLog2(expNs, iso)
             if (cur.isFinite()) {
-                var (ref, norm) = aeUpdate(aeRefLog2, cur, AE_REF_ALPHA)
+                var (ref, norm) = aeUpdate(aeRefLog2, cur, eased(AE_REF_ALPHA))
                 if (kotlin.math.abs(norm) > 2.5f && aeRefLog2.isFinite()) {
                     // Anti-windup: compensation near saturation (a multi-EV
                     // swing) — fast-forward the reference so the saturated
@@ -1460,9 +1482,11 @@ class BguViewfinder @JvmOverloads constructor(
         // save meter by ~0.2 EV (missed sub-grid shadows); ~2 ms at 3 Hz is
         // negligible. Exponential chase with a deadband (no snap-on-seed:
         // the one-pole below ramps from 0 in ~10 frames, smooth by itself).
-        if (++evCounter >= 10) {
+        // One refresh is three 33 ms steps of the RAW viewfinder; see [offerSteps].
+        evCounter += max(1, offerSteps / 3)
+        if (evCounter >= 10) {
             evCounter = 0
-            val correction = try {
+            val metered = try {
                 val model = lens?.let {
                     LensShadingModel(
                         it.rows, it.cols, it.raw,
@@ -1492,9 +1516,9 @@ class BguViewfinder @JvmOverloads constructor(
                     } catch (_: Exception) {
                         null
                     })
-                ).correctionEv
+                )
             } catch (_: Exception) {
-                Double.NaN
+                null
             }
             metered?.let { tone.night = Ltm.night(it.sceneEv100, previewNightLook.toFloat()) }
             val correction = metered?.correctionEv ?: Double.NaN
@@ -1516,7 +1540,7 @@ class BguViewfinder @JvmOverloads constructor(
                 )
             }
         }
-        appliedEv += (lastEvTarget - appliedEv) * 0.3f
+        appliedEv += (lastEvTarget - appliedEv) * eased(0.3).toFloat()
         // Total rendered EV: slow scene glide + instant AE-step cancellation.
         val totalEv = appliedEv + aeNormEv
         statEv = totalEv
@@ -1620,7 +1644,7 @@ class BguViewfinder @JvmOverloads constructor(
             lensPrevRaw = snap.raw
             return LensSnap(snap.gains, snap.raw, snap.cols, snap.rows)
         }
-        lensGlide = (lensGlide + 1f / LENS_GLIDE_OFFERS).coerceAtMost(1f)
+        lensGlide = (lensGlide + max(1, offerSteps / 3).toFloat() / LENS_GLIDE_OFFERS).coerceAtMost(1f)
         val t = lensGlide
         val fromG = lensPrevGains!!
         val fromR = lensPrevRaw!!
@@ -1683,6 +1707,14 @@ class BguViewfinder @JvmOverloads constructor(
                 if (disposed) return
                 if (job.generation != gridExchange.generation) continue
                 if (fatal != null) continue
+                if (ispView != null || ispCurve != null) {
+                    try {
+                        fitIsp(job)
+                    } catch (e: Exception) {
+                        fail("isp-look: ${e.message}")
+                    }
+                    continue
+                }
                 if (!BguLook.available) {
                     fail("halide-missing")
                     continue
@@ -1757,6 +1789,11 @@ class BguViewfinder @JvmOverloads constructor(
             }
             if (disposed) break
             if (job === Poison) break
+            if (ispView != null) {
+                tearDownGl() // [IspLookRenderer] has the window
+                continue
+            }
+            if (job === Wake) continue
             if (!surfaceAlive || fatal != null) {
                 if (!surfaceAlive) tearDownGl()
                 checkWatchdog()
@@ -1766,6 +1803,10 @@ class BguViewfinder @JvmOverloads constructor(
                 checkWatchdog()
                 continue
             }
+            if (surfaceResized) {
+                surfaceResized = false
+                tearDownGl()
+            }
             // Drain to the latest guide job; render at most one per wake.
             var latest = job as RenderJob
             while (true) {
@@ -1774,6 +1815,7 @@ class BguViewfinder @JvmOverloads constructor(
                     renderQueue.offer(Poison)
                     break
                 }
+                if (next === Wake) continue
                 latest = next as RenderJob
             }
             if (latest.generation != gridExchange.generation || latest.seq <= lastRenderedSeq) {
@@ -1921,9 +1963,13 @@ class BguViewfinder @JvmOverloads constructor(
             }
         }
         val ok = try {
+            // Draw into the real window size; the content rect above stays in view pixels.
+            val (surfW, surfH) = core.windowSize() ?: (width to height)
+            val drawFit = if (surfW == width && surfH == height) fit
+                else VfAspectFit.fill(surfW, surfH, job.geo.width, job.geo.height, job.rotation)
             val drew = slice.draw(
                 eglImage, cpuBuf, job.geo,
-                job.rotation, job.mirrored, width, height, fit, photoLut
+                job.rotation, job.mirrored, surfW, surfH, drawFit, photoLut
             )
             val t1 = SystemClock.elapsedRealtimeNanos()
             val drawMs = (t1 - t0) / 1e6f
@@ -2062,10 +2108,18 @@ class BguViewfinder @JvmOverloads constructor(
     // ----------------------------------------------- surface / seam lifecycle
 
     override fun surfaceCreated(holder: SurfaceHolder) {
+        // A quick destroy + create can pass between two render polls: never keep the old window.
+        surfaceResized = true
         surfaceAlive = true
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        val size = (width.toLong() shl 32) or height.toLong()
+        if (size != surfaceSize) {
+            surfaceSize = size
+            surfaceResized = true
+            ispView?.releaseWindow()
+        }
         surfaceAlive = true
     }
 
@@ -2073,6 +2127,7 @@ class BguViewfinder @JvmOverloads constructor(
         // No Poison: the loop must survive surface loss (visibility toggles).
         // It tears down GL on its next poll tick and re-inits on recreate.
         surfaceAlive = false
+        ispView?.releaseWindow()
     }
 
     override fun invalidateSession() = synchronized(gridExchange) {
@@ -2114,6 +2169,9 @@ class BguViewfinder @JvmOverloads constructor(
         planeVerified = false
         copyVerified = false
         synchronized(exportLock) { for (i in 0..2) cpuGuideSeq[i] = 0L }
+        ispFitAtMs = 0L
+        ispJobs = 0
+        offerSteps = 1
         cachedParams = null
         cachedParamsCam = null
         shownParams = null
@@ -2154,12 +2212,14 @@ class BguViewfinder @JvmOverloads constructor(
         gpu = !cpuFallback && !cpuForced,
         jpeg = renderJpeg,
         exposureEv = statEv,
-        engine = VfEngineMode.BGU
+        engine = VfEngineMode.BGU,
+        lowPower = if (ispView != null) LowPowerVf.FITTED else if (ispCurve != null) LowPowerVf.DIRECT else LowPowerVf.OFF
     )
 
     override fun dispose() {
         if (disposed) return
         disposed = true
+        endIsp()
         MemoryLeakDiagnostics.sampleAsync("bgu-vf-disposed")
         try {
             holder.removeCallback(this)

@@ -189,4 +189,17 @@ class RawPreviewCompatRecoveryTest {
             SessionRecoveryPolicy.gpuReaderProbeUsage()
         )
     }
+
+    @Test fun onlyAGpuReaderThatNeverDeliveredIsRejectedAndOnce() {
+        val limit = SessionRecoveryPolicy.GPU_READER_CAPTURE_FAILURES
+        assertEquals(listOf(limit), (1..limit * 3).filter { SessionRecoveryPolicy.shouldRejectFailingGpuReader(it, 0, 0, true) })
+        assertEquals(false, SessionRecoveryPolicy.shouldRejectFailingGpuReader(limit, 1, 0, true))
+        assertEquals(false, SessionRecoveryPolicy.shouldRejectFailingGpuReader(limit, 0, 1, true))
+        assertEquals(false, SessionRecoveryPolicy.shouldRejectFailingGpuReader(limit, 0, 0, false))
+    }
+
+    @Test fun dataReaderProbeAsksForTheReadersUsagePlusTheCamera() {
+        assertEquals(0x1000003L, SessionRecoveryPolicy.DATA_READER_USAGE)
+        assertEquals(0x1020003L, SessionRecoveryPolicy.dataReaderProbeUsage())
+    }
 }

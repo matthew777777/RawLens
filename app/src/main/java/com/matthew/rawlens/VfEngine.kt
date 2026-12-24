@@ -23,6 +23,9 @@ interface VfEngine {
     /** Sensor-level calibration shared with saved DNGs; null tags preserve HAL levels. */
     fun setSensorLevels(overrides: DngMetadataOverrides)
 
+    /** Profile lens calibration of the shown lens ([ProfileLensDistortion]); null = none. Any thread. */
+    fun setLensDistortion(cal: ProfileLensDistortion.Rational?) {}
+
     /** Drop all session state (queued frames, caches, stickiness). Any thread. */
     fun invalidateSession()
 
@@ -82,12 +85,26 @@ interface VfEngine {
     /** Intentional monitor sleep must not trigger starvation recovery. */
     fun setMonitoringSuspended(active: Boolean) {}
 
+
     /** System battery-saver throttle. Any thread. */
     fun setPowerSave(active: Boolean)
+
+    /** Local tone mapping of the JPEG picture being shown, for the scopes; null = none. Any thread. */
+    fun ltmLive(): LtmLive? = null
 
     /** Latest stats for the debug overlay. Any thread. */
     fun snapshot(): RawVfStats
 
     /** Tear down workers and GL state. Must survive repeated calls. */
     fun dispose()
+}
+
+/** The camera's usual pace, for [hintCameraFrameRate]. */
+internal const val VF_CAMERA_FPS = 30f
+
+/** Lets a 90/120 Hz panel slow down: this surface gets 30 pictures a second. */
+internal fun android.view.Surface.hintCameraFrameRate() {
+    if (android.os.Build.VERSION.SDK_INT >= 30) runCatching {
+        setFrameRate(VF_CAMERA_FPS, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+    }
 }

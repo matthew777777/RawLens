@@ -76,7 +76,11 @@ internal class BguEglCore(surface: android.view.Surface) {
             throw IllegalStateException("makeCurrent failed")
         }
         EGL14.eglSwapInterval(display, 1)
+        surface.hintCameraFrameRate()
     }
+
+    /** Current window buffer size, or null when the driver cannot tell. */
+    fun windowSize(): Pair<Int, Int>? = eglWindowSize(display, eglSurface)
 
     fun swap(): Boolean = EGL14.eglSwapBuffers(display, eglSurface)
 
@@ -100,3 +104,11 @@ internal class BguEglCore(surface: android.view.Surface) {
     }
 }
 
+/** Size of the EGL window right now; it can lag a SurfaceView resize. Null when the query fails. */
+internal fun eglWindowSize(display: android.opengl.EGLDisplay, surface: android.opengl.EGLSurface): Pair<Int, Int>? {
+    val w = IntArray(1)
+    val h = IntArray(1)
+    val ok = EGL14.eglQuerySurface(display, surface, EGL14.EGL_WIDTH, w, 0) &&
+        EGL14.eglQuerySurface(display, surface, EGL14.EGL_HEIGHT, h, 0)
+    return if (ok && w[0] > 0 && h[0] > 0) w[0] to h[0] else null
+}
