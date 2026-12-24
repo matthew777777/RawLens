@@ -7,6 +7,7 @@
 // file the same way. Split for navigation only; the preprocessed source is
 // unchanged (docs/refactor/vf-native-study.md).
 
+#include "stab_motion.h"
 #include "vf_linear_sample.h"
 #include "vf_vulkan_vf_types.inc"  // Includes, logging, push-constant layouts and the shared Vulkan Context.
 #include "vf_vulkan_vf_resources.inc"  // Context-owned buffers: LUT, staging, bridge, and AHardwareBuffer imports.
@@ -19,5 +20,6 @@
 #include "vf_vulkan_vf_p010_preview.inc"  // True-10-bit P010 stage and the record-preview monitor.
 #include "vf_vulkan_vf_rcd.inc"  // RCD demosaic and the fused RCD finalize + grade.
 #include "vf_vulkan_vf_mhc_stab.inc"  // Malvar-He-Cutler demosaic, fused MHC+grade, and the stabilization warp.
+#include "vf_vulkan_vf_stab_live.inc"  // Stabilization while recording: ring frame -> mesh warp -> encoder staging, picture tracker.
 
 #include "vf_vulkan_vf_record_cube_jni.inc"

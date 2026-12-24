@@ -29,6 +29,14 @@ import kotlin.math.sqrt
  *
  * [StabPlanner.OrientationTrack] adds the shake as an extra camera rotation,
  * so the path solver removes it within the crop like any other shake.
+ *
+ * Zoom pulse (2026-12-20): walking moves the camera forward and back with
+ * every step (~2 Hz), which no rotation can cancel; once the rotation shake
+ * is gone that scale pulse reads as "focus breathing". Two side windows on
+ * the middle row give the horizontal divergence, the top/bottom strips the
+ * vertical one; their mean is the per-frame scale change, high-passed like
+ * the shift ([Shake.oz]). The planner cancels it with a per-frame virtual
+ * focal length. Offline on a walking take: step-band scale pulse -66 %.
  */
 internal object StabVision {
     /** FFT window per strip (luma px). */
@@ -47,15 +55,62 @@ internal object StabVision {
     /** A reference older than this is dropped (scene change): that step's motion is lost. */
     const val MAX_REF_AGE_NS = 500_000_000L
     private val STRIP_WEIGHT = doubleArrayOf(0.25, 0.5, 0.25)
+    /** Side window width (luma px) for horizontal scale. */
+    const val SW = 256
+    /** Side window centre offset from the image centre (luma px). */
+    const val SIDE_OFF = 176
+    /** Largest zoom correction (log scale, ±). */
+    const val MAX_ZOOM = 0.02
+    /** Per-pair scale change above this is a bad measurement (log scale). */
+    const val MAX_PAIR_SCALE = 0.03
 
     /** One accepted frame pair: per-strip measured content shift of [frame] vs [ref] (encode px). */
-    class StripPair(val frame: Int, val ref: Int, val dx: DoubleArray, val dy: DoubleArray)
+    class StripPair(
+        val frame: Int, val ref: Int, val dx: DoubleArray, val dy: DoubleArray,
+        /** Left/right side-window content dx (encode px), or null without side windows. */
+        val sideDx: DoubleArray? = null,
+        /** Left/right side-window content dy (encode px): their difference is image roll. */
+        val sideDy: DoubleArray? = null,
+    )
 
     /** Measurements of a take. [stripRowsEnc] = strip centre rows in encode px. */
-    class Strips(val stripRowsEnc: DoubleArray, val pairs: List<StripPair>, val rejected: Int, val lumaW: Int, val lumaH: Int)
+    class Strips(
+        val stripRowsEnc: DoubleArray, val pairs: List<StripPair>, val rejected: Int, val lumaW: Int, val lumaH: Int,
+        /** Left/right side-window centre columns (encode px), or null. */
+        val sideColsEnc: DoubleArray? = null,
+    )
 
     /** Shake displacement samples (encode px) at frame-centre times, plus the focal lengths it converts with. */
-    class Shake(val t: LongArray, val ox: DoubleArray, val oy: DoubleArray, val fx: Double, val fy: Double) {
+    class Shake(
+        val t: LongArray, val ox: DoubleArray, val oy: DoubleArray, val fx: Double, val fy: Double,
+        /** Zoom pulse, log scale (+ = content larger than its smooth path), or null. */
+        val oz: DoubleArray? = null,
+    ) {
+        /** Zoom pulse at [time] (log scale), 0 without one. */
+        fun zoomAt(time: Long): Double {
+            val z = oz ?: return 0.0
+            if (t.isEmpty()) return 0.0
+            if (time <= t[0]) return z[0]
+            val last = t.size - 1
+            if (time >= t[last]) return z[last]
+            var lo = 0
+            var hi = last
+            while (hi - lo > 1) {
+                val mid = (lo + hi) ushr 1
+                if (t[mid] <= time) lo = mid else hi = mid
+            }
+            val f = (time - t[lo]).toDouble() / max(1L, t[hi] - t[lo])
+            return z[lo] + (z[hi] - z[lo]) * f
+        }
+
+        fun zoomRms(): Double {
+            val z = oz ?: return 0.0
+            if (z.isEmpty()) return 0.0
+            var s = 0.0
+            for (v in z) s += v * v
+            return sqrt(s / z.size)
+        }
+
         fun at(time: Long, out: DoubleArray) {
             out[0] = 0.0; out[1] = 0.0
             if (t.isEmpty()) return
@@ -101,6 +156,16 @@ internal object StabVision {
                 for (x in 0 until FW) win[y * FW + x] = wy * (0.5 - 0.5 * cos(2 * PI * x / (FW - 1)))
             }
         }
+        /** Side windows (left, right) on the middle strip's rows, when the luma is wide enough. */
+        val hasSides = lumaW >= 2 * SIDE_OFF + SW
+        val sideX0 = intArrayOf(lumaW / 2 - SIDE_OFF - SW / 2, lumaW / 2 + SIDE_OFF - SW / 2)
+        private val sideWindow = DoubleArray(SW * FH).also { win ->
+            for (y in 0 until FH) {
+                val wy = 0.5 - 0.5 * cos(2 * PI * y / (FH - 1))
+                for (x in 0 until SW) win[y * SW + x] = wy * (0.5 - 0.5 * cos(2 * PI * x / (SW - 1)))
+            }
+        }
+        private var prevSide: Array<Array<DoubleArray>>? = null
         private var prevSpec: Array<Array<DoubleArray>>? = null
         private var prevIdx = -1
         val pairs = ArrayList<StripPair>()
@@ -114,8 +179,23 @@ internal object StabVision {
         /** Strip centre rows in encode px. */
         fun stripRowsEnc(): DoubleArray = DoubleArray(3) { (stripTop[it] + FH / 2.0) * encPerLuma }
 
-        /** [strips] = three FW×FH luma strips (row-major, top to bottom), frame [idx] in decode order. */
-        fun offer(idx: Int, strips: Array<FloatArray>) {
+        fun sideColsEnc(): DoubleArray? =
+            if (!hasSides) null else DoubleArray(2) { (sideX0[it] + SW / 2.0) * encPerLuma }
+
+        /**
+         * [strips] = three FW×FH luma strips (row-major, top to bottom), frame
+         * [idx] in decode order; [sides] = left/right SW×FH windows on the
+         * middle strip's rows (null = no scale measurement).
+         */
+        fun offer(idx: Int, strips: Array<FloatArray>, sides: Array<FloatArray>? = null) {
+            val sideSpec = if (!hasSides || sides == null) null else Array(2) { s ->
+                val re = DoubleArray(SW * FH)
+                val im = DoubleArray(SW * FH)
+                val src = sides[s]
+                for (i in re.indices) re[i] = src[i] * sideWindow[i]
+                fft2(re, im, SW, FH, false)
+                arrayOf(re, im)
+            }
             val spec = Array(3) { s ->
                 val re = DoubleArray(FW * FH)
                 val im = DoubleArray(FW * FH)
@@ -136,13 +216,25 @@ internal object StabVision {
                     dy[s] = d[1] * encPerLuma
                 }
                 if (!ok) { rejected++; return } // keep the last good frame as the reference
-                pairs.add(StripPair(idx, prevIdx, dx, dy))
+                val ps = prevSide
+                var sideDx: DoubleArray? = null
+                var sideDy: DoubleArray? = null
+                if (ps != null && sideSpec != null) {
+                    val l = phaseCorrelate(ps[0], sideSpec[0], SW, FH)
+                    val r = phaseCorrelate(ps[1], sideSpec[1], SW, FH)
+                    if (l[2] >= MIN_PEAK && r[2] >= MIN_PEAK) {
+                        sideDx = doubleArrayOf(l[0] * encPerLuma, r[0] * encPerLuma)
+                        sideDy = doubleArrayOf(l[1] * encPerLuma, r[1] * encPerLuma)
+                    }
+                }
+                pairs.add(StripPair(idx, prevIdx, dx, dy, sideDx, sideDy))
             }
             prevSpec = spec
+            prevSide = sideSpec
             prevIdx = idx
         }
 
-        fun result(): Strips = Strips(stripRowsEnc(), pairs.toList(), rejected, lumaW, lumaH)
+        fun result(): Strips = Strips(stripRowsEnc(), pairs.toList(), rejected, lumaW, lumaH, sideColsEnc())
     }
 
     /**
@@ -150,7 +242,8 @@ internal object StabVision {
      * calibrated one, without vision). Null when the take has too little to
      * measure.
      */
-    fun shake(take: StabSidecar.Take, cal: StabPlanner.Calibration, strips: Strips, sigmaS: Double = SMOOTH_SIGMA_S): Shake? {
+    fun shake(take: StabSidecar.Take, cal: StabPlanner.Calibration, strips: Strips, sigmaS: Double = SMOOTH_SIGMA_S,
+              zoom: Boolean = true): Shake? {
         val h = take.header
         val n = take.frameTimestampsNs.size
         if (strips.pairs.size < MIN_PAIRS) return null
@@ -172,12 +265,16 @@ internal object StabVision {
         val py = ArrayList<Double>()
         var ox = 0.0
         var oy = 0.0
+        val pz = ArrayList<Double>()
+        var oz = 0.0
+        var zoomPairs = 0
+        val cols = strips.sideColsEnc
         val rx = DoubleArray(3)
         val ry = DoubleArray(3)
         for (pair in strips.pairs) {
             if (pair.frame !in 0 until n || pair.ref !in 0 until n) continue
             if (ts.isEmpty()) {
-                ts.add(rowTime(pair.ref, 0.5 * h.encodeH)); px.add(0.0); py.add(0.0)
+                ts.add(rowTime(pair.ref, 0.5 * h.encodeH)); px.add(0.0); py.add(0.0); pz.add(0.0)
             }
             for (s in 0 until 3) {
                 val q0 = track.at(rowTime(pair.ref, rows[s]))
@@ -199,9 +296,16 @@ internal object StabVision {
             }
             ox += if (ws > 0) wx / ws else mx
             oy += if (ws > 0) wy / ws else my
+            // Scale change: content at offset d from the centre moves (s−1)·d.
+            // Vertical from the outer strips' rotation residuals; horizontal
+            // from the side windows (rotation moves both alike).
+            val dv = (ry[2] - ry[0]) / (rows[2] - rows[0])
+            val sd = pair.sideDx
+            val ds = if (sd != null && cols != null) 0.5 * (dv + (sd[1] - sd[0]) / (cols[1] - cols[0])) else dv
+            if (abs(ds) <= MAX_PAIR_SCALE) { oz += ds; zoomPairs++ }
             val t = rowTime(pair.frame, 0.5 * h.encodeH)
             if (t <= ts.last()) continue
-            ts.add(t); px.add(ox); py.add(oy)
+            ts.add(t); px.add(ox); py.add(oy); pz.add(oz)
         }
         if (ts.size < MIN_PAIRS) return null
         val m = ts.size
@@ -211,24 +315,27 @@ internal object StabVision {
         val maxY = MAX_SHIFT_RAD * fy
         val outX = DoubleArray(m)
         val outY = DoubleArray(m)
+        val outZ = DoubleArray(m)
         var lo = 0
         for (k in 0 until m) {
             val tk = ts[k]
             while (tk - ts[lo] > half) lo++
             var sx = 0.0
             var sy = 0.0
+            var sz = 0.0
             var sw = 0.0
             var j = lo
             while (j < m && ts[j] - tk <= half) {
                 val d = (ts[j] - tk) / sig
                 val w = exp(-0.5 * d * d)
-                sx += w * px[j]; sy += w * py[j]; sw += w
+                sx += w * px[j]; sy += w * py[j]; sz += w * pz[j]; sw += w
                 j++
             }
             outX[k] = (px[k] - sx / sw).coerceIn(-maxX, maxX)
             outY[k] = (py[k] - sy / sw).coerceIn(-maxY, maxY)
+            outZ[k] = (pz[k] - sz / sw).coerceIn(-MAX_ZOOM, MAX_ZOOM)
         }
-        return Shake(ts.toLongArray(), outX, outY, fx, fy)
+        return Shake(ts.toLongArray(), outX, outY, fx, fy, if (zoom && zoomPairs >= MIN_PAIRS) outZ else null)
     }
 
     private const val MIN_PAIRS = 30
@@ -241,7 +348,7 @@ internal object StabVision {
     // ------------------------------------------------------------ phase correlation
 
     /** Content shift of b relative to a (px, b(x) = a(x − d)), and the correlation peak height. */
-    internal fun phaseCorrelate(a: Array<DoubleArray>, b: Array<DoubleArray>): DoubleArray {
+    internal fun phaseCorrelate(a: Array<DoubleArray>, b: Array<DoubleArray>, FW: Int = StabVision.FW, FH: Int = StabVision.FH): DoubleArray {
         val n = FW * FH
         val re = DoubleArray(n)
         val im = DoubleArray(n)

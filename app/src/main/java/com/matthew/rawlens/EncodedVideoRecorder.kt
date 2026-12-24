@@ -505,6 +505,13 @@ class EncodedVideoRecorder internal constructor(
     // copies, so submit order would misalign the warp by every starve).
     private var stabMotion: MotionRecorder? = null
     @Volatile private var stabTableArmed = false
+    /** Stabilize while recording: one file, no pass after the take. Needs [stabEnabled]. */
+    var stabLiveRequested = false
+    /** Non-null while this take is stabilized live. Camera thread, then the stop thread. */
+    private var stabLive: StabLiveStage? = null
+    /** The take asked for live stabilization and is being recorded without it. */
+    @Volatile var stabLiveUnavailable = false
+        private set
     private val stabFrameTs = ArrayList<Long>()
     private var stabFocalMm = 0f
     private var stabSensorWMm = 0f
@@ -837,8 +844,16 @@ class EncodedVideoRecorder internal constructor(
         VfVulkan.setRecordSessionNative(true, bakeLut = sessionRecordLut != null, forGpuEncoder = videoCodec == VideoCodec.APV)
         gpuSessionPinned = true
         initGpuStages(geometry.crop, geometry.preferMhc)
-        startEncoder()
-        allocateBuffers(geometry.export)
+        val ring = if (stabEnabled && stabLiveRequested && photoRcdRenderer == null)
+            StabLiveStage.Ring(width, height, fps, wantsChroma422(), spareMemoryBytes()) else null
+        try {
+            startEncoder()
+            allocateBuffers(geometry.export)
+        } catch (e: Throwable) {
+            ring?.close()
+            throw e
+        }
+        startStabLive(ring)
         startStreams(output, geometry.chars, geometry.size)
     }
 
@@ -2077,7 +2092,7 @@ class EncodedVideoRecorder internal constructor(
             val rec = MotionRecorder(appContext, realtime, stabOrientation, stabFront, mapGyroToCamera = true)
             if (rec.start()) {
                 stabMotion = rec
-                stabTableArmed = true
+                stabTableArmed = !stabLiveRequested // live takes write no sidecar
                 Log.i(TAG, "stab gyro on (f=${stabFocalMm}mm sensor=${stabSensorWMm}x${stabSensorHMm}mm)")
             }
         } catch (e: Exception) {
@@ -2121,7 +2136,8 @@ class EncodedVideoRecorder internal constructor(
     private fun applyStabMetadataToRequest(builder: CaptureRequest.Builder, c: CameraCharacteristics) {
         if (!stabEnabled) return
         try {
-            val dataModes = if (android.os.Build.VERSION.SDK_INT >= 31)
+            // Live takes run OIS off even when it is reported: the plan has no OIS term.
+            val dataModes = if (android.os.Build.VERSION.SDK_INT >= 31 && !stabLiveRequested)
                 c.get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_OIS_DATA_MODES) else null
             if (dataModes?.contains(CameraMetadata.STATISTICS_OIS_DATA_MODE_ON) == true) {
                 // Measured lens shift: the planner can fold it in (S5).
@@ -2226,16 +2242,7 @@ class EncodedVideoRecorder internal constructor(
         val crop = cropRect
         if (raw == null || crop == null) return 0L
         val take = StabSidecar.Take(
-            header = StabSidecar.Header(
-                fps = fps, encodeW = width, encodeH = height,
-                timeOriginNs = timeOriginNs,
-                sensorOrientationDeg = stabOrientation, frontFacing = stabFront,
-                focalMm = stabFocalMm, sensorWMm = stabSensorWMm, sensorHMm = stabSensorHMm,
-                sensorW = raw.width, sensorH = raw.height,
-                cropLeft = crop.left, cropTop = crop.top,
-                cropW = crop.width, cropH = crop.height,
-                mapperVersion = GyroCameraFrameMapper.MAPPER_VERSION
-            ),
+            header = stabHeader(raw, crop),
             frameTimestampsNs = frames,
             gyro = gyro,
             extras = extras,
@@ -2313,6 +2320,8 @@ class EncodedVideoRecorder internal constructor(
         // Audio flushes before the video EOS so its tail lands in the file.
         // AudioRecord.stop blocks ~80 ms: run it beside the frame drain.
         val audioStop = Thread(::stopAudio, "EncodedVideoAudioStop").apply { start() }
+        tailFlush = true
+        try { flushStabLive() } catch (e: Exception) { Log.w(TAG, "stabilized tail failed", e) }
         // Copy worker drains the tail (every graded frame already has a
         // job queued) before EOS. Its fds closed by value: mark the slot
         // fields so teardown below must not double-close them.
@@ -2744,7 +2753,7 @@ class EncodedVideoRecorder internal constructor(
             }
         } else {
             strides = intArrayOf(ourYStrideB, ourUvStrideB, width, height)
-            p010Buf = s.p010!!.buffer
+            p010Buf = stabLive?.takeIf { !warming }?.target() ?: s.p010!!.buffer
         }
         val f = FrameSubmit(
             hb, p010Buf, crop, pitch, levels, white, result, strides, slotIndex,
@@ -2784,7 +2793,12 @@ class EncodedVideoRecorder internal constructor(
         // Monitor preview for this graded frame (best-effort; never
         // throws, never gates: any skip keeps an older monitor frame).
         var copyFd = fd
-        val previewFd = submitPreview(s, slotIndex, writerBuffer, strides)
+        val live = stabLive?.takeIf { !warming }
+        // Live stabilization: the monitor shows the newest frame, the encoder gets
+        // the one whose future is now known.
+        live?.submitted(ts, result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L,
+            result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW) ?: 0L, cfrUs, fd)
+        val previewFd = submitPreview(s, slotIndex, if (live != null) p010Buf else writerBuffer, strides)
         if (diagnoseFrameStages && frameCounter % 30L == 0L) {
             val now = SystemClock.elapsedRealtimeNanos()
             Log.i(TAG, "Video phases slotMs=${(slotReadyNs-chainStartNs)/1e6} " +
@@ -2797,6 +2811,29 @@ class EncodedVideoRecorder internal constructor(
             copyFd = previewFd
             gpuComplete = false
             s.fd = copyFd
+        }
+        var jobPts = cfrUs
+        var jobTs = ts
+        var warmup = warming
+        if (live != null) {
+            val due = live.warp(s.p010!!.buffer, slotIndex)
+            when {
+                due == null -> warmup = true // look-ahead still filling: the job only returns the RAW
+                due.fd < 0 -> {
+                    warmup = true
+                    dropped.incrementAndGet()
+                    Log.w(TAG, "stabilization warp failed (${due.fd}); frame lost")
+                }
+                else -> {
+                    // Last submit on the queue: its fd also proves the develop of this frame done.
+                    VfEglImport.closeSyncFd(copyFd)
+                    copyFd = due.fd
+                    s.fd = copyFd
+                    s.ptsUs = due.ptsUs
+                    jobPts = due.ptsUs
+                    jobTs = due.sensorTsNs
+                }
+            }
         }
         // Hand the P010 to the copy worker (fd travels by value; the
         // worker closes it). The camera thread never touches pixels.
@@ -2821,6 +2858,28 @@ class EncodedVideoRecorder internal constructor(
         if (chainMs > cpuChainMsMax) cpuChainMsMax = chainMs
         if (chainMs > 1000f / 30f) overBudget.incrementAndGet()
         return true
+    }
+
+    /** Stop path, camera thread quiet: the frames still waiting for a future go out with the one they have. */
+    private fun flushStabLive() {
+        val live = stabLive ?: return
+        while (true) {
+            val slotIndex = (frameCounter % 3).toInt()
+            val s = slots[slotIndex]
+            if (!s.jobDone.await(2, TimeUnit.SECONDS)) { Log.w(TAG, "stabilized tail lost: slot $slotIndex stuck"); return }
+            val due = live.warp(s.p010!!.buffer, slotIndex, flush = true) ?: return
+            if (due.fd < 0) {
+                dropped.incrementAndGet()
+                Log.w(TAG, "stabilization warp failed (${due.fd}); tail frame lost")
+                continue
+            }
+            s.fd = due.fd
+            s.ptsUs = due.ptsUs
+            val latch = CountDownLatch(1)
+            s.jobDone = latch
+            copyQueue.put(CopyJob(s.p010!!, due.fd, due.ptsUs, latch, frameCounter++, due.sensorTsNs, AutoCloseable { },
+                if (eightBitMode) s.rgb8 else null, slotIndex))
+        }
     }
 
     /** Grid slot of the last submitted frame ([nextGridIndex]). Camera thread. */
@@ -3231,6 +3290,8 @@ class EncodedVideoRecorder internal constructor(
         val gpuComplete: Boolean = false,
         val writerImage: Image? = null,
         var retainGpuResources: Boolean = false,
+        /** Live stabilization, look-ahead filling: wait for the GPU, return the RAW, encode nothing. */
+        val noOutput: Boolean = false,
     )
 
     /** A filled codec input awaiting its ordered turn at queueInputBuffer. */
@@ -3251,6 +3312,13 @@ class EncodedVideoRecorder internal constructor(
     /** Worker-side: first input dequeued (codec pool primed). */
     @Volatile private var codecPrimed = false
     /**
+     * The camera has stopped and only finished frames are left. Live
+     * stabilization hands over up to a second of them at once, faster than an
+     * encoder takes them; nothing arrives any more, so wait instead of dropping.
+     */
+    @Volatile private var tailFlush = false
+    private val outputGraceMs get() = if (tailFlush) 1_000L else 50L
+    /**
      * Ordered queue gate for the two copy workers: copies run in
      * parallel, but queueInputBuffer retires strictly in submit order
      * (C2 silently discards out-of-order works). Guarded by [queueGate].
@@ -3265,6 +3333,7 @@ class EncodedVideoRecorder internal constructor(
         copyQueue.clear()
         copyPoisoned = false
         codecPrimed = false
+        tailFlush = false
         nextQueueSeq = frameCounter
         val handler = Thread.UncaughtExceptionHandler { _, e ->
             Log.w(TAG, "copy worker died: ${e.message}")
@@ -3460,6 +3529,7 @@ class EncodedVideoRecorder internal constructor(
             dropped.incrementAndGet()
             return null
         }
+        if (job.noOutput) return null
         if (job.writerImage != null) {
             logDiagnosticImage("gpu-writer-output", job, job.writerImage)
             return ReadyQueue(-1, null, 0, job.writerImage)
@@ -3484,7 +3554,7 @@ class EncodedVideoRecorder internal constructor(
         // (~100ms). A dry pool past the grace still means a wedged drain:
         // starve loudly (with the seq for correlation), don't paper over it.
         val inIdx = try {
-            mc.dequeueInputBuffer(if (codecPrimed) 50_000L else 5_000L)
+            mc.dequeueInputBuffer(if (codecPrimed || tailFlush) outputGraceMs * 1_000L else 5_000L)
         } catch (_: Exception) {
             -1
         }
@@ -4427,6 +4497,8 @@ class EncodedVideoRecorder internal constructor(
     private fun releaseGpuBuffers() {
         try { photoRcdRenderer?.close() } catch (e: Exception) { Log.w(TAG, "photo RCD shutdown", e) }
         photoRcdRenderer = null
+        try { stabLive?.close() } catch (e: Exception) { Log.w(TAG, "live stabilization shutdown", e) }
+        stabLive = null
         // Release any still-held fds (stop-flush failures).
         for (s in slots) {
             if (s.fd != -1) {

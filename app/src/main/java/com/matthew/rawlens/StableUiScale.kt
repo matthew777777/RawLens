@@ -108,6 +108,7 @@ internal object StableUiScale {
      * add or rewrite later; each view is scaled once per text size its page sets.
      */
     fun followSystemText(root: android.view.View) {
+        Localization.attach(root)
         val scale = systemTextScale(root.context)
         if (kotlin.math.abs(scale - 1f) < 0.01f) return
         val applied = java.util.WeakHashMap<android.widget.TextView, Float>()

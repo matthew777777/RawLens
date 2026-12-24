@@ -270,7 +270,8 @@ class EncodedVideoStabilizer(private val appContext: Context) {
             )
             val warped = pass.run()
             check(warped.warped > 0 && warped.degraded == 0 && pass.videoSamples == warped.warped) {
-                "incomplete stabilized video: decoded=${warped.decoded} warped=${warped.warped} encoded=${pass.videoSamples}"
+                "incomplete stabilized video: decoded=${warped.decoded} warped=${warped.warped} " +
+                    "degraded=${warped.degraded} encoded=${pass.videoSamples}"
             }
             val audioCopied = copyAudioTrack(source, audioTrack, audioFormat, muxer, pass)
             muxer.stop()
@@ -385,7 +386,15 @@ class EncodedVideoStabilizer(private val appContext: Context) {
                 } catch (_: Throwable) { true }
                 val measured = StabCalibPass.measure(appContext, source, take, vision = visionOn)
                 val shifts = measured.pairs
-                val r = StabCalib.calibrate(take, shifts)
+                // Roll sync first: immune to walking translation (see rollOffset).
+                val rollOn = try {
+                    Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
+                        .invoke(null, "debug.rawlens.stab_rollsync") != "0"
+                } catch (_: Throwable) { true }
+                val roll = if (rollOn) measured.strips?.let { StabCalib.rollOffset(take, it) } else null
+                Log.i(TAG, "stab roll sync pairs=${roll?.pairs} tauMs=${roll?.tauNs?.div(1e6)} seMs=${roll?.seNs?.div(1e6)} " +
+                    "corr=${roll?.corr} gain=${roll?.gain} accepted=${roll?.accepted}")
+                val r = StabCalib.calibrate(take, shifts, fixedTauNs = roll?.takeIf { it.accepted }?.tauNs)
                 if (r != null) {
                     cal = StabPlanner.Calibration(
                         gyroOffsetNs = if (r.offsetAccepted) r.calibration.gyroOffsetNs else 0L,
@@ -395,10 +404,15 @@ class EncodedVideoStabilizer(private val appContext: Context) {
                     )
                 }
                 measured.strips?.let { strips ->
-                    val shake = StabVision.shake(take, cal, strips)
+                    val zoomOn = try {
+                        Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
+                            .invoke(null, "debug.rawlens.stab_zoom") != "0"
+                    } catch (_: Throwable) { true }
+                    val shake = StabVision.shake(take, cal, strips, zoom = zoomOn)
                     if (shake != null) cal = cal.copy(vision = shake)
                     Log.i(TAG, "stab vision pairs=${strips.pairs.size} rejected=${strips.rejected} " +
-                        "samples=${shake?.t?.size ?: 0} rmsPx=${shake?.rms()} applied=${shake != null}")
+                        "samples=${shake?.t?.size ?: 0} rmsPx=${shake?.rms()} applied=${shake != null} " +
+                        "zoom=${shake?.oz != null} zoomRmsPct=${shake?.zoomRms()?.times(100)} sides=${strips.sideColsEnc != null}")
                 }
                 Log.i(TAG, "stab calib pairs=${r?.pairsUsed ?: shifts.size} offsetMs=${cal.gyroOffsetNs / 1e6} " +
                     "accepted=${r?.offsetAccepted} seMs=${r?.offsetStdErrNs?.div(1e6)} bias=${cal.biasX},${cal.biasY} " +
@@ -483,6 +497,7 @@ class EncodedVideoStabilizer(private val appContext: Context) {
         private var encEosIn = false
         private var encEosOut = false
         private var lastWarpedPtsUs = 0L
+        private val waitEncInfo = MediaCodec.BufferInfo()
 
         fun run(): Warped {
             extractor.selectTrack(videoTrack)
@@ -580,6 +595,7 @@ class EncodedVideoStabilizer(private val appContext: Context) {
                     null
                 }
                 if (image == null) {
+                    Log.w(TAG, "stab decoder image missing pts=${info.presentationTimeUs}; frame degraded")
                     degraded++
                     return true
                 }
@@ -625,6 +641,7 @@ class EncodedVideoStabilizer(private val appContext: Context) {
                 return
             }
             if (!queueWarpedToEncoder(ptsUs)) {
+                Log.w(TAG, "stab encoder queue failed pts=$ptsUs; frame degraded")
                 degraded++
                 return
             }
@@ -729,12 +746,25 @@ class EncodedVideoStabilizer(private val appContext: Context) {
                     return false
                 }
             }
-            val inIdx = try {
-                encoder.dequeueInputBuffer(50_000)
-            } catch (_: Exception) {
-                -1
+            // Single-thread loop: a full encoder input queue only frees up
+            // when its output is drained, so drain while waiting instead of
+            // dropping the frame after one short timeout (MTK HEVC lost 2 of
+            // 161 frames that way and the whole stab copy was discarded).
+            var inIdx = -1
+            val inDeadline = android.os.SystemClock.elapsedRealtime() + CODEC_STALL_MS
+            while (inIdx < 0) {
+                inIdx = try {
+                    encoder.dequeueInputBuffer(10_000)
+                } catch (_: Exception) {
+                    -1
+                }
+                if (inIdx >= 0) break
+                drainEncoder(waitEncInfo) { encEosOut = true }
+                if (android.os.SystemClock.elapsedRealtime() >= inDeadline) {
+                    Log.w(TAG, "stab encoder input wait timed out pts=$ptsUs")
+                    return false
+                }
             }
-            if (inIdx < 0) return false
             if (p010Size == 0) {
                 val cap = try { encoder.getInputBuffer(inIdx)?.capacity() ?: 0 } catch (_: Exception) { 0 }
                 if (cap <= 0) return false

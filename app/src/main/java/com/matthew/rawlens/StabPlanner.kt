@@ -85,6 +85,8 @@ internal object StabPlanner {
          */
         val blurEase: Boolean = true,
         val blurRefPx: Double = 0.0,
+        /** Cancel the walking zoom pulse measured by [StabVision] (per-frame focal). */
+        val zoomPulse: Boolean = true,
     )
 
     /** Stage-3 self-calibration output (identity by default). */
@@ -153,7 +155,14 @@ internal object StabPlanner {
         val horizon: String = "off",
         /** Frames whose λ was raised by blur easing (blur > blurRefPx). */
         val blurEasedFrames: Int = 0,
+        /**
+         * Per-frame virtual focal (zoom-pulse cancel, [StabVision.Shake.oz]),
+         * or null = [virtualFocal] on every frame.
+         */
+        val virtualFocals: DoubleArray? = null,
     ) {
+        fun focalAt(frame: Int): Double = virtualFocals?.getOrNull(frame) ?: virtualFocal
+
         /**
          * Output encode pixel → source encode pixel for [frame]. CPU
          * reference for the S4 shader. Band matrices are interpolated
@@ -200,9 +209,10 @@ internal object StabPlanner {
             val fye = lens.fy * sy
             val cxe = (lens.cx - cropLeft) * sx
             val cye = (lens.cy - cropTop) * sy
+            val vf = focalAt(frame)
             val kin = doubleArrayOf(
-                1 / virtualFocal, 0.0, -encodeW * 0.5 / virtualFocal,
-                0.0, 1 / virtualFocal, -encodeH * 0.5 / virtualFocal,
+                1 / vf, 0.0, -encodeW * 0.5 / vf,
+                0.0, 1 / vf, -encodeH * 0.5 / vf,
                 0.0, 0.0, 1.0,
             )
             val k = doubleArrayOf(fxe, lens.skew * sx, cxe, 0.0, fye, cye, 0.0, 0.0, 1.0)
@@ -268,7 +278,11 @@ internal object StabPlanner {
         // the real border test (RS bands + distortion), then a joint scale so
         // every corner of the box fits. The analytic estimate used before let
         // ~20 % of frames fail on a plain pan and cost extra solves.
-        val geom = Geometry(lens, h.cropLeft.toDouble(), h.cropTop.toDouble(), sx, sy, w, ht, fo, h.sensorH, o.borderPx)
+        // Zoom-pulse cancel: content larger than its smooth path (camera
+        // stepped forward) → wider virtual lens for that frame. The border
+        // test below uses the same focal, so boxes shrink where it zooms out.
+        val foFrames = cal.vision?.takeIf { o.zoomPulse && it.oz != null }?.let { vis -> DoubleArray(n) { fo * kotlin.math.exp(-vis.zoomAt(tc[it])) } }
+        val geom = Geometry(lens, h.cropLeft.toDouble(), h.cropTop.toDouble(), sx, sy, w, ht, fo, h.sensorH, o.borderPx, foFrames)
         if ((w - w / zoom) * 0.5 <= o.borderPx || (ht - ht / zoom) * 0.5 <= o.borderPx) return null
         if (!geom.fits(track, -1, ts[0], exp[0], skew[0], cq[0])) return null // even no correction leaves the frame
         // Exact boxes on every BOX_STRIDE-th frame (coarse 16-point test,
@@ -408,7 +422,7 @@ internal object StabPlanner {
         return Plan(
             n, h.encodeW, h.encodeH, fo, lens, h.cropLeft.toDouble(), h.cropTop.toDouble(), sx, sy, h.sensorH,
             bandMats, virtualOut, alpha, iterations, converged, refined, usedRs, lens.hasDistortion,
-            horizon, blurEased,
+            horizon, blurEased, foFrames,
         )
     }
 
@@ -462,7 +476,11 @@ internal object StabPlanner {
         val lens: Lens,
         val cropLeft: Double, val cropTop: Double, val sx: Double, val sy: Double,
         val w: Double, val h: Double, val fo: Double, val sensorH: Int, val border: Double,
+        /** Per-frame focal (zoom-pulse cancel) or null = [fo]. */
+        val foFrames: DoubleArray? = null,
     ) {
+        private var curFo = fo
+
         private val bandCache = Array(BANDS) { DoubleArray(9) }
         /** Real-camera band rotations for [camFrame] (independent of V, so cached). */
         private val camBands = Array(BANDS) { DoubleArray(9) }
@@ -497,6 +515,7 @@ internal object StabPlanner {
         /** Border test: 32 points (exact) or 16 points (coarse, for box search). */
         fun fits(track: OrientationTrack, frame: Int, ts: Long, exp: Long, skew: Long, v: DoubleArray, coarse: Boolean = false): Boolean {
             fill(track, frame, ts, exp, skew, v)
+            curFo = foFrames?.getOrNull(frame) ?: fo
             val per = if (coarse) 4 else 8
             for (i in 0 until 4 * per) {
                 val side = i / per
@@ -516,14 +535,14 @@ internal object StabPlanner {
         }
 
         fun project(bands: Array<DoubleArray>, ox: Double, oy: Double, out: DoubleArray): Boolean =
-            projectBands(bands, lens, fo, w, h, cropLeft, cropTop, sx, sy, sensorH, ox, oy, out)
+            projectBands(bands, lens, curFo, w, h, cropLeft, cropTop, sx, sy, sensorH, ox, oy, out)
     }
 
     private fun projectWith(plan: Plan, frame: Int, ox: Double, oy: Double, out: DoubleArray) {
         require(frame in 0 until plan.frameCount) { "frame $frame out of range" }
         val bands = Array(BANDS) { b -> DoubleArray(9) { plan.bandMatrices[(frame * BANDS + b) * 9 + it].toDouble() } }
         projectBands(
-            bands, plan.lens, plan.virtualFocal, plan.encodeW.toDouble(), plan.encodeH.toDouble(),
+            bands, plan.lens, plan.focalAt(frame), plan.encodeW.toDouble(), plan.encodeH.toDouble(),
             plan.cropLeft, plan.cropTop, plan.sx, plan.sy, plan.sensorH, ox, oy, out,
         )
     }
@@ -533,7 +552,7 @@ internal object StabPlanner {
      * source row, refined twice (the row depends on the band), with linear
      * interpolation between band centres.
      */
-    private fun projectBands(
+    internal fun projectBands(
         bands: Array<DoubleArray>, lens: Lens, fo: Double, w: Double, h: Double,
         cropLeft: Double, cropTop: Double, sx: Double, sy: Double, sensorH: Int,
         ox: Double, oy: Double, out: DoubleArray,

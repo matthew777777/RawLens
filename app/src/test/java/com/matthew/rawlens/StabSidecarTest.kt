@@ -95,7 +95,9 @@ class StabSidecarTest {
         assertEquals(StabOutputMode.OG_ONLY, StabOutputMode.fromName(""))
         assertEquals(StabOutputMode.OG_ONLY, StabOutputMode.fromName("BOGUS"))
         assertEquals(StabOutputMode.BOTH, StabOutputMode.fromName("BOTH"))
+        assertEquals(StabOutputMode.LIVE, StabOutputMode.OG_ONLY.next())
         assertEquals(StabOutputMode.BOTH, StabOutputMode.STABILIZED_ONLY.next())
+        assertEquals(listOf(StabOutputMode.STABILIZED_ONLY, StabOutputMode.BOTH), StabOutputMode.entries.filter { it.afterTake })
         assertEquals(StabOutputMode.OG_ONLY, StabOutputMode.BOTH.next())
     }
 

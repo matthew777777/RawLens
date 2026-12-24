@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Live stabilization warp: one developed frame (P010 or P210 staging, copied
+// into two sampled images by the host) -> warped staging, the bytes the
+// encoder gets. The mesh holds the source position (luma px) of every 64th
+// output px (StabLive: rotation, rolling shutter, lens distortion, zoom);
+// cells are 4 workgroups wide, so an invocation reads four nodes and
+// interpolates. Luma: Catmull-Rom from four gathers (exact weights; a
+// bilinear warp visibly softens the picture and its softness pulses with the
+// sub-pixel phase). Chroma: bilinear from one gather per channel. Integer
+// textures, because Vulkan requires them everywhere while 16-bit unorm is
+// optional: Mali-G615 cannot filter RG16 unorm.
+//
+// Mirrors StabLiveParams in vf_vulkan_vf_stab_live.inc. Write discipline as
+// vf_stabwarp.comp: even-x invocations own the Y pair word, and the UV word
+// on even rows (every row with 4:2:2).
+//
+// Regenerate the SPIR-V with tools/gpu/shader-analysis/build_vf_spv.sh.
+#version 450
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(binding = 0) uniform highp usampler2D u_y;
+layout(binding = 1) uniform highp usampler2D u_uv;
+layout(std430, binding = 2) readonly buffer Mesh { vec2 node[]; } mesh;
+layout(std430, binding = 3) writeonly buffer Dst { uint words[]; } dst;
+
+layout(push_constant) uniform Params {
+    ivec4 u_dims;     // W, H, mesh nodes per row, 4:2:2 chroma (0/1)
+    ivec4 u_out;      // y stride, uv row stride (u16 units), uv base (u16 units), 0
+} p;
+
+const float CELL = 64.0;
+const float CODE = 1.0 / 64.0; // P010 word -> 10-bit code
+
+uint pack10(float v) { return uint(clamp(v * CODE + 0.5, 0.0, 1023.0)) << 6; }
+
+float luma(vec2 s) {
+    vec2 size = vec2(p.u_dims.xy);
+    s = clamp(s, vec2(0.0), size - 1.0);
+    vec2 b = floor(s);
+    vec2 f = s - b;
+    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    vec2 w3 = f * f * (-0.5 + 0.5 * f);
+    vec2 inv = 1.0 / size;
+    // textureGather at a texel corner: (x0,y1) (x1,y1) (x1,y0) (x0,y0)
+    // Summed one gather at a time: holding all four doubles the registers on Mali.
+    vec4 g = vec4(textureGather(u_y, b * inv));
+    float v = w1.y * (w0.x * g.x + w1.x * g.y) + w0.y * (w0.x * g.w + w1.x * g.z);
+    g = vec4(textureGather(u_y, (b + vec2(2.0, 0.0)) * inv));
+    v += w1.y * (w2.x * g.x + w3.x * g.y) + w0.y * (w2.x * g.w + w3.x * g.z);
+    g = vec4(textureGather(u_y, (b + vec2(0.0, 2.0)) * inv));
+    v += w3.y * (w0.x * g.x + w1.x * g.y) + w2.y * (w0.x * g.w + w1.x * g.z);
+    g = vec4(textureGather(u_y, (b + vec2(2.0, 2.0)) * inv));
+    v += w3.y * (w2.x * g.x + w3.x * g.y) + w2.y * (w2.x * g.w + w3.x * g.z);
+    return v;
+}
+
+void main() {
+    ivec2 ij = ivec2(gl_GlobalInvocationID.xy);
+    if ((ij.x & 1) != 0 || any(greaterThanEqual(ij, p.u_dims.xy))) return;
+    ivec2 cell = ij >> 6;
+    vec2 t = vec2(ij & 63) / CELL;
+    int n = cell.y * p.u_dims.z + cell.x;
+    vec2 a = mesh.node[n], b = mesh.node[n + 1];
+    vec2 c = mesh.node[n + p.u_dims.z], d = mesh.node[n + p.u_dims.z + 1];
+    vec2 l = mix(a, c, t.y), r = mix(b, d, t.y);
+    vec2 dx = (r - l) / CELL;
+    vec2 s = l + (r - l) * t.x;
+    uint yi = uint(ij.y * p.u_out.x + ij.x);
+    dst.words[yi >> 1u] = pack10(luma(s)) | (pack10(luma(s + dx)) << 16u);
+    bool full = p.u_dims.w != 0;
+    if (full || (ij.y & 1) == 0) {
+        // Chroma sample of this pair, sited as vf_stabwarp.comp: identity maps it onto itself.
+        vec2 dy = mix(c - a, d - b, t.x) / CELL;
+        vec2 q = s + 0.5 * dx + (full ? vec2(0.0) : 0.5 * dy);
+        vec2 cs = full ? vec2((q.x - 0.5) * 0.5, q.y) : (q - 0.5) * 0.5;
+        vec2 csize = vec2(p.u_dims.x >> 1, full ? p.u_dims.y : p.u_dims.y >> 1);
+        cs = clamp(cs, vec2(0.0), csize - 1.0);
+        vec2 cb = floor(cs), cf = cs - cb;
+        vec2 at = (cb + 1.0) / csize;
+        vec4 w = vec4((1.0 - cf.x) * cf.y, cf.x * cf.y, cf.x * (1.0 - cf.y), (1.0 - cf.x) * (1.0 - cf.y));
+        vec2 uv = vec2(dot(w, vec4(textureGather(u_uv, at, 0))), dot(w, vec4(textureGather(u_uv, at, 1))));
+        int row = full ? ij.y : ij.y >> 1;
+        uint ui = uint(p.u_out.z + row * p.u_out.y + ij.x);
+        dst.words[ui >> 1u] = pack10(uv.x) | (pack10(uv.y) << 16u);
+    }
+}
