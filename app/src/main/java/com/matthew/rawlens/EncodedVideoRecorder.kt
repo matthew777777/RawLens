@@ -2528,8 +2528,8 @@ class EncodedVideoRecorder internal constructor(
         // measured 8-35ms with no heavy op in the path), and shedding
         // every backlog frame turns each stall into lost realtime (motion
         // jumps + A/V drift against the constant grid) = visible stutter.
-        // Instead, collect what's waiting (the reader holds 8), shed
-        // oldest-first only beyond QUEUE_DEPTH, and record the rest in
+        // Instead, collect what's waiting (up to the reader's size), shed
+        // oldest-first only beyond the queue depth, and record the rest in
         // order — each frame takes the next constant-rate grid PTS, so the
         // file stays gapless while live latency breathes by <= depth frames.
         val first = try { rd.acquireNextImage() } catch (_: Exception) { null } ?: return

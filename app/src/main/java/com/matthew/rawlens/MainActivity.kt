@@ -1499,6 +1499,7 @@ class MainActivity : Activity() {
      * key are ignored: one press is one capture, like tapping the shutter.
      */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (::controller.isInitialized) controller.onUserActivity()
         if ((keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) &&
             event.repeatCount == 0
         ) {
@@ -1614,7 +1615,8 @@ class MainActivity : Activity() {
         findViewById<EncodedVideoPreviewView>(R.id.recordPreview)?.dispose()
         MemoryLeakDiagnostics.stopPeriodic()
         MemoryLeakDiagnostics.dumpReport()
-        MemoryLeakDiagnostics.sample("activity-destroyed")
+        // Off the UI thread: the PSS read alone takes ~200 ms (323 ms destroy, Pixel 8 Pro 2026-12-17).
+        MemoryLeakDiagnostics.sampleAsync("activity-destroyed")
         DeviceImpactProbe.auditShutdown(citizenshipExtra())
         DeviceImpactProbe.auditStorage(this)
         DeviceImpactProbe.stopHeartbeat()
@@ -2972,10 +2974,11 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Overlay the Encoded Video take monitor on the RAW viewfinder's rect
-     * (same size/position, so overlays stay aligned; the monitor
-     * aspect-fits the 16:9 encode inside it). The RAW VF is never
-     * hidden or resized — it simply idles without offers underneath.
+     * Overlay the Encoded Video take monitor on the viewfinder box (same
+     * size/position, so overlays stay aligned; the monitor aspect-fits the
+     * 16:9 encode inside it). The box comes from the system viewfinder, which
+     * is always laid out: the RAW VF keeps stale bounds while it is GONE
+     * (BGU or ISP route). The VF under the monitor idles without offers.
      */
     private fun showRecordPreview() {
         val preview = findViewById<EncodedVideoPreviewView>(R.id.recordPreview) ?: return
@@ -4176,6 +4179,18 @@ class MainActivity : Activity() {
 
     private fun applyIspPreviewSettings() =
         controller.setIspPreviewAlways(ispPreviewAlways())
+        controller.setLowPowerViewfinder(lowPowerVf(), lowPowerVfRest())
+    }
+
+    internal fun lowPowerVf(): LowPowerVf =
+        LowPowerVf.fromPreference(lensPreferences().getString(LowPowerVf.KEY, null))
+
+    internal fun lowPowerVfRest(): Boolean = lensPreferences().getBoolean(LowPowerVf.KEY_REST, true)
+
+    internal fun setLowPowerVf(mode: LowPowerVf, rest: Boolean) {
+        lensPreferences().edit().putString(LowPowerVf.KEY, mode.name).putBoolean(LowPowerVf.KEY_REST, rest).apply()
+        applyIspPreviewSettings()
+    }
 
     /** Recording fan-out target: the same routed engine [applyVfRoute] shows. */
     private fun recorderViewfinder(isBgu: Boolean): VfEngine? =
@@ -4861,6 +4876,8 @@ class MainActivity : Activity() {
      * panel open and restart its idle timer. Quick-button and feature-tag taps pass through.
      */
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN && ::controller.isInitialized) controller.onUserActivity()
+        if (lookPanel?.handleTouch(ev) { super.dispatchTouchEvent(it) } == true) return true
         if (isVideoMode && ev.actionMasked == MotionEvent.ACTION_DOWN) recordingTools.onInteraction()
         if (swallowQuickDismissGesture) {
             if (ev.actionMasked == MotionEvent.ACTION_POINTER_DOWN) quickDismissAllowsSwipe = false

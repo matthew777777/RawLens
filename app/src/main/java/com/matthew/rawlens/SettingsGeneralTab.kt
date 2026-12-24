@@ -181,6 +181,33 @@ internal fun MainActivity.showGeneralSettings(p: SettingsPage) {
                 "their logical camera. Try it if focus or exposure misbehaves on an auxiliary lens. " +
                 "Turn it off if lens switching or stabilization gets worse."
         ))
+        val lowPowerNames: (LowPowerVf) -> String = {
+            when (it) {
+                LowPowerVf.OFF -> "RAW (as before)"
+                LowPowerVf.FITTED -> "Low power: ISP with the RAW look"
+                LowPowerVf.DIRECT -> "Lowest power: ISP direct"
+            }
+        }
+        content.addView(Button(this).apply {
+            text = "Viewfinder: " + lowPowerNames(lowPowerVf())
+            setOnClickListener {
+                p.kit.chooseEnum("Viewfinder", lowPowerVf(), lowPowerNames) { picked ->
+                    setLowPowerVf(picked, lowPowerVfRest())
+                    text = "Viewfinder: " + lowPowerNames(picked)
+                }
+            }
+        })
+        content.addView(p.kit.settingsCheck("Rest the camera while nothing moves", lowPowerVfRest()).apply {
+            setOnCheckedChangeListener { _, checked -> setLowPowerVf(lowPowerVf(), checked) }
+        })
+        content.addView(p.kit.sectionDesc(
+            "Experimental. The camera's own image processor makes the picture and a few RAW frames a second steer it. " +
+                "ISP with the RAW look keeps your tone mapper, LUT and local tone mapping. ISP direct costs least, but only " +
+                "brightness and contrast follow your look, not colour. Lenses that cannot do it stay on the RAW viewfinder. " +
+                "Rest works with every viewfinder: after 5 seconds without touch or movement of the phone the RAW viewfinder " +
+                "slows to 15 pictures a second, and the ISP viewfinders take fewer RAW frames, so their zero-shutter-lag " +
+                "buffer refills first. Touch, focus or movement brings back the full rate."
+        ))
         content.addView(p.kit.settingsCheck("Always use ISP preview", ispPreviewAlways()).apply {
             setOnCheckedChangeListener { _, checked ->
                 setIspPreviewAlways(checked)
