@@ -236,6 +236,9 @@ class RawCameraController(
 
     fun activeSettingsKey(): String? = settingsKey(selectedCameraId)
 
+    /** Camera ids the lens switcher can show (virtual lenses need their base among these). */
+    fun switcherCameraIds(): List<String> = rawCameraIds
+
     fun activeVirtualLens(): VirtualLens? = virtualLensStore.activeOn(selectedCameraId)
 
     /** Equivalent focal length of the open lens for crop mode; null = no crop mode here (front, in-sensor crops). */

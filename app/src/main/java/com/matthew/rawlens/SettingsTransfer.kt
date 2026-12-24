@@ -118,6 +118,8 @@ class SettingsTransfer(
                     val count = apply(SettingsBackup.fromJson(read(uri)))
                     promptRestart(count)
                 }
+            } catch (_: LensRecipe.NewerFormat) {
+                setStatus("UPDATE RAWLENS: THIS PROFILE NEEDS A NEWER VERSION")
             } catch (_: Exception) {
                 setStatus(if (lensProfiles) "LENS PROFILE IMPORT FAILED" else "SETTINGS IMPORT FAILED")
             }
@@ -189,6 +191,25 @@ class SettingsTransfer(
             if (!editor.commit()) throw IOException("cannot save settings")
         }
         return count
+    }
+
+    /**
+     * Returns every app setting to its default and restarts. Keeps what is not a
+     * preference but setup or calibration: the lens selection and names, the
+     * welcome/first-run flags, DNG calibration, vendor keys, PROGRAM profiles and
+     * virtual lenses (the other stores), so the camera still opens as set up.
+     */
+    fun resetAll() {
+        val keep = LensProfilesBackup.selectionKeys +
+            setOf("welcome_complete" /* WelcomeActivity.KEY_WELCOME_COMPLETE (private) */, SidecarTreeAccess.KEY_FIRST_INSTALL_PROMPTED)
+        val prefs = activity.getSharedPreferences(SettingsBackup.STORE_MAIN, Context.MODE_PRIVATE)
+        val editor = prefs.edit()
+        prefs.all.keys.filter { it !in keep }.forEach { editor.remove(it) }
+        if (!editor.commit()) {
+            setStatus("RESET FAILED")
+            return
+        }
+        activity.recreate()
     }
 
     private fun promptRestart(count: Int) {
