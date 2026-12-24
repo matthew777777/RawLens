@@ -1,0 +1,270 @@
+{
+ "torch": "2.15.0",
+ "results": {
+  "A adjoint dot-test (rel, 336 cases)": {
+   "value": 3.142873780430698e-14,
+   "tol": 1e-10,
+   "pass": true,
+   "note": ""
+  },
+  "B adj vs autograd VJP (abs)": {
+   "value": 0.0,
+   "tol": 1e-12,
+   "pass": true,
+   "note": ""
+  },
+  "C Jacobian affine vs autograd (rel to max|J|)": {
+   "value": 5.279101664889999e-15,
+   "tol": 1e-07,
+   "pass": true,
+   "note": ""
+  },
+  "C Jacobian affine vs central FD eps=1e-6 (rel)": {
+   "value": 1.4074834770501613e-10,
+   "tol": 1e-07,
+   "pass": true,
+   "note": ""
+  },
+  "C Jacobian local field vs autograd (rel)": {
+   "value": 1.0967500096491333e-16,
+   "tol": 1e-07,
+   "pass": true,
+   "note": ""
+  },
+  "D tie samples s1": {
+   "frames_with_ties": [
+    0
+   ],
+   "count": 768
+  },
+  "D tie samples s2": {
+   "frames_with_ties": [
+    0
+   ],
+   "count": 768
+  },
+  "D new vs old Ops: valid s1": {
+   "value": 0.0,
+   "tol": 1e-12,
+   "pass": true,
+   "note": ""
+  },
+  "D new vs old Ops: fwd s1": {
+   "value": 1.3322676295501878e-15,
+   "tol": 1e-12,
+   "pass": true,
+   "note": ""
+  },
+  "D new vs old Ops: adj s1": {
+   "value": 5.218048215738236e-15,
+   "tol": 1e-12,
+   "pass": true,
+   "note": ""
+  },
+  "D new vs old Ops: jac s1 (off cell-edge ties)": {
+   "value": 6.750155989720952e-14,
+   "tol": 1e-12,
+   "pass": true,
+   "note": ""
+  },
+  "D new vs old Ops: np-valid s1": {
+   "value": 0.0,
+   "tol": 1e-12,
+   "pass": true,
+   "note": ""
+  },
+  "D new vs old Ops: np-fwd s1": {
+   "value": 0.0,
+   "tol": 1e-12,
+   "pass": true,
+   "note": ""
+  },
+  "D new vs old Ops: np-jac s1": {
+   "value": 0.0,
+   "tol": 1e-12,
+   "pass": true,
+   "note": ""
+  },
+  "D new vs old Ops: valid s2": {
+   "value": 0.0,
+   "tol": 1e-12,
+   "pass": true,
+   "note": ""
+  },
+  "D new vs old Ops: fwd s2": {
+   "value": 1.2212453270876722e-15,
+   "tol": 1e-12,
+   "pass": true,
+   "note": ""
+  },
+  "D new vs old Ops: adj s2": {
+   "value": 2.886579864025407e-15,
+   "tol": 1e-12,
+   "pass": true,
+   "note": ""
+  },
+  "D new vs old Ops: jac s2 (off cell-edge ties)": {
+   "value": 9.059419880941277e-14,
+   "tol": 1e-12,
+   "pass": true,
+   "note": ""
+  },
+  "D new vs old Ops: np-valid s2": {
+   "value": 0.0,
+   "tol": 1e-12,
+   "pass": true,
+   "note": ""
+  },
+  "D new vs old Ops: np-fwd s2": {
+   "value": 0.0,
+   "tol": 1e-12,
+   "pass": true,
+   "note": ""
+  },
+  "D new vs old Ops: np-jac s2": {
+   "value": 0.0,
+   "tol": 1e-12,
+   "pass": true,
+   "note": ""
+  },
+  "D unrolled_v2(paper) vs lkr_torch.unrolled x s1": {
+   "value": 1.0685896612017132e-15,
+   "tol": 1e-10,
+   "pass": true,
+   "note": ""
+  },
+  "D unrolled_v2(paper) vs lkr_torch.unrolled p s1 (px)": {
+   "value": 2.0983215165415459e-13,
+   "tol": 1e-08,
+   "pass": true,
+   "note": "plan \u00a75 GN gate 1e-5 px"
+  },
+  "D unrolled_v2(paper) vs lkr_torch.unrolled x s2": {
+   "value": 1.2589929099249275e-13,
+   "tol": 1e-10,
+   "pass": true,
+   "note": ""
+  },
+  "D unrolled_v2(paper) vs lkr_torch.unrolled p s2 (px)": {
+   "value": 3.4426506090312614e-10,
+   "tol": 1e-08,
+   "pass": true,
+   "note": "plan \u00a75 GN gate 1e-5 px"
+  },
+  "D HDR Eq.9 step new vs hdr_hqs.py formula": {
+   "value": 9.992007221626409e-16,
+   "tol": 1e-12,
+   "pass": true,
+   "note": ""
+  },
+  "D HDR Eq.9: w^2 in adjoint = grad of Eq.8 energy": {
+   "value": 8.881784197001252e-16,
+   "tol": 1e-12,
+   "pass": true,
+   "note": ""
+  },
+  "G Eq.7/12 base weights vs hdr_hqs.py": {
+   "value": 0.0,
+   "tol": 0,
+   "pass": true,
+   "note": ""
+  },
+  "E dataChannel+phase vs true block CFA (433920 samples, 4 orders)": {
+   "value": 0.0,
+   "tol": 0,
+   "pass": true,
+   "note": ""
+  },
+  "E pinned GLSL": {
+   "tools/merge/lkr-lite/src/main/cpp/shaders/lite_common.glsl:dataChannel": {
+    "sha256_16": "b74def391fb946fd",
+    "body": "int dataChannel(int i, int j) {\n  return bayerChannel((i + LITE_CFA_DY) >> LITE_CFA_SHIFT, (j + LITE_CFA_DX) >> LITE_CFA_SHIFT);\n}"
+   },
+   "tools/merge/lkr-lite/src/main/cpp/shaders/lite_common.glsl:bayerChannel": {
+    "sha256_16": "e2de48e60a55965c",
+    "body": "int bayerChannel(int i, int j) {\n  bool ei = (i & 1) == 0, ej = (j & 1) == 0;\n  return (ei && ej) ? 0 : ((!ei && !ej) ? 2 : 1);\n}"
+   },
+   "tools/merge/lkr-lite/src/main/cpp/shaders/lkr/lkr_common.glsl:dataChannel": {
+    "sha256_16": "d77034b4fbcf0b67",
+    "body": "int dataChannel(int i, int j) { return bayerChannel((i + LKR_CFA_DY) >> LKR_CFA_SHIFT, (j + LKR_CFA_DX) >> LKR_CFA_SHIFT); }"
+   }
+  },
+  "E dataChannel table vs GLSL transliteration (all phases)": {
+   "value": 0.0,
+   "tol": 0,
+   "pass": true,
+   "note": ""
+  },
+  "E leakage: adjoint of one sample stays in its block colour": {
+   "value": 0.0,
+   "tol": 0,
+   "pass": true,
+   "note": ""
+  },
+  "E leakage: data gradient responds to originals (|d|>0 => 0 here)": {
+   "value": 0.0,
+   "tol": 0,
+   "pass": true,
+   "note": ""
+  },
+  "E leakage: data gradient independent of the Bayer view": {
+   "value": 0.0,
+   "tol": 0,
+   "pass": true,
+   "note": ""
+  },
+  "F feature Jacobian vs autograd (rel)": {
+   "value": 7.175807251565319e-15,
+   "tol": 1e-07,
+   "pass": true,
+   "note": ""
+  },
+  "F feature Jacobian vs central FD (rel, same-cell samples)": {
+   "value": 1.7021579685908632e-10,
+   "tol": 1e-07,
+   "pass": true,
+   "note": ""
+  },
+  "F feature LK 4 levels x 3 iters recovery (corner err, px)": {
+   "value": 3.1465739239927356e-14,
+   "tol": 0.01,
+   "pass": true,
+   "note": ""
+  },
+  "F feature LK gradient reaches features (1 if none)": {
+   "value": 0.0,
+   "tol": 0,
+   "pass": true,
+   "note": "max|g|=1.58e-01"
+  },
+  "G select_k0 central-by-value rule (7 cases)": {
+   "value": 0.0,
+   "tol": 0,
+   "pass": true,
+   "note": ""
+  },
+  "G k0 paper-central on app K=4 bracket": {
+   "picked_ev": -3.0,
+   "with_metered": 0
+  },
+  "G select_k0 metered override": {
+   "value": 0.0,
+   "tol": 0,
+   "pass": true,
+   "note": ""
+  },
+  "G Eq.7 mask: only unclipped frame keeps weight": {
+   "value": 0.0,
+   "tol": 0,
+   "pass": true,
+   "note": ""
+  },
+  "G Eq.7 uniform fallback where all frames clip": {
+   "value": 0.0,
+   "tol": 0,
+   "pass": true,
+   "note": ""
+  }
+ },
+ "fail": []
+}

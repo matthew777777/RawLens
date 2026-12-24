@@ -1,0 +1,19 @@
+{
+ "generator": "python/lkr/v2/m0_parity.py --freeze",
+ "date": "2026-12-15",
+ "z": "float32-representable (GPU upload exact)",
+ "files": {
+  "ops_s1_b1_affine.npz": "8473a9346f452628a2081f5d32858985d71da72f0ad9ec6a61c30534a4d8ebef",
+  "ops_s1_b1_field.npz": "7093d3265c4224260d36dba7637265eaf2b4089bc622a017a15d6e8a74e2ec18",
+  "ops_s1_b2_affine.npz": "b870031fdab3d971f183fdc750fed6909c8fdc9aed903391798030f4e322f04a",
+  "ops_s1_b2_field.npz": "8c210acd26d7860055260635dd7032cf7e73be04f3b6880662768891df3cd556",
+  "ops_s1_b4_affine.npz": "58eae2a4a73f7c3d6470401d06d0500761c4208426b32b487e61f42d6d213047",
+  "ops_s1_b4_field.npz": "a06563714118cd3a5a1323830ee72ffe362baf17b9d7129018ef7cf5d5428adc",
+  "ops_s2_b1_affine.npz": "6432acd9069ddbfd0ddddf1da074f4a9b269818e3818e1aa9b5dc9513285df6c",
+  "ops_s2_b1_field.npz": "466cc02bd5dd42d6125548436948c55e7b65ce49dcd4c0c79719ea20cb839e32",
+  "ops_s2_b2_affine.npz": "ee270a8291a41829268fda717fb4335a42fb7f53324e9af2946d73dfb62ca35d",
+  "ops_s2_b2_field.npz": "d4c506106bb6074019cbce63396b09d9411002e152f094d266dab3449a04abdb",
+  "ops_s2_b4_affine.npz": "dde85963efd2e2c328f3747b7baae1d9c99c37a22cd03226d1b4933847d62d6f",
+  "ops_s2_b4_field.npz": "0c0198e1fa7e7d673a07e5caae4e3f77534c5a387a8668e3b6698b5532267fe2"
+ }
+}
