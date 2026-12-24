@@ -28,7 +28,10 @@ static const int kT[8][8] = {  // kT[k][n]: basis k at sample n
     {18, -50, 75, -89, 89, -75, 50, -18}};
 
 static const int kLevelScale[6] = {40, 45, 51, 57, 64, 71};
-static const int kQuantScale[6] = {26214, 23302, 20560, 18396, 16384, 14564};
+// 2^19 / (16 * kLevelScale) to 10 bits (within 0.08 %): |c| <= 2^14, so
+// |c| * scale + offset stays below 2^24 and the GPU can use exact float maths.
+static const int kQuantScale[6] = {819, 728, 643, 575, 512, 455};
+static constexpr int kQuantShift = 11;  // + qp / 6
 
 constexpr int kBitDepth = 10;
 
@@ -70,7 +73,7 @@ inline void fwdQuant(const int res[64], int qp, int lvl[64]) {
             for (int n = 0; n < 8; ++n) s += kT[k][n] * res[y * 8 + n];
             tmp[y * 8 + k] = (s + 8) >> 4;
         }
-    const int qbits = 14 + qp / 6 + (15 - kBitDepth - 3);
+    const int qbits = kQuantShift + qp / 6;
     const int64_t off = (int64_t)171 << (qbits - 9);  // intra dead zone
     const int qs = kQuantScale[qp % 6];
     for (int x = 0; x < 8; ++x)

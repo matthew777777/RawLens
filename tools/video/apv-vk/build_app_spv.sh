@@ -7,6 +7,6 @@ dst="$here/../../../app/src/main/assets/spirv/apv"
 tmp=$(mktemp -d)
 "$here/build_spv.sh" "$tmp"
 mkdir -p "$dst"
-for s in dct_quant_p010 dct_quant_p210 entropy_count layout entropy_write entropy_zero; do cp "$tmp/$s.spv" "$dst/"; done
+for s in encode_p010 encode_p210 dct_p010 dct_p210 code_p010 code_p210; do cp "$tmp/$s.spv" "$dst/"; done
 rm -rf "$tmp"
 ls -la "$dst"

@@ -2,26 +2,49 @@
 // APV 422-10 Vulkan compute encoder library (Mac/MoltenVK, Android).
 // Shared by the CLI host (apv_vk.cpp) and the app (cpp/apv/apv_jni.cpp).
 #pragma once
+#include <vulkan/vulkan_core.h>
+#include <functional>
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
 
-namespace apv {
+struct AHardwareBuffer;
 
-enum ApvShader { kDct = 0, kCount, kLayout, kWrite, kZero, kShaderCount };
+namespace apv {
 
 struct EncoderConfig {
     int width = 0, height = 0;
     bool p010 = false;  // input: camera P010 (else planar 16-bit 4:2:2, MB-padded)
     // With p010: the UV plane has one interleaved row per luma row (true
-    // 4:2:2, "P210"); spv[kDct] must then be the -DINPUT_P210 build.
+    // 4:2:2, "P210"); spv must then be the -DINPUT_P210 build.
     bool chroma422 = false;
-    const uint32_t* spv[kShaderCount] = {};
-    size_t spvBytes[kShaderCount] = {};
+    int slotWords = 16;     // output words reserved per 8x8 block; grows on overflow
+    const uint32_t* spv = nullptr;  // encode.comp build matching the input format
+    size_t spvBytes = 0;
+    // The two-pass shape: dct_quant.comp writes the levels, the -DLEVELS_IN
+    // build of encode.comp codes them. Same bytes out. Cheaper beside other
+    // GPU work on Mali; slower on Adreno (more memory traffic), and the Adreno
+    // 830 driver gets it wrong. Auto = two passes on Mali when both are given.
+    const uint32_t* dctSpv = nullptr;
+    size_t dctSpvBytes = 0;
+    const uint32_t* codeSpv = nullptr;
+    size_t codeSpvBytes = 0;
+    enum class Passes { Auto, One, Two } passes = Passes::Auto;
+    // Global priority of the encoder's queue (Android; the default when the
+    // driver refuses it).
+    enum class Priority { Default, High } priority = Priority::Default;
+    // Pipeline cache owned by the caller's storage: load returns a cache for
+    // this device (null = none), save is called once the pipelines exist. The
+    // encoder destroys the cache object.
+    std::function<VkPipelineCache(VkPhysicalDevice, VkDevice)> loadCache;
+    std::function<void(VkDevice, VkPipelineCache)> saveCache;
 };
 
-struct EncodeTimes { double gpuMs = 0, wallMs = 0; };
+struct EncodeTimes {
+    double gpuMs = 0, wallMs = 0;
+    int grows = 0;  // slot growths (extra encodes) this frame needed
+};
 
 class Encoder {
 public:
@@ -34,7 +57,27 @@ public:
     // Encodes the uploaded frame; appends one raw-bitstream unit
     // (au_size + access unit) to `out`. Returns false with err on failure.
     virtual bool encode(int qp, std::vector<uint8_t>& out, EncodeTimes* t, std::string* err) = 0;
+    // Same, written straight into dst (one copy, no vectors). Fails with
+    // "output buffer too small" when the sample does not fit cap.
+    virtual bool encodeInto(int qp, uint8_t* dst, size_t cap, size_t* written, EncodeTimes* t, std::string* err) = 0;
+    // Android: encode the next frame straight from this tight P010/P210 BLOB
+    // (imported once, cached) instead of uploadP010. False = not importable,
+    // upload instead. Default: never.
+    virtual bool useInputAhb(AHardwareBuffer*, std::string*) { return false; }
+    // encodeInto in two halves, so the caller can do other work in between.
+    // waitFd >= 0: a sync fence the GPU work writing the input signals; the
+    // GPU waits for it, not the caller (the fd stays the caller's). Only with
+    // useInputAhb input and canWaitFd(). Every successful submit needs a finish.
+    virtual bool canWaitFd() const { return false; }
+    virtual bool submit(int qp, int waitFd, std::string* err) = 0;
+    // dst null: only wait until the GPU no longer uses the input.
+    virtual bool finish(uint8_t* dst, size_t cap, size_t* written, EncodeTimes* t, std::string* err) = 0;
+    virtual bool highPriority() const { return false; }
+    virtual double pipelineMs() const { return 0; }  // time create() spent compiling
+    // GPU memory this encoder holds (without imported input buffers).
+    virtual size_t gpuBytes() const = 0;
     virtual const char* deviceName() const = 0;
+    virtual int passes() const = 0;  // 1 or 2, see EncoderConfig
 };
 
 // MP4 'apvC' payload after the FullBox header (Media3 adds version/flags):
