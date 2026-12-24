@@ -9,18 +9,20 @@ import android.view.View
 import android.widget.TextView
 
 /**
- * The viewfinder's top stack: one info pill ("LK-R • JPEG • 50 MP • 4:3") with the
- * status pill under it. It sits on the user's top edge of the viewfinder and
- * turns with the phone, so in landscape it runs along the short side the user
- * reads as "top", like rawr's info capsule.
+ * The viewfinder's top stack holds the status pill on the user's top edge of the viewfinder
+ * and turns with the phone. The capture info itself ([TopInfoView]: format, size, special mode)
+ * sits in the top bar in every orientation; the info pill ("LK-R • JPEG • 50 MP • 4:3") only
+ * shows when the bar has no room for it.
  *
  * The old top-bar labels (format badge, feature tags, sensor and DNG info) are
- * still written by their owners; they are hidden and the pill mirrors them.
+ * still written by their owners; they are hidden and these views mirror them.
  */
 internal fun MainActivity.bindTopInfoStack() {
     val stack = findViewById<View>(R.id.vfTopStack) ?: return
     val pill = findViewById<TextView>(R.id.infoPill)
     findViewById<View>(R.id.captureHeaderMetadataRow)?.visibility = View.GONE
+    // The right column keeps its width for the photo tool row drawn over it (placeToolRail).
+    findViewById<View>(R.id.headerMeterGroup)?.visibility = View.INVISIBLE
     val watcher = object : TextWatcher {
         override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
         override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -39,6 +41,10 @@ internal fun MainActivity.bindTopInfoStack() {
     // changes need no re-placement; only the viewfinder box and the top bar move the anchor.
     findViewById<View>(R.id.viewfinder)?.addOnLayoutChangeListener(relayout)
     findViewById<View>(R.id.topBar)?.addOnLayoutChangeListener(relayout)
+    // The photo tool row sits over this column; it moves when the cutout split resizes it.
+    findViewById<View>(R.id.headerMeterGroup)?.addOnLayoutChangeListener { v, l, _, r, _, ol, _, or_, _ ->
+        if (l != ol || r != or_) v.post { placeToolRail(); placeTopInfoStack() }
+    }
     refreshInfoPill()
 }
 
@@ -54,13 +60,8 @@ internal fun MainActivity.refreshInfoPill() {
     }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
     val shown = parts.joinToString(" • ")
     if (pill.text.toString() != shown) pill.text = shown
-    // Top bar (portrait): one line per group like the old labels, not one " • " run cut off
-    // after two lines ("LK-R • ETTR • JPEG • 546…", user 2026-12-09).
-    fun group(vararg ids: Int) = ids.flatMap { text(it).removePrefix("· ").split(" · ", " • ") }
-        .map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(" • ")
-    val barLines = listOf(group(R.id.featureTags), group(R.id.rawBadge), group(R.id.sensorInfo, R.id.dngInfo))
-        .filter { it.isNotEmpty() }.joinToString("\n")
-    findViewById<TextView>(R.id.topInfoText)?.let { if (it.text.toString() != barLines) it.text = barLines }
+    findViewById<TopInfoView>(R.id.topInfo)?.show(
+        TopInfoCells.of(text(R.id.rawBadge), text(R.id.sensorInfo), text(R.id.featureTags)), shown)
     placeTopInfoStack()
     pill.contentDescription = "$shown. Tap to change capture format, hold to switch JPEG and JXL"
 }
@@ -82,22 +83,15 @@ internal fun MainActivity.placeTopInfoStack() {
     val stack = findViewById<View>(R.id.vfTopStack) ?: return
     val vf = findViewById<View>(R.id.viewfinder) ?: return
     val parent = stack.parent as? View ?: return
-    // Visibility first: in portrait both pills can be hidden (zero-width stack), and
-    // the landscape pill must still appear.
+    // Visibility first: with both pills hidden the stack has no width, and the info pill
+    // must still be able to appear.
     val degrees = deviceOrientationDegreesForUi()
     val pill = findViewById<TextView>(R.id.infoPill)
-    val barText = findViewById<TextView>(R.id.topInfoText)
-    val hasText = !pill?.text.isNullOrEmpty()
-    // Portrait: the info sits in the top bar, left of the camera cutout; only the
-    // status pill floats, centred under the bar. Landscape / upside down: the info
-    // becomes a pill on the user's top edge of the viewfinder.
-    val portrait = degrees == 0
-    // Video: the stats box (timecode, spec, audio) already carries the same info and turns
-    // with the phone, so it is the only island; the pill sat on top of it in landscape and
-    // the bar text repeated it in portrait (user 2026-12-09).
-    val video = isVideoMode
-    barText?.visibility = if (portrait && !video) View.VISIBLE else View.INVISIBLE
-    val pillVisibility = if (!portrait && hasText && !video) View.VISIBLE else View.GONE
+    // Video: the HUD already carries the same info and turns with the phone, so the cells and
+    // the pill stay away (user 2026-12-09); status messages sit below the HUD's top bar.
+    val inBar = placeTopInfo(degrees, !isVideoMode)
+    val laidOut = findViewById<View>(R.id.topBar).width > 0
+    val pillVisibility = if (laidOut && !inBar && !isVideoMode && !pill?.text.isNullOrEmpty()) View.VISIBLE else View.GONE
     if (pill != null && pill.visibility != pillVisibility) pill.visibility = pillVisibility
     if (parent.width == 0 || vf.width == 0 || vf.height == 0) return
     // Viewfinder layout box in the stack's parent (no view transforms).
@@ -109,7 +103,7 @@ internal fun MainActivity.placeTopInfoStack() {
     val barBottom = if (topBar != null && topBar.visibility == View.VISIBLE) topBar.bottom.toFloat() else 0f
     val top = maxOf((v[1] - p[1] + vf.top).toFloat(), barBottom)
     val bottom = (v[1] - p[1] + vf.top + vf.height).toFloat()
-    val gap = dp(8).toFloat()
+    val gap = (dp(8) + videoHudTopPx()).toFloat()
     // Edge length along the user's top: the screen width upright / upside down, the visible
     // viewfinder height on its side.
     val edge = (if (degrees == 90 || degrees == 270) bottom - top else right - left).toInt().coerceAtLeast(1)
@@ -131,4 +125,35 @@ internal fun MainActivity.placeTopInfoStack() {
     stack.translationX = ax - edge / 2f
     stack.translationY = ay
     stack.rotation = (-degrees).toFloat()
+    placeVideoHud()
+}
+
+/** Seats the capture info in the top bar's left column. False when there is no room for it. */
+private fun MainActivity.placeTopInfo(degrees: Int, wanted: Boolean): Boolean {
+    val info = findViewById<TopInfoView>(R.id.topInfo) ?: return false
+    val bar = findViewById<View>(R.id.topBar)
+    val column = findViewById<View>(R.id.headerSensorGroup)
+    val height = bar.height - bar.paddingTop - bar.paddingBottom
+    val fits = wanted && bar.visibility == View.VISIBLE && column.width >= dp(64) && height >= dp(44)
+    info.visibility = if (fits) View.VISIBLE else View.GONE
+    if (!fits) return false
+    info.contentRotation = -degrees.toFloat()
+    val b = IntArray(2).also(bar::getLocationInWindow)
+    val c = IntArray(2).also(column::getLocationInWindow)
+    // From the settings button on: the column itself starts after an empty strip.
+    val end = c[0] - b[0] + column.width
+    val gear = findViewById<View>(R.id.settingsButton).right
+    val start = if (gear in 1..c[0] - b[0]) gear else c[0] - b[0]
+    val width = end - start
+    val left = bar.left + start
+    val top = bar.top + bar.paddingTop
+    val lp = info.layoutParams as android.widget.FrameLayout.LayoutParams
+    if (lp.width != width || lp.height != height || lp.leftMargin != left || lp.topMargin != top) {
+        lp.width = width
+        lp.height = height
+        lp.leftMargin = left
+        lp.topMargin = top
+        info.layoutParams = lp
+    }
+    return true
 }

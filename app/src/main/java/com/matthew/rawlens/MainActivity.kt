@@ -305,6 +305,11 @@ class MainActivity : Activity() {
         maybeShowVulkanGateNotice()
         // Viewfinder must never let the phone auto-lock mid-shoot.
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // Nothing here is useful to the system's content capture, and it walks every text view of every
+        // settings page (445 passes in a 5-minute session). Before the first view attaches.
+        runCatching {
+            getSystemService(android.view.contentcapture.ContentCaptureManager::class.java)?.isContentCaptureEnabled = false
+        }
         setContentView(R.layout.activity_main)
         val storedReleaseMode = lensPreferences().getInt(KEY_RELEASE_MODE,
             if (lensPreferences().getBoolean(KEY_BURST_RELEASE, false)) 1 else 0)
@@ -487,6 +492,7 @@ class MainActivity : Activity() {
         focusPeakingOverlay.previewSource = {
             focusPreviewSources.firstOrNull { it.isShown && it.holder.surface.isValid }
         }
+        bindChromeBlur { focusPreviewSources.firstOrNull { it.isShown && it.holder.surface.isValid } }
         // Gyro age gate: drop masks the picture has already moved past.
         focusPeakingOverlay.motionSource = { from, to -> controllerIfReady?.meanShakeRadPerSec(from, to) }
         focusPeakingOverlay.focalPerSensorWidth = { controllerIfReady?.focalPerSensorWidth() ?: 0f }
@@ -926,7 +932,7 @@ class MainActivity : Activity() {
         val galleryThumb = findViewById<android.widget.ImageView>(R.id.galleryThumb)
         val gallerySlot = findViewById<View>(R.id.captureGallerySlot)
         val alignModeDial = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            modeButton.alignWithGallery(gallerySlot.width)
+            if (squareRailPx == 0) modeButton.alignWithGallery(gallerySlot.width)
         }
         gallerySlot.addOnLayoutChangeListener(alignModeDial)
         modeButton.addOnLayoutChangeListener(alignModeDial)
@@ -1021,6 +1027,7 @@ class MainActivity : Activity() {
         findViewById<QuickControlTileView>(R.id.cropQuick).apply {
             showsChoice = true
             setOnClickListener { cycleOutputCrop() }
+            setOnLongClickListener { openCropPicker(); true }
         }
         lkrQuick.setOnLongClickListener { tile ->
             tile.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -1091,6 +1098,7 @@ class MainActivity : Activity() {
             controller.resetMeteringTargets()
         }
         meteringOverlay.onOverlayTouched = { closeFloatingPanels() }
+        wireCropPinch(meteringOverlay)
         meteringOverlay.onPanelSwipe = ::openPreviewPanel
         meteringOverlay.panelSwipeAllowed = { x, y ->
             val loc = IntArray(2).also(meteringOverlay::getLocationInWindow)
@@ -1277,7 +1285,8 @@ class MainActivity : Activity() {
             sizeColumn(R.id.headerCutoutGap, gap)
             sizeColumn(R.id.meterCutoutGap, gap)
             sizeColumn(R.id.rawBadge, leftColumn, if (leftColumn == 0) 2f else 0f)
-            sizeColumn(R.id.headerSensorGroup, leftColumn, if (leftColumn == 0) 2f else 0f)
+            // No hole to split around: chip and photo tool row share the bar evenly.
+            sizeColumn(R.id.headerSensorGroup, leftColumn, if (leftColumn == 0) 1f else 0f)
             sizeColumn(R.id.status, rightColumn, if (rightColumn == 0) 1f else 0f)
             sizeColumn(R.id.headerMeterGroup, rightColumn, if (rightColumn == 0) 1f else 0f)
         }
@@ -1286,7 +1295,16 @@ class MainActivity : Activity() {
             insets
         }
         captureHeader.addOnLayoutChangeListener { _, l, _, r, _, oldLeft, _, oldRight, _ ->
-            if (r - l != oldRight - oldLeft) placeHeader(captureHeader.rootWindowInsets?.displayCutout)
+            if (r - l != oldRight - oldLeft) {
+                // Before this frame's draw, not inside the layout pass (requestLayout there costs a second pass).
+                captureHeader.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+                    override fun onPreDraw(): Boolean {
+                        captureHeader.viewTreeObserver.removeOnPreDrawListener(this)
+                        placeHeader(captureHeader.rootWindowInsets?.displayCutout)
+                        return !captureHeader.isLayoutRequested
+                    }
+                })
+            }
         }
         captureHeader.requestApplyInsets()
         findViewById<View>(R.id.topBar).addOnLayoutChangeListener { _, l, t, r, b, ol, ot, orr, ob ->
@@ -1471,6 +1489,7 @@ class MainActivity : Activity() {
         // time we come back so first install is fullscreen without a restart.
         ImmersiveMode.apply(window)
         activityResumed = true
+        chromeBlur?.setResumed(true)
         if (::lastCapture.isInitialized) lastCapture.start()
         MemoryLeakDiagnostics.sampleAsync("activity-resumed")
         DeviceImpactProbe.setForeground(true)
@@ -1717,6 +1736,8 @@ class MainActivity : Activity() {
             }
         }
         viewfinder.setAspectRatio(if (wideCaptureViewport) 9 else 3, if (wideCaptureViewport) 16 else 4)
+        val square = SquareLayout.plan(root.width, root.height, resources.displayMetrics.density)
+        if (square != null) buildSquareRail(panel, square)
         // Reserve real screen space for controls.  The preview and its overlays are measured
         // only in the remaining viewport, so neither the image nor the thirds grid continues
         // behind ISO/shutter controls.
@@ -1743,7 +1764,16 @@ class MainActivity : Activity() {
         // same two islands, so the frame never moves on the mode switch.
         val noTopIsland = topBar.visibility != View.VISIBLE
         val viewfinderParams = FrameLayout.LayoutParams(viewfinder.layoutParams as FrameLayout.LayoutParams).apply {
-            if (noTopIsland) {
+            if (square != null) {
+                // Side rail: the picture has the full height, centred in what the rail leaves.
+                val (w, h) = SquareLayout.picture(square.pictureAreaPx, root.height, wideCaptureViewport)
+                width = w
+                height = h
+                gravity = Gravity.TOP or Gravity.LEFT
+                leftMargin = (square.pictureAreaPx - w) / 2
+                topMargin = (root.height - h) / 2
+                panelHeight = 0
+            } else if (noTopIsland) {
                 // No top island to seat against: full-bleed viewport, only
                 // the bottom island reserves space.
                 width = ViewGroup.LayoutParams.MATCH_PARENT
@@ -1778,25 +1808,27 @@ class MainActivity : Activity() {
                 }
             }
         }
-        if (panel.minimumHeight != panelHeight) panel.minimumHeight = panelHeight
+        if (square == null && panel.minimumHeight != panelHeight) panel.minimumHeight = panelHeight
         setFrameLayoutIfChanged(viewfinder, viewfinderParams)
         viewfinder.translationX = 0f
         viewfinder.translationY = 0f
         syncMeteringOverlayToViewfinder(viewfinder)
         syncGuideOverlayToViewfinder(viewfinder)
+        val sideInset = if (square != null) dp(8) else ChromeFit.sideInsetPx(root.width, resources.displayMetrics.density)
+        val endInset = sideInset + squareRailPx
         setFrameLayoutIfChanged(manualPanel, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, wrapContent(), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
         ).apply {
-            marginStart = dp(16)
-            marginEnd = dp(16)
+            marginStart = sideInset
+            marginEnd = endInset
             bottomMargin = panelHeight + dp(8)
         })
         setFrameLayoutIfChanged(quickPanel, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             wrapContent(), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
         ).apply {
-            marginStart = dp(16)
-            marginEnd = dp(16)
+            marginStart = sideInset
+            marginEnd = endInset
             bottomMargin = panelHeight + dp(8)
             topMargin = if (topBar.visibility == View.VISIBLE) topBar.height + dp(8) else dp(8)
         })
@@ -1971,7 +2003,7 @@ class MainActivity : Activity() {
         if (!::histogramView.isInitialized || !::waveformView.isInitialized ||
             !::manualPanel.isInitialized) return
         val quarterTurn = deviceOrientationDegrees == 90 || deviceOrientationDegrees == 270
-        val panelHeight = findViewById<View>(R.id.controlPanel).height.takeIf { it > 0 }
+        val panelHeight = if (squareRailPx > 0) 0 else bottomChromePx().takeIf { it > 0 }
             ?: resources.getDimensionPixelSize(R.dimen.capture_panel_min_height)
         val floatingPanel = when {
             manualPanel.visibility == View.VISIBLE -> manualPanel
@@ -1990,8 +2022,10 @@ class MainActivity : Activity() {
             (chip.layoutParams as? FrameLayout.LayoutParams)?.let { params ->
                 val chipBottom = panelHeight + dp(16) +
                     (if (floatingPanel != null) floatingHeight + dp(12) else 0)
-                if (params.bottomMargin != chipBottom) {
+                val chipEnd = dp(8) + squareRailPx
+                if (params.bottomMargin != chipBottom || params.marginEnd != chipEnd) {
                     params.bottomMargin = chipBottom
+                    params.marginEnd = chipEnd
                     chip.layoutParams = params
                 }
             }
@@ -2101,7 +2135,7 @@ class MainActivity : Activity() {
             ?: FrameLayout.LayoutParams(content.width(), content.height(), Gravity.TOP or Gravity.START)
         params.width = content.width()
         params.height = content.height()
-        params.gravity = Gravity.TOP or Gravity.START
+        params.gravity = Gravity.TOP or Gravity.LEFT
         params.leftMargin = box.left + content.left
         params.topMargin = box.top + content.top
         setFrameLayoutIfChanged(view, params)
@@ -2206,7 +2240,7 @@ class MainActivity : Activity() {
         // overlay itself is content-sized below, so its params are not a
         // valid template here). Only the overlays shrink to the picture.
         val boxParams = FrameLayout.LayoutParams(
-            viewfinder.width, viewfinder.height, Gravity.TOP or Gravity.START
+            viewfinder.width, viewfinder.height, Gravity.TOP or Gravity.LEFT
         ).apply {
             leftMargin = viewfinder.left
             topMargin = viewfinder.top
@@ -4190,7 +4224,7 @@ class MainActivity : Activity() {
         applyIspPreviewSettings()
     }
 
-    private fun applyIspPreviewSettings() =
+    private fun applyIspPreviewSettings() {
         controller.setIspPreviewAlways(ispPreviewAlways())
         controller.setLowPowerViewfinder(lowPowerVf(), lowPowerVfRest())
     }

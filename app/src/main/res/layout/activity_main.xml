@@ -2,6 +2,13 @@
     android:layout_width="match_parent" android:layout_height="match_parent" android:background="@android:color/black"
     android:clipChildren="false" android:clipToPadding="false">
 
+    <!-- Live blur beside a picture narrower than the screen; under the surfaces (ChromeBlur). -->
+    <com.matthew.rawlens.ChromeGutterView
+        android:id="@+id/chromeGutters"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:importantForAccessibility="no" />
+
     <!-- System ISP preview, PhotonCamera style: a SurfaceView the camera fills directly
          (zero app GPU). It stays VISIBLE whenever a preview session runs (a destroyed output
          kills the session); the RAW/BGU VF surfaces sit above it as media overlays and are

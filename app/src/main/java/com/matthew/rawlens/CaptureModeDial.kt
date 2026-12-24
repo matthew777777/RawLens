@@ -50,6 +50,13 @@ class CaptureModeDial(context: Context, attrs: AttributeSet) : TextView(context,
             if (value) translationX = 0f
             requestLayout()
         }
+    /** Width fit of the capture row ([ChromeFit.captureRowScale]); 1 = full size. */
+    var fitScale = 1f
+        set(value) {
+            if (field == value) return
+            field = value
+            requestLayout()
+        }
     var onStep: ((Int) -> Unit)? = null
 
     override var contentRotation = 0f
@@ -117,10 +124,13 @@ class CaptureModeDial(context: Context, attrs: AttributeSet) : TextView(context,
         translationX = if (layoutDirection == LAYOUT_DIRECTION_RTL) -offset else offset
     }
 
+    /** Size before the width fit. */
+    internal fun preferredSizePx(): Int = resources.getDimensionPixelSize(
+        if (compact) R.dimen.mode_dial_compact_size else R.dimen.mode_dial_size
+    )
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val preferredSize = resources.getDimensionPixelSize(
-            if (compact) R.dimen.mode_dial_compact_size else R.dimen.mode_dial_size
-        )
+        val preferredSize = (preferredSizePx() * fitScale).toInt()
         val size = min(resolveSize(preferredSize, widthMeasureSpec), resolveSize(preferredSize, heightMeasureSpec))
         setMeasuredDimension(size, size)
     }
