@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// RawLens/Codex, 2026-11-01. Independent integration for the attributed RT
+// RawLens, 2026-11-01. Independent integration for the attributed RT
 // port.
 #pragma once
 #include <array>

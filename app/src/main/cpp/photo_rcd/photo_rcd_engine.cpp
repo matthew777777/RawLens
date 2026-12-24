@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2017-2020 Luis Sanz Rodriguez and Ingo Weyrich
 // SPDX-License-Identifier: GPL-3.0-or-later
-// New shared Android/host resource implementation, RawLens/Codex, 2026-11-01.
+// New shared Android/host resource implementation, RawLens, 2026-11-01.
 // Reconstruction is the separately attributed pinned RawTherapee shader.
 #include "photo_rcd_engine.h"
 #include "photo_rcd_input.h"

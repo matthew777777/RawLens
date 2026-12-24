@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// New host-only FP32 baseline runner, RawLens/Codex, 2026-11-01.
+// New host-only FP32 baseline runner, RawLens, 2026-11-01.
 #include <vulkan/vulkan.h>
 #include <array>
 #include <cmath>

@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Executable requirements model for RAW16 Bayer-cell addressing.
 
-New layout specification, RawLens/Codex 2026-11-01, GPL-3.0-or-later.
+New layout specification, RawLens 2026-11-01, GPL-3.0-or-later.
 No demosaic implementation, historical shader or expected pixel dependency.
 """
 import argparse

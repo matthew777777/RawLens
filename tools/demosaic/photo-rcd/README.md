@@ -77,7 +77,7 @@ public recording choice from host checks or timing alone.
 
 ## Requirements-derived GPU input prototype
 
-The new raw_cell_pack.comp, requirements_input_shaders.py, requirements_input_host.cc and their validation/Android drivers implement integer Bayer-cell input and compact public-baseline reconstruction. These new RawLens/Codex tools are GPL-3.0-or-later; generated baseline reconstruction retains its RawTherapee authorship/notices. See docs/refactor/rcd-replacement/gpu-input-implementation.md for commands, tested scope, stage sizing, licenses/provenance context and remaining camera/video integration. Standalone GPU correctness and pack-only timings do not establish recording fps.
+The new raw_cell_pack.comp, requirements_input_shaders.py, requirements_input_host.cc and their validation/Android drivers implement integer Bayer-cell input and compact public-baseline reconstruction. These new RawLens tools are GPL-3.0-or-later; generated baseline reconstruction retains its RawTherapee authorship/notices. See docs/refactor/rcd-replacement/gpu-input-implementation.md for commands, tested scope, stage sizing, licenses/provenance context and remaining camera/video integration. Standalone GPU correctness and pack-only timings do not establish recording fps.
 
 Encoder-owned P010 delivery can be checked with `run_android_recordings.py
 --gpu-writer --requirements-input ...`. It remains internal and capability/content

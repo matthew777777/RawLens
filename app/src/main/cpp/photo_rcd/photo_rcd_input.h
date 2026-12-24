@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Independent RAW16 adapter and explicit FP16 output boundary, RawLens/Codex
+// Independent RAW16 adapter and explicit FP16 output boundary, RawLens
 // 2026.
 #pragma once
 #include <algorithm>

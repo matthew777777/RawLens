@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// New Android adapter; no retired backend imports, RawLens/Codex 2026-11-01.
+// New Android adapter; no retired backend imports, RawLens 2026-11-01.
 #include "photo_rcd_engine.h"
 #include "photo_rcd_input.h"
 #include <android/hardware_buffer.h>

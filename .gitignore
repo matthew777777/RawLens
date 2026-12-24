@@ -45,7 +45,7 @@ trajectory-*.json
 # R8 mappings archived per release (attach to each GitHub release)
 release-mappings/
 
-# Local Python caches and Codex session exports
+# Local Python caches and session exports
 __pycache__/
 *.py[cod]
 codex-session-*.md

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Layout/scheduling experiment runner, derived from our validated host adapter.
-// RawLens/Codex, 2026-11-01; numerical source is unchanged baseline.comp.
+// RawLens, 2026-11-01; numerical source is unchanged baseline.comp.
 #include <algorithm>
 #include <array>
 #include <chrono>
