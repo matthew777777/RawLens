@@ -160,7 +160,13 @@ class MainActivity : Activity() {
     internal lateinit var lkrQuick: TextView
     /** "Save burst as" (Settings → Burst): OFF photo only, CRAW photo + _BURST.craw archive, CRAW_ONLY archive instead of the photo. */
     internal var burstSaveMode: BurstSaveMode = BurstSaveMode.OFF
-    private val burstDumpInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    /** Panorama mode (PanoramaMode.kt); UI thread only. */
+    internal var panoramaMode = false
+    /** A shot's frames are being exposed: the phone must not move. */
+    internal var panoramaExposing = false
+    internal var panoramaSweep: PanoramaSweep? = null
+    internal var panoramaSweepBusy = false
+    internal var panoramaSweepFinishPending = false
     internal var programHintShown = false
     internal var sidecarSettingsStatus: TextView? = null
     private var countdownRunnable: Runnable? = null
@@ -281,6 +287,7 @@ class MainActivity : Activity() {
         applyControllerSettings(shutter)
         wireModeAndQuickControls(shutter)
         initNightUi(shutter)
+        initPanoramaUi()
         wireTouchAndManualControls(viewfinder)
         finishStartup()
     }
@@ -1540,6 +1547,8 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         activityResumed = false
+        chromeBlur?.setResumed(false)
+        finishPanoramaSweep()
         recordingTools.stop()
         videoDebugRunnable?.let { videoDebugOverlay.removeCallbacks(it) }
         videoDebugRunnable = null
@@ -1578,6 +1587,7 @@ class MainActivity : Activity() {
     }.getOrDefault("camera=? gps=?")
 
     override fun onDestroy() {
+        PanoramaJobs.listener = null
         photoCaptureFeedback?.close()
         photoCaptureFeedback = null
         recordingTools.close()
@@ -1847,7 +1857,14 @@ class MainActivity : Activity() {
         }
         (findViewById<View>(R.id.lkrZoomChip) as? RotatingContent)?.contentRotation = controlRotationDegrees
         (findViewById<View>(R.id.lkrResChip) as? RotatingContent)?.contentRotation = controlRotationDegrees
-        positionQuickPanel()
+        if (::quickPanel.isInitialized) turnQuickPanel()
+        lookPanel?.onOrientationChanged()
+        findViewById<PanoramaOverlay>(R.id.panoramaOverlay)?.setHold(degrees, controlRotationDegrees)
+        val proHud = isVideoMode to proVideoHudActive()
+        if (proHudShown != proHud) {
+            proHudShown = proHud
+            onProVideoHudChanged()
+        }
         positionWholeRotatedPanels()
         placeTopInfoStack()
     }
@@ -2023,6 +2040,7 @@ class MainActivity : Activity() {
         findViewById(R.id.galleryThumb),
         findViewById(R.id.quickButton), findViewById(R.id.modeButton),
         findViewById(R.id.modePhoto), findViewById(R.id.modeVideo), findViewById(R.id.modeNight),
+        findViewById(R.id.modePanorama),
         findViewById(R.id.manualLimitsButton),
         findViewById(R.id.manualControlSlider),
         findViewById(R.id.manualAutoButton)
@@ -2136,6 +2154,7 @@ class MainActivity : Activity() {
             rawExposureOverlay.contentTransform = RectF(cover.left.toFloat(), cover.top.toFloat(), cover.right.toFloat(), cover.bottom.toFloat())
         }
         if (::levelOverlay.isInitialized) placeOverlayInContent(levelOverlay, box, full)
+        findViewById<PanoramaOverlay>(R.id.panoramaOverlay)?.let { placeOverlayInContent(it, box, full) }
     }
 
     /**
@@ -2309,6 +2328,10 @@ class MainActivity : Activity() {
     }
 
     private fun captureNow(forceBurst: Boolean) {
+        if (panoramaMode) {
+            panoramaShutter(longPress = forceBurst)
+            return
+        }
         if (dualRawEnabled) {
             controller.captureDualRaw()
             return
@@ -4662,7 +4685,7 @@ class MainActivity : Activity() {
     }
 
     /** Capture-time fix, or null when the option is off, unpermitted, or fixless. */
-    private fun currentGpsLocation(): GpsLocation? {
+    internal fun currentGpsLocation(): GpsLocation? {
         if (!gpsEnabled()) return null
         return gpsProvider?.snapshot()
     }
@@ -4875,15 +4898,15 @@ class MainActivity : Activity() {
         return super.dispatchTouchEvent(ev)
     }
 
-    internal fun hideQuickControls() {
-        if (!::quickPanel.isInitialized || quickPanel.visibility != View.VISIBLE) return
-        quickPanel.removeCallbacks(quickAutoHide)
-        quickPanel.animate().cancel()
-        quickPanel.visibility = View.GONE
-        findViewById<View>(R.id.quickButton).isSelected = false
-        quickPanel.alpha = 1f
-        quickPanel.translationY = 0f
-        updateOverlayStack()
+    /** Tone and LUT editor over the capture controls; created once the layout is wired. */
+    internal var lookPanel: LookPanel? = null
+
+    @Deprecated("Platform back on phones without OnBackInvokedCallback dispatch")
+    override fun onBackPressed() {
+        if (lookPanel?.isOpen == true) lookPanel?.close()
+        else if (panoramaSweep != null) cancelPanoramaSweep()
+        else if (panoramaMode) exitPanoramaMode()
+        else @Suppress("DEPRECATION") super.onBackPressed()
     }
 
     internal fun refreshScopeContentDescription() {

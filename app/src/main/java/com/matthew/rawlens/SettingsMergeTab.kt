@@ -72,13 +72,16 @@ internal fun MainActivity.showMergeSettings(p: SettingsPage) {
             "Off (default): output at the sensor size. On: super-resolution at 2× " +
                 "(a 12.5 MP sensor gives 50 MP). Same as the round MP button in the viewfinder."
         ))
-        val mfsrLabPrefs = MfsrTuning.prefs(this)
-        val mfsrLabBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        content.addView(settingsCheck("Show MFSR Lab",
-            mfsrLabPrefs.getBoolean(MfsrTuning.KEY_SHOW_LAB, false)).apply {
-            setOnCheckedChangeListener { _, checked ->
-                mfsrLabPrefs.edit().putBoolean(MfsrTuning.KEY_SHOW_LAB, checked).apply()
-                mfsrLabBox.visibility = if (checked) View.VISIBLE else View.GONE
+        content.addView(sectionTitle("Panorama"))
+        content.addView(settingsButton("Panorama merge").apply {
+            fun current() = PanoramaEngine.from(lensPreferences().getString(PanoramaEngine.PREF, null))
+            fun refresh() { text = "Panorama merge: ${current().label}" }
+            refresh()
+            setOnClickListener {
+                p.kit.chooseEnum("Panorama merge", current(), { it.label }) { picked ->
+                    lensPreferences().edit().putString(PanoramaEngine.PREF, picked.name).apply()
+                    refresh()
+                }
             }
         })
         content.addView(sectionDesc(

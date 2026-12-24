@@ -283,6 +283,12 @@ add_library(rawLensNoise SHARED noise/noise_jni.cpp)
 set_target_properties(rawLensNoise PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_link_options(rawLensNoise PRIVATE "-Wl,-z,max-page-size=16384")
 
+# Panorama stitcher (CPU only, portable; desktop check in tools/merge/pano).
+add_library(rawLensPano SHARED pano/pano.cpp pano/pano_jni.cpp)
+target_compile_options(rawLensPano PRIVATE -O3 -Wall -Wextra)
+set_target_properties(rawLensPano PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+target_link_options(rawLensPano PRIVATE "-Wl,-z,max-page-size=16384")
+
 # Single-frame RAW-domain denoiser (Vulkan); SPIR-V in assets spirv/rawdn, built by tools/models/raw-denoise/vulkan/build.sh.
 find_library(RAWDN_VULKAN_LIB vulkan REQUIRED)
 find_library(RAWDN_LOG_LIB log REQUIRED)
