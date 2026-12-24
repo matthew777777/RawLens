@@ -18,4 +18,11 @@ class AfScanProbeVerdictTest {
         assertEquals(AfVerdict.WORKING, afVerdictOf(e(true, 0.3, jitter = 0.2, moving = true, span = 5f)))
     @Test fun noisySceneWithoutMetadataIsUnknown() =
         assertEquals(AfVerdict.UNKNOWN, afVerdictOf(e(false, 0.3, jitter = 0.2)))
+    // Pixel 8 Pro 2026-12-20: main and tele focus, but near/far change was under 4x jitter.
+    @Test fun clearChangeUnderJitterUsesMetadata() {
+        assertEquals(AfVerdict.WORKING, afVerdictOf(e(true, 0.099, jitter = 0.0545, moving = true, span = 2.68f)))
+        assertEquals(AfVerdict.WORKING, afVerdictOf(e(true, 0.112, jitter = 0.080, moving = true, span = 0.77f)))
+    }
+    @Test fun clearChangeUnderJitterWithoutMetadataIsUnknown() =
+        assertEquals(AfVerdict.UNKNOWN, afVerdictOf(e(true, 0.099, jitter = 0.0545)))
 }

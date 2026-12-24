@@ -268,7 +268,26 @@ class FocusMeteringOverlay @JvmOverloads constructor(
         canvas.drawText("∞", cx, cy + bodyHalfH + 11f * s, lockTextPaint)
     }
 
+    /** Two-finger pinch: [onPinch] gets each step's scale factor (>1 = spread), [onPinchEnd] the lift. */
+    var onPinch: ((Float) -> Unit)? = null
+    var onPinchBegin: (() -> Unit)? = null
+    var onPinchEnd: (() -> Unit)? = null
+    private val pinchDetector = android.view.ScaleGestureDetector(context,
+        object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScaleBegin(detector: android.view.ScaleGestureDetector): Boolean {
+                if (onPinch == null) return false
+                onPinchBegin?.invoke()
+                return true
+            }
+            override fun onScale(detector: android.view.ScaleGestureDetector): Boolean {
+                onPinch?.invoke(detector.scaleFactor)
+                return true
+            }
+            override fun onScaleEnd(detector: android.view.ScaleGestureDetector) { onPinchEnd?.invoke() }
+        }).apply { isQuickScaleEnabled = false }   // double-tap stays the lock release
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        pinchDetector.onTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 onOverlayTouched?.invoke()

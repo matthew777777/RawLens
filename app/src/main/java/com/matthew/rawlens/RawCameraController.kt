@@ -1743,7 +1743,7 @@ class RawCameraController(
             threeAPreviewWanted(selectedCameraId) || rawStillOnlySession ||
             // 13 Ultra: RAW-only sessions run without HAL 3A (2026-11-12). Directly opened lenses lost this
             // stream when the 3A probe was turned off; pinned ones always have it.
-            XiaomiUltraRaw50.is13Ultra()
+            XiaomiUltraRaw50.is13Ultra() || rothkoAfNeedsPreview()
         // "Always ISP viewfinder" skips lenses whose HAL starves RAW + preview
         // (realme RMX5011 camera 4: RAW16 + 1440x1080 never delivers a frame).
         val ispForcedWanted = ispForcedState != ISP_FORCED_STILLBORN && (ispPreviewAlways || lowPowerVf == LowPowerVf.DIRECT ||
@@ -2147,6 +2147,7 @@ class RawCameraController(
                     cameraHandler.post { closeRetiredRawReaders() }
                 }
                 patchHotPixelsOnArrival(image)
+                scoreTapFocus(image)
                 // Histogram delivery follows RAW arrival, independent of ZSL pairing
                 // and capture/save state. VF-only repeating frames are useful too.
                 val mergeQuiet = MergeGpuQuiet.active
@@ -6431,6 +6432,21 @@ class RawCameraController(
             MeteringGeometry.streamCrop(crop, size.width, size.height) else crop
     }
 
+    /** Detail at the tap while [PhotoAutoFocus] checks the HAL's focus; free when no sweep runs. */
+    private fun scoreTapFocus(image: Image) {
+        val (x, y) = touchFocus.sweepPoint ?: return
+        val c = characteristics ?: return
+        if (viewfinder.width <= 0 || viewfinder.height <= 0) return
+        val (u, v) = RawPreviewGeometry.sensorPoint((x / viewfinder.width).coerceIn(0f, 1f),
+            (y / viewfinder.height).coerceIn(0f, 1f), c.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0,
+            c.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT)
+            .let { (su, sv) -> VfLensWarp.toSource(su, sv) }
+        val timestamp = image.timestamp
+        val score = sampleSafely("tap focus") { TapFocusSweep.score(image, c, u, v) } ?: return
+        // Posted: the next step rebuilds the repeating request, never inside the RAW reader's loop.
+        cameraHandler.post { touchFocus.onSweepImage(timestamp, score) }
+    }
+
     private fun meteringRegion(viewX: Float, viewY: Float): MeteringRectangle? {
         val crop = meteringCrop() ?: return null
         if (viewfinder.width <= 0 || viewfinder.height <= 0) return null
@@ -8344,6 +8360,11 @@ class RawCameraController(
         selectedFocusDistanceDiopters
             ?: runCatching { latestSensorValue(CaptureResult.LENS_FOCUS_DISTANCE) }.getOrNull()
 
+    /** The open lens has no focus motor; null while no lens is open. */
+    fun isFixedFocus(): Boolean? = characteristics?.let {
+        (it.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f) <= 0f
+    }
+
     fun reloadLenses() {
         if (!isOnCameraThread()) {
             cameraHandler.post(::reloadLenses)
@@ -8898,6 +8919,9 @@ class RawCameraController(
                 publishDebugState(request, physical ?: result)
                 touchFocus.onResult(result.frameNumber, sensor(CaptureResult.CONTROL_AF_MODE),
                     sensor(CaptureResult.CONTROL_AF_STATE), sensor(CaptureResult.LENS_FOCUS_DISTANCE))
+                result.get(CaptureResult.SENSOR_TIMESTAMP)?.let {
+                    touchFocus.onSweepDistance(it, sensor(CaptureResult.LENS_FOCUS_DISTANCE))
+                }
                 val afState = sensor(CaptureResult.CONTROL_AF_STATE)
                 settledFocus.onResult(afState, sensor(CaptureResult.LENS_FOCUS_DISTANCE),
                     SystemClock.elapsedRealtime())
@@ -9049,6 +9073,10 @@ class RawCameraController(
         val afMode = coerceAfMode(wantedAfMode)
         builder.set(CaptureRequest.CONTROL_AF_MODE, afMode)
         manualFocus?.let { builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, it) }
+        postStillFocusHold?.takeIf { manualFocus == null && !touchFocus.active }?.let {
+            builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+            builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, it)
+        }
         builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE)
         builder.set(
             CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER,
@@ -12628,7 +12656,9 @@ class RawCameraController(
                                 set(CaptureRequest.LENS_FOCUS_DISTANCE, manual)
                             } else {
                                 set(CaptureRequest.CONTROL_AF_MODE, coerceAfMode(afMode))
-                                set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
+                                // A trigger in a repeating request is a new trigger every frame: AUTO
+                                // restarts its sweep each frame and never locks. Repeat IDLE; START once.
+                                set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
                                 (afRegion ?: heldAfRegion)?.let { set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it)) }
                             }
                             applyFullSizeKeys(this, photo.scoped(VendorKeyScope.REQUEST), "photo preview")

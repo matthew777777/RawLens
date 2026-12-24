@@ -31,6 +31,8 @@ internal class PhotoAutoFocus(private val host: Host) {
         fun onState(state: String)
         fun onFocusLock(locked: Boolean, indefinite: Boolean, deadlineMs: Long)
         fun onMeteringReleased()
+        /** Manual focus range to check a tap over when the HAL ignores tap regions on this route; null = trust the HAL. */
+        fun tapSweepMaxDiopters(): Float? = null
     }
 
     data class Command(val runId: Long, val trigger: Int)
@@ -57,6 +59,17 @@ internal class PhotoAutoFocus(private val host: Host) {
     val usesManualFocusFallback get() = manualHold
     private var focusAssistanceRequested = false
     val showsFocusAssistance get() = active && focusAssistanceRequested
+    /** Runs after the HAL verdict on routes that ignore the tap region ([Host.tapSweepMaxDiopters]). */
+    private var sweep: TapFocusSweep? = null
+    private var sweepDone = false
+    private var sweepHalDiopters: Float? = null
+    private var sweepHalSharp = false
+    /** View point of the current AF region: where the sweep measures. */
+    private var tapPoint: Pair<Float, Float>? = null
+    /** AF-C point: where continuous AF takes over once the running one-shot scan ends. */
+    private var followRegion: MeteringRectangle? = null
+    /** The point whose RAW detail is wanted now, or null when no sweep runs. */
+    val sweepPoint get() = if (sweep != null) tapPoint else null
     /** AF-C point mode: a tap moves the continuous-AF region instead of running a one-shot lock. */
     var continuousPoint = false
     /** True while a tapped region is steering continuous AF (cleared by reset / session / lock). */
@@ -88,25 +101,40 @@ internal class PhotoAutoFocus(private val host: Host) {
         }
         if (!host.canSendOneShot() || host.captureBusy()) return
         val region = host.meteringRegion(viewX, viewY) ?: return
-        if (!indefinite && continuousPoint && startContinuousPoint(region, viewX, viewY, updateAe)) return
+        tapPoint = viewX to viewY
+        // Continuous AF cannot follow a point the HAL ignores: such routes always lock.
+        if (!indefinite && continuousPoint && host.tapSweepMaxDiopters() == null && canFollowPoint()) {
+            // Moving the region alone leaves a lens the HAL calls PASSIVE_FOCUSED where it is (MT6878,
+            // 2026-12-22): focus on the spot once, then hand it to continuous AF ([finish]).
+            val mode = tapMode(host.afAvailableModes())
+            if (mode == CONTROL_AF_MODE_AUTO || mode == CONTROL_AF_MODE_MACRO)
+                startScan(region, false, updateAe, viewX, viewY, thenFollow = true)
+            else startContinuousPoint(region, viewX, viewY, updateAe)
+            return
+        }
         startScan(region, indefinite, updateAe, viewX, viewY)
     }
 
     fun focusSelectedPoint(centerX: Float, centerY: Float) {
         if (!host.canSendOneShot() || host.captureBusy()) return
+        if (host.afRegion == null) tapPoint = centerX to centerY
         startScan(host.afRegion ?: host.meteringRegion(centerX, centerY), true, false, centerX, centerY,
             showFocusAssistance = false)
     }
 
     private fun startScan(region: MeteringRectangle?, indefinite: Boolean, updateAe: Boolean,
-                          viewX: Float, viewY: Float, showFocusAssistance: Boolean = true) {
+                          viewX: Float, viewY: Float, showFocusAssistance: Boolean = true,
+                          thenFollow: Boolean = false) {
         continuousPointActive = false
         cancelTimers()
+        sweep = null
+        sweepDone = false
         ++runId
         startFrame = null
         lastFrame = -1L
         lastState = null
         this.indefinite = indefinite
+        followRegion = if (thenFollow) region else null
         focusAssistanceRequested = showFocusAssistance
         aeLockIndefinite = indefinite && updateAe && host.isAeLockSupported()
         dropManualHold()
@@ -156,10 +184,42 @@ internal class PhotoAutoFocus(private val host: Host) {
      * HAL sitting in PASSIVE_FOCUSED on the old subject re-evaluates the new region at once.
      * False when the lens has no continuous mode or no AF regions (caller falls back to AF-S).
      */
+    private fun canFollowPoint(): Boolean =
+        host.maxAfRegions() > 0 && isContinuousMode(idleMode(host.afAvailableModes()))
+
+    /** The one-shot scan of an AF-C tap is over: continuous AF keeps the spot, from the distance it found. */
+    private fun followAfterScan(region: MeteringRectangle, sharp: Boolean) {
+        if (host.captureBusy()) { // the still keeps the distance the scan found
+            val run = runId
+            release = Runnable { if (run == runId) followAfterScan(region, sharp) }
+                .also { host.handler.postDelayed(it, RELEASE_DEFER_MS) }
+            return
+        }
+        cancelTimers()
+        try {
+            if (host.canSendOneShot()) host.sendAfTrigger(CONTROL_AF_TRIGGER_CANCEL, runId)
+            clearState()
+            dropManualHold()
+            host.afRegion = region
+            continuousPointActive = true
+            host.onFocusLock(false, false, 0L)
+            host.publishControls()
+            host.updateRepeatingRequest()
+            host.onState(if (sharp) "AF-C POINT" else "FOCUS NOT LOCKED")
+            Log.i(TAG, "Photo AF-C point region=$region sharp=$sharp")
+        } catch (failure: CameraAccessException) {
+            requestFailed(failure)
+        } catch (failure: IllegalStateException) {
+            requestFailed(failure)
+        } catch (failure: IllegalArgumentException) {
+            requestFailed(failure)
+        } finally {
+            host.publishPeakingActiveIfChanged()
+        }
+    }
+
     private fun startContinuousPoint(region: MeteringRectangle, viewX: Float, viewY: Float,
-                                     updateAe: Boolean): Boolean {
-        val idle = idleMode(host.afAvailableModes())
-        if (host.maxAfRegions() <= 0 || !isContinuousMode(idle)) return false
+                                     updateAe: Boolean) {
         // Leave any AF-S lock / ∞ hold first; its CANCEL runs in the mode that owns it.
         if (active || aeLockIndefinite) {
             cancelTimers()
@@ -190,7 +250,6 @@ internal class PhotoAutoFocus(private val host: Host) {
         } finally {
             host.publishPeakingActiveIfChanged()
         }
-        return true
     }
 
     /** Drops the AF-C point (reset button, mode toggle); continuous AF goes back to full frame. */
@@ -240,7 +299,9 @@ internal class PhotoAutoFocus(private val host: Host) {
 
     fun onResult(frame: Long, mode: Int?, state: Int?, focusDiopters: Float? = null) {
         val first = startFrame ?: return
-        if (!scanning || frame < first || frame <= lastFrame || mode != requestedMode) return
+        if (sweep != null) return // the lens is ours until the sweep ends
+        // A HAL that leaves CONTROL_AF_MODE out of its results still reports a usable AF state.
+        if (!scanning || frame < first || frame <= lastFrame || (mode != null && mode != requestedMode)) return
         lastFrame = frame
         // Xiaomi 14 Ultra: AUTO goes ACTIVE_SCAN -> INACTIVE one frame after START (scan
         // abandoned). Retry the continuous-picture lock now instead of after SCAN_TIMEOUT_MS.
@@ -259,8 +320,8 @@ internal class PhotoAutoFocus(private val host: Host) {
         // Direct INACTIVE -> LOCKED is legal: a scan can complete between reported frames.
         // PASSIVE_FOCUSED is tracking, never evidence of a held tap lock.
         when (state) {
-            CONTROL_AF_STATE_FOCUSED_LOCKED -> finish(true)
-            CONTROL_AF_STATE_NOT_FOCUSED_LOCKED -> finish(false)
+            CONTROL_AF_STATE_FOCUSED_LOCKED -> if (!startSweep(focusDiopters, true)) finish(true)
+            CONTROL_AF_STATE_NOT_FOCUSED_LOCKED -> if (!startSweep(focusDiopters, false)) finish(false)
             // Xiaomi 14 Ultra: CONT_PICTURE START can be ignored (stays passive). Its own
             // PASSIVE_FOCUSED on the tap region is a real focus; hold that distance manually.
             // Only after a scan seen since START: a stale PASSIVE_FOCUSED is the old subject.
@@ -270,6 +331,101 @@ internal class PhotoAutoFocus(private val host: Host) {
                         requestedMode == CONTROL_AF_MODE_CONTINUOUS_VIDEO)) {
                     holdManually(focusDiopters)
                 }
+        }
+    }
+
+    /** The HAL has its answer; now check it against the tapped spot. False = no check on this route. */
+    private fun startSweep(halDiopters: Float?, halSharp: Boolean): Boolean {
+        val range = host.tapSweepMaxDiopters()?.takeIf { it.isFinite() && it > 0f } ?: return false
+        if (sweepDone || tapPoint == null) return false
+        sweep = TapFocusSweep(range)
+        sweepHalDiopters = halDiopters
+        sweepHalSharp = halSharp
+        armSweepTimeout(runId)
+        Log.i(TAG, "Photo AF run=$runId HAL at ${halDiopters}D; checking 0..${range}D at the tap")
+        return true
+    }
+
+    private fun armSweepTimeout(run: Long) {
+        timeout?.let(host.handler::removeCallbacks)
+        timeout = Runnable {
+            timeout = null
+            if (run != runId || sweep == null) return@Runnable
+            // A still owns the session: its focus must not change underneath it.
+            if (host.captureBusy()) armSweepTimeout(run) else endSweep(null, "timeout")
+        }.also { host.handler.postDelayed(it, SWEEP_TIMEOUT_MS) }
+    }
+
+    /** RAW detail at [sweepPoint] for the frame at [timestamp]. */
+    fun onSweepImage(timestamp: Long, score: TapSharpness) { sweep?.onImage(timestamp, score)?.let(::onSweepStep) }
+
+    /** Focus distance the lens reported for the frame at [timestamp]. */
+    fun onSweepDistance(timestamp: Long, diopters: Float?) {
+        if (!host.captureBusy()) sweep?.onDistance(timestamp, diopters)?.let(::onSweepStep)
+    }
+
+    private fun onSweepStep(step: TapFocusSweep.Step) {
+        try {
+            when (step) {
+                TapFocusSweep.Wait -> Unit
+                is TapFocusSweep.Move -> {
+                    manualHold = true
+                    host.selectedFocusDistanceDiopters = step.diopters
+                    host.updateRepeatingRequest()
+                }
+                is TapFocusSweep.Done -> endSweep(step.diopters, "measured")
+            }
+        } catch (failure: CameraAccessException) {
+            requestFailed(failure)
+        } catch (failure: IllegalStateException) {
+            requestFailed(failure)
+        } catch (failure: IllegalArgumentException) {
+            requestFailed(failure)
+        }
+    }
+
+    private fun endSweep(best: Float?, reason: String) {
+        val range = host.tapSweepMaxDiopters() ?: 0f
+        sweep = null
+        sweepDone = true
+        Log.i(TAG, "Photo AF run=$runId sweep $reason: HAL=${sweepHalDiopters}D tap=${best ?: "no clear gain"}")
+        if (best == null && !sweepHalSharp) {
+            dropManualHold()
+            host.updateRepeatingRequest()
+            finish(false)
+            return
+        }
+        // The HAL can focus nearer than the manual range it advertises (S26 Ultra 3x: 4.74 D of 2.5 D).
+        val hold = best ?: sweepHalDiopters?.takeIf { it in 0f..range }
+        if (hold != null) {
+            manualHold = true
+            host.selectedFocusDistanceDiopters = hold
+            host.updateRepeatingRequest()
+            finish(true)
+            return
+        }
+        // Only the HAL can go back there: run its scan once more and take the result as it is.
+        dropManualHold()
+        ++runId
+        startFrame = null
+        lastFrame = -1L
+        lastState = null
+        try {
+            host.updateRepeatingRequest()
+            host.sendAfTrigger(CONTROL_AF_TRIGGER_CANCEL, runId)
+            host.sendAfTrigger(CONTROL_AF_TRIGGER_START, runId)
+            val currentRun = runId
+            timeout?.let(host.handler::removeCallbacks)
+            timeout = Runnable {
+                timeout = null
+                if (currentRun == runId && scanning) finish(false)
+            }.also { host.handler.postDelayed(it, SCAN_TIMEOUT_MS) }
+        } catch (failure: CameraAccessException) {
+            requestFailed(failure)
+        } catch (failure: IllegalStateException) {
+            requestFailed(failure)
+        } catch (failure: IllegalArgumentException) {
+            requestFailed(failure)
         }
     }
 
@@ -294,6 +450,7 @@ internal class PhotoAutoFocus(private val host: Host) {
         focusLocked = sharp
         timeout?.let(host.handler::removeCallbacks)
         timeout = null
+        followRegion?.let { followAfterScan(it, sharp); return }
         if (!sharp && host.canSendOneShot()) {
             try {
                 // A timeout must stop the sweep too, especially for an indefinite hold.
@@ -376,11 +533,14 @@ internal class PhotoAutoFocus(private val host: Host) {
 
     private fun clearState() {
         ++runId
+        sweep = null
+        sweepDone = false
         active = false
         completed = false
         focusAssistanceRequested = false
         focusLocked = false
         aeLockIndefinite = false
+        followRegion = null
         startFrame = null
         lastFrame = -1L
         indefinite = false
@@ -406,6 +566,8 @@ internal class PhotoAutoFocus(private val host: Host) {
         const val FAILURE_HOLD_MS = 1_500L
         const val RELEASE_DEFER_MS = 250L
         const val SCAN_TIMEOUT_MS = 3_500L
+        /** About 65 frames: 2.2 s at 30 fps, 4.4 s at 15 fps in dim light. */
+        const val SWEEP_TIMEOUT_MS = 6_000L
 
         internal fun isContinuousProbeFrame(requestedMode: Int?, reportedMode: Int?): Boolean =
             isContinuousMode(requestedMode) && isContinuousMode(reportedMode ?: requestedMode)

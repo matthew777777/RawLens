@@ -72,8 +72,11 @@ fun afVerdictOf(e: AfProbeEvidence): AfVerdict {
     // Image evidence: metadata can be an echo of the request, the picture cannot.
     val imageMoved = e.sharpnessChange > AF_CHANGE_FLOOR &&
         e.sharpnessChange > AF_CHANGE_OVER_JITTER * e.sharpnessJitter
-    // A noisy or flat scene makes "unchanged" inconclusive rather than negative.
-    val imageConclusive = imageMoved || AF_CHANGE_OVER_JITTER * e.sharpnessJitter < 0.5
+    // "Unchanged" needs a picture that really stayed put on a quiet scene. A clear change
+    // that only fails the jitter test (Pixel 8 Pro main: 0.10 vs jitter 0.05) is ambiguous,
+    // not negative: fall back on metadata rather than demote a lens that focuses.
+    val imageStill = e.sharpnessChange <= AF_CHANGE_FLOOR && AF_CHANGE_OVER_JITTER * e.sharpnessJitter < 0.5
+    val imageConclusive = imageMoved || imageStill
     val metadataMoved = e.reportedMoving && e.reportedDistanceSpan > 0f
     val physical = imageMoved || (!imageConclusive && metadataMoved)
     return when {
@@ -137,7 +140,12 @@ class AfScanProbe(context: Context) {
             // Written on the probe handler thread, read on the calling thread.
             val latestSharpness = AtomicReference(0.0)
             reader.setOnImageAvailableListener({ r ->
-                r.acquireLatestImage()?.use { latestSharpness.set(ySharpness(it)) }
+                // The reader may be closed while a frame is in flight: its buffers then
+                // become inaccessible. Drop that frame instead of killing the process.
+                try {
+                    r.acquireLatestImage()?.use { latestSharpness.set(ySharpness(it)) }
+                } catch (_: IllegalStateException) {
+                }
             }, handler)
 
             val scanned = AtomicBoolean(false)
@@ -224,9 +232,19 @@ class AfScanProbe(context: Context) {
                 reportedMoving = moving.get()
             )
         } finally {
-            reader.close()
+            closeReaderOn(handler, reader)
             device.close()
         }
+    }
+
+    /** Closes [reader] on its listener thread so no callback is mid-read when the buffers go away. */
+    private fun closeReaderOn(handler: Handler, reader: ImageReader) {
+        reader.setOnImageAvailableListener(null, null)
+        val done = CountDownLatch(1)
+        val posted = handler.post {
+            try { reader.close() } finally { done.countDown() }
+        }
+        if (!posted || !done.await(CLOSE_WAIT_MS, TimeUnit.MILLISECONDS)) reader.close()
     }
 
     @SuppressLint("MissingPermission")
@@ -304,5 +322,6 @@ class AfScanProbe(context: Context) {
         const val SETTLE_MS = 500L
         const val SHARPNESS_SAMPLES = 4
         const val SAMPLE_GAP_MS = 50L
+        const val CLOSE_WAIT_MS = 1000L
     }
 }
