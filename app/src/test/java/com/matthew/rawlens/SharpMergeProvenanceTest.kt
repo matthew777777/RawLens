@@ -52,6 +52,18 @@ class SharpMergeProvenanceTest {
         } finally { Locale.setDefault(oldLocale) }
     }
 
+    @Test fun aBurstHandedToLkrSaysSo() {
+        val frames = listOf(frame(11), frame(22))
+        val merged = MfsrMerge.MfsrResult(ByteBuffer.allocate(0), 4080, 3060, 2, 1234, frames[0], null, lkrFallback = true)
+        val asked = MfsrSettings(engine = MfsrEngine.MFSR, mfsrFullRes = true)
+        val block = LinearRgbDngWriter.provenanceBlock(sharpMergeProvenance(merged, asked, 2, frames, "test selection"))
+        assertTrue(block.contains("LK-R v2 merge"))
+        assertTrue(block.contains("Reconstruction scale: 1x"))
+        assertTrue(block.contains("MFSR v2 could not merge this burst"))
+        assertEquals("LK-R", asked.usedFor(merged).mergeFileSuffix())
+        assertEquals("MFSR", asked.mergeFileSuffix())
+    }
+
     @Test fun jpegPreservesHdrPlusRecordAndSingleFrameDefault() {
         val description = "Captured with RawLens\nHDR+ GPU merge\nPARAMETERS\nFrames: 16\nTIMINGS\nMerge: 21789 ms"
         for (mode in PhotoToneMapper.entries) {

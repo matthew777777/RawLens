@@ -43,6 +43,8 @@ std::string DeviceInfo(const Context* ctx);
 VkDevice NativeDevice(const Context* ctx);
 VkPhysicalDevice NativePhysicalDevice(const Context* ctx);
 uint32_t ComputeQueueFamily(const Context* ctx);
+// 16-bit values in storage buffers (storageBuffer16BitAccess) are enabled on the device.
+bool HasStorage16(const Context* ctx);
 
 // Trivial fence-waited dispatch stub: signals/watches a fence and returns
 // a status code. No real work is recorded yet (Phase 1 placeholder).

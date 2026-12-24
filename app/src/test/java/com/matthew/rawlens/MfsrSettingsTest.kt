@@ -10,11 +10,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MfsrSettingsTest {
-    @Test fun mfsrLabUsesIndependentDetailAndFlatDenoiseByDefault() {
-        assertEquals(1f, MfsrTuning.Entry.INDEPENDENT_WIDTHS.defaultValue(), 0f)
-        assertEquals(0.85f, MfsrTuning.Entry.K_DETAIL.defaultValue(), 0f)
-        assertEquals(1.30f, MfsrTuning.Entry.K_DENOISE.defaultValue(), 0f)
-    }
 
     @Test fun removedLkrKernelNetSwitchIsIgnored() {
         // KernelNet was removed from LK-R (2026-11-20); a saved choice must not change anything.
@@ -49,7 +44,7 @@ class MfsrSettingsTest {
         val settings = MfsrSettings(enabled = true, engine = MfsrEngine.LKR)
         for (count in 2..59) assertEquals(count, settings.activeFrameCount(count))
         assertEquals(59, settings.activeFrameCount(80))
-        assertEquals("LK-R\n×40", settings.quickText(MfsrEngine.LKR, 40, 40, true, false))
+        assertEquals("LK-R v2\n×40", settings.quickText(MfsrEngine.LKR, 40, 40, true, false))
         for (z in listOf(LkrZoom.X1_5, LkrZoom.X2, LkrZoom.FULL_2X))
             assertEquals(30, settings.copy(lkrZoom = z).activeFrameCount(40))
     }
@@ -57,13 +52,13 @@ class MfsrSettingsTest {
     @Test fun quickTextUsesConfiguredCountAndWaitsForFullSelection() {
         val on = MfsrSettings(enabled = true)
         val m = MfsrEngine.MFSR
-        assertEquals("MFSR\nOFF", MfsrSettings().quickText(m, 12, 12, true, false))
-        assertEquals("MFSR\nMERGING", on.quickText(m, 12, 12, true, true))
-        assertEquals("MFSR\nUNAVAILABLE", on.quickText(m, 12, 12, false, false))
-        assertEquals("MFSR\nWARMING", on.quickText(m, 12, 8, true, false))
-        assertEquals("MFSR\n×12", on.quickText(m, 12, 12, true, false))
-        assertEquals("MFSR\nWARMING", on.quickText(m, 40, 29, true, false))
-        assertEquals("MFSR\n×30", on.quickText(m, 40, 30, true, false))
+        assertEquals("MFSR v2\nOFF", MfsrSettings().quickText(m, 12, 12, true, false))
+        assertEquals("MFSR v2\nMERGING", on.quickText(m, 12, 12, true, true))
+        assertEquals("MFSR v2\nUNAVAILABLE", on.quickText(m, 12, 12, false, false))
+        assertEquals("MFSR v2\nWARMING", on.quickText(m, 12, 8, true, false))
+        assertEquals("MFSR v2\n×12", on.quickText(m, 12, 12, true, false))
+        assertEquals("MFSR v2\nWARMING", on.quickText(m, 40, 29, true, false))
+        assertEquals("MFSR v2\n×30", on.quickText(m, 40, 30, true, false))
     }
 
     @Test fun lkrMiddleReferenceDefaultsOnAndRoundTrips() {
@@ -73,38 +68,11 @@ class MfsrSettingsTest {
         assertFalse(MfsrSettings.fromPreferences(off.toPreferences()).lkrMiddleReference)
     }
 
-    @Test fun greenFitDefaultsOnForCompatibleMfsrAndCanBeDisabled() {
-        val defaults = MfsrSettings.fromPreferences(emptyMap<String, Any>())
-        assertTrue(defaults.useGreenFit)
-        val disabled = defaults.copy(greenFit = false)
-        assertFalse(MfsrSettings.fromPreferences(disabled.toPreferences()).useGreenFit)
-        assertFalse(defaults.copy(mfsrFullRes = true).useGreenFit)
-        assertFalse(defaults.copy(zipperFix = false).useGreenFit)
-        assertFalse(defaults.copy(twoBand = true).useGreenFit)
-    }
-
-    @Test fun rtSharpenDefaultsOffAndRoundTrips() {
-        assertFalse(MfsrSettings.fromPreferences(emptyMap<String, Any>()).rtSharpen)
-        val enabled = MfsrSettings(rtSharpen = true)
-        assertEquals(enabled, MfsrSettings.fromPreferences(enabled.toPreferences()))
-    }
-
     @Test fun kbSr2xDefaultsOffAndRoundTrips() {
         assertFalse(MfsrSettings().mfsrFullRes)
         assertFalse(MfsrSettings.fromPreferences(emptyMap<String, Any>()).mfsrFullRes)
         val on = MfsrSettings(mfsrFullRes = true)
         assertTrue(MfsrSettings.fromPreferences(on.toPreferences()).mfsrFullRes)
-    }
-
-    @Test fun wronskiDefaultsAtBothScalesAndTwoBandRequiresOptIn() {
-        for (fullRes in listOf(false, true)) {
-            val settings = MfsrSettings(mfsrFullRes = fullRes)
-            val legacy = mapOf("mfsr_full_res" to fullRes, "mfsr_two_band" to true)
-            assertEquals(settings, MfsrSettings.fromPreferences(legacy))
-            assertFalse(settings.twoBand)
-            val optedIn = settings.copy(twoBand = true)
-            assertEquals(optedIn, MfsrSettings.fromPreferences(optedIn.toPreferences()))
-        }
     }
 
     @Test fun lkrDefaultsToNoPrior() {
@@ -146,29 +114,15 @@ class MfsrSettingsTest {
 
     @Test fun eachEngineHasItsOwnTile() {
         val lkr = MfsrSettings(enabled = true, engine = MfsrEngine.LKR)
-        assertEquals("LK-R\n×12", lkr.quickText(MfsrEngine.LKR, 12, 12, true, false))
-        assertEquals("LK-R\n×12", lkr.copy(lkrHdr = LkrHdrMode.ON).quickText(MfsrEngine.LKR, 12, 12, true, false))
-        assertEquals("LK-R\n×12", lkr.copy(lkrHdr = LkrHdrMode.OFF).quickText(MfsrEngine.LKR, 12, 12, true, false))
-        assertEquals("MFSR\n×12", lkr.copy(engine = MfsrEngine.MFSR).quickText(MfsrEngine.MFSR, 12, 12, true, false))
-        assertEquals("MFSR\nOFF", lkr.quickText(MfsrEngine.MFSR, 12, 12, true, false))
+        assertEquals("LK-R v2\n×12", lkr.quickText(MfsrEngine.LKR, 12, 12, true, false))
+        assertEquals("LK-R v2\n×12", lkr.copy(lkrHdr = LkrHdrMode.ON).quickText(MfsrEngine.LKR, 12, 12, true, false))
+        assertEquals("LK-R v2\n×12", lkr.copy(lkrHdr = LkrHdrMode.OFF).quickText(MfsrEngine.LKR, 12, 12, true, false))
+        assertEquals("MFSR v2\n×12", lkr.copy(engine = MfsrEngine.MFSR).quickText(MfsrEngine.MFSR, 12, 12, true, false))
+        assertEquals("MFSR v2\nOFF", lkr.quickText(MfsrEngine.MFSR, 12, 12, true, false))
         assertTrue(lkr.isOn(MfsrEngine.LKR))
         assertFalse(lkr.isOn(MfsrEngine.MFSR))
         assertFalse(lkr.copy(enabled = false).isOn(MfsrEngine.LKR))
-        assertEquals("LK-R\nOFF", MfsrSettings().quickText(MfsrEngine.LKR, 12, 12, true, false))
-    }
-
-    @Test fun s3SurvivesReload() {
-        for (s3 in listOf(false, true)) {
-            val original = MfsrSettings(s3 = s3)
-            assertEquals(original, MfsrSettings.fromPreferences(original.toPreferences()))
-        }
-        // KernelNet was removed from MFSR (2026-11-20): a saved kernel choice is ignored.
-        assertEquals(MfsrSettings(), MfsrSettings.fromPreferences(mapOf("mfsr_kernel" to "KERNELNET")))
-        // Corrupt values heal to the defaults, like the frame count.
-        assertEquals(
-            true,
-            MfsrSettings.fromPreferences(mapOf("mfsr_s3" to "junk")).s3
-        )
+        assertEquals("LK-R v2\nOFF", MfsrSettings().quickText(MfsrEngine.LKR, 12, 12, true, false))
     }
 
     @Test fun defaultsOff() {
@@ -176,17 +130,11 @@ class MfsrSettingsTest {
         assertEquals(MfsrSettings(), fresh)
         assertEquals(false, fresh.enabled)
         assertEquals(false, fresh.keepSourceBurst)
-        assertEquals(true, fresh.s3)
     }
 
-    @org.junit.Test fun learnedNoiseDefaultsOnAndRoundTrips() {
-        org.junit.Assert.assertEquals(true, MfsrSettings.fromPreferences(emptyMap<String, Any>()).learnedNoise)
-        val off = MfsrSettings(learnedNoise = false)
-        org.junit.Assert.assertEquals(off, MfsrSettings.fromPreferences(off.toPreferences()))
-    }
     @Test fun freshPhotoBurstDoesNotWaitForZslRing() {
         val on = MfsrSettings(enabled = true)
-        assertEquals("MFSR\n×8", on.quickText(MfsrEngine.MFSR, 8, 0, true, false, zsl = false))
+        assertEquals("MFSR v2\n×8", on.quickText(MfsrEngine.MFSR, 8, 0, true, false, zsl = false))
     }
 
 }

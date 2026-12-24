@@ -6,28 +6,24 @@ import java.util.Locale
 /** One frozen record shared by the DNG and JPEG save paths, including JPEG-only captures. */
 internal fun sharpMergeProvenance(
     merged: MfsrMerge.MfsrResult,
-    settings: MfsrSettings,
+    requested: MfsrSettings,
     selectedCount: Int,
     frames: List<RawFrameMetadata>,
     referenceSelection: String
 ): MergeProvenance {
+    val settings = requested.usedFor(merged)
     val lkr = settings.engine == MfsrEngine.LKR
     val ref = merged.refMetadata
     val details = buildString {
         append("- Output: ${merged.width}x${merged.height}\n")
         if (lkr) {
-            append("- Merge: LK-R (Lucas-Kanade Reloaded)\n")
+            append("- Merge: LK-R Lite v2 (Lucas-Kanade Reloaded)\n")
+            if (merged.lkrFallback) append("- Chosen automatically: MFSR v2 could not merge this burst\n")
             append("- Zoom: ${settings.lkrZoom.factor}x\n")
             append("- Reconstruction scale: ${if (settings.lkrZoom == LkrZoom.X1 && !settings.lkrFullRes) 1 else 2}x\n")
-            append("- LK prior: learned (in-loop UNet)\n")
         } else {
-            append("- Merge: MFSR (Multi-Frame Super-Resolution)\n")
-            append("- High-frequency rejection: ${settings.s3}\n")
-            append("- Learned noise requested: ${settings.learnedNoise}\n")
-            append("- Colour-difference zipper fix: ${settings.zipperFix}\n")
-            val kernel = merged.mergeKernel ?: if (settings.kernelNet) "KernelNet" else "Wronski"
-            append("- Merge kernels: ${if (kernel == "KernelNet") "KernelNet (learned)" else "Wronski (hand-made)"}\n")
-            append("- Reconstruction: ${if (settings.twoBand && settings.zipperFix) "two-band" else "kernel merge"}\n")
+            append("- Merge: MFSR v2 (Multi-Frame Super-Resolution)\n")
+            append("- Output mode: ${settings.mfsrv2Output.label}\n")
         }
         append("\nBase Frame Selection:\n- Mode: $referenceSelection\n")
         val index = frames.indexOfFirst { it.timestampNanos == ref.timestampNanos }
@@ -46,7 +42,7 @@ internal fun sharpMergeProvenance(
         append("- Reference frame: ${ref.frameNumber}\n")
     }
     return MergeProvenance(
-        algorithmVersion = if (lkr) "RawLens-LK-R/lkr-lite" else "RawLens-MFSR/scale1-sr-pipeline",
+        algorithmVersion = if (lkr) "RawLens-LK-R-Lite-v2" else "RawLens-MFSRv2",
         selectedFrames = selectedCount, acceptedFrames = merged.keptCount,
         rejectedFrames = selectedCount - merged.keptCount,
         referenceTimestampNs = ref.timestampNanos, outputScale = 1,
@@ -55,6 +51,10 @@ internal fun sharpMergeProvenance(
         effectiveFrames = merged.keptCount.toDouble(), engineLabel = settings.label, details = details
     )
 }
+
+/** The settings of the merge that made [merged]: LK-R's at 1x when MFSR v2 had to hand the burst over. */
+internal fun MfsrSettings.usedFor(merged: MfsrMerge.MfsrResult): MfsrSettings =
+    if (merged.lkrFallback) copy(engine = MfsrEngine.LKR, lkrZoom = LkrZoom.X1, lkrFullRes = false) else this
 
 internal fun MfsrSettings.mergeFileSuffix(): String =
     if (engine == MfsrEngine.LKR) CaptureFileNames.TYPE_LKR else CaptureFileNames.TYPE_MFSR

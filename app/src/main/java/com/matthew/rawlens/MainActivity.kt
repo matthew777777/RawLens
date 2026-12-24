@@ -2272,7 +2272,7 @@ class MainActivity : Activity() {
         if (isFinishing || isDestroyed) return
         RawLensDialogBuilder(this)
             .setTitle("Keep burst files together?")
-            .setMessage("Bursts also save gyro files used by HDR+ and MFSR merges. " +
+            .setMessage("Bursts also save gyro files used by HDR+ and MFSR v2 merges. " +
                 "Pick your photo folder (DCIM) so they land next to the DNGs. " +
                 "Without it they go to Downloads and still import fine.")
             .setPositiveButton("Choose folder") { _, _ -> pickSidecarFolder() }
@@ -5285,8 +5285,7 @@ class MainActivity : Activity() {
         setQuickTileState(timer, timerSeconds > 0)
         setQuickTileState(release, releaseMode != 0)
         setQuickTileState(sharp, mfsrSettings.isOn(MfsrEngine.MFSR))
-        lkrQuick.isSelected = mfsrSettings.isOn(MfsrEngine.LKR)
-        lkrQuick.setTextColor(getColor(if (lkrQuick.isSelected) R.color.accent_dark else R.color.text_primary))
+        setQuickTileState(lkrQuick, mfsrSettings.isOn(MfsrEngine.LKR))
         findViewById<TextView>(R.id.lkrHdrQuick).apply {
             // LK-R HDR only runs inside the LK-R merge: with LK-R off (MFSR or no merge)
             // the tile reads OFF and is never shown active, the saved mode stays.
@@ -5314,10 +5313,9 @@ class MainActivity : Activity() {
         setQuickTileState(hdrPlus, hdrPlusSettings.enabled)
         setQuickTileState(ettr, ettrEnabled)
         // Video (RAW / Encoded Video) records continuous frames: still-only
-        // tiles (HDR, HDR+, MFSR, LK-R, timer) go, and LIGHT becomes a
-        // torch. Rows left empty collapse so the grid stays tight.
-        val stillOnly = listOf(hdr, hdrPlus, sharp, lkrQuick, timer)
-        release.visibility = View.VISIBLE
+        // tiles (HDR, HDR+, MFSR, LK-R) go, and LIGHT becomes a
+        // torch. Recording settings and viewfinder tools live in the HUD.
+        val stillOnly = listOf(hdr, hdrPlus, sharp, lkrQuick)
         stillOnly.forEach { it.visibility = if (isVideoMode) View.GONE else View.VISIBLE }
         if (isVideoMode) {
             val flash = runCatching { controller.isFlashAvailable() }.getOrDefault(false)

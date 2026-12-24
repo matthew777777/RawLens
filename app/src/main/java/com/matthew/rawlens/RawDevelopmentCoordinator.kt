@@ -1377,9 +1377,11 @@ class RawDevelopmentCoordinator(context: Context) {
         amaze.chromaCleanup = look.chromaCleanup
         MemoryLeakDiagnostics.stillCapture()
         metadata.rawDevelopmentUnsupportedReason?.let { throw UnsupportedOperationException(it) }
-        val transform = SceneLinearColorProcessor.resolve(
-            SceneLinearColorMetadata.from(metadata), resolveMfsrExposure(rgb, width, height, settings, metadata, look)
-        )
+        val sceneMetadata = SceneLinearColorMetadata.from(metadata)
+        val exposure = resolveMfsrExposure(rgb, width, height, settings, metadata, look)
+        if ((hdrWhite > 1.02f || settings.baselineExposureEv > MERGED_HDR_EV) && jxl.hdrTransfer != JxlHdrTransfer.PQ)
+            compressMergedHighlights(rgb, width, height, sceneMetadata, exposure, look)
+        val transform = SceneLinearColorProcessor.resolve(sceneMetadata, exposure)
         return amaze.processMfsrRgb(
             rgb, width, height,
             transform.glslColumnMajorMatrix(),

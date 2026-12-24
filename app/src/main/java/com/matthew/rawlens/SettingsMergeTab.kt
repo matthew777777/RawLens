@@ -22,126 +22,39 @@ internal fun MainActivity.showMergeSettings(p: SettingsPage) {
     fun settingsCheck(label: String, checked: Boolean): SettingsSwitch = p.kit.settingsCheck(label, checked)
     val mergeTab = p.tabs[5]
         content.removeAllViews()
-        content.addView(sectionTitle("MFSR"))
+        content.addView(sectionTitle("MFSR v2"))
         content.addView(sectionDesc(
             "Auto, Program and Manual capture a fresh burst; ZSL merges buffered frames. " +
                 "Wronski supplement S.3 high-frequency artefact rejection for the " +
                 "sharp merge (live tile and offline merges). S.3 off gives 1:1 " +
                 "parity with the IPOL reference, which has no S.3."
         ))
-        content.addView(settingsCheck("S.3 artefact rejection", mfsrSettings.s3).apply {
-            setOnCheckedChangeListener { _, checked ->
-                if (checked != mfsrSettings.s3) {
-                    if (applyMfsrSettings(mfsrSettings.copy(s3 = checked))) {
-                        setStatus(if (checked) "MFSR S.3 • ON" else "MFSR S.3 • OFF")
-                    } else {
-                        isChecked = mfsrSettings.s3
-                    }
+        content.addView(settingsButton("MFSR v2 output").apply {
+            fun refresh() { text = "MFSR v2 output: ${mfsrSettings.mfsrv2Output.label}" }
+            refresh()
+            setOnClickListener {
+                p.kit.chooseEnum("MFSR v2 output", mfsrSettings.mfsrv2Output, { it.label }) { picked ->
+                    applyMfsrSettings(mfsrSettings.copy(mfsrv2Output = picked))
+                    refresh()
                 }
             }
         })
-        content.addView(settingsCheck("Zipper artefact correction", mfsrSettings.zipperFix).apply {
+        content.addView(sectionDesc(
+            "Auto: full detail, with a safer merge where fine patterns would show a checker. " +
+                "RGB: full detail everywhere. CFA RAW: a clean Bayer RAW at sensor size, without 2×. " +
+                "A burst that cannot be merged this way (a 32-bit phone, too little free memory) uses LK-R v2."
+        ))
+        val v2Prefs = Mfsrv2Tuning.prefs(this)
+        val v2LabBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(settingsCheck("Show MFSR v2 Lab", v2Prefs.getBoolean(Mfsrv2Tuning.KEY_SHOW_LAB, false)).apply {
             setOnCheckedChangeListener { _, checked ->
-                if (checked != mfsrSettings.zipperFix) {
-                    if (applyMfsrSettings(mfsrSettings.copy(zipperFix = checked))) {
-                        setStatus(if (checked) "MFSR ZIPPER FIX • ON" else "MFSR ZIPPER FIX • OFF")
-                    } else {
-                        isChecked = mfsrSettings.zipperFix
-                    }
-                }
+                v2Prefs.edit().putBoolean(Mfsrv2Tuning.KEY_SHOW_LAB, checked).apply()
+                v2LabBox.visibility = if (checked) View.VISIBLE else View.GONE
             }
         })
-        content.addView(settingsCheck("Rexturation detail at 1×", mfsrSettings.rexturation).apply {
-            setOnCheckedChangeListener { _, checked ->
-                if (checked != mfsrSettings.rexturation) {
-                    if (applyMfsrSettings(mfsrSettings.copy(rexturation = checked))) {
-                        setStatus(if (checked) "MFSR REXTURATION • ON" else "MFSR REXTURATION • OFF")
-                    } else {
-                        isChecked = mfsrSettings.rexturation
-                    }
-                }
-            }
-        })
-        content.addView(settingsCheck("Green fit at 1×", mfsrSettings.greenFit).apply {
-            setOnCheckedChangeListener { _, checked ->
-                if (checked != mfsrSettings.greenFit) {
-                    if (applyMfsrSettings(mfsrSettings.copy(greenFit = checked))) {
-                        setStatus(if (checked) "MFSR GREEN FIT • ON" else "MFSR GREEN FIT • OFF")
-                    } else {
-                        isChecked = mfsrSettings.greenFit
-                    }
-                }
-            }
-        })
-        content.addView(settingsCheck("Green fit at 2×", mfsrSettings.greenFit2x).apply {
-            setOnCheckedChangeListener { _, checked ->
-                if (checked != mfsrSettings.greenFit2x) {
-                    if (applyMfsrSettings(mfsrSettings.copy(greenFit2x = checked))) {
-                        setStatus(if (checked) "MFSR 2× GREEN FIT • ON" else "MFSR 2× GREEN FIT • OFF")
-                    } else {
-                        isChecked = mfsrSettings.greenFit2x
-                    }
-                }
-            }
-        })
-        content.addView(sectionDesc("Uses the colour-difference merge at 1× (and at 2× when enabled; sharper fine detail, slower and more memory) with two-band reconstruction off."))
-        content.addView(settingsCheck("Learned merge kernels", mfsrSettings.kernelNet).apply {
-            setOnCheckedChangeListener { _, checked ->
-                if (checked != mfsrSettings.kernelNet) {
-                    if (applyMfsrSettings(mfsrSettings.copy(kernelNet = checked))) {
-                        setStatus(if (checked) "MFSR LEARNED KERNELS • ON" else "MFSR LEARNED KERNELS • OFF")
-                    } else {
-                        isChecked = mfsrSettings.kernelNet
-                    }
-                }
-            }
-        })
-        content.addView(sectionDesc("A small network picks each pixel's merge kernel (KernelNet) instead of the hand-made Wronski rule."))
-        content.addView(settingsCheck("Fast alignment (Halide CPU)", mfsrSettings.halideAlign).apply {
-            setOnCheckedChangeListener { _, checked ->
-                if (checked != mfsrSettings.halideAlign) {
-                    if (applyMfsrSettings(mfsrSettings.copy(halideAlign = checked))) {
-                        setStatus(if (checked) "MFSR FAST ALIGNMENT • ON" else "MFSR FAST ALIGNMENT • OFF")
-                    } else {
-                        isChecked = mfsrSettings.halideAlign
-                    }
-                }
-            }
-        })
-        content.addView(sectionDesc("Aligns frames on the CPU with the Halide aligner while the GPU merges. Faster on many phones, slightly softer edges on moving or hard scenes. 64-bit ARM only; other phones keep GPU alignment."))
-        content.addView(settingsCheck("RT capture sharpening", mfsrSettings.rtSharpen).apply {
-            setOnCheckedChangeListener { _, checked ->
-                if (checked != mfsrSettings.rtSharpen) {
-                    if (applyMfsrSettings(mfsrSettings.copy(rtSharpen = checked))) {
-                        setStatus(if (checked) "MFSR RT SHARPENING • ON" else "MFSR RT SHARPENING • OFF")
-                    } else {
-                        isChecked = mfsrSettings.rtSharpen
-                    }
-                }
-            }
-        })
-        content.addView(settingsCheck("Experimental two-band reconstruction", mfsrSettings.twoBand).apply {
-            setOnCheckedChangeListener { _, checked ->
-                if (checked != mfsrSettings.twoBand) {
-                    if (applyMfsrSettings(mfsrSettings.copy(twoBand = checked))) {
-                        setStatus(if (checked) "MFSR TWO-BAND • ON" else "MFSR TWO-BAND • OFF")
-                    } else {
-                        isChecked = mfsrSettings.twoBand
-                    }
-                }
-            }
-        })
-        content.addView(settingsCheck("Learned noise model", mfsrSettings.learnedNoise).apply {
-            setOnCheckedChangeListener { _, checked ->
-                if (checked != mfsrSettings.learnedNoise) {
-                    if (applyMfsrSettings(mfsrSettings.copy(learnedNoise = checked))) {
-                        setStatus(if (checked) "MFSR LEARNED NOISE • ON" else "MFSR LEARNED NOISE • OFF")
-                    } else {
-                        isChecked = mfsrSettings.learnedNoise
-                    }
-                }
-            }
-        })
+        v2LabBox.visibility = if (v2Prefs.getBoolean(Mfsrv2Tuning.KEY_SHOW_LAB, false)) View.VISIBLE else View.GONE
+        content.addView(v2LabBox)
+        buildMfsrv2Lab(p, v2LabBox)
         // One 2x switch for both engines, the same flag as the round MP button in the viewfinder.
         content.addView(settingsCheck("2× super-resolution", mfsrSettings.superResolution2x).apply {
             setOnCheckedChangeListener { _, checked ->
@@ -168,10 +81,6 @@ internal fun MainActivity.showMergeSettings(p: SettingsPage) {
                 mfsrLabBox.visibility = if (checked) View.VISIBLE else View.GONE
             }
         })
-        mfsrLabBox.visibility = if (mfsrLabPrefs.getBoolean(MfsrTuning.KEY_SHOW_LAB, false)) View.VISIBLE else View.GONE
-        content.addView(mfsrLabBox)
-        buildMfsrLab(p, mfsrLabBox)
-        content.addView(sectionTitle("LK-R"))
         content.addView(sectionDesc(
             "How the burst of every shot is merged before stitching. HDR+ is faster. MFSR v2 is slower. " +
                 "The DNG keeps the full size; a very large JPEG or JPEG XL is made smaller to fit the memory."
@@ -189,35 +98,6 @@ internal fun MainActivity.showMergeSettings(p: SettingsPage) {
         ))
         val labPrefs = LkrTuning.prefs(this)
         val labBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        // Same row look as every other settings slider: "Name: value" above a full-width
-        // styled slider; the explanation goes into the section's help.
-        fun lkrStrengthText(v: Float) = String.format(Locale.US, "Denoise strength: %.1f", v)
-        val lkrStrengthLabel = TextView(this).apply {
-            text = lkrStrengthText(mfsrSettings.lkrDenoiseStrength)
-            setTextColor(getColor(R.color.text_primary))
-            textSize = 14f
-            setPadding(dp(12), dp(8), dp(12), 0)
-        }
-        content.addView(lkrStrengthLabel)
-        content.addView(SettingsSlider(this).apply {
-            max = 29
-            progress = (Math.round(mfsrSettings.lkrDenoiseStrength * 10f) - 1).coerceIn(0, 29)
-            contentDescription = "LK-R denoise strength"
-            setOnSettingsSliderChangeListener(object : SettingsSlider.OnSettingsSliderChangeListener {
-                override fun onProgressChanged(seekBar: SettingsSlider, progress: Int, fromUser: Boolean) {
-                    lkrStrengthLabel.text = lkrStrengthText((progress + 1) / 10f)
-                }
-                override fun onStartTrackingTouch(seekBar: SettingsSlider) = Unit
-                override fun onStopTrackingTouch(seekBar: SettingsSlider) {
-                    val v = (seekBar.progress + 1) / 10f
-                    if (!applyMfsrSettings(mfsrSettings.copy(lkrDenoiseStrength = v))) {
-                        seekBar.progress = (Math.round(mfsrSettings.lkrDenoiseStrength * 10f) - 1).coerceIn(0, 29)
-                    }
-                }
-            })
-        })
-        content.addView(sectionDesc("Denoise strength (default 0.6): base strength of the AI denoiser inside the merge. " +
-            "It rises automatically for noisy scenes (high ISO, low light, up to 2.5x). Higher = cleaner, lower = more fine detail and grain."))
         content.addView(settingsCheck("Rebuild blown highlights", mfsrSettings.lkrHighlightRecovery).apply {
             setOnCheckedChangeListener { _, checked ->
                 if (checked != mfsrSettings.lkrHighlightRecovery &&
@@ -235,8 +115,8 @@ internal fun MainActivity.showMergeSettings(p: SettingsPage) {
                 }
             }
         })
-        content.addView(sectionDesc("Lenses whose RAW is a Quad (2x2) or 4x4 colour mosaic, such as in-sensor crop zooms: LK-R fits the sensor's own samples instead of a converted Bayer copy (fewer stripes and false colour). Off merges the converted copy. No effect on normal Bayer lenses."))
-        content.addView(sectionDesc("Full-size (50 MP) lenses merge automatically with LK-R (any block) or MFSR (Bayer frames, e.g. POCO F7 H1x): takes several photos and merges them in the background, so you can keep shooting while earlier ones finish. Turn the merge engine off for single 50 MP photos. HDR+ takes single photos on full-size lenses."))
+        content.addView(sectionDesc("Lenses whose RAW is a Quad (2x2) or 4x4 colour mosaic, such as in-sensor crop zooms: LK-R v2 fits the sensor's own samples instead of a converted Bayer copy (fewer stripes and false colour). Off merges the converted copy. No effect on normal Bayer lenses."))
+        content.addView(sectionDesc("Full-size (50 MP) lenses merge automatically with LK-R v2 (any block) or MFSR v2 (Bayer frames, e.g. POCO F7 H1x): takes several photos and merges them in the background, so you can keep shooting while earlier ones finish. Turn the merge engine off for single 50 MP photos. HDR+ takes single photos on full-size lenses."))
         content.addView(settingsButton("Exposure bracketing (HDR)").apply {
             fun refresh() { text = "Exposure bracketing (HDR): ${mfsrSettings.lkrHdr.label}" }
             refresh()
@@ -302,9 +182,11 @@ internal fun MainActivity.showMergeSettings(p: SettingsPage) {
         ))
         p.markActive(mergeTab)
         p.kit.polish()
-        p.kit.collapseSection("MFSR", "MFSR", "Multi-frame super-resolution and Lab controls")
-        p.kit.collapseSection("LK-R", "LK-R", "Lucas–Kanade merge, denoising and Lab controls")
-        p.kit.collapseSection("HDR+ merge", "HDR+ merge", "Fast or higher quality merge")
+        // The switches people change on this page; the MFSR and LK-R expert switches
+        // keep their sub-pages. HDR+ is short (one switch) and stays.
+        p.kit.hoist("Main options", 0, "2× super-resolution", "MFSR v2 output:", "Exposure bracketing (HDR):", "Rebuild blown highlights")
+        p.kit.collapseSection("MFSR v2", "MFSR v2 expert", "What each output gives, Lab")
+        p.kit.collapseSection("LK-R Lite v2", "LK-R Lite v2 expert", "Quad sensor, reference frame, Lab")
 }
 
 /**
@@ -312,60 +194,46 @@ internal fun MainActivity.showMergeSettings(p: SettingsPage) {
  * the native code defaults; a changed value is stored and applies to the next
  * LK-R merge (live and offline). "Reset" forgets every override.
  */
-/** MFSR Lab: Wronski 2019 / IPOL tuning values ([MfsrTuning]); same layout as the LK-R Lab. */
-private fun MainActivity.buildMfsrLab(p: SettingsPage, box: LinearLayout) {
-    val prefs = MfsrTuning.prefs(this)
-    box.addView(p.kit.sectionDesc(
-        "Paper / reference tuning of MFSR. Defaults are the tuned values in code; values marked × " +
-            "multiply the automatic per-burst (light level) value. Changes apply to the next MFSR merge."
-    ))
+/** MFSR v2 Lab: one slider or switch per [Mfsrv2Tuning.Entry]; same layout as the LK-R Lite v2 Lab. */
+private fun MainActivity.buildMfsrv2Lab(p: SettingsPage, box: LinearLayout) {
+    val prefs = Mfsrv2Tuning.prefs(this)
+    box.addView(p.kit.sectionDesc("Changes apply to the next MFSR v2 merge. CFA RAW output uses only the alignment switches."))
     val refreshers = ArrayList<() -> Unit>()
-    for (e in MfsrTuning.Entry.entries) {
-        fun labelText(v: Float): String {
-            val mark = if (MfsrTuning.isOverridden(prefs, e))
-                " • changed (default ${MfsrTuning.format(e, e.defaultValue())})" else ""
-            return "${e.label}: ${MfsrTuning.format(e, v)}$mark"
-        }
-        when (e.kind) {
-            MfsrTuning.Kind.SWITCH -> {
-                val sw = p.kit.settingsCheck(e.label, MfsrTuning.value(prefs, e) >= .5f)
-                sw.setOnCheckedChangeListener { _, checked -> MfsrTuning.set(prefs, e, if (checked) 1f else 0f) }
-                box.addView(sw)
-                refreshers += { sw.isChecked = MfsrTuning.value(prefs, e) >= .5f }
+    for (e in Mfsrv2Tuning.Entry.entries) {
+        if (e.isSwitch) {
+            val sw = p.kit.settingsCheck(e.label, Mfsrv2Tuning.value(prefs, e) >= .5f)
+            sw.setOnCheckedChangeListener { _, checked -> Mfsrv2Tuning.set(prefs, e, if (checked) 1f else 0f) }
+            box.addView(sw)
+            refreshers += { sw.isChecked = Mfsrv2Tuning.value(prefs, e) >= .5f }
+        } else {
+            var current = Mfsrv2Tuning.value(prefs, e)
+            fun labelText() = "${e.label}: ${Mfsrv2Tuning.format(e, current)}" +
+                if (e.switchFor(current) != null) " • changed (default ${Mfsrv2Tuning.format(e, e.default)})" else ""
+            fun progressOf(v: Float) = Math.round((v - e.min) / e.step)
+            val label = TextView(this).apply {
+                text = labelText()
+                setTextColor(getColor(R.color.text_primary))
+                textSize = 14f
+                setPadding(dp(12), dp(8), dp(12), 0)
             }
-            else -> {
-                val steps = Math.round((e.max - e.min) / e.step)
-                fun toProgress(v: Float) = Math.round((v.coerceIn(e.min, e.max) - e.min) / e.step)
-                fun fromProgress(pr: Int) = e.min + pr * e.step
-                var current = MfsrTuning.value(prefs, e)
-                val label = TextView(this).apply {
-                    text = labelText(current)
-                    setTextColor(getColor(R.color.text_primary))
-                    textSize = 14f
-                    setPadding(dp(12), dp(8), dp(12), 0)
-                }
-                box.addView(label)
-                val slider = SettingsSlider(this).apply {
-                    max = steps
-                    progress = toProgress(current)
-                    setOnSettingsSliderChangeListener(object : SettingsSlider.OnSettingsSliderChangeListener {
-                        override fun onProgressChanged(seekBar: SettingsSlider, progress: Int, fromUser: Boolean) {
-                            current = fromProgress(progress)
-                            label.text = labelText(current)
-                        }
-                        override fun onStartTrackingTouch(seekBar: SettingsSlider) = Unit
-                        override fun onStopTrackingTouch(seekBar: SettingsSlider) {
-                            MfsrTuning.set(prefs, e, current)
-                            label.text = labelText(current)
-                        }
-                    })
-                }
-                box.addView(slider)
-                refreshers += {
-                    current = MfsrTuning.value(prefs, e)
-                    slider.progress = toProgress(current)
-                    label.text = labelText(current)
-                }
+            box.addView(label)
+            val slider = SettingsSlider(this).apply {
+                max = progressOf(e.max)
+                progress = progressOf(current)
+                setOnSettingsSliderChangeListener(object : SettingsSlider.OnSettingsSliderChangeListener {
+                    override fun onProgressChanged(seekBar: SettingsSlider, progress: Int, fromUser: Boolean) {
+                        current = e.min + progress * e.step
+                        label.text = labelText()
+                    }
+                    override fun onStartTrackingTouch(seekBar: SettingsSlider) = Unit
+                    override fun onStopTrackingTouch(seekBar: SettingsSlider) = Mfsrv2Tuning.set(prefs, e, current)
+                })
+            }
+            box.addView(slider)
+            refreshers += {
+                current = Mfsrv2Tuning.value(prefs, e)
+                slider.progress = progressOf(current)
+                label.text = labelText()
             }
         }
         box.addView(TextView(this).apply {
@@ -375,11 +243,11 @@ private fun MainActivity.buildMfsrLab(p: SettingsPage, box: LinearLayout) {
             setPadding(dp(12), 0, dp(12), dp(6))
         })
     }
-    box.addView(p.kit.settingsButton("Reset MFSR Lab to defaults").apply {
+    box.addView(p.kit.settingsButton("Reset MFSR v2 Lab to defaults").apply {
         setOnClickListener {
-            MfsrTuning.resetAll(prefs)
+            Mfsrv2Tuning.resetAll(prefs)
             refreshers.forEach { it() }
-            setStatus("MFSR LAB • DEFAULTS")
+            setStatus("MFSR V2 LAB • DEFAULTS")
         }
     })
 }
