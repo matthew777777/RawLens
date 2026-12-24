@@ -148,13 +148,7 @@ internal fun MainActivity.showGeneralSettings(p: SettingsPage) {
                 lensPreferences().edit().putBoolean(DngPreview.KEY, checked).apply()
             }
         })
-        content.addView(sectionDesc(
-            "Adds a small, quickly developed JPEG that phone galleries show instead of the RAW. Off leaves it out of new " +
-                "DNGs: apps then develop the RAW themselves, and some galleries show black or cannot open the file. " +
-                "The RAW data is the same either way."
-        ))
-
-        content.addView(sectionTitle("Viewfinder"))
+        content.addView(sectionDesc("Shows a soft live blur of the picture behind the top bar, the bottom controls and the quick controls. Uses a little more battery. The bars turn solid while recording video."))
         content.addView(Button(this).apply {
             fun refresh() { text = "RAW camera streams: ${controller.rawStreamMode().label}" }
             refresh()

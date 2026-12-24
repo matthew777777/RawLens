@@ -102,6 +102,9 @@ if (isPackagingBuild && !freezeVersion) {
     println("RawLens version: $appVersionName ($appVersionCode)")
 }
 
+// `-Parm64Only`: one 64-bit APK, for quick test builds on a phone. Release builds keep both ABIs.
+val shippedAbis = if (project.hasProperty("arm64Only")) listOf("arm64-v8a") else listOf("arm64-v8a", "armeabi-v7a")
+
 android {
     providers.gradleProperty("halideProbeLibraries").orNull?.let {
         sourceSets.getByName("main").jniLibs.srcDir(it)
