@@ -6,7 +6,7 @@ See the [README](../README.md) for a quick start and [current repository state](
 
 - Android 10 or newer (minSdk 29; GPU video record needs Android 13+ for half-float buffers, the Android APV encoder Android 16+)
 - A Camera2 camera advertising `REQUEST_AVAILABLE_CAPABILITIES_RAW`
-- JDK 27 for the pinned Gradle daemon (the project compiles to Java 21), Android SDK 37 (compileSdk 37, targetSdk 35), NDK 27.0.12077973, CMake 3.22.1
+- JDK 27 for the pinned Gradle daemon (the project compiles to Java 21), Android SDK 37 (compileSdk 37, targetSdk 35), NDK 30.0.16248370, CMake 4.4.5
 - Gradle 9.8.2 (wrapper), AGP 9.4.1, Kotlin 2.4.21
 
 The application requests camera permission, microphone permission on the first video record (mic-less devices record silent video), location only when geotagging is enabled, and one photo-folder grant (asked on first install, re-grantable from Burst settings). Stills and bursts are written through `MediaStore` to `DCIM/RawLens/<stem>`, and gyro sidecars (`burst.json` + `gyro/` CSVs) land next to the DNGs — falling back to `Download/RawLens/<stem>` only until the folder is granted. Copy any split sidecars next to the DNGs before desktop `import`.

@@ -10,7 +10,7 @@
 set -e
 export PATH="$PATH:$HOME/Library/Android/sdk/platform-tools"
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
-NDK="${ANDROID_NDK_HOME:-$HOME/Library/Android/sdk/ndk/27.0.12077973}"
+NDK="${ANDROID_NDK_HOME:-$HOME/Library/Android/sdk/ndk/30.0.16248370}"
 PREBUILT="$(ls -d "$NDK"/toolchains/llvm/prebuilt/*/ | head -1)"
 TC="${PREBUILT}bin/aarch64-linux-android29-clang++"
 BUNDLE="${1:-/tmp/hlmeasure/bundle}"

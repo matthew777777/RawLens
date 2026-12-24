@@ -51,6 +51,7 @@ object VulkanHub {
         stream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
         tmp.setReadable(true, true)
         tmp.setExecutable(true, true)
+        tmp.setWritable(false, false)   // Android 17 safer native loading: read-only libraries only
         // macOS: the staged lib links MoltenVK via @loader_path so any Mac
         // runs without an SDK install; extract the bundled sibling beside it
         // (missing resource = pre-bundle jar, falls back to the link-time

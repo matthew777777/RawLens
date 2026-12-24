@@ -9,7 +9,7 @@ from requirements_input_shaders import ROOT,app_normalizing_source
 
 def run(serial,work,out):
  work.mkdir(parents=True,exist_ok=True);out.parent.mkdir(parents=True,exist_ok=True)
- sdk=Path.home()/'Library/Android/sdk';adb=sdk/'platform-tools/adb';compiler=sdk/'ndk/27.0.12077973/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android30-clang++'
+ sdk=Path.home()/'Library/Android/sdk';adb=sdk/'platform-tools/adb';compiler=sdk/'ndk/30.0.16248370/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android30-clang++'
  cpp=ROOT.parents[2]/'app/src/main/cpp/photo_rcd';binary=work/'bench'
  subprocess.run([str(compiler),'-std=c++17','-O2','-fno-fast-math','-ffp-contract=off','-I'+str(cpp),str(ROOT/'tile_local_benchmark.cc'),str(cpp/'photo_rcd_engine.cpp'),'-lvulkan','-landroid','-static-libstdc++','-o',str(binary)],check=True)
  shaders=[]

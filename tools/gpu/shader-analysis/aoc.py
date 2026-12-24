@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[3]
-COMPILER = ROOT / '.local/adreno-offline-compiler/7.0.26/aoc'
+COMPILER = ROOT / '.local/adreno-offline-compiler/7.1.0/aoc'
 
 
 def main():
