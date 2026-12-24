@@ -67,7 +67,16 @@ void main() {
                         texelFetchOffset(rawImg, q, 0, ivec2(1, 0)).r,
                         texelFetchOffset(rawImg, q, 0, ivec2(0, 1)).r,
                         texelFetchOffset(rawImg, q, 0, ivec2(1, 1)).r);
-    ivec4 num = ivec4(sites) * 64 - floatBitsToInt(p.u_black);
+    int scale = 64;
+    // Same mean as PAIRS in vf_superpixel_linear, under the same rule (samplesPairs).
+    if (((p.u_quadBase.x | p.u_step | p.u_pitch) & 3) == 0) {
+        sites += uvec4(texelFetchOffset(rawImg, q, 0, ivec2(2, 0)).r,
+                       texelFetchOffset(rawImg, q, 0, ivec2(3, 0)).r,
+                       texelFetchOffset(rawImg, q, 0, ivec2(2, 1)).r,
+                       texelFetchOffset(rawImg, q, 0, ivec2(3, 1)).r);
+        scale = 32;
+    }
+    ivec4 num = ivec4(sites) * scale - floatBitsToInt(p.u_black);
     vec4 linear = clamp(vec4(num) / vec4(floatBitsToInt(p.u_invRange)), 0.0, 1.0);
     // The red site identifies the row and column flips for all four Bayer layouts.
     ivec4 ch = p.u_chans;

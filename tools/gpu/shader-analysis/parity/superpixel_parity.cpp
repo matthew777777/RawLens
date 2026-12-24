@@ -3,7 +3,9 @@
 // Uses synthetic RAW16; does not open the camera or measure displayed FPS.
 // Build host: clang++ -std=c++17 -O2 -I/opt/homebrew/include -L/opt/homebrew/lib -lvulkan superpixel_parity.cpp -o superpixel_parity
 // Android: NDK aarch64-linux-android29-clang++ -std=c++17 -O2 -static-libstdc++ -lvulkan ...
-// Run: superpixel_parity original.spv candidate.spv [--image] [--bench-only] [--seconds N] [--hz N] [--variant 0|1] [--unshaded-only] [--raw16 tight-4080x3060.raw16]
+// Run: superpixel_parity original.spv candidate.spv [--image] [--bench-only] [--seconds N] [--hz N] [--variant 0|1] [--unshaded-only] [--raw16 tight-4080x3060.raw16] [--raw10]
+// --pairs: both average two neighbouring quads (specialization 1); A is also checked against the CPU.
+// --raw10: B reads the same samples as camera-packed RAW10 rows (vf_superpixel_raw10.spv).
 #include <vulkan/vulkan.h>
 #include <cstdio>
 #include <cstdlib>
@@ -106,7 +108,7 @@ struct Push {
 };
 static_assert(sizeof(Push) == 112);
 struct Program { VkPipeline pipeline; VkPipelineLayout layout; VkDescriptorSetLayout descriptors; };
-static Program program(const char* path, bool aligned = false, bool sampled = false) {
+static Program program(const char* path, bool aligned = false, bool sampled = false, bool pairs = false) {
     Program r{};
     VkDescriptorSetLayoutBinding b[4]{};
     VkDescriptorType types[] = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
@@ -124,7 +126,8 @@ static Program program(const char* path, bool aligned = false, bool sampled = fa
     pi.stage={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,nullptr,0,VK_SHADER_STAGE_COMPUTE_BIT,module,"main",nullptr};
     VkBool32 value = VK_TRUE; VkSpecializationMapEntry entry{0,0,sizeof(value)};
     VkSpecializationInfo specialization{1,&entry,sizeof(value),&value};
-    if (aligned) pi.stage.pSpecializationInfo=&specialization;
+    if (pairs) entry.constantID=1;
+    if (aligned || pairs) pi.stage.pSpecializationInfo=&specialization;
     CK(vkCreateComputePipelines(dev,VK_NULL_HANDLE,1,&pi,nullptr,&r.pipeline)); vkDestroyShaderModule(dev,module,nullptr); return r;
 }
 static void freeTex(Tex t) { vkDestroyImageView(dev,t.v,nullptr); vkDestroyImage(dev,t.i,nullptr); vkFreeMemory(dev,t.m,nullptr); }
@@ -155,10 +158,12 @@ static double dispatch(const Program& pr, VkDescriptorSet ds, const Push& pc, Te
 static double percentile(std::vector<double> v,double fraction) { std::sort(v.begin(),v.end()); return v[size_t((v.size()-1)*fraction)]; }
 int main(int argc,char** argv) {
     if(argc<3) { fprintf(stderr,"usage: %s A.spv B.spv [--image] [--bench-only] [--seconds N] [--hz N] [--variant 0|1] [--unshaded-only] [--raw16 tight-4080x3060.raw16]\n",argv[0]); return 2; }
-    bool sampled=false, benchOnly=false, unshadedOnly=false; int seconds=0, variant=-1, hz=0; const char* rawPath=nullptr;
+    bool sampled=false, benchOnly=false, unshadedOnly=false, raw10=false, pairs=false; int seconds=0, variant=-1, hz=0; const char* rawPath=nullptr;
     for(int i=3;i<argc;++i) { if(!strcmp(argv[i],"--image")) sampled=true; else if(!strcmp(argv[i],"--bench-only")) benchOnly=true; else if(!strcmp(argv[i],"--seconds")&&i+1<argc) seconds=atoi(argv[++i]); else if(!strcmp(argv[i],"--variant")&&i+1<argc) variant=atoi(argv[++i]);
         else if(!strcmp(argv[i],"--hz")&&i+1<argc) hz=atoi(argv[++i]);
         else if(!strcmp(argv[i],"--unshaded-only")) unshadedOnly=true;
+        else if(!strcmp(argv[i],"--pairs")) pairs=true;
+        else if(!strcmp(argv[i],"--raw10")) raw10=unshadedOnly=true;
         else if(!strcmp(argv[i],"--raw16")&&i+1<argc) rawPath=argv[++i];
         else return 2; }
     if(variant < -1 || variant > 1 || hz < 0 || hz > 120) return 2;
@@ -183,10 +188,10 @@ int main(int argc,char** argv) {
     CK(vkCreateDevice(pd,&di,nullptr,&dev)); vkGetDeviceQueue(dev,qf,0,&q);
     VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO}; pci.queueFamilyIndex=qf; CK(vkCreateCommandPool(dev,&pci,nullptr,&pool));
     VkQueryPoolCreateInfo qci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO}; qci.queryType=VK_QUERY_TYPE_TIMESTAMP; qci.queryCount=2; CK(vkCreateQueryPool(dev,&qci,nullptr,&queries));
-    Program programs[4] = {program(argv[1], false, sampled), program(argv[2], false, sampled)};
+    Program programs[4] = {program(argv[1], false, sampled, pairs), program(argv[2], false, sampled, pairs)};
     if (!sampled) {
-        programs[2] = program(argv[1], true);
-        programs[3] = program(argv[2], true);
+        programs[2] = program(argv[1], true, false, pairs);
+        programs[3] = program(argv[2], true, false, pairs);
     }
     VkSamplerCreateInfo sm{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO}; sm.magFilter=sm.minFilter=VK_FILTER_LINEAR; sm.addressModeU=sm.addressModeV=sm.addressModeW=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     VkSampler sampler; CK(vkCreateSampler(dev,&sm,nullptr,&sampler));
@@ -205,12 +210,22 @@ int main(int argc,char** argv) {
         const bool aligned = ((ox | step | pc.pitch) & 1) == 0;
         auto selected = [&](int side) -> const Program& { return programs[!sampled && aligned ? side + 2 : side]; };
         Buf raw=mkBuf(((size_t(pc.pitch)*rows+1)/2)*4), dummy=mkBuf(16); auto* codes=static_cast<uint16_t*>(raw.p);
-        for(size_t i=0;i<raw.n/2;++i)codes[i]=uint16_t(rng()%((1<<bits)+128)); memset(dummy.p,0,16);
+        for(size_t i=0;i<raw.n/2;++i)codes[i]=uint16_t(rng()%(raw10?1024:std::min(65536,(1<<bits)+128))); memset(dummy.p,0,16);
         if (bench && rawPath) {
             FILE* f=fopen(rawPath,"rb"); if(!f){perror(rawPath);exit(2);}
             size_t got=fread(raw.p,1,raw.n,f); bool extra=fgetc(f)!=EOF; fclose(f);
             if(got!=raw.n || extra){fprintf(stderr,"RAW16 must be tight 4080x3060\n");exit(2);}
         }
+        // Odd stride padding: groups and rows then start at every byte phase.
+        const int rowBytes=(pc.pitch+3)/4*5+(pad?3:0); Buf packed{};
+        if (raw10) {
+            packed=mkBuf((size_t(rowBytes)*rows+3)&~size_t(3)); memset(packed.p,0xA5,packed.n);
+            for(int y=0;y<rows;++y)for(int x=0;x<pc.pitch;++x) {
+                uint8_t* d=static_cast<uint8_t*>(packed.p)+size_t(y)*rowBytes+x/4*5; uint16_t v=codes[size_t(y)*pc.pitch+x]&1023;
+                codes[size_t(y)*pc.pitch+x]=v; d[x&3]=uint8_t(v>>2); int at=2*(x&3); d[4]=uint8_t((d[4]&~(3<<at))|((v&3)<<at));
+            }
+        }
+        auto push = [&](int side) { Push r=pc; if(raw10&&side)r.pitch=rowBytes; return r; };
         Tex src{};
         if (sampled) src = mkTex(VK_IMAGE_TYPE_2D, pc.pitch, rows, 1,
             std::vector<uint16_t>(codes, codes + size_t(pc.pitch) * rows), VK_FORMAT_R16_UINT);
@@ -220,7 +235,8 @@ int main(int argc,char** argv) {
         for(int side=0;side<2;++side) {
             out[side]=mkTex(VK_IMAGE_TYPE_2D,ow,oh,1,std::vector<uint16_t>(size_t(ow)*oh*4,0x7bff)); read[side]=mkBuf(size_t(ow)*oh*8);
             VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO}; ai.descriptorPool=dp; ai.descriptorSetCount=1; ai.pSetLayouts=&programs[side].descriptors; CK(vkAllocateDescriptorSets(dev,&ai,&sets[side]));
-            VkDescriptorBufferInfo rb{raw.b,0,raw.n},lb{dummy.b,0,dummy.n};
+            const Buf& in=raw10&&side?packed:raw;
+            VkDescriptorBufferInfo rb{in.b,0,in.n},lb{dummy.b,0,dummy.n};
             VkDescriptorImageInfo oi{VK_NULL_HANDLE,out[side].v,VK_IMAGE_LAYOUT_GENERAL},si{sampler,shade.v,VK_IMAGE_LAYOUT_GENERAL};
             VkDescriptorImageInfo ri{nearest,src.v,VK_IMAGE_LAYOUT_GENERAL};
             VkWriteDescriptorSet wr[4]{};
@@ -233,12 +249,22 @@ int main(int argc,char** argv) {
             }
             wr[1].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;wr[1].pImageInfo=&oi;
             wr[2].descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;wr[2].pImageInfo=&si; vkUpdateDescriptorSets(dev,4,wr,0,nullptr);
-            dispatch(selected(side),sets[side],pc,out[side],read[side],1,true);
+            dispatch(selected(side),sets[side],push(side),out[side],read[side],1,true);
         }
         if(memcmp(read[0].p,read[1].p,read[0].n)) {
             int shown=0; auto* aa=static_cast<uint16_t*>(read[0].p);auto* bb=static_cast<uint16_t*>(read[1].p);
             for(size_t v=0;v<read[0].n/2;++v)if(aa[v]!=bb[v]&&shown++<12)fprintf(stderr,"DIFF half[%zu] baseline=%04x candidate=%04x\n",v,aa[v],bb[v]);
             fprintf(stderr,"PARITY FAIL %dx%d cfa=%d origin=%d,%d step=%d pitch=%d bits=%d shade=%d\n",ow,oh,cm,ox,oy,step,pc.pitch,bits,shaded);exit(1); }
+        if(pairs&&!shaded) {
+            const auto* got=static_cast<const uint16_t*>(read[0].p);
+            for(int y=0;y<oh;++y)for(int x=0;x<ow;++x)for(int c=0;c<4;++c) {
+                const int ch=pc.channels[c]; const size_t at=size_t(oy+y*step+(ch>>1))*pc.pitch+ox+x*step+(ch&1);
+                const float want=std::max(0.f,std::min(1.f,float((codes[at]+codes[at+2])*32-pc.black[ch])/float(pc.range[ch])));
+                const uint16_t h=got[(size_t(y)*ow+x)*4+c]; const int e=h>>10&31;
+                const float have=e?std::ldexp(float((h&1023)|1024),e-25):std::ldexp(float(h&1023),-24);
+                if(std::fabs(have-want)>0.0006f){fprintf(stderr,"CPU FAIL at %d,%d c=%d step=%d: %g, want %g\n",x,y,c,step,have,want);exit(1);}
+            }
+        }
         ++cases;compared+=read[0].n/2;
         if(bench) {
             std::vector<double> times[2], walls[2]; auto start=std::chrono::steady_clock::now();
@@ -253,7 +279,7 @@ int main(int argc,char** argv) {
                     }
                     if(hz>0)std::this_thread::sleep_until(start+std::chrono::nanoseconds((offered++)*1000000000ull/hz));
                     auto begin=std::chrono::steady_clock::now();
-                    double ms=dispatch(selected(side),sets[side],pc,out[side],read[side],1,false);
+                    double ms=dispatch(selected(side),sets[side],push(side),out[side],read[side],1,false);
                     double wall=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
                     if(round>=8){times[side].push_back(ms);walls[side].push_back(wall);}
                 }
@@ -262,13 +288,16 @@ int main(int argc,char** argv) {
             fflush(stdout);
         }
         vkDestroyDescriptorPool(dev,dp,nullptr);
+        if (raw10) freeBuf(packed);
         if (sampled) freeTex(src);
         for(int i=0;i<2;++i){freeTex(out[i]);freeBuf(read[i]);}freeBuf(raw);freeBuf(dummy);
     };
-    if(!benchOnly)for(int cm=0;cm<4;++cm)for(int ox=0;ox<2;++ox)for(int oy=0;oy<2;++oy)
+    if(!benchOnly&&!pairs)for(int cm=0;cm<4;++cm)for(int ox=0;ox<2;++ox)for(int oy=0;oy<2;++oy)
       for(int pad=0;pad<2;++pad)for(int step:{2,3,8})for(int bits:{10,12,14})for(int sh=0;sh<2;++sh)
-        runCase(37,23,cm,2+ox,2+oy,step,pad,bits,sh,false);
-    for(int sh=0;sh<(unshadedOnly?1:2);++sh)runCase(1020,764,0,0,0,4,0,12,sh,true);
+        if(!raw10||(!ox&&!(step&1)&&bits==10&&!sh))runCase(37,23,cm,2+ox,2+oy,step,pad,bits,sh,false);
+    if(pairs)for(int cm=0;cm<4;++cm)for(int ox:{0,4})for(int oy=0;oy<2;++oy)for(int pad:{0,4})for(int step:{4,8,12})for(int bits:{10,12,14,16})
+        if(!raw10||bits==10)runCase(36,23,cm,ox,oy,step,pad,bits,0,false);
+    for(int sh=0;sh<(unshadedOnly?1:2);++sh)runCase(1020,764,0,0,0,4,0,raw10?10:12,sh,true);
     printf("PASS cases=%d half_components=%zu byte_exact=true\n",cases,compared);
     vkDestroySampler(dev,nearest,nullptr); freeTex(shade);vkDestroySampler(dev,sampler,nullptr);
     for(auto pr:programs){if (!pr.pipeline) continue; vkDestroyPipeline(dev,pr.pipeline,nullptr);vkDestroyPipelineLayout(dev,pr.layout,nullptr);vkDestroyDescriptorSetLayout(dev,pr.descriptors,nullptr);}

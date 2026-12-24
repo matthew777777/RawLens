@@ -94,7 +94,7 @@ class VfGpuImportTest {
         val cpu = VfGpuImport.cpuFragmentShader()
         val gpu = VfGpuImport.gpuFragmentShader()
         for (marker in listOf(
-            "u_jpeg", "u_exposureEv", "u_toneLut", "vfToneLut(u_camToAces * cam)",
+            "u_jpeg", "u_exposureEv", "u_toneLut", "sceneAces = u_camToAces * cam", "vfToneLut(sceneAces)",
             "(b.g + b.b) * 0.5"
         )) {
             assertTrue("CPU missing $marker", cpu.contains(marker))
@@ -106,10 +106,22 @@ class VfGpuImportTest {
         for (tail in listOf(VfGpuImport.cpuFragmentShader(), VfGpuImport.gpuFragmentShader())) {
             val evIndex = tail.indexOf("cam *= exp2(u_exposureEv)")
             assertTrue("tail must scale scene-linear rgb by the preview EV", evIndex >= 0)
-            val lutIndex = tail.indexOf("vfToneLut(u_camToAces * cam)")
+            val lutIndex = tail.indexOf("vfToneLut(sceneAces)")
             assertTrue("tail must look up the baked stills tone pipeline", lutIndex >= 0)
             assertTrue("exposure must apply before the LUT", evIndex < lutIndex)
         }
+    }
+
+    @Test fun `local tone mapping sits between exposure and the tone LUT, ES3 only`() {
+        for (tail in listOf(VfGpuImport.cpuFragmentShader(es3 = true), VfGpuImport.gpuFragmentShader())) {
+            assertTrue(tail.contains("#define VF_LTM"))
+            val ev = tail.indexOf("cam *= exp2(u_exposureEv)")
+            val gain = tail.indexOf("sceneAces *= exp2(ltm_gain(tex, sceneAces))")
+            val lut = tail.indexOf("vfToneLut(sceneAces)")
+            assertTrue(ev in 0 until gain && gain < lut)
+        }
+        // ESSL 1.00 has no texelFetch: the ES2 program compiles the branch out.
+        assertFalse(VfGpuImport.cpuFragmentShader(es3 = false).contains("#define VF_LTM"))
     }
 
     @Test fun `per-pixel tone mapping is gone from the VF shaders`() {
@@ -286,5 +298,30 @@ class VfGpuImportTest {
         assertEquals(0.25f, VfGpuImport.smoothToward(0.25f, 1.5f, -10L), 0f)
         assertEquals(1.5f, VfGpuImport.smoothToward(0f, 1.5f, 2000L), 0f)
         assertEquals(1.5f, VfGpuImport.smoothToward(1.5f, 1.5f, 33L), 0f)
+    }
+
+    /** Local contrast binds its buffers between the RAW bind and the draw: a shared slot made the GPU read past their end. */
+    @Test fun rawBufferSlotIsNotOneOfLocalContrasts() {
+        val slots = Regex("layout\\(std430, binding = (\\d+)\\)")
+        val ltm = slots.findAll(java.io.File("src/main/assets/shaders/ltm/ltm.glsl").readText()).map { it.groupValues[1].toInt() }.toSet()
+        val raw = slots.findAll(VfGpuImport.gpuFragmentShader(fromBuffer = true)).map { it.groupValues[1].toInt() }.toList()
+        assertEquals(setOf(0, 1, 2, 3, 4), ltm)
+        assertEquals(listOf(VfEglImport.RAW_BINDING), raw)
+        assertTrue(java.io.File("src/main/cpp/vf_egl_jni.cpp").readText().contains("RAW_BINDING = ${VfEglImport.RAW_BINDING};"))
+        assertTrue(VfEglImport.RAW_BINDING !in ltm)
+    }
+
+    @org.junit.Test fun onePassStaysOffOnPowerVr() {
+        org.junit.Assert.assertFalse(VfGpuImport.onePassSafe("PowerVR D-Series DXT-48-1536"))
+        org.junit.Assert.assertFalse(VfGpuImport.onePassSafe(null))
+        org.junit.Assert.assertTrue(VfGpuImport.onePassSafe("Mali-G615 MC2"))
+        org.junit.Assert.assertTrue(VfGpuImport.onePassSafe("Adreno (TM) 750"))
+        for (known in listOf("Mali-G615 MC2", "Mali-G715", "Adreno (TM) 750", "Adreno (TM) 830", "Adreno (TM) 840"))
+            org.junit.Assert.assertTrue(known, VfGpuImport.onePassSafe(known, unproven = false))
+        // ANGLE names the GPU below it and crashes all the same, also in test builds.
+        for (angle in listOf("ANGLE (Samsung Xclipse 940) on Vulkan 1.3.279", "ANGLE (Qualcomm, Vulkan 1.3 (Adreno (TM) 750))", "ANGLE (ARM, Vulkan 1.3 (Mali-G715))"))
+            for (unproven in listOf(false, true)) org.junit.Assert.assertFalse(angle, VfGpuImport.onePassSafe(angle, unproven))
+        for (unknown in listOf("Adreno (TM) 619", "Adreno (TM) 730", "Mali-G78", "Mali-G68", "Samsung Xclipse 940", "PowerVR D-Series DXT-48-1536"))
+            org.junit.Assert.assertFalse(unknown, VfGpuImport.onePassSafe(unknown, unproven = false))
     }
 }

@@ -128,7 +128,9 @@ void layoutBarrier(VkCommandBuffer cmd, VkImage image,
 
 // Linked pipeline sharing the caller's layout (f16 superpixel variant:
 // identical bindings + push block, different store format).
-static bool createLinkedPipeline(Context* ctx, const uint32_t* code, size_t words, VkPipeline* out) {
+// [enableSpec] >= 0 sets that boolean specialization constant.
+static bool createLinkedPipeline(Context* ctx, const uint32_t* code, size_t words, VkPipeline* out,
+                                 int enableSpec = -1) {
     *out = VK_NULL_HANDLE;
     VkShaderModuleCreateInfo modInfo{};
     modInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
@@ -146,6 +148,10 @@ static bool createLinkedPipeline(Context* ctx, const uint32_t* code, size_t word
     pipeInfo.stage.module = module;
     pipeInfo.stage.pName = "main";
     pipeInfo.layout = ctx->pipelineLayout;
+    const VkBool32 on = VK_TRUE;
+    const VkSpecializationMapEntry entry{(uint32_t)enableSpec, 0, sizeof(on)};
+    const VkSpecializationInfo specialization{1, &entry, sizeof(on), &on};
+    if (enableSpec >= 0) pipeInfo.stage.pSpecializationInfo = &specialization;
     VkResult r = vkCreateComputePipelines(ctx->device, pipelineCacheFor(ctx), 1, &pipeInfo, nullptr, out);
     vkDestroyShaderModule(ctx->device, module, nullptr);
     if (r != VK_SUCCESS) {
@@ -156,7 +162,10 @@ static bool createLinkedPipeline(Context* ctx, const uint32_t* code, size_t word
     return true;
 }
 
-bool createPipeline(Context* ctx, const uint32_t* code, size_t words) {    VkShaderModuleCreateInfo modInfo{};
+static bool spirvHasSpecId(const uint32_t* code, size_t words, uint32_t id);
+
+bool createPipeline(Context* ctx, const uint32_t* code, size_t words) {
+    VkShaderModuleCreateInfo modInfo{};
     modInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
     modInfo.codeSize = words * sizeof(uint32_t);
     modInfo.pCode = code;
@@ -232,6 +241,8 @@ bool createPipeline(Context* ctx, const uint32_t* code, size_t words) {    VkSha
         LOGW("vf-vk: compute pipeline failed %d", r);
         return false;
     }
+    // Only the live viewfinder shader has it; without it single quads are shown as before.
+    if (spirvHasSpecId(code, words, 1)) createLinkedPipeline(ctx, code, words, &ctx->pairPipeline, 1);
     savePipelineCache(ctx);
     VkDescriptorPoolSize poolSizes[3]{};
     poolSizes[0].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -955,6 +966,18 @@ uint32_t pickMemoryTypeProps(uint32_t bits, const VkPhysicalDeviceMemoryProperti
     return UINT32_MAX;
 }
 
+// True when a SPIR-V module declares specialization constant [id].
+static bool spirvHasSpecId(const uint32_t* code, size_t words, uint32_t id) {
+    for (size_t i = 5; i < words;) {
+        const uint32_t len = code[i] >> 16, op = code[i] & 0xFFFFu;
+        if (len == 0) return false;
+        // OpDecorate target SpecId literal
+        if (op == 71 && len == 4 && i + 3 < words && code[i + 2] == 1 && code[i + 3] == id) return true;
+        i += len;
+    }
+    return false;
+}
+
 // Fused MHC+grade pipeline: CFA STORAGE_BUFFER in + P010 STORAGE_BUFFER
 // out + params STORAGE_BUFFER (FusedParams SSBO) + shading sampler +
 // grade-LUT sampler; no push constants.
@@ -1326,10 +1349,9 @@ bool ensureShadeSampler(Context* ctx) {
 }
 
 
-// Green plane (packed half pairs) plus, on downscale takes, vf_mhc_green's
-// two quarter-res float32 colour-difference planes (R, B) right after it.
-// DualGreen takes add its delta plane (qw * qh words) after the two diff
-// planes, so the diff-plane space is always reserved then (fixed offset).
+// MHC: green plane (packed half pairs) plus, on downscale takes, vf_mhc_green's
+// two quarter-res float32 colour-difference planes (R, B). DualGreen: site plane
+// (1:1) or green + two site planes (downscale); layouts in vf_dualgreen.comp.
 bool ensureFusedGreen(Context* ctx,int slot,int width,int height,bool diffPlanes,bool dualGreen) {
     const VkDeviceSize qw=(VkDeviceSize(width)+1)/2, qh=(VkDeviceSize(height)+1)/2;
     const VkDeviceSize bytes=((dualGreen && !diffPlanes ? 0 : qw*VkDeviceSize(height))

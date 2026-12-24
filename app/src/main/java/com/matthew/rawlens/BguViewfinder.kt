@@ -652,6 +652,7 @@ class BguViewfinder @JvmOverloads constructor(
         } catch (_: IllegalArgumentException) {
             return
         }
+        val meterPlane = { if (direct != null) copied.value else buf }
 
         val cropRect = try {
             result?.get(CaptureResult.SCALER_CROP_REGION)
@@ -732,7 +733,10 @@ class BguViewfinder @JvmOverloads constructor(
         var transferred = false
         try {
             val smpT0 = SystemClock.elapsedRealtimeNanos()
-            val sampled = BguSample.sampleLowFrameLinear(
+            val sampled = if (direct != null) BguSample.sampleLowFramePacked(
+                buf, plane.rowStride, direct, geo.left, geo.top, geo.step * BguGeometry.LOW_DF,
+                lowW, lowH, channels, levels, inv, quad
+            ) else BguSample.sampleLowFrameLinear(
                 buf, rowStride, pixelStride, geo.left, geo.top, geo.step * BguGeometry.LOW_DF,
                 lowW, lowH, channels, levels, inv, quad
             )
@@ -752,7 +756,7 @@ class BguViewfinder @JvmOverloads constructor(
                 seq - cachedParamsSeq >= 3 || isp
             ) {
                 snapshotParams(
-                    c, result, buf, rowStride, pixelStride, image.width, image.height,
+                    c, result, meterPlane, rowStride, pixelStride, image.width, image.height,
                     levels, geo, white
                 )?.also {
                     cachedParams = it
@@ -791,7 +795,7 @@ class BguViewfinder @JvmOverloads constructor(
                 val guideOk = if (!useCpu) {
                     offerGpuGuide(image, buf, rowStride, pixelStride, geo, slot, channels, levels, white, offerT0)
                 } else {
-                    offerCpuGuide(buf, rowStride, pixelStride, geo, slot, channels, levels, white, offerT0)
+                    offerCpuGuide(buf, if (direct != null) plane.rowStride else rowStride, pixelStride, geo, slot, channels, levels, white, offerT0, direct)
                 }
                 if (!guideOk) return
                 seq++
@@ -848,7 +852,7 @@ class BguViewfinder @JvmOverloads constructor(
      */
     private fun offerCpuGuide(
         buf: java.nio.ByteBuffer, rowStride: Int, pixelStride: Int, geo: BguGuideGeo,
-        slot: Int, channels: IntArray, levels: FloatArray, white: Float, offerT0: Long
+        slot: Int, channels: IntArray, levels: FloatArray, white: Float, offerT0: Long, packed: PackedRawFormat?
     ): Boolean {
         // GPU-sized geometry (boosted 2048x1536) reaches here when the
         // BGU_CPU tap lands between this offer's target and branch reads
@@ -878,7 +882,7 @@ class BguViewfinder @JvmOverloads constructor(
             src.rewind()
             VfCpuNeon.copy(
                 src, rowStride, pixelStride, geo.left, geo.top,
-                geo.width, geo.height, geo.step, channels, levels, white, dst, halfOutput = true
+                geo.width, geo.height, geo.step, channels, levels, white, dst, halfOutput = true, packed = packed
             )
         } catch (_: Exception) {
             fail("cpu-guide")
@@ -1315,7 +1319,7 @@ class BguViewfinder @JvmOverloads constructor(
 
     private fun snapshotParams(
         c: CameraCharacteristics, result: CaptureResult?,
-        buf: java.nio.ByteBuffer, rowStride: Int, pixelStride: Int,
+        meterPlane: () -> java.nio.ByteBuffer, rowStride: Int, pixelStride: Int,
         imgW: Int, imgH: Int,
         levels: FloatArray, geo: BguGuideGeo,
         white: Float
@@ -1349,7 +1353,7 @@ class BguViewfinder @JvmOverloads constructor(
                 halGains?.let { floatArrayOf(it.red, it.greenEven, it.greenOdd, it.blue) })
         ) {
             runCatching {
-                RawWhiteBalanceFallback.estimateDetailed(buf, rowStride, pixelStride, imgW, imgH, cfa, levels, white,
+                RawWhiteBalanceFallback.estimateDetailed(meterPlane(), rowStride, pixelStride, imgW, imgH, cfa, levels, white,
                     RawWhiteBalanceFallback.locusFor(c), RawWhiteBalanceFallback.exposureEv100(
                         result?.get(CaptureResult.SENSOR_EXPOSURE_TIME),
                         LapisRootSession.realIso(c, result?.get(CaptureResult.SENSOR_SENSITIVITY)),
@@ -1495,7 +1499,7 @@ class BguViewfinder @JvmOverloads constructor(
                 }
                 val pattern = BayerPattern.fromCamera2(cfa)
                 AdaptiveDevelopmentExposure.analyzeRaw(
-                    buf,
+                    meterPlane(),
                     RawPlaneLayout(imgW, imgH, rowStride, pixelStride),
                     RawNormalization(pattern, levels.toList(), white),
                     RawCrop(geo.left, geo.top, geo.width * geo.step, geo.height * geo.step),

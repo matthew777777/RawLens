@@ -87,8 +87,11 @@ static void destroyContext(Context* ctx) {
     if (ctx->commandPool != VK_NULL_HANDLE)
         vkDestroyCommandPool(ctx->device, ctx->commandPool, nullptr);
     if (ctx->alignedPipeline != VK_NULL_HANDLE) vkDestroyPipeline(ctx->device, ctx->alignedPipeline, nullptr);
+    if (ctx->pairPipeline != VK_NULL_HANDLE) vkDestroyPipeline(ctx->device, ctx->pairPipeline, nullptr);
     if (ctx->pipeline != VK_NULL_HANDLE) vkDestroyPipeline(ctx->device, ctx->pipeline, nullptr);
     if (ctx->f16Pipeline != VK_NULL_HANDLE) vkDestroyPipeline(ctx->device, ctx->f16Pipeline, nullptr);
+    if (ctx->raw10Pipeline != VK_NULL_HANDLE) vkDestroyPipeline(ctx->device, ctx->raw10Pipeline, nullptr);
+    if (ctx->raw10PairPipeline != VK_NULL_HANDLE) vkDestroyPipeline(ctx->device, ctx->raw10PairPipeline, nullptr);
     if (ctx->pipelineLayout != VK_NULL_HANDLE)
         vkDestroyPipelineLayout(ctx->device, ctx->pipelineLayout, nullptr);
     if (ctx->setLayout != VK_NULL_HANDLE)
@@ -466,6 +469,12 @@ static bool readSuperpixelParams(JNIEnv* env, jintArray iparams, jfloatArray fpa
     return true;
 }
 
+// Each shown quad averaged with the skipped one beside it: both in one 8-byte (RAW16) or 5-byte
+// (RAW10) group. RAW16 rows must also start on a group; RAW10 rows may start at any byte.
+static bool samplesPairs(const SuperpixelParams& p, bool raw10) {
+    return p.step >= 4 && ((p.quadBase[0] | p.step | (raw10 ? 0 : p.pitch)) & 3) == 0;
+}
+
 // Shared superpixel dispatch tail (zero-copy import + staging copy):
 // descriptor write, record, submit, bounded fence wait. `foreignInput`
 // selects the external-memory acquire/release barriers (imported HAL
@@ -473,7 +482,8 @@ static bool readSuperpixelParams(JNIEnv* env, jintArray iparams, jfloatArray fpa
 // The fence wait runs UNLOCKED (see computeNative); the generation check
 // after it catches a teardown that gave up the join.
 static int dispatchSuperpixel(std::unique_lock<std::mutex>& vkGuard, const SuperpixelParams& params,
-                              VkBuffer input, bool foreignInput) {
+                              VkBuffer input, bool foreignInput,
+                              VkPipeline special = VK_NULL_HANDLE) {
     VkDescriptorBufferInfo inputInfo{};
     inputInfo.buffer = input;
     inputInfo.offset = 0;
@@ -556,7 +566,9 @@ static int dispatchSuperpixel(std::unique_lock<std::mutex>& vkGuard, const Super
     // Every sampled x is even and both rows start on a packed-word boundary.
     // Odd origins, steps or pitches keep the general per-site fetches.
     const bool alignedWords = ((params.quadBase[0] | params.step | params.pitch) & 1) == 0;
-    const VkPipeline pipeline = alignedWords && g->alignedPipeline != VK_NULL_HANDLE
+    const VkPipeline pipeline = special != VK_NULL_HANDLE ? special
+        : g->pairPipeline != VK_NULL_HANDLE && samplesPairs(params, false) ? g->pairPipeline
+        : alignedWords && g->alignedPipeline != VK_NULL_HANDLE
         ? g->alignedPipeline : g->pipeline;
     vkCmdBindPipeline(g->commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
     vkCmdBindDescriptorSets(g->commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE,
@@ -1125,6 +1137,128 @@ Java_com_matthew_rawlens_VfVulkan_initImageNative(JNIEnv* env, jobject, jbyteArr
     }
     LOGI("vf-vk: image pipeline ready");
     return VFVK_OK;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_matthew_rawlens_VfVulkan_initRaw10Native(JNIEnv* env, jobject, jbyteArray spv) {
+    const std::lock_guard<std::mutex> vkGuard(vkMutex);
+    if (g == nullptr) return VFVK_NOT_INITIALIZED;
+    if (g->raw10Pipeline != VK_NULL_HANDLE) return VFVK_OK;
+    if (!spv || env->GetArrayLength(spv) % 4 != 0) return VFVK_BAD_ARGUMENT;
+    const jsize bytes = env->GetArrayLength(spv);
+    std::vector<uint32_t> code(bytes / 4);
+    env->GetByteArrayRegion(spv, 0, bytes, reinterpret_cast<jbyte*>(code.data()));
+    if (env->ExceptionCheck()) return VFVK_BAD_ARGUMENT;
+    // Both or neither: checkRaw10Native has to know which one drew.
+    if (!createLinkedPipeline(g, code.data(), code.size(), &g->raw10PairPipeline, 1)) return VFVK_PIPELINE_FAILED;
+    if (!createLinkedPipeline(g, code.data(), code.size(), &g->raw10Pipeline)) {
+        vkDestroyPipeline(g->device, g->raw10PairPipeline, nullptr);
+        g->raw10PairPipeline = VK_NULL_HANDLE;
+        return VFVK_PIPELINE_FAILED;
+    }
+    LOGI("vf-vk: raw10 pipeline ready");
+    return VFVK_OK;
+}
+
+// Even origin and step, and every RAW10 byte the quads need inside the row and the first `bytes`.
+static bool raw10Fits(const SuperpixelParams& p, uint64_t bytes) {
+    if (p.quadBase[0] < 0 || p.quadBase[1] < 0 || p.step < 2 || ((p.quadBase[0] | p.step) & 1)) return false;
+    const uint64_t lastX = (uint64_t)p.quadBase[0] + (uint64_t)(p.frameSize[0] - 1) * p.step + 1;
+    const uint64_t lastY = (uint64_t)p.quadBase[1] + (uint64_t)(p.frameSize[1] - 1) * p.step + 1;
+    const uint64_t rowBytes = (lastX / 4 + 1) * 5;
+    // Rounded up: the shader reads whole words.
+    return rowBytes <= (uint64_t)p.pitch && ((lastY * p.pitch + rowBytes + 3) & ~(uint64_t)3) <= bytes;
+}
+
+// computeNative for camera-packed RAW10: iparams' pitch is the row stride in bytes. No copy, no
+// other tier: anything but OK leaves the frame to the CPU sampler.
+extern "C" JNIEXPORT jint JNICALL
+Java_com_matthew_rawlens_VfVulkan_computeRaw10Native(
+    JNIEnv* env, jobject, jobject inputBuffer, jintArray iparams, jfloatArray fparams) {
+    std::unique_lock<std::mutex> vkGuard(vkMutex);
+    if (g == nullptr) return VFVK_NOT_INITIALIZED;
+    if (!inputBuffer || !iparams || !fparams) return VFVK_BAD_ARGUMENT;
+    if (g->raw10Pipeline == VK_NULL_HANDLE) return VFVK_PIPELINE_FAILED;
+    if (g->outputBuffer == nullptr) return VFVK_OUTPUT_IMPORT_FAILED;
+    AHardwareBuffer* buf = AHardwareBuffer_fromHardwareBuffer(env, inputBuffer);
+    SuperpixelParams params{};
+    if (!buf || !readSuperpixelParams(env, iparams, fparams, &params)) return VFVK_BAD_ARGUMENT;
+    if (g->computeArmed) {
+        const VkResult fs = vkGetFenceStatus(g->device, g->fence);
+        if (fs == VK_ERROR_DEVICE_LOST) return VFVK_DEVICE_LOST;
+        if (fs != VK_SUCCESS) return VFVK_BUSY;
+        g->computeArmed = false;
+    }
+    auto it = g->inputs.find(buf);
+    if (it == g->inputs.end()) {
+        ImportedBuffer imported;
+        if (importInputBuffer(g, buf, &imported) != VFVK_OK) return VFVK_INPUT_IMPORT_FAILED;
+        if (g->inputOrder.size() >= INPUT_CACHE_CAP) evictOldestInput(g);
+        AHardwareBuffer_acquire(buf);
+        g->inputs[buf] = imported;
+        g->inputOrder.push_back(buf);
+        it = g->inputs.find(buf);
+    }
+    VkMemoryRequirements req{};
+    vkGetBufferMemoryRequirements(g->device, it->second.buffer, &req);
+    if (!raw10Fits(params, req.size)) return VFVK_BAD_ARGUMENT;
+    return dispatchSuperpixel(vkGuard, params, it->second.buffer, true,
+                              samplesPairs(params, true) ? g->raw10PairPipeline : g->raw10Pipeline);
+}
+
+// Did computeRaw10Native read what the CPU reads? Compares the export with the same samples of
+// the camera's CPU mapping. Call after the compute fence with GL drained.
+// 1 same, 0 different, 2 too dark or flat to tell, -1 the export cannot be read.
+extern "C" JNIEXPORT jint JNICALL
+Java_com_matthew_rawlens_VfVulkan_checkRaw10Native(
+    JNIEnv* env, jobject, jobject planeBuffer, jint byteCount, jintArray iparams, jfloatArray fparams) {
+    const std::lock_guard<std::mutex> vkGuard(vkMutex);
+    if (g == nullptr || g->outputBuffer == nullptr || !planeBuffer || byteCount <= 0) return -1;
+    const auto* src = static_cast<const uint8_t*>(env->GetDirectBufferAddress(planeBuffer));
+    SuperpixelParams p{};
+    if (!src || env->GetDirectBufferCapacity(planeBuffer) < byteCount ||
+        !readSuperpixelParams(env, iparams, fparams, &p) || !raw10Fits(p, (uint64_t)byteCount)) return -1;
+    AHardwareBuffer_Desc desc{};
+    AHardwareBuffer_describe(g->outputBuffer, &desc);
+    if (desc.format != AHARDWAREBUFFER_FORMAT_R16G16B16A16_FLOAT ||
+        (int)desc.width < p.frameSize[0] || (int)desc.height < p.frameSize[1]) return -1;
+    AHardwareBuffer_Planes planes{};
+    if (AHardwareBuffer_lockPlanes(g->outputBuffer, AHARDWAREBUFFER_USAGE_CPU_READ_RARELY, -1,
+                                   nullptr, &planes) != 0) return -1;
+    int wrong = 0;
+    float low = 1.0f, high = 0.0f;
+    constexpr int GRID = 24;
+    if (planes.planeCount < 1 || !planes.planes[0].data) wrong = -1;
+    for (int gy = 0; gy < GRID && wrong >= 0; ++gy) for (int gx = 0; gx < GRID; ++gx) {
+        const int x = (int)((int64_t)(p.frameSize[0] - 1) * gx / (GRID - 1));
+        const int y = (int)((int64_t)(p.frameSize[1] - 1) * gy / (GRID - 1));
+        const uint8_t* px = static_cast<const uint8_t*>(planes.planes[0].data) +
+            (size_t)y * planes.planes[0].rowStride + (size_t)x * 8u;
+        for (int c = 0; c < 4; ++c) {
+            const int ch = p.chans[c] & 3;
+            const int sx = p.quadBase[0] + x * p.step + (ch & 1);
+            const int sy = p.quadBase[1] + y * p.step + (ch >> 1);
+            const auto sample = [=, &p](int x) -> int {
+                const uint8_t* group = src + (size_t)sy * p.pitch + (size_t)(x >> 2) * 5;
+                return (group[x & 3] << 2) | ((group[4] >> (2 * (x & 3))) & 3);
+            };
+            // Codes on the Q6 scale; a pair is the mean of samples k and k + 2.
+            const int code64 = samplesPairs(p, true) ? (sample(sx) + sample(sx + 2)) * 32 : sample(sx) * 64;
+            int32_t blackQ, denQ;
+            memcpy(&blackQ, &p.black[ch], 4);
+            memcpy(&denQ, &p.invRange[ch], 4);
+            const float want = std::max(0.0f, std::min(1.0f, (float)(code64 - blackQ) / (float)denQ));
+            uint16_t half;
+            memcpy(&half, px + c * 2, 2);
+            low = std::min(low, want);
+            high = std::max(high, want);
+            // Half floats hold 11 bits; NaN counts as wrong.
+            if (!(std::fabs(vflinear::fromHalf(half) - want) <= 0.002f)) ++wrong;
+        }
+    }
+    AHardwareBuffer_unlock(g->outputBuffer, nullptr);
+    if (wrong != 0) return wrong < 0 ? -1 : 0;
+    return high - low > 0.03f ? 1 : 2;
 }
 
 // Sampled-image primary tier: sampled R16_UINT image import + superpixel.

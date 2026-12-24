@@ -23,7 +23,8 @@ internal object BguGeometry {
      * Quad grid covering [crop] ([l, t, r, b], null = full frame) with roughly
      * [longEdge] quads on the long side. The step is the smallest even integer
      * holding the budget (2 minimum); extents are even (odd widths sample a
-     * half-texel edge column on some drivers) and at least 2.
+     * half-texel edge column on some drivers) and at least 2. Steps in whole
+     * groups of 4 start on one, as in [RawPreviewGeometry.quadGeometry].
      */
     fun guideGeometry(imgW: Int, imgH: Int, crop: IntArray?, longEdge: Int): BguGuideGeo {
         require(imgW >= 2 && imgH >= 2 && longEdge >= 1)
@@ -40,7 +41,7 @@ internal object BguGeometry {
         var height = (bottom - top) / step
         width -= width % 2
         height -= height % 2
-        return BguGuideGeo(left, top, maxOf(2, width), maxOf(2, height), step)
+        return BguGuideGeo(if (step % 4 == 0) left / 4 * 4 else left, top, maxOf(2, width), maxOf(2, height), step)
     }
 
     /** Low-res extents covering a [guideW] x [guideH] guide at [LOW_DF]. */

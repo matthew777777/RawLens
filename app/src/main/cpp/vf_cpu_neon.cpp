@@ -21,9 +21,12 @@
 #include "vf_linear_sample.h"
 
 #include <android/log.h>
+#include <fcntl.h>
+#include <sys/mman.h>
 #include <algorithm>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -54,6 +57,7 @@ namespace vfcpu {
 
 struct SuperpixelJob {
     bool packed;
+    int mipiBits;  // 10/12/14: camera-packed rows read in place; 0 = 16-bit samples
     const uint16_t* src16;
     const uint8_t* src8;
     int shortsPerRow;
@@ -161,6 +165,60 @@ void genericBand(const SuperpixelJob& job, int y0, int y1) {
     }
 }
 
+// One sample of a camera-packed row (Android RAW10 / RAW12 / RAW14 byte layout).
+template <int Bits>
+inline uint16_t mipiCode(const uint8_t* row, int x) {
+    if (Bits == 10) {
+        const uint8_t* p = row + (x >> 2) * 5;
+        return static_cast<uint16_t>((p[x & 3] << 2) | ((p[4] >> (2 * (x & 3))) & 3));
+    }
+    if (Bits == 12) {
+        const uint8_t* p = row + (x >> 1) * 3;
+        return static_cast<uint16_t>((p[x & 1] << 4) | ((p[2] >> (4 * (x & 1))) & 15));
+    }
+    const uint8_t* p = row + (x >> 2) * 7;
+    const uint32_t low = p[4] | (uint32_t{p[5]} << 8) | (uint32_t{p[6]} << 16);
+    return static_cast<uint16_t>((p[x & 3] << 6) | ((low >> (6 * (x & 3))) & 63));
+}
+
+// Bytes of a packed row up to and including sample x.
+inline long long mipiBytesThrough(long long x, int bits) {
+    return bits == 10 ? (x / 4 + 1) * 5 : bits == 12 ? (x / 2 + 1) * 3 : (x / 4 + 1) * 7;
+}
+
+// Camera-packed band [y0, y1): decodes only the four samples of each shown quad, so skipped
+// rows are never read and no RAW16 copy of the frame is written.
+template <int Bits>
+void mipiBand(const SuperpixelJob& job, int y0, int y1) {
+    const int pixelBytes = job.halfOutput ? 8 : 4;
+    for (int y = y0; y < y1; ++y) {
+        const uint8_t* row0 = job.src8 + static_cast<ptrdiff_t>(job.top + y * job.step) * job.rowStride;
+        const uint8_t* rows[2] = {row0, row0 + job.rowStride};
+        uint8_t* px = job.dst + static_cast<ptrdiff_t>(y) * job.width * pixelBytes;
+        for (int x = 0; x < job.width; ++x, px += pixelBytes) {
+            const int ql = job.left + x * job.step;
+            if ((x & 7) == 0) {
+                const ptrdiff_t ahead = static_cast<ptrdiff_t>(ql) * Bits / 8 + 512;
+                __builtin_prefetch(rows[0] + ahead, 0, 0);
+                __builtin_prefetch(rows[1] + ahead, 0, 0);
+            }
+            for (int c = 0; c < 4; ++c) {
+                const int ch = job.ch[c];
+                storeSample(px, c, mipiCode<Bits>(rows[job.dy[c]], ql + job.dx[c]),
+                            job.blackQ[ch], job.denQ[ch], job.halfOutput);
+            }
+        }
+    }
+}
+
+void runBand(const SuperpixelJob& job, int y0, int y1) {
+    if (job.mipiBits == 10) mipiBand<10>(job, y0, y1);
+    else if (job.mipiBits == 12) mipiBand<12>(job, y0, y1);
+    else if (job.mipiBits == 14) mipiBand<14>(job, y0, y1);
+    else if (job.packed) packedBand(job, y0, y1);
+    else genericBand(job, y0, y1);
+}
+
 // Persistent worker pool: per-frame thread spawn costs more than the bands
 // themselves at VF sizes, so workers sleep on a CV between dispatches. They
 // live for the process lifetime (detached, never joined) and are only ever
@@ -192,8 +250,7 @@ void workerMain(int band) {
             }
         }
         if (y1 > y0) {
-            if (job.packed) packedBand(job, y0, y1);
-            else genericBand(job, y0, y1);
+            runBand(job, y0, y1);
         }
         {
             std::lock_guard<std::mutex> lock(gWorkMutex);
@@ -224,8 +281,7 @@ int runThreaded(const SuperpixelJob& job) {
     ensurePoolLocked();
     const int bands = std::min(1 + gLiveWorkers, job.height);
     if (bands <= 1) {
-        if (job.packed) packedBand(job, 0, job.height);
-        else genericBand(job, 0, job.height);
+        runBand(job, 0, job.height);
         return VF_CPU_OK;
     }
     {
@@ -241,8 +297,7 @@ int runThreaded(const SuperpixelJob& job) {
     // and the caller waits for all of them, so no completion can leak into
     // the next dispatch's counter.
     const int band0End = job.height / bands;
-    if (job.packed) packedBand(job, 0, band0End);
-    else genericBand(job, 0, band0End);
+    runBand(job, 0, band0End);
     {
         std::unique_lock<std::mutex> lock(gWorkMutex);
         gDoneCv.wait(lock, [&] { return gDoneCount >= gLiveWorkers; });
@@ -252,10 +307,10 @@ int runThreaded(const SuperpixelJob& job) {
 
 }  // namespace vfcpu
 
-extern "C" JNIEXPORT jint JNICALL
-Java_com_matthew_rawlens_VfCpuNeon_copyNative(
-    JNIEnv* env, jobject, jobject srcBuf, jint srcOffset, jint rowStride,
-    jint pixelStride, jint left, jint top, jint width, jint height, jint step,
+// mipiBits 0: 16-bit samples pixelStride bytes apart; 10/12/14: camera-packed rows (pixelStride unused).
+static jint copyQuads(
+    JNIEnv* env, jobject srcBuf, jint srcOffset, jint rowStride,
+    jint pixelStride, jint mipiBits, jint left, jint top, jint width, jint height, jint step,
     jintArray channels, jintArray levels, jobject dstBuf, jint dstOffset, jboolean halfOutput) {
     if (!srcBuf || !dstBuf || !channels || !levels) return VF_CPU_BAD_ARGUMENT;
     if (env->GetArrayLength(channels) != 4 ||
@@ -331,6 +386,14 @@ Java_com_matthew_rawlens_VfCpuNeon_copyNative(
     uint8_t* src = srcBase + srcOffset;
     uint8_t* dst = dstBase + dstOffset;
     job.dst = dst;
+    if (mipiBits != 0) {
+        const long long need = srcOffset + lastY * rowStride + vfcpu::mipiBytesThrough(lastX, mipiBits);
+        if (vfcpu::mipiBytesThrough(lastX, mipiBits) > rowStride || need > srcCap) return VF_CPU_OVERFLOW;
+        job.mipiBits = mipiBits;
+        job.src8 = src;
+        job.rowStride = rowStride;
+        return vfcpu::runThreaded(job);
+    }
     if (pixelStride == 2 && (rowStride & 1) == 0) {
         const long long shortsPerRow = rowStride / 2;
         const long long needShorts = lastY * shortsPerRow + lastX + 1;
@@ -348,6 +411,25 @@ Java_com_matthew_rawlens_VfCpuNeon_copyNative(
     job.rowStride = rowStride;
     job.pixelStride = pixelStride;
     return vfcpu::runThreaded(job);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_matthew_rawlens_VfCpuNeon_copyNative(
+    JNIEnv* env, jobject, jobject srcBuf, jint srcOffset, jint rowStride,
+    jint pixelStride, jint left, jint top, jint width, jint height, jint step,
+    jintArray channels, jintArray levels, jobject dstBuf, jint dstOffset, jboolean halfOutput) {
+    return copyQuads(env, srcBuf, srcOffset, rowStride, pixelStride, 0, left, top, width, height,
+                     step, channels, levels, dstBuf, dstOffset, halfOutput);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_matthew_rawlens_VfCpuNeon_copyPackedNative(
+    JNIEnv* env, jobject, jobject srcBuf, jint srcOffset, jint rowStride,
+    jint bits, jint left, jint top, jint width, jint height, jint step,
+    jintArray channels, jintArray levels, jobject dstBuf, jint dstOffset, jboolean halfOutput) {
+    if (bits != 10 && bits != 12 && bits != 14) return VF_CPU_BAD_ARGUMENT;
+    return copyQuads(env, srcBuf, srcOffset, rowStride, 1, bits, left, top, width, height,
+                     step, channels, levels, dstBuf, dstOffset, halfOutput);
 }
 
 namespace vfcpu {
@@ -429,6 +511,114 @@ Java_com_matthew_rawlens_VfCpuNeon_unpackNative(
         if (bits == 10) vfcpu::unpackRow10(s, d, width);
         else if (bits == 12) vfcpu::unpackRow12(s, d, width);
         else vfcpu::unpackRow14(s, d, width);
+    }
+    return VF_CPU_OK;
+}
+
+// ---- Merge input staging (MergeInputStaging.kt) -------------------------------------------
+// A burst's RAW16 camera planes are copied out so the camera gets its buffers back while the
+// merge waits. Destinations are allocated first (the only step that can fail), so the copies
+// themselves cannot fail and each camera Image can be released right after its own copy.
+// Packed output is Android's MIPI RAW10/RAW12 layout, read back by RawPackedUnpacker / unpackNative.
+
+namespace {
+bool stageGeometry(JNIEnv* env, jobject src, jint offset, jint rowStridePx, jint w, jint h,
+                   const uint16_t** out) {
+    if (!src || offset < 0 || offset % 2 || w <= 0 || h <= 0 || rowStridePx < w) return false;
+    const auto* base = static_cast<const uint8_t*>(env->GetDirectBufferAddress(src));
+    if (!base) return false;
+    const int64_t need = offset + (static_cast<int64_t>(h - 1) * rowStridePx + w) * 2;
+    if (need > env->GetDirectBufferCapacity(src)) return false;
+    *out = reinterpret_cast<const uint16_t*>(base + offset);
+    return true;
+}
+}  // namespace
+
+// Uninitialised malloc direct buffer (no calloc page touch); free with SrpBridge.nativeFreeDirect.
+extern "C" JNIEXPORT jobject JNICALL
+Java_com_matthew_rawlens_VfCpuNeon_stageAlloc(JNIEnv* env, jobject, jlong bytes) {
+    if (bytes <= 0 || bytes > INT32_MAX) return nullptr;
+    void* p = std::malloc(static_cast<size_t>(bytes));
+    if (!p) return nullptr;
+    jobject buffer = env->NewDirectByteBuffer(p, bytes);
+    if (!buffer) std::free(p);
+    return buffer;
+}
+
+// Queued merge inputs on disk: [bytes] of the open file mapped shared, so the kernel can write the
+// pages out and drop them. The blocks are reserved first; a full disk then fails here instead of
+// killing the process with SIGBUS at the first write.
+extern "C" JNIEXPORT jobject JNICALL
+Java_com_matthew_rawlens_VfCpuNeon_spoolMap(JNIEnv* env, jobject, jint fd, jlong bytes) {
+    if (fd < 0 || bytes <= 0 || bytes > INT32_MAX) return nullptr;
+    if (posix_fallocate(fd, 0, static_cast<off_t>(bytes)) != 0) return nullptr;
+    void* p = mmap(nullptr, static_cast<size_t>(bytes), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (p == MAP_FAILED) return nullptr;
+    jobject buffer = env->NewDirectByteBuffer(p, bytes);
+    if (!buffer) munmap(p, static_cast<size_t>(bytes));
+    return buffer;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_matthew_rawlens_VfCpuNeon_spoolUnmap(JNIEnv* env, jobject, jobject buffer) {
+    void* p = buffer ? env->GetDirectBufferAddress(buffer) : nullptr;
+    if (p) munmap(p, static_cast<size_t>(env->GetDirectBufferCapacity(buffer)));
+}
+
+// Largest sample, or -1 on bad arguments.
+extern "C" JNIEXPORT jint JNICALL
+Java_com_matthew_rawlens_VfCpuNeon_stageMax(JNIEnv* env, jobject, jobject src, jint offset,
+                                            jint rowStridePx, jint w, jint h) {
+    const uint16_t* s = nullptr;
+    if (!stageGeometry(env, src, offset, rowStridePx, w, h, &s)) return -1;
+    uint16_t best = 0;
+#if defined(__aarch64__)
+    uint16x8_t m = vdupq_n_u16(0);
+#endif
+    for (int y = 0; y < h; ++y) {
+        const uint16_t* row = s + static_cast<int64_t>(y) * rowStridePx;
+        int x = 0;
+#if defined(__aarch64__)
+        for (; x + 8 <= w; x += 8) m = vmaxq_u16(m, vld1q_u16(row + x));
+#endif
+        for (; x < w; ++x) best = std::max(best, row[x]);
+    }
+#if defined(__aarch64__)
+    best = std::max<uint16_t>(best, vmaxvq_u16(m));
+#endif
+    return best;
+}
+
+// bits 16: tight RAW16 rows; 10 / 12: MIPI RAW10 / RAW12 (w % 4 == 0), samples must fit.
+extern "C" JNIEXPORT jint JNICALL
+Java_com_matthew_rawlens_VfCpuNeon_stageCopy(JNIEnv* env, jobject, jobject src, jint offset,
+                                             jint rowStridePx, jint w, jint h, jint bits, jobject dst) {
+    const uint16_t* s = nullptr;
+    if (!stageGeometry(env, src, offset, rowStridePx, w, h, &s) || !dst) return VF_CPU_BAD_ARGUMENT;
+    if (bits != 16 && ((bits != 10 && bits != 12) || w % 4)) return VF_CPU_BAD_ARGUMENT;
+    auto* d = static_cast<uint8_t*>(env->GetDirectBufferAddress(dst));
+    if (!d) return VF_CPU_NOT_DIRECT;
+    const int64_t rowBytes = static_cast<int64_t>(w) * bits / 8;
+    if (rowBytes * h > env->GetDirectBufferCapacity(dst)) return VF_CPU_OVERFLOW;
+    for (int y = 0; y < h; ++y) {
+        const uint16_t* in = s + static_cast<int64_t>(y) * rowStridePx;
+        uint8_t* out = d + static_cast<int64_t>(y) * rowBytes;
+        if (bits == 16) {
+            std::memcpy(out, in, static_cast<size_t>(rowBytes));
+        } else if (bits == 10) {
+            for (int x = 0; x < w; x += 4, out += 5) {
+                const uint16_t p0 = in[x], p1 = in[x + 1], p2 = in[x + 2], p3 = in[x + 3];
+                out[0] = uint8_t(p0 >> 2); out[1] = uint8_t(p1 >> 2);
+                out[2] = uint8_t(p2 >> 2); out[3] = uint8_t(p3 >> 2);
+                out[4] = uint8_t((p0 & 3) | ((p1 & 3) << 2) | ((p2 & 3) << 4) | ((p3 & 3) << 6));
+            }
+        } else {
+            for (int x = 0; x < w; x += 2, out += 3) {
+                const uint16_t p0 = in[x], p1 = in[x + 1];
+                out[0] = uint8_t(p0 >> 4); out[1] = uint8_t(p1 >> 4);
+                out[2] = uint8_t((p0 & 15) | ((p1 & 15) << 4));
+            }
+        }
     }
     return VF_CPU_OK;
 }

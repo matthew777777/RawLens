@@ -82,6 +82,76 @@ Java_com_matthew_rawlens_VfEglImport_destroyEGLImage(JNIEnv*, jobject, jlong egl
     }
 }
 
+// RAW rows as a GL storage buffer. Mali has no EGLImage of a RAW16 buffer, but reads its memory.
+// The camera cycles through a fixed set, so each is imported once; the reference keeps the
+// address from being reused while it is a key.
+struct RawStorage { EGLContext context; AHardwareBuffer* buffer; GLuint name; };
+static std::mutex rawStorageMutex;
+static std::vector<RawStorage> rawStorage;
+static constexpr size_t RAW_STORAGE_CAP = 32;
+static constexpr GLuint RAW_BINDING = 5;  // VfEglImport.RAW_BINDING
+
+static void dropRawStorage(const RawStorage& s) {
+    glDeleteBuffers(1, &s.name);
+    AHardwareBuffer_release(s.buffer);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_matthew_rawlens_VfEglImport_bindRawBuffer(
+    JNIEnv* env, jobject, jobject hardwareBuffer, jlong bytes) {
+    constexpr GLenum STORAGE = 0x90D2;  // GL_SHADER_STORAGE_BUFFER
+    using BindBase = void (*)(GLenum, GLuint, GLuint);
+    static const auto bindBase = reinterpret_cast<BindBase>(eglGetProcAddress("glBindBufferBase"));
+    static const auto store = reinterpret_cast<PFNGLBUFFERSTORAGEEXTERNALEXTPROC>(
+        eglGetProcAddress("glBufferStorageExternalEXT"));
+    const EGLContext context = eglGetCurrentContext();
+    if (!hardwareBuffer || bytes < 4 || !bindBase || !store || context == EGL_NO_CONTEXT) return JNI_FALSE;
+    AHardwareBuffer* buf = AHardwareBuffer_fromHardwareBuffer(env, hardwareBuffer);
+    if (!buf) return JNI_FALSE;
+    const std::lock_guard<std::mutex> guard(rawStorageMutex);
+    for (const RawStorage& s : rawStorage) {
+        if (s.context != context || s.buffer != buf) continue;
+        bindBase(STORAGE, RAW_BINDING, s.name);
+        return JNI_TRUE;
+    }
+    EGLClientBuffer client = eglGetNativeClientBufferANDROID(buf);
+    if (!client) return JNI_FALSE;
+    while (glGetError() != GL_NO_ERROR) {}
+    GLuint name = 0;
+    glGenBuffers(1, &name);
+    glBindBuffer(STORAGE, name);
+    store(STORAGE, 0, static_cast<GLsizeiptr>(bytes & ~jlong(3)), client, 0);
+    const GLenum error = glGetError();
+    if (error != GL_NO_ERROR) {
+        LOGW("vf-egl: RAW storage buffer refused: %#x", error);
+        glBindBuffer(STORAGE, 0);
+        glDeleteBuffers(1, &name);
+        return JNI_FALSE;
+    }
+    size_t held = 0, oldest = rawStorage.size();
+    for (size_t i = rawStorage.size(); i-- > 0;) if (rawStorage[i].context == context) { ++held; oldest = i; }
+    if (held >= RAW_STORAGE_CAP) {
+        dropRawStorage(rawStorage[oldest]);
+        rawStorage.erase(rawStorage.begin() + static_cast<std::ptrdiff_t>(oldest));
+    }
+    AHardwareBuffer_acquire(buf);
+    rawStorage.push_back({context, buf, name});
+    bindBase(STORAGE, RAW_BINDING, name);
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_matthew_rawlens_VfEglImport_releaseRawBuffers(JNIEnv*, jobject) {
+    const EGLContext context = eglGetCurrentContext();
+    if (context == EGL_NO_CONTEXT) return;
+    const std::lock_guard<std::mutex> guard(rawStorageMutex);
+    for (size_t i = rawStorage.size(); i-- > 0;) {
+        if (rawStorage[i].context != context) continue;
+        dropRawStorage(rawStorage[i]);
+        rawStorage.erase(rawStorage.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+}
+
 // Probe-only: CPU-fill an RGBA_8888 AHB with an animated gradient + moving
 // white bar. Stand-in for the Vulkan superpixel export so the AHB -> EGL
 // import -> encoder-surface interop can be validated without the camera.

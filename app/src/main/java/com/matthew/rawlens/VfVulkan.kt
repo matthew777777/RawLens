@@ -130,6 +130,21 @@ internal object VfVulkan {
         fparams: FloatArray
     ): Int
 
+    /** Pipeline of [computeRaw10Native] on the live device. Idempotent. */
+    external fun initRaw10Native(spv: ByteArray): Int
+
+    /**
+     * [computeNative] for the camera's packed RAW10 rows, read in place. The pitch in [iparams] is
+     * the row stride in BYTES. [PIPELINE_FAILED]: call [initRaw10Native] first (again after a new device).
+     */
+    external fun computeRaw10Native(inputBuffer: HardwareBuffer, iparams: IntArray, fparams: FloatArray): Int
+
+    /**
+     * Compares the picture [computeRaw10Native] just made with the CPU's own reading of the same frame:
+     * 1 same, 0 different, 2 too dark or flat to tell, -1 not readable. GL must be drained.
+     */
+    external fun checkRaw10Native(planeBuffer: java.nio.ByteBuffer, byteCount: Int, iparams: IntArray, fparams: FloatArray): Int
+
     /**
      * Create the sampled-image superpixel pipeline ([computeImageNative])
      * on the shared device. Call after [initNative]; idempotent. A non-OK
@@ -252,10 +267,10 @@ internal object VfVulkan {
      * other call here works on the active one. [bakeLut] = the take burns in a
      * LUT; pipelines [prewarmRecordNative] built for the other kind are dropped.
      */
-    external fun setRecordSessionNative(active: Boolean, keepPipelines: Boolean)
+    external fun setRecordSessionNative(active: Boolean, bakeLut: Boolean, forGpuEncoder: Boolean)
 
     /** Build the recorder's device and pipelines in the background; see [RecordPipelinePrewarm]. */
-    external fun prewarmRecordNative(spvs: Array<ByteArray>): Int
+    external fun prewarmRecordNative(spvs: Array<ByteArray>, bakeLut: Boolean, shape: IntArray, forGpuEncoder: Boolean): Int
 
     /** Evict all cached imports (session boundary). Keeps device + pipeline. */
     external fun resetNative()

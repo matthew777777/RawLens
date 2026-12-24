@@ -9,12 +9,17 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 // Native selects this pipeline only for even origin, step and row pitch.
 layout(constant_id = 0) const bool ALIGNED_WORDS = false;
+// PAIRS averages every site with its same-colour neighbour two columns on. Both lie in the
+// bytes read anyway: finer noise and edges at no extra memory work. Rows are not averaged
+// (two rows apart gives coloured edges). Native selects it, see samplesPairs.
+layout(constant_id = 1) const bool PAIRS = false;
 
 // Byte-exact buffer view of the sensor plane: the driver reports a padded
 // rowPitch (4096) for image imports of a packed 4080-pixel buffer, so images
 // sample skewed. Buffers have no pitch ambiguity; stride comes from the Image
 // plane (the same value the correct CPU path uses). Each uint holds 2 LE pixels.
 layout(binding = 0) readonly buffer Bayer { uint codes[]; };
+layout(binding = 0) readonly buffer BayerPairs { uvec2 pairs[]; };
 layout(binding = 1, rgba16f) uniform writeonly image2D img_out;
 // HAL lens-shading map as RGBA16F (Camera2 order), hardware-bilinear
 // sampled. Only the record path binds a live map (the viewfinder
@@ -61,6 +66,14 @@ float normalizeCode(uint code, int ch) {
     return clamp(float(num) / float(floatBitsToInt(p.u_invRange[ch])), 0.0, 1.0);
 }
 
+// Mean of two codes: their sum on half the Q6 scale, so it stays exact.
+float normalizePair(uvec2 top, uvec2 bottom, int ch) {
+    uvec2 word = (ch & 2) == 0 ? top : bottom;
+    uvec2 code = (word >> (uint(ch & 1) * 16u)) & 65535u;
+    int num = int(code.x + code.y) * 32 - floatBitsToInt(p.u_black[ch]);
+    return clamp(float(num) / float(floatBitsToInt(p.u_invRange[ch])), 0.0, 1.0);
+}
+
 // Lens-shading gains (R, Gr, Gb, B) for one quad, one hardware-
 // bilinear texture fetch at the quad origin (intra-quad variation is
 // negligible — the map is ~17x17 over the sensor; the GL viewfinder
@@ -88,7 +101,13 @@ void main() {
     if (any(greaterThanEqual(ij, p.u_frameSize))) return;
     ivec2 q = p.u_quadBase + ij * p.u_step;
     vec4 b;
-    if (ALIGNED_WORDS) {
+    if (PAIRS) {
+        uint row = uint(q.y) * uint(p.u_pitch) + uint(q.x);
+        uvec2 top = pairs[row >> 2u];
+        uvec2 bottom = pairs[(row + uint(p.u_pitch)) >> 2u];
+        b = vec4(normalizePair(top, bottom, p.u_chans.x), normalizePair(top, bottom, p.u_chans.y),
+                 normalizePair(top, bottom, p.u_chans.z), normalizePair(top, bottom, p.u_chans.w));
+    } else if (ALIGNED_WORDS) {
         uint row = uint(q.y) * uint(p.u_pitch) + uint(q.x);
         uint top = codes[row >> 1u];
         uint bottom = codes[(row + uint(p.u_pitch)) >> 1u];

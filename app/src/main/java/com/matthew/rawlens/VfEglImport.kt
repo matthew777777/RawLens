@@ -16,6 +16,12 @@ import java.nio.ByteBuffer
 internal object VfEglImport {
     val available: Boolean
 
+    /**
+     * Storage buffer slot of [bindRawBuffer], also in vf_egl_jni.cpp. Not 0..4: [GlesLtm] binds its own there
+     * between the bind and the draw, and reading those as RAW runs off their end (GPU fault).
+     */
+    const val RAW_BINDING = 5
+
     init {
         var loaded = false
         try {
@@ -35,6 +41,15 @@ internal object VfEglImport {
 
     /** Destroy an image created by [createEGLImage]. */
     external fun destroyEGLImage(eglImage: Long)
+
+    /**
+     * Bind the first [bytes] of a camera [buffer] as storage buffer [RAW_BINDING] of the current ES 3.1 context
+     * (GL_EXT_external_buffer), any format. Imports are kept until [releaseRawBuffers]. False: not possible.
+     */
+    external fun bindRawBuffer(buffer: HardwareBuffer, bytes: Long): Boolean
+
+    /** Drop every import of [bindRawBuffer] made in the current context. */
+    external fun releaseRawBuffers()
 
     /**
      * BGU guide-sample handoff: export the current GL stream position as a
