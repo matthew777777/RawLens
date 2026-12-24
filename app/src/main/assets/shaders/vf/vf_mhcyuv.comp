@@ -7,7 +7,7 @@
 // Complete 2x2 encoded cells contribute to each P010 chroma sample.
 // CPU twin: MhcReference.demosaicCoherent. This is not exact RCD.
 //
-// Params arrive as a 192-byte SSBO (FusedParams in vf_vulkan_vf.cpp).
+// Params arrive as a 208-byte SSBO (FusedParams in vf_vulkan_vf.cpp).
 //
 // Regenerate the SPIR-V with:
 //   glslangValidator -V --target-env vulkan1.1 vf_mhcyuv.comp -o vf_mhcyuv.spv
@@ -31,6 +31,11 @@ layout(local_size_x = 16, local_size_y = 16) in;
 // writes), 2 = 2:1 / 3:2 (downscale filter only). 0 keeps every path.
 // (A per-cell downscale site window was 4 % slower on the Mali-G615 phone.)
 layout(constant_id = 0) const int FUSED_PATH = 0;
+// DualGreen takes only, both known when the pipeline is chosen (-1 = read
+// the uniforms): red's place ((y & 1) << 1 | (x & 1)) in a crop cell (blue is
+// opposite), and the output profile (sDims.w & 15).
+layout(constant_id = 2) const int FUSED_RED = -1;
+layout(constant_id = 3) const int FUSED_MODE = -1;
 
 // Byte-exact sensor view (vf_superpixel convention): each uint holds 2
 // LE pixels, stride is the Image plane pitch in pixels.
@@ -38,7 +43,7 @@ layout(binding = 0) readonly buffer Bayer { uint codes[]; };
 // Not writeonly: unaligned / row-end stores use 16-bit atomics (storeY2).
 layout(binding = 1) buffer P010 { uint words[]; } buf_out;
 
-// Mirrors FusedParams in vf_vulkan_vf.cpp exactly (192 bytes, std430).
+// Mirrors FusedParams in vf_vulkan_vf.cpp exactly (208 bytes, std430).
 struct FusedParams {
     ivec2 cDims;      // crop W/H (MHC domain, full res)
     ivec2 cOrigin;    // crop left/top in sensor pixels (CFA phase)
@@ -46,7 +51,7 @@ struct FusedParams {
     vec4 cNormBias;   // per-quad-pos -black * invRange (FMA bias)
     vec4 cInvRange;   // per-quad-pos 1/(white-black)
     int cPitch;       // sensor row stride in pixels
-    float gBrill;     // brilliance (0 = neutral), was pad
+    float gBrill;     // unused (was brilliance)
     ivec2 oDims;      // output W/H (encode res)
     vec4 gGains;      // R, G, B white-balance gains (+1 spare, folded: unused)
     vec4 gCcmR;
@@ -55,6 +60,7 @@ struct FusedParams {
     vec4 gMisc;       // exposureEV, yStrideW, uvStrideW, uvBaseOffB
     ivec4 sDims;      // shade rows, cols, enable, outMode
     vec4 sActive;     // shade active l, t, 1/w, 1/h (sensor pixels)
+    vec4 gTone;       // shadows, highlights, contrast of applyTone
 };
 layout(binding = 2) readonly buffer Fused { FusedParams u; };
 // Reserved for upcoming LUT support: still bound every submit (the
@@ -133,33 +139,31 @@ float normEdge(ivec2 s) {
 // green at each actual chroma sample, avoiding the old raw-side level ratios.
 layout(binding = 5) readonly buffer CoherentGreen { uint greenWords[]; };
 
-// DualGreen (vf_dualgreen) wrote the green plane: ge at R/B sites.
-// Spec constant 1: bit 0 = 1:1 paths, colour by local ratios on that plane
-// (dgRgb); bit 1 = downscale take, colour by local ratio of the packed
-// (cfa, ge) site planes vf_dualgreen writes after the green plane
-// (scaledRgb); bit 2 = colour-moire guard (with bit 0 or 1).
-// 0 = off (byte-identical to the vf_mhc_green pipeline).
+// DualGreen (vf_dualgreen wrote binding 5; layouts there).
+// Spec constant 1: bit 0 = 1:1 takes (dgCell), bit 1 = downscale takes
+// (scaledRgb), bit 2 = false-colour guard where the take asks for it (sDims.w
+// bit 5), bit 3 = guard always, bit 4 = 2:1 take (dgPlus). 0 = off (byte-identical to vf_mhc_green).
 layout(constant_id = 1) const int DG_DELTA = 0;
-// DualGreen moire guard (bit 2): per 8x8 px block (mR, mB, k) from
-// vf_dg_moire (plane layout there). Flagged areas blend toward the
-// neighbourhood colour ratio at unchanged luma; k = 1 elsewhere (no-op).
-vec3 moireAt(ivec2 s) {
-    ivec2 m = ivec2(mir(s.x, u.cDims.x), mir(s.y, u.cDims.y));
-    int qw = (u.cDims.x + 1) / 2, qh = (u.cDims.y + 1) / 2;
-    int bw = (u.cDims.x + 7) / 8, bh = (u.cDims.y + 7) / 8;
-    bool down = any(notEqual(u.cDims, u.oDims));
-    int at = qw * u.cDims.y + (down ? 2 * qw * qh : 0) + 2 * bw * bh + 2 * ((m.y >> 3) * bw + (m.x >> 3));
-    float k = unpackHalf2x16(greenWords[at + 1]).x;
-    if (k >= 0.999) return vec3(1.0, 1.0, 1.0);
-    return vec3(unpackHalf2x16(greenWords[at]), k);
+const float DG_NF = 0.002;
+bool dgGuard() { return (DG_DELTA & 8) != 0 || ((DG_DELTA & 4) != 0 && (u.sDims.w & 32) != 0); }
+// False-colour guard. Quad-Bayer sensors remosaic fine foliage into single
+// off-colour sites ("Christmas tree" specks). Every log2 colour ratio of a cell is
+// held between the 3rd smallest and 3rd largest of the 3x3 cells around it: a speck
+// is alone there, a real colour (grass blade, coloured edge) has at least three
+// cells. Median-like limits (4th, 5th) broke coloured edges; pulling areas toward
+// their mean greyed grass and soil. Bench: tools/demosaic/dualgreen-proto/v4.
+void dgSort2(inout vec2 a, inout vec2 b) { vec2 t = min(a, b); b = max(a, b); a = t; }
+void dgSort3(inout vec2 a, inout vec2 b, inout vec2 c) { dgSort2(a, b); dgSort2(b, c); dgSort2(a, b); }
+void dgLimits(vec2 q[9], out vec2 lo, out vec2 hi) {
+    [[unroll]] for (int k = 0; k < 3; ++k) dgSort3(q[k], q[k + 3], q[k + 6]);
+    dgSort3(q[0], q[1], q[2]);
+    dgSort3(q[6], q[7], q[8]);
+    // Rows and columns sorted: rank 3 is one of (0,1) (0,2) (1,0) (2,0), likewise at the top.
+    vec2 m0 = min(min(q[3], q[4]), q[5]), m2 = max(max(q[3], q[4]), q[5]);
+    lo = min(max(q[1], m0), min(q[2], q[6]));
+    hi = max(min(q[7], m2), max(q[2], q[6]));
 }
-vec3 moireApply(vec3 rgb, vec3 mk) {
-    if (mk.z >= 0.999) return rgb;
-    const vec3 LW = vec3(0.2126, 0.7152, 0.0722);
-    vec3 t = vec3(mk.x, 1.0, mk.y);
-    t *= dot(rgb, LW) / max(dot(t, LW), 1e-6);
-    return mix(t, rgb, mk.z);
-}
+vec2 dgLo, dgHi;   // limits (R, B) of this thread's cell
 float greenAt(ivec2 s) {
     ivec2 m = ivec2(mir(s.x,u.cDims.x),mir(s.y,u.cDims.y));
     uint word = greenWords[m.y * ((u.cDims.x + 1) / 2) + m.x / 2];
@@ -174,38 +178,15 @@ float diffAt(int i, ivec2 b) {
     int qw = (u.cDims.x + 1) / 2, qh = (u.cDims.y + 1) / 2;
     return uintBitsToFloat(greenWords[qw * u.cDims.y + i * qw * qh + (m.y >> 1) * qw + (m.x >> 1)]);
 }
-// DualGreen downscale takes: the same planes hold packHalf2x16(cfa, ge)
-// per R/B site instead (vf_dualgreen), for the ratio colour in scaledRgb.
+// DualGreen downscale takes: the same planes hold (colour ratio, green + NF).
 vec2 dgSiteAt(int i, ivec2 b) {
     ivec2 m = ivec2(mir(b.x, u.cDims.x), mir(b.y, u.cDims.y));
     int qw = (u.cDims.x + 1) / 2, qh = (u.cDims.y + 1) / 2;
     return unpackHalf2x16(greenWords[qw * u.cDims.y + i * qw * qh + (m.y >> 1) * qw + (m.x >> 1)]);
 }
-// DualGreen colour (bit 0, 1:1 takes): local colour RATIOS on the DualGreen
-// plane (ge at R/B, raw G): R = (g + nf) * sum(R + nf) / sum(g + nf) over the
-// nearest R sites ([.5 1 .5] on the R lattice), likewise B; the site's own
-// channel is exact. Ratios, not differences: in this pre-WB domain a colour
-// difference jumps across every bright edge (clipped G beside unclipped R/B,
-// lamps, sky) and spreading it painted fringes and dots around highlights
-// (tester report 2026-12-08). Prototype bench, 5 real RAWs, clipped GT,
-// pre-WB: highlight zone +0.7..2 dB vs MHC (differences were -0.4..-2.6 dB);
-// whole frame Y +0.5, CbCr +1.2 dB, luma zipper 7.0 -> 2.5 % vs MHC.
-const float DG_NF = 0.002;
-vec2 dgPair(ivec2 s) { return vec2(normEdge(s), greenAt(s)); }
-vec3 dgRgb(ivec2 s) {
-    int col = colorAt(s);
-    float g = greenAt(s);
-    vec2 pS = vec2(normEdge(s), g);
-    vec2 pH = dgPair(s + ivec2(-1, 0)) + dgPair(s + ivec2(1, 0));
-    vec2 pV = dgPair(s + ivec2(0, -1)) + dgPair(s + ivec2(0, 1));
-    vec2 pX = (dgPair(s + ivec2(-1, -1)) + dgPair(s + ivec2(1, -1)))
-            + (dgPair(s + ivec2(-1, 1)) + dgPair(s + ivec2(1, 1)));
-    bool redEW = colorAt(s + ivec2(1, 0)) == 0;   // G site: R left/right?
-    vec2 pr = (col == 0) ? pS : (col == 2) ? 0.25 * pX : (redEW ? 0.5 * pH : 0.5 * pV);
-    vec2 pb = (col == 2) ? pS : (col == 0) ? 0.25 * pX : (redEW ? 0.5 * pV : 0.5 * pH);
-    float gn = g + DG_NF;
-    return vec3(gn * (pr.x + DG_NF) / (pr.y + DG_NF) - DG_NF, g, gn * (pb.x + DG_NF) / (pb.y + DG_NF) - DG_NF);
-}
+// Weight of a same-colour site: near green levels share a colour, the far side
+// of an edge does not (coloured-edge zipper 11.8 -> 6.6 % against plain means).
+vec4 dgWeights(vec4 lgSites, float lg) { return 1.0 / (abs(lgSites - lg) + 0.1); }
 vec3 mhcRgb(ivec2 s) {
     float c=normEdge(s);
     int col=colorAt(s);
@@ -240,8 +221,6 @@ vec3 mhcRgb(ivec2 s) {
         b=(col==2) ? c : opposite;
     }
     vec3 rgb = vec3(r, g, b);
-    if ((DG_DELTA & 1) != 0) rgb = dgRgb(s);
-    if ((DG_DELTA & 5) == 5) rgb = moireApply(rgb, moireAt(s));
     return clamp(rgb,vec3(0.0),vec3(OUTPUT_CLAMP_HI));
 }
 
@@ -259,10 +238,57 @@ int phaseOf(int col) {
         if (colorAt(ivec2(k & 1, k >> 1)) == col) p = k;
     return p;
 }
-// Downscale takes: the guard (mR, mB, k) of the thread's 2x2 output
-// footprint, read once in main (blocks are 8x8 sensor px, the field is an
-// area statistic: one lookup per thread instead of one per pixel).
-vec3 gMoireMk = vec3(1.0);
+// DualGreen downscale takes: colour ratio of colour i (0 = R, 1 = B, at quad
+// position k) at the footprint centre c. Called once per colour with a constant
+// phase: the old loop over both cost 1.6 ms at 1440p on Mali-G615.
+float dgScaledRatio(int i, int k, vec2 c) {
+    vec2 ph = vec2(k & 1, k >> 1);
+    vec2 q = (c - ph) * 0.5;
+    vec2 fq = floor(q);
+    vec2 f = q - fq;
+    ivec2 b = ivec2(fq) * 2 + ivec2(ph);
+    // Light-weighted mean ratio of the four sites around the centre (bilinear).
+    vec2 a = dgSiteAt(i, b), e = dgSiteAt(i, b + ivec2(2, 0));
+    vec2 o = dgSiteAt(i, b + ivec2(0, 2)), z = dgSiteAt(i, b + ivec2(2, 2));
+    vec4 w = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y) * vec4(a.y, e.y, o.y, z.y);
+    float r = dot(w, vec4(a.x, e.x, o.x, z.x)) / (w.x + w.y + w.z + w.w);
+    // Guard: inside the middle two of the four sites, so one odd site of
+    // four has no say. No loads beyond those four (3x3 limits as in dgCell
+    // cost 5 ms at 1440p on Mali-G615).
+    if (dgGuard()) {
+        float n0 = min(a.x, e.x), x0 = max(a.x, e.x), n1 = min(o.x, z.x), x1 = max(o.x, z.x);
+        float p = max(n0, n1), r2 = min(x0, x1);
+        r = clamp(r, min(p, r2), max(p, r2));
+    }
+    return r;
+}
+// 2:1 rather than 3:2: fixed in the take's pipeline, read from the sizes otherwise.
+bool dgPlus() { return FUSED_PATH == 2 ? (DG_DELTA & 16) != 0 : u.cDims.x * 4 > u.oDims.x * 7; }
+// The same for 2:1 takes (1080p from 4K), where an output pixel covers a whole
+// quad: nearest site and its four neighbours, tilted to the footprint centre;
+// guard = between the 2nd lowest and 2nd highest of the five. +0.8 dB chroma and
+// a third fewer false-colour pixels than the four sites; at 3:2 it gains nothing
+// clear and costs 0.8 ms (Mali-G615), so those takes keep dgScaledRatio.
+float dgScaledRatioPlus(int i, int k, vec2 c) {
+    vec2 ph = vec2(k & 1, k >> 1);
+    vec2 q = (c - ph) * 0.5;
+    vec2 nq = floor(q + 0.5);
+    vec2 f = q - nq;
+    ivec2 b = ivec2(nq) * 2 + ivec2(ph);
+    vec2 o = dgSiteAt(i, b), l = dgSiteAt(i, b - ivec2(2, 0)), r = dgSiteAt(i, b + ivec2(2, 0));
+    vec2 t = dgSiteAt(i, b - ivec2(0, 2)), d = dgSiteAt(i, b + ivec2(0, 2));
+    vec4 w = max(vec4(1.0 - 2.0 * f.x, 1.0 + 2.0 * f.x, 1.0 - 2.0 * f.y, 1.0 + 2.0 * f.y), vec4(0.0)) * vec4(l.y, r.y, t.y, d.y);
+    float wo = 2.0 * o.y;
+    float s = (wo * o.x + dot(w, vec4(l.x, r.x, t.x, d.x))) / (wo + w.x + w.y + w.z + w.w);
+    if (dgGuard()) {
+        float n0 = min(l.x, r.x), x0 = max(l.x, r.x), n1 = min(t.x, d.x), x1 = max(t.x, d.x);
+        float p = max(n0, n1), z = min(x0, x1);
+        float lo = max(min(n0, n1), min(min(p, z), o.x));
+        float hi = min(max(x0, x1), max(max(p, z), o.x));
+        s = clamp(s, lo, hi);
+    }
+    return s;
+}
 vec3 scaledRgb(ivec2 ij, vec2 r, out ivec2 s) {
     vec2 lo = vec2(ij) * r;
     s = ivec2(floor(lo));
@@ -272,6 +298,16 @@ vec3 scaledRgb(ivec2 ij, vec2 r, out ivec2 s) {
     // Footprint centre in pixel-centre coordinates.
     vec2 c = lo + 0.5 * r - 0.5;
     float d[2];
+    if ((DG_DELTA & 2) != 0) {
+        int kr = FUSED_RED >= 0 ? FUSED_RED : phaseOf(0), kb = 3 - kr;
+        if (dgPlus()) {
+            d[0] = dgScaledRatioPlus(0, kr, c);
+            d[1] = dgScaledRatioPlus(1, kb, c);
+        } else {
+            d[0] = dgScaledRatio(0, kr, c);
+            d[1] = dgScaledRatio(1, kb, c);
+        }
+    } else
     [[dont_unroll]] for (int i = 0; i < 2; ++i) {
         int k = phaseOf(i * 2);
         vec2 ph = vec2(k & 1, k >> 1);
@@ -279,15 +315,6 @@ vec3 scaledRgb(ivec2 ij, vec2 r, out ivec2 s) {
         vec2 fq = floor(q);
         vec2 f = q - fq;
         ivec2 b = ivec2(fq) * 2 + ivec2(ph);
-        if ((DG_DELTA & 2) != 0) {
-            // DualGreen downscale take: green plane holds the luma green;
-            // colour by local ratio (see dgRgb) of the packed (cfa, ge)
-            // site planes vf_dualgreen writes, bilinear at the centre.
-            vec2 p = mix(mix(dgSiteAt(i, b), dgSiteAt(i, b + ivec2(2, 0)), f.x),
-                         mix(dgSiteAt(i, b + ivec2(0, 2)), dgSiteAt(i, b + ivec2(2, 2)), f.x), f.y);
-            d[i] = (g + DG_NF) * (p.x + DG_NF) / (p.y + DG_NF) - DG_NF - g;
-            continue;
-        }
         float d00, d10, d01, d11;
         if (FUSED_PATH == 2) {
             // Precomputed exact differences (vf_mhc_green planes).
@@ -302,7 +329,10 @@ vec3 scaledRgb(ivec2 ij, vec2 r, out ivec2 s) {
         d[i] = mix(mix(d00, d10, f.x), mix(d01, d11, f.x), f.y);
     }
     vec3 rgb = vec3(g + d[0], g, g + d[1]);
-    if ((DG_DELTA & 6) == 6) rgb = moireApply(rgb, gMoireMk);
+    if ((DG_DELTA & 2) != 0) {
+        vec2 rb = (g + DG_NF) * vec2(d[0], d[1]) - DG_NF;
+        rgb = vec3(rb.x, g, rb.y);
+    }
     return clamp(rgb, vec3(0.0), vec3(OUTPUT_CLAMP_HI));
 }
 
@@ -390,19 +420,19 @@ vec3 applyVibrance(vec3 v, float vib) {
     return vec3(l) + (v - vec3(l)) * max(1.0 + vib * (1.0 - s), 0.0);
 }
 
-// Brilliance (user grade, global tone): on BT.709 luma
-// in a gamma-2.2 domain, lift shadows, hold highlights and add midtone
-// contrast; RGB scales by the luma ratio so hue/chroma ratios stay.
-// b = 0 is neutral (uniform branch). Luma above 1 (HDR) is untouched.
-vec3 applyBrilliance(vec3 v, float b) {
-    if (b == 0.0) return v;
+// Tone (user grade, global): on BT.709 luma in a gamma-2.2 domain, bend
+// shadows (t.x), highlights (t.y) and mid contrast (t.z); black and white stay
+// put and RGB scales by the luma ratio, so hue/chroma ratios stay. The CPU folds
+// Contrast/Highlights/Shadows/Brilliance into t ([VideoToneCurve]) and keeps the
+// curve rising. t = 0 is neutral (uniform branch). Luma above 1 (HDR) is untouched.
+vec3 applyTone(vec3 v, vec3 t) {
+    if (t == vec3(0.0)) return v;
     float l = dot(v, vec3(0.2126, 0.7152, 0.0722));
     if (l <= 1e-5 || l >= 1.0) return v;
     float y = pow(l, 1.0 / 2.2);
     float iy = 1.0 - y;
-    float d = y - 0.5;
-    float k = y * iy * iy * iy - 0.7 * y * y * y * iy + 0.25 * d * (1.0 - 4.0 * d * d);
-    float y2 = clamp(y + b * k, 0.0, 1.0);
+    float k = y * iy * (t.x * iy * iy + t.y * y * y + t.z * (y - 0.5));
+    float y2 = clamp(y + k, 0.0, 1.0);
     return v * (pow(y2, 2.2) / l);
 }
 
@@ -419,8 +449,8 @@ vec3 acesFitted(vec3 v) {
 vec3 gradeRgb(vec3 rgb) {
     vec3 developed = vec3(dot(u.gCcmR.rgb, rgb), dot(u.gCcmG.rgb, rgb), dot(u.gCcmB.rgb, rgb));
     developed = applyVibrance(developed, u.gGains.w);
-    developed = applyBrilliance(developed, u.gBrill);
-    int mode = u.sDims.w & 15;
+    developed = applyTone(developed, u.gTone.xyz);
+    int mode = FUSED_MODE >= 0 ? FUSED_MODE : u.sDims.w & 15;
     if (mode == 3) return pow(acesFitted(developed), vec3(1.0 / 2.4));
     if (mode == 1) return slogEncode(developed);
     if (mode == 2) return hlgEncode(srgbToBt2020(developed));
@@ -469,7 +499,8 @@ vec3 linearLog(ivec2 ij) {
     // Path 1 is only bound when crop == output, so its edge fallback never
     // needs the downscale filter; path 2 only when the ratio is inside the
     // window with margin (host check), so this test is always true there.
-    if (FUSED_PATH == 2 || (FUSED_PATH != 1 && FUSED_PATH != 3 && all(bvec2(near2.x || near32.x, near2.y || near32.y)))) {
+    // DualGreen never samples nearest: other ratios use the same filter.
+    if (FUSED_PATH == 2 || (FUSED_PATH != 1 && FUSED_PATH != 3 && ((DG_DELTA & 2) != 0 || all(bvec2(near2.x || near32.x, near2.y || near32.y))))) {
         rgb = desatWhite(scaledRgb(ij, r, s));
     } else {
         if (all(equal(u.cDims, u.oDims))) s = ij;
@@ -501,7 +532,6 @@ vec3 linearLog(ivec2 ij) {
 uint Wc[6][3];
 uint Wg[4][3];
 ivec2 fCell;      // cell origin (crop coords, both even)
-vec3 Wm;          // DualGreen moire guard (mR, mB, k) of this cell
 
 float C(int dx, int dy) {
     return normShift(Wc[dy + 2][(dx + 2) >> 1], uint(((dx + 2) & 1) * 16), quadOf(fCell + ivec2(dx, dy)));
@@ -531,7 +561,6 @@ bool loadCellWindow(ivec2 cell) {
         Wc[k][0] = a; Wc[k][1] = b; Wc[k][2] = c;
     }
     int gw = (u.cDims.x + 1) / 2;
-    if ((DG_DELTA & 5) == 5) Wm = moireAt(cell);
     [[unroll]] for (int k = 0; k < 4; ++k) {
         int base = (cell.y + k - 1) * gw + (cell.x - 2) / 2;
         Wg[k][0] = greenWords[base];
@@ -541,27 +570,13 @@ bool loadCellWindow(ivec2 cell) {
     return true;
 }
 // mhcRgb at fCell + (dx, dy), taps from the window (same expressions).
-vec2 dgPairW(int dx, int dy) { return vec2(C(dx, dy), G(dx, dy)); }
 vec3 mhcRgbW(int dx, int dy) {
     ivec2 s = fCell + ivec2(dx, dy);
     float c=C(dx,dy);
     int col=colorAt(s);
     float g=(col==1) ? c : G(dx,dy);
     float r; float b;
-    if ((DG_DELTA & 1) != 0) {
-        // DualGreen colour (see dgRgb), taps from the window.
-        vec2 pS = vec2(c, g);
-        vec2 pH = dgPairW(dx - 1, dy) + dgPairW(dx + 1, dy);
-        vec2 pV = dgPairW(dx, dy - 1) + dgPairW(dx, dy + 1);
-        vec2 pX = (dgPairW(dx - 1, dy - 1) + dgPairW(dx + 1, dy - 1))
-                + (dgPairW(dx - 1, dy + 1) + dgPairW(dx + 1, dy + 1));
-        bool redEW = colorAt(s + ivec2(1, 0)) == 0;
-        vec2 pr = (col == 0) ? pS : (col == 2) ? 0.25 * pX : (redEW ? 0.5 * pH : 0.5 * pV);
-        vec2 pb = (col == 2) ? pS : (col == 0) ? 0.25 * pX : (redEW ? 0.5 * pV : 0.5 * pH);
-        float gn = g + DG_NF;
-        r = gn * (pr.x + DG_NF) / (pr.y + DG_NF) - DG_NF;
-        b = gn * (pb.x + DG_NF) / (pb.y + DG_NF) - DG_NF;
-    } else if (col==1) {
+    if (col==1) {
         float n=C(dx,dy-1); float so=C(dx,dy+1);
         float w=C(dx-1,dy); float e=C(dx+1,dy);
         float w2=C(dx-2,dy); float e2=C(dx+2,dy);
@@ -590,7 +605,6 @@ vec3 mhcRgbW(int dx, int dy) {
         b=(col==2) ? c : opposite;
     }
     vec3 rgb = vec3(r, g, b);
-    if ((DG_DELTA & 5) == 5) rgb = moireApply(rgb, Wm);
     return clamp(rgb,vec3(0.0),vec3(OUTPUT_CLAMP_HI));
 }
 // pixelLog for the 1:1 path with the window already loaded.
@@ -636,7 +650,9 @@ void storeHalf(uint idx, uint v) {
     atomicOr(buf_out.words[w], v << sh);
 }
 void storeY2(uint idx, uint a, uint b, bool hasB) {
-    if ((idx & 1u) == 0u && hasB) {
+    // DualGreen's aligned path (host check) needs no test: the unused atomics
+    // branch alone cost 9 load/store cycles per cell on Mali-G615.
+    if ((FUSED_PATH == 1 && (DG_DELTA & 1) != 0) || ((idx & 1u) == 0u && hasB)) {
         buf_out.words[idx >> 1u] = a | (b << 16u);
         return;
     }
@@ -662,6 +678,104 @@ void storeUV(ivec2 ij, vec3 sumTop, vec3 sumBot) {
     }
     vec3 meanUV = (sumTop + sumBot) * 0.25;
     storeY2(pairIdx, pack10(meanUV.g, 64.0, 960.0), pack10(meanUV.b, 64.0, 960.0), true);
+}
+// ---- DualGreen 1:1 takes ----
+// One 2x2 cell from the site plane of the 3x3 cells around it plus its own CFA
+// samples: at each site and at each G pixel, R/G and B/G are log2 means of the
+// nearest same-colour sites (dgWeights), the pixel's own channel stays exact.
+// FUSED_PATH 1 = even crop size, origin x, pitch and strides (host check): plain
+// word loads and stores; else per-sample loads and storeY2.
+// Mali-G615, 4K: 32 registers (full thread occupancy); 7.1 ms (guard off) against 11.1 for
+// the CFA + green plane window it replaces.
+uvec2 dgQ[3][3];
+vec3 dgShade;
+ivec2 dgAt;   // pixel used for the colour phase
+int dgCol(int dx, int dy) {
+    if (FUSED_RED < 0) return colorAt(dgAt + ivec2(dx, dy));
+    int c = ((dy & 1) << 1) | (dx & 1);
+    return c == FUSED_RED ? 0 : c == 3 - FUSED_RED ? 2 : 1;
+}
+vec2 dgSite(int dx, int dy) {   // (log2 ratio, log2 green), dx dy in -1..2 on an R/B site
+    uvec2 q = dgQ[(dy + 2) >> 1][(dx + 2) >> 1];
+    return unpackHalf2x16((dy & 1) == 0 ? q.x : q.y);
+}
+float dgTwo(vec2 a, vec2 b, float lg) {   // dgWeights for two sites, one division
+    float da = abs(a.y - lg) + 0.1, db = abs(b.y - lg) + 0.1;
+    return (db * a.x + da * b.x) / (da + db);
+}
+vec3 dgLinear(int dx, int dy, float c) {
+    int cl = dgCol(dx, dy);
+    vec2 l;
+    float gn;
+    if (cl == 1) {
+        gn = c + DG_NF;
+        float lg = log2(gn);
+        float h = dgTwo(dgSite(dx - 1, dy), dgSite(dx + 1, dy), lg), v = dgTwo(dgSite(dx, dy - 1), dgSite(dx, dy + 1), lg);
+        l = dgCol(dx + 1, dy) == 0 ? vec2(h, v) : vec2(v, h);
+    } else {
+        vec2 s = dgSite(dx, dy);
+        vec2 nw = dgSite(dx - 1, dy - 1), ne = dgSite(dx + 1, dy - 1), sw = dgSite(dx - 1, dy + 1), se = dgSite(dx + 1, dy + 1);
+        vec4 w = dgWeights(vec4(nw.y, ne.y, sw.y, se.y), s.y);
+        float x = dot(w, vec4(nw.x, ne.x, sw.x, se.x)) / (w.x + w.y + w.z + w.w);
+        gn = exp2(s.y);
+        l = cl == 0 ? vec2(s.x, x) : vec2(x, s.x);
+    }
+    if (dgGuard()) l = clamp(l, dgLo, dgHi);
+    vec2 rb = gn * exp2(l);
+    return desatWhite(clamp(vec3(rb.x, gn, rb.y) - DG_NF, vec3(0.0), vec3(OUTPUT_CLAMP_HI))) * dgShade;
+}
+void dgCell(ivec2 ij) {
+    ivec2 cells = (u.cDims + 1) / 2, cell = ij / 2;
+    dgAt = ij;
+    // Edge cells repeat the outermost cell: load a full row of three, then shift.
+    int cx = clamp(cell.x, 1, cells.x - 2), sh = cell.x - cx;
+    [[unroll]] for (int r = 0; r < 3; ++r) {
+        int b = 2 * (clamp(cell.y + r - 1, 0, cells.y - 1) * cells.x + cx - 1);
+        uvec2 p = uvec2(greenWords[b], greenWords[b + 1]), q = uvec2(greenWords[b + 2], greenWords[b + 3]), t = uvec2(greenWords[b + 4], greenWords[b + 5]);
+        dgQ[r][0] = sh > 0 ? q : p;
+        dgQ[r][1] = sh > 0 ? t : sh < 0 ? p : q;
+        dgQ[r][2] = sh < 0 ? q : t;
+    }
+    // Odd-sized takes: the missing column / row repeats the last one.
+    bool hasB = FUSED_PATH == 1 || ij.x + 1 < u.oDims.x, hasR = FUSED_PATH == 1 || ij.y + 1 < u.oDims.y;
+    vec4 c;   // own samples: (0,0) (1,0) (0,1) (1,1)
+    if (FUSED_PATH == 1) {
+        int row = (ij.y + u.cOrigin.y) * u.cPitch + ij.x + u.cOrigin.x;
+        uint w0 = codes[row >> 1], w1 = codes[(row + u.cPitch) >> 1];
+        ivec2 o = FUSED_RED >= 0 ? ivec2(0) : ij;
+        c = vec4(normShift(w0, 0u, quadOf(o)), normShift(w0, 16u, quadOf(o + ivec2(1, 0))),
+                 normShift(w1, 0u, quadOf(o + ivec2(0, 1))), normShift(w1, 16u, quadOf(o + ivec2(1, 1))));
+    } else {
+        c = vec4(normEdge(ij), normEdge(ij + ivec2(1, 0)), normEdge(ij + ivec2(0, 1)), normEdge(ij + ivec2(1, 1)));
+    }
+    if (dgGuard()) {
+        vec2 q[9];
+        [[unroll]] for (int k = 0; k < 9; ++k) {   // (row-0 site, row-1 site) log2 ratios
+            uvec2 w = dgQ[k / 3][k % 3];
+            q[k] = unpackHalf2x16((w.x & 0xFFFFu) | (w.y << 16u));
+        }
+        dgLimits(q, dgLo, dgHi);
+        if (dgCol(0, 0) == 2 || dgCol(1, 0) == 2) { dgLo = dgLo.yx; dgHi = dgHi.yx; }   // row 0 holds B
+    }
+    // One gain per cell: the map is ~17x17 over the whole sensor.
+    dgShade = vec3(1.0);
+    if (u.sDims.z != 0) {
+        vec4 sg = shadeGains(ij + u.cOrigin);
+        dgShade = vec3(sg.x, 0.5 * (sg.y + sg.z), sg.w);
+    }
+    int outMode = FUSED_MODE >= 0 ? FUSED_MODE : u.sDims.w & 15;
+    int yStride = int(u.gMisc.y);
+    uint yIdx = uint(ij.y * yStride + ij.x);
+    vec3 a0 = rgbToYuv(gradeRgb(dgLinear(0, 0, c.x)), outMode);
+    vec3 b0 = hasB ? rgbToYuv(gradeRgb(dgLinear(1, 0, c.y)), outMode) : a0;
+    storeY2(yIdx, pack10(a0.x, 64.0, 940.0), pack10(b0.x, 64.0, 940.0), hasB);
+    vec3 a1 = a0, b1 = b0;
+    if (hasR) {
+        a1 = rgbToYuv(gradeRgb(dgLinear(0, 1, c.z)), outMode);
+        b1 = hasB ? rgbToYuv(gradeRgb(dgLinear(1, 1, c.w)), outMode) : a1;
+        storeY2(yIdx + uint(yStride), pack10(a1.x, 64.0, 940.0), pack10(b1.x, 64.0, 940.0), hasB);
+    }
+    storeUV(ij, a0 + b0, a1 + b1);
 }
 void main() {
     // Own a complete 2x2 P010 cell: all four encoded pixels contribute
@@ -689,6 +803,7 @@ void main() {
         if (cellInterior(ij)) return;
     }
     if (any(greaterThanEqual(ij, u.oDims))) return;
+    if ((DG_DELTA & 1) != 0 && all(equal(u.cDims, u.oDims))) { dgCell(ij); return; }
     int yStride = int(u.gMisc.y);
     int outMode = u.sDims.w & 15;
     // Rolled over the two rows: four inlined MHC + grade bodies ran at
@@ -710,7 +825,6 @@ void main() {
         return;
     }
     if (FUSED_PATH == 1) return;   // border cells: path 3's dispatch
-    if ((DG_DELTA & 6) == 6) gMoireMk = moireAt(ivec2(floor((vec2(ij) + 1.0) * (vec2(u.cDims) / vec2(u.oDims)))));
     [[dont_unroll]] for (int r = 0; r < 2; ++r) {
         int y = min(ij.y + r, u.oDims.y - 1);
         ivec2 pa = ivec2(ij.x, y), pb = ivec2(min(ij.x + 1, u.oDims.x - 1), y);

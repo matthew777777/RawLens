@@ -12,7 +12,7 @@
 //  - source coverage stays fp32; fp16 coordinates would round 4K
 //    positions to even and mis-cover edge texels.
 //
-// Params arrive as a 192-byte SSBO (FusedParams in vf_vulkan_vf.cpp),
+// Params arrive as a 208-byte SSBO (FusedParams in vf_vulkan_vf.cpp),
 // still fp32 words (16-bit storage would churn the layout for 192 bytes);
 // grading values convert to f16 on load; MHC keeps fp32 sensor values.
 //
@@ -37,7 +37,7 @@ layout(local_size_x = 16, local_size_y = 16) in;
 layout(binding = 0) readonly buffer Bayer { uint codes[]; };
 layout(binding = 1) writeonly buffer P010 { uint words[]; } buf_out;
 
-// Mirrors FusedParams in vf_vulkan_vf.cpp exactly (192 bytes, std430).
+// Mirrors FusedParams in vf_vulkan_vf.cpp exactly (208 bytes, std430).
 struct FusedParams {
     ivec2 cDims;      // crop W/H (MHC domain, full res)
     ivec2 cOrigin;    // crop left/top in sensor pixels (CFA phase)
@@ -45,7 +45,7 @@ struct FusedParams {
     vec4 cNormBias;   // per-quad-pos -black * invRange (FMA bias)
     vec4 cInvRange;   // per-quad-pos 1/(white-black)
     int cPitch;       // sensor row stride in pixels
-    float gBrill;     // brilliance (0 = neutral), was pad
+    float gBrill;     // unused (was brilliance)
     ivec2 oDims;      // output W/H (encode res)
     vec4 gGains;      // R, G, B white-balance gains (+1 spare, folded: unused)
     vec4 gCcmR;
@@ -54,6 +54,7 @@ struct FusedParams {
     vec4 gMisc;       // exposureEV, yStrideW, uvStrideW, uvBaseOffB
     ivec4 sDims;      // shade rows, cols, enable, outMode
     vec4 sActive;     // shade active l, t, 1/w, 1/h (sensor pixels)
+    vec4 gTone;       // shadows, highlights, contrast of applyTone
 };
 layout(binding = 2) readonly buffer Fused { FusedParams u; };
 // Reserved for upcoming LUT support: still bound every submit (the
@@ -131,70 +132,12 @@ float normEdge(ivec2 s) {
 // green at each actual chroma sample, avoiding the old raw-side level ratios.
 layout(binding = 5) readonly buffer CoherentGreen { uint greenWords[]; };
 
-// DualGreen (vf_dualgreen) wrote the green plane: ge at R/B sites.
-// Spec constant 1: bit 0 = 1:1 paths, colour by local ratios on that plane
-// (dgRgb); bit 1 = downscale take, colour by local ratio of the packed
-// (cfa, ge) site planes vf_dualgreen writes after the green plane
-// (scaledRgb); bit 2 = colour-moire guard (with bit 0 or 1).
-// 0 = off (byte-identical to the vf_mhc_green pipeline).
-layout(constant_id = 1) const int DG_DELTA = 0;
-// DualGreen downscale takes: the same planes hold packHalf2x16(cfa, ge)
-// per R/B site instead (vf_dualgreen), for the ratio colour in scaledRgb.
-vec2 dgSiteAt(int i, ivec2 b) {
-    ivec2 m = ivec2(mir(b.x, u.cDims.x), mir(b.y, u.cDims.y));
-    int qw = (u.cDims.x + 1) / 2, qh = (u.cDims.y + 1) / 2;
-    return unpackHalf2x16(greenWords[qw * u.cDims.y + i * qw * qh + (m.y >> 1) * qw + (m.x >> 1)]);
-}
-// DualGreen moire guard (bit 2): per 8x8 px block (mR, mB, k) from
-// vf_dg_moire (plane layout there). Flagged areas blend toward the
-// neighbourhood colour ratio at unchanged luma; k = 1 elsewhere (no-op).
-vec3 moireAt(ivec2 s) {
-    ivec2 m = ivec2(mir(s.x, u.cDims.x), mir(s.y, u.cDims.y));
-    int qw = (u.cDims.x + 1) / 2, qh = (u.cDims.y + 1) / 2;
-    int bw = (u.cDims.x + 7) / 8, bh = (u.cDims.y + 7) / 8;
-    bool down = any(notEqual(u.cDims, u.oDims));
-    int at = qw * u.cDims.y + (down ? 2 * qw * qh : 0) + 2 * bw * bh + 2 * ((m.y >> 3) * bw + (m.x >> 3));
-    float k = unpackHalf2x16(greenWords[at + 1]).x;
-    if (k >= 0.999) return vec3(1.0, 1.0, 1.0);
-    return vec3(unpackHalf2x16(greenWords[at]), k);
-}
-vec3 moireApply(vec3 rgb, vec3 mk) {
-    if (mk.z >= 0.999) return rgb;
-    const vec3 LW = vec3(0.2126, 0.7152, 0.0722);
-    vec3 t = vec3(mk.x, 1.0, mk.y);
-    t *= dot(rgb, LW) / max(dot(t, LW), 1e-6);
-    return mix(t, rgb, mk.z);
-}
+// No DualGreen here (vf_mhcyuv only): without spec constant 1 the host records MHC.
 float greenAt(ivec2 s) {
     ivec2 m = ivec2(mir(s.x,u.cDims.x),mir(s.y,u.cDims.y));
     uint word = greenWords[m.y * ((u.cDims.x + 1) / 2) + m.x / 2];
     vec2 pair = unpackHalf2x16(word);
     return ((m.x & 1) == 0) ? pair.x : pair.y;
-}
-// DualGreen colour (bit 0, 1:1 takes): local colour RATIOS on the DualGreen
-// plane (ge at R/B, raw G): R = (g + nf) * sum(R + nf) / sum(g + nf) over the
-// nearest R sites ([.5 1 .5] on the R lattice), likewise B; the site's own
-// channel is exact. Ratios, not differences: in this pre-WB domain a colour
-// difference jumps across every bright edge (clipped G beside unclipped R/B,
-// lamps, sky) and spreading it painted fringes and dots around highlights
-// (tester report 2026-12-08). Prototype bench, 5 real RAWs, clipped GT,
-// pre-WB: highlight zone +0.7..2 dB vs MHC (differences were -0.4..-2.6 dB);
-// whole frame Y +0.5, CbCr +1.2 dB, luma zipper 7.0 -> 2.5 % vs MHC.
-const float DG_NF = 0.002;
-vec2 dgPair(ivec2 s) { return vec2(normEdge(s), greenAt(s)); }
-vec3 dgRgb(ivec2 s) {
-    int col = colorAt(s);
-    float g = greenAt(s);
-    vec2 pS = vec2(normEdge(s), g);
-    vec2 pH = dgPair(s + ivec2(-1, 0)) + dgPair(s + ivec2(1, 0));
-    vec2 pV = dgPair(s + ivec2(0, -1)) + dgPair(s + ivec2(0, 1));
-    vec2 pX = (dgPair(s + ivec2(-1, -1)) + dgPair(s + ivec2(1, -1)))
-            + (dgPair(s + ivec2(-1, 1)) + dgPair(s + ivec2(1, 1)));
-    bool redEW = colorAt(s + ivec2(1, 0)) == 0;   // G site: R left/right?
-    vec2 pr = (col == 0) ? pS : (col == 2) ? 0.25 * pX : (redEW ? 0.5 * pH : 0.5 * pV);
-    vec2 pb = (col == 2) ? pS : (col == 0) ? 0.25 * pX : (redEW ? 0.5 * pV : 0.5 * pH);
-    float gn = g + DG_NF;
-    return vec3(gn * (pr.x + DG_NF) / (pr.y + DG_NF) - DG_NF, g, gn * (pb.x + DG_NF) / (pb.y + DG_NF) - DG_NF);
 }
 vec3 mhcRgb(ivec2 s) {
     float c=normEdge(s);
@@ -230,8 +173,6 @@ vec3 mhcRgb(ivec2 s) {
         b=(col==2) ? c : opposite;
     }
     vec3 rgb = vec3(r, g, b);
-    if ((DG_DELTA & 1) != 0) rgb = dgRgb(s);
-    if ((DG_DELTA & 5) == 5) rgb = moireApply(rgb, moireAt(s));
     return clamp(rgb,vec3(0.0),vec3(OUTPUT_CLAMP_HI));
 }
 
@@ -249,10 +190,6 @@ int phaseOf(int col) {
         if (colorAt(ivec2(k & 1, k >> 1)) == col) p = k;
     return p;
 }
-// Downscale takes: the guard (mR, mB, k) of the thread's 2x2 output
-// footprint, read once in main (blocks are 8x8 sensor px, the field is an
-// area statistic: one lookup per thread instead of one per pixel).
-vec3 gMoireMk = vec3(1.0);
 vec3 scaledRgb(ivec2 ij, vec2 r, out ivec2 s) {
     vec2 lo = vec2(ij) * r;
     s = ivec2(floor(lo));
@@ -269,15 +206,6 @@ vec3 scaledRgb(ivec2 ij, vec2 r, out ivec2 s) {
         vec2 fq = floor(q);
         vec2 f = q - fq;
         ivec2 b = ivec2(fq) * 2 + ivec2(ph);
-        if ((DG_DELTA & 2) != 0) {
-            // DualGreen downscale take: green plane holds the luma green;
-            // colour by local ratio (see dgRgb) of the packed (cfa, ge)
-            // site planes vf_dualgreen writes, bilinear at the centre.
-            vec2 p = mix(mix(dgSiteAt(i, b), dgSiteAt(i, b + ivec2(2, 0)), f.x),
-                         mix(dgSiteAt(i, b + ivec2(0, 2)), dgSiteAt(i, b + ivec2(2, 2)), f.x), f.y);
-            d[i] = (g + DG_NF) * (p.x + DG_NF) / (p.y + DG_NF) - DG_NF - g;
-            continue;
-        }
         float d00 = normEdge(b) - greenAt(b);
         float d10 = normEdge(b + ivec2(2, 0)) - greenAt(b + ivec2(2, 0));
         float d01 = normEdge(b + ivec2(0, 2)) - greenAt(b + ivec2(0, 2));
@@ -285,7 +213,6 @@ vec3 scaledRgb(ivec2 ij, vec2 r, out ivec2 s) {
         d[i] = mix(mix(d00, d10, f.x), mix(d01, d11, f.x), f.y);
     }
     vec3 rgb = vec3(g + d[0], g, g + d[1]);
-    if ((DG_DELTA & 6) == 6) rgb = moireApply(rgb, gMoireMk);
     return clamp(rgb, vec3(0.0), vec3(OUTPUT_CLAMP_HI));
 }
 
@@ -373,19 +300,19 @@ vec3 applyVibrance(vec3 v, float vib) {
     return vec3(l) + (v - vec3(l)) * max(1.0 + vib * (1.0 - s), 0.0);
 }
 
-// Brilliance (user grade, global tone): on BT.709 luma
-// in a gamma-2.2 domain, lift shadows, hold highlights and add midtone
-// contrast; RGB scales by the luma ratio so hue/chroma ratios stay.
-// b = 0 is neutral (uniform branch). Luma above 1 (HDR) is untouched.
-vec3 applyBrilliance(vec3 v, float b) {
-    if (b == 0.0) return v;
+// Tone (user grade, global): on BT.709 luma in a gamma-2.2 domain, bend
+// shadows (t.x), highlights (t.y) and mid contrast (t.z); black and white stay
+// put and RGB scales by the luma ratio, so hue/chroma ratios stay. The CPU folds
+// Contrast/Highlights/Shadows/Brilliance into t ([VideoToneCurve]) and keeps the
+// curve rising. t = 0 is neutral (uniform branch). Luma above 1 (HDR) is untouched.
+vec3 applyTone(vec3 v, vec3 t) {
+    if (t == vec3(0.0)) return v;
     float l = dot(v, vec3(0.2126, 0.7152, 0.0722));
     if (l <= 1e-5 || l >= 1.0) return v;
     float y = pow(l, 1.0 / 2.2);
     float iy = 1.0 - y;
-    float d = y - 0.5;
-    float k = y * iy * iy * iy - 0.7 * y * y * y * iy + 0.25 * d * (1.0 - 4.0 * d * d);
-    float y2 = clamp(y + b * k, 0.0, 1.0);
+    float k = y * iy * (t.x * iy * iy + t.y * y * y + t.z * (y - 0.5));
+    float y2 = clamp(y + k, 0.0, 1.0);
     return v * (pow(y2, 2.2) / l);
 }
 
@@ -402,7 +329,7 @@ vec3 acesFitted(vec3 v) {
 f16vec3 gradeRgb(f16vec3 rgb) {
     f16vec3 developed = f16vec3(dot(f16vec3(u.gCcmR.rgb), rgb), dot(f16vec3(u.gCcmG.rgb), rgb), dot(f16vec3(u.gCcmB.rgb), rgb));
     developed = f16vec3(applyVibrance(vec3(developed), u.gGains.w));
-    developed = f16vec3(applyBrilliance(vec3(developed), u.gBrill));
+    developed = f16vec3(applyTone(vec3(developed), u.gTone.xyz));
     int mode = u.sDims.w & 15;
     if (mode == 3) return f16vec3(pow(acesFitted(vec3(developed)), vec3(1.0 / 2.4)));
     if (mode == 1) return slogEncode(developed);
@@ -500,7 +427,6 @@ void main() {
     // 64 registers on Mali-G615 (malioc). Same values, same sum order.
     uint yIdx = uint(ij.y) * uint(yStride) + uint(ij.x);
     f16vec3 sumTop, sumBot;
-    if ((DG_DELTA & 6) == 6) gMoireMk = moireAt(ivec2(floor((vec2(ij) + 1.0) * (vec2(u.cDims) / vec2(u.oDims)))));
     [[dont_unroll]] for (int r = 0; r < 2; ++r) {
         int y = min(ij.y + r, u.oDims.y - 1);
         f16vec3 yuvA = rgbToYuv(pixelLog(ivec2(ij.x, y)), outMode);

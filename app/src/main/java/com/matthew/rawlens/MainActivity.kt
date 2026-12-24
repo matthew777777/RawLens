@@ -3606,7 +3606,7 @@ class MainActivity : Activity() {
     private fun customBitrateTag(): String =
         videoCustomBitrateMbpsPref().let { if (it > 0) " ${it}M" else "" }
 
-    /** DualGreen colour-moire guard (Encoded Video), default on. */
+    /** DualGreen false-colour guard (Encoded Video), default on. */
     internal fun videoDualGreenGuardPref(): Boolean = lensPreferences().getBoolean(KEY_VIDEO_DG_GUARD, true)
 
     internal fun videoCodecShort(): String = when (videoCodecPref()) {
