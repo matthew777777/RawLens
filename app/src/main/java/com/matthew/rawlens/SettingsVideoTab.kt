@@ -15,6 +15,7 @@ import com.matthew.rawlens.MainActivity.Companion.KEY_ENCODED_VIDEO_VIBRANCE
 import com.matthew.rawlens.MainActivity.Companion.KEY_ENCODED_VIDEO_BRILLIANCE
 
 import com.matthew.rawlens.MainActivity.Companion.KEY_APV_QUALITY
+import com.matthew.rawlens.MainActivity.Companion.KEY_CFHD_QUALITY
 import com.matthew.rawlens.MainActivity.Companion.KEY_VIDEO_CODEC
 import com.matthew.rawlens.MainActivity.Companion.KEY_VIDEO_BIT_DEPTH
 import com.matthew.rawlens.MainActivity.Companion.KEY_HEVC_MASTER
@@ -256,7 +257,20 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
                 }
             }
         })
-        content.addView(sectionDesc("HEVC is the default: small files, plays everywhere; 10-bit keeps the most grading room, 8-bit SDR (BT.709 only) helps phones whose encoder refuses 10-bit. H.264 is always 8-bit and plays on anything. APV is intra-only 10-bit 4:2:2 for grading (every frame cuts cleanly), encoded on the GPU by RawLens itself, so it works on any Vulkan phone. Files are several times larger (about 300-600 Mbps at 4K30 on High) and need FFmpeg 8+ or a recent editor to play. Chroma is 4:2:0 from the camera pipeline, stored as 4:2:2."))
+        content.addView(Button(this).apply {
+            fun refresh() {
+                text = "CineForm quality: ${cfhdQualityPref().label}"
+            }
+            refresh()
+            setOnClickListener {
+                p.kit.chooseEnum("CineForm quality", cfhdQualityPref(), { it.label }) { next ->
+                    lensPreferences().edit().putString(KEY_CFHD_QUALITY, next.name).apply()
+                    refresh()
+                    setStatus("CINEFORM QUALITY • ${next.label} — NEXT TAKE")
+                }
+            }
+        })
+        content.addView(sectionDesc("HEVC is the default: small files, plays everywhere; 10-bit keeps the most grading room, 8-bit SDR (BT.709 only) helps phones whose encoder refuses 10-bit. H.264 is always 8-bit and plays on anything. APV is intra-only 10-bit 4:2:2 for grading (every frame cuts cleanly), encoded on the GPU by RawLens itself, so it works on any Vulkan phone. Files are several times larger (about 300-600 Mbps at 4K30 on High) and need FFmpeg 8+ or a recent editor to play. Chroma is 4:2:0 from the camera pipeline, stored as 4:2:2. CineForm is GoPro's intra-only 10-bit 4:2:2 wavelet codec, also encoded on the GPU by RawLens, saved as .mov: it opens in DaVinci Resolve, Premiere, Final Cut and FFmpeg. Constant quality (Film Scan 1 is the default; Film Scan 2/3 are larger, Low-High smaller), so file size follows the picture: about 350-400 Mbps at 1080p30 and 1.5 Gbps at 4K30 on Film Scan 1. 4K needs a fast GPU and fast storage; 1080p and 1440p suit most phones. No stabilized copy is made for CineForm takes."))
         content.addView(Button(this).apply {
             fun refresh() {
                 text = "Demosaic: ${videoDemosaic().label}"

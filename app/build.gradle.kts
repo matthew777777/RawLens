@@ -312,6 +312,7 @@ android {
             // Isolated CRAW recording/VF cadence takes (CrawViewfinderTakeDeviceTest):
             // installs cannot replace the user's normal camera application.
             if (project.hasProperty("crawCheck")) applicationIdSuffix = ".crawcheck"
+            if (project.hasProperty("cfhdCheck")) applicationIdSuffix = ".cfhdcheck"
             // Isolated MFSR speed bench (MergeMemoryDeviceTest, 8/16-frame bursts headless).
             if (project.hasProperty("mfsrBench")) applicationIdSuffix = ".mfsrbench"
             // Learned demosaic / remosaic test next to the normal app.
@@ -443,7 +444,7 @@ val checkThirdPartyLicenses = tasks.register("checkThirdPartyLicenses") {
     val requiredNative = listOf("rawr (RawrCam)", "RapidRAW", "PhotonCamera", "RawTherapee", "darktable",
         "Halide runtime", "TinyDNG", "miniz", "libjxl", "Highway", "Brotli", "skcms", "libjpeg-turbo",
         "Cinematic RAW Studio (.CRAW) encoder and decoder", "Handheld Multi-Frame Super-Resolution",
-        "colour-demosaicing", "Magic Lantern", "libcamera (Raspberry Pi AGC)")
+        "colour-demosaicing", "Magic Lantern", "libcamera (Raspberry Pi AGC)", "GoPro CineForm SDK")
     val flavorClasspaths = listOf("github", "fdroid").associateWith { flavor ->
         configurations.named("${flavor}ReleaseRuntimeClasspath").flatMap { cfg ->
             cfg.incoming.resolutionResult.rootComponent.map { root ->
