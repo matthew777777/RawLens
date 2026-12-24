@@ -58,6 +58,7 @@ internal object LensProfilesBackup {
                 } else value is String) { "Invalid lens profile value" }
             }
         }
+        VirtualLensStore.checkImport(values.getValue(VirtualLensStore.PREFS_NAME))
         values
     }
 

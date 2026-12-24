@@ -13,7 +13,7 @@ import org.json.JSONObject
  */
 internal class LensListStore(context: Context) {
     private val prefs = context.applicationContext
-        .getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE)
+        .getSharedPreferences(SettingsBackup.STORE_MAIN, Context.MODE_PRIVATE)
 
     fun order(): List<String> = parseOrder(prefs.getString(KEY_ORDER, null))
 

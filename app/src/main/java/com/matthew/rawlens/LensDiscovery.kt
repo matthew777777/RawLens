@@ -570,14 +570,6 @@ fun groupLenses(lenses: List<DiscoveredLens>): List<LensGroup> {
     return groups
 }
 
-/**
- * Android 17 (API 37) packed 14-bit RAW format. This project's compile SDK
- * predates the `ImageFormat.RAW14` constant, so it is addressed by value
- * (44, verified against the android-37 SDK platform). `getOutputSizes`
- * accepts any format int; on older releases it simply reports empty.
- */
-internal const val IMAGE_FORMAT_RAW14 = 44
-
 /** Short capability badges for one route, e.g. `["ISO 50–12800", "Sensor-mode switch"]`. */
 fun capabilityBadges(lens: DiscoveredLens): List<String> = buildList {
     if (lens.isoRange != null) add("ISO ${lens.isoRange}")
