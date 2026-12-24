@@ -17,8 +17,9 @@ with `app/build.gradle.kts`, `app/src/main/cpp/CMakeLists.txt` and
 |---|---|
 | ★ `sr-pipeline/` | MFSR engine: app native library, shaders, and the desktop JVM CLI (Gradle project `:tools:sr-pipeline`). [README](merge/sr-pipeline/README.md); parity envelopes in `PARITY.md`. |
 | ★ `sr-vulkan/src/main/cpp` | MFSR Vulkan sources compiled into the app by path. |
-| ★ `lkr-lite/` | LK-R engine (app `liblkrpipeline.so`) and full-frame Vulkan CLI. Its `src/main/resources/prior` is stripped by the F-Droid recipe. |
-| `lkr-v2/`, `mfsrv2/` | Next LK-R and MFSR engines (research, untracked, owned by their sessions). |
+| ★ `lkr-lite/` | LK-R front end (alignment, tiling, file I/O, JNI) of the app's `liblkrpipeline.so`; its own solver, LK-R Lite, is the desktop reference and the fallback. Its `src/main/resources/prior` is stripped by the F-Droid recipe. |
+| ★ `lkr-v2/` | LK-R Lite v2: the app's LK-R tile solver at 1x and 2x (`app.cmake`) and its CLI `lkrv2_full_run`. [README](merge/lkr-v2/README.md) |
+| `mfsrv2/` | Next MFSR engine (research, untracked, owned by its session). |
 | `hdrplus-burst/`, `hdrplus-parity/` | HDR+ merge on desktop Vulkan and its parity checks. |
 | `hdrplus-oracle/` | Burst Photo's own code, headless, as the reference for the HDR+ port. |
 | `hdrplus-auto/` | Opt-in HDR+ local burst fixture (`HdrPlusLocalBurstTest`). |
@@ -54,7 +55,7 @@ tools/merge/sr-pipeline/run.sh --in BURST_DIR --out OUTPUT_DIR
 |---|---|
 | `wavelet-parity/` | Parity gate for the vendored wavelet `raw_denoise` core (macOS + MoltenVK). |
 | `noise-model-validation/` | Noise model / estimate checks. |
-| `capture-sharpening-parity/`, `build_rtcs_shader.sh` | RawTherapee capture sharpening parity and shader build. |
+| `capture-sharpening-parity/` | RawTherapee capture sharpening parity. |
 
 ## models/ — trained parts
 
@@ -63,7 +64,7 @@ tools/merge/sr-pipeline/run.sh --in BURST_DIR --out OUTPUT_DIR
 | `awb-net/` | Learned white balance; exports `AwbNetWeights.kt`. |
 | `scene-ae/` | Learned scene exposure; exports `SceneExposureWeights.kt`. |
 | `raw-denoise/` | RAW denoiser training and `rawdn` SPIR-V build. |
-| `portrait-models/` | Portrait mode models (feature hidden, kept for the rework). |
+| `portrait-models/` | Portrait mode models (feature removed 2026-12-23, kept for the rewrite). |
 
 ## color/
 
@@ -106,6 +107,7 @@ tools/merge/sr-pipeline/run.sh --in BURST_DIR --out OUTPUT_DIR
 
 | Path | What |
 |---|---|
+| `camera-probe/` | RawLens Probe: separate app that scans and tries hidden camera modes on any phone. [README](device/camera-probe/README.md) |
 | `autofocus-probe/`, `lapis-profile/` | Autofocus and sensor/firmware investigations. |
 
 ## release/
