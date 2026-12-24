@@ -1,0 +1,104 @@
+== SM-S938U1 SM8750 Android 16
+edge_mfsrv2 vk exit 0
+edge_mfsrv2 alignvk exit 0
+edge_mfsrv2 native exit 0
+edge_pure vk exit 0
+edge_pure alignvk exit 0
+edge_pure native exit 0
+motion_mfsrv2 vk exit 0
+motion_mfsrv2 alignvk exit 0
+motion_mfsrv2 native exit 0
+motion_pure vk exit 0
+motion_pure alignvk exit 0
+motion_pure native exit 0
+night_building_033221_mfsrv2 vk exit 0
+night_building_033221_mfsrv2 alignvk exit 0
+night_building_033221_mfsrv2 native exit 0
+night_building_033221_pure vk exit 0
+night_building_033221_pure alignvk exit 0
+night_building_033221_pure native exit 0
+texture_mfsrv2 vk exit 0
+texture_mfsrv2 alignvk exit 0
+texture_mfsrv2 native exit 0
+texture_pure vk exit 0
+texture_pure alignvk exit 0
+texture_pure native exit 0
+wall_buildings_133623_mfsrv2 vk exit 0
+wall_buildings_133623_mfsrv2 alignvk exit 0
+wall_buildings_133623_mfsrv2 native exit 0
+wall_buildings_133623_pure vk exit 0
+wall_buildings_133623_pure alignvk exit 0
+wall_buildings_133623_pure native exit 0
+done
+edge_mfsrv2 vk: gpu ms: cross 0.13 erode 0.63 grey 0.29 guide 0.10 kernel 0.16 merge 2.48 normalize 0.12 reference 0.37 robust 1.40 stats 0.11
+edge_mfsrv2 alignvk: align ms: 173.9 for 7 frames (cpu part 1.3; gpu blur 0.42, ica 1.04, map 0.12, match coarse 1.07, match fine 2.01, pyramid 0.37, residual 0.44, tiles 0.14,)
+edge_pure vk: gpu ms: erode 0.21 grey 0.28 guide 0.11 kernel 0.16 merge 2.36 normalize 0.12 reference 0.30 robust 0.49 stats 0.11
+edge_pure alignvk: align ms: 128.2 for 7 frames (cpu part 0.0; gpu ica 0.55, map 0.11, match coarse 0.56, match fine 1.01, pyramid 0.31, tiles 0.01,)
+motion_mfsrv2 vk: gpu ms: cross 0.13 erode 0.62 grey 0.28 guide 0.10 kernel 0.15 merge 2.34 normalize 0.12 reference 0.44 robust 1.40 stats 0.11
+motion_mfsrv2 alignvk: align ms: 143.6 for 7 frames (cpu part 1.4; gpu blur 0.41, ica 1.03, map 0.12, match coarse 1.03, match fine 2.02, pyramid 0.34, residual 0.41, tiles 0.13,)
+motion_pure vk: gpu ms: erode 0.21 grey 0.28 guide 0.10 kernel 0.16 merge 2.31 normalize 0.12 reference 0.27 robust 0.50 stats 0.11
+motion_pure alignvk: align ms: 114.4 for 7 frames (cpu part 0.0; gpu ica 0.56, map 0.11, match coarse 0.57, match fine 1.02, pyramid 0.31, tiles 0.01,)
+night_building_033221_mfsrv2 vk: gpu ms: cross 0.42 erode 1.83 grey 0.91 guide 0.27 kernel 0.41 merge 9.60 normalize 0.40 reference 1.42 robust 4.91 stats 0.37
+night_building_033221_mfsrv2 alignvk: align ms: 180.1 for 7 frames (cpu part 0.8; gpu blur 1.46, ica 4.47, map 0.42, match coarse 7.18, match fine 10.41, pyramid 0.86, residual 2.00, tiles 0.31,)
+night_building_033221_pure vk: gpu ms: erode 0.61 grey 0.89 guide 0.26 kernel 0.40 merge 8.76 normalize 0.38 reference 1.06 robust 1.65 stats 0.35
+night_building_033221_pure alignvk: align ms: 134.4 for 7 frames (cpu part 0.0; gpu ica 2.33, map 0.37, match coarse 3.74, match fine 5.04, pyramid 0.76, tiles 0.03,)
+texture_mfsrv2 vk: gpu ms: cross 0.12 erode 0.62 grey 0.28 guide 0.10 kernel 0.16 merge 2.29 normalize 0.12 reference 0.37 robust 1.41 stats 0.11
+texture_mfsrv2 alignvk: align ms: 142.3 for 7 frames (cpu part 1.3; gpu blur 0.41, ica 1.04, map 0.12, match coarse 1.09, match fine 2.09, pyramid 0.35, residual 0.42, tiles 0.13,)
+texture_pure vk: gpu ms: erode 0.21 grey 0.28 guide 0.10 kernel 0.16 merge 2.23 normalize 0.13 reference 0.27 robust 0.50 stats 0.11
+texture_pure alignvk: align ms: 140.6 for 7 frames (cpu part 0.0; gpu ica 0.55, map 0.11, match coarse 0.56, match fine 1.02, pyramid 0.31, tiles 0.01,)
+wall_buildings_133623_mfsrv2 vk: gpu ms: cross 0.42 erode 1.83 grey 0.92 guide 0.27 kernel 0.42 merge 8.87 normalize 0.41 reference 1.41 robust 4.91 stats 0.37
+wall_buildings_133623_mfsrv2 alignvk: align ms: 177.2 for 7 frames (cpu part 5.2; gpu blur 1.44, ica 4.01, map 0.42, match coarse 2.27, match fine 7.38, pyramid 0.86, residual 1.34, tiles 0.39,)
+wall_buildings_133623_pure vk: gpu ms: erode 0.61 grey 0.86 guide 0.28 kernel 0.42 merge 9.27 normalize 0.37 reference 1.10 robust 1.65 stats 0.38
+wall_buildings_133623_pure alignvk: align ms: 161.9 for 7 frames (cpu part 0.0; gpu ica 2.10, map 0.37, match coarse 1.34, match fine 3.88, pyramid 0.77, tiles 0.04,)
+== SM-S942U1 SM8850 Android 16
+edge_mfsrv2 vk exit 0
+edge_mfsrv2 alignvk exit 0
+edge_mfsrv2 native exit 0
+edge_pure vk exit 0
+edge_pure alignvk exit 0
+edge_pure native exit 0
+motion_mfsrv2 vk exit 0
+motion_mfsrv2 alignvk exit 0
+motion_mfsrv2 native exit 0
+motion_pure vk exit 0
+motion_pure alignvk exit 0
+motion_pure native exit 0
+night_building_033221_mfsrv2 vk exit 0
+night_building_033221_mfsrv2 alignvk exit 0
+night_building_033221_mfsrv2 native exit 0
+night_building_033221_pure vk exit 0
+night_building_033221_pure alignvk exit 0
+night_building_033221_pure native exit 0
+texture_mfsrv2 vk exit 0
+texture_mfsrv2 alignvk exit 0
+texture_mfsrv2 native exit 0
+texture_pure vk exit 0
+texture_pure alignvk exit 0
+texture_pure native exit 0
+wall_buildings_133623_mfsrv2 vk exit 0
+wall_buildings_133623_mfsrv2 alignvk exit 0
+wall_buildings_133623_mfsrv2 native exit 0
+wall_buildings_133623_pure vk exit 0
+wall_buildings_133623_pure alignvk exit 0
+wall_buildings_133623_pure native exit 0
+done
+edge_mfsrv2 vk: gpu ms: cross 0.19 erode 0.74 grey 0.29 guide 0.14 kernel 0.22 merge 3.27 normalize 0.11 reference 0.54 robust 1.10 stats 0.14
+edge_mfsrv2 alignvk: align ms: 252.7 for 7 frames (cpu part 2.4; gpu blur 0.54, ica 1.27, map 0.12, match coarse 1.38, match fine 2.55, pyramid 0.43, residual 0.51, tiles 0.21,)
+edge_pure vk: gpu ms: erode 0.24 grey 0.27 guide 0.15 kernel 0.21 merge 3.09 normalize 0.11 reference 0.36 robust 0.43 stats 0.15
+edge_pure alignvk: align ms: 203.8 for 7 frames (cpu part 0.0; gpu ica 0.71, map 0.09, match coarse 0.78, match fine 1.28, pyramid 0.38, tiles 0.02,)
+motion_mfsrv2 vk: gpu ms: cross 0.18 erode 0.72 grey 0.27 guide 0.15 kernel 0.21 merge 3.17 normalize 0.11 reference 0.50 robust 1.08 stats 0.15
+motion_mfsrv2 alignvk: align ms: 247.5 for 7 frames (cpu part 3.5; gpu blur 0.55, ica 1.25, map 0.12, match coarse 1.85, match fine 2.52, pyramid 0.40, residual 0.49, tiles 0.20,)
+motion_pure vk: gpu ms: erode 0.25 grey 0.27 guide 0.14 kernel 0.21 merge 2.95 normalize 0.11 reference 0.35 robust 0.40 stats 0.13
+motion_pure alignvk: align ms: 186.2 for 7 frames (cpu part 0.0; gpu ica 0.67, map 0.08, match coarse 0.78, match fine 1.30, pyramid 0.33, tiles 0.02,)
+night_building_033221_mfsrv2 vk: gpu ms: cross 0.58 erode 1.93 grey 0.86 guide 0.39 kernel 0.62 merge 12.02 normalize 0.29 reference 1.61 robust 3.17 stats 0.50
+night_building_033221_mfsrv2 alignvk: align ms: 258.6 for 7 frames (cpu part 0.8; gpu blur 1.91, ica 5.27, map 0.36, match coarse 8.35, match fine 13.66, pyramid 0.93, residual 2.40, tiles 0.42,)
+night_building_033221_pure vk: gpu ms: erode 0.65 grey 0.91 guide 0.40 kernel 0.65 merge 12.06 normalize 0.29 reference 1.34 robust 1.07 stats 0.49
+night_building_033221_pure alignvk: align ms: 207.9 for 7 frames (cpu part 0.0; gpu ica 2.83, map 0.32, match coarse 5.23, match fine 6.90, pyramid 0.82, tiles 0.03,)
+texture_mfsrv2 vk: gpu ms: cross 0.17 erode 0.68 grey 0.26 guide 0.14 kernel 0.20 merge 2.85 normalize 0.11 reference 0.50 robust 1.05 stats 0.14
+texture_mfsrv2 alignvk: align ms: 234.1 for 7 frames (cpu part 2.9; gpu blur 0.54, ica 1.25, map 0.10, match coarse 1.36, match fine 2.52, pyramid 0.40, residual 0.48, tiles 0.20,)
+texture_pure vk: gpu ms: erode 0.25 grey 0.26 guide 0.14 kernel 0.20 merge 2.98 normalize 0.11 reference 0.36 robust 0.42 stats 0.14
+texture_pure alignvk: align ms: 188.1 for 7 frames (cpu part 0.0; gpu ica 0.69, map 0.10, match coarse 0.76, match fine 1.27, pyramid 0.34, tiles 0.02,)
+wall_buildings_133623_mfsrv2 vk: gpu ms: cross 0.57 erode 1.92 grey 0.93 guide 0.41 kernel 0.65 merge 11.96 normalize 0.30 reference 2.07 robust 3.17 stats 0.51
+wall_buildings_133623_mfsrv2 alignvk: align ms: 285.9 for 7 frames (cpu part 25.7; gpu blur 1.92, ica 4.52, map 0.38, match coarse 2.81, match fine 8.98, pyramid 0.93, residual 1.37, tiles 0.54,)
+wall_buildings_133623_pure vk: gpu ms: erode 0.65 grey 0.90 guide 0.38 kernel 0.62 merge 12.56 normalize 0.29 reference 1.18 robust 1.07 stats 0.48
+wall_buildings_133623_pure alignvk: align ms: 195.1 for 7 frames (cpu part 0.1; gpu ica 2.37, map 0.32, match coarse 1.66, match fine 4.72, pyramid 0.83, tiles 0.05,)

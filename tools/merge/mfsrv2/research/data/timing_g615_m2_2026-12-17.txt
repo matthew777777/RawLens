@@ -1,0 +1,45 @@
+== night_c1024_s1
+memory guard: 1291 MiB available, reserve 768 MiB, budget 523 MiB
+load ms: 31.0
+noise fit ms: 1196.0 (spatial 37.5, align 942.8, temporal 62.5), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 989.3
+align ms: 747.9 for 7 frames (cpu part 64.5; gpu blur 56.15, ica 85.85, map 7.25, match coarse 84.45, match fine 273.12, pyramid 16.87, residual 52.35, tiles 3.60,)
+rgb 1024x1024 mean 0.00647 0.00811 0.00337, non-finite 0
+gpu ms: cross 7.89 erode 38.75 grey 18.43 guide 4.99 kernel 7.42 merge 49.39 normalize 3.91 reference 7.23 robust 96.39 stats 6.75
+merge ms: 525.2
+peak memory (VmHWM): 	  236572 kB
+total ms: 4301.9
+exit 0
+== night_c1024_s2
+memory guard: 1341 MiB available, reserve 768 MiB, budget 573 MiB
+load ms: 29.1
+noise fit ms: 1142.4 (spatial 37.4, align 904.1, temporal 62.3), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 974.1
+align ms: 725.1 for 7 frames (cpu part 53.7; gpu blur 54.83, ica 85.33, map 6.39, match coarse 83.84, match fine 270.01, pyramid 16.35, residual 52.39, tiles 3.25,)
+memory guard: memory use past the budget (601 MiB, limit 573 MiB); stopped to keep the phone responsive
+exit 3
+== foliage_c1024_s1
+memory guard: 1339 MiB available, reserve 768 MiB, budget 571 MiB
+load ms: 30.5
+noise fit ms: 1180.8 (spatial 36.7, align 920.0, temporal 45.9), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 967.9
+align ms: 857.5 for 7 frames (cpu part 159.0; gpu blur 57.86, ica 106.88, map 7.91, match coarse 67.52, match fine 277.47, pyramid 17.58, residual 53.80, tiles 7.42,)
+rgb 1024x1024 mean 0.03302 0.07947 0.04485, non-finite 0
+gpu ms: cross 8.58 erode 43.96 grey 18.96 guide 5.78 kernel 8.05 merge 51.96 normalize 4.33 reference 11.18 robust 99.48 stats 7.19
+merge ms: 521.8
+peak memory (VmHWM): 	  236952 kB
+total ms: 4111.2
+exit 0
+== foliage_c1024_s2
+memory guard: buffer 'rgb' of 64 MiB refused
+memory guard: this run needs more memory than the budget (544 MiB, limit 535 MiB); stopped to keep the phone responsive
+memory guard: 1303 MiB available, reserve 768 MiB, budget 535 MiB
+load ms: 30.6
+noise fit ms: 1181.9 (spatial 37.1, align 932.6, temporal 45.4), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 959.7
+align ms: 867.4 for 7 frames (cpu part 163.4; gpu blur 58.32, ica 106.61, map 8.66, match coarse 67.42, match fine 277.83, pyramid 17.53, residual 53.79, tiles 7.37,)
+exit 3
+== foliage_c768_s2 (later run; output 1536x1536)
+noise fit ms: 747.6; noise ms: 1025.2; align ms: 552.3 (cpu 105.1; gpu blur 40.02, ica 67.35, map 4.29, match coarse 38.81, match fine 170.06, pyramid 11.84, residual 27.17, tiles 3.78)
+gpu ms: cross 4.36 erode 18.15 grey 9.12 guide 3.40 kernel 4.37 merge 90.35 normalize 1.79 reference 16.05 robust 55.81 stats 4.00
+merge ms: 535.6; total ms: 3185.1; peak memory 266600 kB

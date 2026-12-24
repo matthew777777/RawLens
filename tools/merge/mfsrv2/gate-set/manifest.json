@@ -1,0 +1,1997 @@
+{
+ "schema": "mfsrv2-gate-set/1",
+ "created": "2026-12-16",
+ "plan": "rawlens-mfsrv2-plan.md rev 2, section 11 + 16 (P1-P6)",
+ "roots": {
+  "data": "~/AndroidStudioProjects/mfsrv2-data",
+  "bursts": "~/Downloads"
+ },
+ "paper_parity": {
+  "kodak": {
+   "source": "https://r0k.us/graphics/kodak/ (Kodak PhotoCD set, kodim01-24)",
+   "note": "paper says 'Kodak (25 images)'; the standard set has 24 (P1)",
+   "files": [
+    {
+     "path": "kodak/kodim01.png",
+     "bytes": 736501,
+     "sha256": "a56e27cbf5f843c048b6af1d6e090760e9c92fadba88b7dee0205918a37523bd"
+    },
+    {
+     "path": "kodak/kodim02.png",
+     "bytes": 617995,
+     "sha256": "4f4b74a79237e311d72cad958237b5f7088d8bce1c82305ebefe1a70e3022dfd"
+    },
+    {
+     "path": "kodak/kodim03.png",
+     "bytes": 502888,
+     "sha256": "e25ca1ff2f0c0cb5fdfd5f9b0a0bb21ac4c3de3c84a67f35b09a85d3306249db"
+    },
+    {
+     "path": "kodak/kodim04.png",
+     "bytes": 637432,
+     "sha256": "e3b946107c5d3441c022f678d0c3caf1e224d81b1604ba840a4f88e562de61aa"
+    },
+    {
+     "path": "kodak/kodim05.png",
+     "bytes": 785610,
+     "sha256": "10349e963c5c813d327852f82c1795fa4148d69fedffc4c589bee458e3ac3d53"
+    },
+    {
+     "path": "kodak/kodim06.png",
+     "bytes": 618959,
+     "sha256": "363510303b715d4cbc384e1ce227e466b613a09e1b71ae985882bf8e7fbd9b18"
+    },
+    {
+     "path": "kodak/kodim07.png",
+     "bytes": 566322,
+     "sha256": "b77d3f006f42414bb242222e0482e750c0fb9e5ee8d4bed2f6f11c5605fe54a4"
+    },
+    {
+     "path": "kodak/kodim08.png",
+     "bytes": 788470,
+     "sha256": "ba23983c76b4832ee0e8af0592664756841a16779acd69f792e268fb6d13d6e7"
+    },
+    {
+     "path": "kodak/kodim09.png",
+     "bytes": 582899,
+     "sha256": "6a4361c2fc194feb4edaa9f9a4a0620fb9943e460ac7fdf037fb0f6dd6607a7d"
+    },
+    {
+     "path": "kodak/kodim10.png",
+     "bytes": 593463,
+     "sha256": "9dfb70f5867c29ff9ed6313683f19b3d867849e40fbc0c4c54a4a89df341cf23"
+    },
+    {
+     "path": "kodak/kodim11.png",
+     "bytes": 621023,
+     "sha256": "7936814b58b5387fce2e4e2488b4ec830dadd95fa9520f358ddb30990b50f2b6"
+    },
+    {
+     "path": "kodak/kodim12.png",
+     "bytes": 531024,
+     "sha256": "d78c37c2f04f23761ed2367dd77e2db584ddd4c3950833fecf89f199a8126980"
+    },
+    {
+     "path": "kodak/kodim13.png",
+     "bytes": 822712,
+     "sha256": "bc34a3ce58dea09dce1704c997171602de90cb34d0c8503a988b77f473d39b08"
+    },
+    {
+     "path": "kodak/kodim14.png",
+     "bytes": 692201,
+     "sha256": "55a94550ff18f3246c4074fd32b77b0c74447c26b6ad274d564d999c0450ba6e"
+    },
+    {
+     "path": "kodak/kodim15.png",
+     "bytes": 612582,
+     "sha256": "7538cbb80cb9103606c48b806eae57d56c885c7f90b9b3be70a41160f9cbb683"
+    },
+    {
+     "path": "kodak/kodim16.png",
+     "bytes": 534247,
+     "sha256": "a89c7268ccd4718ba424a99fc4643c572cf692ca6eae887185ceb4e9f11d2e54"
+    },
+    {
+     "path": "kodak/kodim17.png",
+     "bytes": 602078,
+     "sha256": "37afcc89fbdcb76d9518e04b2fc011027e2f4cd14b3b2f83cefd721641a47c5b"
+    },
+    {
+     "path": "kodak/kodim18.png",
+     "bytes": 780947,
+     "sha256": "1a9258c365988961d87a0598725b609139c303ad48a5aad6c503c3b1a87849aa"
+    },
+    {
+     "path": "kodak/kodim19.png",
+     "bytes": 671476,
+     "sha256": "b7450b264b1b0a411390d8931b112c27905a992520fc90569dc4b920aa32bbdc"
+    },
+    {
+     "path": "kodak/kodim20.png",
+     "bytes": 492462,
+     "sha256": "3b46c71e3b92a563820ba32936be8330c586c41f938efd94be938386aae4328a"
+    },
+    {
+     "path": "kodak/kodim21.png",
+     "bytes": 637051,
+     "sha256": "ac958597c82073f6bb65129c68f72b651db5b9efd82e11547d07350214bc268b"
+    },
+    {
+     "path": "kodak/kodim22.png",
+     "bytes": 701970,
+     "sha256": "1cee58eb1f2d9c7ebb254d208a03c783ce6cf2c4d8c2cf45e235dd23b4ce1b29"
+    },
+    {
+     "path": "kodak/kodim23.png",
+     "bytes": 557596,
+     "sha256": "e3111a2fd4da24af15d6459ef9eacfe54106b38e27b4a21821b75c3f5d2d5baf"
+    },
+    {
+     "path": "kodak/kodim24.png",
+     "bytes": 706397,
+     "sha256": "1071c68372cc5a01435c2c225a5cf7d4bb803846ec08bb6b3d6721b156d7cb96"
+    }
+   ]
+  },
+  "mcmaster": {
+   "source": "https://web.comp.polyu.edu.hk/cslzhang/CDM_Dataset.htm (McM.zip)",
+   "licence": "free for research; cite Zhang, Wu, Buades, Li, JEI 20(2) 023016, 2011",
+   "files": [
+    {
+     "path": "mcmaster/McM/1.tif",
+     "bytes": 753926,
+     "sha256": "bcd4625afae223d5d3f584a06ddfd31efa49b6b5109c8b30da641473b570ad52"
+    },
+    {
+     "path": "mcmaster/McM/2.tif",
+     "bytes": 756958,
+     "sha256": "a10ab6554b87af3ef9b042123345e4ca40201db9a3595ba12de90db91c4768ad"
+    },
+    {
+     "path": "mcmaster/McM/3.tif",
+     "bytes": 753750,
+     "sha256": "28cf21bbce11fc4e6b912430ff37ed3e80b4a514bb103c07b9b7ea2ea1e9ffad"
+    },
+    {
+     "path": "mcmaster/McM/4.tif",
+     "bytes": 748756,
+     "sha256": "65b3e43209617cd2c359c03cae88a214c237cf29a2d874f904c2e9d69f90dd82"
+    },
+    {
+     "path": "mcmaster/McM/5.tif",
+     "bytes": 757032,
+     "sha256": "1e5066dcc3a5ed94d54d3f2976c08a01953b3a29642ddb959def635c0e3ab9f6"
+    },
+    {
+     "path": "mcmaster/McM/6.tif",
+     "bytes": 756426,
+     "sha256": "58ba584574f603fa0e174ce2544afb8e9a3f93f174e05462f2737921eafb1d46"
+    },
+    {
+     "path": "mcmaster/McM/7.tif",
+     "bytes": 756940,
+     "sha256": "df66d86b3e1c33c65084c5607c650de207a062b4f23c8eed331cacb17dd82779"
+    },
+    {
+     "path": "mcmaster/McM/8.tif",
+     "bytes": 757236,
+     "sha256": "fd873cad65ab0680c393dd30f400506aa09cffb90df2e82589dd128ec2e84487"
+    },
+    {
+     "path": "mcmaster/McM/9.tif",
+     "bytes": 756920,
+     "sha256": "8b274e2745ed5249c72f884a190bde06901d88a0f162ec40bb23899e8ef9531a"
+    },
+    {
+     "path": "mcmaster/McM/10.tif",
+     "bytes": 756880,
+     "sha256": "9b9c1d3f31d6771fd02164bb00f96bcfef8cb7159288e6ad5a638e0ca5119ec2"
+    },
+    {
+     "path": "mcmaster/McM/11.tif",
+     "bytes": 756848,
+     "sha256": "933d28336dcf3a60f306de2c1b30ba31e08679ebd0f45e4c34dec12682d456a4"
+    },
+    {
+     "path": "mcmaster/McM/12.tif",
+     "bytes": 757004,
+     "sha256": "802b2fcf6c8f9e1455042ee973966110704b035b24c8fd431babceca56ebdbf2"
+    },
+    {
+     "path": "mcmaster/McM/13.tif",
+     "bytes": 757002,
+     "sha256": "944a604d609aab0e90596fa1e75a6f0ce2040fc01dc37b0a536ff685b25f0991"
+    },
+    {
+     "path": "mcmaster/McM/14.tif",
+     "bytes": 756870,
+     "sha256": "e0825be5f3095ce352cfb90b926e98aa5fddd2618f73910c3b2e23cf2e086860"
+    },
+    {
+     "path": "mcmaster/McM/15.tif",
+     "bytes": 756686,
+     "sha256": "a0f65704a820f0c9431e81a357d1ad0a8998e93f238f2f81827963286dc8cfe7"
+    },
+    {
+     "path": "mcmaster/McM/16.tif",
+     "bytes": 757004,
+     "sha256": "8927c35e1b331ad71479fe5a15624ee06eec7c44e635c3f82d74cc6adffc5602"
+    },
+    {
+     "path": "mcmaster/McM/17.tif",
+     "bytes": 756984,
+     "sha256": "dae258efd7a6fc34717fa423a784771dda5f5bdd20b29874029077e6d54aebe9"
+    },
+    {
+     "path": "mcmaster/McM/18.tif",
+     "bytes": 756920,
+     "sha256": "450fd784e1c042ade47e8efc9be378b85d4ed3efbb3209ee93e5a633a54f24e2"
+    }
+   ]
+  }
+ },
+ "real_bursts": [
+  {
+   "name": "wall_buildings_133623",
+   "category": "wall",
+   "dir": "hdrplus_subset/IMG_20210228_133623",
+   "notes": "facades, windows, sky; 20 frames; known panel/sky-dot cases",
+   "frames": 20,
+   "files": [
+    {
+     "path": "hdrplus_subset/IMG_20210228_133623/IMG_20210228_133623_01.dng",
+     "bytes": 24415172,
+     "sha256": "e32e26a71e8c7c5184918903e645ffe5c72ad24ffa3cce71a5eb5e4f7cea7763"
+    },
+    {
+     "path": "hdrplus_subset/IMG_20210228_133623/IMG_20210228_133623_02.dng",
+     "bytes": 24415172,
+     "sha256": "ab3dcde7094761b00bfa31cbad7c3898fb90ba4627ccbb8b92687b55e08caa0b"
+    },
+    {
+     "path": "hdrplus_subset/IMG_20210228_133623/IMG_20210228_133623_03.dng",
+     "bytes": 24415172,
+     "sha256": "f62fedf62aa94e7ff6f5ebea26c4306418cd7ab424277782ae0e10f44c63e143"
+    },
+    {
+     "path": "hdrplus_subset/IMG_20210228_133623/IMG_20210228_133623_04.dng",
+     "bytes": 24415172,
+     "sha256": "0f8619fe6b2bc40e7f12ecfa76c610e50c945227cee63e6c03639a53a111aa06"
+    },
+    {
+     "path": "hdrplus_subset/IMG_20210228_133623/IMG_20210228_133623_05.dng",
+     "bytes": 24415172,
+     "sha256": "01bbb0062f99c87fc2f7bc81715774676d48277d1a924bd0e3bef3719adcb1f6"
+    },
+    {
+     "path": "hdrplus_subset/IMG_20210228_133623/IMG_20210228_133623_06.dng",
+     "bytes": 24415172,
+     "sha256": "e83e964eb784959e65b47664693f4bb6672801bc47a347eced2b6cde1e56e5c4"
+    },
+    {
+     "path": "hdrplus_subset/IMG_20210228_133623/IMG_20210228_133623_07.dng",
+     "bytes": 24415172,
+     "sha256": "c6dc6c44a5e113ba7d892602aaada72f2a70900795359e6729d37c6955137ddf"
+    },
+    {
+     "path": "hdrplus_subset/IMG_20210228_133623/IMG_20210228_133623_08.dng",
+     "bytes": 24415172,
+     "sha256": "e056543a5cf9efda6dd05f508e8d465562b247b3c9936068a051d703c79a2c10"
+    },
+    {
+     "path": "hdrplus_subset/IMG_20210228_133623/IMG_20210228_133623_09.dng",
+     "bytes": 24415172,
+     "sha256": "3693ba78ea98ee7a17416b8dd535b173ed01645725b66e386d4e52967a306e96"
+    },
+    {
+     "path": "hdrplus_subset/IMG_20210228_133623/IMG_20210228_133623_10.dng",
+     "bytes": 24415172,
+     "sha256": "7e3002faf07d3b6765882a9325f653a80ebf982da82c5bdbc706669650f0522e"
+    },
+    {
+     "path": "hdrplus_subset/IMG_20210228_133623/IMG_20210228_133623_11.dng",
+     "bytes": 24415172,
+     "sha256": "3d299ae1c0d805f2ce69bb5dba38e238cd37b3a99b9c954b6bc5e1c1f52431e2"
+    },
+    {
+     "path": "hdrplus_subset/IMG_20210228_133623/IMG_20210228_133623_12.dng",
+     "bytes": 24415172,
+     "sha256": "477afbc1fa5dd44545ae676cc6983d0c7d6cecfc1a9927bc97240314a300f084"
+    },
+    {
+     "path": "hdrplus_subset/IMG_20210228_133623/IMG_20210228_133623_13.dng",
+     "bytes": 24415172,
+     "sha256": "670b5a5da01e220a5901013637e30d10f952ff889d96b0bf24d6edec276396a9"
+    },
+    {
+     "path": "hdrplus_subset/IMG_20210228_133623/IMG_20210228_133623_14.dng",
+     "bytes": 24415172,
+     "sha256": "ac06e1cf271c94afbe5f544a513bf0b621bdf5c700e22c380f01818a0131fd01"
+    },
+    {
+     "path": "hdrplus_subset/IMG_20210228_133623/IMG_20210228_133623_15.dng",
+     "bytes": 24415172,
+     "sha256": "8560f7fecd57e7e32f1e000edc3a59d8653f11f79711336a9e01dabdae349c4a"
+    },
+    {
+     "path": "hdrplus_subset/IMG_20210228_133623/IMG_20210228_133623_16.dng",
+     "bytes": 24415172,
+     "sha256": "1f219c034569f6f1bf34aff41550643524e048685b37569dc6ba756e6f3b78a3"
+    },
+    {
+     "path": "hdrplus_subset/IMG_20210228_133623/IMG_20210228_133623_17.dng",
+     "bytes": 24415172,
+     "sha256": "4e3d1e33bb68c9ed441168e9b8813f41bcd11bad5d28667394e8f2b1e31b2c97"
+    },
+    {
+     "path": "hdrplus_subset/IMG_20210228_133623/IMG_20210228_133623_18.dng",
+     "bytes": 24415172,
+     "sha256": "6066e9104edec4e16b483d93be7c75148e4721d37c76828882c572baa4dc0a49"
+    },
+    {
+     "path": "hdrplus_subset/IMG_20210228_133623/IMG_20210228_133623_19.dng",
+     "bytes": 24415172,
+     "sha256": "7cf855931110ca3a281498aae49a86a072d7efc81a0ff47ce2163dc7308b20e5"
+    },
+    {
+     "path": "hdrplus_subset/IMG_20210228_133623/IMG_20210228_133623_20.dng",
+     "bytes": 24415172,
+     "sha256": "06a59ed0a1f3175f66f29dbe6436db7b338ea8a95c07262911190d30f7c762e5"
+    }
+   ]
+  },
+  {
+   "name": "street_samsung",
+   "category": "wall",
+   "dir": "hdrplus_subset/Samsung",
+   "notes": "street, building, parked car, foliage; 14 frames",
+   "frames": 14,
+   "files": [
+    {
+     "path": "hdrplus_subset/Samsung/im_00.dng",
+     "bytes": 24411580,
+     "sha256": "3d1607f88ca2524be414113b4836c16a25c9d8ae52c7326809b8fd3db4eac01e"
+    },
+    {
+     "path": "hdrplus_subset/Samsung/im_01.dng",
+     "bytes": 24411580,
+     "sha256": "1cff61ad111051e9d5e4e92e933ff5335d7395b8ca10ffee65970278d197543e"
+    },
+    {
+     "path": "hdrplus_subset/Samsung/im_02.dng",
+     "bytes": 24411580,
+     "sha256": "86ae512293e7781830f3c0535d4b2056d14f1f783a7b89634bc97ba70d730e99"
+    },
+    {
+     "path": "hdrplus_subset/Samsung/im_03.dng",
+     "bytes": 24411580,
+     "sha256": "811d2150a53aa3d82f0dc90e760d322edcaf2af99c21db874368da2b9d51163b"
+    },
+    {
+     "path": "hdrplus_subset/Samsung/im_04.dng",
+     "bytes": 24411580,
+     "sha256": "32bd7d103f70b20b869aa4cb0032320573872cfc313858cec196f9ff597c8842"
+    },
+    {
+     "path": "hdrplus_subset/Samsung/im_05.dng",
+     "bytes": 24411580,
+     "sha256": "497f75a1da791a41f6d94e67bce98d8da2371ec165858eb1aea6220de1fd1bbc"
+    },
+    {
+     "path": "hdrplus_subset/Samsung/im_06.dng",
+     "bytes": 24411580,
+     "sha256": "43162e36ab94842c1bae72037c7714a1f5245ccd04b79a9e23307e5a7bed2b4f"
+    },
+    {
+     "path": "hdrplus_subset/Samsung/im_07.dng",
+     "bytes": 24411580,
+     "sha256": "d430ee4c53835295434f56479c88d795cebffa7354129f1032f7988ebd2160d7"
+    },
+    {
+     "path": "hdrplus_subset/Samsung/im_08.dng",
+     "bytes": 24411580,
+     "sha256": "5c061669893f3f816be2001c5c29e96ae550340f501d8e392702225751153a2c"
+    },
+    {
+     "path": "hdrplus_subset/Samsung/im_09.dng",
+     "bytes": 24411580,
+     "sha256": "577a377024c464c8e9afa84e7d6bb2089d08b0595428875e3a91abfdbde0a2c9"
+    },
+    {
+     "path": "hdrplus_subset/Samsung/im_10.dng",
+     "bytes": 24411580,
+     "sha256": "8001105a745f6d7d4dab08a0fbd6e03f3a142092a0db9b3ba40bdd5299356fa0"
+    },
+    {
+     "path": "hdrplus_subset/Samsung/im_11.dng",
+     "bytes": 24411580,
+     "sha256": "61320c0fe3b0a898d8cea0284466a15f07c47b78b78d66b0ae116a6faeaab9d3"
+    },
+    {
+     "path": "hdrplus_subset/Samsung/im_12.dng",
+     "bytes": 24411580,
+     "sha256": "e7aa524f77b62e8e5ff6189f1800fd9105db582cc5120e9289471e9bdebd3a4a"
+    },
+    {
+     "path": "hdrplus_subset/Samsung/im_13.dng",
+     "bytes": 24411580,
+     "sha256": "eda56142525fb7295b2a5b0964ebacac9b3265485d4e3bef94f6dbcceb079e26"
+    }
+   ]
+  },
+  {
+   "name": "skyline_0543",
+   "category": "edges",
+   "dir": "hdrplus_subset/0543_20150918_185854_904",
+   "notes": "sunset skyline edges, dark foreground; 8 frames",
+   "frames": 8,
+   "files": [
+    {
+     "path": "hdrplus_subset/0543_20150918_185854_904/payload_N000.dng",
+     "bytes": 24410894,
+     "sha256": "c82b6a0b23685e576772fc3c686323fbc02d8ea290ed47baebd4648dbadaefef"
+    },
+    {
+     "path": "hdrplus_subset/0543_20150918_185854_904/payload_N001.dng",
+     "bytes": 24410894,
+     "sha256": "b361555b44c1f5e1d65b1c17ebfe9273a065b8cb4e6df81d8295c9594f6b4794"
+    },
+    {
+     "path": "hdrplus_subset/0543_20150918_185854_904/payload_N002.dng",
+     "bytes": 24410894,
+     "sha256": "35c18798a40cbbbe9ae9fe5a7aaf9efcb9f6a27cd62b8a383098f3443b6380f4"
+    },
+    {
+     "path": "hdrplus_subset/0543_20150918_185854_904/payload_N003.dng",
+     "bytes": 24410894,
+     "sha256": "8c5020cd17209fb654443a10e65161c019d38f1f81fef79a3fce4389eb3a6562"
+    },
+    {
+     "path": "hdrplus_subset/0543_20150918_185854_904/payload_N004.dng",
+     "bytes": 24410894,
+     "sha256": "2110563120ae607d792fdf95f3ee03b53c5da7a4c31766452c5d6fa0e2ed98ef"
+    },
+    {
+     "path": "hdrplus_subset/0543_20150918_185854_904/payload_N005.dng",
+     "bytes": 24410894,
+     "sha256": "6e646d846b717dc96f4c5a6b8033b10d67fefa09bb06136a17c1c40ae71aa92c"
+    },
+    {
+     "path": "hdrplus_subset/0543_20150918_185854_904/payload_N006.dng",
+     "bytes": 24410894,
+     "sha256": "12ab4c3aca18b705515ce41337855f3c7110e052507dc579993a9f302b1c5f82"
+    },
+    {
+     "path": "hdrplus_subset/0543_20150918_185854_904/payload_N007.dng",
+     "bytes": 24410894,
+     "sha256": "74b214ee875f75d036c2e4c2ea2f6adcf6bbb8ac55769042d3b65f7e338a3d50"
+    }
+   ]
+  },
+  {
+   "name": "road_rock_184641",
+   "category": "edges",
+   "dir": "My/Bursts/IMG_20260919_184641_979",
+   "notes": "road, rock face, guard rail (rotated)",
+   "frames": 16,
+   "files": [
+    {
+     "path": "My/Bursts/IMG_20260919_184641_979/IMG_20260919_184641_979_F00.dng",
+     "bytes": 24976432,
+     "sha256": "7636720bf07b8d3ab0118e6512046eb5e6a52a2a8f74eaef9681407c3e918cde"
+    },
+    {
+     "path": "My/Bursts/IMG_20260919_184641_979/IMG_20260919_184641_979_F01.dng",
+     "bytes": 24976432,
+     "sha256": "fc417e4171c54651a1c80ad813b5d267cee67f55202afd304d8a98f365365747"
+    },
+    {
+     "path": "My/Bursts/IMG_20260919_184641_979/IMG_20260919_184641_979_F02.dng",
+     "bytes": 24976432,
+     "sha256": "1dfce5cbf8a71c9fd178ce91960dcc8d6e61902c333f8a4d67c9865e01e1ac80"
+    },
+    {
+     "path": "My/Bursts/IMG_20260919_184641_979/IMG_20260919_184641_979_F03.dng",
+     "bytes": 24976432,
+     "sha256": "155101b2067f151ec056eef7c60c5e51fba8696dd5279ae98521209e5b5478f4"
+    },
+    {
+     "path": "My/Bursts/IMG_20260919_184641_979/IMG_20260919_184641_979_F04.dng",
+     "bytes": 24976432,
+     "sha256": "5a7b9d74868cfeb47bbf806d2b20b7334e462d64387e6cf9a4b32e58a316bb70"
+    },
+    {
+     "path": "My/Bursts/IMG_20260919_184641_979/IMG_20260919_184641_979_F05.dng",
+     "bytes": 24976432,
+     "sha256": "117a5525eaa26414702a6710ead29f5a3303d3927382fd9e10fc18b19cac08d1"
+    },
+    {
+     "path": "My/Bursts/IMG_20260919_184641_979/IMG_20260919_184641_979_F06.dng",
+     "bytes": 24976432,
+     "sha256": "cddf6ccf13129575441f27747b12c112742729c5986fa098a63bede3bd65bd58"
+    },
+    {
+     "path": "My/Bursts/IMG_20260919_184641_979/IMG_20260919_184641_979_F07.dng",
+     "bytes": 24976432,
+     "sha256": "26d61427838d7158c484cd49acfabddafe3bb983354bd7809c8435fd43e5df34"
+    },
+    {
+     "path": "My/Bursts/IMG_20260919_184641_979/IMG_20260919_184641_979_F08.dng",
+     "bytes": 24976432,
+     "sha256": "1b5605c0d71e4edd1fc2c1e9d0c823f8dd5c53318b58c4b3fba2adcca4959041"
+    },
+    {
+     "path": "My/Bursts/IMG_20260919_184641_979/IMG_20260919_184641_979_F09.dng",
+     "bytes": 24976432,
+     "sha256": "d8ee7b4d99f66177f29795ae87d8082bf54c0cc8c403fa8a54e8787843825247"
+    },
+    {
+     "path": "My/Bursts/IMG_20260919_184641_979/IMG_20260919_184641_979_F10.dng",
+     "bytes": 24976432,
+     "sha256": "ca31c36662d6f20094f91143fe8c283684563fb0d424d931a5dc768c2ed0781b"
+    },
+    {
+     "path": "My/Bursts/IMG_20260919_184641_979/IMG_20260919_184641_979_F11.dng",
+     "bytes": 24976432,
+     "sha256": "2d78125e93e9613abd48ada4120cc733492a43ab658acf5a259b1c6f25239b10"
+    },
+    {
+     "path": "My/Bursts/IMG_20260919_184641_979/IMG_20260919_184641_979_F12.dng",
+     "bytes": 24976432,
+     "sha256": "f195c9d832740e20f4365ad88f9e52f1fceedd3bdadda50228c22e33ee32aeb9"
+    },
+    {
+     "path": "My/Bursts/IMG_20260919_184641_979/IMG_20260919_184641_979_F13.dng",
+     "bytes": 24976432,
+     "sha256": "165292abb6ebacc1ba466573a7d11f6b86ccbca29bfa316b27db9737879dd461"
+    },
+    {
+     "path": "My/Bursts/IMG_20260919_184641_979/IMG_20260919_184641_979_F14.dng",
+     "bytes": 24976432,
+     "sha256": "96356c21d220093115347be2b02d16099fb004b700cd0339c314ed8ce0e1929d"
+    },
+    {
+     "path": "My/Bursts/IMG_20260919_184641_979/IMG_20260919_184641_979_F15.dng",
+     "bytes": 24976432,
+     "sha256": "4621bbcf772836714f62bb3fbcd6497e96aabaf29df01283dc8d3f18305d3ef4"
+    }
+   ]
+  },
+  {
+   "name": "foliage_field_153213",
+   "category": "foliage",
+   "dir": "My/Bursts/IMG_20261112_153213_172",
+   "notes": "grass/bush field, sky",
+   "frames": 16,
+   "files": [
+    {
+     "path": "My/Bursts/IMG_20261112_153213_172/IMG_20261112_153213_172_F00.dng",
+     "bytes": 24977582,
+     "sha256": "3600765f9ea8d841ccb162dee349d6a79e499d9abc16c43795ef74e94ad03ce9"
+    },
+    {
+     "path": "My/Bursts/IMG_20261112_153213_172/IMG_20261112_153213_172_F01.dng",
+     "bytes": 24977582,
+     "sha256": "4844d0acbe769b4d3b8b96f9989c49296cdd16c911aad40f969e8cd9d409e5e4"
+    },
+    {
+     "path": "My/Bursts/IMG_20261112_153213_172/IMG_20261112_153213_172_F02.dng",
+     "bytes": 24977582,
+     "sha256": "0df06441fea659fba9671d627da346c82893bab92f241802e49fdb84618b958c"
+    },
+    {
+     "path": "My/Bursts/IMG_20261112_153213_172/IMG_20261112_153213_172_F03.dng",
+     "bytes": 24977582,
+     "sha256": "d6bab16a92b110dbdbe720a3a495a89c2411bf7b1b9e1cacaeb9acadfb4b9495"
+    },
+    {
+     "path": "My/Bursts/IMG_20261112_153213_172/IMG_20261112_153213_172_F04.dng",
+     "bytes": 24977582,
+     "sha256": "200071f862dbd930867263e1d8a3a42081360e41a377707ab430c8a5e680a1a0"
+    },
+    {
+     "path": "My/Bursts/IMG_20261112_153213_172/IMG_20261112_153213_172_F05.dng",
+     "bytes": 24977582,
+     "sha256": "e617963fd5bdf79e38e2662a2624ecd1950da33275ea8dc79952f406c3d06ad6"
+    },
+    {
+     "path": "My/Bursts/IMG_20261112_153213_172/IMG_20261112_153213_172_F06.dng",
+     "bytes": 24977582,
+     "sha256": "71b371611efc9a10f237388388ab2d74f3953967bd473d24091470d8a8d2689d"
+    },
+    {
+     "path": "My/Bursts/IMG_20261112_153213_172/IMG_20261112_153213_172_F07.dng",
+     "bytes": 24977582,
+     "sha256": "c7fa8c6dd40ddbe14f80e34dee7d00e447e49968cf884f4a108a124bed8004a9"
+    },
+    {
+     "path": "My/Bursts/IMG_20261112_153213_172/IMG_20261112_153213_172_F08.dng",
+     "bytes": 24977582,
+     "sha256": "25bd1b02363dacd1070e12af38284a963c4abbd8514e79716bf4a7e0357b5df3"
+    },
+    {
+     "path": "My/Bursts/IMG_20261112_153213_172/IMG_20261112_153213_172_F09.dng",
+     "bytes": 24977582,
+     "sha256": "06e2575006c5a2dfefd3fdcc4cac2ca1a5835de714eae16d2f118f0f05711b11"
+    },
+    {
+     "path": "My/Bursts/IMG_20261112_153213_172/IMG_20261112_153213_172_F10.dng",
+     "bytes": 24977582,
+     "sha256": "4485767e8a6d2385342f24f47cc956b97f83812e765cb35ff1b8255a5ad4bf80"
+    },
+    {
+     "path": "My/Bursts/IMG_20261112_153213_172/IMG_20261112_153213_172_F11.dng",
+     "bytes": 24977582,
+     "sha256": "56f1c517a3beec163072a0b91c5ce6236bc0f6a8bb259df6d6e24a3bf988a0c9"
+    },
+    {
+     "path": "My/Bursts/IMG_20261112_153213_172/IMG_20261112_153213_172_F12.dng",
+     "bytes": 24977582,
+     "sha256": "67ccfb0e4787b0283bfa3af9ddc862796ef8b679c05f71d426f96d8e9a4cc2d7"
+    },
+    {
+     "path": "My/Bursts/IMG_20261112_153213_172/IMG_20261112_153213_172_F13.dng",
+     "bytes": 24977582,
+     "sha256": "83e52c1a9df75d3a88d1fb55d78ec64c5e03c54c3c631784e201adedc2f8bb22"
+    },
+    {
+     "path": "My/Bursts/IMG_20261112_153213_172/IMG_20261112_153213_172_F14.dng",
+     "bytes": 24977582,
+     "sha256": "94e88a869c55aa58c43d245903dd3789b457eb1f1272355171db4ff8dd264179"
+    },
+    {
+     "path": "My/Bursts/IMG_20261112_153213_172/IMG_20261112_153213_172_F15.dng",
+     "bytes": 24977582,
+     "sha256": "26c491e7d081fb610c32c8801999080f398dabb425ab83e6c890c7af2bbc7833"
+    }
+   ]
+  },
+  {
+   "name": "foliage_hedge_125318",
+   "category": "foliage",
+   "dir": "My/Bursts/IMG_20261112_125318_179",
+   "notes": "hedge, palm, clouds (rotated)",
+   "frames": 16,
+   "files": [
+    {
+     "path": "My/Bursts/IMG_20261112_125318_179/IMG_20261112_125318_179_BURST_000000.dng",
+     "bytes": 16679072,
+     "sha256": "3bb289dae2df20648b9481dfc615579e3e6ce8a6acf6bb647258deccd42669f0"
+    },
+    {
+     "path": "My/Bursts/IMG_20261112_125318_179/IMG_20261112_125318_179_BURST_000001.dng",
+     "bytes": 16679072,
+     "sha256": "3a5c9922aab1dd53db012c4fe54ca2996fbed5943ad26acff4f2ac454f1ee0fe"
+    },
+    {
+     "path": "My/Bursts/IMG_20261112_125318_179/IMG_20261112_125318_179_BURST_000002.dng",
+     "bytes": 16679072,
+     "sha256": "4f7c30098555f22e472c5bbe442402c3c99eaf6cb4807c3ee5889ed0d077edbb"
+    },
+    {
+     "path": "My/Bursts/IMG_20261112_125318_179/IMG_20261112_125318_179_BURST_000003.dng",
+     "bytes": 16679072,
+     "sha256": "145074db0e66a8f918ee374dca1b0a5a0ae30a37b1cb3c929978cdb2849a3b11"
+    },
+    {
+     "path": "My/Bursts/IMG_20261112_125318_179/IMG_20261112_125318_179_BURST_000004.dng",
+     "bytes": 16679072,
+     "sha256": "3b857bc77a4f000cda8413fef475f01c6251b122613c209f06fbc6da8e1cb1d9"
+    },
+    {
+     "path": "My/Bursts/IMG_20261112_125318_179/IMG_20261112_125318_179_BURST_000005.dng",
+     "bytes": 16679072,
+     "sha256": "2e2b041654ea3b1aca4ee4e142371310559fa2cc1a45098251fa781632660c11"
+    },
+    {
+     "path": "My/Bursts/IMG_20261112_125318_179/IMG_20261112_125318_179_BURST_000006.dng",
+     "bytes": 16679072,
+     "sha256": "0356de232ad699cc2f5775d634006cc9d0bb26164c8d02a24b8c22b5b903302d"
+    },
+    {
+     "path": "My/Bursts/IMG_20261112_125318_179/IMG_20261112_125318_179_BURST_000007.dng",
+     "bytes": 16679072,
+     "sha256": "22dc0a9ef0ba003451193eaf1e2f2e6284fdab32f87e49c37c60fa6681d9d72a"
+    },
+    {
+     "path": "My/Bursts/IMG_20261112_125318_179/IMG_20261112_125318_179_BURST_000008.dng",
+     "bytes": 16679072,
+     "sha256": "a44d49e07baf2254bf6238bc5ee679af6120cd8f0b20601aa49d6915485abf2f"
+    },
+    {
+     "path": "My/Bursts/IMG_20261112_125318_179/IMG_20261112_125318_179_BURST_000009.dng",
+     "bytes": 16679072,
+     "sha256": "05a1a4050819c001d590271599056a859ea3f87ca09c5201450560b1abf371bd"
+    },
+    {
+     "path": "My/Bursts/IMG_20261112_125318_179/IMG_20261112_125318_179_BURST_000010.dng",
+     "bytes": 16679072,
+     "sha256": "7362ca357ef4cfac668e0ed18dacc0307287c2d11d0ff017aae982f56c580890"
+    },
+    {
+     "path": "My/Bursts/IMG_20261112_125318_179/IMG_20261112_125318_179_BURST_000011.dng",
+     "bytes": 16679072,
+     "sha256": "8dd3d7ccc14c8664c901fb46cd7c7fb4b5b0c7aadb6be7ea8236a82dcf304fd0"
+    },
+    {
+     "path": "My/Bursts/IMG_20261112_125318_179/IMG_20261112_125318_179_BURST_000012.dng",
+     "bytes": 16679072,
+     "sha256": "4778defe95f189c6056cadd3950feb127c9a1acd0b49d3112247fff094d6964d"
+    },
+    {
+     "path": "My/Bursts/IMG_20261112_125318_179/IMG_20261112_125318_179_BURST_000013.dng",
+     "bytes": 16679072,
+     "sha256": "a72171d2ca6363279bece1f2b08b9e57d80192a1a214d7a7e7678ea76a171e2d"
+    },
+    {
+     "path": "My/Bursts/IMG_20261112_125318_179/IMG_20261112_125318_179_BURST_000014.dng",
+     "bytes": 16679072,
+     "sha256": "f496b9e63e6f59404213080e47d84043b5cd8cac6a89469106ad31fe73440848"
+    },
+    {
+     "path": "My/Bursts/IMG_20261112_125318_179/IMG_20261112_125318_179_BURST_000015.dng",
+     "bytes": 16679072,
+     "sha256": "3e4e8e7b416b4c262b12897271b9a4d7f02c75cc21d85cfe8b63b998e0c132eb"
+    }
+   ]
+  },
+  {
+   "name": "tree_coast_5a9e",
+   "category": "foliage",
+   "dir": "hdrplus_subset/5a9e_20150328_160520_398",
+   "notes": "tree silhouette, sea, person far",
+   "frames": 10,
+   "files": [
+    {
+     "path": "hdrplus_subset/5a9e_20150328_160520_398/payload_N000.dng",
+     "bytes": 16184616,
+     "sha256": "913a70c776e99861934386b1074ebed9168b9a520feb1c00e6072f3f2394e374"
+    },
+    {
+     "path": "hdrplus_subset/5a9e_20150328_160520_398/payload_N001.dng",
+     "bytes": 16184616,
+     "sha256": "345979bf319394d0c96fce308d25ecdb23f3ae10e214893dfde264e9a14cfca7"
+    },
+    {
+     "path": "hdrplus_subset/5a9e_20150328_160520_398/payload_N002.dng",
+     "bytes": 16184616,
+     "sha256": "7a8a92e73b16177f97ca2801b41f78e29a31c8c0aeec15c699a2cc2da6883aa9"
+    },
+    {
+     "path": "hdrplus_subset/5a9e_20150328_160520_398/payload_N003.dng",
+     "bytes": 16184616,
+     "sha256": "c03edbdf31a20a23b48ece712635c6c0857ffb1d7ce15371f3f5c0499dde2404"
+    },
+    {
+     "path": "hdrplus_subset/5a9e_20150328_160520_398/payload_N004.dng",
+     "bytes": 16184616,
+     "sha256": "9b2afa3c440085b97abd70669d501bb290fa48bb4839f9cb1ed758e5b5df7058"
+    },
+    {
+     "path": "hdrplus_subset/5a9e_20150328_160520_398/payload_N005.dng",
+     "bytes": 16184616,
+     "sha256": "4b813d34bbcbf3f9bef176256328bd8f5e7e27c26918ff64cc10ff87cb3478c9"
+    },
+    {
+     "path": "hdrplus_subset/5a9e_20150328_160520_398/payload_N006.dng",
+     "bytes": 16184616,
+     "sha256": "e9f7fd2f8c6d4f048e263d0514f73d7baf9c1226bff9a1905dac1866e0eea1c3"
+    },
+    {
+     "path": "hdrplus_subset/5a9e_20150328_160520_398/payload_N007.dng",
+     "bytes": 16184616,
+     "sha256": "2b8e0180f0cdc3671ac2d494ce7480246e445608a813eddb12590d1e4f5d5747"
+    },
+    {
+     "path": "hdrplus_subset/5a9e_20150328_160520_398/payload_N008.dng",
+     "bytes": 16184616,
+     "sha256": "1d2b0f2fdaa40b601b8136c220fe37a7812da064c617b3d0993a6a9b4c04bdee"
+    },
+    {
+     "path": "hdrplus_subset/5a9e_20150328_160520_398/payload_N009.dng",
+     "bytes": 16184616,
+     "sha256": "208ecec46b84e2dab53d401ce9d67102e9ea371fabd9c721974cec2f4d09c7cf"
+    }
+   ]
+  },
+  {
+   "name": "water_rocks_141353",
+   "category": "water",
+   "dir": "My/Bursts/IMG_20260917_141353_404",
+   "notes": "sea surface + rocks",
+   "frames": 16,
+   "files": [
+    {
+     "path": "My/Bursts/IMG_20260917_141353_404/IMG_20260917_141353_404_F00.dng",
+     "bytes": 24976432,
+     "sha256": "0acf8ec98dcce29a46ef4bb722a8ae87f6f8913da66fab8c3a95f212b81d7d0a"
+    },
+    {
+     "path": "My/Bursts/IMG_20260917_141353_404/IMG_20260917_141353_404_F01.dng",
+     "bytes": 24976432,
+     "sha256": "e320784cdd357954fd4c932f147a6599b4339f88689da54640d2141dcee5efa7"
+    },
+    {
+     "path": "My/Bursts/IMG_20260917_141353_404/IMG_20260917_141353_404_F02.dng",
+     "bytes": 24976432,
+     "sha256": "38a257d6f3dce657975d92712da3a628812e6537cb10028c09cd4fe466137929"
+    },
+    {
+     "path": "My/Bursts/IMG_20260917_141353_404/IMG_20260917_141353_404_F03.dng",
+     "bytes": 24976432,
+     "sha256": "4470eaf434e3df958c18be24a331f785268d32651b7535a764708fc6991f4476"
+    },
+    {
+     "path": "My/Bursts/IMG_20260917_141353_404/IMG_20260917_141353_404_F04.dng",
+     "bytes": 24976432,
+     "sha256": "0faf7cdbb6ed5e753938f9180d09399d8d7e58457efe98d6f30aabe1bdbc829d"
+    },
+    {
+     "path": "My/Bursts/IMG_20260917_141353_404/IMG_20260917_141353_404_F05.dng",
+     "bytes": 24976432,
+     "sha256": "ed6d17523b0b1a7dba2cbd316351aa8101bc923a2fd60b3db3bf65f1624cf39b"
+    },
+    {
+     "path": "My/Bursts/IMG_20260917_141353_404/IMG_20260917_141353_404_F06.dng",
+     "bytes": 24976432,
+     "sha256": "364e15a087daa9d113ba1702734eed3126074c5a4c6c5d99abbe60c6ebea742b"
+    },
+    {
+     "path": "My/Bursts/IMG_20260917_141353_404/IMG_20260917_141353_404_F07.dng",
+     "bytes": 24976432,
+     "sha256": "cca00a1b3c4d0f29d49c1953b1d8717ee68301fc50d30aad0b7e6533a4b062fd"
+    },
+    {
+     "path": "My/Bursts/IMG_20260917_141353_404/IMG_20260917_141353_404_F08.dng",
+     "bytes": 24976432,
+     "sha256": "5f1e1cc4f8486441865c991f779ec9262ec558eceeeab20c355a66bef6c393a2"
+    },
+    {
+     "path": "My/Bursts/IMG_20260917_141353_404/IMG_20260917_141353_404_F09.dng",
+     "bytes": 24976432,
+     "sha256": "46291c42a00fce2c1c5cd9fba7c052f768998cbe1238edda53257b73e3d75739"
+    },
+    {
+     "path": "My/Bursts/IMG_20260917_141353_404/IMG_20260917_141353_404_F10.dng",
+     "bytes": 24976432,
+     "sha256": "89cfcf081114ae7ca74c90c691c6551687456ec2f5c5197179d32994a0fe3131"
+    },
+    {
+     "path": "My/Bursts/IMG_20260917_141353_404/IMG_20260917_141353_404_F11.dng",
+     "bytes": 24976432,
+     "sha256": "d00aa6f8b24018417b34c03bb092b94c0b46c211ed1b6233da6c05e0b5e9b02a"
+    },
+    {
+     "path": "My/Bursts/IMG_20260917_141353_404/IMG_20260917_141353_404_F12.dng",
+     "bytes": 24976432,
+     "sha256": "932b19ab21a44eac2362e93b14fed3682344f4da9540ae70285a289071b9b597"
+    },
+    {
+     "path": "My/Bursts/IMG_20260917_141353_404/IMG_20260917_141353_404_F13.dng",
+     "bytes": 24976432,
+     "sha256": "69d5c2a765f1b2c0b9c24b90d37f5a9953fd0ecaa9dd2158f5ab59742221d94b"
+    },
+    {
+     "path": "My/Bursts/IMG_20260917_141353_404/IMG_20260917_141353_404_F14.dng",
+     "bytes": 24976432,
+     "sha256": "c27b117fbd2fbfa0fb5b25ac47d4432a3826cafbff4d56d4971072906b1e853e"
+    },
+    {
+     "path": "My/Bursts/IMG_20260917_141353_404/IMG_20260917_141353_404_F15.dng",
+     "bytes": 24976432,
+     "sha256": "46fa5e869120a2773266264513805844bc50afaa41dffb310855968e6347f32a"
+    }
+   ]
+  },
+  {
+   "name": "water_rocks_155201",
+   "category": "water",
+   "dir": "My/IMG_20261011_155201_466",
+   "notes": "waves on rocks, overcast; 12 frames",
+   "frames": 12,
+   "files": [
+    {
+     "path": "My/IMG_20261011_155201_466/IMG_20261011_155201_466_F00.dng",
+     "bytes": 24976244,
+     "sha256": "bd28d2c7a66dbc52bf7c32bba73704857ef3dc38271a441dd638bbae720799ae"
+    },
+    {
+     "path": "My/IMG_20261011_155201_466/IMG_20261011_155201_466_F01.dng",
+     "bytes": 24976244,
+     "sha256": "cf1f2ed121a8cb6f43ae3c3e1026691cfe33b4b1edafca2f37f77177469a77b8"
+    },
+    {
+     "path": "My/IMG_20261011_155201_466/IMG_20261011_155201_466_F02.dng",
+     "bytes": 24976244,
+     "sha256": "499156cad043400c362498f0c3662aca2ad3cee93c0aab431ba452f0eaa8de9c"
+    },
+    {
+     "path": "My/IMG_20261011_155201_466/IMG_20261011_155201_466_F03.dng",
+     "bytes": 24976244,
+     "sha256": "1fe24a10763156de0eb161def118f7e0fdbfc7aec2e05886cba089c68a1e137c"
+    },
+    {
+     "path": "My/IMG_20261011_155201_466/IMG_20261011_155201_466_F04.dng",
+     "bytes": 24976244,
+     "sha256": "3b6df710002bcb9a367325fe81a4f8be341ca61e2a794c0c4dd1a7856b2b4020"
+    },
+    {
+     "path": "My/IMG_20261011_155201_466/IMG_20261011_155201_466_F05.dng",
+     "bytes": 24976244,
+     "sha256": "a478b8371afdbd8a257ee69589e4396907ef0287d5ba2c9be2f10c6aacdce6df"
+    },
+    {
+     "path": "My/IMG_20261011_155201_466/IMG_20261011_155201_466_F06.dng",
+     "bytes": 24976244,
+     "sha256": "1728d6235f582ad710e22799cdef0ff973e89bd1b31e96b1648706103f383dcc"
+    },
+    {
+     "path": "My/IMG_20261011_155201_466/IMG_20261011_155201_466_F07.dng",
+     "bytes": 24976244,
+     "sha256": "092dfcf9098b4ce096ad962137cdce436edde765ad7db29337d7eb84c44b31d3"
+    },
+    {
+     "path": "My/IMG_20261011_155201_466/IMG_20261011_155201_466_F08.dng",
+     "bytes": 24976244,
+     "sha256": "9ef5a567d18d6c8ff5a044397f03d237c9acc5768e94ef6e95d24cab23349dc3"
+    },
+    {
+     "path": "My/IMG_20261011_155201_466/IMG_20261011_155201_466_F09.dng",
+     "bytes": 24976244,
+     "sha256": "0fcaf8a68135f6bebf69139cbfd1e6ad2308593c657aec4c4b492a405b6c10e8"
+    },
+    {
+     "path": "My/IMG_20261011_155201_466/IMG_20261011_155201_466_F10.dng",
+     "bytes": 24976244,
+     "sha256": "2728a8162d2735d6ccac24d88f4cef88afff3d871f872db5b66c62f8e1695a90"
+    },
+    {
+     "path": "My/IMG_20261011_155201_466/IMG_20261011_155201_466_F11.dng",
+     "bytes": 24976244,
+     "sha256": "83dfab29032e75ef394d9304c48aa97677cd22f24cb92e90607511fa7996dd65"
+    }
+   ]
+  },
+  {
+   "name": "water_bay_115802",
+   "category": "water",
+   "dir": "My/Bursts/IMG_20261010_115802_466",
+   "notes": "bay, dry grass, sky; 12 frames",
+   "frames": 12,
+   "files": [
+    {
+     "path": "My/Bursts/IMG_20261010_115802_466/IMG_20261010_115802_466_F00.dng",
+     "bytes": 24976432,
+     "sha256": "2c1246c732c4ffea6c60f30cdbb312a0bc2ead8673f423cf1d3dc5dcf9cb8894"
+    },
+    {
+     "path": "My/Bursts/IMG_20261010_115802_466/IMG_20261010_115802_466_F01.dng",
+     "bytes": 24976432,
+     "sha256": "85f23e6ea35188b40072ea2519bfc6d49c4d8260e88a4d75a0a700577d1910ab"
+    },
+    {
+     "path": "My/Bursts/IMG_20261010_115802_466/IMG_20261010_115802_466_F02.dng",
+     "bytes": 24976432,
+     "sha256": "199d8e8c690cca480c401feb9ce1750a713ab28c625efc965ad66d9987ee6536"
+    },
+    {
+     "path": "My/Bursts/IMG_20261010_115802_466/IMG_20261010_115802_466_F03.dng",
+     "bytes": 24976432,
+     "sha256": "7da5127888406eee35ddf4ae742da517c559ad239c604ae676a7ae57bf12af5e"
+    },
+    {
+     "path": "My/Bursts/IMG_20261010_115802_466/IMG_20261010_115802_466_F04.dng",
+     "bytes": 24976432,
+     "sha256": "0e0d03d5a3a19537d4c737bbda46b7fa4b2ddc9a77c69c0249b663581b83886d"
+    },
+    {
+     "path": "My/Bursts/IMG_20261010_115802_466/IMG_20261010_115802_466_F05.dng",
+     "bytes": 24976432,
+     "sha256": "64adebeece551ebf08476c7c449af7bf2d12719747ca8e9d161cca755245643a"
+    },
+    {
+     "path": "My/Bursts/IMG_20261010_115802_466/IMG_20261010_115802_466_F06.dng",
+     "bytes": 24976432,
+     "sha256": "d9e7d8290dc770433dc44a9428ca82917e8ad55763458304df2d640693139be3"
+    },
+    {
+     "path": "My/Bursts/IMG_20261010_115802_466/IMG_20261010_115802_466_F07.dng",
+     "bytes": 24976432,
+     "sha256": "c3be4e99b58e339a376f5d6e7dd9e2eb283cc449f4a9c6d53c20d8f6a1ebf9f1"
+    },
+    {
+     "path": "My/Bursts/IMG_20261010_115802_466/IMG_20261010_115802_466_F08.dng",
+     "bytes": 24976432,
+     "sha256": "574edf42cbeed51819744747caf0f3d675b1eeb31bcc217cd9756c8da565d6c2"
+    },
+    {
+     "path": "My/Bursts/IMG_20261010_115802_466/IMG_20261010_115802_466_F09.dng",
+     "bytes": 24976432,
+     "sha256": "69777bd468bf975f0b46f5111ec8adf8816183fbc82d5c959ef707daac25488a"
+    },
+    {
+     "path": "My/Bursts/IMG_20261010_115802_466/IMG_20261010_115802_466_F10.dng",
+     "bytes": 24976432,
+     "sha256": "9b3bb2d52f9435861b28c077534b340ec58acc94a088f63c42cd4290e9a9405a"
+    },
+    {
+     "path": "My/Bursts/IMG_20261010_115802_466/IMG_20261010_115802_466_F11.dng",
+     "bytes": 24976432,
+     "sha256": "457300102575015d7fd458937df5b285995b92b32671a2aaaa2c4e61c4df087e"
+    }
+   ]
+  },
+  {
+   "name": "night_building_033221",
+   "category": "night",
+   "dir": "IMG_20261213_033221_burst",
+   "notes": "night facade, lit windows; 15 frames",
+   "frames": 15,
+   "files": [
+    {
+     "path": "IMG_20261213_033221_burst/IMG_20261213_033221_burst_000000.dng",
+     "bytes": 16785408,
+     "sha256": "baf8cb2c4b1842765d17fceb4b0246c8feddc62280b56cd24cf90e19800bf905"
+    },
+    {
+     "path": "IMG_20261213_033221_burst/IMG_20261213_033221_burst_000001.dng",
+     "bytes": 16785408,
+     "sha256": "0789a3ac43966e74f5ba6211d7af4fc84a595c7bb124d66da5c8d62bdb06dfba"
+    },
+    {
+     "path": "IMG_20261213_033221_burst/IMG_20261213_033221_burst_000002.dng",
+     "bytes": 16785408,
+     "sha256": "3f88a30491731f25f0f994a041c31bc339fda6747de8767fca3cf566545ef7e0"
+    },
+    {
+     "path": "IMG_20261213_033221_burst/IMG_20261213_033221_burst_000003.dng",
+     "bytes": 16785408,
+     "sha256": "3a895d5fefaee039cdf4e2b96026f67078d96710cfa4c9227bb5dbef0d52bb5a"
+    },
+    {
+     "path": "IMG_20261213_033221_burst/IMG_20261213_033221_burst_000004.dng",
+     "bytes": 16785408,
+     "sha256": "9a4e6c6117e242d65d87e9baee30691f0d0f2dbf0efccad153a661f75e910052"
+    },
+    {
+     "path": "IMG_20261213_033221_burst/IMG_20261213_033221_burst_000005.dng",
+     "bytes": 16785408,
+     "sha256": "6408de752c76cfb8877eafaac7be8e65c9aee9d37a3181a9e1fcd32c08f31fd7"
+    },
+    {
+     "path": "IMG_20261213_033221_burst/IMG_20261213_033221_burst_000006.dng",
+     "bytes": 16785408,
+     "sha256": "a3c6d70a0a71c4c8c0071a1bcc49b065a457f75baea5da4bb057a1fc20bf6fd0"
+    },
+    {
+     "path": "IMG_20261213_033221_burst/IMG_20261213_033221_burst_000007.dng",
+     "bytes": 16785408,
+     "sha256": "362e42c5663a8e8fd4e029c5556f9bbb73fe3d6648af634cf2d786d73c75484c"
+    },
+    {
+     "path": "IMG_20261213_033221_burst/IMG_20261213_033221_burst_000008.dng",
+     "bytes": 16785408,
+     "sha256": "a1298f11ec413afa2a0b8cfd98ccc5b823495a70a3f6fd7110fdec3016139cad"
+    },
+    {
+     "path": "IMG_20261213_033221_burst/IMG_20261213_033221_burst_000009.dng",
+     "bytes": 16785408,
+     "sha256": "2109567b6dd74080ae584f4a8e5af53d9be10e32cbd6b638b82f4c2f8afaf8d6"
+    },
+    {
+     "path": "IMG_20261213_033221_burst/IMG_20261213_033221_burst_000010.dng",
+     "bytes": 16785408,
+     "sha256": "30f60968bde861d13f90a77a18473ae85ea151e5ad1aaf7a82267f9d91fc3c3e"
+    },
+    {
+     "path": "IMG_20261213_033221_burst/IMG_20261213_033221_burst_000011.dng",
+     "bytes": 16785408,
+     "sha256": "5bc53bf47a7af37fabd64dfc9e3b35e11cfb916a7cc099e5a8a0f1ff96472c22"
+    },
+    {
+     "path": "IMG_20261213_033221_burst/IMG_20261213_033221_burst_000012.dng",
+     "bytes": 16785408,
+     "sha256": "3722cc274e03e7bed693394c4336031073b381adeaf16a63dc7f2883fa17f16f"
+    },
+    {
+     "path": "IMG_20261213_033221_burst/IMG_20261213_033221_burst_000013.dng",
+     "bytes": 16785408,
+     "sha256": "bb940915a3da155609dd0417dc72a291a290c557d23bb99869750979046c907a"
+    },
+    {
+     "path": "IMG_20261213_033221_burst/IMG_20261213_033221_burst_000014.dng",
+     "bytes": 16785408,
+     "sha256": "f7c3454feea6ffaeab9353f9c76c196a0ef490ab8ca11c63fcf64602ef7f53b3"
+    }
+   ]
+  },
+  {
+   "name": "night_building_033211",
+   "category": "night",
+   "dir": "IMG_20261213_033211_burst",
+   "notes": "night, very dark, light strip; 15 frames",
+   "frames": 15,
+   "files": [
+    {
+     "path": "IMG_20261213_033211_burst/IMG_20261213_033211_burst_000000.dng",
+     "bytes": 16785408,
+     "sha256": "72ae5512604559dbdb06e595614f9f68a47e0e25bbf07566564363e9de968395"
+    },
+    {
+     "path": "IMG_20261213_033211_burst/IMG_20261213_033211_burst_000001.dng",
+     "bytes": 16785408,
+     "sha256": "127355c5dcf82277b295c529f7d9e90255f1937f70fd5bbbe2a95af1ff36eb63"
+    },
+    {
+     "path": "IMG_20261213_033211_burst/IMG_20261213_033211_burst_000002.dng",
+     "bytes": 16785408,
+     "sha256": "12486ab24f922e51e8179ec71d2683103416a7e8426b848eda26f92925249c57"
+    },
+    {
+     "path": "IMG_20261213_033211_burst/IMG_20261213_033211_burst_000003.dng",
+     "bytes": 16785408,
+     "sha256": "bdfe9585a9b25f1d32748af3fc007d845d58d9a0caab00b2c2cc66743ca5585b"
+    },
+    {
+     "path": "IMG_20261213_033211_burst/IMG_20261213_033211_burst_000004.dng",
+     "bytes": 16785408,
+     "sha256": "ce54e722080d5dd2df3134e7a6835a0cba8ae2420d01323e97bdef603e51987e"
+    },
+    {
+     "path": "IMG_20261213_033211_burst/IMG_20261213_033211_burst_000005.dng",
+     "bytes": 16785408,
+     "sha256": "14390d03a0fc1e1435d670cc7d516656afbb7384edc5b0344819ee1be4da2bfa"
+    },
+    {
+     "path": "IMG_20261213_033211_burst/IMG_20261213_033211_burst_000006.dng",
+     "bytes": 16785408,
+     "sha256": "e29dedf63f550c8d17c29028d7301b6c8a522b0dd4d7bf39b01959f06e7afdd5"
+    },
+    {
+     "path": "IMG_20261213_033211_burst/IMG_20261213_033211_burst_000007.dng",
+     "bytes": 16785408,
+     "sha256": "ff703c40095f3ebdf8fc5fdb472a48c0da2ac31a7e3f5df4e98750fe7f87e490"
+    },
+    {
+     "path": "IMG_20261213_033211_burst/IMG_20261213_033211_burst_000008.dng",
+     "bytes": 16785408,
+     "sha256": "4505044b374f4ff35cf0125013bc2342f8ebc06b7c3d5fdeff3706d9112ee1c9"
+    },
+    {
+     "path": "IMG_20261213_033211_burst/IMG_20261213_033211_burst_000009.dng",
+     "bytes": 16785408,
+     "sha256": "593eed2d5f21f364e5acdd56d6ca1a40c68ef272ce83788ffa213b95ab45df93"
+    },
+    {
+     "path": "IMG_20261213_033211_burst/IMG_20261213_033211_burst_000010.dng",
+     "bytes": 16785408,
+     "sha256": "2e0538a6b236b397d7197f6239654eb7401cde501192d1ae2194ed9b3309b465"
+    },
+    {
+     "path": "IMG_20261213_033211_burst/IMG_20261213_033211_burst_000011.dng",
+     "bytes": 16785408,
+     "sha256": "cf2a50ca661c7da1e818317fe794dd7ae1312c230ae419e635b01fa381983ca4"
+    },
+    {
+     "path": "IMG_20261213_033211_burst/IMG_20261213_033211_burst_000012.dng",
+     "bytes": 16785408,
+     "sha256": "f47e5734f021f1aee05a3f8655d66cd67384f8ded5b230dea010005232e76514"
+    },
+    {
+     "path": "IMG_20261213_033211_burst/IMG_20261213_033211_burst_000013.dng",
+     "bytes": 16785408,
+     "sha256": "f14a64798ae19d489f6c6aa229cb6bbd7ddc7749743d605cb76d8f049f237467"
+    },
+    {
+     "path": "IMG_20261213_033211_burst/IMG_20261213_033211_burst_000014.dng",
+     "bytes": 16785408,
+     "sha256": "c71d01718af36ef69c8cedd86e7e399d948db8de81fe9dbe1758b0f28424f4c7"
+    }
+   ]
+  },
+  {
+   "name": "dusk_road_194618",
+   "category": "night",
+   "dir": "My/IMG_20260921_194618_520",
+   "notes": "dusk street, lamps; 30 frames",
+   "frames": 30,
+   "files": [
+    {
+     "path": "My/IMG_20260921_194618_520/IMG_20260921_194618_520_F00.dng",
+     "bytes": 24976244,
+     "sha256": "090ad2783eb5d5504b207815c7949698a9ea0d88cf5137395d8223fb81bf012c"
+    },
+    {
+     "path": "My/IMG_20260921_194618_520/IMG_20260921_194618_520_F01.dng",
+     "bytes": 24976244,
+     "sha256": "777199a91360945f95200871415b046187fecaa535eef334ea5df510e32492e5"
+    },
+    {
+     "path": "My/IMG_20260921_194618_520/IMG_20260921_194618_520_F02.dng",
+     "bytes": 24976244,
+     "sha256": "eb922b901fafdbfcdb16026f95f838c46b128cad255917a19a8615495541e949"
+    },
+    {
+     "path": "My/IMG_20260921_194618_520/IMG_20260921_194618_520_F03.dng",
+     "bytes": 24976244,
+     "sha256": "5e083facad50871313d4cd607bab4e8b3b10e745e7f1fbf575e605d25d75b8ad"
+    },
+    {
+     "path": "My/IMG_20260921_194618_520/IMG_20260921_194618_520_F04.dng",
+     "bytes": 24976244,
+     "sha256": "162c9ffcc0995811b0f53697800a9db78943d2fc7d8ef72703acee40bee50d89"
+    },
+    {
+     "path": "My/IMG_20260921_194618_520/IMG_20260921_194618_520_F05.dng",
+     "bytes": 24976244,
+     "sha256": "89a46872e7552517cbab75fc82182c1903ffd52e23f04d811d7191c823d0c50f"
+    },
+    {
+     "path": "My/IMG_20260921_194618_520/IMG_20260921_194618_520_F06.dng",
+     "bytes": 24976244,
+     "sha256": "9bebd982de129c0acea49735d51e449524b0668742ed474801b3347a6e50b7d1"
+    },
+    {
+     "path": "My/IMG_20260921_194618_520/IMG_20260921_194618_520_F07.dng",
+     "bytes": 24976244,
+     "sha256": "587e0ee996fc23fa8827881875dc684433831c057a918c6e34314256be4105bf"
+    },
+    {
+     "path": "My/IMG_20260921_194618_520/IMG_20260921_194618_520_F08.dng",
+     "bytes": 24976244,
+     "sha256": "0cf1ed34784d6abbcee5b340d326fb64a4192d2fbe0d8e39019e31561b00d4b5"
+    },
+    {
+     "path": "My/IMG_20260921_194618_520/IMG_20260921_194618_520_F09.dng",
+     "bytes": 24976244,
+     "sha256": "8d7ea5233c8eeb5f8ce1c91206f7a385de6f2c007e550b43782b12b1e1244b76"
+    },
+    {
+     "path": "My/IMG_20260921_194618_520/IMG_20260921_194618_520_F10.dng",
+     "bytes": 24976244,
+     "sha256": "156c95030d25e51789e6d037c6ed75c7906dc265929abeb3b4d6c77740aaf627"
+    },
+    {
+     "path": "My/IMG_20260921_194618_520/IMG_20260921_194618_520_F11.dng",
+     "bytes": 24976244,
+     "sha256": "05d63ecb628a500420b9d5800d1921ea8be505ae21d311268da2c218d026457f"
+    },
+    {
+     "path": "My/IMG_20260921_194618_520/IMG_20260921_194618_520_F12.dng",
+     "bytes": 24976244,
+     "sha256": "45e0541ee687ef02bb5c76f487a50299eefb0f02cb687121908634d9748a2fb4"
+    },
+    {
+     "path": "My/IMG_20260921_194618_520/IMG_20260921_194618_520_F13.dng",
+     "bytes": 24976244,
+     "sha256": "7717bb9233435e165674efabd7cd6d669d6fb12d3f5ce8e79b53bfbd8f1c2732"
+    },
+    {
+     "path": "My/IMG_20260921_194618_520/IMG_20260921_194618_520_F14.dng",
+     "bytes": 24976244,
+     "sha256": "eed04b55a9adbe773f2fc2b2c10a3d76ddfb26aa6b4290df7142b7ea1751ae06"
+    },
+    {
+     "path": "My/IMG_20260921_194618_520/IMG_20260921_194618_520_F15.dng",
+     "bytes": 24976244,
+     "sha256": "d77bd55ed6c5cfa6d20c044cef72e8e294b6c4916ac4dd203f474413850b5f95"
+    },
+    {
+     "path": "My/IMG_20260921_194618_520/IMG_20260921_194618_520_F16.dng",
+     "bytes": 24976244,
+     "sha256": "cb3d644e5b848d54f7543d2c28c5922794b8803d923e315747a3dc5ad5827185"
+    },
+    {
+     "path": "My/IMG_20260921_194618_520/IMG_20260921_194618_520_F17.dng",
+     "bytes": 24976244,
+     "sha256": "596beb4e8a27d44641a707bc319bf5d0a10e99459e4ae3c1606fa4c70c6b4b9a"
+    },
+    {
+     "path": "My/IMG_20260921_194618_520/IMG_20260921_194618_520_F18.dng",
+     "bytes": 24976244,
+     "sha256": "5496a93cc99d0ec82fe8dac32b599a77dc932314cf1f76bb45cc03d43cca9918"
+    },
+    {
+     "path": "My/IMG_20260921_194618_520/IMG_20260921_194618_520_F19.dng",
+     "bytes": 24976244,
+     "sha256": "4d073728afce67312760bff1e5616c4607bffdea8a360172420aedc0dfa15979"
+    },
+    {
+     "path": "My/IMG_20260921_194618_520/IMG_20260921_194618_520_F20.dng",
+     "bytes": 24976244,
+     "sha256": "53a721a85aa68bc1d1667164ceae376cf64039e8ab3a9f91cacc9bab3709b9bc"
+    },
+    {
+     "path": "My/IMG_20260921_194618_520/IMG_20260921_194618_520_F21.dng",
+     "bytes": 24976244,
+     "sha256": "9b760d234388a87122333fa7c5f4bff9fcf1ada0a7776695d5d41140f7b69b4a"
+    },
+    {
+     "path": "My/IMG_20260921_194618_520/IMG_20260921_194618_520_F22.dng",
+     "bytes": 24976244,
+     "sha256": "fbfda831165a68a0ffa4793e76357e9781b8ec2ef3439aa7296a677ba98f6a03"
+    },
+    {
+     "path": "My/IMG_20260921_194618_520/IMG_20260921_194618_520_F23.dng",
+     "bytes": 24976244,
+     "sha256": "9fa06e95eb16ff37307c9d7784dd751412b9d6800ce02db79d54672f300716f3"
+    },
+    {
+     "path": "My/IMG_20260921_194618_520/IMG_20260921_194618_520_F24.dng",
+     "bytes": 24976244,
+     "sha256": "32e00c63d9c2b2b04b5c3a1fc81e3424fbfdbc7ae63ba88bf42b0ce4b0597e52"
+    },
+    {
+     "path": "My/IMG_20260921_194618_520/IMG_20260921_194618_520_F25.dng",
+     "bytes": 24976244,
+     "sha256": "990ead454a90d11ee4ed9e1ae3b0074f98e89b3951cf7097fd2050abb200c84e"
+    },
+    {
+     "path": "My/IMG_20260921_194618_520/IMG_20260921_194618_520_F26.dng",
+     "bytes": 24976244,
+     "sha256": "4c37c7b43321489f4371b68bf828043817e8d051f28521c8e569c873a5ece861"
+    },
+    {
+     "path": "My/IMG_20260921_194618_520/IMG_20260921_194618_520_F27.dng",
+     "bytes": 24976244,
+     "sha256": "a05db6b9c1bcca664fec525609a4dc611a0e56d5f5f26c278ccdbb7f065a43a9"
+    },
+    {
+     "path": "My/IMG_20260921_194618_520/IMG_20260921_194618_520_F28.dng",
+     "bytes": 24976244,
+     "sha256": "da6f487cc1212d56916edea406caee3cd41029799a8ddee859e514289f98eeaf"
+    },
+    {
+     "path": "My/IMG_20260921_194618_520/IMG_20260921_194618_520_F29.dng",
+     "bytes": 24976244,
+     "sha256": "802184652477ba6d0d740f824e776ff37e40381a3dc9f92d861168251001d7bb"
+    }
+   ]
+  },
+  {
+   "name": "dusk_taxis_33TJ",
+   "category": "night",
+   "dir": "hdrplus_subset/33TJ_20150612_201525_012",
+   "notes": "dusk, taxis, backlit sky",
+   "frames": 10,
+   "files": [
+    {
+     "path": "hdrplus_subset/33TJ_20150612_201525_012/20171106_bursts_33TJ_20150612_201525_012_payload_N000.dng",
+     "bytes": 26284016,
+     "sha256": "a0be974bfa978f3f1a0cafd1c3613611bb7de9a9114287f499cdc17bf84e3caf"
+    },
+    {
+     "path": "hdrplus_subset/33TJ_20150612_201525_012/20171106_bursts_33TJ_20150612_201525_012_payload_N001.dng",
+     "bytes": 26284016,
+     "sha256": "ae72c6adf0a551d237a965d65f415d6c4165c05141d1269e4fd7655abf7dabd6"
+    },
+    {
+     "path": "hdrplus_subset/33TJ_20150612_201525_012/20171106_bursts_33TJ_20150612_201525_012_payload_N002.dng",
+     "bytes": 26284016,
+     "sha256": "2490d75f6324a67e4eea68af2b955aefd4912f1737a068880e1bbac16ab870a8"
+    },
+    {
+     "path": "hdrplus_subset/33TJ_20150612_201525_012/20171106_bursts_33TJ_20150612_201525_012_payload_N003.dng",
+     "bytes": 26284016,
+     "sha256": "f97c62f461a189a1892ac8903b4e58104a0a85844dd69f16db2c20bb27d020b0"
+    },
+    {
+     "path": "hdrplus_subset/33TJ_20150612_201525_012/20171106_bursts_33TJ_20150612_201525_012_payload_N004.dng",
+     "bytes": 26284016,
+     "sha256": "ad198a462de2cd613719f6017edd57b3a21148f75c8dd7db259b64ff74c153a7"
+    },
+    {
+     "path": "hdrplus_subset/33TJ_20150612_201525_012/20171106_bursts_33TJ_20150612_201525_012_payload_N005.dng",
+     "bytes": 26284016,
+     "sha256": "e76ed6d3eba738c138c7dedf9f6cede31e238c3179765b12434595f6fe0a7d29"
+    },
+    {
+     "path": "hdrplus_subset/33TJ_20150612_201525_012/20171106_bursts_33TJ_20150612_201525_012_payload_N006.dng",
+     "bytes": 26284016,
+     "sha256": "c4ad8b53c28fe83b5cacd7b672b9a6215139a2b21e1057d79f61c0d73fd3d56a"
+    },
+    {
+     "path": "hdrplus_subset/33TJ_20150612_201525_012/20171106_bursts_33TJ_20150612_201525_012_payload_N007.dng",
+     "bytes": 26284016,
+     "sha256": "d723781f5164cdfdc7dde01621cf9af31d2b0f7a18b89b9ffc7cea15f5c01cad"
+    },
+    {
+     "path": "hdrplus_subset/33TJ_20150612_201525_012/20171106_bursts_33TJ_20150612_201525_012_payload_N008.dng",
+     "bytes": 26284016,
+     "sha256": "eb740afc3c11e8957284b39e9fffc77559707a79b2df202b4f314c610fedc428"
+    },
+    {
+     "path": "hdrplus_subset/33TJ_20150612_201525_012/20171106_bursts_33TJ_20150612_201525_012_payload_N009.dng",
+     "bytes": 26284016,
+     "sha256": "58710b5e056dd0e9da18d105c9bc806aac6d51b2d333628c1a78c4f518d871a8"
+    }
+   ]
+  },
+  {
+   "name": "railing_160624",
+   "category": "repetitive",
+   "dir": "My/Bursts-2026-12-15/new/IMG_20261215_160624_362",
+   "notes": "wooden railing slats (rotated); real-burst stand-in for a test chart",
+   "frames": 16,
+   "files": [
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160624_362/IMG_20261215_160624_362_F00.dng",
+     "bytes": 10898374,
+     "sha256": "42e9cfe3e9dd3493d76c6fe56f4b362d539a2bbff346df550f2555a951b731b5"
+    },
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160624_362/IMG_20261215_160624_362_F01.dng",
+     "bytes": 10898430,
+     "sha256": "01c27784e9b48ebb4a8abcec8ecabf487629ce9a1e0b9fcf2373ae0f1f63936e"
+    },
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160624_362/IMG_20261215_160624_362_F02.dng",
+     "bytes": 10898672,
+     "sha256": "d30b7236927e35a6f53949446f056f5f56449035950b4419d97649737a8b1ef7"
+    },
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160624_362/IMG_20261215_160624_362_F03.dng",
+     "bytes": 10898894,
+     "sha256": "46e72ec8fdb6a8383bf25742c8d87d0770b67cd10ef0724f62cd3094e97dcd2a"
+    },
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160624_362/IMG_20261215_160624_362_F04.dng",
+     "bytes": 10898480,
+     "sha256": "55e9147afc329ab842d1088c3191ad265a01b3475790838860e32994b811bb1a"
+    },
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160624_362/IMG_20261215_160624_362_F05.dng",
+     "bytes": 10897388,
+     "sha256": "e2bdea9af5c0fb16899632349f8052198e8ad2061e8594fcb1b046116d1c296b"
+    },
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160624_362/IMG_20261215_160624_362_F06.dng",
+     "bytes": 10896914,
+     "sha256": "880434c8bec996d513bfc5a52c0cb06e0abb4c71bcdf0d784406fede5c3dab12"
+    },
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160624_362/IMG_20261215_160624_362_F07.dng",
+     "bytes": 10896882,
+     "sha256": "807e62e15477aaa9b9b8e56cd2e3452ed1954b0859f17292b3bbab1c6141e370"
+    },
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160624_362/IMG_20261215_160624_362_F08.dng",
+     "bytes": 10896792,
+     "sha256": "77c6ddd691bd5356f84279b3cbdb936d0f88d05d7cf7e84dc54a5902826be61b"
+    },
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160624_362/IMG_20261215_160624_362_F09.dng",
+     "bytes": 10896806,
+     "sha256": "261b50bb6e3d9350de65c0d930fe3a6ff8250bf75f42eb018450a6c4ad03ef4d"
+    },
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160624_362/IMG_20261215_160624_362_F10.dng",
+     "bytes": 10896730,
+     "sha256": "09eadcafcc98e74f529eccb683b39235fcaa0822521e9783b508661b7cdfd5c2"
+    },
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160624_362/IMG_20261215_160624_362_F11.dng",
+     "bytes": 10896518,
+     "sha256": "76e79dc20bbfe3a2c8f72b43010faff43b86bef30a4326975338802ea18c3764"
+    },
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160624_362/IMG_20261215_160624_362_F12.dng",
+     "bytes": 10896568,
+     "sha256": "3597b5edcee5f973afb354a99b3dbd39c7ee7d5df38663f3e8514ad35e38156e"
+    },
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160624_362/IMG_20261215_160624_362_F13.dng",
+     "bytes": 10896234,
+     "sha256": "b5f472ef7201843ecfe708a6e1ff08e06ec3fc14e0d3011dcd3e97686c3f06fe"
+    },
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160624_362/IMG_20261215_160624_362_F14.dng",
+     "bytes": 10894684,
+     "sha256": "2b951ab3594b31eb0f0696a75d3e8fbfacd9176410cdba737269b3544a2e02cf"
+    },
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160624_362/IMG_20261215_160624_362_F15.dng",
+     "bytes": 10894772,
+     "sha256": "061b4a59e92164633536dc6a4ad21a775027b3afaf481446e4e56baa4d72905b"
+    }
+   ]
+  },
+  {
+   "name": "promenade_160700",
+   "category": "repetitive",
+   "dir": "My/Bursts-2026-12-15/new/IMG_20261215_160700_466",
+   "notes": "palm, promenade, dark foreground (rotated)",
+   "frames": 16,
+   "files": [
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160700_466/IMG_20261215_160700_466_F00.dng",
+     "bytes": 10834740,
+     "sha256": "462bc65b3a15d4c2a6193234f84d3f0c9339f71745df33d7f7c36d3e60b1672b"
+    },
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160700_466/IMG_20261215_160700_466_F01.dng",
+     "bytes": 10835226,
+     "sha256": "c8bd79cdd03de72127926d60f0d8cb874d50da4ce386719ee3b23f57f7434272"
+    },
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160700_466/IMG_20261215_160700_466_F02.dng",
+     "bytes": 10835406,
+     "sha256": "a83678344f90e7f9bc623702c675cc527f396c3dea3e4f2bed774ea7b1c5306e"
+    },
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160700_466/IMG_20261215_160700_466_F03.dng",
+     "bytes": 10835952,
+     "sha256": "e941a22fc7469a8726802fde66b3685b6b4ecb9bb4b24c44c4ef0329128b12d4"
+    },
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160700_466/IMG_20261215_160700_466_F04.dng",
+     "bytes": 10836118,
+     "sha256": "6d2db792275aea8b5db5dccaaed2887d9b59d564909a46df061a8f6fa4b8149e"
+    },
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160700_466/IMG_20261215_160700_466_F05.dng",
+     "bytes": 10836244,
+     "sha256": "4582b2f58ff27c99fecd4bf53f2d590f5ba78102bbe9e10d52e0b79915447403"
+    },
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160700_466/IMG_20261215_160700_466_F06.dng",
+     "bytes": 10838294,
+     "sha256": "67b73ce7fc90e9b9d10aa11d533e7bb568faf0a1b2acd2d9a32b11294e24ae28"
+    },
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160700_466/IMG_20261215_160700_466_F07.dng",
+     "bytes": 10838792,
+     "sha256": "b8c0ceac8ff10b1c17476b04f619b10792724a86097a93d873b10416206b6e78"
+    },
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160700_466/IMG_20261215_160700_466_F08.dng",
+     "bytes": 10837932,
+     "sha256": "8b859219b477390c3b4d8d2467510ce78fcabe88cacdc9198d192203241f8bfc"
+    },
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160700_466/IMG_20261215_160700_466_F09.dng",
+     "bytes": 10838026,
+     "sha256": "3a738a9f88a3d276e658ceb3e6df0278bb418f2b0f6c1424a944ff24d52bb3c2"
+    },
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160700_466/IMG_20261215_160700_466_F10.dng",
+     "bytes": 10838132,
+     "sha256": "b278493672879ea3f7a97de1200531c70f778ce464eb6824fce06ee912ed1af1"
+    },
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160700_466/IMG_20261215_160700_466_F11.dng",
+     "bytes": 10837776,
+     "sha256": "1617a968e15805d5fcdb0ed4a4bb2e6f65d436e3fa05c2bc788099d90538641b"
+    },
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160700_466/IMG_20261215_160700_466_F12.dng",
+     "bytes": 10838102,
+     "sha256": "49d4b3f6f082697ef06003d6e497f9ff8cbd2e5e5daa51309d606ffc8e7b2ec9"
+    },
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160700_466/IMG_20261215_160700_466_F13.dng",
+     "bytes": 10835990,
+     "sha256": "37b8e2bd644ae2dcc8e22e2d24bd232450abf122d398296cfdc5bac6b2b90251"
+    },
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160700_466/IMG_20261215_160700_466_F14.dng",
+     "bytes": 10835716,
+     "sha256": "72c5daf23672eaa8e6358ce486f7623e90067cadf6c3d64b5f016e07e221d21f"
+    },
+    {
+     "path": "My/Bursts-2026-12-15/new/IMG_20261215_160700_466/IMG_20261215_160700_466_F15.dng",
+     "bytes": 10835482,
+     "sha256": "99d626278debc56003212a9fc9a261b3866bc00d3bf5c39a70e5202fe532fab0"
+    }
+   ]
+  },
+  {
+   "name": "sunflower_0030",
+   "category": "saturated",
+   "dir": "hdrplus_subset/0030_20151214_101221_477",
+   "notes": "saturated yellow/green, dark background",
+   "frames": 8,
+   "files": [
+    {
+     "path": "hdrplus_subset/0030_20151214_101221_477/payload_N000.dng",
+     "bytes": 24387086,
+     "sha256": "04d1681ecf09c56b362f2c78de122241ebc07624b71b56a4ff6d7a71a78c59ac"
+    },
+    {
+     "path": "hdrplus_subset/0030_20151214_101221_477/payload_N001.dng",
+     "bytes": 24387086,
+     "sha256": "124ca4c07f6f9669fd2b39951ec0e684c339fddff99b159c6a9ad0595c570b56"
+    },
+    {
+     "path": "hdrplus_subset/0030_20151214_101221_477/payload_N002.dng",
+     "bytes": 24387086,
+     "sha256": "2a07f9471441f24fc3bb3d5f390c54f3b7baa8b1e0957f9bf1bd89c9e923619f"
+    },
+    {
+     "path": "hdrplus_subset/0030_20151214_101221_477/payload_N003.dng",
+     "bytes": 24387086,
+     "sha256": "818ae97354ef42a3366a1c95f51743f959a3e9b7d857fdc34da3d6dcf9fa0513"
+    },
+    {
+     "path": "hdrplus_subset/0030_20151214_101221_477/payload_N004.dng",
+     "bytes": 24387086,
+     "sha256": "caf97f4a4b9a546de80f4e8431df7c68bf4a758468f469c0f90f41b2b7ab406c"
+    },
+    {
+     "path": "hdrplus_subset/0030_20151214_101221_477/payload_N005.dng",
+     "bytes": 24387086,
+     "sha256": "fbf02551e476a997e673c12792b838ce1743cabaecca28ea13b884530dd849fe"
+    },
+    {
+     "path": "hdrplus_subset/0030_20151214_101221_477/payload_N006.dng",
+     "bytes": 24387086,
+     "sha256": "caa89a951d8ac875886328289d04b252099b15c24d20c35394d89f5363340c5d"
+    },
+    {
+     "path": "hdrplus_subset/0030_20151214_101221_477/payload_N007.dng",
+     "bytes": 24387086,
+     "sha256": "c4561439685b827c4b8f8d236d695583bb81cf910226e00f3baa87faa6d893a7"
+    }
+   ]
+  },
+  {
+   "name": "person_rock_0039",
+   "category": "motion",
+   "dir": "hdrplus_subset/0039_20141007_135645_851",
+   "notes": "person close-up + rock; local motion",
+   "frames": 10,
+   "files": [
+    {
+     "path": "hdrplus_subset/0039_20141007_135645_851/payload_N000.dng",
+     "bytes": 26283762,
+     "sha256": "8837e72056c67477a305851699f1a3cd785a5aec54af5dcfc7503949ce5d8cf1"
+    },
+    {
+     "path": "hdrplus_subset/0039_20141007_135645_851/payload_N001.dng",
+     "bytes": 26283762,
+     "sha256": "621916accea27d22fa8298ea3677dd8958a1b90107606094b95cd7e349a47e83"
+    },
+    {
+     "path": "hdrplus_subset/0039_20141007_135645_851/payload_N002.dng",
+     "bytes": 26283762,
+     "sha256": "74508656f24058e6f32fe403e63e5d4700d633647f309d6d15208d03bd166d78"
+    },
+    {
+     "path": "hdrplus_subset/0039_20141007_135645_851/payload_N003.dng",
+     "bytes": 26283762,
+     "sha256": "408dfebfc39ea8247c536a0ddca470433e89668753ff1f1bcb5d3f250c6c5314"
+    },
+    {
+     "path": "hdrplus_subset/0039_20141007_135645_851/payload_N004.dng",
+     "bytes": 26283762,
+     "sha256": "ab9b994907f1a53dd94a6f823b1d8647ab5bd58a64f56447d4fad5d02236c418"
+    },
+    {
+     "path": "hdrplus_subset/0039_20141007_135645_851/payload_N005.dng",
+     "bytes": 26283762,
+     "sha256": "b079c2a2ebeb09eb713ef8ed487cd465ce3ffff197dfe6c15125c3eadb56af52"
+    },
+    {
+     "path": "hdrplus_subset/0039_20141007_135645_851/payload_N006.dng",
+     "bytes": 26283762,
+     "sha256": "e737cffc513dd8254fad58a4d95b4589b939e43faebfba37758462a991c1aa31"
+    },
+    {
+     "path": "hdrplus_subset/0039_20141007_135645_851/payload_N007.dng",
+     "bytes": 26283762,
+     "sha256": "6c442e732ffed34e25a8e8982402e5a6e09b136f03af1510e9442a8562a53dca"
+    },
+    {
+     "path": "hdrplus_subset/0039_20141007_135645_851/payload_N008.dng",
+     "bytes": 26283762,
+     "sha256": "b0e260d227ad0688def9c9c9172b1afe8304090d23ee68457c67f2332b8211c5"
+    },
+    {
+     "path": "hdrplus_subset/0039_20141007_135645_851/payload_N009.dng",
+     "bytes": 26283762,
+     "sha256": "09bd7c21680e06d6c5089a2f31ddd32c3605ea2ad6ab24f12c8de79aa14e5fe5"
+    }
+   ]
+  },
+  {
+   "name": "museum_0009",
+   "category": "lowlight_indoor",
+   "dir": "hdrplus_subset/0009_20160702_154921_383",
+   "notes": "indoor machine, glass case; 7 frames",
+   "frames": 7,
+   "files": [
+    {
+     "path": "hdrplus_subset/0009_20160702_154921_383/payload_N000.dng",
+     "bytes": 5567082,
+     "sha256": "12505c8ce1b21ec4f1718f64eaa9c91274a8a33f27a35bd992b2954c12b7f265"
+    },
+    {
+     "path": "hdrplus_subset/0009_20160702_154921_383/payload_N001.dng",
+     "bytes": 5564000,
+     "sha256": "fedc56b39774cb3d04eae81aba857ddcbe598c4739735543646bb2b0f8389357"
+    },
+    {
+     "path": "hdrplus_subset/0009_20160702_154921_383/payload_N002.dng",
+     "bytes": 5568922,
+     "sha256": "38bdbff5e3996fbeac323940275c0888fc55379c405462b9c3e30cff175bd164"
+    },
+    {
+     "path": "hdrplus_subset/0009_20160702_154921_383/payload_N003.dng",
+     "bytes": 5568410,
+     "sha256": "b3611f9c53584ea67fb7bc04d63637765c50ba381b8116d67a76f2913ab745e2"
+    },
+    {
+     "path": "hdrplus_subset/0009_20160702_154921_383/payload_N004.dng",
+     "bytes": 5563694,
+     "sha256": "3f196bbb9f7c0f7ac6584d464555c3a68281a6513b725ce85f81184b5eb692bc"
+    },
+    {
+     "path": "hdrplus_subset/0009_20160702_154921_383/payload_N005.dng",
+     "bytes": 5565048,
+     "sha256": "d1333a9dc01b498c93ab4a20aecdacd16038a1d26b8fac64118c8b755172a295"
+    },
+    {
+     "path": "hdrplus_subset/0009_20160702_154921_383/payload_N006.dng",
+     "bytes": 5567618,
+     "sha256": "3e2024874214e7ce51b323710a3810c759ee8ee8c6f15401ca668a150476c6c3"
+    }
+   ]
+  },
+  {
+   "name": "plain_161912",
+   "category": "flat",
+   "dir": "My/Bursts/IMG_20261110_161912_300",
+   "notes": "overcast plain + hill; flat-noise PSD slice",
+   "frames": 16,
+   "files": [
+    {
+     "path": "My/Bursts/IMG_20261110_161912_300/IMG_20261110_161912_300_BURST_000000.dng",
+     "bytes": 16658672,
+     "sha256": "14fca4d1b090fe2459184996ec16c1c2dfe68e2d99caef6f54c9b415e0c3ff1c"
+    },
+    {
+     "path": "My/Bursts/IMG_20261110_161912_300/IMG_20261110_161912_300_BURST_000001.dng",
+     "bytes": 16658672,
+     "sha256": "6344063c015630c92772d97c8a83288ff4e2fb3054ba169bc75e781729932008"
+    },
+    {
+     "path": "My/Bursts/IMG_20261110_161912_300/IMG_20261110_161912_300_BURST_000002.dng",
+     "bytes": 16658672,
+     "sha256": "0cac881230802ed851e9ae9bf656556a0ac0dd2a10e717f7bd184647113f5521"
+    },
+    {
+     "path": "My/Bursts/IMG_20261110_161912_300/IMG_20261110_161912_300_BURST_000003.dng",
+     "bytes": 16658672,
+     "sha256": "9908e0ea57c780a605fa041b16604a799dfa2ad1f79cb7e2ddd26b92bdfd9028"
+    },
+    {
+     "path": "My/Bursts/IMG_20261110_161912_300/IMG_20261110_161912_300_BURST_000004.dng",
+     "bytes": 16658672,
+     "sha256": "df93e0ec6eeac874de1f713ec62270054a4f9b258d6ed34beca44229a7d3dc10"
+    },
+    {
+     "path": "My/Bursts/IMG_20261110_161912_300/IMG_20261110_161912_300_BURST_000005.dng",
+     "bytes": 16658672,
+     "sha256": "a284eec95d66b3f47964a5e773724f61e740243576a3de4b23869539a6a0b226"
+    },
+    {
+     "path": "My/Bursts/IMG_20261110_161912_300/IMG_20261110_161912_300_BURST_000006.dng",
+     "bytes": 16658672,
+     "sha256": "671f1069e83c6a34c40f382a96099e2018aba6c785187c56c032907a5aecff41"
+    },
+    {
+     "path": "My/Bursts/IMG_20261110_161912_300/IMG_20261110_161912_300_BURST_000007.dng",
+     "bytes": 16658672,
+     "sha256": "5f987c27f84afaeda867cd769604291e252171be99f7f82954c52c628c5d61cd"
+    },
+    {
+     "path": "My/Bursts/IMG_20261110_161912_300/IMG_20261110_161912_300_BURST_000008.dng",
+     "bytes": 16658672,
+     "sha256": "46dbfcb4fa63f0b78bc1d4ae7e9196b365e481ea80d04a4cc77973adab8e565c"
+    },
+    {
+     "path": "My/Bursts/IMG_20261110_161912_300/IMG_20261110_161912_300_BURST_000009.dng",
+     "bytes": 16658672,
+     "sha256": "6285ebce8ea228c410af8b678cdea030601d2478b1fdc4697602737dec40c730"
+    },
+    {
+     "path": "My/Bursts/IMG_20261110_161912_300/IMG_20261110_161912_300_BURST_000010.dng",
+     "bytes": 16658672,
+     "sha256": "7afe077de026f5d66c73c9beb41690d75c2d578068b1ed17e03669c55ae1acf9"
+    },
+    {
+     "path": "My/Bursts/IMG_20261110_161912_300/IMG_20261110_161912_300_BURST_000011.dng",
+     "bytes": 16658672,
+     "sha256": "7161e4213b89693e46ebef952b41fc1c46965c34470f3dcc1081aafcaef84531"
+    },
+    {
+     "path": "My/Bursts/IMG_20261110_161912_300/IMG_20261110_161912_300_BURST_000012.dng",
+     "bytes": 16658672,
+     "sha256": "4679b04ba18c0619b161d6003fbbe02eb7ed71ca0be921e15e4001b2be9cd8d0"
+    },
+    {
+     "path": "My/Bursts/IMG_20261110_161912_300/IMG_20261110_161912_300_BURST_000013.dng",
+     "bytes": 16658672,
+     "sha256": "0e1090e99cc8cffe16924ff68b0eface8bfd40c89945b55ed42d569d30ec6735"
+    },
+    {
+     "path": "My/Bursts/IMG_20261110_161912_300/IMG_20261110_161912_300_BURST_000014.dng",
+     "bytes": 16658672,
+     "sha256": "25518346c1e9fb7ddac36ac3a52e80be3f9901bcdfd24a49ecc609553b0af9e2"
+    },
+    {
+     "path": "My/Bursts/IMG_20261110_161912_300/IMG_20261110_161912_300_BURST_000015.dng",
+     "bytes": 16658672,
+     "sha256": "bbb15b35f0ac45acc51b368baecf460cca3fdbf228a3c9250dbd3d0162ba2850"
+    }
+   ]
+  },
+  {
+   "name": "sea_rocks_sea",
+   "files": [
+    {
+     "path": "My/Bursts/Sea/RAW_1788587993176.dng"
+    },
+    {
+     "path": "My/Bursts/Sea/RAW_1788587994094.dng"
+    },
+    {
+     "path": "My/Bursts/Sea/RAW_1788587994935.dng"
+    },
+    {
+     "path": "My/Bursts/Sea/RAW_1788587995797.dng"
+    },
+    {
+     "path": "My/Bursts/Sea/RAW_1788587996663.dng"
+    },
+    {
+     "path": "My/Bursts/Sea/RAW_1788587997523.dng"
+    },
+    {
+     "path": "My/Bursts/Sea/RAW_1788587998395.dng"
+    },
+    {
+     "path": "My/Bursts/Sea/RAW_1788587999265.dng"
+    },
+    {
+     "path": "My/Bursts/Sea/RAW_1788588000156.dng"
+    },
+    {
+     "path": "My/Bursts/Sea/RAW_1788588001031.dng"
+    },
+    {
+     "path": "My/Bursts/Sea/RAW_1788588001889.dng"
+    },
+    {
+     "path": "My/Bursts/Sea/RAW_1788588002820.dng"
+    },
+    {
+     "path": "My/Bursts/Sea/RAW_1788588003749.dng"
+    },
+    {
+     "path": "My/Bursts/Sea/RAW_1788588004659.dng"
+    },
+    {
+     "path": "My/Bursts/Sea/RAW_1788588005540.dng"
+    },
+    {
+     "path": "My/Bursts/Sea/RAW_1788588006434.dng"
+    },
+    {
+     "path": "My/Bursts/Sea/RAW_1788588007353.dng"
+    },
+    {
+     "path": "My/Bursts/Sea/RAW_1788588008228.dng"
+    },
+    {
+     "path": "My/Bursts/Sea/RAW_1788588009188.dng"
+    },
+    {
+     "path": "My/Bursts/Sea/RAW_1788588010166.dng"
+    },
+    {
+     "path": "My/Bursts/Sea/RAW_1788588011154.dng"
+    },
+    {
+     "path": "My/Bursts/Sea/RAW_1788588012132.dng"
+    },
+    {
+     "path": "My/Bursts/Sea/RAW_1788588013124.dng"
+    },
+    {
+     "path": "My/Bursts/Sea/RAW_1788588014103.dng"
+    },
+    {
+     "path": "My/Bursts/Sea/RAW_1788588015024.dng"
+    },
+    {
+     "path": "My/Bursts/Sea/RAW_1788588015959.dng"
+    },
+    {
+     "path": "My/Bursts/Sea/RAW_1788588016902.dng"
+    },
+    {
+     "path": "My/Bursts/Sea/RAW_1788588017846.dng"
+    },
+    {
+     "path": "My/Bursts/Sea/RAW_1788588018778.dng"
+    },
+    {
+     "path": "My/Bursts/Sea/RAW_1788588019718.dng"
+    }
+   ]
+  },
+  {
+   "name": "mall_people_211557",
+   "files": [
+    {
+     "path": "IMG_20261218_211557_BURST/IMG_20261218_211557_burst (1)_000000.dng"
+    },
+    {
+     "path": "IMG_20261218_211557_BURST/IMG_20261218_211557_burst (1)_000001.dng"
+    },
+    {
+     "path": "IMG_20261218_211557_BURST/IMG_20261218_211557_burst (1)_000002.dng"
+    },
+    {
+     "path": "IMG_20261218_211557_BURST/IMG_20261218_211557_burst (1)_000003.dng"
+    },
+    {
+     "path": "IMG_20261218_211557_BURST/IMG_20261218_211557_burst (1)_000004.dng"
+    },
+    {
+     "path": "IMG_20261218_211557_BURST/IMG_20261218_211557_burst (1)_000005.dng"
+    },
+    {
+     "path": "IMG_20261218_211557_BURST/IMG_20261218_211557_burst (1)_000006.dng"
+    },
+    {
+     "path": "IMG_20261218_211557_BURST/IMG_20261218_211557_burst (1)_000007.dng"
+    },
+    {
+     "path": "IMG_20261218_211557_BURST/IMG_20261218_211557_burst (1)_000008.dng"
+    },
+    {
+     "path": "IMG_20261218_211557_BURST/IMG_20261218_211557_burst (1)_000009.dng"
+    },
+    {
+     "path": "IMG_20261218_211557_BURST/IMG_20261218_211557_burst (1)_000010.dng"
+    },
+    {
+     "path": "IMG_20261218_211557_BURST/IMG_20261218_211557_burst (1)_000011.dng"
+    },
+    {
+     "path": "IMG_20261218_211557_BURST/IMG_20261218_211557_burst (1)_000012.dng"
+    },
+    {
+     "path": "IMG_20261218_211557_BURST/IMG_20261218_211557_burst (1)_000013.dng"
+    },
+    {
+     "path": "IMG_20261218_211557_BURST/IMG_20261218_211557_burst (1)_000014.dng"
+    },
+    {
+     "path": "IMG_20261218_211557_BURST/IMG_20261218_211557_burst (1)_000015.dng"
+    },
+    {
+     "path": "IMG_20261218_211557_BURST/IMG_20261218_211557_burst (1)_000016.dng"
+    },
+    {
+     "path": "IMG_20261218_211557_BURST/IMG_20261218_211557_burst (1)_000017.dng"
+    },
+    {
+     "path": "IMG_20261218_211557_BURST/IMG_20261218_211557_burst (1)_000018.dng"
+    },
+    {
+     "path": "IMG_20261218_211557_BURST/IMG_20261218_211557_burst (1)_000019.dng"
+    },
+    {
+     "path": "IMG_20261218_211557_BURST/IMG_20261218_211557_burst (1)_000020.dng"
+    }
+   ]
+  }
+ ],
+ "honest_synthetic": {
+  "status": "generator spec in M1.2; seeds frozen here when the generator lands",
+  "seeds": []
+ }
+}

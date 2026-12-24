@@ -1,0 +1,43 @@
+== s1 (1166 MiB available)
+memory guard: free memory fell below the reserve (765 MiB, limit 768 MiB); stopped to keep the phone responsive
+exit 3
+== s1 (1189 MiB available)
+noise fit ms: 1418.5 (spatial 97.0, align 1058.8, temporal 192.7)
+align ms: 1466.1
+test sums 97.8 ms
+merge ms: 1402.3
+peak memory (VmHWM): 	  527040 kB
+peak gpu memory: 188 MiB
+total ms: 4421.7
+== s2 (1347 MiB available)
+noise fit ms: 897.9 (spatial 102.7, align 556.0, temporal 171.3)
+align ms: 1253.5
+test sums 219.8 ms
+merge ms: 2167.5
+peak memory (VmHWM): 	  489476 kB
+peak gpu memory: 188 MiB
+total ms: 4532.7
+== s2 (1342 MiB available)
+noise fit ms: 980.7 (spatial 90.6, align 635.9, temporal 184.0)
+align ms: 1234.8
+test sums 219.4 ms
+merge ms: 2197.1
+peak memory (VmHWM): 	  511584 kB
+peak gpu memory: 188 MiB
+total ms: 4509.8
+== day (1342 MiB available)
+noise fit ms: 1146.1 (spatial 90.6, align 664.7, temporal 172.2)
+align ms: 2367.2
+test sums 108.0 ms
+merge ms: 1179.3
+peak memory (VmHWM): 	  533680 kB
+peak gpu memory: 191 MiB
+total ms: 4854.3
+== day (1372 MiB available)
+noise fit ms: 1050.7 (spatial 109.9, align 691.7, temporal 172.4)
+align ms: 2144.1
+test sums 100.3 ms
+merge ms: 1195.8
+peak memory (VmHWM): 	  496424 kB
+peak gpu memory: 191 MiB
+total ms: 4536.4

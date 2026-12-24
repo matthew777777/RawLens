@@ -1,0 +1,5 @@
+numpy>=2.0
+scipy>=1.14
+rawpy>=0.24
+tifffile>=2024.8
+pillow>=11

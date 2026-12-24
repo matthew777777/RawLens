@@ -1,0 +1,67 @@
+== night_c1024_s1
+gpu start ms: 344.3
+noise fit ms: 864.8 (spatial 40.1, align 615.4, temporal 58.4), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 2.5
+align ms: 355.6 for 7 frames (cpu part 42.0; gpu blur 17.95, grey 23.20, ica 27.24, map 1.74, match coarse 34.94, match fine 42.30, pyramid 21.05, residual 17.30, tiles 6.34,)
+gpu ms: erode 24.37 final 4.35 front 4.72 mean 3.60 merge 45.49 omega 4.14 ref stats 4.21 robust 34.00
+merge ms: 422.3
+peak gpu memory: 18 MiB
+total ms: 1995.0
+exit 0
+== night_c1024_s1
+gpu start ms: 64.8
+noise fit ms: 416.1 (spatial 43.2, align 154.4, temporal 64.7), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 2.5
+align ms: 341.5 for 7 frames (cpu part 61.9; gpu blur 14.92, grey 15.64, ica 24.96, map 1.76, match coarse 24.71, match fine 66.40, pyramid 14.80, residual 13.02, tiles 4.23,)
+gpu ms: erode 22.15 final 3.80 front 4.15 mean 3.10 merge 38.10 omega 3.37 ref stats 2.44 robust 35.40
+merge ms: 401.5
+peak gpu memory: 18 MiB
+total ms: 1231.2
+exit 0
+== night_full_s1
+memory guard: too little free memory to start (851 MiB, limit 768 MiB); stopped to keep the phone responsive
+exit 3
+== night_full_s1
+memory guard: free memory fell below the reserve (762 MiB, limit 768 MiB); stopped to keep the phone responsive
+gpu start ms: 89.9
+exit 3
+== foliage_full_s1
+memory guard: too little free memory to start (872 MiB, limit 768 MiB); stopped to keep the phone responsive
+exit 3
+== night_full_s2
+memory guard: free memory fell below the reserve (758 MiB, limit 768 MiB); stopped to keep the phone responsive
+gpu start ms: 46.7
+exit 3
+== night_full_s1
+gpu start ms: 48.0
+noise fit ms: 1924.9 (spatial 149.5, align 991.0, temporal 175.2), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 30.9
+align ms: 1425.6 for 7 frames (cpu part 130.3; gpu blur 147.22, grey 142.49, ica 225.76, map 9.51, match coarse 123.04, match fine 206.63, pyramid 85.17, residual 118.15, tiles 32.23,)
+gpu ms: erode 278.12 final 43.99 front 53.02 mean 35.17 merge 435.72 omega 33.91 ref stats 28.85 robust 294.59
+merge ms: 1810.9
+peak gpu memory: 218 MiB
+total ms: 5252.6
+exit 0
+== night_full_s1
+gpu start ms: 37.1
+noise fit ms: 1139.6 (spatial 147.4, align 476.0, temporal 176.9), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 52.0
+align ms: 1421.9 for 7 frames (cpu part 145.6; gpu blur 148.84, grey 139.24, ica 220.71, map 10.14, match coarse 119.41, match fine 208.06, pyramid 85.62, residual 117.44, tiles 31.70,)
+gpu ms: erode 303.04 final 47.82 front 60.02 mean 38.57 merge 471.35 omega 36.69 ref stats 31.86 robust 304.51
+merge ms: 1752.2
+peak gpu memory: 218 MiB
+total ms: 4413.3
+exit 0
+== night_full_s2
+gpu start ms: 379.1
+noise fit ms: 1501.5 (spatial 148.3, align 620.7, temporal 176.8), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 44.9
+align ms: 1809.2 for 7 frames (cpu part 212.5; gpu blur 144.58, grey 182.33, ica 225.78, map 10.11, match coarse 119.93, match fine 210.10, pyramid 86.22, residual 117.83, tiles 34.49,)
+gpu ms: erode 340.53 final 191.38 front 60.86 mean 34.62 merge 1995.64 omega 48.89 ref stats 43.14 robust 323.07
+merge ms: 4000.2
+peak gpu memory: 218 MiB
+total ms: 7760.3
+exit 0
+== night_full_s2
+memory guard: too little free memory to start (557 MiB, limit 768 MiB); stopped to keep the phone responsive
+exit 3

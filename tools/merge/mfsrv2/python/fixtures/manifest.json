@@ -1,0 +1,6432 @@
+{
+ "fixtures": {
+  "edge_pure": {
+   "options": {
+    "s": 2,
+    "grey": "fft",
+    "exposure": false,
+    "dual": false,
+    "edge": "zero",
+    "noise_gate": false,
+    "consensus": false,
+    "camera_prior": false,
+    "cross_check": false,
+    "per_channel": false,
+    "law": "threshold",
+    "paper_units": false,
+    "k": {},
+    "robustness": true,
+    "prior": true,
+    "s3": false,
+    "rc_rule": true,
+    "rmax_scaled": false,
+    "gather_order": 0,
+    "kappa": 0.1
+   },
+   "black": 64.0,
+   "white": 1023.0,
+   "arrays": {
+    "noise_a": {
+     "shape": [
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "6765168d9d96dc26168a9026bab6d2724d37322be239ca93326c54c59f08a65a",
+     "tol": [
+      "rel",
+      1e-12
+     ]
+    },
+    "noise_b": {
+     "shape": [
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "8e6b4d38f81c7d699f656e67ea3a58f8b63e33f0e96465874bae9db4d10a1fe5",
+     "tol": [
+      "rel",
+      1e-12
+     ]
+    },
+    "noise_floor": {
+     "shape": [],
+     "dtype": "float64",
+     "sha256": "1a3308979bc791f23b2bdae44f3fefc10feb4184efb640ff41d164ada4db9097",
+     "tol": [
+      "rel",
+      1e-12
+     ]
+    },
+    "snr": {
+     "shape": [],
+     "dtype": "float64",
+     "sha256": "478b142847c4a1958c5c3d0379312ca96462a239f564d173e3b4eefa7a3736bc",
+     "tol": [
+      "rel",
+      1e-06
+     ]
+    },
+    "T": {
+     "shape": [],
+     "dtype": "int64",
+     "sha256": "5eb6da0e0e522104c6d50b0748e6893762f7f2c00a7163a46ccbb535bfd61a0d",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "params": {
+     "shape": [
+      11
+     ],
+     "dtype": "float64",
+     "sha256": "413a5f7a999863abbaef95d4a68e98dccb4b89d278a00abce03d7f58698828ad",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "mc_mosaic": {
+     "shape": [
+      2,
+      501
+     ],
+     "dtype": "float64",
+     "sha256": "864418f8768af0b10a01e176b63b239914ebcf553a73840c7d868d45f9441a48",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "mc_guide": {
+     "shape": [
+      3,
+      2,
+      501
+     ],
+     "dtype": "float64",
+     "sha256": "e36d5dd0adcacc561d4fe3519b41bdf83c8c46ab56f26bec9b1b67f4c479cc50",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "grey_0": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "79726a9f96fd7fe5ef37ab27acc94c047848f8c1788433d6174b68b889f5ce9a",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "mu_0": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "9e0833ebc416f47445ec2117591ffba60d3a6a22436a3bba74164df12213f6d5",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "sigma_0": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "41bf997cd070a9303c752474b4a556a6344f22e7b3917ace983a2da5d2fce88a",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "grey_1": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "b4e853cc42b192ca0d54f10f899c79fafdbd340efa877bb7e0d12041a632fccd",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "ica_flow_1": {
+     "shape": [
+      16,
+      16,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "5c83e3dfbbb2f50649230760d0a18e8fb444d698e03d7c10844b73e2339c4003",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gat_1": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "75077662aa8f61c10d36622ee044492dceca7c5752d09d6dd06f84bd8bd39c73",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "omega_1": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "31c6eabf6995f5a8f3e6ef346d0daf4fd7ea9f4a31dd1122f7b9b8a85a8ef06c",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "guide_1": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "9df1d3023bb42a2d909f8882c7e4a07564c9d2df952d2c5b33ab17385d56972f",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_1": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "b9d7f2d98f70a5626f26e69f16b8a92a581fdc1b71439b38886352302f3920c4",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "R_1": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "58e5b1422a556bc6858a808b31bded1811927dd0a923a384dbd03737bcafbe09",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "span_1": {
+     "shape": [
+      16,
+      16
+     ],
+     "dtype": "float64",
+     "sha256": "bca6b1270ee079d9c6516ad2e2029d2b28a87da173907f931befc03b50e2aecc",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "grey_4": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "326a1a7ff285c4cddfdf7ec9e1ce7c8e33addac38fcaab25f76a9a3596358d15",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "ica_flow_4": {
+     "shape": [
+      16,
+      16,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "2ad20466a0d245198ed0a7f280d9330eb00351e6da56b0f5233724828b0288ff",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gat_4": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "961e36390fea729929b75390aec4933badcd37e0d8b1e8ef96a2d690f77cc1d1",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "omega_4": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "a75b2661f477034c2469d5c884ee4c5e84136eee144813e1e7fc37ea76b75e38",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "guide_4": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "b1f8f9f27991b495299b8e52bba3f154a2a133c698bbe5ccc7bf47f61a1d1584",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_4": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "ca2bac49281766b937ca06552182038c227d231a0b309f5207535b6bc0579cc4",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "R_4": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "313b852311158788da37dc4f4fc1347d28208250cd94a8971e67cf6b8a831134",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "span_4": {
+     "shape": [
+      16,
+      16
+     ],
+     "dtype": "float64",
+     "sha256": "71b1af87d3720d0824073ba563f17fcb7243ba9bbfebdb033bb73ba3b8eac866",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "grey_7": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "3cf335f1233badf04d1e7727f05867c7d5caa56b816b2fe13ceaf50e0cdd31e1",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "ica_flow_7": {
+     "shape": [
+      16,
+      16,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "9edea3da26d242eef3f5087b6519122082946ba76b19fa3e614db66d945ce548",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gat_7": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "2a89e3bb4c2ad926037124e718c1003067982faa7e2734e26fe282394b5a3bda",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "omega_7": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "91570df79d16ff39b4bbe893525e8618343ebfa5ecda2086dff5ea2d0e04ed71",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "guide_7": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "d568c265102128b1a7d02c5340665572bfbaa009cb541a418c27ab7e8f6f5e26",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_7": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "96422dff26b7467dfe8e4b65ec09264405a535e4d7e7388306e98dc88b34ee7d",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "R_7": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "8aeb7eb645af11757dff250f33a4266732cfbaeb5d254e6f0bc55d121023a86a",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "span_7": {
+     "shape": [
+      16,
+      16
+     ],
+     "dtype": "float64",
+     "sha256": "89b9b1bd579bfb7e4b1cb359db12a835ce432d78c39d7f276327a8c1fa7b3c72",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "omega_0": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "445bbd25a118f43fe44c3b67f5f90faf948f83acfe7255e345612f21b1d7070d",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "Rc": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "b9c57b358718cacdb5386979f6d9c3b56c080d15d84bb256e247b12c6af05842",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "num_moving": {
+     "shape": [
+      512,
+      512,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "9a307e69aabeb0bebe75c8944921352b1f3a10588bf9ce4612a9b8378bda0ba0",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "den_moving": {
+     "shape": [
+      512,
+      512,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "e83b06552d70971f7b159b382e15f0c66080eb511dc747d330c9d9018115aedb",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "num": {
+     "shape": [
+      512,
+      512,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "49a9efad5e95f24df6fb4a5b9355673020682dfd3629ebc54086bd24ca7ae4c4",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "den": {
+     "shape": [
+      512,
+      512,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "d8dc4ca47e68334f4e7ebadae8bd1197151f872180f8388b30d7fff1240ab2a6",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "fallback": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "4c012217046a021d620e330fd73a73a869613a80d1eef2e13e3b55d715e0dda6",
+     "tol": [
+      "share",
+      0.001
+     ]
+    },
+    "rgb": {
+     "shape": [
+      512,
+      512,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "035853c9de3bb6574e5ad20fe9dc9cb935cacd595a03f33ebadacb6b92b2b3c4",
+     "tol": [
+      "abs",
+      0.0001
+     ]
+    },
+    "bm_flow": {
+     "shape": [
+      7,
+      16,
+      16,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "6285a23997f9deb0bd51f91c83e112f54706fc050b12560385042aefb0a8a55c",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "flow": {
+     "shape": [
+      7,
+      16,
+      16,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "aab76b310d0d3e0e30899e14346026aea8200b0ce207e20e466fcc9e54f90c3f",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gain": {
+     "shape": [
+      7
+     ],
+     "dtype": "float64",
+     "sha256": "022451970ff25a1cf57eb1602f05e6ab8a2d0edb918d8efd1574f2ef1a77898f",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_mean": {
+     "shape": [
+      7
+     ],
+     "dtype": "float64",
+     "sha256": "f04397487e2d71e72b8129667d8ee25f114946d93cb274eb995847bf21d95d31",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "raw": {
+     "shape": [
+      8,
+      256,
+      256
+     ],
+     "dtype": "uint16",
+     "sha256": "cdaa7238873db932040fde600298474d5f7e9bb56b0e76101a408d6eb5fce249",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "J": {
+     "shape": [
+      8,
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "16b3775515a7fbc7bf8504bccdb56e36a8ae8611057429744df2634b7d4c6101",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    }
+   }
+  },
+  "edge_mfsrv2": {
+   "options": {
+    "s": 2,
+    "grey": "fir",
+    "exposure": true,
+    "dual": true,
+    "edge": "mask",
+    "noise_gate": true,
+    "consensus": true,
+    "camera_prior": true,
+    "cross_check": true,
+    "per_channel": true,
+    "law": "threshold",
+    "paper_units": false,
+    "k": {},
+    "robustness": true,
+    "prior": true,
+    "s3": false,
+    "rc_rule": true,
+    "rmax_scaled": true,
+    "gather_order": 0,
+    "kappa": 0.1
+   },
+   "black": 64.0,
+   "white": 1023.0,
+   "arrays": {
+    "noise_a": {
+     "shape": [
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "785a5614611a0d4bb5b91ed4fb03aa95178203c139640a40e5912a00cd9ac5c3",
+     "tol": [
+      "rel",
+      1e-12
+     ]
+    },
+    "noise_b": {
+     "shape": [
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "7104020e4881b6e53a6fa2eedf19a455304386773b321d5ba753d4ef7bf9ab8b",
+     "tol": [
+      "rel",
+      1e-12
+     ]
+    },
+    "noise_floor": {
+     "shape": [],
+     "dtype": "float64",
+     "sha256": "1a3308979bc791f23b2bdae44f3fefc10feb4184efb640ff41d164ada4db9097",
+     "tol": [
+      "rel",
+      1e-12
+     ]
+    },
+    "snr": {
+     "shape": [],
+     "dtype": "float64",
+     "sha256": "478b142847c4a1958c5c3d0379312ca96462a239f564d173e3b4eefa7a3736bc",
+     "tol": [
+      "rel",
+      1e-06
+     ]
+    },
+    "T": {
+     "shape": [],
+     "dtype": "int64",
+     "sha256": "5eb6da0e0e522104c6d50b0748e6893762f7f2c00a7163a46ccbb535bfd61a0d",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "params": {
+     "shape": [
+      11
+     ],
+     "dtype": "float64",
+     "sha256": "413a5f7a999863abbaef95d4a68e98dccb4b89d278a00abce03d7f58698828ad",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "mc_mosaic": {
+     "shape": [
+      2,
+      501
+     ],
+     "dtype": "float64",
+     "sha256": "864418f8768af0b10a01e176b63b239914ebcf553a73840c7d868d45f9441a48",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "mc_guide": {
+     "shape": [
+      3,
+      2,
+      501
+     ],
+     "dtype": "float64",
+     "sha256": "b544206275875138f2e78169696e6710d08908571cb9804b5abc62898d447bb4",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "grey_0": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "97719647ea8b7593686644ade5e7b52e530032cca990eba1ee01bbdd593c5964",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "mu_0": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "9e0833ebc416f47445ec2117591ffba60d3a6a22436a3bba74164df12213f6d5",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "sigma_0": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "41bf997cd070a9303c752474b4a556a6344f22e7b3917ace983a2da5d2fce88a",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "pyr_noise_gain": {
+     "shape": [
+      4
+     ],
+     "dtype": "float64",
+     "sha256": "db1b7b1d759d2d1020fddee456116d4a4fe8551d72d0a574aac7fe3bf61ea6a4",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "pyr_noise_corr": {
+     "shape": [
+      4
+     ],
+     "dtype": "float64",
+     "sha256": "f76fad141bfb7d215168014685aa933f8078134fde2ce5451cc3af37e8c215d9",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "grey_1": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "551248e6ae3d141a1364a0d0e11cfb3fd209dce3dfc76c68915b6db9b7e6c06e",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "ica_flow_1": {
+     "shape": [
+      16,
+      16,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "a966c2e61d1c840fb39e877a408d0a049d0024f9bc3ea28b84e0356b34d4e0a0",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gat_1": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "5f03db55b01ab602afc49e8623202c49a00e9aff27dd8a6d2cc0a5fcaa1ad9b7",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "omega_1": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "1bb67029b859b8651c50a9b21818a24b3de217ef61cf8a258e60f429c753fbf6",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "guide_1": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "967854d94f4977912d377329e12ad43cfaad13a0bb1fea011e3167e43ae466a4",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_1": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "d133555e04b53799a142d692c04cf596b0147031c2d431bcd7b29a91dbf7915b",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "R_1": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "7b0c852fc80813342430b9684dc37948e1ad7ec1901a19f1d11c71383648acce",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "span_1": {
+     "shape": [
+      16,
+      16
+     ],
+     "dtype": "float64",
+     "sha256": "2481e61a3bd6b614adbb1e594965351e5f48396f85a95cedbc466c409039e2e2",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "grey_4": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "ffafefe24173dabb789fd77e9a6a254b19c6c72b8347dd0d6d053ecc288f39ca",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "ica_flow_4": {
+     "shape": [
+      16,
+      16,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "0f3eabbe9fc48dbca3b027fcc6a89bb5dbb2d2198ec59c73d30eb01f9769e230",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gat_4": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "f43f99bcd5cd6f799ec9ad1afe8e14167733b73b342a85f81ea218ca45b3a55c",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "omega_4": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "9c5b375cf4e761206fb6415042cdf8409560e1eb534e89d5004d374467a5b926",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "guide_4": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "093bad7a07a6993f16fc7b53400ae2fdf968d5afe76f090e3f8b2d082fd7f576",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_4": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "f806bd7dda338fdd92c10be38febf8cfd82c8138668e8cccb708eff2bd8676f8",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "R_4": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "cb999edbf8320b953044d133af440486fd8daa319c62d14628cdc0a96d71cbb2",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "span_4": {
+     "shape": [
+      16,
+      16
+     ],
+     "dtype": "float64",
+     "sha256": "1f54053fb1cfe715d8357427b89bd5ec247b575ec7339b5d3ed970db345b1f12",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "grey_7": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "cbcc7e92f3d67d517b6fc7a27f3c61a9127b422c092c33a1d8dba04044a65ca8",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "ica_flow_7": {
+     "shape": [
+      16,
+      16,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "a0d5ff0a5f5ebcde6ed1c53ba6cbddadb8c496a507c18d274ae206696268d59f",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gat_7": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "081ded8d36088f14485a096aa259f1bdad7aa98ffff05eb73a713ee957f9c5fd",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "omega_7": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "945651cf166acd64bc9d378379eb3b63e4c448619562f7a50b105e352e681120",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "guide_7": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "644895c46bd0dd93790a974d5d19306fed2875ef28c0e657434048538806ec6d",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_7": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "c48fb79b39e7d3ba2744ed2b6767bb91d1f755cd24876f5557cab34bc339459c",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "R_7": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "cebca8b9451a6a0d3e137507e19a32be6a2148139099a20d1fe6f3be92c4620f",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "span_7": {
+     "shape": [
+      16,
+      16
+     ],
+     "dtype": "float64",
+     "sha256": "210029132b053ce38ffb9b8d7c6fa72bad9f55a66008860b8538e7675e78a5a7",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "omega_0": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "722a5ae380b2012e50dd708a6b5cfaa4317bacdfbb407ccbb48246a0b2e96004",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "Rc": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "caae3938ea347905d4d7ceb375e003a893053b5fd1e71c3472073944617bbc7d",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "num_moving": {
+     "shape": [
+      512,
+      512,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "8ad188f06ffce0d165371ee5a09bb864f577a9ea360b051de32dd6ba905b251f",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "den_moving": {
+     "shape": [
+      512,
+      512,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "2173ef7e00b20db55a84c2a4c83a01054e560dcaa765da311cfcbbef9a02254d",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "num": {
+     "shape": [
+      512,
+      512,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "6441fdd551870a9b3b9f468712765b52ebcfc3a9401a2809bbfd54903bf76895",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "den": {
+     "shape": [
+      512,
+      512,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "62a78a3408c1efffef054c9cd8a1e43ec60f3b3b31248e1fe000d0e10e35f913",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "fallback": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "32b1e6bbe1b4f53931941a846828f297752128f9eee690cc989b6672f9abaa05",
+     "tol": [
+      "share",
+      0.001
+     ]
+    },
+    "rgb": {
+     "shape": [
+      512,
+      512,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "5c14cae9fbdddf9a102d1e4d7ee47426a437d202a92730895782b4c28400935b",
+     "tol": [
+      "abs",
+      0.0001
+     ]
+    },
+    "bm_flow": {
+     "shape": [
+      7,
+      16,
+      16,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "5c1f6ac4a0dc4f66f48ea95153625e09b8369128c286a6306d6d8aa83a4b1b46",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "flow": {
+     "shape": [
+      7,
+      16,
+      16,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "745d649698444d7d2189726d3f69b01ec5bea95a7e66ee2a257c642a647226a7",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gain": {
+     "shape": [
+      7
+     ],
+     "dtype": "float64",
+     "sha256": "3d16a1a3978d115438595a868c7c7e0ff3bfc88fd4db6131295987d94c07b30c",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_mean": {
+     "shape": [
+      7
+     ],
+     "dtype": "float64",
+     "sha256": "c566d85de622ed2dc57c028bacf96326134d23d1f1ad134cc5c75174109fcb9b",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "raw": {
+     "shape": [
+      8,
+      256,
+      256
+     ],
+     "dtype": "uint16",
+     "sha256": "cdaa7238873db932040fde600298474d5f7e9bb56b0e76101a408d6eb5fce249",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "J": {
+     "shape": [
+      8,
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "16b3775515a7fbc7bf8504bccdb56e36a8ae8611057429744df2634b7d4c6101",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    }
+   }
+  },
+  "texture_pure": {
+   "options": {
+    "s": 2,
+    "grey": "fft",
+    "exposure": false,
+    "dual": false,
+    "edge": "zero",
+    "noise_gate": false,
+    "consensus": false,
+    "camera_prior": false,
+    "cross_check": false,
+    "per_channel": false,
+    "law": "threshold",
+    "paper_units": false,
+    "k": {},
+    "robustness": true,
+    "prior": true,
+    "s3": false,
+    "rc_rule": true,
+    "rmax_scaled": false,
+    "gather_order": 0,
+    "kappa": 0.1
+   },
+   "black": 64.0,
+   "white": 1023.0,
+   "arrays": {
+    "noise_a": {
+     "shape": [
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "54df6e1df720eca8be5afda4b5705f0421988593f149c2929f5eb256503f6707",
+     "tol": [
+      "rel",
+      1e-12
+     ]
+    },
+    "noise_b": {
+     "shape": [
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "88aa9ff77aa862c878f8f6e17ecf802b39e3a2a2cc21c02c0c2a36b20d804be0",
+     "tol": [
+      "rel",
+      1e-12
+     ]
+    },
+    "noise_floor": {
+     "shape": [],
+     "dtype": "float64",
+     "sha256": "1a3308979bc791f23b2bdae44f3fefc10feb4184efb640ff41d164ada4db9097",
+     "tol": [
+      "rel",
+      1e-12
+     ]
+    },
+    "snr": {
+     "shape": [],
+     "dtype": "float64",
+     "sha256": "0d5397db403d92d75cb08f0bbdd07a2138010c7fe235108e687c16fa3b36406a",
+     "tol": [
+      "rel",
+      1e-06
+     ]
+    },
+    "T": {
+     "shape": [],
+     "dtype": "int64",
+     "sha256": "5eb6da0e0e522104c6d50b0748e6893762f7f2c00a7163a46ccbb535bfd61a0d",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "params": {
+     "shape": [
+      11
+     ],
+     "dtype": "float64",
+     "sha256": "413a5f7a999863abbaef95d4a68e98dccb4b89d278a00abce03d7f58698828ad",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "mc_mosaic": {
+     "shape": [
+      2,
+      501
+     ],
+     "dtype": "float64",
+     "sha256": "eb7e86988e4cf68a30442fa57511779ea4b0c4f55069091d3a45d7ca46bdd2cd",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "mc_guide": {
+     "shape": [
+      3,
+      2,
+      501
+     ],
+     "dtype": "float64",
+     "sha256": "d5b4a39e3ac0fc78907084096a7b41c97030c562de4cb5e216c668e693dd75ca",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "grey_0": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "69d752609e6de13aec43050412b670452232abf2bbbf3c6a1215056d2c74d67b",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "mu_0": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "d6df55661599de87ff0a65817594c7aaadbedfc6d44c56972a5d7e45df4f4ce3",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "sigma_0": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "a5ed615b128d2bd11c719ee6472404de6cb8430bf6a4084ebbf61a262e50fdd5",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "grey_1": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "44ec687a87efb62487d36fecca429b93c7e825ba55fdd5abd33d1569b65aa935",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "ica_flow_1": {
+     "shape": [
+      16,
+      16,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "e0c413f2f7ac5489ddc5e72f46623a92a24945c916d13e0bbc6d13b8eeb23db1",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gat_1": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "d2ff5452b213e8b3681b4f1a6cba6684b41b772585cd26ac7bb531fe376c445c",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "omega_1": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "92f1d8bf51bc275603c500b9e743a790d7045b3f4b39872556dd018f5f4f8cb2",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "guide_1": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "263a4274036c5e485ec854b56fe84fc6c3bec1ed890b759cc83364d381363e31",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_1": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "0f10ffb2f01373dad747ef9385209dbd1633b4d0c75edfe311557adf432c63f7",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "R_1": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "c4fa5aa734d2627266b33e3520bb5d6db055da5a6396f111c8768f5f6ef4ae84",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "span_1": {
+     "shape": [
+      16,
+      16
+     ],
+     "dtype": "float64",
+     "sha256": "98d331d06834602b78cfa47ef629f1042fd377b51e4cbff48f9a1366c20d9939",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "grey_4": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "f73ff1718703eadb633f9f23de0d07da7aef2d999428ae5ca384d4eaff2c3aca",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "ica_flow_4": {
+     "shape": [
+      16,
+      16,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "f5089a26db281aecafb328e365c4166f0d519cb7578f4b1e1909fcf0a8a4b888",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gat_4": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "27854c278e1d995813c20688b0ab7b80a48b9b54f21fc100c6191b382b3717b3",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "omega_4": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "65d25a2ecdb15b2a4fd41cc0b8b57026e43ac357434055da04941335fbcb6414",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "guide_4": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "f585709145485e28d7ae13a805ac28e2216f1955f6a31ad1168e269143538b7a",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_4": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "1add43c941e677364d5c64c96cccc3373dad2c0416f0740e748407c79dc2f447",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "R_4": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "47247fa4fd7be30c0b627923ad6c326876e25161377eef5e68d1fa51c0e4df4e",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "span_4": {
+     "shape": [
+      16,
+      16
+     ],
+     "dtype": "float64",
+     "sha256": "b806437cd4f417c01d6f2f43db911d0fcd7771e6108abb4b42b38e7f24979c15",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "grey_7": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "1399fde66c53c3d8dbbce5c2cd7351a96de72ff9edcc1e76ded64f1a2a7a6609",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "ica_flow_7": {
+     "shape": [
+      16,
+      16,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "46e78922a17af19fde1a938860b20d7ea2ec545345d51b1ddbebd769f32ca8ae",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gat_7": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "56e8c5c0cf50cdba0c0855ec18e99ea9993e99400baddf491904e52612e645e0",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "omega_7": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "a347abac105fd0ed4a065c4fb8d9eb766f9f309db0d74f9b2fda7729d6685bae",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "guide_7": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "2dae1bb3befb6e1bc6544ae3f4501cf6b07825a47256167cdfe911ec0c22d358",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_7": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "84e7862817019ae4e3349150efdda04c38b2f927d9d6d68eebfe31f3624700ab",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "R_7": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "ed3c45ecd55bbeb77758368aa6354fbd6db65e5eddc82ae2245e6f64ecd83f3f",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "span_7": {
+     "shape": [
+      16,
+      16
+     ],
+     "dtype": "float64",
+     "sha256": "d4b31fa2b07c459c671b6f96993ee2170e65913d77a8c10688ea91cc9ad1d482",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "omega_0": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "93eed182569eff546c481a821562d58da24ce96d792daa7548c287199873a4d7",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "Rc": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "7d90156fcaf87056376e8e42d7b82a418a3c3d3db393ad87ab6a43a4373f90eb",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "num_moving": {
+     "shape": [
+      512,
+      512,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "b2a517e7870441fb8e8ef784b82afede685588ca0407dbc9bb3b93dcd9fe6dbe",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "den_moving": {
+     "shape": [
+      512,
+      512,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "7dafe7d00d873b05ec590f343e705e75437812d2008f928d228bb6e80a1b6643",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "num": {
+     "shape": [
+      512,
+      512,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "8de1670f150aa740cead2f82af5ce65b7969277d3c27bcfc7513f8dae758efbe",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "den": {
+     "shape": [
+      512,
+      512,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "bc62f6ae442ee690ac59e6dd963b63f48c0d7a20947ef2e14bf360fba13e6d7b",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "fallback": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "4c012217046a021d620e330fd73a73a869613a80d1eef2e13e3b55d715e0dda6",
+     "tol": [
+      "share",
+      0.001
+     ]
+    },
+    "rgb": {
+     "shape": [
+      512,
+      512,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "d1c328899b222862eb5d90fe5a0cf939fbb3aac08ce61a11bec3f8857356458d",
+     "tol": [
+      "abs",
+      0.0001
+     ]
+    },
+    "bm_flow": {
+     "shape": [
+      7,
+      16,
+      16,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "0ecd96088494f933b9243fd4097fa25369f93db25b1c8a85dba114ce19fa72bc",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "flow": {
+     "shape": [
+      7,
+      16,
+      16,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "f43431f9d39354eaa32857c06e4c25b9d2fbfe90ffc600ad15f367331e3c0bd5",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gain": {
+     "shape": [
+      7
+     ],
+     "dtype": "float64",
+     "sha256": "022451970ff25a1cf57eb1602f05e6ab8a2d0edb918d8efd1574f2ef1a77898f",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_mean": {
+     "shape": [
+      7
+     ],
+     "dtype": "float64",
+     "sha256": "181c01d49f31f89581d88ea436614d37ece81c886821c35e456455e5dbb9eeaf",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "raw": {
+     "shape": [
+      8,
+      256,
+      256
+     ],
+     "dtype": "uint16",
+     "sha256": "57d6c7fff0450de31eaf4fda5b1a724926aae59d8c04ce80bc93b932358c10eb",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "J": {
+     "shape": [
+      8,
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "554c8c8275ef056bacb144efce059cc3cc0181b426412e99655b6ca7fd9bea46",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    }
+   }
+  },
+  "texture_mfsrv2": {
+   "options": {
+    "s": 2,
+    "grey": "fir",
+    "exposure": true,
+    "dual": true,
+    "edge": "mask",
+    "noise_gate": true,
+    "consensus": true,
+    "camera_prior": true,
+    "cross_check": true,
+    "per_channel": true,
+    "law": "threshold",
+    "paper_units": false,
+    "k": {},
+    "robustness": true,
+    "prior": true,
+    "s3": false,
+    "rc_rule": true,
+    "rmax_scaled": true,
+    "gather_order": 0,
+    "kappa": 0.1
+   },
+   "black": 64.0,
+   "white": 1023.0,
+   "arrays": {
+    "noise_a": {
+     "shape": [
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "20bb60c6ed16728560ed1745385a38f9c1a1df316f0bf180b1022355ae88a8e9",
+     "tol": [
+      "rel",
+      1e-12
+     ]
+    },
+    "noise_b": {
+     "shape": [
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "4b87dea3f571773d523331f676a54f908fc993b39048173af9928014db5141fa",
+     "tol": [
+      "rel",
+      1e-12
+     ]
+    },
+    "noise_floor": {
+     "shape": [],
+     "dtype": "float64",
+     "sha256": "1a3308979bc791f23b2bdae44f3fefc10feb4184efb640ff41d164ada4db9097",
+     "tol": [
+      "rel",
+      1e-12
+     ]
+    },
+    "snr": {
+     "shape": [],
+     "dtype": "float64",
+     "sha256": "0d5397db403d92d75cb08f0bbdd07a2138010c7fe235108e687c16fa3b36406a",
+     "tol": [
+      "rel",
+      1e-06
+     ]
+    },
+    "T": {
+     "shape": [],
+     "dtype": "int64",
+     "sha256": "5eb6da0e0e522104c6d50b0748e6893762f7f2c00a7163a46ccbb535bfd61a0d",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "params": {
+     "shape": [
+      11
+     ],
+     "dtype": "float64",
+     "sha256": "413a5f7a999863abbaef95d4a68e98dccb4b89d278a00abce03d7f58698828ad",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "mc_mosaic": {
+     "shape": [
+      2,
+      501
+     ],
+     "dtype": "float64",
+     "sha256": "eb7e86988e4cf68a30442fa57511779ea4b0c4f55069091d3a45d7ca46bdd2cd",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "mc_guide": {
+     "shape": [
+      3,
+      2,
+      501
+     ],
+     "dtype": "float64",
+     "sha256": "7ec980575da9976c485ff44fb76b16998c69e3ccf43b8abab2e5aeaae8221d46",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "grey_0": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "8fd63c6d5664607daac0ddf6fdcd1b5603435c602ef2cc815a033ad61bd1cc3b",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "mu_0": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "d6df55661599de87ff0a65817594c7aaadbedfc6d44c56972a5d7e45df4f4ce3",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "sigma_0": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "a5ed615b128d2bd11c719ee6472404de6cb8430bf6a4084ebbf61a262e50fdd5",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "pyr_noise_gain": {
+     "shape": [
+      4
+     ],
+     "dtype": "float64",
+     "sha256": "0b6e16de1cb82fd249502de0fc28153ad49053b91ec68dc1304af38e93024ce7",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "pyr_noise_corr": {
+     "shape": [
+      4
+     ],
+     "dtype": "float64",
+     "sha256": "f76fad141bfb7d215168014685aa933f8078134fde2ce5451cc3af37e8c215d9",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "grey_1": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "f69fa44e5de3e35159feff70d62b3c32c75dbde71394d0332466621a507c288a",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "ica_flow_1": {
+     "shape": [
+      16,
+      16,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "d877ce63bd524e65dc57531be58577a0747e6b7a762ddd00de9bb027dcf9464c",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gat_1": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "bf8b07f1b463f608384e25748f3bf856fe3d8cf50d5646707876b5e0f3dd7f5b",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "omega_1": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "3cfd869ae6b09e7bff49fb9903500275542b37feee41250a059dd13db21c6a69",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "guide_1": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "e35e70a676613b9850de553da55797cd7e01d86902d89773b6cc2e1bf71d8070",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_1": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "3fd5151cd71dfe23a0182dc156fe593aab9caedcc2e30995b03b41c18e00d42d",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "R_1": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "9d37a9102309aaf8f63604ea476de369133bb330f923899712311b89b10bf715",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "span_1": {
+     "shape": [
+      16,
+      16
+     ],
+     "dtype": "float64",
+     "sha256": "f915d2f9a7071927f1d876b1d4267d4e42a8a67553744e2388db65f36af3c4d1",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "grey_4": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "30619053d9afa57e6d4ebf22ecd9a3f7a98caa116bee3d04b34f77e523043196",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "ica_flow_4": {
+     "shape": [
+      16,
+      16,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "932c476e7bda37fd59e36edebf0eeea58a9e6be54fc252088c238243facff700",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gat_4": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "d756588e8f58b1aa253c192a28137da36ef6672ef4f16942e74abe0bcd6cfe16",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "omega_4": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "13c9ebe21ee5cf2a7398fc20066ceb708acf1636384d1bcc2194ab364ddf849f",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "guide_4": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "2fe1c5196e63a95721a98fcfc6afae7ad52e1d4b995cb0f558b23ee7871aaa3c",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_4": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "679e71e2c24e5e4c491ab8597ccbc7d9bf51d949e68d4f9e4e6631fa3fdb0795",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "R_4": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "9015f8f94b5e4a7728dec173b3104ea830feba99ac767b8a28fb3aa2992cfb36",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "span_4": {
+     "shape": [
+      16,
+      16
+     ],
+     "dtype": "float64",
+     "sha256": "9728d56951c01bcbcb6fedcda69415cecd2d86461ba1ae0d83aa3d6d4d008546",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "grey_7": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "eff5759abc5c9194f778974267e704937d202d29eeda623cb1f769c63cb80eb0",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "ica_flow_7": {
+     "shape": [
+      16,
+      16,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "fda461cdaf9c209439a706e84a023d308ada0df7ee2ffa6343e821fdc056414a",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gat_7": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "c30c4af864ca99a7d7e80c6bb998947857a9028e36ec021b0ef96ea4604491b2",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "omega_7": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "53d37de2daf8d658badffb50f927b9ad8312d23c43c8adf2d01120aa625aec8e",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "guide_7": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "b637ad07c7230db8c8711c82142688e231ee7c8e9b6f2a13b7e846ca294de5f9",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_7": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "741aaf7a007c3511f1aed50d4baeb1b15690159bc86ea0ce7f58ac563162ec48",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "R_7": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "9d37a9102309aaf8f63604ea476de369133bb330f923899712311b89b10bf715",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "span_7": {
+     "shape": [
+      16,
+      16
+     ],
+     "dtype": "float64",
+     "sha256": "dd1e63b453628b8d3e198f4a9bfccfc5a39355650d1d8643d05a98377232504d",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "omega_0": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "f4ed633fcb1b5a7fd32b4bb0d2bb4627b7a87c002589e299c2aaee11d08a2dc3",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "Rc": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "273902c8acaf0a1120d2b345516f9e3007ffae1910120edf034b51fd51fc3b65",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "num_moving": {
+     "shape": [
+      512,
+      512,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "f702696b7d9288bee63d43486ec273f34c9a5210c03eae563a97fa247d9d5c2d",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "den_moving": {
+     "shape": [
+      512,
+      512,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "6904d07cd6f296760d5a6d2e75d1ced1d2a9d6de746d02dcacb79d25f9b260d2",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "num": {
+     "shape": [
+      512,
+      512,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "745c404dc0dff2608d291c648dbf8e31dfdb0c4ff8b7d537093dffa11c4a699a",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "den": {
+     "shape": [
+      512,
+      512,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "43fbbb35cb21b4e9c52054e82ec945a1ea4495d14fd0f8ed77f45be63485ec26",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "fallback": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "b67bc6ae84c5797978c0a6205b6ed3ba088f17d02efe88d6dfa6030917cb637a",
+     "tol": [
+      "share",
+      0.001
+     ]
+    },
+    "rgb": {
+     "shape": [
+      512,
+      512,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "4c844d30a814e138f332ddc1d7c15011cc87d5eb1c63374480dc25e4fb1d3e38",
+     "tol": [
+      "abs",
+      0.0001
+     ]
+    },
+    "bm_flow": {
+     "shape": [
+      7,
+      16,
+      16,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "3cabb9f625b80f6b3ca70f3fcb9cb3b57387b31582251f875b168d8d92711ee6",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "flow": {
+     "shape": [
+      7,
+      16,
+      16,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "230b89b93ad2d2393e53a546ad95a39ee2112a6a38766979d783e01949ccf07f",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gain": {
+     "shape": [
+      7
+     ],
+     "dtype": "float64",
+     "sha256": "02c7948cddcc2b14ec740c0d6cdce72e049204dfd6e712527afe19e4e298f26f",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_mean": {
+     "shape": [
+      7
+     ],
+     "dtype": "float64",
+     "sha256": "607c301340b544540a728848a5ba531e437bafe6ca7083ba0c76e48b6247a522",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "raw": {
+     "shape": [
+      8,
+      256,
+      256
+     ],
+     "dtype": "uint16",
+     "sha256": "57d6c7fff0450de31eaf4fda5b1a724926aae59d8c04ce80bc93b932358c10eb",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "J": {
+     "shape": [
+      8,
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "554c8c8275ef056bacb144efce059cc3cc0181b426412e99655b6ca7fd9bea46",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    }
+   }
+  },
+  "motion_pure": {
+   "options": {
+    "s": 2,
+    "grey": "fft",
+    "exposure": false,
+    "dual": false,
+    "edge": "zero",
+    "noise_gate": false,
+    "consensus": false,
+    "camera_prior": false,
+    "cross_check": false,
+    "per_channel": false,
+    "law": "threshold",
+    "paper_units": false,
+    "k": {},
+    "robustness": true,
+    "prior": true,
+    "s3": false,
+    "rc_rule": true,
+    "rmax_scaled": false,
+    "gather_order": 0,
+    "kappa": 0.1
+   },
+   "black": 64.0,
+   "white": 1023.0,
+   "arrays": {
+    "noise_a": {
+     "shape": [
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "5d0337d4d46d0e19b5618f365cdaaff9cc3cf1e05aed458ef8b7aac647c9275e",
+     "tol": [
+      "rel",
+      1e-12
+     ]
+    },
+    "noise_b": {
+     "shape": [
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "ea5984c58ef316caaba8022c915c91aa6eab54c2895c0cf0b9b4f7d078984522",
+     "tol": [
+      "rel",
+      1e-12
+     ]
+    },
+    "noise_floor": {
+     "shape": [],
+     "dtype": "float64",
+     "sha256": "1a3308979bc791f23b2bdae44f3fefc10feb4184efb640ff41d164ada4db9097",
+     "tol": [
+      "rel",
+      1e-12
+     ]
+    },
+    "snr": {
+     "shape": [],
+     "dtype": "float64",
+     "sha256": "34d8bdcebfb63c27a42f8267c16b2a6f2973e035c1defb2462e495c7786cba79",
+     "tol": [
+      "rel",
+      1e-06
+     ]
+    },
+    "T": {
+     "shape": [],
+     "dtype": "int64",
+     "sha256": "5eb6da0e0e522104c6d50b0748e6893762f7f2c00a7163a46ccbb535bfd61a0d",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "params": {
+     "shape": [
+      11
+     ],
+     "dtype": "float64",
+     "sha256": "413a5f7a999863abbaef95d4a68e98dccb4b89d278a00abce03d7f58698828ad",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "mc_mosaic": {
+     "shape": [
+      2,
+      501
+     ],
+     "dtype": "float64",
+     "sha256": "ed94d22b52ed091e1b7cc3acdd3d0a974737be3d4c213faf35b0b57dfc18152f",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "mc_guide": {
+     "shape": [
+      3,
+      2,
+      501
+     ],
+     "dtype": "float64",
+     "sha256": "0d842a32c3fa55d117d7be3bace9ada641cf89fa8e2930a5005720e01683062e",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "grey_0": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "021b5299a8addbd155ac9499f683ebf2adf5b8923110362aee0aa1dfa1eeb588",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "mu_0": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "fb2780e40b6dda27d2495d4a31c06edda86e85b2aca9f7b3c4b51d458be6a07d",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "sigma_0": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "b329de49ee022e5a6687748a70c83ce4d6d7014f660908071e9272e1586c046f",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "grey_1": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "f214c340d42f4fc27aa03152bc9fc1f4c134be6b1a881d82227b4caa47a7f4e5",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "ica_flow_1": {
+     "shape": [
+      16,
+      16,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "9679cdcd9b21d39ccabe450ed90f353903693e3845527e0367192548cc5a3d0d",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gat_1": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "fef1fc73dda386855dd8d9b93b20dd63327ae187cf1f7b0ce8aff54beb8064c0",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "omega_1": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "4a99ee6d476e477806106a5ca2244357675068f14f32b5127fa07f91a7b04a3c",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "guide_1": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "3e7c760376ab366798e6e612ddeef906a97fa90acc42a3a44c26933c0ae8c63a",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_1": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "9835563912f85978a6e978a17ee2d3db3fe9c450c3d719005fa24f7e009f0e9c",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "R_1": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "584a4b398592769fae9ff1119670a9b2d6b38c25e0a8355f9fb40314d0872ce7",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "span_1": {
+     "shape": [
+      16,
+      16
+     ],
+     "dtype": "float64",
+     "sha256": "19fa395e2913bd7eb840f35678bbd235f968e7bce0a78b1f616c3cbd73ed40b4",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "grey_4": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "231a63058472cd4a10fcb20b11e35f5dc087080f98652847d29f143a78e9fc6f",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "ica_flow_4": {
+     "shape": [
+      16,
+      16,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "681d6f162883797b2ce47bbf2b1fa1fa1b3f56cef72b5327ff6aa64ed983e67a",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gat_4": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "470b9dcd7ff08e6e0e169b57ddda2a630736199c774a993509f50b345c36d29b",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "omega_4": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "2c69ae473d07229ceeff2a362902b050e10c4b02965d06b845134ac6daaa3c08",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "guide_4": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "95e0f57566c1699284c5aac7d8e776b603c2ba78e76c82af1de982e992b9ea48",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_4": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "aa6737fc3b58d3690876f7d9e6410d24b8b201db77a24cffb56ecd50c11f6152",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "R_4": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "d1efab5ad95b9240daa6ad487ed5299005de3fa77b4ef605c6c905d7751b4d52",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "span_4": {
+     "shape": [
+      16,
+      16
+     ],
+     "dtype": "float64",
+     "sha256": "ea98ba73c73fdf6f62de464b74dd8b0a6fa785b780059d6b62343363fe2c7a89",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "grey_7": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "ae91f998d3b6b4cd4fcbfbdd37d860cee698fdf9681fa00213cbe919384c30b4",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "ica_flow_7": {
+     "shape": [
+      16,
+      16,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "a553e17c720509d37da1f5ae05c9b9d75226c374b48ff589d09a1c8f0a83a364",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gat_7": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "ae207eebfc0e786fb14e5d55974d741594e2cea6711454a9f006bb16bc35c27d",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "omega_7": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "df5fe2b7a1a0290ecbd488d559013c6c13ee2d6ad43f21d973ef236e13008d2c",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "guide_7": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "3b2ffccb309ec0984a4c752cc99d554cfa3b36505a52571719c0caa7f2f73e22",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_7": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "bca1647df3054699916f057e768a904391400c7fdf49fc61a3d99fcbff7fb648",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "R_7": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "7a97caf6772ede0b02e95ba2147d88e754b05d064c2d4132ec6609124dfd156d",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "span_7": {
+     "shape": [
+      16,
+      16
+     ],
+     "dtype": "float64",
+     "sha256": "9f321250338a91f1d1112c6e8bdf51b598885d89b5d333cdf0c2cfe2a0bf0cdd",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "omega_0": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "d122b75283feda524ecd57a8f57cf5270a2d59fc5b5f10cd203ad29be7697c06",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "Rc": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "26a0a9c1b2943803c3681d41239d4b4e8dee80017cf52f6362c9536bc233b231",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "num_moving": {
+     "shape": [
+      512,
+      512,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "da36e99e118b1236ab5a0ca312c2f4b124f94aaa9b890e46b6ec41f963ac24cf",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "den_moving": {
+     "shape": [
+      512,
+      512,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "dcd3e834d10e4105b4752f155e29f5522d7f64d366a76b2c710e585a38b7177f",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "num": {
+     "shape": [
+      512,
+      512,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "62a80316c1b873f88aeb4495125eb78a0c7128de808d3be9275295b72060faa1",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "den": {
+     "shape": [
+      512,
+      512,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "5a0acc6e69e989b215ca2a87a680fe5394419cf003f73d4a30f85b16409e761e",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "fallback": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "4c012217046a021d620e330fd73a73a869613a80d1eef2e13e3b55d715e0dda6",
+     "tol": [
+      "share",
+      0.001
+     ]
+    },
+    "rgb": {
+     "shape": [
+      512,
+      512,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "009d06026f4262a4e17539e01bed81c7f73d5f674135dc134db42590015f9b40",
+     "tol": [
+      "abs",
+      0.0001
+     ]
+    },
+    "bm_flow": {
+     "shape": [
+      7,
+      16,
+      16,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "554a531aa9c262b55249b70cf7133719c828c2d595916fb49ad2e870f83870a2",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "flow": {
+     "shape": [
+      7,
+      16,
+      16,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "e0ee5898796d4849387b706c3d1a168419bcf6735f926d145593a357adc0d7e5",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gain": {
+     "shape": [
+      7
+     ],
+     "dtype": "float64",
+     "sha256": "022451970ff25a1cf57eb1602f05e6ab8a2d0edb918d8efd1574f2ef1a77898f",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_mean": {
+     "shape": [
+      7
+     ],
+     "dtype": "float64",
+     "sha256": "34c8b65fc1baa814b92b1769cab8d6f0db9394621b1935ed53d2580842097c51",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "raw": {
+     "shape": [
+      8,
+      256,
+      256
+     ],
+     "dtype": "uint16",
+     "sha256": "9fad92b558d6318933abbeb19eac89e3da9d17245408832650bf3b9605c3f218",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "J": {
+     "shape": [
+      8,
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "4559b824da9ad43540740be8106cf15a162dba080bcba3fc0d79d5d5095ee3e1",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    }
+   }
+  },
+  "motion_mfsrv2": {
+   "options": {
+    "s": 2,
+    "grey": "fir",
+    "exposure": true,
+    "dual": true,
+    "edge": "mask",
+    "noise_gate": true,
+    "consensus": true,
+    "camera_prior": true,
+    "cross_check": true,
+    "per_channel": true,
+    "law": "threshold",
+    "paper_units": false,
+    "k": {},
+    "robustness": true,
+    "prior": true,
+    "s3": false,
+    "rc_rule": true,
+    "rmax_scaled": true,
+    "gather_order": 0,
+    "kappa": 0.1
+   },
+   "black": 64.0,
+   "white": 1023.0,
+   "arrays": {
+    "noise_a": {
+     "shape": [
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "ce9b228d6f9fb12bc2d77aa9f0a51f54a687f86811a1951471d29d45e14e1c95",
+     "tol": [
+      "rel",
+      1e-12
+     ]
+    },
+    "noise_b": {
+     "shape": [
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "574930852218bf43036fd60ab7e1d3078ae2a2c01ac2e97bc7cbcbde1c853831",
+     "tol": [
+      "rel",
+      1e-12
+     ]
+    },
+    "noise_floor": {
+     "shape": [],
+     "dtype": "float64",
+     "sha256": "1a3308979bc791f23b2bdae44f3fefc10feb4184efb640ff41d164ada4db9097",
+     "tol": [
+      "rel",
+      1e-12
+     ]
+    },
+    "snr": {
+     "shape": [],
+     "dtype": "float64",
+     "sha256": "34d8bdcebfb63c27a42f8267c16b2a6f2973e035c1defb2462e495c7786cba79",
+     "tol": [
+      "rel",
+      1e-06
+     ]
+    },
+    "T": {
+     "shape": [],
+     "dtype": "int64",
+     "sha256": "5eb6da0e0e522104c6d50b0748e6893762f7f2c00a7163a46ccbb535bfd61a0d",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "params": {
+     "shape": [
+      11
+     ],
+     "dtype": "float64",
+     "sha256": "413a5f7a999863abbaef95d4a68e98dccb4b89d278a00abce03d7f58698828ad",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "mc_mosaic": {
+     "shape": [
+      2,
+      501
+     ],
+     "dtype": "float64",
+     "sha256": "ed94d22b52ed091e1b7cc3acdd3d0a974737be3d4c213faf35b0b57dfc18152f",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "mc_guide": {
+     "shape": [
+      3,
+      2,
+      501
+     ],
+     "dtype": "float64",
+     "sha256": "0ade6c8e6cd15bc8313c03277672433e74f54258b3b0d367fbdd4d4d12c5709e",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "grey_0": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "937d6d103bb02cc591eba190f656216951c291a0aea8184aae9c66597cc8c0ab",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "mu_0": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "fb2780e40b6dda27d2495d4a31c06edda86e85b2aca9f7b3c4b51d458be6a07d",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "sigma_0": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "b329de49ee022e5a6687748a70c83ce4d6d7014f660908071e9272e1586c046f",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "pyr_noise_gain": {
+     "shape": [
+      4
+     ],
+     "dtype": "float64",
+     "sha256": "ff069b64d7af7270e7dec8c0c2c09d3417303cbc67574e6a94b44768443216c8",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "pyr_noise_corr": {
+     "shape": [
+      4
+     ],
+     "dtype": "float64",
+     "sha256": "f76fad141bfb7d215168014685aa933f8078134fde2ce5451cc3af37e8c215d9",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "grey_1": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "de36ac558c1d37228441db86ae9579d135421a957698c69da0dbce9ab352c8d1",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "ica_flow_1": {
+     "shape": [
+      16,
+      16,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "2927e1dc8f609974fa2dc17dbf9e740aad903afa9337aebf11c8e41a53f6f13d",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gat_1": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "8ec7552fa766b3ac6fec947aa0df07fa10fd75a7b588ec28d35c01c8d184c006",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "omega_1": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "440225f4ca5b28bf8ddc423177a06ed4700cf9600e48e34421215d69f24eff45",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "guide_1": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "a69149aba3d5907faeb6c4b94805328f1ef8cd77ab726f138f749e4f6cd859f6",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_1": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "83fd71dc624434da043491887c046b2bdfcb9ac53872fb063bef813f0fefa5e5",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "R_1": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "58fc412bd13ecb1bbadfecfdc6b8e0682485249564a3357533f654ecb8c6810f",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "span_1": {
+     "shape": [
+      16,
+      16
+     ],
+     "dtype": "float64",
+     "sha256": "5cbea9c465be0e4e4180f2fe2166e9d35dd4b4acdf604f51f52c2efadf365882",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "grey_4": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "649159d44c19347055952c5ad4af31bf25956ed99e2954cb4bd41ed2ee9f4f9d",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "ica_flow_4": {
+     "shape": [
+      16,
+      16,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "7ddbf2ae5806a0e6d42a1370389b12e9d28a80be53affa80f09c548171e23092",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gat_4": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "b893ba97b6e793544c6bc342e91e861d57dafc397d9411f5dff0a37089f0c0c0",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "omega_4": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "cbcf6cb7f137d142d9de213cab7312a949dacc0316efd862084fa2748dcdfae6",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "guide_4": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "60f3ece54cc1c019defa297896d3e90daf27db8e68e2edb0307771d3a01746f4",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_4": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "7c2a391cc6e828b34c0cce71574ac2ba87ac22cfdb40659f1895e29bd99f4b4d",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "R_4": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "a91985d0262341cd2925451249ff6057b77d14ebef085b6b7b441c1567dc9b1a",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "span_4": {
+     "shape": [
+      16,
+      16
+     ],
+     "dtype": "float64",
+     "sha256": "cc167c32e137d195d24db8186892a41b51fd22b65158b1c2d33dea855bdd968c",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "grey_7": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "13c4a338c4820fe6915d4c7b373eb9eb8e2bafe43c571b08de437fdc08817988",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "ica_flow_7": {
+     "shape": [
+      16,
+      16,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "430eaf2eb6bf548cfb30f1a75b42c1a35fa9489dc10c74ab0af04f2962e21d82",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gat_7": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "9186654ca32ca01d8202b0f1f10f0e8a4e688266f4ba4560b64d4b010fa4878d",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "omega_7": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "0235d3529097696b2bb756969c4ae64c47a974ec4c21da3508a6d3ca7d1107d0",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "guide_7": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "a9f856d3d21baef176c3544d05688412d9b85d3feb5187b8903726a0f4d8327f",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_7": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "bd7e05099e8d7cfce76feaaf200ea26310fa510d82134c0ec132f339b1487a18",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "R_7": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "f1513658633d8b4c1dd1452d4e54a6978b00c55811c5dace491e76729701208c",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "span_7": {
+     "shape": [
+      16,
+      16
+     ],
+     "dtype": "float64",
+     "sha256": "6585d3d6b817c196429951f33c85e19e2ef825d6c80dbf0bd56a36978e84ddf3",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "omega_0": {
+     "shape": [
+      128,
+      128,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "c888e9a799898c73e697b2d512cab0b251b57205d3b359e9ea6398c68bf6e8e2",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "Rc": {
+     "shape": [
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "bc095eb7dc195e09611951f15b3d45927bd5c6e2db88cbbb47f8bdd4a221a7b8",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "num_moving": {
+     "shape": [
+      512,
+      512,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "546b86623dffdfda157af3343311fd95af47add875c9ae57b54707afbba86bf9",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "den_moving": {
+     "shape": [
+      512,
+      512,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "94a4f8e9de5b3dafbcb1e0d20ffb47a67e5aa7ceac4d7f7aafe4a76094c0f46a",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "num": {
+     "shape": [
+      512,
+      512,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "a473819db27585d9b33c39172059d55e7a94c36ff577b1e5ca02a2559142522a",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "den": {
+     "shape": [
+      512,
+      512,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "362e5900ecdf822d93d9868b5d0cfe4429c9a1f9a84eed547c53a427a592bbd1",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "fallback": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "30602037024d264f0a0d931226094458283c2bc897be0b3478c0218654b1351f",
+     "tol": [
+      "share",
+      0.001
+     ]
+    },
+    "rgb": {
+     "shape": [
+      512,
+      512,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "d38abc3c3755e0805a3a1e5a57ea57332892e208cbcffbfb15ae1d1877f1bada",
+     "tol": [
+      "abs",
+      0.0001
+     ]
+    },
+    "bm_flow": {
+     "shape": [
+      7,
+      16,
+      16,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "c0792e7048b889a99fb81ec073b54ab2abd735022825497d622a96ff19d5a380",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "flow": {
+     "shape": [
+      7,
+      16,
+      16,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "58bcc1deea112ba56fcbec034247979f2d0c298c34f363af18485c12981aeb59",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gain": {
+     "shape": [
+      7
+     ],
+     "dtype": "float64",
+     "sha256": "419df483472369da24b21d0c2882adc6fde7bc97956a31f60ad74dd3fed20f74",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_mean": {
+     "shape": [
+      7
+     ],
+     "dtype": "float64",
+     "sha256": "c45b340ad546f1619ed76729d03e7927b356db0a7c1882df34c1ef50a4fa3c82",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "raw": {
+     "shape": [
+      8,
+      256,
+      256
+     ],
+     "dtype": "uint16",
+     "sha256": "9fad92b558d6318933abbeb19eac89e3da9d17245408832650bf3b9605c3f218",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "J": {
+     "shape": [
+      8,
+      256,
+      256
+     ],
+     "dtype": "float64",
+     "sha256": "4559b824da9ad43540740be8106cf15a162dba080bcba3fc0d79d5d5095ee3e1",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    }
+   }
+  },
+  "wall_buildings_133623_pure": {
+   "options": {
+    "s": 2,
+    "grey": "fft",
+    "exposure": false,
+    "dual": false,
+    "edge": "zero",
+    "noise_gate": false,
+    "consensus": false,
+    "camera_prior": false,
+    "cross_check": false,
+    "per_channel": false,
+    "law": "threshold",
+    "paper_units": false,
+    "k": {},
+    "robustness": true,
+    "prior": true,
+    "s3": false,
+    "rc_rule": true,
+    "rmax_scaled": false,
+    "gather_order": 0,
+    "kappa": 0.1
+   },
+   "black": 63.0,
+   "white": 1023.0,
+   "arrays": {
+    "noise_a": {
+     "shape": [
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "33f5759fb91d381c10cfffc395642447721c3be4011978068d065827a6a7d9fc",
+     "tol": [
+      "rel",
+      1e-12
+     ]
+    },
+    "noise_b": {
+     "shape": [
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "47c383e1f53f7642b28704b510afc04d0a0b28e6bdd2d135f7d012157761e01e",
+     "tol": [
+      "rel",
+      1e-12
+     ]
+    },
+    "noise_floor": {
+     "shape": [],
+     "dtype": "float64",
+     "sha256": "3534feee5d87f24b7d261df1eb7452068e9da9d883ef83b622139d3eaea9f52f",
+     "tol": [
+      "rel",
+      1e-12
+     ]
+    },
+    "snr": {
+     "shape": [],
+     "dtype": "float64",
+     "sha256": "9fb2b56bb64cbdb7f09ee068db60cebb87f1c97878988a3ce3953fc1dbb43109",
+     "tol": [
+      "rel",
+      1e-06
+     ]
+    },
+    "T": {
+     "shape": [],
+     "dtype": "int64",
+     "sha256": "5eb6da0e0e522104c6d50b0748e6893762f7f2c00a7163a46ccbb535bfd61a0d",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "params": {
+     "shape": [
+      11
+     ],
+     "dtype": "float64",
+     "sha256": "413a5f7a999863abbaef95d4a68e98dccb4b89d278a00abce03d7f58698828ad",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "mc_mosaic": {
+     "shape": [
+      2,
+      501
+     ],
+     "dtype": "float64",
+     "sha256": "2134d1b7994b27ee80c54375ab1cc10990bf0582085862a025c3abbf0465eb76",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "mc_guide": {
+     "shape": [
+      3,
+      2,
+      501
+     ],
+     "dtype": "float64",
+     "sha256": "eede04ba24e28a75b233151eb7aa61c77ccd27797b8bc9286875d4a228a3b925",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "grey_0": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "0b2463117e01709f33ec6f197c8976bac9cddfc6771c5e6a0ea06009fc8893fb",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "mu_0": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "32a0e2e1307b6ec940239ba3c4507acca7e86847c229acaf307ccea43351232f",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "sigma_0": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "a16dca04ffc247ed3e3e8d92dbfeff330b1f386726fc1df2486952f8ee49f293",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "grey_1": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "26e2901d02b2d4038fb697aa6811b807b4a0b2d752260c6045fc4d950492af55",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "ica_flow_1": {
+     "shape": [
+      32,
+      32,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "c5dd9194f9dfda5f413136afe1f90c16cde5162b8dfd5e8f4eec8b37508a4965",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gat_1": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "af86e4a0745c9087c36f2311d3469cd5f0cb24545b70811f2a7527f222452c1c",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "omega_1": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "7ac3cadb78da17acadf287709b67a377fe2055b9ab2497d900dab2560f61d055",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "guide_1": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "2af790d942c664599f2ab505904f1147c65798be3c18ad6da5a1beb937062085",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_1": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "c43613539fa5b9286c87ae10cca6ffead2af269ef2470f0cbd3c9f69d7bb893c",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "R_1": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "c08f032db2f3f76a95ac899dd7df882b1532b187dd4ad6a74f749f2588ddd12a",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "span_1": {
+     "shape": [
+      32,
+      32
+     ],
+     "dtype": "float64",
+     "sha256": "2517c22913b39a1967b2a6ff7e3df9770d8b21ac62a86a4af00058682cb2d85b",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "grey_4": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "9242308c121c3a55bb2d890a1f2ddb71e208ce1b42a8993ce2ed19c7a35b4f5d",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "ica_flow_4": {
+     "shape": [
+      32,
+      32,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "bb3a76b682668802adab1993a311e152204f9ba08fb0364265c830097df411d7",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gat_4": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "8cd26aae053e00ae882c8f32ccc1b6f748ab341d309fcfa43ddfcc7ce31e997a",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "omega_4": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "e8384c894f920b3de7b1c5444697a0e332623f86b6cff0b58eb118ddfc9c768d",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "guide_4": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "3c0b3c65ecc1cc33a7788243ec5c9fcd998b0ae5379c123c899840e76934748b",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_4": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "47b027f31934ff5178d21808605d250fe7af2a910fa12907fd2a3733b89271d0",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "R_4": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "9dadc7f3e59503fd7947bba548d6ed3e8fd0e4114444747c9800850fd25b16bd",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "span_4": {
+     "shape": [
+      32,
+      32
+     ],
+     "dtype": "float64",
+     "sha256": "a4c849983cb8c441556093f96a6dddf9ae017ab42407fdc50681fb2c3c18ae37",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "grey_7": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "4fff0f101c648d77c50fa60c01912117c09735c96aa1936c6e21fa10347e506b",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "ica_flow_7": {
+     "shape": [
+      32,
+      32,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "4445b1e894b3cff2cebe0d1976439e0a8eb945c747073a9da82e30f7fc2906a5",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gat_7": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "4d84aa48bff3f98f7424fd674fd89d1dbd7ed065c96b9461044efcabc715b3cf",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "omega_7": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "9e6cf1d9744b02726dcd048cac23d8938a9524adfa6721e7a0dd439cee57e1c2",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "guide_7": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "3971d477493bbb908f7b18ea5f7287f900b70365fadc83f1a8b2c257650ceaef",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_7": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "c7da988865ca59365b8b90b63e4045178fc95c84f3e32d3cceb58b7662830ede",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "R_7": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "e3392aca59773b1675d0790b39e6eafe3af54c3917016e9a1f91d29b9ec0ab8a",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "span_7": {
+     "shape": [
+      32,
+      32
+     ],
+     "dtype": "float64",
+     "sha256": "44dad87bdc81b8833ef057c5eec91506b4bec21fd54e6fa1a05e05f5b7840f01",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "omega_0": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "812792e875248eb3e37e27b4fde8252fea18ccf0021203f7b47135753d0a3865",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "Rc": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "89f0456430d454586cc5c9272603c417a4f3d9be746a202a737b590d32791d6b",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "num_moving": {
+     "shape": [
+      1024,
+      1024,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "5123e2dbcbebf142a30100a8f0379b1ae427b75d5fcc8a45121d234f166ea358",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "den_moving": {
+     "shape": [
+      1024,
+      1024,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "c006d980415c675c32994ae07a767fdf6aed8e376b3f3ef8c3656c5571402423",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "num": {
+     "shape": [
+      1024,
+      1024,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "9072037dbc6f00b03b05f10a08e4c8b10501579818ab43378f6f21982d710b83",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "den": {
+     "shape": [
+      1024,
+      1024,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "ea2e69082e61b2667fdd6450800f2852b5884f3c654bf33c58fc7758f973a12b",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "fallback": {
+     "shape": [
+      1024,
+      1024
+     ],
+     "dtype": "float64",
+     "sha256": "61b1f8eff2649978e56cca360b7ee86da407df9c9be5281b64274646bab18f15",
+     "tol": [
+      "share",
+      0.001
+     ]
+    },
+    "rgb": {
+     "shape": [
+      1024,
+      1024,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "58336040a39594a7b95b41f1510092a3c512246a9eaddc006f3bd9f83e588a2b",
+     "tol": [
+      "abs",
+      0.0001
+     ]
+    },
+    "bm_flow": {
+     "shape": [
+      7,
+      32,
+      32,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "f9f4a8f774aeb3859be14b09a768fed881f08800151830911c7f25634f70b5d4",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "flow": {
+     "shape": [
+      7,
+      32,
+      32,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "433dc6e96c15da718d7f830b4b00f45ad4a3fb907dc972974e802b5a06b694ad",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gain": {
+     "shape": [
+      7
+     ],
+     "dtype": "float64",
+     "sha256": "022451970ff25a1cf57eb1602f05e6ab8a2d0edb918d8efd1574f2ef1a77898f",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_mean": {
+     "shape": [
+      7
+     ],
+     "dtype": "float64",
+     "sha256": "fdd3a2b8214e00cee2d7ff312f5a387c339626d33baaab285e8f25922144e8a8",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "raw": {
+     "shape": [
+      8,
+      512,
+      512
+     ],
+     "dtype": "uint16",
+     "sha256": "18a1fe8efba5b310fa19bfc8e9cbd2adb84fa6b0326fce3d3e02eb2d18610202",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "J": {
+     "shape": [
+      8,
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "48b589e3594f90e2fe48696df002057e1f794f8bc5d4619808ad3114b22accbc",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "raw_noise_area": {
+     "shape": [
+      6,
+      2048,
+      2048
+     ],
+     "dtype": "uint16",
+     "sha256": "c626238aa9aad21dafd258f7059056bb70e7c058c6dec5bd410a6446cad24951",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    }
+   }
+  },
+  "wall_buildings_133623_mfsrv2": {
+   "options": {
+    "s": 2,
+    "grey": "fir",
+    "exposure": true,
+    "dual": true,
+    "edge": "mask",
+    "noise_gate": true,
+    "consensus": true,
+    "camera_prior": true,
+    "cross_check": true,
+    "per_channel": true,
+    "law": "threshold",
+    "paper_units": false,
+    "k": {},
+    "robustness": true,
+    "prior": true,
+    "s3": false,
+    "rc_rule": true,
+    "rmax_scaled": true,
+    "gather_order": 0,
+    "kappa": 0.1
+   },
+   "black": 63.0,
+   "white": 1023.0,
+   "arrays": {
+    "noise_a": {
+     "shape": [
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "4f415b7aa2dc8f2e48fd273da8c19dc4ec85218facb337887eb5102c704aaf7e",
+     "tol": [
+      "rel",
+      1e-12
+     ]
+    },
+    "noise_b": {
+     "shape": [
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "297c14925a461220b927e9c3ae749e24f1c9d4b7c36c686667bb5ec6253e4a5b",
+     "tol": [
+      "rel",
+      1e-12
+     ]
+    },
+    "noise_floor": {
+     "shape": [],
+     "dtype": "float64",
+     "sha256": "3534feee5d87f24b7d261df1eb7452068e9da9d883ef83b622139d3eaea9f52f",
+     "tol": [
+      "rel",
+      1e-12
+     ]
+    },
+    "snr": {
+     "shape": [],
+     "dtype": "float64",
+     "sha256": "9fb2b56bb64cbdb7f09ee068db60cebb87f1c97878988a3ce3953fc1dbb43109",
+     "tol": [
+      "rel",
+      1e-06
+     ]
+    },
+    "T": {
+     "shape": [],
+     "dtype": "int64",
+     "sha256": "5eb6da0e0e522104c6d50b0748e6893762f7f2c00a7163a46ccbb535bfd61a0d",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "params": {
+     "shape": [
+      11
+     ],
+     "dtype": "float64",
+     "sha256": "413a5f7a999863abbaef95d4a68e98dccb4b89d278a00abce03d7f58698828ad",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "mc_mosaic": {
+     "shape": [
+      2,
+      501
+     ],
+     "dtype": "float64",
+     "sha256": "2134d1b7994b27ee80c54375ab1cc10990bf0582085862a025c3abbf0465eb76",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "mc_guide": {
+     "shape": [
+      3,
+      2,
+      501
+     ],
+     "dtype": "float64",
+     "sha256": "e1bd26e34fda88e9dd64a40a6d30e61d5909732d7637153121436e79f3756c41",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "grey_0": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "52e372457b14ec840619689014b93ecaaaa842904ddb308a83681a9431900459",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "mu_0": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "32a0e2e1307b6ec940239ba3c4507acca7e86847c229acaf307ccea43351232f",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "sigma_0": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "a16dca04ffc247ed3e3e8d92dbfeff330b1f386726fc1df2486952f8ee49f293",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "pyr_noise_gain": {
+     "shape": [
+      4
+     ],
+     "dtype": "float64",
+     "sha256": "c241f4ab5507f6b6b404e7916258ad2fa44352493bc45e4f01e19133768e8159",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "pyr_noise_corr": {
+     "shape": [
+      4
+     ],
+     "dtype": "float64",
+     "sha256": "f76fad141bfb7d215168014685aa933f8078134fde2ce5451cc3af37e8c215d9",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "grey_1": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "1e5e584548c13be2f07fb89b8cb689570dcb9cd0c86be1c77f5d1ab6a136be65",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "ica_flow_1": {
+     "shape": [
+      32,
+      32,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "e0dff08b6712aab7cf78f0d8c0258d9621442599b59091ab26ced1a67218bb56",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gat_1": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "89b3b38a73b19a2fef3c956a82c4ce1a4f91c3e15da5af11f9e49026b365810f",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "omega_1": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "95f20dcffb09ed4225d7360a22c69cdc7b73d647de95a818c502c4be8d42429d",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "guide_1": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "21be7cb5764797f773db0ed0323f712595795f11b944c108718f8630cea4f29e",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_1": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "14b4316e64383c1ef55409f90b907002aa6e9d1c9613ef7c72319882398adfab",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "R_1": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "2198cc5f93e90eb2804fc53e2d1cc61273ebec06bd6ae6d229fe8bbcc70fbd90",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "span_1": {
+     "shape": [
+      32,
+      32
+     ],
+     "dtype": "float64",
+     "sha256": "bec53690306d474e48904f6980408b2a2c6d072bf1291ddb9e74690d61f70257",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "grey_4": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "de131ebb8d3add95551ee5e4524f285b7a84ec729f8c140e8d967a7266648bb1",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "ica_flow_4": {
+     "shape": [
+      32,
+      32,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "3c2456b7cf2ef17a385b2849cc1abf27e7091d32c69ff6e5118e8c6efaa16d47",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gat_4": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "d8405cf0207df620fb0286f3e7caf1a80f7d8da5c995244d0604e7e6a1b014a6",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "omega_4": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "69e0ae73a3db21f6929ab24eef86f966981db11125460ff44d7c5092f16008f2",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "guide_4": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "2dcf894f01a595049b9e9d8cbb689432bf89c8e8295f20e903f5a7540caef6e0",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_4": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "5f957e808bf600513a42fef13a9876079010d07221b797c92a2884688766df29",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "R_4": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "dda78cc577854b5c46169eef780abde3c02afbf3035b8f7ae016ff1161f0cb2d",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "span_4": {
+     "shape": [
+      32,
+      32
+     ],
+     "dtype": "float64",
+     "sha256": "60e8ccdcf04abf195f7133cc1d54175e0ae72e56e228811847b4686dba863973",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "grey_7": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "5ba39ac000b72a0de00abad1479f9ede20f01c40053abe6b7dcb44c3797bfddd",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "ica_flow_7": {
+     "shape": [
+      32,
+      32,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "25b2fa0e860b06e3244b92e43d4c845f890d90c7f03c5dc8a0a17da5d931129a",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gat_7": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "8e0bf86375dddba43f997eff50451952e0eb291d8087d86d59121b9a69b02baf",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "omega_7": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "fb14923361ea324f085e4ed9f1e3d5399808a592d30c6ed69794c0c1d9d4d68a",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "guide_7": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "63e44ae242c70c5a7dc552cf9d226442980cd0a6806e1189fda228791cd4f907",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_7": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "87571f9965a972a361826eab27c47cedfe9f5d279c4b1dec548ef4d4b49c4809",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "R_7": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "e594efadcdfca6b52149c7842403b477fd7dbf05a9dc124409dbaea0a4791709",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "span_7": {
+     "shape": [
+      32,
+      32
+     ],
+     "dtype": "float64",
+     "sha256": "2f51f7ee6e45af6c323d08b3b5d4cd99cf02ffc8bd71dc12b57b028c505f4631",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "omega_0": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "20bbbe940e0fc9458addb91c61366231dc9e40a305215202fb6378065c2de5a6",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "Rc": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "3e4140ba8c2ac21338f188714431eee310b42432d8a05aa5c05829d366ce8cae",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "num_moving": {
+     "shape": [
+      1024,
+      1024,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "accd47ff32c514933312b4858b0302dcc71d4d6443f18603dac7c38397c1aa9d",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "den_moving": {
+     "shape": [
+      1024,
+      1024,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "016897879d9d5c0e40bf64f531eb67ad1bcf4ac06f3dfeb989ecce93a392b65a",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "num": {
+     "shape": [
+      1024,
+      1024,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "ecce86b1022c1d5cb40579c315077742ca97a395136f969b8c46ed679a848819",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "den": {
+     "shape": [
+      1024,
+      1024,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "25a589f1e21dffd2edeb9ff0a4f436ce1c9b321d5a22a60c6d8117e9d03a5fbd",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "fallback": {
+     "shape": [
+      1024,
+      1024
+     ],
+     "dtype": "float64",
+     "sha256": "4d7272b46d499a1180c12dcd1a6ed432b8feab4e6d8801f45649cddd057bfed6",
+     "tol": [
+      "share",
+      0.001
+     ]
+    },
+    "rgb": {
+     "shape": [
+      1024,
+      1024,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "c86898218084ea573e66e0bd2a2b59f283a140fe1a2c06c27abaf788de6907fb",
+     "tol": [
+      "abs",
+      0.0001
+     ]
+    },
+    "bm_flow": {
+     "shape": [
+      7,
+      32,
+      32,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "5ba4eef2fe2b62add52d3df9a4f8e1b742aa9a0248279763dfda8f0071f93bbd",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "flow": {
+     "shape": [
+      7,
+      32,
+      32,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "8567aa16c3aca131e1d007b3da254238dbbab348ba57e2a8be86fd0e36821520",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gain": {
+     "shape": [
+      7
+     ],
+     "dtype": "float64",
+     "sha256": "2fa81a5672bc616adc79b85b69fe08f0e8f8efbb281723eeb8801f66ec9ce310",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_mean": {
+     "shape": [
+      7
+     ],
+     "dtype": "float64",
+     "sha256": "12e9919d2df215af394a93397ae3fc30619b5fa5d0c64dc8312683f1ab19bed6",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "raw": {
+     "shape": [
+      8,
+      512,
+      512
+     ],
+     "dtype": "uint16",
+     "sha256": "18a1fe8efba5b310fa19bfc8e9cbd2adb84fa6b0326fce3d3e02eb2d18610202",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "J": {
+     "shape": [
+      8,
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "48b589e3594f90e2fe48696df002057e1f794f8bc5d4619808ad3114b22accbc",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "raw_noise_area": {
+     "shape": [
+      6,
+      2048,
+      2048
+     ],
+     "dtype": "uint16",
+     "sha256": "c626238aa9aad21dafd258f7059056bb70e7c058c6dec5bd410a6446cad24951",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    }
+   }
+  },
+  "night_building_033221_pure": {
+   "options": {
+    "s": 2,
+    "grey": "fft",
+    "exposure": false,
+    "dual": false,
+    "edge": "zero",
+    "noise_gate": false,
+    "consensus": false,
+    "camera_prior": false,
+    "cross_check": false,
+    "per_channel": false,
+    "law": "threshold",
+    "paper_units": false,
+    "k": {},
+    "robustness": true,
+    "prior": true,
+    "s3": false,
+    "rc_rule": true,
+    "rmax_scaled": false,
+    "gather_order": 0,
+    "kappa": 0.1
+   },
+   "black": 64.0,
+   "white": 1023.0,
+   "arrays": {
+    "noise_a": {
+     "shape": [
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "8580d22acd1dec04854f7810813b7d82595fb0d2d557448a2fc716300cdd627a",
+     "tol": [
+      "rel",
+      1e-12
+     ]
+    },
+    "noise_b": {
+     "shape": [
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "c150013a71a2a12a04250ba6cd5674964c88c7aea56b8ca880d58c1fa0f2c385",
+     "tol": [
+      "rel",
+      1e-12
+     ]
+    },
+    "noise_floor": {
+     "shape": [],
+     "dtype": "float64",
+     "sha256": "1a3308979bc791f23b2bdae44f3fefc10feb4184efb640ff41d164ada4db9097",
+     "tol": [
+      "rel",
+      1e-12
+     ]
+    },
+    "snr": {
+     "shape": [],
+     "dtype": "float64",
+     "sha256": "d2c8ce31feee98575986d44ce4f661726b7f3a366283ba2d3152e29e607a8d56",
+     "tol": [
+      "rel",
+      1e-06
+     ]
+    },
+    "T": {
+     "shape": [],
+     "dtype": "int64",
+     "sha256": "a06f129fc52abf6085679d7cd71dc41ec7580c7f5f73efef6d02dde22bb00994",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "params": {
+     "shape": [
+      11
+     ],
+     "dtype": "float64",
+     "sha256": "944bba100745f2d50ec144930bcdb601924addf969968bf2536e8e9cd6abe1bb",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "mc_mosaic": {
+     "shape": [
+      2,
+      501
+     ],
+     "dtype": "float64",
+     "sha256": "55f914becd98a2ca3c54c080e06c592a139f08a3c24ad1817ebcd8070fee933a",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "mc_guide": {
+     "shape": [
+      3,
+      2,
+      501
+     ],
+     "dtype": "float64",
+     "sha256": "0150b7b059911136dacd115af28c4b56cb729d5294633a15b629f19537642244",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "grey_0": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "29da7a9646152dd613dbfcecd3d85744dfae8f0e7dcbc1eb51241b25c8b92beb",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "mu_0": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "92014c6e8e02635749b7bd1185abc1ca973e2bdace590531204ac6c14fef5baf",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "sigma_0": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "759e05a35f0034b106fc4a7b822eb3076a437b9c4a565d39205e44f354335756",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "grey_1": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "21b1009da3908932a4a57bbc9942d15f113244db09481e69497799e9b57cbb97",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "ica_flow_1": {
+     "shape": [
+      8,
+      8,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "bcbe449687d445858f2b1dd49bf5a39f1d3982b5bf1fab38f51170b51ef8cfc7",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gat_1": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "74dd9bba4d09066a0be45742195f74ccbd3c61f6ecca31121c76349a49ebbecf",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "omega_1": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "4123d8f783df2ffb793ba7a0d709bfecc7ef99b4ec40324cfb423f63992c6228",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "guide_1": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "51d4a431b4886f59d44b02f147d83dd79b339ae054c5d2fa6f8bcbd29723864f",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_1": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "637cd579c1ccef66bd5524289174791d9cedf7c8a9c20396d5dabef48456016b",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "R_1": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "b13c49fc0cc933cc020a80044e1c804adc1aea754cf67bd021132144ab8f6577",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "span_1": {
+     "shape": [
+      8,
+      8
+     ],
+     "dtype": "float64",
+     "sha256": "0c6a3b1a90939eaeb4eac186ee31141fff615a56731da87ecd2d34a93ea66944",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "grey_4": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "223224017a6e9fc94a476c25fc77402498f9c4590b7af53fccf3ed0f458b02d8",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "ica_flow_4": {
+     "shape": [
+      8,
+      8,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "6d7d91aaf492d6cd45051d7c93bb979ac1a1a1e1327737b4a75160aa1a0061cb",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gat_4": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "21a339230f2b70b3f20abb068cc766c3de8242ce7dce47be7dd491eb02b0f7d2",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "omega_4": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "972d409019654f4fdab43df93b4fd3ffdd6d36cca6b496848a593b9eec77cf16",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "guide_4": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "192dc54a03542f8680bacb54903b63843af57f4d9533c61f039cda6728d49828",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_4": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "7ba1ac947aa891fef3362759d1f518834c12be36386f726bf77dd39c6dfddc55",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "R_4": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "faf61d3f1dec38be8ac077d1fb7589258edd8295b244d444cabd880f7664c9e3",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "span_4": {
+     "shape": [
+      8,
+      8
+     ],
+     "dtype": "float64",
+     "sha256": "f286481a6c38b741e7d08113528e83bd124cb0eb280d22be2b13134bf7e8bd59",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "grey_7": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "37e46d0deedb0b7f35c181ee69664bdacfaa384c7f7637796086a73cfc3379f7",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "ica_flow_7": {
+     "shape": [
+      8,
+      8,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "8099c9260b659e97e14f84cf5a29341fd2475ba1623c46d8b644c016316672f3",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gat_7": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "36dfc67d229adc33f6fdc7793c671f523959722006314709ad1c557d30e453b7",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "omega_7": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "f8b4adc2cc7e8a57f7c80ad5958dbde0eeb0446f7c9f6a0702d9783ffe2007db",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "guide_7": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "828b8a296c9be6c0ff18129d16e83309e9f6f2e4942c3e33e7679003a5a3d1ca",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_7": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "00265ac4f0188a51b7b693f67e9a2d9b25bc7c13f9bbae582d4fe96947a0888e",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "R_7": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "c54339fe9ac3b61194b126f2a47ae735b1de409612437a25f5860f044a6c5c44",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "span_7": {
+     "shape": [
+      8,
+      8
+     ],
+     "dtype": "float64",
+     "sha256": "ca11c576789312bb5120b89bb8b7f5ec270d6b75d04ef1a0640e2ce1864b6b1e",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "omega_0": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "bd6dd253b256f9c7167e9b405f540b54ff63b202beb6125e5a42105aaff00cb6",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "Rc": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "7ca9cdfd90a4d499170fcf4f56da9b05f2d88b3db9bf6c6237e3092c915d9530",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "num_moving": {
+     "shape": [
+      1024,
+      1024,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "a75c60fdd122399cea7058e560b7f2dc14544cfb8fd552f942c572698d2dc490",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "den_moving": {
+     "shape": [
+      1024,
+      1024,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "09abf4135da757c018bfb5c0a7a7afbd4459703fe17560f9b052c73644a82340",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "num": {
+     "shape": [
+      1024,
+      1024,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "8e33d72d37d35bcbce32a43ac70ef6dedf27ca417c1dd1a5bf80d5852424ee7b",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "den": {
+     "shape": [
+      1024,
+      1024,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "7ffb52df3a23e81febd35593bcb13e76171070e4ed84b6512ccf03d6179e784f",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "fallback": {
+     "shape": [
+      1024,
+      1024
+     ],
+     "dtype": "float64",
+     "sha256": "61b1f8eff2649978e56cca360b7ee86da407df9c9be5281b64274646bab18f15",
+     "tol": [
+      "share",
+      0.001
+     ]
+    },
+    "rgb": {
+     "shape": [
+      1024,
+      1024,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "6b0c313a18ecd7598650dbfecedb9be6f76689ced4967d7cbf0f31181656a3a1",
+     "tol": [
+      "abs",
+      0.0001
+     ]
+    },
+    "bm_flow": {
+     "shape": [
+      7,
+      8,
+      8,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "66ffa84aa22dbd3466e44a5ed5bbfa50fc7150d8b6da7fb341c37265dda037fb",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "flow": {
+     "shape": [
+      7,
+      8,
+      8,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "20ecda3a161c0d3bcd5865e6284fa4c7295aeb8e7913dfbb13855490ed31bb47",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gain": {
+     "shape": [
+      7
+     ],
+     "dtype": "float64",
+     "sha256": "022451970ff25a1cf57eb1602f05e6ab8a2d0edb918d8efd1574f2ef1a77898f",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_mean": {
+     "shape": [
+      7
+     ],
+     "dtype": "float64",
+     "sha256": "1a5d5858d6f08d40ef5bbd1546edf483cbb8803228317fe71348d6aab7990011",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "raw": {
+     "shape": [
+      8,
+      512,
+      512
+     ],
+     "dtype": "uint16",
+     "sha256": "3a75e145584d82bc98de4c484a31806fc728226bb518cd2bbd86a2ce58522a8f",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "J": {
+     "shape": [
+      8,
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "811898f1a43294667f61c7f6e1372289b3b703f132438a5444180de4ce6543c7",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "raw_noise_area": {
+     "shape": [
+      6,
+      2048,
+      2048
+     ],
+     "dtype": "uint16",
+     "sha256": "59499ce05fd1e5951101581c044998e779bd033e86e6713aa6aa8051026f5c98",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    }
+   }
+  },
+  "night_building_033221_mfsrv2": {
+   "options": {
+    "s": 2,
+    "grey": "fir",
+    "exposure": true,
+    "dual": true,
+    "edge": "mask",
+    "noise_gate": true,
+    "consensus": true,
+    "camera_prior": true,
+    "cross_check": true,
+    "per_channel": true,
+    "law": "threshold",
+    "paper_units": false,
+    "k": {},
+    "robustness": true,
+    "prior": true,
+    "s3": false,
+    "rc_rule": true,
+    "rmax_scaled": true,
+    "gather_order": 0,
+    "kappa": 0.1
+   },
+   "black": 64.0,
+   "white": 1023.0,
+   "arrays": {
+    "noise_a": {
+     "shape": [
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "0b3031fe40d9f9df2a30600eb81f2edecf91024ad3084e5ad6194ec925861a5b",
+     "tol": [
+      "rel",
+      1e-12
+     ]
+    },
+    "noise_b": {
+     "shape": [
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "30ec93428853199cbe2e98fae4bf5ff778af67b94037f84aa8929e244826bd3d",
+     "tol": [
+      "rel",
+      1e-12
+     ]
+    },
+    "noise_floor": {
+     "shape": [],
+     "dtype": "float64",
+     "sha256": "1a3308979bc791f23b2bdae44f3fefc10feb4184efb640ff41d164ada4db9097",
+     "tol": [
+      "rel",
+      1e-12
+     ]
+    },
+    "snr": {
+     "shape": [],
+     "dtype": "float64",
+     "sha256": "d2c8ce31feee98575986d44ce4f661726b7f3a366283ba2d3152e29e607a8d56",
+     "tol": [
+      "rel",
+      1e-06
+     ]
+    },
+    "T": {
+     "shape": [],
+     "dtype": "int64",
+     "sha256": "a06f129fc52abf6085679d7cd71dc41ec7580c7f5f73efef6d02dde22bb00994",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "params": {
+     "shape": [
+      11
+     ],
+     "dtype": "float64",
+     "sha256": "944bba100745f2d50ec144930bcdb601924addf969968bf2536e8e9cd6abe1bb",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "mc_mosaic": {
+     "shape": [
+      2,
+      501
+     ],
+     "dtype": "float64",
+     "sha256": "55f914becd98a2ca3c54c080e06c592a139f08a3c24ad1817ebcd8070fee933a",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "mc_guide": {
+     "shape": [
+      3,
+      2,
+      501
+     ],
+     "dtype": "float64",
+     "sha256": "1c6c4641c269f05f23a528cee8c76c8d749d4802eeac7efa58caebd580144cd3",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "grey_0": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "a423daadfc261333038c46cbc0bf8de2e91047b32575bc6fa70cfe631996dadf",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "mu_0": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "92014c6e8e02635749b7bd1185abc1ca973e2bdace590531204ac6c14fef5baf",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "sigma_0": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "759e05a35f0034b106fc4a7b822eb3076a437b9c4a565d39205e44f354335756",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "pyr_noise_gain": {
+     "shape": [
+      4
+     ],
+     "dtype": "float64",
+     "sha256": "6d204990ed8f0fa9748a826a308c2bfad9be5dbb13a0dff4a5a3b958893b00ee",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "pyr_noise_corr": {
+     "shape": [
+      4
+     ],
+     "dtype": "float64",
+     "sha256": "f76fad141bfb7d215168014685aa933f8078134fde2ce5451cc3af37e8c215d9",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "grey_1": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "09cbc9b59c164375a4ccf44277c862cc9cec47d0f1991fa91a0925889cb0d140",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "ica_flow_1": {
+     "shape": [
+      8,
+      8,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "e63b1557001a3211dcaf45b2a65c9d7b9a200a87c3233d24913e9a404199a4a3",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gat_1": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "0eb5efa8ec57371fe3f8627d6bb7b6f01b7aae4af94ba0bd0596269fc0f96884",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "omega_1": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "16ca52770e7b996dafb8e2d68ad28309e59ff94f486048525e6f93b74cffa8eb",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "guide_1": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "b243b9272d610e7e0cca2ae444410ea62db8d69294cfb94c5ba2ed7f68102a48",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_1": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "721a5b8cb83fb4d6748c0524bfc66fb6259452c3ced912a4779a111467d548b8",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "R_1": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "9a29c0c3ac2bbd1367d6082f0f496ed1cb587a81850c905f08f54ce66704205f",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "span_1": {
+     "shape": [
+      8,
+      8
+     ],
+     "dtype": "float64",
+     "sha256": "722277242277e785a9704a8ae09e65b9adc04ee7d2a838d38b93423d4c238c92",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "grey_4": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "dbbb9e7a0f53b8d9a6a96b981dbfea43ee68af63444cf29cbd6516d8faaffa38",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "ica_flow_4": {
+     "shape": [
+      8,
+      8,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "b328953731770e2c78328632830c61a0b96001824cbee63b5077d3e059b80e75",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gat_4": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "e69b8ea9cdc3ba4986f76bbdb46ca0b66b7ed6f75473a418f004ece5e529c1d5",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "omega_4": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "22d5c34d0750339179a33afafe80bd601db9364c576c8b150c86e5332bf190a1",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "guide_4": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "e266e56cce3f2712475e887119116b29b2bbd0b771fd52b6abfc53a15637197a",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_4": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "c91930762f0a1dba788104143a963552c5c75de9f0b3080ae9d88a9b2fe09488",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "R_4": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "fd34fbaf922d8f865eccffaf0d1d0d5d379bc8dcb81137f381aa4d7a163f4532",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "span_4": {
+     "shape": [
+      8,
+      8
+     ],
+     "dtype": "float64",
+     "sha256": "5d63134ee4d55d2cbb8bca7de78644b4c49d7b924b856ce7cb498e882b707b44",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "grey_7": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "4f24c821290c568c01374f90f78d75c8db647d18a0f231c60f4e4b081f0ff0ef",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "ica_flow_7": {
+     "shape": [
+      8,
+      8,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "69ab895cd93f9abdbefcabcc3a6db9bd1cbdf9ec860a130d2678bbe7dd8e8e7f",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gat_7": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "0d336a6bacb19957a6ff47854bb54b142be9c6c02c735fcbd8b6fe774c8798a9",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "omega_7": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "668abd758832758e77015510a85f272cdc392fef80c19c241d35865b097493f1",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "guide_7": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "ebbe61946a108728b7ef8915bcfae5004c87b7f3be162c2d67638eb3cfefb18d",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_7": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "f72350a331532aaae6fa538b87efe268570cabf124122095e0431a44b5f8e5c1",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "R_7": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "369c9e41d0b683a90b96eac92f3cf6a7a486697063cfcaeb6cc8ad024ad75700",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "span_7": {
+     "shape": [
+      8,
+      8
+     ],
+     "dtype": "float64",
+     "sha256": "1ee71bed9352b18d90c264b3907d52d1696294b80fe280133446d3e2adc8c1dc",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "omega_0": {
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "bd7e1265a37c8dd3f403b67fced991216c366a400c64c00f15b3fe3346ab9f65",
+     "tol": [
+      "rel",
+      0.001
+     ]
+    },
+    "Rc": {
+     "shape": [
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "c6d925cc81bb4f274f13fb067a880b01f9eee60277ea0492ad5696ea403b056f",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "num_moving": {
+     "shape": [
+      1024,
+      1024,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "46d4cca7971d887c44652aa68e7b679eb3c53b6aab1f72ed271653a54a521444",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "den_moving": {
+     "shape": [
+      1024,
+      1024,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "ce7c05079207af68bb00de2cc283b69df1aeef807122dffbe1f59329ed3cefa1",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "num": {
+     "shape": [
+      1024,
+      1024,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "bfe4bff6b310f176301705b91c8afbde2db07775d3f5636027214fa09e44bff1",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "den": {
+     "shape": [
+      1024,
+      1024,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "20b4748ffb6e79b1b57185ed486e8e8ef251a5ff0a46cf70932c15dd3d0f1582",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "fallback": {
+     "shape": [
+      1024,
+      1024
+     ],
+     "dtype": "float64",
+     "sha256": "d16297da823d69c3ff103da89dc30bca8309c05de5577993e228970515ba8202",
+     "tol": [
+      "share",
+      0.001
+     ]
+    },
+    "rgb": {
+     "shape": [
+      1024,
+      1024,
+      3
+     ],
+     "dtype": "float64",
+     "sha256": "67d6ee989b03eb30dfb3cc5a9ca0fb335c97dcbb03981576ad9cb05171bc3e41",
+     "tol": [
+      "abs",
+      0.0001
+     ]
+    },
+    "bm_flow": {
+     "shape": [
+      7,
+      8,
+      8,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "20af889ecc8b6f52a7cd6b19c09096d05134a0d42f0b93c0e77ed7921c7ed129",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "flow": {
+     "shape": [
+      7,
+      8,
+      8,
+      2
+     ],
+     "dtype": "float64",
+     "sha256": "33135b59d150fb70fefb70b63de972df51c65f1887529689e0ff0e83499adbdc",
+     "tol": [
+      "abs",
+      0.01
+     ]
+    },
+    "gain": {
+     "shape": [
+      7
+     ],
+     "dtype": "float64",
+     "sha256": "444cd03b4b89bad06bd51e35d9e0d841a27e42c3e9ebe42a0213bde10974a8b1",
+     "tol": [
+      "rel",
+      0.0001
+     ]
+    },
+    "r_mean": {
+     "shape": [
+      7
+     ],
+     "dtype": "float64",
+     "sha256": "e4b9e0a5d44d0f0377ae19fc51186e028fd31e9b3e9b112b1d449b65fc8f1d6e",
+     "tol": [
+      "abs",
+      0.001
+     ]
+    },
+    "raw": {
+     "shape": [
+      8,
+      512,
+      512
+     ],
+     "dtype": "uint16",
+     "sha256": "3a75e145584d82bc98de4c484a31806fc728226bb518cd2bbd86a2ce58522a8f",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "J": {
+     "shape": [
+      8,
+      512,
+      512
+     ],
+     "dtype": "float64",
+     "sha256": "811898f1a43294667f61c7f6e1372289b3b703f132438a5444180de4ce6543c7",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    },
+    "raw_noise_area": {
+     "shape": [
+      6,
+      2048,
+      2048
+     ],
+     "dtype": "uint16",
+     "sha256": "59499ce05fd1e5951101581c044998e779bd033e86e6713aa6aa8051026f5c98",
+     "tol": [
+      "abs",
+      0.0
+     ]
+    }
+   }
+  }
+ },
+ "saved_frames": [
+  1,
+  4,
+  7
+ ],
+ "n_frames": 8
+}

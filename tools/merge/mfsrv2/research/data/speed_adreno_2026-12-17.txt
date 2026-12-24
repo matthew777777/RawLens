@@ -1,0 +1,466 @@
+SM-S938U1 SM8750 Android 16
+MemTotal:       11381328 kB
+MemAvailable:    4950284 kB
+== night_c1024_s1 fast --fast --strip 128 --cache cache
+memory guard: 4905 MiB available, reserve 1111 MiB, budget 3793 MiB
+load ms: 0.3
+gpu start ms: 33.8
+noise fit ms: 268.9 (spatial 16.6, align 184.2, temporal 24.7), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 0.8
+Date: 07/21/25
+Compiler Version: E031.47.18.36
+Driver Branch: 
+] api=1.3.284 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11114MiB rgba16f_storage_img=1
+align ms: 66.0 for 7 frames (cpu part 2.9; gpu blur 3.73, grey 2.18, ica 6.67, map 0.29, match coarse 5.44, match fine 9.02, pyramid 2.59, residual 3.39, tiles 0.65,)
+rgb 1024x1024 mean 0.00647 0.00811 0.00338, non-finite 0; 8 strips of 128 rows, upload 1.4 ms, gpu wait 29.5 ms
+gpu ms: erode 2.63 final 0.66 front 0.96 mean 1.39 merge 4.99 omega 0.87 ref stats 0.86 robust 9.77
+merge ms: 133.6
+peak memory (VmHWM): 	  122148 kB
+peak gpu memory: 18 MiB
+total ms: 508.7
+== night_c1024_s1 fast --fast --strip 128 --cache cache
+memory guard: 4908 MiB available, reserve 1111 MiB, budget 3797 MiB
+load ms: 0.3
+gpu start ms: 34.0
+noise fit ms: 208.3 (spatial 49.2, align 58.7, temporal 40.7), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 1.5
+Date: 07/21/25
+Compiler Version: E031.47.18.36
+Driver Branch: 
+] api=1.3.284 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11114MiB rgba16f_storage_img=1
+align ms: 65.7 for 7 frames (cpu part 5.9; gpu blur 3.73, grey 2.18, ica 6.65, map 0.29, match coarse 5.44, match fine 8.98, pyramid 2.59, residual 3.39, tiles 0.66,)
+rgb 1024x1024 mean 0.00647 0.00811 0.00338, non-finite 0; 8 strips of 128 rows, upload 2.9 ms, gpu wait 25.2 ms
+gpu ms: erode 2.64 final 0.65 front 1.02 mean 1.39 merge 4.77 omega 0.88 ref stats 0.87 robust 9.78
+merge ms: 84.7
+peak memory (VmHWM): 	   96512 kB
+peak gpu memory: 18 MiB
+total ms: 412.8
+== night_c1024_s1 fast --fast --strip 128 --cache cache
+memory guard: 4967 MiB available, reserve 1111 MiB, budget 3855 MiB
+load ms: 0.4
+gpu start ms: 38.2
+noise fit ms: 175.4 (spatial 31.6, align 57.0, temporal 32.9), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 3.2
+Date: 07/21/25
+Compiler Version: E031.47.18.36
+Driver Branch: 
+] api=1.3.284 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11114MiB rgba16f_storage_img=1
+align ms: 77.5 for 7 frames (cpu part 7.4; gpu blur 3.74, grey 2.18, ica 6.67, map 0.29, match coarse 5.56, match fine 8.99, pyramid 2.59, residual 3.37, tiles 0.66,)
+rgb 1024x1024 mean 0.00647 0.00811 0.00338, non-finite 0; 8 strips of 128 rows, upload 3.7 ms, gpu wait 26.5 ms
+gpu ms: erode 2.65 final 0.65 front 1.03 mean 1.39 merge 4.86 omega 0.88 ref stats 0.87 robust 9.78
+merge ms: 100.8
+peak memory (VmHWM): 	   96588 kB
+peak gpu memory: 18 MiB
+total ms: 415.3
+== night_full_s1 fast --fast --strip 128 --cache cache
+memory guard: 4964 MiB available, reserve 1111 MiB, budget 3853 MiB
+load ms: 0.3
+gpu start ms: 36.0
+noise fit ms: 568.8 (spatial 85.2, align 165.4, temporal 105.9), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 10.3
+Date: 07/21/25
+Compiler Version: E031.47.18.36
+Driver Branch: 
+] api=1.3.284 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11114MiB rgba16f_storage_img=1
+align ms: 658.3 for 7 frames (cpu part 142.9; gpu blur 49.03, grey 26.27, ica 68.49, map 3.40, match coarse 42.22, match fine 103.89, pyramid 28.65, residual 33.78, tiles 5.56,)
+rgb 4096x3070 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 51.1 ms, gpu wait 292.8 ms
+gpu ms: erode 28.51 final 8.51 front 8.87 mean 17.87 merge 67.95 omega 6.90 ref stats 9.40 robust 116.89
+merge ms: 671.3
+peak memory (VmHWM): 	  350328 kB
+peak gpu memory: 219 MiB
+total ms: 1983.0
+== night_full_s1 fast --fast --strip 128 --cache cache
+memory guard: 5121 MiB available, reserve 1111 MiB, budget 4009 MiB
+load ms: 0.9
+gpu start ms: 36.4
+noise fit ms: 550.1 (spatial 69.0, align 165.7, temporal 109.4), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 9.7
+Date: 07/21/25
+Compiler Version: E031.47.18.36
+Driver Branch: 
+] api=1.3.284 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11114MiB rgba16f_storage_img=1
+align ms: 773.3 for 7 frames (cpu part 141.4; gpu blur 49.09, grey 26.35, ica 68.82, map 3.40, match coarse 42.21, match fine 103.77, pyramid 28.56, residual 33.79, tiles 5.53,)
+rgb 4096x3070 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 49.1 ms, gpu wait 287.6 ms
+gpu ms: erode 28.50 final 8.55 front 8.68 mean 17.86 merge 68.51 omega 6.92 ref stats 9.42 robust 116.90
+merge ms: 663.6
+peak memory (VmHWM): 	  350100 kB
+peak gpu memory: 219 MiB
+total ms: 2074.5
+== night_full_s1 fast --fast --strip 128 --cache cache
+memory guard: 5105 MiB available, reserve 1111 MiB, budget 3993 MiB
+load ms: 2.3
+gpu start ms: 37.2
+noise fit ms: 555.5 (spatial 65.6, align 155.0, temporal 101.0), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 10.0
+Date: 07/21/25
+Compiler Version: E031.47.18.36
+Driver Branch: 
+] api=1.3.284 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11114MiB rgba16f_storage_img=1
+align ms: 673.2 for 7 frames (cpu part 159.1; gpu blur 49.03, grey 26.30, ica 68.20, map 3.40, match coarse 42.24, match fine 103.91, pyramid 28.58, residual 33.76, tiles 5.60,)
+rgb 4096x3070 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 50.5 ms, gpu wait 289.5 ms
+gpu ms: erode 28.49 final 8.59 front 8.87 mean 17.86 merge 67.58 omega 6.91 ref stats 9.42 robust 116.89
+merge ms: 662.7
+peak memory (VmHWM): 	  349872 kB
+peak gpu memory: 219 MiB
+total ms: 1983.0
+== foliage_full_s1 fast --fast --strip 128 --cache cache
+memory guard: 5116 MiB available, reserve 1111 MiB, budget 4004 MiB
+load ms: 3.1
+gpu start ms: 36.7
+noise fit ms: 530.9 (spatial 68.7, align 145.1, temporal 81.5), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 18.8
+Date: 07/21/25
+Compiler Version: E031.47.18.36
+Driver Branch: 
+] api=1.3.284 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11114MiB rgba16f_storage_img=1
+align ms: 1436.8 for 7 frames (cpu part 714.3; gpu blur 64.15, grey 26.29, ica 81.55, map 3.37, match coarse 73.19, match fine 191.85, pyramid 28.39, residual 32.47, tiles 14.81,)
+rgb 4080x3064 mean 0.04636 0.11624 0.07394, non-finite 0; 24 strips of 128 rows, upload 49.6 ms, gpu wait 289.2 ms
+gpu ms: erode 29.03 final 8.77 front 8.51 mean 17.73 merge 67.11 omega 6.84 ref stats 9.28 robust 117.20
+merge ms: 674.5
+peak memory (VmHWM): 	  348704 kB
+peak gpu memory: 223 MiB
+total ms: 2749.7
+== foliage_full_s1 fast --fast --strip 128 --cache cache
+memory guard: 5112 MiB available, reserve 1111 MiB, budget 4001 MiB
+load ms: 0.4
+gpu start ms: 32.9
+noise fit ms: 520.4 (spatial 69.0, align 141.8, temporal 92.1), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 14.9
+Date: 07/21/25
+Compiler Version: E031.47.18.36
+Driver Branch: 
+] api=1.3.284 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11114MiB rgba16f_storage_img=1
+align ms: 1464.3 for 7 frames (cpu part 785.1; gpu blur 64.11, grey 26.15, ica 81.40, map 3.38, match coarse 73.24, match fine 191.94, pyramid 28.40, residual 32.44, tiles 14.81,)
+rgb 4080x3064 mean 0.04636 0.11624 0.07394, non-finite 0; 24 strips of 128 rows, upload 48.9 ms, gpu wait 292.0 ms
+gpu ms: erode 28.80 final 8.75 front 8.70 mean 17.74 merge 67.82 omega 6.94 ref stats 9.28 robust 117.15
+merge ms: 672.4
+peak memory (VmHWM): 	  348936 kB
+peak gpu memory: 223 MiB
+total ms: 2745.3
+== foliage_full_s1 fast --fast --strip 128 --cache cache
+memory guard: 5121 MiB available, reserve 1111 MiB, budget 4010 MiB
+load ms: 0.3
+gpu start ms: 38.9
+noise fit ms: 556.4 (spatial 99.7, align 141.2, temporal 93.0), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 11.6
+Date: 07/21/25
+Compiler Version: E031.47.18.36
+Driver Branch: 
+] api=1.3.284 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11114MiB rgba16f_storage_img=1
+align ms: 1393.2 for 7 frames (cpu part 743.2; gpu blur 64.12, grey 26.51, ica 81.40, map 3.38, match coarse 73.18, match fine 191.94, pyramid 28.47, residual 32.41, tiles 14.81,)
+rgb 4080x3064 mean 0.04636 0.11624 0.07394, non-finite 0; 24 strips of 128 rows, upload 52.7 ms, gpu wait 288.0 ms
+gpu ms: erode 28.95 final 8.65 front 8.54 mean 17.75 merge 66.88 omega 6.88 ref stats 9.30 robust 117.15
+merge ms: 684.1
+peak memory (VmHWM): 	  348068 kB
+peak gpu memory: 223 MiB
+total ms: 2737.2
+== night_full_s2 fast --fast --strip 128 --cache cache
+memory guard: 5109 MiB available, reserve 1111 MiB, budget 3997 MiB
+load ms: 2.9
+gpu start ms: 31.4
+noise fit ms: 632.1 (spatial 113.3, align 167.2, temporal 111.1), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 10.3
+Date: 07/21/25
+Compiler Version: E031.47.18.36
+Driver Branch: 
+] api=1.3.284 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11114MiB rgba16f_storage_img=1
+align ms: 662.7 for 7 frames (cpu part 144.5; gpu blur 49.03, grey 25.89, ica 68.44, map 3.40, match coarse 42.23, match fine 103.79, pyramid 28.68, residual 33.82, tiles 5.53,)
+rgb 8192x6140 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 23.9 ms, gpu wait 512.0 ms
+gpu ms: erode 28.42 final 30.31 front 8.52 mean 17.84 merge 258.54 omega 6.90 ref stats 9.42 robust 116.85
+merge ms: 1274.5
+peak memory (VmHWM): 	  349432 kB
+peak gpu memory: 219 MiB
+total ms: 2650.7
+== night_full_s2 fast --fast --strip 128 --cache cache
+memory guard: 5121 MiB available, reserve 1111 MiB, budget 4010 MiB
+load ms: 0.3
+gpu start ms: 34.6
+noise fit ms: 553.7 (spatial 82.1, align 167.0, temporal 107.6), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 9.7
+Date: 07/21/25
+Compiler Version: E031.47.18.36
+Driver Branch: 
+] api=1.3.284 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11114MiB rgba16f_storage_img=1
+align ms: 690.7 for 7 frames (cpu part 161.3; gpu blur 49.03, grey 25.71, ica 68.74, map 3.40, match coarse 42.31, match fine 103.88, pyramid 28.65, residual 33.79, tiles 5.49,)
+rgb 8192x6140 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 24.8 ms, gpu wait 505.4 ms
+gpu ms: erode 28.12 final 30.05 front 8.64 mean 17.85 merge 258.30 omega 6.91 ref stats 9.41 robust 116.85
+merge ms: 1117.4
+peak memory (VmHWM): 	  349660 kB
+peak gpu memory: 219 MiB
+total ms: 2440.9
+== night_full_s2 fast --fast --strip 128 --cache cache
+memory guard: 5134 MiB available, reserve 1111 MiB, budget 4022 MiB
+load ms: 0.3
+gpu start ms: 36.8
+noise fit ms: 662.9 (spatial 83.3, align 164.8, temporal 121.1), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 10.5
+Date: 07/21/25
+Compiler Version: E031.47.18.36
+Driver Branch: 
+] api=1.3.284 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11114MiB rgba16f_storage_img=1
+align ms: 674.0 for 7 frames (cpu part 148.3; gpu blur 49.03, grey 25.73, ica 68.35, map 3.40, match coarse 42.21, match fine 104.04, pyramid 28.63, residual 33.76, tiles 5.56,)
+rgb 8192x6140 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 20.0 ms, gpu wait 512.5 ms
+gpu ms: erode 28.32 final 30.08 front 8.60 mean 17.85 merge 259.26 omega 6.95 ref stats 9.40 robust 116.88
+merge ms: 1130.4
+peak memory (VmHWM): 	  349864 kB
+peak gpu memory: 219 MiB
+total ms: 2558.8
+== night_full_s1 frozen
+memory guard: 5127 MiB available, reserve 1111 MiB, budget 4016 MiB
+load ms: 177.8
+noise fit ms: 2262.2 (spatial 199.5, align 1284.6, temporal 266.6), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 673.4
+Date: 07/21/25
+Compiler Version: E031.47.18.36
+Driver Branch: 
+] api=1.3.284 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11114MiB rgba16f_storage_img=1
+align ms: 1406.3 for 7 frames (cpu part 168.3; gpu blur 63.71, ica 180.29, map 17.92, match coarse 125.64, match fine 485.28, pyramid 33.94, residual 57.06, tiles 7.74,)
+rgb 4096x3070 mean 0.00409 0.00509 0.00231, non-finite 0
+gpu ms: cross 22.93 erode 84.79 grey 30.68 guide 14.12 kernel 17.89 merge 125.63 normalize 15.29 reference 18.69 robust 224.85 stats 19.65
+merge ms: 1266.4
+peak memory (VmHWM): 	 1101792 kB
+total ms: 6369.2
+== night_full_s2 frozen
+memory guard: memory use past the budget (4213 MiB, limit 4026 MiB); stopped to keep the phone responsive
+memory guard: 5138 MiB available, reserve 1111 MiB, budget 4026 MiB
+load ms: 156.6
+noise fit ms: 2195.2 (spatial 194.7, align 1276.3, temporal 251.1), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 703.2
+Date: 07/21/25
+Compiler Version: E031.47.18.36
+Driver Branch: 
+] api=1.3.284 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11114MiB rgba16f_storage_img=1
+align ms: 1205.3 for 7 frames (cpu part 48.0; gpu blur 63.70, ica 180.54, map 17.69, match coarse 125.04, match fine 492.37, pyramid 33.70, residual 57.11, tiles 7.72,)
+SM-S942U1 SM8850 Android 16
+MemTotal:       11389764 kB
+MemAvailable:    5806660 kB
+== night_c1024_s1 fast --fast --strip 128 --cache cache
+memory guard: 6005 MiB available, reserve 1112 MiB, budget 4892 MiB
+load ms: 0.3
+gpu start ms: 29.5
+noise fit ms: 512.2 (spatial 35.3, align 381.9, temporal 37.0), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 1.8
+Date: 11/20/25
+Compiler Version: E031.50.19.13
+Driver Branch: 
+] api=1.4.295 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11122MiB rgba16f_storage_img=1
+align ms: 75.2 for 7 frames (cpu part 4.5; gpu blur 4.97, grey 2.22, ica 8.81, map 0.21, match coarse 5.62, match fine 7.65, pyramid 2.16, residual 4.46, tiles 0.73,)
+rgb 1024x1024 mean 0.00647 0.00811 0.00338, non-finite 0; 8 strips of 128 rows, upload 2.4 ms, gpu wait 39.0 ms
+gpu ms: erode 2.95 final 0.81 front 1.42 mean 1.86 merge 6.18 omega 1.24 ref stats 1.16 robust 12.96
+merge ms: 222.4
+peak memory (VmHWM): 	  124028 kB
+peak gpu memory: 18 MiB
+total ms: 843.4
+== night_c1024_s1 fast --fast --strip 128 --cache cache
+memory guard: 6051 MiB available, reserve 1112 MiB, budget 4938 MiB
+load ms: 0.3
+gpu start ms: 29.1
+noise fit ms: 176.7 (spatial 29.9, align 48.6, temporal 40.2), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 1.5
+Date: 11/20/25
+Compiler Version: E031.50.19.13
+Driver Branch: 
+] api=1.4.295 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11122MiB rgba16f_storage_img=1
+align ms: 70.1 for 7 frames (cpu part 10.3; gpu blur 4.98, grey 2.22, ica 8.84, map 0.20, match coarse 5.63, match fine 7.60, pyramid 2.15, residual 4.36, tiles 0.71,)
+rgb 1024x1024 mean 0.00647 0.00811 0.00338, non-finite 0; 8 strips of 128 rows, upload 1.9 ms, gpu wait 33.3 ms
+gpu ms: erode 2.96 final 0.86 front 1.49 mean 1.84 merge 6.48 omega 1.25 ref stats 1.16 robust 12.98
+merge ms: 59.3
+peak memory (VmHWM): 	   97620 kB
+peak gpu memory: 18 MiB
+total ms: 340.2
+== night_c1024_s1 fast --fast --strip 128 --cache cache
+memory guard: 6337 MiB available, reserve 1112 MiB, budget 5225 MiB
+load ms: 0.3
+gpu start ms: 21.1
+noise fit ms: 142.1 (spatial 23.0, align 39.0, temporal 35.3), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 1.2
+Date: 11/20/25
+Compiler Version: E031.50.19.13
+Driver Branch: 
+] api=1.4.295 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11122MiB rgba16f_storage_img=1
+align ms: 71.3 for 7 frames (cpu part 9.5; gpu blur 4.97, grey 2.21, ica 8.82, map 0.20, match coarse 5.62, match fine 7.63, pyramid 2.16, residual 4.46, tiles 0.71,)
+rgb 1024x1024 mean 0.00647 0.00811 0.00338, non-finite 0; 8 strips of 128 rows, upload 5.2 ms, gpu wait 34.9 ms
+gpu ms: erode 2.96 final 0.83 front 1.54 mean 1.85 merge 6.56 omega 1.26 ref stats 1.16 robust 12.98
+merge ms: 73.5
+peak memory (VmHWM): 	   98016 kB
+peak gpu memory: 18 MiB
+total ms: 313.8
+== night_full_s1 fast --fast --strip 128 --cache cache
+memory guard: 6345 MiB available, reserve 1112 MiB, budget 5233 MiB
+load ms: 0.3
+gpu start ms: 27.2
+noise fit ms: 516.7 (spatial 91.0, align 149.0, temporal 101.7), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 13.5
+Date: 11/20/25
+Compiler Version: E031.50.19.13
+Driver Branch: 
+] api=1.4.295 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11122MiB rgba16f_storage_img=1
+align ms: 562.4 for 7 frames (cpu part 107.1; gpu blur 65.57, grey 25.22, ica 87.86, map 2.36, match coarse 34.67, match fine 85.30, pyramid 22.49, residual 40.56, tiles 6.75,)
+rgb 4096x3070 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 50.6 ms, gpu wait 384.8 ms
+gpu ms: erode 33.85 final 13.80 front 14.13 mean 23.77 merge 104.37 omega 9.63 ref stats 12.59 robust 155.45
+merge ms: 670.5
+peak memory (VmHWM): 	  350976 kB
+peak gpu memory: 219 MiB
+total ms: 1798.8
+== night_full_s1 fast --fast --strip 128 --cache cache
+memory guard: 6349 MiB available, reserve 1112 MiB, budget 5237 MiB
+load ms: 0.3
+gpu start ms: 53.1
+noise fit ms: 454.1 (spatial 76.1, align 144.1, temporal 84.5), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 12.2
+Date: 11/20/25
+Compiler Version: E031.50.19.13
+Driver Branch: 
+] api=1.4.295 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11122MiB rgba16f_storage_img=1
+align ms: 543.5 for 7 frames (cpu part 102.3; gpu blur 65.45, grey 25.23, ica 87.90, map 2.23, match coarse 34.66, match fine 85.21, pyramid 22.29, residual 40.25, tiles 6.41,)
+rgb 4096x3070 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 45.4 ms, gpu wait 382.9 ms
+gpu ms: erode 33.83 final 13.69 front 13.99 mean 23.78 merge 103.83 omega 9.63 ref stats 12.59 robust 155.47
+merge ms: 644.8
+peak memory (VmHWM): 	  350904 kB
+peak gpu memory: 219 MiB
+total ms: 1714.2
+== night_full_s1 fast --fast --strip 128 --cache cache
+memory guard: 6407 MiB available, reserve 1112 MiB, budget 5294 MiB
+load ms: 0.2
+gpu start ms: 16.2
+noise fit ms: 469.1 (spatial 79.0, align 143.1, temporal 87.3), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 12.3
+Date: 11/20/25
+Compiler Version: E031.50.19.13
+Driver Branch: 
+] api=1.4.295 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11122MiB rgba16f_storage_img=1
+align ms: 563.1 for 7 frames (cpu part 107.1; gpu blur 65.47, grey 25.19, ica 87.83, map 2.23, match coarse 34.73, match fine 85.26, pyramid 22.37, residual 40.35, tiles 6.38,)
+rgb 4096x3070 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 33.3 ms, gpu wait 377.1 ms
+gpu ms: erode 33.43 final 13.19 front 13.64 mean 23.77 merge 99.78 omega 9.59 ref stats 12.61 robust 155.51
+merge ms: 611.3
+peak memory (VmHWM): 	  350812 kB
+peak gpu memory: 219 MiB
+total ms: 1678.6
+== foliage_full_s1 fast --fast --strip 128 --cache cache
+memory guard: 6388 MiB available, reserve 1112 MiB, budget 5276 MiB
+load ms: 0.3
+gpu start ms: 23.3
+noise fit ms: 409.7 (spatial 74.1, align 114.5, temporal 52.3), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 12.4
+Date: 11/20/25
+Compiler Version: E031.50.19.13
+Driver Branch: 
+] api=1.4.295 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11122MiB rgba16f_storage_img=1
+align ms: 1092.2 for 7 frames (cpu part 516.8; gpu blur 85.42, grey 24.67, ica 94.93, map 2.44, match coarse 76.13, match fine 165.19, pyramid 22.13, residual 34.93, tiles 18.28,)
+rgb 4080x3064 mean 0.04636 0.11624 0.07394, non-finite 0; 24 strips of 128 rows, upload 44.7 ms, gpu wait 379.2 ms
+gpu ms: erode 34.24 final 13.52 front 13.04 mean 23.63 merge 101.64 omega 9.38 ref stats 12.35 robust 155.86
+merge ms: 667.6
+peak memory (VmHWM): 	  349800 kB
+peak gpu memory: 223 MiB
+total ms: 2229.0
+== foliage_full_s1 fast --fast --strip 128 --cache cache
+memory guard: 6318 MiB available, reserve 1112 MiB, budget 5205 MiB
+load ms: 0.3
+gpu start ms: 29.8
+noise fit ms: 390.7 (spatial 73.7, align 111.7, temporal 47.6), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 12.3
+Date: 11/20/25
+Compiler Version: E031.50.19.13
+Driver Branch: 
+] api=1.4.295 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11122MiB rgba16f_storage_img=1
+align ms: 1039.0 for 7 frames (cpu part 467.5; gpu blur 85.46, grey 24.60, ica 95.07, map 2.27, match coarse 76.12, match fine 165.09, pyramid 22.18, residual 34.77, tiles 18.31,)
+rgb 4080x3064 mean 0.04636 0.11624 0.07394, non-finite 0; 24 strips of 128 rows, upload 40.7 ms, gpu wait 381.1 ms
+gpu ms: erode 34.58 final 13.84 front 13.09 mean 23.64 merge 102.36 omega 9.41 ref stats 12.39 robust 155.93
+merge ms: 626.6
+peak memory (VmHWM): 	  349340 kB
+peak gpu memory: 223 MiB
+total ms: 2121.5
+== foliage_full_s1 fast --fast --strip 128 --cache cache
+memory guard: 6354 MiB available, reserve 1112 MiB, budget 5241 MiB
+load ms: 1.6
+gpu start ms: 27.2
+noise fit ms: 393.2 (spatial 73.5, align 109.9, temporal 46.0), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 12.4
+Date: 11/20/25
+Compiler Version: E031.50.19.13
+Driver Branch: 
+] api=1.4.295 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11122MiB rgba16f_storage_img=1
+align ms: 1103.2 for 7 frames (cpu part 499.2; gpu blur 85.39, grey 24.41, ica 94.90, map 2.22, match coarse 75.97, match fine 164.34, pyramid 21.86, residual 34.42, tiles 18.22,)
+rgb 4080x3064 mean 0.04636 0.11624 0.07394, non-finite 0; 24 strips of 128 rows, upload 30.5 ms, gpu wait 365.4 ms
+gpu ms: erode 33.10 final 12.13 front 11.97 mean 23.62 merge 92.65 omega 9.18 ref stats 12.34 robust 155.78
+merge ms: 567.6
+peak memory (VmHWM): 	  349892 kB
+peak gpu memory: 223 MiB
+total ms: 2126.3
+== night_full_s2 fast --fast --strip 128 --cache cache
+memory guard: 6506 MiB available, reserve 1112 MiB, budget 5394 MiB
+load ms: 0.3
+gpu start ms: 32.3
+noise fit ms: 487.7 (spatial 77.0, align 146.9, temporal 94.1), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 12.8
+Date: 11/20/25
+Compiler Version: E031.50.19.13
+Driver Branch: 
+] api=1.4.295 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11122MiB rgba16f_storage_img=1
+align ms: 559.1 for 7 frames (cpu part 99.4; gpu blur 66.15, grey 26.39, ica 90.70, map 2.23, match coarse 35.01, match fine 86.02, pyramid 23.20, residual 40.64, tiles 6.50,)
+rgb 8192x6140 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 19.1 ms, gpu wait 658.7 ms
+gpu ms: erode 31.93 final 40.93 front 12.34 mean 24.12 merge 353.92 omega 9.87 ref stats 13.47 robust 157.69
+merge ms: 1137.6
+peak memory (VmHWM): 	  350836 kB
+peak gpu memory: 219 MiB
+total ms: 2237.5
+== night_full_s2 fast --fast --strip 128 --cache cache
+memory guard: 6534 MiB available, reserve 1112 MiB, budget 5421 MiB
+load ms: 0.3
+gpu start ms: 29.4
+noise fit ms: 489.7 (spatial 78.2, align 147.1, temporal 92.0), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 12.3
+Date: 11/20/25
+Compiler Version: E031.50.19.13
+Driver Branch: 
+] api=1.4.295 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11122MiB rgba16f_storage_img=1
+align ms: 555.8 for 7 frames (cpu part 104.1; gpu blur 65.49, grey 26.31, ica 90.71, map 2.23, match coarse 34.63, match fine 86.30, pyramid 22.54, residual 40.31, tiles 6.50,)
+rgb 8192x6140 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 17.1 ms, gpu wait 686.8 ms
+gpu ms: erode 34.05 final 44.24 front 13.26 mean 23.78 merge 376.15 omega 9.51 ref stats 12.56 robust 159.20
+merge ms: 1166.9
+peak memory (VmHWM): 	  351148 kB
+peak gpu memory: 219 MiB
+total ms: 2259.6
+== night_full_s2 fast --fast --strip 128 --cache cache
+memory guard: 6497 MiB available, reserve 1112 MiB, budget 5385 MiB
+load ms: 0.4
+gpu start ms: 34.0
+noise fit ms: 491.6 (spatial 76.3, align 144.8, temporal 95.2), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 12.3
+Date: 11/20/25
+Compiler Version: E031.50.19.13
+Driver Branch: 
+] api=1.4.295 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11122MiB rgba16f_storage_img=1
+align ms: 555.9 for 7 frames (cpu part 109.4; gpu blur 65.45, grey 25.18, ica 88.61, map 2.23, match coarse 34.57, match fine 85.56, pyramid 22.17, residual 40.53, tiles 6.35,)
+rgb 8192x6140 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 19.6 ms, gpu wait 686.4 ms
+gpu ms: erode 33.04 final 45.90 front 12.85 mean 24.22 merge 376.45 omega 9.57 ref stats 13.32 robust 157.17
+merge ms: 1187.3
+peak memory (VmHWM): 	  351204 kB
+peak gpu memory: 219 MiB
+total ms: 2288.5
+== night_full_s1 frozen
+memory guard: 6461 MiB available, reserve 1112 MiB, budget 5349 MiB
+load ms: 119.3
+noise fit ms: 2453.6 (spatial 239.5, align 1464.5, temporal 322.9), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 732.1
+Date: 11/20/25
+Compiler Version: E031.50.19.13
+Driver Branch: 
+] api=1.4.295 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11122MiB rgba16f_storage_img=1
+align ms: 1338.8 for 7 frames (cpu part 99.9; gpu blur 83.84, ica 192.84, map 16.28, match coarse 117.56, match fine 627.43, pyramid 28.25, residual 51.21, tiles 8.78,)
+rgb 4096x3070 mean 0.00409 0.00509 0.00231, non-finite 0
+gpu ms: cross 24.91 erode 85.93 grey 30.30 guide 15.44 kernel 19.83 merge 127.13 normalize 11.27 reference 18.96 robust 136.92 stats 21.10
+merge ms: 999.7
+peak memory (VmHWM): 	 1101444 kB
+total ms: 6118.6
+== night_full_s2 frozen
+memory guard: memory use past the budget (5668 MiB, limit 5526 MiB); stopped to keep the phone responsive
+memory guard: 6638 MiB available, reserve 1112 MiB, budget 5526 MiB
+load ms: 147.2
+noise fit ms: 2555.1 (spatial 273.5, align 1506.0, temporal 336.7), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 828.8
+Date: 11/20/25
+Compiler Version: E031.50.19.13
+Driver Branch: 
+] api=1.4.295 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11122MiB rgba16f_storage_img=1
+align ms: 1379.3 for 7 frames (cpu part 110.0; gpu blur 83.86, ica 191.98, map 19.17, match coarse 120.57, match fine 640.09, pyramid 31.53, residual 50.74, tiles 10.05,)

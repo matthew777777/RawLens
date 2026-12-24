@@ -1,0 +1,10 @@
+Mali-G615 (MT6878, 8 GB), 1024 x 1024 RAW, 8 frames, 1x, memory guard on. Best of 3 interleaved runs, no shader cache, phone busy with other apps.
+                 noise fit  tables  align  merge  total ms
+night  frozen        1132     961    740    524    3831
+       fast          1000       2    274    514    2262
+       fast + shader cache (3rd run)   618  2.5  282  363  1724
+day    frozen        1096    1004    825    534    3889
+       fast           910       2    446    524    2314
+GPU ms, night, frozen -> fast: match fine 298 -> 20, match coarse 86 -> 14, ica 73 -> 20, blur 56 -> 14, residual 45 -> 11
+GPU ms, day,   frozen -> fast: match fine 294 -> 54, match coarse 57 -> 24, ica 107 -> 32, blur 58 -> 15, residual 54 -> 8
+Truth check, 54 synthetic scenes (python/native/quality_check.py, Mac): fast - frozen PSNR mean +0.007 dB, worst -0.062, fringe x0.999

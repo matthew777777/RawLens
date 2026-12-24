@@ -1,0 +1,61 @@
+edge_pure                        cpu64                OK   RAW to RGB 216.4 dB, largest difference 1.50e-09, 0.0e+00 of values off by more than one 10-bit step
+edge_pure                        cpu32                OK   RAW to RGB 151.0 dB, largest difference 9.94e-07, 0.0e+00 of values off by more than one 10-bit step
+edge_pure                        vk kosmickrisp       OK   RAW to RGB 150.8 dB, largest difference 5.88e-07, 0.0e+00 of values off by more than one 10-bit step
+edge_pure                        vk android           OK   RAW to RGB 151.3 dB, largest difference 4.92e-07, 0.0e+00 of values off by more than one 10-bit step
+edge_mfsrv2                      cpu64                OK   RAW to RGB 131.1 dB, largest difference 1.29e-05, 0.0e+00 of values off by more than one 10-bit step
+edge_mfsrv2                      cpu32                OK   RAW to RGB 113.9 dB, largest difference 1.98e-04, 0.0e+00 of values off by more than one 10-bit step
+edge_mfsrv2                      vk kosmickrisp       OK   RAW to RGB 113.9 dB, largest difference 1.98e-04, 0.0e+00 of values off by more than one 10-bit step
+edge_mfsrv2                      android      RUN FAILED
+memory guard: too little free memory to start (731 MiB, limit 768 MiB); stopped to keep the phone responsive
+
+texture_pure                     cpu64                OK   RAW to RGB 222.3 dB, largest difference 1.27e-09, 0.0e+00 of values off by more than one 10-bit step
+texture_pure                     cpu32                OK   RAW to RGB 151.8 dB, largest difference 2.37e-07, 0.0e+00 of values off by more than one 10-bit step
+texture_pure                     vk kosmickrisp       OK   RAW to RGB 151.8 dB, largest difference 3.05e-07, 0.0e+00 of values off by more than one 10-bit step
+texture_pure                     android      RUN FAILED
+memory guard: too little free memory to start (767 MiB, limit 768 MiB); stopped to keep the phone responsive
+
+texture_mfsrv2                   cpu64                OK   RAW to RGB 222.1 dB, largest difference 1.78e-09, 0.0e+00 of values off by more than one 10-bit step
+texture_mfsrv2                   cpu32                OK   RAW to RGB 147.0 dB, largest difference 1.35e-06, 0.0e+00 of values off by more than one 10-bit step
+texture_mfsrv2                   vk kosmickrisp       OK   RAW to RGB 148.3 dB, largest difference 7.88e-07, 0.0e+00 of values off by more than one 10-bit step
+texture_mfsrv2                   vk android           OK   RAW to RGB 148.6 dB, largest difference 1.23e-06, 0.0e+00 of values off by more than one 10-bit step
+motion_pure                      cpu64                OK   RAW to RGB 223.9 dB, largest difference 9.78e-10, 0.0e+00 of values off by more than one 10-bit step
+motion_pure                      cpu32                OK   RAW to RGB 152.2 dB, largest difference 2.99e-07, 0.0e+00 of values off by more than one 10-bit step
+motion_pure                      vk kosmickrisp       OK   RAW to RGB 152.3 dB, largest difference 2.16e-07, 0.0e+00 of values off by more than one 10-bit step
+motion_pure                      vk android           OK   RAW to RGB 152.3 dB, largest difference 2.52e-07, 0.0e+00 of values off by more than one 10-bit step
+motion_mfsrv2                    cpu64                OK   RAW to RGB 136.8 dB, largest difference 1.55e-05, 0.0e+00 of values off by more than one 10-bit step
+motion_mfsrv2                    cpu32                OK   RAW to RGB 136.4 dB, largest difference 1.57e-05, 0.0e+00 of values off by more than one 10-bit step
+motion_mfsrv2                    vk kosmickrisp       OK   RAW to RGB 136.5 dB, largest difference 1.53e-05, 0.0e+00 of values off by more than one 10-bit step
+motion_mfsrv2                    vk android           OK   RAW to RGB 136.6 dB, largest difference 1.53e-05, 0.0e+00 of values off by more than one 10-bit step
+wall_buildings_133623_pure       cpu64                OK   RAW to RGB 209.6 dB, largest difference 1.68e-09, 0.0e+00 of values off by more than one 10-bit step
+wall_buildings_133623_pure       cpu32                OK   RAW to RGB 154.5 dB, largest difference 2.07e-07, 0.0e+00 of values off by more than one 10-bit step
+wall_buildings_133623_pure       vk kosmickrisp       OK   RAW to RGB 135.0 dB, largest difference 9.84e-05, 0.0e+00 of values off by more than one 10-bit step
+wall_buildings_133623_pure       android      RUN FAILED
+memory guard: 1196 MiB available, reserve 768 MiB, budget 428 MiB
+load ms: 8.2
+memory guard: free memory fell below the reserve (767 MiB, limit 768 MiB); stopped to keep the phone responsive
+
+wall_buildings_133623_mfsrv2     cpu64                OK   RAW to RGB 130.9 dB, largest difference 4.16e-05, 0.0e+00 of values off by more than one 10-bit step
+wall_buildings_133623_mfsrv2     cpu32                OK   RAW to RGB 114.0 dB, largest difference 5.27e-04, 0.0e+00 of values off by more than one 10-bit step
+wall_buildings_133623_mfsrv2     vk kosmickrisp       OK   RAW to RGB 114.0 dB, largest difference 5.27e-04, 0.0e+00 of values off by more than one 10-bit step
+wall_buildings_133623_mfsrv2     android      RUN FAILED
+memory guard: 1127 MiB available, reserve 768 MiB, budget 359 MiB
+load ms: 8.0
+memory guard: free memory fell below the reserve (753 MiB, limit 768 MiB); stopped to keep the phone responsive
+
+night_building_033221_pure       cpu64                OK   RAW to RGB 220.9 dB, largest difference 1.87e-10, 0.0e+00 of values off by more than one 10-bit step
+night_building_033221_pure       cpu32                OK   RAW to RGB 182.5 dB, largest difference 6.29e-09, 0.0e+00 of values off by more than one 10-bit step
+night_building_033221_pure       vk kosmickrisp       OK   RAW to RGB 184.1 dB, largest difference 6.14e-09, 0.0e+00 of values off by more than one 10-bit step
+night_building_033221_pure       android      RUN FAILED
+memory guard: 1031 MiB available, reserve 768 MiB, budget 263 MiB
+load ms: 7.1
+memory guard: memory use past the budget (277 MiB, limit 263 MiB); stopped to keep the phone responsive
+
+night_building_033221_mfsrv2     cpu64                OK   RAW to RGB 101.4 dB, largest difference 5.28e-03, 6.4e-06 of values off by more than one 10-bit step
+night_building_033221_mfsrv2     cpu32                OK   RAW to RGB 101.4 dB, largest difference 5.28e-03, 6.4e-06 of values off by more than one 10-bit step
+night_building_033221_mfsrv2     vk kosmickrisp       OK   RAW to RGB 101.4 dB, largest difference 5.28e-03, 6.4e-06 of values off by more than one 10-bit step
+night_building_033221_mfsrv2     android      RUN FAILED
+memory guard: 1140 MiB available, reserve 768 MiB, budget 372 MiB
+load ms: 8.3
+memory guard: memory use past the budget (415 MiB, limit 372 MiB); stopped to keep the phone responsive
+
+6 runs NOT within tolerance
