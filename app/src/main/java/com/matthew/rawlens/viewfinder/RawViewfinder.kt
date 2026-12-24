@@ -3419,7 +3419,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     private fun noteImageFailure(code: Int) {
         if (code == VfVulkan.IMAGE_UNSUPPORTED || code == VfVulkan.DEVICE_LOST) {
             vulkanImageDisabled = true
-            Log.w("RawViewfinder", "VF image tier unsupported (${VfVulkan.describe(code)}); upload tiers cover")
+            Log.w("RawViewfinder", "VF image tier unsupported (${VfVulkan.describe(code)}); trying the next GPU route")
             maybeClearInputProbe()
         } else {
             noteVulkanFailure(VfVulkan.describe(code), VulkanTier.BUFFER)

@@ -1910,7 +1910,8 @@ class RawCameraController(
             else if (gpuReader)
                 HardwareBuffer.USAGE_CPU_READ_OFTEN or HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE
             else HardwareBuffer.USAGE_CPU_READ_OFTEN
-            Log.i(LOG_TAG, "RAW reader for the GPU: ${if (dataReader) "data buffer" else if (gpuReader) "sampled image" else "CPU only"}")
+            Log.i(LOG_TAG, "RAW memory label: ${if (dataReader) "GPU data buffer" else if (gpuReader) "GPU sampled image" else "CPU"} " +
+                "(not the viewfinder route; that is 'VF GPU active')")
             val usage = RawReaderUsage.override(usageMode, rawAdvertised, baseUsage)
                 ?: baseUsage.takeIf { gpuReader }
             if (usage != null && usage != baseUsage) {
