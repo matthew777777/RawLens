@@ -324,6 +324,14 @@ class RawCameraController(
         DNG_WRITER_THREADS, DNG_WRITER_THREADS,
         0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(DNG_WRITER_QUEUE_SLOTS)
     )
+    /** CRAW only bursts, one at a time beside [writer]: they never wait for a merge. */
+    private val crawWriter = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "RawLensBurstCrawQueue")
+    }
+    /** CRAW only bursts being written, exported or waiting. */
+    private val pendingCrawCount = AtomicInteger(0)
+    /** Camera thread: a CRAW only press waits for the ring until then; 0 = none waits. */
+    private var crawRingWaitUntilMs = 0L
     // Includes queued merges and the running development/save. RAW inputs are
     // accounted separately and released immediately after the serial merge.
     private val pendingMergeCount = AtomicInteger(0)
@@ -844,6 +852,8 @@ class RawCameraController(
     @Volatile private var lapisPreparedMode: LapisRootProfile.Mode? = null
     @Volatile private var lapisSessionSpec: LapisRootSession.Spec? = null
     private val motionTracker = CameraMotionTracker(context)
+    /** Gyro + accelerometer for CRAW bursts; runs only while [burstSaveMode] keeps one. */
+    private val burstMotion = BurstMotionLog(context)
     private var lastIso = 100
     private var exposureHoldRequested = false
     private var exposureHoldConfirmed = false
@@ -3533,41 +3543,100 @@ class RawCameraController(
     }
 
     /**
-     * Offline-merge BURST dump: single tap transfers the whole current ZSL
-     * ring and writes it to [output] as a BURST container. Runs on the
-     * caller's thread (queue on [writer] like other saves). Returns null
-     * when the ring is empty; images always transfer exactly once.
+     * CRAW only in ZSL: takes the whole ring for [output] and queues it, so the shutter opens again as soon
+     * as the frames are copied. A press while the ring still refills waits for it. [done] runs on the CRAW
+     * queue's thread, only for a burst that was queued; a refused press reports its reason as a status.
      */
-    internal fun dumpZslRingToBurstCraw(
-        output: java.io.File
-    ): BurstCrawStore.BurstDumpStats? {
-        val orientationSnapshot = deviceOrientationDegrees
-        val frames = rawZslBuffer?.takeAll().orEmpty()
-        if (frames.isEmpty()) {
-            lastZslTakeSize = 0
-            onState("BURST EMPTY")
-            return null
+    internal fun queueZslRingToBurstCraw(output: java.io.File, done: (BurstCrawStore.BurstDumpStats?) -> Unit) {
+        val orientation = deviceOrientationDegrees
+        postShutter {
+            val now = SystemClock.elapsedRealtime()
+            if (now < crawRingWaitUntilMs) { onState("BURST • WAITING FOR FRAMES"); return@postShutter }
+            if (!crawQueueHasRoom(rawZslCapacity)) { onState("QUEUE FULL"); return@postShutter }
+            crawRingWaitUntilMs = now + ZSL_RECOVERY_WAIT_MS
+            takeRingForCraw(output, orientation, lifecycleGeneration, done)
         }
+    }
+
+    private fun takeRingForCraw(
+        output: java.io.File, orientation: Int, generation: Int, done: (BurstCrawStore.BurstDumpStats?) -> Unit
+    ) {
+        if (!isCurrent(generation)) { crawRingWaitUntilMs = 0L; return }
+        val ring = rawZslBuffer
+        val wanted = minOf(zslSelectedFrameCount(captureFormat), rawZslCapacity)
+        if ((ring?.size ?: 0) < wanted && SystemClock.elapsedRealtime() < crawRingWaitUntilMs) {
+            if (!rawZslStreaming) resumeRawZslIfIdle()
+            cameraHandler.postDelayed({ takeRingForCraw(output, orientation, generation, done) }, 20L)
+            return
+        }
+        crawRingWaitUntilMs = 0L
+        val frames = ring?.takeAll().orEmpty()
         lastZslTakeSize = frames.size
-        val chars = characteristics
-        if (chars == null) {
+        val c = characteristics
+        if (frames.isEmpty() || c == null) {
             frames.forEach { RawImageOwnership.release(it.image) }
-            onState("BURST ERROR")
-            return null
+            onState(if (c == null) "BURST ERROR" else "BURST EMPTY")
+            return
         }
         onPhotoCaptureAccepted?.invoke()
-        onState("BURST ×${frames.size} • SAVING")
-        return try {
-            BurstCrawStore.writeZslRingToCraw(
-                frames, chars, rawZslRealtimeTimestamps, output, orientationSnapshot, activePhysicalCameraId
-            ).also {
-                onState("BURST ×${it.framesWritten} • SAVED")
-                publishRawZslStatus()
+        // The same rule as a merge take: pause the ring when these frames plus a refill do not fit the reader.
+        if (!CaptureQueueCapacity.ringFits(pendingFrameSaveCount.get() + frames.size,
+                rawZslCapacity, rawReaderMaxImages, SessionStreamSelection.RAW_PREVIEW_RESERVED_SLOTS)) {
+            updateRepeatingRequest(allowRawZsl = false)
+        }
+        enqueueBurstCraw(frames, c, output, orientation, done)
+        refreshCaptureAvailability()
+        publishRawZslStatus()
+    }
+
+    /** Copies [frames] out of the camera buffers and writes them to [output] behind the CRAW bursts already waiting. */
+    private fun enqueueBurstCraw(
+        frames: List<BufferedRawFrame>, c: CameraCharacteristics, output: java.io.File, orientation: Int,
+        done: (BurstCrawStore.BurstDumpStats?) -> Unit
+    ) {
+        val extras = burstExtras(frames)
+        val realtime = rawZslRealtimeTimestamps
+        val physicalId = activePhysicalCameraId
+        val first = frames.first().image
+        val workingSet = crawReserveBytes(first.width.toLong() * first.height, frames.size)
+        val ahead = pendingCrawCount.getAndIncrement()
+        pendingFrameSaveCount.addAndGet(frames.size)
+        beginPendingSave()
+        // The archive keeps the sensor's own samples: no binning, no hot-pixel patch (the map goes into the metadata).
+        val inputs = MergeInputs(context, frames, mergeInputStager,
+            projectedHeadroomBytes = { projectedHeadroomBytes(workingSet) }, workingSetBytes = workingSet,
+            allowPacked = true, allowSpool = ahead > 0) { onCameraBuffersReturned(frames.size) }
+        onState("BURST ×${frames.size} • " + if (ahead > 0) "QUEUED" else "SAVING")
+        val job = OwnedCaptureJob(AutoCloseable {
+            inputs.release()
+            endPendingSave()
+            pendingCrawCount.decrementAndGet()
+            cameraHandler.post {
+                closeRetiredRawReaders()
+                if (running && !destroyed) {
+                    refreshCaptureAvailability()
+                    resumeRawZslIfIdle()
+                    publishRawZslStatus()
+                }
             }
-        } catch (failure: Exception) {
-            Log.w(LOG_TAG, "BURST dump failed", failure)
-            onState("BURST ERROR")
-            null
+        }) {
+            val stats = try {
+                BurstCrawStore.writeZslRingToCraw(inputs.frames(), c, realtime, output, orientation, physicalId,
+                    releaseImages = false, motion = extras.motion, hotPixels = extras.hotPixelKey?.let(HotPixelMap::lookup))
+            } catch (failure: Exception) {
+                Log.w(LOG_TAG, "BURST craw failed", failure)
+                null
+            } catch (oom: OutOfMemoryError) {
+                Log.e(LOG_TAG, "BURST craw out of memory", oom)
+                null
+            }
+            inputs.release()   // before the export, which only needs the file
+            done(stats)
+        }
+        try { crawWriter.execute(job) } catch (_: RejectedExecutionException) {
+            job.cancelBeforeRun()
+            onState("QUEUE FULL")
+            done(null)
         }
     }
 
@@ -3593,7 +3662,25 @@ class RawCameraController(
     ): BurstCrawStore.BurstDumpStats? {
         val latch = java.util.concurrent.CountDownLatch(1)
         var stats: BurstCrawStore.BurstDumpStats? = null
-        var started = false
+        val started = AtomicBoolean(false)
+        queueForwardBurstCraw(output, onStarted = { started.set(true) }) { stats = it; latch.countDown() }
+        // postShutter may drop the request (busy); give it a moment to start.
+        val deadline = SystemClock.elapsedRealtime() + 2_000L
+        while (!started.get() && SystemClock.elapsedRealtime() < deadline && latch.count > 0) {
+            if (latch.await(50, java.util.concurrent.TimeUnit.MILLISECONDS)) break
+        }
+        if (!started.get()) return null
+        latch.await(120, java.util.concurrent.TimeUnit.SECONDS)
+        return stats
+    }
+
+    /**
+     * The same burst without waiting: the shutter opens again once the frames are copied. [done] runs after
+     * the write (null = failed), only when the capture started ([onStarted]).
+     */
+    internal fun queueForwardBurstCraw(
+        output: java.io.File, onStarted: () -> Unit = {}, done: (BurstCrawStore.BurstDumpStats?) -> Unit
+    ) {
         val outputFormat = captureFormat
         val orientationSnapshot = deviceOrientationDegrees
         postShutter {
@@ -3605,10 +3692,10 @@ class RawCameraController(
             if (!photoMergeFitsReader(count)) {
                 finishCapture("BURST UNAVAILABLE: RAW buffer capacity"); return@postShutter
             }
-            started = true
+            onStarted()
             burstCrawTarget = output
             burstCrawOrientation = orientationSnapshot
-            burstCrawDone = { stats = it; latch.countDown() }
+            burstCrawDone = done
             activePhotoMerge = true
             onPhotoCaptureAccepted?.invoke()
             captureFrames(count, captureAlreadyStarted = true)
@@ -4798,7 +4885,8 @@ class RawCameraController(
         captureTimeMillis: Long,
         deviceOrientationDegrees: Int,
         boundPhysicalId: String?,
-        mergeOrder: List<BufferedRawFrame>
+        mergeOrder: List<BufferedRawFrame>,
+        extras: BurstExtras
     ) {
         if (frames.size < 2) return
         // Bayer inputs archive as the merge reads them: RAW16, packed (unpacked again, same samples) or
@@ -4808,13 +4896,15 @@ class RawCameraController(
             view.binned || view.quadBayer || view.cfaBlock != 1 ||
                 view.buffer == null || view.pixelStride != 2
         }) {
-            Log.i(LOG_TAG, "burst archive skipped: merge inputs are not plain full-size RAW16")
+            Log.i(LOG_TAG, "burst archive skipped: merge inputs are not plain Bayer")
+            onState("BURST CRAW NOT SAVED")
             return
         }
         val dir = context.getExternalFilesDir(BurstCrawStore.STAGE_SUBDIR)
             ?: java.io.File(context.filesDir, BurstCrawStore.STAGE_SUBDIR)
         if (!dir.exists() && !dir.mkdirs()) {
             Log.w(LOG_TAG, "burst archive skipped: could not create stage dir")
+            onState("BURST CRAW NOT SAVED")
             return
         }
         val file = java.io.File(dir, BurstCrawStore.burstFileName(captureTimeMillis))
@@ -4822,7 +4912,8 @@ class RawCameraController(
             val stats = BurstCrawStore.writeZslRingToCraw(
                 frames, characteristics, rawZslRealtimeTimestamps, file,
                 deviceOrientationDegrees, boundPhysicalId, releaseImages = false,
-                mergeOrder = mergeOrder, captureTimeMillis = captureTimeMillis
+                mergeOrder = mergeOrder, captureTimeMillis = captureTimeMillis,
+                motion = extras.motion, hotPixels = extras.hotPixelKey?.let(HotPixelMap::lookup)
             )
             Log.i(
                 LOG_TAG,
@@ -4831,6 +4922,7 @@ class RawCameraController(
             )
         } catch (failure: Exception) {
             Log.w(LOG_TAG, "burst archive encode failed; photo unaffected", failure)
+            onState("BURST CRAW NOT SAVED")
             try { if (file.isFile) file.delete() } catch (_: Exception) { }
             return
         }
@@ -4864,9 +4956,11 @@ class RawCameraController(
         val archiveBurst = burstSaveMode == BurstSaveMode.CRAW
         val burstOrientation = deviceOrientationDegrees
         val burstPhysicalId = activePhysicalCameraId
+        val burstExtras = if (archiveBurst) burstExtras(selected) else BurstExtras(null, null)
         pendingMergeCount.incrementAndGet()
         pendingFrameSaveCount.addAndGet(selected.size)
-        val inputs = mergeInputs(selected, keepSourceBurst = settings.keepSourceBurst)
+        // Packed staging (low memory only): HDR+ and the CRAW archive unpack per frame.
+        val inputs = mergeInputs(selected, keepSourceBurst = settings.keepSourceBurst, allowPacked = true)
         fun releaseInputs() = inputs.release()
         beginPendingSave()
         if (outputFormat.includesJpeg) beginJpegProcessing()
@@ -4881,7 +4975,7 @@ class RawCameraController(
                     val ref = mergeFrames.getOrNull(mergeFrames.size / 2)
                     exportBurstArchiveAlongside(
                         mergeFrames, c, captureTimeMillis, burstOrientation, burstPhysicalId,
-                        listOfNotNull(ref) + mergeFrames.filter { it !== ref }
+                        listOfNotNull(ref) + mergeFrames.filter { it !== ref }, burstExtras
                     )
                 }
                 HdrPlusZslSaveJob(context, zslMergeJobHost(saveGeneration, ::releaseInputs)).run(
@@ -5059,6 +5153,7 @@ class RawCameraController(
         val archiveBurst = burstSaveMode == BurstSaveMode.CRAW
         val burstOrientation = deviceOrientationDegrees
         val burstPhysicalId = activePhysicalCameraId
+        val burstExtras = if (archiveBurst) burstExtras(selected) else BurstExtras(null, null)
         pendingMergeCount.incrementAndGet()
         pendingFrameSaveCount.addAndGet(selected.size)
         val inputs = mergeInputs(selected, keepSourceBurst = settings.keepSourceBurst,
@@ -5082,7 +5177,7 @@ class RawCameraController(
                     captureTimeMillis, captureGps = captureGps, saveSettings = saveSettings, hdrTail = hdrTail,
                     onMergeOrder = if (!archiveBurst) null else { order ->
                         exportBurstArchiveAlongside(
-                            mergeFrames, c, captureTimeMillis, burstOrientation, burstPhysicalId, order
+                            mergeFrames, c, captureTimeMillis, burstOrientation, burstPhysicalId, order, burstExtras
                         )
                     }
                 )
@@ -8184,6 +8279,7 @@ class RawCameraController(
             }.build()
             // Keep motion telemetry available throughout preview for burst metadata.
             motionTracker.start(cameraHandler)
+            if (burstSaveMode.archives) burstMotion.start()
             val rawSurface = reader?.surface?.takeIf { useRawStream }
             val callback = previewCaptureCallback(generation, rawSurface, requestEpoch)
             if (useRawStream) {
@@ -9874,8 +9970,8 @@ class RawCameraController(
                 return
             }
             val orientation = burstCrawOrientation
-            val physicalId = activePhysicalCameraId
-            onState("BURST ×${selected.size} • SAVING")
+            // Queued first: the ring may only refill once these frames are counted.
+            enqueueBurstCraw(selected, chars, crawTarget, orientation) { done?.invoke(it) }
             finishCapture()
             // Encoding takes ownership of every image; keep it off the camera thread.
             Thread({
@@ -10664,9 +10760,10 @@ class RawCameraController(
         }
         val merging = !fullSizeStills && (hdrPlusSettings.enabled || mfsrSettings.enabled) &&
             !hasMergeCapacity(captureFormat)
+        val crawFull = burstSaveMode == BurstSaveMode.CRAW_ONLY && !crawQueueHasRoom(zslSelectedFrameCount(captureFormat))
         onCaptureEnabled(
             running && !destroyed && session != null && !rawPreviewUnavailable &&
-                !captureInProgress.get() && hasCapacity && !merging
+                !captureInProgress.get() && hasCapacity && !merging && !crawFull
         )
     }
 
@@ -10869,6 +10966,22 @@ class RawCameraController(
     /** "Save burst as" selector value; read on the writer thread by the merge jobs. */
     internal fun setBurstSaveMode(mode: BurstSaveMode) {
         burstSaveMode = mode
+        cameraHandler.post { if (mode.archives && running) burstMotion.start() else burstMotion.stop() }
+    }
+
+    /** What a CRAW of [frames] needs besides the frames; taken at the shot, before a queue wait ages it. */
+    private class BurstExtras(val motion: BurstMotionLog.Snapshot?, val hotPixelKey: String?)
+
+    private fun burstExtras(frames: List<BufferedRawFrame>): BurstExtras {
+        if (frames.isEmpty()) return BurstExtras(null, null)
+        val from = frames.minOf { it.result.get(CaptureResult.SENSOR_TIMESTAMP) ?: it.timestampNanos }
+        val to = frames.maxOf { frame ->
+            (frame.result.get(CaptureResult.SENSOR_TIMESTAMP) ?: frame.timestampNanos) +
+                (frame.result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L) +
+                (frame.result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW) ?: 0L)
+        }
+        val key = runCatching { frames.first().image.let { hotPixelKey(it.format, it.width, it.height) } }.getOrNull()
+        return BurstExtras(if (rawZslRealtimeTimestamps) burstMotion.snapshot(from, to) else null, key)
     }
 
     /**
@@ -11239,6 +11352,7 @@ class RawCameraController(
             cancelRawZslWatchdog()
             cancelProgramRampTick()
             motionTracker.stop()
+            burstMotion.stop()
             rawZslStreaming = false
             rawZslRequestEpoch++
             zslMeteringTimestampFloor = Long.MIN_VALUE
@@ -11330,6 +11444,7 @@ class RawCameraController(
         // on the serial writer), so no ordered teardown is needed here; queued
         // DNGs simply finish or are dropped with the process.
         dngWriter.shutdown()
+        crawWriter.shutdown()   // accepted bursts still finish
         // A running merge finishes or dies with the process; nothing queues
         // behind it by construction (single-flight).
         // Future SR hook: srWriter.shutdown() here.

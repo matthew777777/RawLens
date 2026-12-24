@@ -2384,54 +2384,28 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Single-tap dump: whole ZSL ring to one _BURST.craw, then publish. */
+    /** CRAW only: one tap queues one _BURST.craw and its export; the next tap does not wait for it. */
     private fun captureBurstCraw() {
-        if (!burstDumpInFlight.compareAndSet(false, true)) {
-            setStatus("BURST BUSY")
-            return
-        }
         val dir = burstStageDir()
         if (!dir.exists() && !dir.mkdirs()) {
-            burstDumpInFlight.set(false)
             setStatus("BURST DIR FAILED")
             return
         }
         val file = File(dir, BurstCrawStore.burstFileName(System.currentTimeMillis()))
-        setStatus("BURST • SAVING")
-        Thread({
-            val stats = try {
-                if (captureExposureMode == CaptureExposureMode.ZSL) controller.dumpZslRingToBurstCraw(file)
-                else controller.captureForwardBurstCraw(file)
-            } catch (e: Exception) {
-                Log.w(LOG_TAG, "burst dump failed: ${e.message}")
-                null
-            }
+        // On the CRAW queue's thread, after the write.
+        val done = { stats: BurstCrawStore.BurstDumpStats? ->
             if (stats == null || stats.framesWritten <= 0) {
-                runOnUiThread {
-                    setStatus("BURST EMPTY")
-                    burstDumpInFlight.set(false)
-                }
-                try {
-                    if (file.isFile && file.length() == 0L) file.delete()
-                } catch (_: Exception) {
-                }
-                return@Thread
+                if (file.isFile && file.length() == 0L) file.delete()
+                runOnUiThread { setStatus("BURST FAILED") }
+            } else {
+                val saved = tryExportBurst(file) != null
+                val text = "BURST ×${stats.framesWritten} • " +
+                    if (saved) "${"%.1f".format(stats.fileBytes / 1e6)}MB SAVED" else "KEPT • EXPORT FAILED"
+                runOnUiThread { setStatus(text) }
             }
-            runOnUiThread {
-                val mb = stats.fileBytes / 1e6
-                setStatus("BURST ×${stats.framesWritten} • ${"%.1f".format(mb)}MB")
-            }
-            val export = tryExportBurst(file)
-            runOnUiThread {
-                burstDumpInFlight.set(false)
-                if (export != null) {
-                    val mb = stats.fileBytes / 1e6
-                    setStatus("BURST ×${stats.framesWritten} • ${"%.1f".format(mb)}MB SAVED")
-                } else {
-                    setStatus("BURST KEPT • EXPORT FAILED")
-                }
-            }
-        }, "BurstDump").start()
+        }
+        if (captureExposureMode == CaptureExposureMode.ZSL) controller.queueZslRingToBurstCraw(file, done)
+        else controller.queueForwardBurstCraw(file, done = done)
     }
 
     private fun burstStageDir(): File =

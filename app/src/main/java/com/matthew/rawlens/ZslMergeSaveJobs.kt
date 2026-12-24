@@ -476,6 +476,7 @@ internal class MfsrZslSaveJob(private val context: Context, private val host: Hd
                 }
             }
         } finally {
+            archive?.join()                 // it still reads the frames
             host.releaseInputs()
         } ?: run {
             Log.e(LOG_TAG, "${settings.label} merge returned null")

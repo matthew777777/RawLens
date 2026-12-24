@@ -14,11 +14,18 @@ import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Log
+import com.rawlens.srpipeline.SrpBridge
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 import java.util.UUID
 
 /**
@@ -129,7 +136,38 @@ internal object BurstCrawStore {
          * an offline replay restores the live merge. Null: plain ring dump.
          */
         mergeOrder: List<BufferedRawFrame>? = null,
-        captureTimeMillis: Long = System.currentTimeMillis()
+        captureTimeMillis: Long = System.currentTimeMillis(),
+        /** Gyro + accelerometer over the burst, frozen at the shot; null = not recorded. */
+        motion: BurstMotionLog.Snapshot? = null,
+        /** The phone's saved bad-pixel map; ignored when its size is not the stored frame's. */
+        hotPixels: HotPixelMap.Entry? = null
+    ): BurstDumpStats {
+        val released = BooleanArray(frames.size)
+        try {
+            return write(frames, characteristics, realtimeTimestamps, output, deviceOrientationDegrees, boundPhysicalId,
+                mergeOrder, captureTimeMillis, motion?.takeIf { realtimeTimestamps }, hotPixels) { frame ->
+                if (releaseImages) {
+                    released[frames.indexOfFirst { it === frame }] = true
+                    RawImageOwnership.release(frame.image)
+                }
+            }
+        } finally {
+            // A failure part-way must not keep the remaining camera buffers.
+            if (releaseImages) frames.forEachIndexed { i, frame -> if (!released[i]) RawImageOwnership.release(frame.image) }
+        }
+    }
+
+    private class Encoded(val payload: ByteBuffer, val bytes: Int, val preview: Array<ByteArray>?)
+
+    /** Frame encoders at work at once; each holds one payload buffer, so few on small phones. */
+    private fun encoders(frames: Int): Int =
+        (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4).coerceAtMost(frames)
+
+    private fun write(
+        frames: List<BufferedRawFrame>, characteristics: CameraCharacteristics, realtimeTimestamps: Boolean, output: File,
+        deviceOrientationDegrees: Int, boundPhysicalId: String?, mergeOrder: List<BufferedRawFrame>?,
+        captureTimeMillis: Long, motion: BurstMotionLog.Snapshot?, hotPixels: HotPixelMap.Entry?,
+        onEncoded: (BufferedRawFrame) -> Unit
     ): BurstDumpStats {
         require(frames.isNotEmpty()) { "Empty ZSL ring" }
         val cfa = characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
@@ -147,10 +185,13 @@ internal object BurstCrawStore {
         val verifiedReadout = LapisRootSession.spec(characteristics)?.takeIf {
             it.metadataVerified && it.width == width && it.height == height
         }
+        // A binned frame ([PhotoBinning]) covers the whole array at half size: same map, no crop.
+        val binned = ordered.first().view().binned
+        fun stored(full: Int) = if (binned) (full and 3.inv()) / 2 else full
         val shadingArea = if (verifiedReadout != null) IntRectSnapshot(0, 0, width, height)
         else characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
             ?.let { IntRectSnapshot(it.left, it.top, it.right, it.bottom) }
-            ?.takeIf { it.width == width && it.height == height }
+            ?.takeIf { stored(it.width) == width && stored(it.height) == height }
         val orientation =
             characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
         val exifOrientation = CaptureOrientation.exif(orientation, deviceOrientationDegrees,
@@ -164,7 +205,7 @@ internal object BurstCrawStore {
         val anchor = mergeOrder?.firstOrNull() ?: ordered.first()
         val containerJson = PhotonBurstFields.container(CrawMetadata.container(
             baseJson, characteristics, realtimeTimestamps,
-            audioRate = 0, audioChannels = 0, motion = false,
+            audioRate = 0, audioChannels = 0, motion = motion != null,
             orientation = orientation, recordingType = RECORDING_TYPE_BURST,
             storedWidth = width, storedHeight = height, cameraId = boundPhysicalId
         ), frameCount = ordered.size, captureMillis = captureTimeMillis, anchor = PhotonBurstFields.exposure(anchor)).let { json ->
@@ -173,7 +214,17 @@ internal object BurstCrawStore {
                     LapisRootSession.storageWhite(characteristics) ?: 1023,
                     when (exifOrientation) { 6 -> 90; 3 -> 180; 8 -> 270; else -> 0 }, boundPhysicalId)
             }.getOrElse { Log.w(TAG, "PhotonCamera sensor block skipped", it); json }
+        }.let { json ->
+            val list = hotPixels?.takeIf { !binned && it.width == width && it.height == height }
+                ?.let { CrawMetadata.hotPixels(it.indices, width, 0, height) }
+            PhotonBurstFields.sensorHotPixels(json, list)
         }
+        val layers = PhotonBurstFields.layers(ordered.map { frame ->
+            val e = PhotonBurstFields.exposure(frame)
+            e.getLong("exposure_ns").toDouble() * e.getInt("iso")
+        })
+        val pixelArray = characteristics.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+        val halPixelsMatch = !binned && pixelArray?.width == width && pixelArray.height == height
         val startedMs = System.currentTimeMillis()
         val handle = CrawWriter.open(output.absolutePath, containerJson)
         var lastRel = Long.MIN_VALUE
@@ -181,54 +232,73 @@ internal object BurstCrawStore {
         // The LSHD chunk (CRAW SPEC 4) the next frames refer to.
         var lastShading: CrawLensShading.Grid? = null
         var lastShadingId = 0
+        val rotation = when (exifOrientation) { 6 -> 90; 3 -> 180; 8 -> 270; else -> 0 }
+        // Frames encode side by side (PhotonCamera splits each frame into tiles instead) and are
+        // written in time order here; one payload buffer per encoder bounds the memory.
+        val workers = encoders(ordered.size)
+        SrpBridge.loadLibrary()
+        val pool = Executors.newFixedThreadPool(workers) { r -> Thread(r, "RawLensBurstCraw").apply { isDaemon = true } }
+        val payloads = ArrayList<ByteBuffer>()   // native memory, so a short Java heap cannot stop the save
+        val free = ArrayDeque<ByteBuffer>()
+        val running = ArrayDeque<Future<Encoded>>()
+        var submitted = 0
         try {
-            val dst = ByteBuffer.allocateDirect(payloadBound(width, height))
-                .order(ByteOrder.nativeOrder())
-            for (frame in ordered) {
-                try {
-                    val view = frame.view()
-                    require(view.width == width && view.height == height) {
-                        "Mixed burst geometry ${view.width}x${view.height} != ${width}x$height"
-                    }
-                    require(view.pixelStride == 2 && view.buffer != null) {
-                        "Packed RAW10 ZSL plane unsupported for BURST dump"
-                    }
-                    val absTs: Long = frame.result.get(CaptureResult.SENSOR_TIMESTAMP)
-                        ?: frame.timestampNanos
-                    val relTs = maxOf(0L, absTs - originNs)
-                    require(relTs > lastRel) { "Non-increasing burst timestamp" }
-                    val shading = shadingArea?.let { frameShading(frame, boundPhysicalId, cfa, it) }
-                    if (shading != null && !CrawLensShading.sameMap(shading, lastShading)) {
-                        CrawWriter.writeShading(handle, relTs, lastShadingId + 1, shading)
-                        lastShadingId++
-                        lastShading = shading
-                    }
-                    val shadingJson = if (shading != null) ",\"lshd_ref\":$lastShadingId" else ""
-                    val baseJson = "{\"width\":$width,\"height\":$height," +
-                        "\"codec\":\"${CrawWriter.codecName(CrawWriter.CODEC_DENSE)}\",\"timestamp\":$absTs,\"crop\":\"FULL\"$shadingJson}"
-                    val frameJson = PhotonBurstFields.frame(CrawMetadata.frame(baseJson, frame.result, originNs),
-                        frame, originNs, mergeIndex?.get(frame))
-                    dst.clear()
-                    val src = requireNotNull(view.buffer)
-                    val bytes = CrawWriter.encodeFrame(
-                        src, src.remaining(), width, height, view.rowStride,
-                        0, height, dst, false, cfa, bitDepth, CrawWriter.CODEC_DENSE
-                    )
-                    dst.flip()
-                    if (written == 0) CrawWriter.previewPictures(
-                        src, src.remaining(), width, view.rowStride, 0, height, cfa, characteristics, frameJson,
-                        when (exifOrientation) { 6 -> 90; 3 -> 180; 8 -> 270; else -> 0 }
-                    )?.let { CrawWriter.writeThumbnails(handle, relTs, it) }
-                    CrawWriter.writeFrame(handle, dst, bytes, relTs, frameJson)
-                    lastRel = relTs
-                    written++
-                } finally {
-                    if (releaseImages) RawImageOwnership.release(frame.image)
+            repeat(workers) { SrpBridge.nativeAllocDirect(payloadBound(width, height).toLong())?.let { payloads += it } }
+            check(payloads.isNotEmpty()) { "No memory to encode the burst" }
+            free += payloads
+            for ((index, frame) in ordered.withIndex()) {
+                while (submitted < ordered.size && free.isNotEmpty()) {
+                    val next = ordered[submitted]
+                    val first = submitted++ == 0
+                    val dst = free.removeFirst()
+                    running += pool.submit(Callable {
+                        encode(next, width, height, cfa, bitDepth, dst) { src, stride ->
+                            // A burst without a preview is still good; never lose the frames to one.
+                            if (!first) null else runCatching {
+                                val base = frameBase(width, height, sensorNanos(next))
+                                CrawWriter.previewPictures(src, src.remaining(), width, stride, 0, height, cfa,
+                                    characteristics, CrawMetadata.frame(base, next.result, originNs, characteristics), rotation)
+                            }.onFailure { Log.w(TAG, "burst preview skipped", it) }.getOrNull()
+                        }
+                    })
                 }
+                val encoded = try { running.removeFirst().get() } catch (failure: ExecutionException) {
+                    throw IllegalStateException("BURST frame encode failed", failure.cause ?: failure)
+                }
+                val absTs = sensorNanos(frame)
+                val relTs = maxOf(0L, absTs - originNs)
+                require(relTs > lastRel) { "Non-increasing burst timestamp" }
+                val shading = shadingArea?.let { frameShading(frame, boundPhysicalId, cfa, it) }
+                if (shading != null && !CrawLensShading.sameMap(shading, lastShading)) {
+                    CrawWriter.writeShading(handle, relTs, lastShadingId + 1, shading)
+                    lastShadingId++
+                    lastShading = shading
+                }
+                val shadingJson = if (shading != null) ",\"lshd_ref\":$lastShadingId" else ""
+                val base = frameBase(width, height, absTs, shadingJson)
+                val halPixels = if (halPixelsMatch) frame.result.get(CaptureResult.STATISTICS_HOT_PIXEL_MAP)
+                    ?.filter { it.x in 0 until width && it.y in 0 until height }
+                    ?.map { it.y * width + it.x }?.distinct()?.sorted()?.toIntArray() else null
+                val frameJson = CrawMetadata.withMember(
+                    PhotonBurstFields.frame(CrawMetadata.frame(base, frame.result, originNs, characteristics),
+                        frame, originNs, mergeIndex?.get(frame), layers[index]),
+                    "hot_pixels", halPixels?.let { CrawMetadata.hotPixels(it, width, 0, height) })
+                encoded.preview?.let { CrawWriter.writeThumbnails(handle, relTs, it) }
+                CrawWriter.writeFrame(handle, encoded.payload, encoded.bytes, relTs, frameJson)
+                free += encoded.payload
+                onEncoded(frame)
+                lastRel = relTs
+                written++
             }
+            motion?.let { writeMotion(handle, it, originNs) }
         } catch (failure: Exception) {
+            // The encoders still read camera or staged memory: wait before the caller frees it.
+            stopEncoders(pool)
             try { CrawWriter.close(handle) } catch (_: Exception) { }
             throw failure
+        } finally {
+            stopEncoders(pool)
+            payloads.forEach(SrpBridge::nativeFreeDirect)
         }
         CrawWriter.close(handle)
         return BurstDumpStats(
@@ -238,6 +308,68 @@ internal object BurstCrawStore {
             height = height,
             durationMs = System.currentTimeMillis() - startedMs
         )
+    }
+
+    private fun sensorNanos(frame: BufferedRawFrame): Long =
+        frame.result.get(CaptureResult.SENSOR_TIMESTAMP) ?: frame.timestampNanos
+
+    /** What [CrawMetadata.frame] needs to know of a stored frame; [extra] = more members, comma first. */
+    internal fun frameBase(width: Int, height: Int, timestampNanos: Long, extra: String = ""): String =
+        "{\"width\":$width,\"height\":$height," +
+            "\"codec\":\"${CrawWriter.codecName(CrawWriter.CODEC_DENSE)}\",\"timestamp\":$timestampNanos,\"crop\":\"FULL\"$extra}"
+
+    private fun stopEncoders(pool: ExecutorService) {
+        pool.shutdownNow()
+        var interrupted = false
+        while (true) try {
+            if (pool.awaitTermination(1, TimeUnit.SECONDS)) break
+        } catch (_: InterruptedException) { interrupted = true }
+        if (interrupted) Thread.currentThread().interrupt()
+    }
+
+    /** One frame into [dst]; a packed RAW10/12/14 plane is unpacked first (no sample changes). */
+    private fun encode(
+        frame: BufferedRawFrame, width: Int, height: Int, cfa: Int, bitDepth: Int, dst: ByteBuffer,
+        preview: (ByteBuffer, Int) -> Array<ByteArray>?
+    ): Encoded {
+        val view = frame.view()
+        require(view.width == width && view.height == height) {
+            "Mixed burst geometry ${view.width}x${view.height} != ${width}x$height"
+        }
+        val packed = PackedRawFormat.ofInt(view.format)
+        require(view.buffer != null && (packed != null || view.pixelStride == 2)) { "Unsupported RAW plane for BURST dump" }
+        val unpacked = packed?.let(view::unpackPackedForMerge)
+        try {
+            val src = (unpacked ?: view.buffer).duplicate()
+            val stride = if (unpacked != null) width * 2 else view.rowStride
+            dst.clear()
+            val bytes = CrawWriter.encodeFrame(
+                src, src.remaining(), width, height, stride, 0, height, dst, false, cfa, bitDepth, CrawWriter.CODEC_DENSE)
+            dst.flip()
+            return Encoded(dst, bytes, preview(src, stride))
+        } finally {
+            unpacked?.let(SrpBridge::nativeFreeDirect)
+        }
+    }
+
+    /** IMU_ chunks on the frames' clock; samples before the first frame are left out. */
+    private fun writeMotion(handle: Long, motion: BurstMotionLog.Snapshot, originNs: Long) {
+        for ((track, gyro) in listOf(motion.gyro to true, motion.accel to false)) {
+            val rebased = rebase(track, originNs)
+            if (rebased.count == 0) continue
+            try {
+                if (gyro) CrawWriter.writeGyro(handle, rebased.timestampsNs, rebased.axes, rebased.count)
+                else CrawWriter.writeAccel(handle, rebased.timestampsNs, rebased.axes, rebased.count)
+            } catch (failure: Exception) {
+                Log.w(TAG, "burst motion not written", failure)   // the frames are still good
+            }
+        }
+    }
+
+    internal fun rebase(track: BurstMotionLog.Track, originNs: Long): BurstMotionLog.Track {
+        val first = track.timestampsNs.indexOfFirst { it >= originNs }.takeIf { it >= 0 } ?: track.count
+        return BurstMotionLog.Track(LongArray(track.count - first) { track.timestampsNs[first + it] - originNs },
+            track.axes.copyOfRange(first * 3, track.count * 3))
     }
 
     private fun frameShading(

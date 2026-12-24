@@ -97,12 +97,31 @@ internal object PhotonBurstFields {
             .put("iso", frame.result.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0)
     }
 
-    fun frame(json: String, frame: BufferedRawFrame, originNs: Long, mergeIndex: Int?): String =
+    /**
+     * PhotonCamera `layer_mpy`: how much brighter a frame was exposed than the darkest frame of the
+     * burst (exposure time x ISO). 1 for an equal burst; HAL rounding (under 1/6 EV) counts as equal.
+     */
+    internal fun layers(exposures: List<Double>): List<Double> {
+        val darkest = exposures.filter { it > 0.0 }.minOrNull() ?: return exposures.map { 1.0 }
+        return exposures.map { e -> (e / darkest).takeIf { it > SAME_EXPOSURE } ?: 1.0 }
+    }
+
+    private val SAME_EXPOSURE = Math.pow(2.0, 1.0 / 6.0)
+
+    /** Adds the known bad pixels ([list], CRAW SPEC 2.2) to the container's `sensor` block. */
+    fun sensorHotPixels(json: String, list: String?): String {
+        if (list == null) return json
+        val root = JSONObject(json)
+        root.put("sensor", (root.optJSONObject("sensor") ?: JSONObject()).put("hot_pixels", JSONArray(list)))
+        return root.toString()
+    }
+
+    fun frame(json: String, frame: BufferedRawFrame, originNs: Long, mergeIndex: Int?, layer: Double = 1.0): String =
         JSONObject(json).apply {
             val e = exposure(frame)
             put("capture_offset_ns", maxOf(0L, e.getLong("timestamp") - originNs))
             put("exposure_ns", e.getLong("exposure_ns"))
-            put("layer_mpy", 1.0)
+            put("layer_mpy", layer)
             if (mergeIndex != null) put(MERGE_INDEX, mergeIndex)
         }.toString()
 
