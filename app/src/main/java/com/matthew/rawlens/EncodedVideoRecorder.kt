@@ -41,7 +41,7 @@ import java.util.concurrent.atomic.AtomicLong
 enum class VideoDemosaic(val label: String) {
     /**
      * Default. Ratio-corrected V/H green (vf_dualgreen) + local colour
-     * ratios + colour-moire guard (vf_dg_moire); the native side runs
+     * ratios with a false-colour guard; the native side runs
      * MHC wherever its pipelines are unavailable.
      */
     DUALGREEN("DualGreen"),
@@ -278,7 +278,7 @@ class EncodedVideoRecorder internal constructor(
      */
     @Volatile var videoDemosaic: VideoDemosaic = VideoDemosaic.DUALGREEN
 
-    /** DualGreen colour-moire guard for the take (Video tab, default on). */
+    /** DualGreen false-colour guard for the take (Video tab, default on). */
     @Volatile var dualGreenGuard: Boolean = true
 
     /** Encoded-video codec for the take: HEVC (MediaCodec) or APV (our Vulkan encoder). */
@@ -1031,7 +1031,7 @@ class EncodedVideoRecorder internal constructor(
                     val dg = try { VfVideoGrade.setDualGreenNative(wantDg) } catch (e: LinkageError) { 0 }
                     fusedDualGreen = dg == 1
                     try { VfVideoGrade.setDualGreenGuardNative(dualGreenGuard) } catch (e: LinkageError) { }
-                    if (dg == 1 && !dualGreenGuard) Log.i(TAG, "DualGreen colour-moire guard off (user setting)")
+                    if (dg == 1 && !dualGreenGuard) Log.i(TAG, "DualGreen false-colour guard off (user setting)")
                     Log.i(TAG, "record demosaic ${if (dg == 1) "DualGreen" else "MHC"} (requested ${videoDemosaic.label})")
                     if (wantDg && dg != 1) Log.w(TAG, "DualGreen requested but unavailable " +
                         "(pipelines not ready or debug.rawlens.dualgreen=0); recording MHC")

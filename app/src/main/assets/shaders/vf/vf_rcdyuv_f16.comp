@@ -66,7 +66,8 @@ struct RcdYuvParams {
     vec4 gCcmG;
     vec4 gCcmB;
     vec4 gMisc;       // bypass(0), yStrideW, uvStrideW, uvBaseOffB
-    vec4 gMisc2;      // fullRgb(1), outMode, vibrance, brilliance
+    vec4 gMisc2;      // fullRgb(1), outMode, vibrance, unused
+    vec4 gTone;       // shadows, highlights, contrast of applyTone
 };
 layout(binding = 3) readonly buffer Params { RcdYuvParams u; };
 layout(binding = 4) writeonly buffer P010 { uint words[]; } buf_out;
@@ -312,19 +313,19 @@ vec3 applyVibrance(vec3 v, float vib) {
     return vec3(l) + (v - vec3(l)) * max(1.0 + vib * (1.0 - s), 0.0);
 }
 
-// Brilliance (user grade, global tone): on BT.709 luma
-// in a gamma-2.2 domain, lift shadows, hold highlights and add midtone
-// contrast; RGB scales by the luma ratio so hue/chroma ratios stay.
-// b = 0 is neutral (uniform branch). Luma above 1 (HDR) is untouched.
-vec3 applyBrilliance(vec3 v, float b) {
-    if (b == 0.0) return v;
+// Tone (user grade, global): on BT.709 luma in a gamma-2.2 domain, bend
+// shadows (t.x), highlights (t.y) and mid contrast (t.z); black and white stay
+// put and RGB scales by the luma ratio, so hue/chroma ratios stay. The CPU folds
+// Contrast/Highlights/Shadows/Brilliance into t ([VideoToneCurve]) and keeps the
+// curve rising. t = 0 is neutral (uniform branch). Luma above 1 (HDR) is untouched.
+vec3 applyTone(vec3 v, vec3 t) {
+    if (t == vec3(0.0)) return v;
     float l = dot(v, vec3(0.2126, 0.7152, 0.0722));
     if (l <= 1e-5 || l >= 1.0) return v;
     float y = pow(l, 1.0 / 2.2);
     float iy = 1.0 - y;
-    float d = y - 0.5;
-    float k = y * iy * iy * iy - 0.7 * y * y * y * iy + 0.25 * d * (1.0 - 4.0 * d * d);
-    float y2 = clamp(y + b * k, 0.0, 1.0);
+    float k = y * iy * (t.x * iy * iy + t.y * y * y + t.z * (y - 0.5));
+    float y2 = clamp(y + k, 0.0, 1.0);
     return v * (pow(y2, 2.2) / l);
 }
 
@@ -341,7 +342,7 @@ vec3 acesFitted(vec3 v) {
 f16vec3 gradeOf(f16vec3 rgb) {
     f16vec3 developed = f16vec3(dot(f16vec3(u.gCcmR.rgb), rgb), dot(f16vec3(u.gCcmG.rgb), rgb), dot(f16vec3(u.gCcmB.rgb), rgb));
     developed = f16vec3(applyVibrance(vec3(developed), u.gMisc2.z));
-    developed = f16vec3(applyBrilliance(vec3(developed), u.gMisc2.w));
+    developed = f16vec3(applyTone(vec3(developed), u.gTone.xyz));
     int mode = int(u.gMisc2.y + 0.5);
     if (mode == 3) return f16vec3(pow(acesFitted(vec3(developed)), vec3(1.0 / 2.4)));
     if (mode == 1) return slogEncode(developed);

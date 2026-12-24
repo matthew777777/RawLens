@@ -118,23 +118,9 @@ static bool gFull = false; static const char* gFullGreen[2] = {nullptr, nullptr}
 // so A=B=same shader checks path 1/2/3 + border against the generic path.
 static bool gDg = false; static bool gAllPathB = false; static bool gDgB = false;  // "dgB": DualGreen on side B only
 struct Pipe { VkPipeline p; VkPipeline path[3]; VkPipelineLayout l; VkDescriptorSetLayout dl; VkDescriptorSetLayout dl1; };
-// DG_MOIRE=vf_dg_moire.spv: run the moire area pass after every vf_dualgreen
-// prepass (green and full modes), as the app does; buffers grow by the moire
-// input + guard planes (4 * qw * qh words). Fused DG pipelines then get bit 2.
-static Pipe gMoire{}; static Pipe gMoire1{}; static Pipe gMoire2{}; static bool gHasMoire = false;
-// DG_MOIRE_B=1: side A runs DualGreen without the guard (A/B of the guard alone).
-static bool gMoireOnlyB = false; static int gSide = 0;
-static void moirePass(VkCommandBuffer cb, VkPipelineLayout l, VkDescriptorSet ds, int cw, int ch, int ox, int pitch) {
-    if (!gHasMoire || (gMoireOnlyB && gSide == 0)) return;
-    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT};
-    uint32_t bx = uint32_t((cw + 7) / 8), by = uint32_t((ch + 7) / 8);
-    (void)ox; (void)pitch;
-    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
-    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, gMoire.p);
-    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, l, 0, 1, &ds, 0, nullptr);
-    vkCmdDispatch(cb, (bx + 15) / 16, (by + 15) / 16, 1);
-}
-static Pipe mkPipe(const std::vector<uint32_t>& code, bool dg = false, bool moire = true, int spec0 = -1) {
+// DG_NOGUARD=1: DualGreen without the false-colour guard.
+static const bool gNoGuard = getenv("DG_NOGUARD") != nullptr; static int gFixedRuns = 0;
+static Pipe mkPipe(const std::vector<uint32_t>& code, bool dg = false, int spec0 = -1) {
     Pipe r{};
     VkDescriptorSetLayoutBinding b[6]{};
     VkDescriptorType types[6] = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -154,7 +140,7 @@ static Pipe mkPipe(const std::vector<uint32_t>& code, bool dg = false, bool moir
     VkShaderModule m; CK(vkCreateShaderModule(dev, &si, nullptr, &m));
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", nullptr};
-    int32_t dgAll[2] = {0, (gHasMoire && moire) ? 7 : 3}; VkSpecializationMapEntry dgE[2] = {{0, 0, 4}, {1, 4, 4}};
+    int32_t dgAll[2] = {0, 7}; VkSpecializationMapEntry dgE[2] = {{0, 0, 4}, {1, 4, 4}};
     VkSpecializationInfo dgSp{1, &dgE[1], 8, dgAll};
     int32_t s0v = spec0; VkSpecializationInfo s0Sp{1, &dgE[0], 4, &s0v};
     if (dg) ci.stage.pSpecializationInfo = &dgSp;
@@ -162,13 +148,24 @@ static Pipe mkPipe(const std::vector<uint32_t>& code, bool dg = false, bool moir
     ci.layout = r.l; CK(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &ci, nullptr, &r.p));
     // FUSED_PATH specializations exactly as createFusedPipeline builds them.
     for (int path = 1; path <= 3; ++path) {
-        int32_t value[2] = {path, (path == 2 ? 2 : 1) | ((gHasMoire && moire) ? 4 : 0)}; VkSpecializationMapEntry e{0, 0, 4}; VkSpecializationInfo sp{1, &e, 4, value};
+        int32_t value[2] = {path, (path == 2 ? 2 : 1) | 4}; VkSpecializationMapEntry e{0, 0, 4}; VkSpecializationInfo sp{1, &e, 4, value};
         VkSpecializationInfo sp2{2, dgE, 8, value};
         if (dg) { ci.stage.pSpecializationInfo = &sp2; CK(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &ci, nullptr, &r.path[path - 1])); continue; }
         ci.stage.pSpecializationInfo = &sp; CK(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &ci, nullptr, &r.path[path - 1]));
     }
     ci.stage.pSpecializationInfo = nullptr;
     vkDestroyShaderModule(dev, m, nullptr); return r;
+}
+
+// The app's DualGreen 1:1 pipeline (dgFusedAligned): path 1 with the take's red
+// place and output profile fixed; guard = DG_DELTA bit 3.
+static VkPipeline mkDgFixed(const std::vector<uint32_t>& code, VkPipelineLayout l, int red, int mode, bool guard, int path = 1) {
+    VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO}; mi.codeSize = code.size() * 4; mi.pCode = code.data();
+    VkShaderModule m; CK(vkCreateShaderModule(dev, &mi, nullptr, &m));
+    int32_t v[4] = {path == 3 ? 2 : path, path == 2 ? 6 : path == 3 ? 22 : guard ? 9 : 1, red, mode}; VkSpecializationMapEntry e[4] = {{0, 0, 4}, {1, 4, 4}, {2, 8, 4}, {3, 12, 4}}; VkSpecializationInfo sp{4, e, 16, v};
+    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO}; ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+    ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; ci.stage.module = m; ci.stage.pName = "main"; ci.stage.pSpecializationInfo = &sp; ci.layout = l;
+    VkPipeline pipe; CK(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &ci, nullptr, &pipe)); vkDestroyShaderModule(dev, m, nullptr); return pipe;
 }
 
 struct Case { int cw, ch, ow, oh, ox, oy, chanMap, mode, shade, pitchPad; };
@@ -188,7 +185,10 @@ int main(int argc, char** argv) {
     float pri = 1; VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO}; qi.queueFamilyIndex = qf; qi.queueCount = 1; qi.pQueuePriorities = &pri;
     const char* dext[] = {"VK_KHR_portability_subset"};
     VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO}; di.queueCreateInfoCount = 1; di.pQueueCreateInfos = &qi;
-    di.enabledExtensionCount = 1; di.ppEnabledExtensionNames = dext;
+    // MoltenVK has it and then requires it; KosmicKrisp does not.
+    uint32_t ne = 0; vkEnumerateDeviceExtensionProperties(pd, nullptr, &ne, nullptr); std::vector<VkExtensionProperties> xp(ne);
+    vkEnumerateDeviceExtensionProperties(pd, nullptr, &ne, xp.data());
+    for (auto& x : xp) if (!strcmp(x.extensionName, dext[0])) { di.enabledExtensionCount = 1; di.ppEnabledExtensionNames = dext; }
     CK(vkCreateDevice(pd, &di, nullptr, &dev)); vkGetDeviceQueue(dev, qf, 0, &q);
     VkCommandPoolCreateInfo cpi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO}; cpi.queueFamilyIndex = qf; CK(vkCreateCommandPool(dev, &cpi, nullptr, &pool));
 
@@ -201,9 +201,7 @@ int main(int argc, char** argv) {
         if (!strcmp(argv[i], "full") && i + 2 < argc) { gFull = true; gFullGreen[0] = argv[i + 1]; gFullGreen[1] = argv[i + 2]; i += 2; continue; }
         if (!strcmp(argv[i], "green") && i + 2 < argc) { gGreen = true; gGreenPx[0] = atoi(argv[i + 1]); gGreenPx[1] = atoi(argv[i + 2]); i += 2; }
     }
-    if (getenv("DG_MOIRE")) { gMoire = mkPipe(readSpv(getenv("DG_MOIRE"))); gHasMoire = true; }
-    gMoireOnlyB = getenv("DG_MOIRE_B") != nullptr;
-    Pipe P[2] = {mkPipe(readSpv(argv[1]), gDg, !gMoireOnlyB), mkPipe(readSpv(argv[2]), gDg || gDgB)};
+    Pipe P[2] = {mkPipe(readSpv(argv[1]), gDg), mkPipe(readSpv(argv[2]), gDg || gDgB)};
     Pipe GP[2] = {};
     if (gFull) { GP[0] = mkPipe(readSpv(gFullGreen[0])); GP[1] = mkPipe(readSpv(gFullGreen[1])); }
     VkSamplerCreateInfo smi{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO}; smi.magFilter = smi.minFilter = VK_FILTER_LINEAR;
@@ -272,14 +270,14 @@ int main(int argc, char** argv) {
         for (int r = 0; r < 3; ++r) for (int k = 0; k < 3; ++k) F(96 + 16 * r + 4 * k, ccm[r][k] * 1.3f);
         F(96 + 12, float(c.cw) / c.ow); F(112 + 12, float(c.ch) / c.oh);
         F(144, 0);
-        I(160, SH); I(164, SW); I(168, c.shade); I(172, c.mode);
+        I(160, SH); I(164, SW); I(168, c.shade); I(172, c.mode | (gNoGuard ? 0 : 32));
         F(176, 0); F(180, 0); F(184, 1.0f / sensorW); F(188, 1.0f / sensorH);
         // Run variant v with a P010 layout (sample strides, UV plane base in samples) and
         // return the defined samples in canonical order (Y row-major, then UV row-major).
         if (gGreen) {
             auto runGreen = [&](int v) {
                 int qh = (c.ch + 1) / 2;
-                size_t words = size_t(gw) * c.ch + (gHasMoire ? 4 : 3) * size_t(gw) * qh;   // green | 2 diff (1:1: guard) | delta [| moire in [| guard]]
+                size_t words = size_t(gw) * c.ch + 3 * size_t(gw) * qh;   // green | 2 diff (1:1: guard) | delta
                 Buf gb = mkBuf(words * 4 + 16); memset(gb.p, 0xA5, gb.n);
                 VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2}};
                 VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO}; dpi.maxSets = 1; dpi.poolSizeCount = 2; dpi.pPoolSizes = ps;
@@ -320,7 +318,6 @@ int main(int argc, char** argv) {
                     uint32_t span = uint32_t(16 * gGreenPx[v]);
                     vkCmdDispatch(cb, (uint32_t(c.cw) + span - 1) / span, (uint32_t(c.ch) + 15) / 16, 1);
                 }
-                if (gGreenPx[v] >= 4) moirePass(cb, P[v].l, ds, c.cw, c.ch, c.ox, pitch);
                 endCmd(cb); vkDestroyDescriptorPool(dev, dp, nullptr);
                 bool down = c.cw != c.ow || c.ch != c.oh;
                 size_t cmpWords = size_t(gw) * c.ch + (down ? 2 * size_t(gw) * qh : 0);
@@ -350,7 +347,6 @@ int main(int argc, char** argv) {
             continue;
         }
         auto runLayout = [&](int v, int yS, int uvS, size_t uvBase) {
-            gSide = v;
             F(148, float(yS)); F(152, float(uvS)); F(156, float(uvBase) * 2.0f);
             size_t outBytes = (uvBase + size_t(uvS) * ((c.oh + 1) / 2)) * 2 + 64;
             Buf ob = mkBuf(outBytes); memset(ob.p, 0xA5, outBytes);
@@ -360,7 +356,7 @@ int main(int argc, char** argv) {
             VkDescriptorSetAllocateInfo dsa{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO}; dsa.descriptorPool = dp; dsa.descriptorSetCount = 1; dsa.pSetLayouts = &P[v].dl;
             VkDescriptorSet ds; CK(vkAllocateDescriptorSets(dev, &dsa, &ds));
             size_t qwF = (c.cw + 1) / 2, qhF = (c.ch + 1) / 2;
-            Buf fullGreen = mkBuf((qwF * c.ch + ((gDg || gDgB) ? (gHasMoire ? 4 : 3) : 2) * qwF * qhF) * 4 + 16);
+            Buf fullGreen = mkBuf((qwF * c.ch + ((gDg || gDgB) ? 3 : 2) * qwF * qhF) * 4 + 16);
             memset(fullGreen.p, 0x5A, fullGreen.n);
             VkDescriptorBufferInfo bi[4] = {{cfa.b, 0, VK_WHOLE_SIZE}, {ob.b, 0, VK_WHOLE_SIZE}, {par.b, 0, VK_WHOLE_SIZE}, {gFull ? fullGreen.b : green.b, 0, VK_WHOLE_SIZE}};
             VkDescriptorImageInfo ii[2] = {{samp, lut.v, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}, {samp, shade.v, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
@@ -387,7 +383,18 @@ int main(int argc, char** argv) {
             VkPipeline pipe = P[v].p, border = VK_NULL_HANDLE;
             auto nearR = [](float r) { return std::fabs(r - 2.0f) < 0.019f || std::fabs(r - 1.5f) < 0.014f; };
             uint32_t cellsX = (c.ow + 1) / 2, cellsY = (c.oh + 1) / 2;
-            if (c.cw == c.ow && c.ch == c.oh) {
+            VkPipeline fixed = VK_NULL_HANDLE;
+            const bool dgSide = gDg || (gDgB && v == 1);
+            if (dgSide && c.cw == c.ow && c.ch == c.oh) {
+                // Same test as dgFusedAligned.
+                if (((c.cw | c.ch | c.ox | pitch | yS | uvS | int(uvBase)) & 1) == 0 && c.cw >= 6 && c.ch >= 6 && !(gAllPath || (gAllPathB && v == 1))) {
+                    fixed = mkDgFixed(readSpv(argv[1 + v]), P[v].l, c.chanMap ^ (((c.oy & 1) << 1) | (c.ox & 1)), c.mode, !gNoGuard);
+                    pipe = fixed;
+                }
+            } else if (dgSide && nearR(float(c.cw) / c.ow) && nearR(float(c.ch) / c.oh) && !(gAllPath || (gAllPathB && v == 1))) {
+                fixed = mkDgFixed(readSpv(argv[1 + v]), P[v].l, c.chanMap ^ (((c.oy & 1) << 1) | (c.ox & 1)), -1, !gNoGuard, c.cw * 4 > c.ow * 7 ? 3 : 2);   // dgFusedDownscale
+                pipe = fixed;
+            } else if (c.cw == c.ow && c.ch == c.oh) {
                 if ((pitch & 1) == 0 && cellsX >= 4 && cellsY >= 4) { pipe = P[v].path[0]; border = P[v].path[2]; }
             } else if (nearR(float(c.cw) / c.ow) && nearR(float(c.ch) / c.oh)) pipe = P[v].path[1];
             if (gAllPath || (gAllPathB && v == 1)) { pipe = P[v].p; border = VK_NULL_HANDLE; }
@@ -397,7 +404,6 @@ int main(int argc, char** argv) {
                 vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, P[v].l, 0, 1, &ds, 0, nullptr);
                 if (gDg || (gDgB && v == 1)) {
                     vkCmdDispatch(cb, (uint32_t(c.cw) + 15) / 16, (uint32_t(c.ch) + 15) / 16, 1);
-                    moirePass(cb, P[v].l, ds, c.cw, c.ch, c.ox, pitch);
                 } else vkCmdDispatch(cb, (uint32_t(c.cw) + 31) / 32, (uint32_t(c.ch) + 15) / 16, 1);
                 VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER}; mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT; mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
                 vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
@@ -411,6 +417,7 @@ int main(int argc, char** argv) {
                 vkCmdDispatch(cb, (4 * cellsX + 4 * (cellsY - 4) + 255) / 256, 1, 1);
             }
             endCmd(cb); vkDestroyDescriptorPool(dev, dp, nullptr);
+            if (fixed != VK_NULL_HANDLE) { ++gFixedRuns; vkDestroyPipeline(dev, fixed, nullptr); }
             std::vector<uint16_t> r; const uint16_t* o = (const uint16_t*)ob.p;
             for (int y = 0; y < c.oh; ++y) for (int x = 0; x < c.ow; ++x) r.push_back(o[size_t(y) * yS + x]);
             for (int y = 0; y < (c.oh + 1) / 2; ++y) for (int x = 0; x < 2 * ((c.ow + 1) / 2); ++x) r.push_back(o[uvBase + size_t(y) * uvS + x]);
@@ -426,17 +433,17 @@ int main(int argc, char** argv) {
         auto B1 = runLayout(1, yA, uvS, alBase), B2 = runLayout(1, yA, uvS, alBase);
         auto Bn1 = natAligned ? B1 : runLayout(1, c.ow, uvS, natBase);
         auto Bn2 = natAligned ? B2 : runLayout(1, c.ow, uvS, natBase);
-        size_t aRacy = 0, bRacy = 0, diff = 0, layoutDiff = 0, first = SIZE_MAX;
+        int worst = 0; size_t aRacy = 0, bRacy = 0, diff = 0, layoutDiff = 0, first = SIZE_MAX;
         for (size_t i = 0; i < A1.size(); ++i) {
             if (B1[i] != B2[i] || Bn1[i] != Bn2[i]) ++bRacy;
             if (Bn1[i] != B1[i]) ++layoutDiff;      // unaligned writes must land the same samples
             if (A1[i] != A2[i]) { ++aRacy; continue; }
-            if (A1[i] != B1[i]) { if (first == SIZE_MAX) first = i; ++diff; }
+            if (A1[i] != B1[i]) { if (first == SIZE_MAX) first = i; ++diff; worst = std::max(worst, std::abs(int(A1[i] >> 6) - int(B1[i] >> 6))); }
         }
         bool bad = diff || bRacy || layoutDiff;
         printf("case %dx%d->%dx%d origin(%d,%d) cfa%d mode%d shade%d%s: %s", c.cw, c.ch, c.ow, c.oh, c.ox, c.oy, c.chanMap, c.mode, c.shade,
                natAligned ? "" : " +unaligned", bad ? "DIFF" : "identical");
-        if (diff) printf(" (%zu samples differ from A, first #%zu)", diff, first);
+        if (diff) printf(" (%zu samples differ from A by up to %d of 1023, first #%zu)", diff, worst, first);
         if (layoutDiff) printf(" (unaligned layout differs: %zu samples)", layoutDiff);
         if (bRacy) printf(" (B nondeterministic: %zu samples)", bRacy);
         if (aRacy) printf(" [A nondeterministic: %zu samples excluded]", aRacy);
@@ -444,6 +451,6 @@ int main(int argc, char** argv) {
         printf("\n");
         freeBuf(cfa); freeBuf(green); freeBuf(par);
     }
-    printf("%zu cases, %d differ\n", cases.size(), failures);
+    printf("%zu cases, %d differ, %d runs on the fixed DualGreen pipelines\n", cases.size(), failures, gFixedRuns);
     return failures ? 1 : 0;
 }

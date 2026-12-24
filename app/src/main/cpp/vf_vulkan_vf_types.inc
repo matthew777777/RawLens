@@ -105,19 +105,20 @@ static uint32_t gFusedGreenPixels = 2;
 // from the Encoded Video demosaic setting). debug.rawlens.dualgreen=0/1
 // overrides it for field A/B (read at fused init).
 static bool gDualGreen = false;
-// DualGreen colour-moire guard (VfVideoGrade.setDualGreenGuardNative, Encoded
-// Video setting, default on). Off: the guard area pass is skipped and its
-// plane filled with k = 1 (the fused kernel then leaves colour untouched).
+// DualGreen false-colour guard (VfVideoGrade.setDualGreenGuardNative, Encoded
+// Video setting, default on): the fused kernel holds each cell's colour ratios
+// inside the 3rd..7th of the 3x3 cells around it, which removes the off-colour
+// specks of quad-Bayer remosaics on foliage. FusedParams sDims.w bit 5.
 static bool gDualGreenGuard = true;
 // 4:2:2 chroma for the fused record pass (APV takes, VfVideoGrade.setChroma422Native):
 // sets FusedParams sDims.w bit 4; HEVC takes keep 4:2:0.
 static bool gChroma422 = false;
 static int gDualGreenProp = -1;
-// DG_DELTA spec value for the fused pass: bit 0 = 1:1 takes (4K, open gate)
-// add the delta plane; bit 1 = downscale takes (1080p, 1440p) whose green
-// plane holds the DualGreen luma (vf_dualgreen always writes it so there):
-// both bits are required together, never configurable apart. Bit 2: the
-// colour-moire guard (vf_dg_moire), part of DualGreen.
+// DG_DELTA spec value for the fused pass: bit 0 = 1:1 takes (4K, open gate:
+// site plane), bit 1 = downscale takes (1080p, 1440p: green + site planes), as
+// vf_dualgreen writes them; never configurable apart. Bit 2: the false-colour
+// guard where sDims.w bit 5 asks for it; bit 3: always (1:1 take
+// pipelines); bit 4: 2:1 rather than 3:2 (downscale take pipelines).
 static constexpr int kDualGreenBits = 7;
 // GPU timing for the fused record submit: 3 timestamps per slot (start,
 // after green prepass, after main kernel). On by default (field logs, see
@@ -588,9 +589,20 @@ struct Context {
     // Optional: any creation failure leaves dgReady false and takes keep the
     // vf_mhc_green path. dgGreenPipes: [0] all cells, [1] interior, [2] border.
     VkPipeline dgGreenPipes[3] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
-    VkPipeline dgMoirePipe = VK_NULL_HANDLE;   // vf_dg_moire area pass
+    // Interior pass built for one take shape: [1:1 = 1][red's place in a crop cell]
+    // (half the green estimates of dgGreenPipes[1]). Made on first use; a
+    // failure keeps dgGreenPipes[1].
+    VkShaderModule dgGreenModule = VK_NULL_HANDLE;
+    VkPipeline dgGreenFixed[2][4] = {};   // [1:1][red]
+    bool dgGreenFixedTried[2][4] = {};
     VkPipeline dgFusedPipeline = VK_NULL_HANDLE;
-    VkPipeline dgFusedPathPipelines[3] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VkPipeline dgFusedScaled[2][4] = {};         // [2:1 rather than 3:2][red place]; made on first use
+    bool dgFusedScaledTried[2][4] = {};
+    // 1:1 pass for one take shape: [guard][red's place in a crop cell][output profile].
+    // Made on first use; a failure keeps dgFusedPipeline.
+    VkShaderModule dgFusedModule = VK_NULL_HANDLE;
+    VkPipeline dgFusedFixed[2][4][4] = {};
+    bool dgFusedFixedTried[2][4][4] = {};
     bool dgReady = false;
     int dgLogged = -1;   // last DualGreen/MHC choice logged (one line per change)
     VkBuffer fusedGreenBufs[3] = {VK_NULL_HANDLE,VK_NULL_HANDLE,VK_NULL_HANDLE};
