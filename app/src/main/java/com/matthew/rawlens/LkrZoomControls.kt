@@ -8,7 +8,8 @@ import android.view.View
 import android.widget.TextView
 
 internal fun MainActivity.redmiRootMode(): LapisRootProfile.Mode =
-    if (controllerIfReady?.activeCameraId() == "0" && (!isVideoMode || LapisRootProfile.mode(this) in setOf(LapisRootProfile.Mode.DCG14,LapisRootProfile.Mode.CROP_2X_DSG,LapisRootProfile.Mode.VIDEO60))) LapisRootProfile.mode(this)
+    if (controllerIfReady?.activeCameraId() == "0" && (!isVideoMode || LapisRootProfile.mode(this) in setOf(LapisRootProfile.Mode.DCG14,LapisRootProfile.Mode.CROP_2X_DSG,LapisRootProfile.Mode.VIDEO60,
+        LapisRootProfile.Mode.VIDEO120,LapisRootProfile.Mode.CROP_4X_DSG,LapisRootProfile.Mode.DCG169))) LapisRootProfile.mode(this)
     else LapisRootProfile.Mode.NORMAL
 
 /**
@@ -27,26 +28,26 @@ internal fun MainActivity.wireLkrZoomChip() {
         val next = mfsrSettings.lkrZoom.nextZoom()
         if (applyMfsrSettings(mfsrSettings.copy(lkrZoom = next))) {
             chip.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-            setStatus("LK-R ZOOM ${next.label}")
+            setStatus("LK-R v2 ZOOM ${next.label}")
             updateLkrZoomChip()
         }
     }
     findViewById<TextView>(R.id.lkrResChip).setOnClickListener { button ->
         // Same round button for both sharp-merge engines: LK-R keeps its x2
-        // solve, MFSR merges at 2x (Wronski super-resolution).
+        // solve, MFSR v2 merges at 2x.
         // One flag for both engines (Settings -> Merge -> 2× super-resolution shows the same).
         val next = !mfsrSettings.superResolution2x
         if (mfsrSettings.isOn(MfsrEngine.MFSR)) {
             if (applyMfsrSettings(mfsrSettings.withSuperResolution2x(next))) {
                 button.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                setStatus("MFSR ${lkrMegapixelLabel(next, LkrZoom.X1)}")
+                setStatus("${MfsrSettings.SHORT_NAME} ${lkrMegapixelLabel(next, LkrZoom.X1)}")
                 updateLkrZoomChip()
             }
             return@setOnClickListener
         }
         if (applyMfsrSettings(mfsrSettings.withSuperResolution2x(next))) {
             button.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-            setStatus("LK-R ${lkrMegapixelLabel(next, mfsrSettings.lkrZoom)}")
+            setStatus("LK-R v2 ${lkrMegapixelLabel(next, mfsrSettings.lkrZoom)}")
             updateLkrZoomChip()
         }
     }
@@ -71,9 +72,12 @@ internal fun MainActivity.updateLkrZoomChip() {
     val shown = !isVideoMode && mfsrSettings.isOn(MfsrEngine.LKR)
     val kbShown = !isVideoMode && mfsrSettings.isOn(MfsrEngine.MFSR)
     chip.visibility = if (shown) View.VISIBLE else View.GONE
-    val showResolution = shown || kbShown
+    // Already full-resolution RAW (50 MP Quad Res, PhotonCamera, Full resolution): 2× would be ~200 MP,
+    // which cannot run, so the button is hidden and the merge stays at 1×.
+    val showResolution = (shown || kbShown) && MfsrSettings.superResolutionAllowed(captureRawPixels)
     res?.visibility = if (showResolution) View.VISIBLE else View.GONE
     modeButton.compact = showResolution
+    fitBottomChromeWidth()
     // The chip sits centred between shutter and dial (equal gaps both sides).
     val gap = if (showResolution) View.VISIBLE else View.GONE
     findViewById<View>(R.id.lkrResGapStart)?.visibility = gap
@@ -83,7 +87,7 @@ internal fun MainActivity.updateLkrZoomChip() {
     (res as? RotatingContent)?.contentRotation = controlRotationDegrees
     val zoom = if (shown) mfsrSettings.lkrZoom else LkrZoom.X1
     chip.text = "SR ${zoom.label}"
-    chip.contentDescription = "LK-R zoom ${zoom.label}. Tap to cycle 1×, 1.5×, 2×."
+    chip.contentDescription = "LK-R v2 zoom ${zoom.label}. Tap to cycle 1×, 1.5×, 2×."
     val zoomed = zoom != LkrZoom.X1
     chip.setBackgroundResource(if (zoomed) R.drawable.control_chip_active else R.drawable.control_chip)
     chip.setTextColor(getColor(if (zoomed) R.color.accent_dark else R.color.text_primary))
@@ -91,14 +95,16 @@ internal fun MainActivity.updateLkrZoomChip() {
         val fullRes = if (kbShown) mfsrSettings.mfsrFullRes else shown && mfsrSettings.lkrFullRes
         val label = lkrMegapixelLabel(fullRes, if (kbShown) LkrZoom.X1 else zoom)
         res.text = label.replace(" MP", "\nMP")
-        res.contentDescription = "${if (kbShown) "MFSR" else "LK-R"} output resolution $label. Tap to switch sensor / 2× super-resolution."
+        res.contentDescription = "${if (kbShown) MfsrSettings.SHORT_NAME else "LK-R v2"} output resolution $label. Tap to switch sensor / 2× super-resolution."
         res.setBackgroundResource(if (fullRes) R.drawable.control_chip_round_active else R.drawable.control_chip_round)
         res.setTextColor(getColor(if (fullRes) R.color.accent_dark else R.color.text_primary))
     }
     if (shown || kbShown) seatScopeSlot()
     // Crop mode (per lens) scales the view on top of the LK-R zoom, as the saved photo is cropped on top of it.
     val crop = if (isVideoMode) 1f else controllerIfReady?.outputCropFactor() ?: 1f
-    applyLkrPreviewZoom(zoom.factor * crop)
+    // Frame lines keep the whole view (the crop is drawn over it); Fill zooms the view to the photo.
+    applyLkrPreviewZoom(zoom.factor * if (OutputCrop.frameLines(this)) 1f else crop)
+    updateCropChip(crop)
 }
 
 /** Centre-scales every viewfinder surface (the parent frame clips to the screen). */

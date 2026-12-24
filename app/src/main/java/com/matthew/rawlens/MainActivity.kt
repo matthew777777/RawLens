@@ -458,7 +458,7 @@ class MainActivity : Activity() {
         releaseQuick = findViewById(R.id.releaseQuick)
         hdrPlusQuick = findViewById(R.id.hdrPlusQuick)
         mfsrQuick = findViewById(R.id.mfsrQuick)
-        lkrQuick = findViewById<QuickControlTileView>(R.id.lkrQuick).apply { valueFirst = false }
+        lkrQuick = findViewById(R.id.lkrQuick)
         ettrQuick = findViewById(R.id.ettrQuick)
         featureTags = findViewById(R.id.featureTags)
         lightQuick = findViewById(R.id.lightQuick)
@@ -1012,7 +1012,7 @@ class MainActivity : Activity() {
             showsChoice = true
             setOnClickListener {
                 if (mfsrSettings.isOn(MfsrEngine.LKR)) cycleLkrHdr()
-                else setStatus("HDR works with LK-R • turn LK-R on")
+                else setStatus("HDR works with LK-R v2 • turn LK-R v2 on")
             }
         }
         findViewById<QuickControlTileView>(R.id.cropQuick).apply {
@@ -1624,6 +1624,58 @@ class MainActivity : Activity() {
     internal var captureRawPixels = 0L
     private var viewportLayoutPosted = false
 
+    /** Width of the side rail on square screens ([SquareLayout]); 0 = controls at the bottom. */
+    internal var squareRailPx = 0
+    internal var chromeBlur: ChromeBlur? = null
+
+    /**
+     * Centres the bottom panel in a phone-width column on wide screens and shrinks the
+     * resolution chip and mode dial when the capture row is too narrow for them
+     * ([ChromeFit]). Returns true when a size changed (a measure pass is needed).
+     */
+    internal fun fitBottomChromeWidth(
+        panel: View = findViewById(R.id.controlPanel),
+        rootWidth: Int = (panel.parent as View).width,
+    ): Boolean {
+        if (rootWidth <= 0 || !::modeButton.isInitialized) return false
+        val density = resources.displayMetrics.density
+        var changed = false
+        if (squareRailPx > 0) {
+            // The rail gives the dial a row of its own; the chip keeps its full size.
+            val fit = minOf(1f, dp(76).toFloat() / modeButton.preferredSizePx())
+            if (modeButton.fitScale != fit) { modeButton.fitScale = fit; changed = true }
+            return changed
+        }
+        val inset = ChromeFit.sideInsetPx(rootWidth, density)
+        if (panel.paddingStart != inset || panel.paddingEnd != inset) {
+            panel.setPaddingRelative(inset, panel.paddingTop, inset, panel.paddingBottom)
+            changed = true
+        }
+        val chip = findViewById<View>(R.id.lkrResChip)
+        val chipShown = chip != null && chip.visibility != View.GONE
+        val scale = ChromeFit.captureRowScale(
+            rowWidthPx = rootWidth - 2 * inset,
+            shutterPx = resources.getDimensionPixelSize(R.dimen.shutter_ring_size),
+            chipPx = if (chipShown) dp(LKR_RES_CHIP_DP) else 0,
+            dialPx = modeButton.preferredSizePx(),
+            density = density,
+        )
+        if (modeButton.fitScale != scale) {
+            modeButton.fitScale = scale
+            changed = true
+        }
+        chip?.layoutParams?.let { params ->
+            val size = (dp(LKR_RES_CHIP_DP) * scale).toInt()
+            if (params.width != size || params.height != size) {
+                params.width = size
+                params.height = size
+                chip.layoutParams = params
+                changed = true
+            }
+        }
+        return changed
+    }
+
     private fun positionViewfinderOverlays() {
         val decor = window.decorView
         if (decor.isInLayout) {
@@ -2099,7 +2151,28 @@ class MainActivity : Activity() {
      * the same space with a negative origin on the cropped axis, so the tap
      * meters the sensor point actually shown under the finger.
      */
-    private fun warpTapToBox(x: Float, y: Float, box: View): Pair<Float, Float> {
+    /**
+     * While a take is rolling the recorder owns the camera (the photo controller is stopped):
+     * the tap goes to it. False when nothing is recording.
+     */
+    private fun focusRecorderAt(boxX: Float, boxY: Float, box: View): Boolean {
+        val raw = videoRecorder
+        val encoded = encodedVideoRecorder
+        if (raw == null && encoded == null) return false
+        if (box.width <= 0 || box.height <= 0) return true
+        val u = (boxX / box.width).coerceIn(0f, 1f)
+        val v = (boxY / box.height).coerceIn(0f, 1f)
+        raw?.focusAt(u, v)
+        encoded?.focusAt(u, v)
+        setStatus("AF POINT")
+        return true
+    }
+
+    private fun warpTapToBox(tapX: Float, tapY: Float, box: View): Pair<Float, Float> {
+        // LK-R zoom / crop mode centre-scale the VF surfaces: undo it so the tap meters what is under the finger.
+        val s = box.scaleX.takeIf { it > 1.001f } ?: 1f
+        val x = box.width / 2f + (tapX - box.width / 2f) / s
+        val y = box.height / 2f + (tapY - box.height / 2f) / s
         val cover = vfContentRectFor(box.width, box.height)
         if (cover.width() <= 0 || cover.height() <= 0 || box.width <= 0 || box.height <= 0) {
             return x to y
@@ -3968,7 +4041,7 @@ class MainActivity : Activity() {
             LkrHdrMode.OFF -> LkrHdrMode.AUTO
         }
         if (applyMfsrSettings(mfsrSettings.copy(lkrHdr = next))) {
-            setStatus("LK-R HDR • ${next.label.uppercase()}")
+            setStatus("LK-R v2 HDR • ${next.label.uppercase()}")
         }
     }
 
@@ -5223,8 +5296,8 @@ class MainActivity : Activity() {
             isSelected = lkrOn && hdrMode != LkrHdrMode.OFF
             alpha = if (lkrOn) 1f else 0.5f
             visibility = if (isVideoMode) View.GONE else View.VISIBLE
-            contentDescription = if (lkrOn) "LK-R HDR: ${hdrMode.label}. Tap to change."
-                else "LK-R HDR: needs LK-R. Turn LK-R on to use HDR."
+            contentDescription = if (lkrOn) "LK-R v2 HDR: ${hdrMode.label}. Tap to change."
+                else "LK-R v2 HDR: needs LK-R v2. Turn LK-R v2 on to use HDR."
         }
         findViewById<TextView>(R.id.cropQuick).apply {
             val c = controllerIfReady
@@ -5290,6 +5363,8 @@ class MainActivity : Activity() {
         /** Scope gap to the screen edge (the thirds-line gap is ScopeStyle.GRID_CLEARANCE_DP). */
         const val SCOPE_EDGE_DP = 4
         const val SCOPE_GAP_DP = 6
+        /** Resolution chip size in activity_main.xml, before the capture-row width fit. */
+        const val LKR_RES_CHIP_DP = 48
         const val MEDIA_PERMISSION = 48
         const val KEY_MEDIA_ASKED = "media_permission_asked"
         const val LOCATION_PERMISSION = 43

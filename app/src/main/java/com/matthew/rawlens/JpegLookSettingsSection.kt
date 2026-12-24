@@ -157,7 +157,7 @@ internal class JpegLookSettingsSection(
             }
         })
         kit.content.addView(kit.sectionDesc(
-            "LK-R HDR merges: brings lamps, sun and other small very bright areas back into the JPEG " +
+            "LK-R v2 HDR merges: brings lamps, sun and other small very bright areas back into the JPEG " +
                 "(bulb shape and filament instead of a white blob). Only areas that would blow out are " +
                 "darkened; the rest of the picture is unchanged. Not applied with Ultra HDR."
         ))

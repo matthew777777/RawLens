@@ -464,3 +464,13 @@ The upstream LICENSE and NOTICE accompany the headers in
 `app/src/main/cpp/hexa/third_party/rawr/`.
 RawLens calls the CPU reference: optional phase fit (stride 3), 2×2 same-colour
 sums, then Quad Detail remosaic with codesPerDn=4. No RGB intermediate.
+
+## RawLUX
+
+From koboltzz/RawLUX R1.0, commit `ce80214`, a fork of RawLens 2.4.67:
+the capture gate of the LK-R merge (`lkrl_capture_gate.h`, from `x9u_capture.h`, Apache-2.0)
+and the Find X9 Ultra PROGRAM exposure values in `DeviceLensProfiles.kt` (GPL-3.0-or-later).
+The lens-shading row cache follows the same idea; its code is RawLens's own.
+So do the tile progress of the merge ring (`lkrl_progress.h`), the disk-backed merge queue
+(`MergeSpool.kt`), the whole-frame outlier check (`BurstOutliers.kt`) and the LK-R battery saver
+(one tile worker with short pauses while the phone's Battery Saver is on).

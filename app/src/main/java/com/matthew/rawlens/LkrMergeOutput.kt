@@ -7,7 +7,7 @@ import android.content.Context
 internal object LkrMergeOutput {
     fun save(context: Context, merged: MfsrMerge.MfsrResult, mfsr: MfsrSettings, frames: List<RawFrameMetadata>,
              referenceSelection: String, outputFormat: CaptureFormat, jpeg: JpegOutputSettings,
-             denoise: DenoiseSettings, captureTime: Long, typeSuffix: String,
+             development: RawDevelopmentSettings, captureTime: Long, typeSuffix: String,
              provenanceEngine: MfsrEngine = MfsrEngine.LKR): List<String> {
         val provenance = sharpMergeProvenance(merged, mfsr.copy(engine = provenanceEngine), frames.size, frames, referenceSelection)
         val out = ArrayList<String>()
@@ -22,7 +22,8 @@ internal object LkrMergeOutput {
             try {
                 merged.rgb.rewind()
                 val developed = developer.developMfsrJpeg(merged.rgb, merged.width, merged.height,
-                    merged.refMetadata, RawDevelopmentSettings(denoise = denoise), jpeg)
+                    merged.refMetadata, development, jpeg,
+                    hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f)
                 try {
                     out += JpegSaver(context).save(developed, merged.refMetadata, null,
                         captureTimeMillis = captureTime, typeSuffix = typeSuffix, gps = null,

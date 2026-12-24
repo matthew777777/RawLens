@@ -6,7 +6,7 @@ package com.matthew.rawlens
 import java.nio.ByteBuffer
 
 /**
- * JNI surface of `liblkrpipeline.so` (tools/merge/lkr-lite, LK-R Lite since 2026-11-14): LK-Reloaded burst
+ * JNI surface of `liblkrpipeline.so` (LK-R Lite v2: tools/merge/lkr-v2 on the front end of tools/merge/lkr-lite): LK-Reloaded burst
  * super-resolution (Lecouat, Ponce, Mairal, ICCV 2021) on Vulkan.
  *
  * [nativeMerge] reads the caller's direct uint16 RAW buffers in place and
@@ -19,6 +19,13 @@ internal object LkrBridge {
         System.loadLibrary("srpipeline")
         System.loadLibrary("lkrpipeline")
     }
+
+    /** A photo capture starts: LK-R tile workers wait at their next tile (6 s at most). Returns the token to end it. */
+    @JvmStatic external fun nativeBeginShot(): Long
+    @JvmStatic external fun nativeEndShot(token: Long)
+
+    /** Finished tiles of the running merge in percent, -1 when no tile is being solved. */
+    @JvmStatic external fun nativeTilePercent(): Int
 
     /** Consumes diagnostics of the last merge on this calling thread, including failures. */
     @JvmStatic external fun nativeLastProfile(): String
@@ -54,7 +61,7 @@ internal object LkrBridge {
      * @param wb R, G, B gains with G = 1 (1 / AsShotNeutral).
      * @param crop `[x, y, w, h]` sensor sub-rectangle, or null for full frame.
      * @param dctPrior regularise with the Vulkan sliding-DCT x-step; false = no prior.
-     * @param tuning LK-R Lab overrides ([LkrTuning.overrides]): NaN = code default; null = all defaults.
+     * @param tuning LK-R Lite v2 Lab overrides ([LkrTuning.overrides]): NaN = code default; null = all defaults.
      * @param outWidth / [outHeight] requested output size (area-resampled if the solve differs), 0 = as solved.
      */
     @JvmStatic external fun nativeMerge(
@@ -109,11 +116,11 @@ internal object LkrBridge {
      *  NNAPI; no NPU: Vulkan fallback). */
     @JvmStatic external fun nativeSetPrior(enabled: Boolean)
 
-    /** In-loop UNet model paths for one output scale, 1 or 2 (LkrMerge.configureUnet); null = absent. */
-    @JvmStatic external fun nativeSetUnet(scale: Int, tflite: String?, bin: String?)
-
-    /** Folder with the downloaded Qualcomm QNN libraries (QnnRuntime, GitHub build) for the Hexagon NPU. */
-    @JvmStatic external fun nativeSetQnnDir(dir: String)
+    /**
+     * LK-R Lite v2 tile solver for one output scale, 1x or 2x (tools/merge/lkr-v2): model = the files' common path (model.txt,
+     * model.hgf.bin). Once per process, after nativeSetCacheDir; false = Lite solver.
+     */
+    @JvmStatic external fun nativeSetV2(model: String): Boolean
 
     /** Learned rejection weights model (asset lkr_wnet.bin); null = LK-R's hand rules + rescue. */
     @JvmStatic external fun nativeSetWnet(path: String?)
@@ -121,17 +128,17 @@ internal object LkrBridge {
     /** Select the NPU denoiser for the next merge on this thread. */
     @JvmStatic external fun nativeSetNpuDenoise(enabled: Boolean, noPrior: Boolean)
 
+    /** One tile worker with short pauses for the merges of this thread: lower load, longer merge, same image. */
+    @JvmStatic external fun nativeSetBatterySaver(enabled: Boolean)
+
     /** Local-colour highlight recovery for the NEXT merge on this thread (true = default). */
     @JvmStatic external fun nativeSetHighlightRecovery(enabled: Boolean)
     /** AI denoiser strength (in-loop UNet), 0.1-3; default 0.6. */
     @JvmStatic external fun nativeSetDenoiseStrength(strength: Float)
 
-    /** A usable NPU for the network (MDLA / Hexagon through NNAPI, every op on that one device). */
-    @JvmStatic external fun nativeHasNpu(): Boolean
-
     @JvmStatic external fun nativeSetCacheDir(dir: String)
 
-    /** Builds every LK-R (LK-R Lite) pipeline into the persistent cache in [dir]; wall ms, -1 = no Vulkan. */
+    /** Builds every LK-R Lite v2 pipeline into the persistent cache in [dir]; wall ms, -1 = no Vulkan. */
     @JvmStatic external fun nativePrewarm(dir: String): Long
 
     /**
@@ -141,6 +148,6 @@ internal object LkrBridge {
      */
     @JvmStatic external fun nativeSetNoiseModel(path: String?, iso: Float)
 
-    /** Native defaults of the LK-R Lab table (index layout: lkr_tuning.h / [LkrTuning.Entry]). */
+    /** Native defaults of the LK-R Lite v2 Lab table (index layout: lkrl_tuning.h / [LkrTuning.Entry]). */
     @JvmStatic external fun nativeTuningDefaults(): FloatArray
 }
