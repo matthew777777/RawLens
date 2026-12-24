@@ -4,7 +4,7 @@ package com.matthew.rawlens
 import android.hardware.HardwareBuffer
 
 /**
- * Vulkan viewfinder compute (see `app/src/main/cpp/vf_vulkan_vf.cpp`), two input
+ * Vulkan viewfinder compute (see `app/src/main/cpp/viewfinder/vf_vulkan_vf.cpp`), two input
  * tiers sharing one superpixel pipeline and export buffer. Zero-copy imports the
  * camera HAL's RAW `AHardwareBuffer` (which EGL cannot import on this gralloc) as
  * `R16_UINT`; gpu-copy lock+memcpys it into a host-visible

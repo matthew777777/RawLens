@@ -21,7 +21,7 @@
 #include <vector>
 
 #include "apv_encoder.h"
-#include "vulkan_pipeline_cache.h"
+#include "../common/vulkan_pipeline_cache.h"
 
 #define LOG_TAG "apv-vk"
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)

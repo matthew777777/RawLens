@@ -11,7 +11,7 @@ from build_amaze_reference import generate
 
 def main():
     root=Path(__file__).resolve().parents[2]
-    cpp=root/'app/src/main/cpp'
+    cpp=root/'app/src/main/cpp/amaze'
     patterns=((0,1,1,2),(1,0,2,1),(1,2,0,1),(2,1,1,0))
     out=root/'app/src/androidTest/assets/amaze_reference.bin'
     out.parent.mkdir(parents=True,exist_ok=True)

@@ -128,7 +128,7 @@ Zero-copy EGL import is **infeasible on this HAL** (hard evidence):
 
 Landed instead (all green, stream healthy):
 
-- `VfEglImport` + `app/src/main/cpp/vf_egl_jni.cpp` (lib `rawLensVfEgl`):
+- `VfEglImport` + `app/src/main/cpp/viewfinder/vf_egl_jni.cpp` (lib `rawLensVfEgl`):
   minimal NDK bridge for the hidden EGL import entry points. Fails soft.
 - `VfGpuImport` (pure, unit-tested by `VfGpuImportTest`): eligibility rules,
   quad-offset mapping, CPU/GPU fragment shaders composed from shared pieces

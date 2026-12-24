@@ -7,7 +7,7 @@ User asked to finish and let Claude take over. Stop further feature work here.
 - Goal: real recorded 60 fps RAW video. Test 4080×2304 (9.4MP), not lower resolution or duplicated frames.
 - User accepts lossy capture, but **do not change CRAW, its encoder, format or JNI interface / require encoder updates**.
 - User clarified that workers, buffering, monitoring and OS performance hints are allowed. Retain those app-side changes.
-- PFOR experiments and proposed quantization were reverted. No quantization implementation was made. `git diff -- app/src/main/java/com/matthew/rawlens/CrawWriter.kt app/src/main/cpp/craw_writer_jni.cpp third_party/craw` is empty.
+- PFOR experiments and proposed quantization were reverted. No quantization implementation was made. `git diff -- app/src/main/java/com/matthew/rawlens/craw/CrawWriter.kt app/src/main/cpp/craw/craw_writer_jni.cpp third_party/craw` is empty.
 - All phone work headless. Recover the camera after tests; preserve working DCG without reboot. No governor/thermal modifications made.
 - Earlier standing instruction: commit and push completed work. Latest performance changes are NOT committed/pushed; do not claim otherwise. Existing app-wide FPS/mode commits were pushed previously.
 
@@ -19,15 +19,15 @@ Branch: refactor/2.0; HEAD at handoff b4215f152802e098cf443ecad1fb50f122939053.
 Other people/agents are editing this shared worktree. There are MANY unrelated staged deletions and unstaged rendering, RapidRAW, SR and LK-R changes. **Do not reset, stash wholesale, add -A or commit all staged changes.** Commit only reviewed task paths (`git commit --only ...` if unrelated changes remain staged).
 
 Task-owned current files:
-- Modified app/src/main/java/com/matthew/rawlens/RawVideoRecorder.kt
-- Modified app/src/main/java/com/matthew/rawlens/RawCameraController.kt (correct misleading FPS selection diagnostic for active root video mode)
-- Modified app/src/main/java/com/matthew/rawlens/RecordingTools.kt (health budget uses selected FPS rather than hardcoded30)
+- Modified app/src/main/java/com/matthew/rawlens/video/RawVideoRecorder.kt
+- Modified app/src/main/java/com/matthew/rawlens/camera/RawCameraController.kt (correct misleading FPS selection diagnostic for active root video mode)
+- Modified app/src/main/java/com/matthew/rawlens/video/RecordingTools.kt (health budget uses selected FPS rather than hardcoded30)
 - New app/src/main/java/com/matthew/rawlens/RawVideoCpuHint.kt
-- New app/src/main/java/com/matthew/rawlens/RawVideoPerformance.kt
-- New app/src/main/java/com/matthew/rawlens/RawVideoWorkerHealth.kt
-- New app/src/test/java/com/matthew/rawlens/RawVideoPerformanceTest.kt
-- New app/src/test/java/com/matthew/rawlens/RawVideoWorkerHealthTest.kt
-- New app/src/androidTest/java/com/matthew/rawlens/RawVideoAppPerformanceDeviceTest.kt
+- New app/src/main/java/com/matthew/rawlens/video/RawVideoPerformance.kt
+- New app/src/main/java/com/matthew/rawlens/video/RawVideoWorkerHealth.kt
+- New app/src/test/java/com/matthew/rawlens/video/RawVideoPerformanceTest.kt
+- New app/src/test/java/com/matthew/rawlens/video/RawVideoWorkerHealthTest.kt
+- New app/src/androidTest/java/com/matthew/rawlens/video/RawVideoAppPerformanceDeviceTest.kt
 - This handoff file.
 App/version.properties was already dirty and auto-bumped by builds; other builds also modify it.
 

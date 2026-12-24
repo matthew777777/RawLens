@@ -8,7 +8,7 @@
 #include <cstdint>
 #include <cstring>
 #include <vector>
-#include "monitor/overlays/cpu_reference.h"
+#include "../monitor/overlays/cpu_reference.h"
 
 namespace {
 /**

@@ -5,7 +5,7 @@
 #include "hdrplus_internal.h"
 
 #include "hdrplus_platform.h"
-#include "vulkan_pipeline_cache.h"
+#include "../common/vulkan_pipeline_cache.h"
 
 #include <algorithm>
 #include <atomic>

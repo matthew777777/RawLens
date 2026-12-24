@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Synthetic flat field: inverse colored lens shading at 12-bit sensor precision.
 // Run: c++ -std=c++17 -O2 tools/color/vf-precision/check.cpp -o /tmp/vf-precision && /tmp/vf-precision
-#include "../../../app/src/main/cpp/vf_linear_sample.h"
+#include "../../../app/src/main/cpp/viewfinder/vf_linear_sample.h"
 #include <cassert>
 #include <cmath>
 #include <cstdio>

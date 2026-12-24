@@ -30,7 +30,7 @@
 #include <thread>
 #include <vector>
 
-#include "vulkan_pipeline_cache.h"
+#include "../common/vulkan_pipeline_cache.h"
 #include "vf_compact_raw.h"
 
 #define LOG_TAG "RawLensVfVk"

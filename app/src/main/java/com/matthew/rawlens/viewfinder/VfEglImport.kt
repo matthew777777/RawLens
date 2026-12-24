@@ -7,7 +7,7 @@ import java.nio.ByteBuffer
 /**
  * Minimal native bridge for zero-copy viewfinder upload. The Java EGL bindings hide
  * `eglGetNativeClientBufferANDROID` / `eglCreateImageKHR`, so the import lives in
- * `app/src/main/cpp/vf_egl_jni.cpp` (lib `rawLensVfEgl`), where they are public NDK API.
+ * `app/src/main/cpp/viewfinder/vf_egl_jni.cpp` (lib `rawLensVfEgl`), where they are public NDK API.
  *
  * All calls must run on the viewfinder GL worker while its EGL context is current.
  * Every function fails soft (0 handle / GL error code) so the caller falls back to

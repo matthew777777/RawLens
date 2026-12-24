@@ -39,7 +39,7 @@ for src in tinydng_api tinydng_io tinydng_tiff tinydng_dng tinydng_codec tinydng
     cc "${CFLAGS[@]}" -c "$TD/$src.c" -o "$TMP/$src.o"
     OBJS+=("$TMP/$src.o")
 done
-c++ "${CXXFLAGS[@]}" -c "$ROOT/app/src/main/cpp/tinydng_jni.cpp" -o "$TMP/tinydng_jni.o"
+c++ "${CXXFLAGS[@]}" -c "$ROOT/app/src/main/cpp/dng/tinydng_jni.cpp" -o "$TMP/tinydng_jni.o"
 OBJS+=("$TMP/tinydng_jni.o")
 
 if [[ "$OUT" == *.dylib ]]; then
