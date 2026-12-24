@@ -15,6 +15,7 @@ string(APPEND CMAKE_ASM_FLAGS " ${RAWLENS_PREFIX_MAP}")
 add_library(rawLensLapis SHARED lapis_root_camera_jni.cpp)
 target_compile_options(rawLensLapis PRIVATE -O3)
 target_link_options(rawLensLapis PRIVATE "-Wl,-z,max-page-size=16384")
+target_link_libraries(rawLensLapis PRIVATE log)
 
 # Independently implemented FP32 public-source RCD validation route. No retired
 # backend or optional FP16 arithmetic. Tile-local product fusion is gated against

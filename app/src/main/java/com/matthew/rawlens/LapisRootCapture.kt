@@ -24,6 +24,10 @@ internal object LapisRootCapture {
                 outputFormat: CaptureFormat = CaptureFormat.DNG_ONLY,
                 jpegSettings: JpegOutputSettings = JpegOutputSettings(),
                 denoise: DenoiseSettings = DenoiseSettings(),
+                /** Develop settings of the LK-R 50 MP merge (scene meter, compensation). */
+                mergeDevelopment: RawDevelopmentSettings = RawDevelopmentSettings(denoise = denoise),
+                /** Crop mode of the main lens (1 = none): DNGs get DefaultCrop, developed photos are cropped. */
+                cropFactor: Float = 1f,
                 onCameraReleased: () -> Unit = {}): String {
         require(LapisRootProfile.supported() && mode != LapisRootProfile.Mode.NORMAL)
         require(settings.gains.size == 4 && settings.gains.all { it.isFinite() && it > 0 })
@@ -37,9 +41,12 @@ internal object LapisRootCapture {
                 File(job, "original200-output").writeText(
                     LapisRootProfile.preferences(context).getInt(ORIGINAL_OUTPUT_KEY, 0).coerceIn(0, 2).toString())
             }
-            else if (mode == LapisRootProfile.Mode.HEXADECA_200 && outputFormat.includesJpeg)
+            else if (mode.isHexa && outputFormat.includesJpeg) {
                 File(job, "develop-request").writeText("bayer16-sum-detail-v1")
-            if (mode == LapisRootProfile.Mode.HEXADECA_200 &&
+                if (jpegSettings.quadDirect && !denoise.rawDenoise.active) File(job, "develop-rgb-request").writeText("hgfu-rgb-v1")
+            }
+            if (mode.isHexa) File(job, HgfNoise.REQUEST_FILE).writeText(HgfNoise.level.scale.toString())
+            if (mode.isHexa &&
                 LapisRootProfile.preferences(context).getBoolean("hexa_phase_fit", false))
                 File(job, "phase-fit-request").writeText("rawr-stride3")
             val app = context.applicationInfo
@@ -68,20 +75,23 @@ internal object LapisRootCapture {
                     ?: "Root access unavailable. Restore temporary root with GhostLock and grant RawLens access in KernelSU."
                 throw IOException(error)
             }
-            if (originals > 0) return publishOriginals(context, job, report, outputFormat, jpegSettings, denoise)
+            if (originals > 0) return publishOriginals(context, job, report, outputFormat, jpegSettings, mergeDevelopment, cropFactor)
             val fifty = mode == LapisRootProfile.Mode.FULL || mode == LapisRootProfile.Mode.HEXADECA_200
             val width = if (fifty) 8160 else 4080
-            val height = if (fifty) 6120 else 3060
+            val height = if (fifty) 6120 else if (mode.hexaZoom > 1) 3056 else 3060
             require(report.getInt("width") == width && report.getInt("height") == height && report.getBoolean("quadrantsPopulated"))
             val dng = File(job,"capture.dng")
-            LapisDngValidation.validate(dng,width,height,reducedHexadeca = mode == LapisRootProfile.Mode.HEXADECA_200,
-                expectedBlackLevel = if (mode == LapisRootProfile.Mode.HEXADECA_200) report.getDouble("blackLevel") else 64.0)
+            LapisDngValidation.validate(dng,width,height,reducedHexadeca = mode.isHexa,
+                expectedBlackLevel = if (mode.isHexa) report.getDouble("blackLevel") else 64.0)
+            // After validation (which checks the full readout is kept): the crop is metadata only.
+            DngCaptureMetadata.applyCrop(dng, cropFactor)
             val captureTime = System.currentTimeMillis()
             val stem = "IMG_${captureTime}_${when (mode) {
-                LapisRootProfile.Mode.FULL -> "50MP"; LapisRootProfile.Mode.HEXADECA_200 -> "200TO50MP"; else -> "SENSOR2X" }}"
+                LapisRootProfile.Mode.FULL -> "50MP"; LapisRootProfile.Mode.HEXADECA_200 -> "200TO50MP"
+                LapisRootProfile.Mode.HEXA_2X -> "200MP2X"; LapisRootProfile.Mode.HEXA_4X -> "200MP4X"; else -> "SENSOR2X" }}"
             val saved = ArrayList<String>()
-            val dngName = if (mode == LapisRootProfile.Mode.HEXADECA_200)
-                CaptureFileNames.fileName(captureTime, "200TO50MP", "dng") else "$stem.dng"
+            val dngName = if (mode.isHexa)
+                CaptureFileNames.fileName(captureTime, when (mode.hexaZoom) { 2 -> "200MP2X"; 4 -> "200MP4X"; else -> "200TO50MP" }, "dng") else "$stem.dng"
             fun publishDng() {
                 val values = ContentValues().apply {
                     put(MediaStore.Images.Media.DISPLAY_NAME,dngName)
@@ -98,10 +108,10 @@ internal object LapisRootCapture {
                 } catch (failure: Throwable) { resolver.delete(uri,null,null); throw failure }
                 saved += dngName
             }
-            if (mode != LapisRootProfile.Mode.HEXADECA_200 || outputFormat.includesDng) publishDng()
-            if (mode == LapisRootProfile.Mode.HEXADECA_200 && outputFormat.includesJpeg) {
+            if (!mode.isHexa || outputFormat.includesDng) publishDng()
+            if (mode.isHexa && outputFormat.includesJpeg) {
                 try {
-                    saved += LapisHexaDevelop.save(context, job, width, height, captureTime, jpegSettings, denoise)
+                    saved += LapisHexaDevelop.save(context, job, width, height, captureTime, jpegSettings, denoise, cropFactor)
                 } catch (failure: Exception) {
                     // A development failure must never delete a validated sensor capture.
                     if (saved.isEmpty()) publishDng()
@@ -127,7 +137,7 @@ internal object LapisRootCapture {
 
     /** Original 200 MP frames (8x8-CFA DNGs written by the worker) into DCIM/RawLens. */
     private fun publishOriginals(context: Context, job: File, report: JSONObject, outputFormat: CaptureFormat,
-                                 jpeg: JpegOutputSettings, denoise: DenoiseSettings): String {
+                                 jpeg: JpegOutputSettings, development: RawDevelopmentSettings, cropFactor: Float): String {
         val count = report.optInt("originals", 0)
         val quads = report.optInt("quad50", 0)
         require((count > 0 || quads >= 2) && report.getInt("width") == 16320 && report.getInt("height") == 12240) { "No original 200 MP frames" }
@@ -136,7 +146,7 @@ internal object LapisRootCapture {
         var mergeError: String? = null
         if (quads >= 2) {
             try {
-                saved += LapisBlockMerge.save(context, job, quads, captureTime, outputFormat, jpeg, denoise)
+                saved += LapisBlockMerge.save(context, job, quads, captureTime, outputFormat, jpeg, development, cropFactor)
             } catch (failure: Throwable) {
                 // The original DNGs (when chosen) still save; a merge-only capture reports the failure.
                 mergeError = failure.message ?: failure.javaClass.simpleName
@@ -148,6 +158,7 @@ internal object LapisRootCapture {
         for (k in 0 until count) {
             val dng = File(job, String.format(java.util.Locale.ROOT, "original200_%02d.dng", k))
             require(dng.length() > 16320L * 12240 * 2) { "Original 200 MP DNG ${k + 1} incomplete" }
+            DngCaptureMetadata.applyCrop(dng, cropFactor)
             val name = CaptureFileNames.fileName(captureTime, if (count == 1) "200MP" else "200MP_${k + 1}of$count", "dng")
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, name)

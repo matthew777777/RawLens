@@ -1034,6 +1034,13 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     private var lastPairedResult: CaptureResult? = null
     private var lastPairedChars: CameraCharacteristics? = null
 
+    /** ISO and shutter of the next offered image when its own result is not in yet; null = read the result. Camera thread. */
+    var frameExposure: Pair<Int, Long>? = null
+    private fun frameIso(c: CameraCharacteristics, result: CaptureResult?): Int? =
+        frameExposure?.first ?: LapisRootSession.realIso(c, result?.get(CaptureResult.SENSOR_SENSITIVITY))
+    private fun frameNanos(result: CaptureResult?): Long? =
+        frameExposure?.second ?: result?.get(CaptureResult.SENSOR_EXPOSURE_TIME)
+
     override fun offer(image: Image, c: CameraCharacteristics, offeredResult: CaptureResult?) {
         val result = if (offeredResult != null) {
             lastPairedResult = offeredResult
@@ -1081,12 +1088,13 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             statStarved = false
             val cfaInt = c.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT) ?: 0
             val channels = RawPreviewGeometry.channels(cfaInt)
-            val black = c.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)
+            // The first frame can come before its result. The static levels are the 10-bit ones,
+            // so a root DCG14 readout needs its own or that frame shows far too bright.
             val dynamicBlack = result?.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)
             val dynamicWhite = result?.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL)
             val halWhite = (dynamicWhite
-                ?: c.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL) ?: 1023).toFloat()
-            val halLevels = FloatArray(4) { i -> dynamicBlack?.get(i) ?: black?.getOffsetForIndex(i % 2, i / 2)?.toFloat() ?: 0f }
+                ?: LapisRootSession.storageWhite(c) ?: 1023).toFloat()
+            val halLevels = FloatArray(4) { i -> dynamicBlack?.get(i) ?: LapisRootSession.storageBlack(c, i).toFloat() }
             val (reportedLevels, reportedWhite) = VfLevels.calibrated(halLevels, halWhite, sensorLevels)
             val levelsSane = VfLevels.isSane(reportedLevels, reportedWhite)
             // Tier black-output probation needs a fresh input-signal reading
@@ -1915,9 +1923,9 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         // in both preview modes so the VF matches the saved still.
         // PROGRAM also folds in the residual to the still's exposure (rawr), so
         // sensor steps and request latency never show; it may be below 1.
-        val digitalGain = DigitalGain.viewfinderGainFor(result?.get(CaptureResult.SENSOR_SENSITIVITY),
-            result?.get(CaptureResult.SENSOR_EXPOSURE_TIME),
-            c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.upper)
+        val digitalGain = DigitalGain.viewfinderGainFor(frameIso(c, result),
+            frameNanos(result),
+            LapisRootSession.isoRange(c)?.upper)
         if (digitalGain != 1f && !renderJpeg) for (i in out.matrix.indices) out.matrix[i] *= digitalGain
         if (monoPreview) {
             foldLuma(out.matrix, LUMA_709)

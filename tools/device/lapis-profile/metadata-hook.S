@@ -1,9 +1,20 @@
-#ifdef VIDEO_DSG
+#if defined(VIDEO_HS)
+// Modes 14 / 3 (120 / 240 fps): 8x binned 2040x1536 cropped to 1920x1080 by the driver.
+#define RAW_WIDTH 1920
+#define RAW_HEIGHT 1080
+#define DUR_LO 37898
+#define DUR_HI 63
+#elif defined(VIDEO_DSG)
 #define RAW_WIDTH 4080
 #define RAW_HEIGHT 2304
 #else
 #define RAW_WIDTH 8160
 #define RAW_HEIGHT 6120
+#endif
+#ifndef DUR_LO
+// 100 ms minimum frame duration (the original wrappers' value).
+#define DUR_LO 57600
+#define DUR_HI 1525
 #endif
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Firmware-specific wrapper; contains no vendor library payload.
@@ -93,8 +104,8 @@ str x8,[sp,#112]
 add x0,sp,#48
 add x1,sp,#112
 bl push_long
-mov w8,#57600
-movk w8,#1525,lsl #16
+mov w8,#DUR_LO
+movk w8,#DUR_HI,lsl #16
 str x8,[sp,#112]
 add x0,sp,#48
 add x1,sp,#112

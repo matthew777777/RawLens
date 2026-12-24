@@ -157,6 +157,21 @@ internal fun MainActivity.showDebugSettings(p: SettingsPage) {
             setTextColor(getColor(R.color.text_secondary))
             textSize = 11f
         })
+        content.addView(sectionTitle("Root lab"))
+        content.addView(Button(this).apply {
+            text = "Scan camera sensors (root)"
+            setOnClickListener { runRootSensorScan() }
+        })
+        content.addView(TextView(this).apply {
+            tag = "settings-description"
+            text = "Read-only: lists every sensor mode in the kernel driver (full-res, crops, " +
+                "DCG, RAW12/14, high fps) next to what the camera HAL offers, and marks modes " +
+                "that could become new lenses. Nothing is changed. Report saved to " +
+                "Download/RawLens/root-scan/."
+            setTextColor(getColor(R.color.text_secondary))
+            textSize = 11f
+        })
+        addSettingsBackupRows(p.kit)
         markActive(debugTab)
         polish()
 }

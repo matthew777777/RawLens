@@ -241,11 +241,20 @@ class RawCameraController(
     /** Equivalent focal length of the open lens for crop mode; null = no crop mode here (front, in-sensor crops). */
     private fun cropNativeMm(): Float? {
         val id = selectedCameraId ?: return null
-        if (isFrontCamera(id)) return null
-        if (DeviceLensProfiles.quadLens(id, activeSettingsKey()) != null) return null
-        if (id == "0" && LapisRootProfile.mode(context) in setOf(LapisRootProfile.Mode.CROP_2X,
-                LapisRootProfile.Mode.CROP_4X, LapisRootProfile.Mode.CROP_2X_DSG)) return null
-        return opticalMetric(id).takeIf(LensZoom::isKnown)?.times(36f)
+        // Every lens, in-sensor crops too: their native length is the camera's times the sensor crop,
+        // so crop mode starts past the lens as the switcher shows it (e.g. 48 / 95 mm on the Redmi).
+        val sensorZoom = when {
+            DeviceLensProfiles.quadLens(id, activeSettingsKey()) != null -> 2f
+            id == "0" && lapisRootSupported -> LapisRootProfile.mode(context).let { m ->
+                when (m) {
+                    LapisRootProfile.Mode.CROP_2X, LapisRootProfile.Mode.CROP_2X_DSG -> 2f
+                    LapisRootProfile.Mode.CROP_4X, LapisRootProfile.Mode.CROP_4X_DSG -> 4f
+                    else -> m.hexaZoom.toFloat()
+                }
+            }
+            else -> 1f
+        }
+        return opticalMetric(id).takeIf(LensZoom::isKnown)?.times(36f * sensorZoom)
     }
 
     /** Crop-mode focal lengths for the open lens (empty = not offered here). */
@@ -262,13 +271,15 @@ class RawCameraController(
 
     /** Viewfinder and output crop factor of the open lens (1 = none); cached per lens settings key. */
     fun outputCropFactor(): Float {
-        val key = activeSettingsKey()
+        // Lapis root crop modes switch crop mode off on the main lens, so the mode is part of the key there.
+        val key = activeSettingsKey() + if (lapisRootSupported) "|" + LapisRootProfile.mode(context).name else ""
         outputCropCache?.takeIf { it.first == key }?.let { return it.second }
         val factor = cropNativeMm()?.let { OutputCrop.factorFor(outputCropMm(), it) } ?: 1f
         outputCropCache = key to factor
         return factor
     }
     @Volatile private var outputCropCache: Pair<String?, Float>? = null
+    private val lapisRootSupported = LapisRootProfile.supported()
     private var outputCropRecorded: Pair<String?, Float>? = null
     private var shadingLensRecorded: Pair<String?, String?>? = null
     private var shadingMapLogged: Pair<String?, Int?>? = null
@@ -444,7 +455,171 @@ class RawCameraController(
     @Volatile private var ispPreviewAlways = false
     @Volatile private var ispDisplayShown = false
     var onIspDisplayChanged: ((Boolean) -> Unit)? = null
-    private fun ispPreviewWanted(): Boolean = ispPreviewAlways || rawStillOnlySession
+    private fun ispPreviewWanted(): Boolean = ispPreviewAlways || lowPowerVf == LowPowerVf.DIRECT || rawStillOnlySession
+
+    // Low-power viewfinder ([LowPowerVf]): the ISP makes the picture, RAW frames only steer it.
+    private val ispVf = bguViewfinder as? IspVfHost
+    @Volatile private var lowPowerVf = LowPowerVf.OFF
+    @Volatile private var lowPowerRest = true
+    /** This session's preview stream goes through [IspVfHost.beginIspLook]. */
+    @Volatile private var ispLookSession = false
+    /** This session's preview stream is on screen by itself, with a tone curve of ours. */
+    private var ispDirectSession = false
+    /** Lenses whose ISP picture could not take our look since the app started: RAW viewfinder. */
+    private val ispLookRefused = HashSet<String>()
+    private var ispDirectCurve: FloatArray? = null
+    private var ispDirectSentMs = 0L
+    private val rawDuty = RawDutyCycle()
+
+    /** [rest]: RAW frames drop to a few a second while nothing happens. */
+    fun setLowPowerViewfinder(mode: LowPowerVf, rest: Boolean) {
+        if (!isOnCameraThread()) {
+            cameraHandler.post { setLowPowerViewfinder(mode, rest) }
+            return
+        }
+        lowPowerRest = rest
+        val wanted = if (ispVf == null) LowPowerVf.OFF else mode
+        if (wanted == lowPowerVf) return
+        lowPowerVf = wanted
+        ispLookRefused.clear()
+        if (camera != null || opening) restartCameraForConfigurationChange()
+    }
+
+    /** Touch or key: full RAW rate from now on, so focus, meters and the ZSL ring are ready for the shutter. */
+    fun onUserActivity() {
+        cameraHandler.post { if (rawDuty.wake(SystemClock.elapsedRealtime())) applyRawDuty() }
+    }
+
+    /** The ISP makes the picture, so RAW can leave most requests; otherwise the whole camera slows down. */
+    private val restsByInterleaving get() = ispLookSession || ispDirectSession
+    /** The HAL's exposure changed while the camera ran slowly: not again in this session. */
+    private var slowRestRefused = false
+
+    private fun applyRawDuty() {
+        // Slower or faster, the RAW frames stay whole: the ring and its epoch carry on.
+        if (restsByInterleaving) updateRepeatingRequest()
+        else updateRepeatingRequest(preserveRawZslBuffer = true, light = true)
+    }
+
+    /** Lenses and modes whose frame rate is not ours to change. */
+    private fun slowRestAllowed(): Boolean = !slowRestRefused && captureExposureMode != CaptureExposureMode.NIGHT &&
+        !rawStreamCompatMode && !pinnedPhysicalRoute && !xiaomiRaw50Session && !rawStillOnlySession &&
+        photoStream == null && !exposureHoldRequested && !touchFocus.aeLockIndefinite
+
+    /** [builder] at [RawDutyCycle.SLOW_FPS], where that changes nothing but the pace. */
+    private fun applySlowRest(builder: CaptureRequest.Builder) {
+        val c = characteristics ?: return
+        if (XiaomiUltraRaw50.is13Ultra() ||
+            runCatching { vendorKeys(selectedCameraId).rawPreviewFps }.getOrDefault(0) != 0) return
+        if (builder.get(CaptureRequest.CONTROL_AE_MODE) == CaptureRequest.CONTROL_AE_MODE_OFF) {
+            val longest = c.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION)?.takeIf { it > 0L } ?: return
+            val exposure = builder.get(CaptureRequest.SENSOR_EXPOSURE_TIME) ?: return
+            builder.set(CaptureRequest.SENSOR_FRAME_DURATION,
+                maxOf(exposure, minOf(RawDutyCycle.SLOW_FRAME_NS, longest)))
+            return
+        }
+        // A session key: changing it would rebuild the camera pipeline, with a visible gap.
+        if (c.availableSessionKeys?.contains(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE) == true) return
+        c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            ?.firstOrNull { it.lower == RawDutyCycle.SLOW_FPS && it.upper == RawDutyCycle.SLOW_FPS }
+            ?.let { builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+    }
+
+    /** Camera thread, every result: may RAW rest, must it wake? */
+    private fun tickRawDuty() {
+        val interleaving = restsByInterleaving
+        val hardwareAe = repeatingSensorExposure == null
+        if (!interleaving && hardwareAe && rawDuty.resting && lastExposureNanos > RawDutyCycle.SLOW_AUTO_EXPOSURE_NS) {
+            slowRestRefused = true
+            Log.i(LOG_TAG, "RAW rate: exposure rose to ${formatExposure(lastExposureNanos)} at rest; full rate for this session")
+        }
+        val quiet = lowPowerRest && (interleaving || (slowRestAllowed() &&
+            (!hardwareAe || lastExposureNanos <= RawDutyCycle.SLOW_AUTO_EXPOSURE_NS))) && !captureInProgress.get() && activeFramesRemaining.get() <= 0 && !photoBusy &&
+            pendingSaveCount.get() == 0 && !touchFocus.active && !scopes.peakingActive() && !fpsProbeArmed &&
+            !threeAProbeArmed && lapisSessionSpec == null && photoControlsBeforeVideo == null && flashPrecapture == null &&
+            !shutterDispatchPending.get() && repeatingRequestNanos <= REST_MAX_EXPOSURE_NS &&
+            lastExposureNanos <= REST_MAX_EXPOSURE_NS
+        if (rawDuty.tick(SystemClock.elapsedRealtime(), quiet, motionTracker.currentMotion(),
+                if (interleaving) RawDutyCycle.MOTION_RAD_S else RawDutyCycle.SLOW_MOTION_RAD_S)) {
+            Log.i(LOG_TAG, "RAW rate: " + if (!rawDuty.resting) "full"
+                else if (interleaving) "rest, 1 in ${rawDuty.period}" else "rest, ${RawDutyCycle.SLOW_FPS} fps")
+            cameraHandler.post { applyRawDuty() }
+        }
+    }
+
+    /** Preview target of the coming session; null: the ISP SurfaceView as always. */
+    private fun beginLowPowerSession(c: CameraCharacteristics, raw: Size, preview: Size): Surface? {
+        endLowPowerSession()
+        val host = ispVf ?: return null
+        when (lowPowerVf) {
+            LowPowerVf.OFF -> return null
+            LowPowerVf.DIRECT -> {
+                if (rawStillOnlySession || photoControlsBeforeVideo != null) return null
+                ispDirectSession = true
+                host.beginIspDirect(toneCurvePoints(c)) { curve -> cameraHandler.post { onIspDirectCurve(curve) } }
+                return null
+            }
+            LowPowerVf.FITTED -> {
+                // Both pictures must show the same field of view, or the RAW samples teach the wrong colours.
+                val aspect = raw.width.toFloat() * preview.height / (raw.height.toFloat() * preview.width)
+                if (rawStillOnlySession || ispPreviewAlways || photoControlsBeforeVideo != null || lapisSessionSpec != null ||
+                    selectedCameraId in ispLookRefused || kotlin.math.abs(aspect - 1f) > 0.02f) {
+                    Log.i(LOG_TAG, "ISP look not used on camera $selectedCameraId (raw=$raw preview=$preview)")
+                    return null
+                }
+                ispLookSession = true
+                Log.i(LOG_TAG, "ISP look on camera $selectedCameraId: preview $preview, curve points ${toneCurvePoints(c)}")
+                return host.beginIspLook(preview.width, preview.height, c).also { notifyVfRoute() }
+            }
+        }
+    }
+
+    private fun endLowPowerSession() {
+        slowRestRefused = false
+        rawDuty.wake(SystemClock.elapsedRealtime())
+        ispDirectCurve = null
+        if (!ispLookSession && !ispDirectSession) return
+        ispLookSession = false
+        ispDirectSession = false
+        ispVf?.endIsp()
+        notifyVfRoute()
+    }
+
+    /** 0: this ISP takes no curve from us. */
+    private fun toneCurvePoints(c: CameraCharacteristics?): Int =
+        if (c?.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)
+                ?.contains(CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE) != true) 0
+        else c.get(CameraCharacteristics.TONEMAP_MAX_CURVE_POINTS) ?: 0
+
+    private fun onIspDirectCurve(curve: FloatArray) {
+        if (!ispDirectSession) return
+        val now = SystemClock.elapsedRealtime()
+        val shown = ispDirectCurve
+        // A request per visible change, at most a few a second.
+        if (shown != null && shown.size == curve.size && (now - ispDirectSentMs < ISP_CURVE_INTERVAL_MS ||
+                curve.indices.all { kotlin.math.abs(curve[it] - shown[it]) < ISP_CURVE_STEP })) return
+        ispDirectCurve = curve
+        ispDirectSentMs = now
+        updateRepeatingRequest(preserveRawZslBuffer = true, light = true)
+    }
+
+    /** Every request that reaches the preview stream carries the same ISP settings, or it would blink. */
+    private fun applyLowPowerIsp(builder: CaptureRequest.Builder) {
+        if (!ispLookSession && !ispDirectSession) return
+        val c = characteristics
+        val points = toneCurvePoints(c)
+        val curve = if (points < 2) null else if (ispLookSession) IspCurve.points(points) else ispDirectCurve
+        if (curve != null) {
+            builder.set(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE)
+            builder.set(CaptureRequest.TONEMAP_CURVE, android.hardware.camera2.params.TonemapCurve(curve, curve, curve))
+        }
+        // The ISP's noise reduction is free here; its sharpening would add halos the photo does not have.
+        if (c?.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)
+                ?.contains(CameraMetadata.NOISE_REDUCTION_MODE_FAST) == true)
+            builder.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_FAST)
+        if (c?.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES)?.contains(CameraMetadata.EDGE_MODE_OFF) == true)
+            builder.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF)
+    }
 
     /** Shows the ISP preview while it is wanted and the session carries a preview stream. */
     private fun refreshIspDisplay() {
@@ -981,8 +1156,9 @@ class RawCameraController(
             val intended = selectedCameraId ?: preferredCameraId() ?: "0"
             val requested = LapisRootProfile.mode(context)
             // 200→50 MP is captured one-shot by the root worker; the preview uses the stock mode.
-            val desired = if (intended == "0" && requested != LapisRootProfile.Mode.HEXADECA_200 &&
-                (photoControlsBeforeVideo == null || requested==LapisRootProfile.Mode.DCG14 || requested==LapisRootProfile.Mode.CROP_2X_DSG || requested==LapisRootProfile.Mode.VIDEO60))
+            val desired = if (intended == "0" && !requested.isHexa &&
+                (photoControlsBeforeVideo == null || requested==LapisRootProfile.Mode.DCG14 || requested==LapisRootProfile.Mode.CROP_2X_DSG || requested==LapisRootProfile.Mode.VIDEO60 ||
+                    requested==LapisRootProfile.Mode.VIDEO120 || requested==LapisRootProfile.Mode.CROP_4X_DSG || requested==LapisRootProfile.Mode.DCG169))
                 requested else LapisRootProfile.Mode.NORMAL
             if (lapisPreparedMode != desired) {
                 opening = true
@@ -2565,7 +2741,9 @@ class RawCameraController(
      * Starts this session's AE verdict. A route+shape already proven to have no HAL AE
      * hands exposure to the RAW loop from the first frame instead of re-learning it.
      */
-    private fun resetHalAeVerdict(key: String?) {
+    private fun resetHalAeVerdict(sessionKey: String?) {
+        // DCG/DSG keep AE ON under RawLens' own fixed pair: a constant exposure is no proof of a dead HAL AE.
+        val key = sessionKey?.takeUnless { lapisSessionSpec?.dcg == true }
         val wasMissing = halAeMissing
         aeVerdictKey = key
         aeVerdictFirstMs = 0L
@@ -3241,7 +3419,7 @@ class RawCameraController(
         // Freeze physical orientation with the shutter press. ZSL selection and asynchronous RAW
         // saving may run later; they must never observe a newer handset orientation.
         val orientationSnapshot = deviceOrientationDegrees
-        if (LapisRootProfile.mode(context) == LapisRootProfile.Mode.HEXADECA_200 &&
+        if (LapisRootProfile.mode(context).isHexa &&
             selectedCameraId == "0" && photoControlsBeforeVideo == null) {
             postShutter { captureHexadeca200(orientationSnapshot) }
             return
@@ -3263,6 +3441,7 @@ class RawCameraController(
      */
     private fun captureHexadeca200(orientationDegrees: Int) {
         if (!hexadecaBusy.compareAndSet(false, true)) return
+        val hexaMode = LapisRootProfile.mode(context).takeIf { it.isHexa } ?: LapisRootProfile.Mode.HEXADECA_200
         onPhotoCaptureAccepted?.invoke()
         val result = latestPreviewResult
         val gains = result?.get(CaptureResult.COLOR_CORRECTION_GAINS)
@@ -3283,8 +3462,9 @@ class RawCameraController(
         stop()
         Thread({
             val outcome = runCatching {
-                LapisRootCapture.capture(context, LapisRootProfile.Mode.HEXADECA_200, settings,
-                    outputFormat = outputSnapshot, jpegSettings = jpegSnapshot, denoise = denoiseSnapshot) {
+                LapisRootCapture.capture(context, hexaMode, settings,
+                    outputFormat = outputSnapshot, jpegSettings = jpegSnapshot, denoise = denoiseSnapshot,
+                    mergeDevelopment = mergeDevelopment, cropFactor = cropSnapshot) {
                     // Sensor restored: preview comes back while the GPU converts the 200 MP frame.
                     cameraHandler.post {
                         cameraReleasedForHexadeca = true
@@ -5251,7 +5431,8 @@ class RawCameraController(
         val generation = lifecycleGeneration
         val captureId = captureSequence.incrementAndGet()
         chainPairedAny = false
-        val pipelined = stillBurstPipelined && frameCount > 1 && !activeDualRaw
+        val pipelined = stillBurstPipelined && frameCount > 1 && !activeDualRaw &&
+            !(activeHdrBracket && lapisOwnExposure()) // the DCG pair is global: brackets go one by one
         Log.i(LOG_TAG, "Submitting RAW capture id=$captureId frames=$frameCount " +
             if (pipelined) "(pipelined)" else "(serialized)")
         try {
@@ -5393,7 +5574,9 @@ class RawCameraController(
             activeBurstPipelined = pipelined
             if (pipelined) {
                 cameraCaptureSequenceActive = true
-                currentSession.captureBurst(requests, callback, cameraHandler)
+                withLapisExposure(requests.first(), captureId) {
+                    currentSession.captureBurst(requests, callback, cameraHandler)
+                }
             } else {
                 stillChain.enqueue(requests)
                 submitNextStill()
@@ -5480,7 +5663,7 @@ class RawCameraController(
                         CHAINED_STILL_QUEUE_EXPOSURES
                 )
             }
-            currentSession.capture(next, callback, cameraHandler)
+            withLapisExposure(next, captureSequence.get()) { currentSession.capture(next, callback, cameraHandler) }
             if (Log.isLoggable(LOG_TAG, Log.DEBUG)) {
                 val tag = next.tag as? CaptureTag
                 Log.d(LOG_TAG, "Chained still submitted frame=${tag?.frameNumber}/${tag?.frameCount}")
@@ -5494,11 +5677,45 @@ class RawCameraController(
         }
     }
 
+    /** Photo in a DCG/DSG readout: M, S, P, Night and holds drive the sensor through [LapisRootSession.Spec.requestExposure]. */
+    private fun lapisOwnExposure(): Boolean = lapisSessionSpec?.dcg == true && selectedCameraId == "0" &&
+        photoControlsBeforeVideo == null
+
+    /** Video in a DCG/DSG readout still runs on camera AE. */
+    private fun lapisCameraAeOnly(): Boolean = lapisSessionSpec?.dcg == true && photoControlsBeforeVideo != null
+
+    private val lapisExposureGate = LapisExposureGate()
+
+    /**
+     * The DCG exposure is global and reaches the sensor a few frames late: submit only once preview
+     * results show it. Every other lens submits at once.
+     */
+    private fun withLapisExposure(request: CaptureRequest, captureId: Int, submit: () -> Unit) {
+        val spec = lapisSessionSpec
+        val iso = request.get(CaptureRequest.SENSOR_SENSITIVITY)
+            ?.let { v -> LapisRootSession.isoRange(characteristics)?.clamp(v) ?: v }
+        val ns = request.get(CaptureRequest.SENSOR_EXPOSURE_TIME)
+        if (spec == null || !lapisOwnExposure() || iso == null || ns == null) { submit(); return }
+        spec.requestExposure(iso, ns)
+        val generation = lifecycleGeneration
+        val started = SystemClock.elapsedRealtime()
+        val ticket = lapisExposureGate.arm(iso, ns) { reached ->
+            if (!isCurrent(generation) || captureId != captureSequence.get() || !captureInProgress.get()) return@arm
+            Log.i(LOG_TAG, "DCG still exposure ISO $iso ${formatExposure(ns)} " +
+                "${if (reached) "reached" else "NOT REACHED"} after ${SystemClock.elapsedRealtime() - started} ms")
+            try { submit() } catch (failure: Exception) {
+                Log.e(LOG_TAG, "DCG still submit failed", failure)
+                endForwardCaptureOnError("CAPTURE ERROR", resumeZsl = true, saveTopupPartial = false)
+            }
+        }
+        cameraHandler.postDelayed({ lapisExposureGate.expire(ticket) }, 1_200L + 4 * ns / 1_000_000L)
+    }
+
     private fun applyHdrExposure(builder: CaptureRequest.Builder, frameIndex: Int) {
         val stops = activeHdrFrameEvs.getOrElse(frameIndex) {
             intArrayOf(-activeHdrStops, 0, activeHdrStops).getOrElse(frameIndex) { 0 }
         }
-        val isoRange = characteristics?.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+        val isoRange = LapisRootSession.isoRange(characteristics)
         val timeRange = characteristics?.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
         val useProgram = programAeEngaged()
         val useEttr = ettrCaptureActive()
@@ -5602,8 +5819,9 @@ class RawCameraController(
                 onState("AE-L REQUIRES AUTO EXPOSURE AND FLASH OFF")
                 return
             }
-            if (programCustomActive() && latestSensorValue(CaptureResult.CONTROL_AE_MODE) == CaptureResult.CONTROL_AE_MODE_OFF) {
-                val iso = latestSensorValue(CaptureResult.SENSOR_SENSITIVITY) ?: 0
+            if (programCustomActive() && (lapisOwnExposure() ||
+                    latestSensorValue(CaptureResult.CONTROL_AE_MODE) == CaptureResult.CONTROL_AE_MODE_OFF)) {
+                val iso = LapisRootSession.realIso(characteristics, latestSensorValue(CaptureResult.SENSOR_SENSITIVITY)) ?: 0
                 val time = latestSensorValue(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
                 if (iso <= 0 || time <= 0L) { onState("WAITING FOR METERING"); return }
                 heldProgramExposure = SensorExposure(iso, time)
@@ -5635,7 +5853,9 @@ class RawCameraController(
         if (!exposureHoldRequested || exposureHoldConfirmed) return
         val held = heldProgramExposure
         val confirmed = if (held != null) {
-            request.get(CaptureRequest.CONTROL_AE_MODE) == CaptureRequest.CONTROL_AE_MODE_OFF &&
+            if (lapisOwnExposure()) LapisRootSession.matches(held.iso, held.exposureNanos,
+                result.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0, result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L)
+            else request.get(CaptureRequest.CONTROL_AE_MODE) == CaptureRequest.CONTROL_AE_MODE_OFF &&
                 result.get(CaptureResult.SENSOR_SENSITIVITY) == held.iso &&
                 result.get(CaptureResult.SENSOR_EXPOSURE_TIME) == held.exposureNanos
         } else {
@@ -5983,7 +6203,7 @@ class RawCameraController(
             onState("ISO N/A")
             return
         }
-        val range = characteristics?.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) ?: return
+        val range = LapisRootSession.isoRange(characteristics) ?: return
         val values = ISO_STEPS.filter { it >= range.lower && it <= range.upper * DigitalGain.MAX_FACTOR }
         selectedIso = nextValue(selectedIso, values)
         controlsChanged()
@@ -6157,7 +6377,7 @@ class RawCameraController(
         val sensorMax = characteristics?.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.upper
             ?: return metered
         val cap = resolveDynamicShutterLimit(DynamicExposureSettings(enabled = true), sensorMax)
-        val isoMax = characteristics?.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.upper
+        val isoMax = LapisRootSession.isoRange(characteristics)?.upper
         val capped = RequestExposure.capHandheld(metered, cap, isoMax)
         if (capped != metered) Log.i(LOG_TAG, "Hidden-OIS handheld cap: ${metered.iso}/${metered.exposureNanos}ns -> " +
             "${capped.iso}/${capped.exposureNanos}ns (cap ${cap}ns, isoMax $isoMax)")
@@ -6309,12 +6529,45 @@ class RawCameraController(
     }
 
     private fun resetProgramExposure() {
+        // A running loop keeps its brightness and only splits it anew: dropping the pair
+        // hands the sensor back to HAL AE and loses the digital gain for a few frames.
+        if (programLoopGeneration == lifecycleGeneration && programCustomActive() && !exposureHoldRequested &&
+            repeatingSensorExposure != null
+        ) {
+            val setup = programSetup()
+            if (setup != null && program.retune(setup.first, setup.second,
+                    LapisRootSession.analogIsoMax(characteristics) ?: 0)) return
+        }
         // Re-seed the live pair so a new balance/limits/lock takes effect immediately;
         // the next sampled RAW frame reconverges from the current sensor exposure.
         program.iso = null
         program.shutterNanos = null
         cancelProgramRampTick()
         program.resetLoop()
+    }
+
+    /** [lifecycleGeneration] of the last sample the PROGRAM loop took; another lens or session starts afresh. */
+    private var programLoopGeneration = lifecycleGeneration - 1
+
+    /** Live PROGRAM / shutter-priority / night profile with the EV dial, and its limits on this sensor. */
+    private fun programSetup(): Pair<ProgramAeProfile, ExposureBalanceLimits>? {
+        val c = characteristics ?: return null
+        val isoRange = LapisRootSession.isoRange(c) ?: return null
+        val shutterRange = c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return null
+        // AE runs OFF here, so the HAL never sees CONTROL_AE_EXPOSURE_COMPENSATION: the
+        // user's EV trims this loop's target on top of the profile's own bias.
+        val evStep = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: 0f
+        val activeProfile = effectiveProgramProfile()
+        val profile = if (exposureCompensation != 0 && evStep > 0f)
+            activeProfile.copy(evBias = activeProfile.evBias + exposureCompensation * evStep)
+        else activeProfile
+        val limits = ProgramAeSolver.resolveLimits(
+            profile, isoRange.lower, isoRange.upper, shutterRange.lower, shutterRange.upper,
+            autoSafeShutterNanos = { resolveDynamicShutterLimit(DynamicExposureSettings(enabled = true), shutterRange.upper) },
+            autoSafeStartNanos = { photonCapStartNanos(shutterRange.upper) },
+            autoSafeDarkNanos = { PhotonExposureRules.photoCaps(photonLensFactor(null)).second }
+        ) ?: return null
+        return profile to limits
     }
 
     private fun programCustomActive(): Boolean =
@@ -6370,6 +6623,22 @@ class RawCameraController(
      */
     // Camera-thread only. One waiting image bounds gralloc ownership if results lag.
     private val meteringResults = MeteringResultWindow<TotalCaptureResult>()
+    /**
+     * ISO and shutter each frame was started with. An image usually arrives before its result; showing it
+     * with the previous frame's result gave a flash on every exposure change. Used only while the camera
+     * reports the exposures it was asked for ([startedExposuresTrue]).
+     */
+    private val startedExposures = MeteringResultWindow<Pair<Int, Long>>()
+    private var startedExposuresTrue = false
+
+    private fun askedExposure(request: CaptureRequest): Pair<Int, Long>? {
+        if (lapisOwnExposure() ||
+            request.get(CaptureRequest.CONTROL_AE_MODE) != CaptureRequest.CONTROL_AE_MODE_OFF) return null
+        val iso = request.get(CaptureRequest.SENSOR_SENSITIVITY) ?: return null
+        val nanos = request.get(CaptureRequest.SENSOR_EXPOSURE_TIME) ?: return null
+        return if (iso > 0 && nanos > 0L) iso to nanos else null
+    }
+
     private var meteringPending: Image? = null
     private var meteringPendingCharacteristics: CameraCharacteristics? = null
     private val meteringPairTimeout = Runnable { clearPendingMetering() }
@@ -6409,7 +6678,7 @@ class RawCameraController(
     ) {
         // Physical metadata belongs to the RAW route when available.
         val frameResult = physicalCaptureResult(result, activePhysicalCameraId) ?: result
-        val baselineIso = frameResult.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0
+        val baselineIso = LapisRootSession.realIso(cameraCharacteristics, frameResult.get(CaptureResult.SENSOR_SENSITIVITY)) ?: 0
         val baselineShutter = frameResult.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
         if (baselineIso <= 0 || baselineShutter <= 0L) {
             RawImageOwnership.release(image)
@@ -6606,7 +6875,8 @@ class RawCameraController(
             lighting = jpegOutputSettings.activeDLighting,
             // Requests stop at the analog max in every mode (PhotonCamera snaps
             // shutter-limited ISO down to clean analog gain); the rest is float digital gain.
-            analogIsoMax = c.get(CameraCharacteristics.SENSOR_MAX_ANALOG_SENSITIVITY) ?: 0
+            analogIsoMax = LapisRootSession.analogIsoMax(c) ?: 0,
+            quality = exposureConditions(profile, flicker)
         ) ?: return
         if (step == ProgramAeLoop.Step.START) {
             programRampTick()
@@ -6700,7 +6970,7 @@ class RawCameraController(
         val levels = sample.levels
         if (baselineIso <= 0 || baselineShutter <= 0L || captureInProgress.get()) return
         val c = characteristics ?: return
-        val isoRange = c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) ?: return
+        val isoRange = LapisRootSession.isoRange(c) ?: return
         val shutterRange = c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return
         ettr.update(
             sample, baselineIso, baselineShutter,
@@ -6947,16 +7217,22 @@ class RawCameraController(
                 "200mp4x","Main camera, 4× from the 200 megapixel readout: centre crop, full-resolution 4×4 remosaic to 12.5 MP Bayer, one shot"))
             options.add(at+4,LensOption("0","${mainLabel(2f)} · SENSOR",selectedCameraId=="0" && mode==LapisRootProfile.Mode.CROP_2X,
                 "2x","Main camera, 2× in-sensor crop RAW"))
-            options.add(at+3,LensOption("0","${mainLabel(4f)} · SENSOR",selectedCameraId=="0" && mode==LapisRootProfile.Mode.CROP_4X,
+            options.add(at+5,LensOption("0","${mainLabel(4f)} · SENSOR",selectedCameraId=="0" && mode==LapisRootProfile.Mode.CROP_4X,
                 "4x","Main camera, 4× in-sensor crop RAW"))
         }
         if(extended) options.add(LensOption("0","${mainLabel()} · 60 FPS",selectedCameraId=="0" && mode==LapisRootProfile.Mode.VIDEO60,
             "video60","4080 × 2304 RAW10, up to 60 fps; occasional frame drops measured. Select recording frame rate separately."))
+        if(extended) options.add(LensOption("0","${mainLabel()} · 120 FPS",selectedCameraId=="0" && mode==LapisRootProfile.Mode.VIDEO120,
+            "video120","1920 × 1080 RAW10 at 120 fps (sensor mode 14, 8× binned). Slow motion."))
+        if(extended) options.add(LensOption("0","${mainLabel(4f)} · DSG",selectedCameraId=="0" && mode==LapisRootProfile.Mode.CROP_4X_DSG,
+            "4xdsg14","4× sensor crop, DCG RAW14, 4080 × 2304, ISO 50–200, 30 fps"))
+        if(extended) options.add(LensOption("0","${mainLabel()} · DCG 16:9",selectedCameraId=="0" && mode==LapisRootProfile.Mode.DCG169,
+            "dcg169","Full-field DCG RAW14, 4080 × 2304, shorter readout (less rolling shutter), ISO 50–800, 30 fps"))
         if(extended) options.add(LensOption("0","${mainLabel(2f)} · DSG",selectedCameraId=="0" && mode==LapisRootProfile.Mode.CROP_2X_DSG,
-            "2xdsg14","2× sensor crop, DSG RAW14, 4080 × 2304, automatic exposure, 30 fps"))
+            "2xdsg14","2× sensor crop, DSG RAW14, 4080 × 2304, ISO 50–800, 30 fps"))
         if(extended) options.add(LensOption("0","${mainLabel()} · DCG14",selectedCameraId=="0" && mode==LapisRootProfile.Mode.DCG14,
-            "dcg14","DCG/DSG 14-bit RAW, automatic exposure, 30 fps sensor mode"))
-        if(photoControlsBeforeVideo!=null) options.removeAll { it.readout=="50mp" || it.readout=="200mp" || it.readout=="2x" || it.readout=="4x" }
+            "dcg14","DCG/DSG 14-bit RAW, ISO 50–400, 30 fps sensor mode"))
+        if(photoControlsBeforeVideo!=null) options.removeAll { it.readout=="50mp" || it.readout.orEmpty().startsWith("200mp") || it.readout=="2x" || it.readout=="4x" }
         // User-made virtual lenses sit right after their base route; the base itself
         // only reads as selected while no virtual lens on it is active.
         val active = virtualLensStore.activeOn(selectedCameraId)
@@ -7312,12 +7588,12 @@ class RawCameraController(
             maxOf(advertised, 30_000_000_000L) else advertised
 
     internal fun shutterPriorityRange(): ManualControlRange? {
-        if (!hasManualSensorControl() || lapisSessionSpec?.dcg == true) return null
+        if (!hasManualSensorControl() || lapisCameraAeOnly()) return null
         val c = characteristics ?: return null
         if (c[CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE] == null) return null
         val range = c[CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE] ?: return null
         val frameMax = c[CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION]?.takeIf { it > 0L } ?: range.upper
-        val hexadeca = selectedCameraId == "0" && LapisRootProfile.mode(context) == LapisRootProfile.Mode.HEXADECA_200
+        val hexadeca = selectedCameraId == "0" && LapisRootProfile.mode(context).isHexa
         val minimum = if (hexadeca) maxOf(range.lower, 100_000L) else range.lower
         val maximum = if (hexadeca) minOf(range.upper, frameMax, 1_000_000_000L) else minOf(range.upper, frameMax)
         if (maximum < minimum) return null
@@ -7469,11 +7745,11 @@ class RawCameraController(
 
     private fun nightStillExposure(base: SensorExposure): SensorExposure {
         val c = characteristics ?: return base
-        val isoRange = c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) ?: return base
+        val isoRange = LapisRootSession.isoRange(c) ?: return base
         val timeRange = c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return base
         val frameMax = c.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION)?.takeIf { it > 0L } ?: timeRange.upper
         // Night requests stop at the analog max too; DigitalGain carries the rest.
-        val analogMax = c.get(CameraCharacteristics.SENSOR_MAX_ANALOG_SENSITIVITY)
+        val analogMax = LapisRootSession.analogIsoMax(c)
             ?.takeIf { it > 0 }?.coerceIn(isoRange.lower, isoRange.upper) ?: isoRange.upper
         val tripod = nightTripodDetected()
         val pair = NightExposure.split(
@@ -7531,13 +7807,13 @@ class RawCameraController(
     }
 
     fun manualControlRange(control: ManualControl): ManualControlRange? {
-        if(lapisSessionSpec?.dcg==true && (control==ManualControl.ISO || control==ManualControl.SHUTTER))return null
+        if(lapisCameraAeOnly() && (control==ManualControl.ISO || control==ManualControl.SHUTTER))return null
         if (control == ManualControl.SHUTTER && captureExposureMode == CaptureExposureMode.SHUTTER_PRIORITY)
             return shutterPriorityRange()
         return when (control) {
         ManualControl.ISO -> {
             if (!manualSensorUsable()) return null
-            val range = characteristics?.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+            val range = LapisRootSession.isoRange(characteristics)
                 ?: return null
             val maxIso = range.upper * DigitalGain.MAX_FACTOR
             ManualControlRange(
@@ -7590,8 +7866,8 @@ class RawCameraController(
             cameraHandler.post { setManualControl(control, value) }
             return
         }
-        if(lapisSessionSpec?.dcg==true && (control==ManualControl.ISO || control==ManualControl.SHUTTER)) {
-            onState("DCG14 USES AUTO EXPOSURE")
+        if(lapisCameraAeOnly() && (control==ManualControl.ISO || control==ManualControl.SHUTTER)) {
+            onState("DCG14 VIDEO USES AUTO EXPOSURE")
             return
         }
         var focusModeChanged = false
@@ -7801,7 +8077,7 @@ class RawCameraController(
                         set(CaptureRequest.SENSOR_EXPOSURE_TIME, LONG_STILL_PREVIEW_CAP_NS)
                         set(CaptureRequest.SENSOR_FRAME_DURATION, LONG_STILL_PREVIEW_CAP_NS)
                         if (iso != null) {
-                            val maxIso = characteristics?.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.upper ?: iso
+                            val maxIso = LapisRootSession.isoRange(characteristics)?.upper ?: iso
                             set(CaptureRequest.SENSOR_SENSITIVITY,
                                 (iso.toLong() * ns / LONG_STILL_PREVIEW_CAP_NS).coerceAtMost(maxIso.toLong()).toInt())
                         }
@@ -7850,11 +8126,12 @@ class RawCameraController(
                     set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF)
                 }
                 applyPhysical3a(this)
-                repeatingSensorExposure = if (get(CaptureRequest.CONTROL_AE_MODE) == CaptureRequest.CONTROL_AE_MODE_OFF) {
-                    val iso = get(CaptureRequest.SENSOR_SENSITIVITY)
-                    val ns = get(CaptureRequest.SENSOR_EXPOSURE_TIME)
-                    if (iso != null && ns != null) SensorExposure(iso, ns) else null
-                } else null
+                val requestPair = sensorPair()
+                repeatingSensorExposure = longPriorityPair ?: requestPair
+                repeatingRequestNanos = requestPair?.exposureNanos ?: 0L
+                // A still in progress owns the sensor; the next repeating request after it takes over again.
+                if (lapisOwnExposure() && !captureInProgress.get())
+                    lapisSessionSpec?.requestExposure(requestPair?.iso, requestPair?.exposureNanos)
             }.build()
             // Keep motion telemetry available throughout preview for burst metadata.
             motionTracker.start(cameraHandler)
@@ -7953,6 +8230,30 @@ class RawCameraController(
         }
     }
 
+    /** ISO + shutter the request drives itself; null under hardware AE. */
+    private fun CaptureRequest.Builder.sensorPair(): SensorExposure? {
+        // DCG requests keep AE ON; only an app pair is left readable there (LapisRootSession.applyRequest).
+        if (get(CaptureRequest.CONTROL_AE_MODE) != CaptureRequest.CONTROL_AE_MODE_OFF && !lapisOwnExposure()) return null
+        val iso = get(CaptureRequest.SENSOR_SENSITIVITY) ?: return null
+        val ns = get(CaptureRequest.SENSOR_EXPOSURE_TIME) ?: return null
+        return SensorExposure(iso, ns)
+    }
+
+    /**
+     * Multi-second preview frames already queued in the HAL play out one by one before a new, shorter
+     * request shows: drop them. Never with a still in flight (the abort would take it too).
+     */
+    private fun flushLongPreviewFrames(currentSession: CameraCaptureSession, light: Boolean) {
+        val next = repeatingRequestNanos
+        if (!light && !captureInProgress.get() && LongPreviewExposure.mustFlush(pendingPreviewNanos, next)) {
+            Log.i(LOG_TAG, "Discarding queued ${formatExposure(pendingPreviewNanos)} preview frames")
+            currentSession.abortCaptures()
+            pendingPreviewNanos = next
+        } else {
+            pendingPreviewNanos = maxOf(pendingPreviewNanos, next)
+        }
+    }
+
     /**
      * A rejected repeating request degrades the most specific RAW consumer:
      * recover the RAW preview when idle, else drop ZSL, else the histogram
@@ -7982,6 +8283,11 @@ class RawCameraController(
                 result: TotalCaptureResult
             ) {
                 if (!isCurrent(generation) || requestEpoch != rawZslRequestEpoch) return
+                // The new request's own frames arrive: nothing longer is queued behind them.
+                // (Light pushes share the epoch, so the live request may already be a longer one.)
+                pendingPreviewNanos = maxOf(repeatingRequestNanos, request.get(CaptureRequest.SENSOR_EXPOSURE_TIME)
+                    ?.takeIf { lapisOwnExposure() ||
+                        request.get(CaptureRequest.CONTROL_AE_MODE) == CaptureRequest.CONTROL_AE_MODE_OFF } ?: 0L)
                 diagnostics.result(request, result)
                 if (hiddenOis.onResult(
                         request.get(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE) == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON,
@@ -8007,7 +8313,7 @@ class RawCameraController(
                     rawFpsDiagnostic = "Requested FPS range $askedRange NOT APPLIED AS REQUESTED — HAL reports $reportedRange"
                     Log.w(LOG_TAG, "RAW_FPS_MISMATCH route=$selectedCameraId requested=$askedRange returned=$reportedRange")
                 }
-                val iso = sensor(CaptureResult.SENSOR_SENSITIVITY) ?: 0
+                val iso = LapisRootSession.realIso(characteristics, sensor(CaptureResult.SENSOR_SENSITIVITY)) ?: 0
                 val shutter = sensor(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
                 rawViewfinder?.expectFrameInterval(maxOf(shutter, sensor(CaptureResult.SENSOR_FRAME_DURATION) ?: 0L))
                 bguViewfinder?.expectFrameInterval(maxOf(shutter, sensor(CaptureResult.SENSOR_FRAME_DURATION) ?: 0L))
@@ -8035,6 +8341,7 @@ class RawCameraController(
                 }
                 if (iso > 0) lastIso = iso
                 if (shutter > 0) lastExposureNanos = shutter
+                lapisExposureGate.onResult(iso, shutter)
                 // Explicit calibration wins over mode-mismatched HAL metadata, like the VF/DNG.
                 val effectiveWhite = dngMetadataOverrides(selectedCameraId).whiteLevel?.toInt()
                     ?: sensor(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL)
@@ -8323,7 +8630,7 @@ class RawCameraController(
             builder.set(CaptureRequest.CONTROL_AE_REGIONS, aeRegions)
         }
         applyFaceDetectMode(builder)
-        val isoRange = characteristics?.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+        val isoRange = LapisRootSession.isoRange(characteristics)
         val exposureRange = characteristics?.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
         val shutterPriority = if (captureExposureMode == CaptureExposureMode.SHUTTER_PRIORITY)
             shutterPriorityRange() else null
@@ -8388,7 +8695,7 @@ class RawCameraController(
             val c = characteristics
             val frameMax = c?.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION)?.takeIf { it > 0L } ?: Long.MAX_VALUE
             val shutterMax = minOf(exposureRange?.upper ?: 0L, frameMax)
-            val analog = c?.get(CameraCharacteristics.SENSOR_MAX_ANALOG_SENSITIVITY) ?: 0
+            val analog = LapisRootSession.analogIsoMax(c) ?: 0
             PhotonExposureRules.reduceIso(sensorExposure.iso, sensorExposure.exposureNanos, program.digitalGain,
                 analog, isoRange?.lower ?: 1, shutterMax, PhotonExposureRules.PHOTO_REDUCE_ISO_RATIO)
                 .takeIf { it.exposureNanos != sensorExposure.exposureNanos }
@@ -8415,7 +8722,7 @@ class RawCameraController(
                     Log.i(LOG_TAG, "NIGHT still ISO ${nightBase.iso}->${it.iso} gain ${DigitalGain.autoGain} EXP " +
                         "${formatExposure(nightBase.exposureNanos)}->${formatExposure(it.exposureNanos)} tripod=${nightTripodDetected()} " +
                         "motion flow=%.3f gyro=%.3f rad/s cap=%s factor=%.2f".format(nightMotion.lastFlowRad, nightMotion.lastGyroRad, nightMotionCapNanos()?.let { c -> if (c == Long.MAX_VALUE) "none" else formatExposure(c) }, nightDynamicFactor(nightTripodDetected())) +
-                        if (lapisSessionSpec?.dcg == true) " NOT APPLIED: the DCG/DSG lens runs camera AE at 1/30 s" else "")
+                        if (lapisSessionSpec?.dcg == true) " (DCG: through the exposure override)" else "")
                 }
             }
         } else sensorExposure
@@ -8506,7 +8813,7 @@ class RawCameraController(
         // key skips itself and never fails capture.
         applyVendorRequestKeys(builder)
         if (!applyDynamicCurve) applyXiaomiRawReaderKeys(builder, still = false)
-        if (selectedCameraId == "0") lapisSessionSpec?.applyRequest(builder)
+        if (selectedCameraId == "0") lapisSessionSpec?.applyRequest(builder, ownPair = photoControlsBeforeVideo == null)
     }
 
     private fun applyXiaomiRawReaderKeys(builder: CaptureRequest.Builder, still: Boolean) {
@@ -8605,7 +8912,7 @@ class RawCameraController(
      * intent explicitly.
      */
     private fun applyStillFlash(builder: CaptureRequest.Builder) {
-        lapisSessionSpec?.takeIf { it.dcg }?.let { it.applyRequest(builder);return }
+        lapisSessionSpec?.takeIf { it.dcg }?.let { it.applyRequest(builder, ownPair = photoControlsBeforeVideo == null);return }
         builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT, stillCaptureIntent())
         if (!isFlashAvailable() || flashStillMode == FlashStillMode.OFF) {
             builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
@@ -8850,9 +9157,9 @@ class RawCameraController(
 
         fun start(): Boolean {
             val c = characteristics ?: return false
-            val isoRange = c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) ?: return false
+            val isoRange = LapisRootSession.isoRange(c) ?: return false
             val expRange = c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return false
-            val iso = (c.get(CameraCharacteristics.SENSOR_MAX_ANALOG_SENSITIVITY) ?: isoRange.upper)
+            val iso = (LapisRootSession.analogIsoMax(c) ?: isoRange.upper)
                 .coerceIn(isoRange.lower, isoRange.upper)
             // Night handheld exposure, then the longest the stream allows (up to 1 s): warm pixels grow with time.
             phases += iso to (100_000_000L).coerceIn(expRange.lower, expRange.upper)
@@ -8948,7 +9255,7 @@ class RawCameraController(
         // Seed only: once the RAW custom loop publishes a live pair it owns the exposure
         // and hardware-AE seeding stops mattering. Respect per-lens profile bounds here too.
         if (program.iso != null && programStreaming) return
-        val isoRange = characteristics?.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) ?: return
+        val isoRange = LapisRootSession.isoRange(characteristics) ?: return
         val shutterRange = characteristics?.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return
         val profile = effectiveProgramProfile()
         val limits = ProgramAeSolver.resolveLimits(
@@ -9188,9 +9495,9 @@ class RawCameraController(
     private fun photoOutputSize(): Size? {
         val reader = rawReader ?: return null
         if (selectedCameraId == "0" && photoControlsBeforeVideo == null &&
-            LapisRootProfile.mode(context) == LapisRootProfile.Mode.HEXADECA_200
+            LapisRootProfile.mode(context).isHexa
         ) {
-            return Size(8160, 6120)
+            return if (LapisRootProfile.mode(context).hexaZoom > 1) Size(4080, 3056) else Size(8160, 6120)
         }
         val photo = photoStream
         if (photo != null || (vivoGateHeld && rawStillOnlySession)) {
@@ -10968,7 +11275,7 @@ class RawCameraController(
             selectedWbPreset = CaptureRequest.CONTROL_AWB_MODE_AUTO
         }
         if (selectedWbKelvin != null && CameraWhiteBalance.pipelineSetting(c, selectedWbKelvin!!) == null) selectedWbKelvin = null
-        c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.let { range ->
+        LapisRootSession.isoRange(c)?.let { range ->
             selectedIso = selectedIso?.coerceIn(range.lower, range.upper * DigitalGain.MAX_FACTOR)
         } ?: run { selectedIso = null }
         c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.let { range ->
@@ -10999,7 +11306,7 @@ class RawCameraController(
         val c = characteristics ?: return false
         if (selectedCameraId in hiddenManualRejected) return false
         return c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) != null &&
-            c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) != null
+            LapisRootSession.isoRange(c) != null
     }
 
     private val hiddenManualRejected = mutableSetOf<String>()
@@ -11040,11 +11347,11 @@ class RawCameraController(
         val lens = zoomLabel(selectedCameraId)
         val flashAvailable = lapisSessionSpec?.dcg!=true && c?.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
         onControls(
-            if(lapisSessionSpec?.dcg==true) "ISO $lastIso · A" else selectedIso?.let { sel ->
-                val max = characteristics?.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.upper
+            if(lapisCameraAeOnly()) "ISO $lastIso · A" else selectedIso?.let { sel ->
+                val max = LapisRootSession.isoRange(characteristics)?.upper
                 if (max != null && sel > max) DigitalGain.isoLabel(max, sel.toFloat() / max) else "ISO $sel"
             } ?: if (hasPreviewMetadata) DigitalGain.isoLabel(lastIso, DigitalGain.autoGain) else "ISO A",
-            if(lapisSessionSpec?.dcg==true) formatExposure(lastExposureNanos)+" · A" else selectedExposureNanos?.let(::formatExposure)
+            if(lapisCameraAeOnly()) formatExposure(lastExposureNanos)+" · A" else selectedExposureNanos?.let(::formatExposure)
                 ?: if (hasPreviewMetadata) formatExposure(lastExposureNanos) else "S A",
             whiteBalanceLabel(),
             selectedFocusDistanceDiopters?.let(::formatFocusDistance) ?: "AF",
@@ -11559,7 +11866,7 @@ class RawCameraController(
         set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
         set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure)
         set(CaptureRequest.SENSOR_SENSITIVITY,
-            characteristics?.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.lower ?: 100)
+            LapisRootSession.isoRange(characteristics)?.lower ?: 100)
         set(CaptureRequest.SENSOR_FRAME_DURATION, maxOf(exposure, 33_333_333L))
         // Stills over ~1/10 s come back binned without the widest range here.
         characteristics?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)

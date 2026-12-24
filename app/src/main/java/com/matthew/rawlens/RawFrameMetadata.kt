@@ -319,7 +319,7 @@ object RawFrameMetadataFactory {
                 val lens = LensShadingAuto.lensOf(cameraId, result.get(CaptureResult.SENSOR_TIMESTAMP))
                 LensShadingAuto.logMap("still", lens, map, "ae=${result.get(CaptureResult.CONTROL_AE_MODE)} " +
                     "iso=${sensorKey(CaptureResult.SENSOR_SENSITIVITY)} ns=${sensorKey(CaptureResult.SENSOR_EXPOSURE_TIME)} " +
-                    "black=$black white=$white")
+                    "black=${black?.joinToString()} white=$white")
                 // Pre-shaded RAW detection (white corners from a double correction), on the map as returned.
                 if (plane != null && cfaValue != null && black != null && white != null && !image.binned) runCatching {
                     LensShadingAuto.observe(lens, factors, map.rowCount, map.columnCount, plane,
@@ -351,7 +351,7 @@ object RawFrameMetadataFactory {
                     image.width, image.height, cfaValue, black, white,
                     RawWhiteBalanceFallback.locusFor(characteristics),
                     RawWhiteBalanceFallback.exposureEv100(sensorKey(CaptureResult.SENSOR_EXPOSURE_TIME),
-                        sensorKey(CaptureResult.SENSOR_SENSITIVITY), sensorKey(CaptureResult.LENS_APERTURE)))
+                        LapisRootSession.realIso(characteristics, sensorKey(CaptureResult.SENSOR_SENSITIVITY)), sensorKey(CaptureResult.LENS_APERTURE)))
             }.getOrNull()
         } else null
         val previewAwb = if (fallbackNeutral == null && stillAwbUnsettled) StillAwbRepair.replacementFor(
@@ -429,10 +429,10 @@ object RawFrameMetadataFactory {
             rawPlanePixelStride = plane?.let { image.pixelStride },
             exifOrientation = exifOrientation,
             sensorOrientationDegrees = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0,
-            sensitivityIso = sensorKey(CaptureResult.SENSOR_SENSITIVITY),
-            maxAnalogSensitivityIso = characteristics.get(CameraCharacteristics.SENSOR_MAX_ANALOG_SENSITIVITY),
-            digitalGain = DigitalGain.gainFor(sensorKey(CaptureResult.SENSOR_SENSITIVITY),
-                characteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.upper),
+            sensitivityIso = LapisRootSession.realIso(characteristics, sensorKey(CaptureResult.SENSOR_SENSITIVITY)),
+            maxAnalogSensitivityIso = LapisRootSession.analogIsoMax(characteristics),
+            digitalGain = DigitalGain.gainFor(LapisRootSession.realIso(characteristics, sensorKey(CaptureResult.SENSOR_SENSITIVITY)),
+                LapisRootSession.isoRange(characteristics)?.upper),
             exposureTimeNanos = sensorKey(CaptureResult.SENSOR_EXPOSURE_TIME),
             frameDurationNanos = sensorKey(CaptureResult.SENSOR_FRAME_DURATION),
             rollingShutterSkewNanos = sensorKey(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW),
