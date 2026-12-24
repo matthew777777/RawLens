@@ -239,9 +239,13 @@ object AdaptiveDevelopmentExposure {
         height: Int,
         workspace: Workspace = Workspace(),
         tuning: AdaptiveExposureTuning = AdaptiveExposureTuning(),
-        capture: CaptureExposure? = null
+        capture: CaptureExposure? = null,
+        /** Brings the samples back to the capture's own level: 2^BaselineExposure of a scaled DNG. */
+        gain: Double = 1.0
     ): AdaptiveExposureResult {
         require(width > 0 && height > 0)
+        require(gain.isFinite() && gain > 0.0)
+        val g = gain.toFloat()
         val pixels = Math.multiplyExact(width, height)
         val bytes = Math.multiplyExact(pixels, 12)
         require(rgb.remaining() >= bytes)
@@ -255,7 +259,7 @@ object AdaptiveDevelopmentExposure {
             val y = (pixel / width + 0.5f) / height
             for (vote in 0..3) {
                 val channel = when (vote) { 0 -> 0; 3 -> 2; else -> 1 }
-                workspace.add(input.getFloat(origin + pixel * 12 + channel * 4), x, y)
+                workspace.add(input.getFloat(origin + pixel * 12 + channel * 4) * g, x, y)
             }
             pixel += stride
         }

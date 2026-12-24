@@ -24,10 +24,8 @@ internal fun MainActivity.showMergeSettings(p: SettingsPage) {
         content.removeAllViews()
         content.addView(sectionTitle("MFSR v2"))
         content.addView(sectionDesc(
-            "Auto, Program and Manual capture a fresh burst; ZSL merges buffered frames. " +
-                "Wronski supplement S.3 high-frequency artefact rejection for the " +
-                "sharp merge (live tile and offline merges). S.3 off gives 1:1 " +
-                "parity with the IPOL reference, which has no S.3."
+            "Merges a burst into one sharper, cleaner photo. Auto, Program and Manual capture a fresh burst; " +
+                "ZSL merges buffered frames."
         ))
         content.addView(settingsButton("MFSR v2 output").apply {
             fun refresh() { text = "MFSR v2 output: ${mfsrSettings.mfsrv2Output.label}" }

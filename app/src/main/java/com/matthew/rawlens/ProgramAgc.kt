@@ -19,17 +19,14 @@ import kotlin.math.sqrt
  *   with the saturation of the scene modelled (computeGain + computeInitialY),
  *   then the histogram constraints on the inter-quantile mean (constraint
  *   modes; "normal" = lower bound, top 2 % at least 0.3).
- * - [filter]: one filter on the total exposure (filterExposure): speed 0.2
- *   per frame, sqrt(speed) within +-20 % of the target, no change inside
- *   +-2 %, instant during the first 10 frames; plus the x0.4 desaturate step
- *   (applyDigitalGain) when the target cannot be reached by lowering gain.
  * - [roundForFlicker]: exposure time rounded down to whole flicker periods
  *   with gain making up the difference (divideUpExposure).
  *
  * RawLens adaptations, all stated: the statistic is the RAW pooled-green
  * mean in the selected metering zone (the HAL gives no Y region sums), the
- * saturation model uses the frame's green histogram, and the per-frame
- * filter is advanced once per preview-frame interval. The ISO / shutter split stays PhotonCamera's handheld curve
+ * saturation model uses the frame's green histogram, and libcamera's exposure
+ * filter (filterExposure, x0.4 desaturate step) is replaced by the smoother
+ * [ProgramExposureGlide]. The ISO / shutter split stays PhotonCamera's handheld curve
  * (AutoExposureBalance); RAW never takes digital gain.
  */
 internal object ProgramAgc {
@@ -37,9 +34,6 @@ internal object ProgramAgc {
     const val Y_TARGET = 0.16
     /** EvGainYTargetLimit: targets above this cannot be monitored. */
     const val Y_TARGET_LIMIT = 0.9
-    const val SPEED = 0.2
-    const val STARTUP_FRAMES = 10
-    const val STABLE_REGION = 0.02
     const val FAST_REDUCE_THRESHOLD = 0.4
     private const val GAIN_ITERATIONS = 8
     private const val MAX_EXTRA_GAIN = 10.0
@@ -152,26 +146,7 @@ internal object ProgramAgc {
         return Gain(gain, targetY)
     }
 
-    /**
-     * AgcChannel::filterExposure for [frames] sensor frames at a constant
-     * [target] (the per-frame filter applied frame by frame). [frameIndex] is
-     * the loop's frame count before these frames (startup runs at speed 1).
-     */
-    fun filter(filtered: Double, target: Double, frames: Int, frameIndex: Int): Double {
-        if (filtered <= 0.0) return target
-        var f = filtered
-        for (k in 1..frames.coerceAtLeast(1)) {
-            val startup = frameIndex + k <= STARTUP_FRAMES
-            val stable = if (startup) 0.0 else STABLE_REGION
-            if (f * (1.0 - stable) < target && f * (1.0 + stable) > target) continue
-            var speed = if (startup) 1.0 else SPEED
-            if (f < 1.2 * target && f > 0.8 * target) speed = sqrt(speed)
-            f = speed * target + f * (1.0 - speed)
-        }
-        return f
-    }
-
-    /** applyDigitalGain's desaturate test: lower exposure at once by [FAST_REDUCE_THRESHOLD]. */
+    /** applyDigitalGain's desaturate test: the frame is blown, so the exposure must drop quickly. */
     fun desaturate(gain: Gain): Boolean =
         gain.targetY > FAST_REDUCE_THRESHOLD && gain.gain < sqrt(gain.targetY)
 

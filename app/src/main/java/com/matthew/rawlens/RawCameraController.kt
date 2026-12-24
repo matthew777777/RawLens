@@ -76,14 +76,19 @@ enum class CaptureExposureMode(val dialMark: String) {
  * Adaptive development-exposure strength shared by saves and the JPEG VF
  * preview, so the preview shows the exposure the capture will develop with.
  */
-internal fun adaptivePreviewStrength(mode: CaptureExposureMode, settings: JpegOutputSettings): Float =
+internal fun adaptivePreviewStrength(
+    mode: CaptureExposureMode, settings: JpegOutputSettings,
+    programStrength: Float = DeviceLensProfiles.programMeterStrength()
+): Float =
     when (mode) {
         // Capture AE (HAL, PROGRAM loop, ETTR) only picks shutter/ISO for noise and
         // clipping; the scene meter sets brightness in full in every auto mode, and
         // the user's compensation rides on top ([developBiasEv]). MANUAL = as shot.
-        CaptureExposureMode.AUTO, CaptureExposureMode.ZSL,
-        CaptureExposureMode.PROGRAM, CaptureExposureMode.SHUTTER_PRIORITY, CaptureExposureMode.NIGHT ->
+        // A phone profile may keep part of the capture exposure in P and S (Find X9 Ultra).
+        CaptureExposureMode.AUTO, CaptureExposureMode.ZSL, CaptureExposureMode.NIGHT ->
             if (settings.adaptiveExposureAuto) 1f else 0f
+        CaptureExposureMode.PROGRAM, CaptureExposureMode.SHUTTER_PRIORITY ->
+            if (settings.adaptiveExposureAuto) programStrength else 0f
         CaptureExposureMode.MANUAL -> 0f
     }
 
@@ -793,6 +798,9 @@ class RawCameraController(
     /** AE_OFF pair the live repeating request actually carries (null = HAL AE). The PROGRAM
      * pair can be seeded or settle without a rebuild; the ramp pushes whenever they differ. */
     private var repeatingSensorExposure: SensorExposure? = null
+    /** Shutter the live repeating request really carries (0 = hardware AE) and the longest still in flight. */
+    private var repeatingRequestNanos = 0L
+    private var pendingPreviewNanos = 0L
     private var programStreaming = false
     private var programRampCallback: Runnable? = null
     /** RAW-based ETTR single-exposure state (see EttrLoop). */
@@ -1298,7 +1306,8 @@ class RawCameraController(
             settledFocus.reset()
             lastLoggedOisResultMode = null
             oisActiveInResults = false
-            supportsDualRaw() // refresh the cached answer for Settings
+            supportsDualRaw() // refresh the cached answers for Settings
+            hasManualSensorControl()
             if (id == "0") lapisSessionSpec?.let { LapisRootSession.bind(effectiveRoute.characteristics,it) }
             vendorKeyCharacteristics = if (effectiveRoute.physicalCameraId == null) effectiveRoute.characteristics
                 else runCatching { cameraManager.getCameraCharacteristics(openCameraId) }
@@ -1332,6 +1341,7 @@ class RawCameraController(
             resetHalAeVerdict(null)
             clearPendingMetering()
             meteringResults.clear()
+            startedExposures.clear()
             rawZslDisabledForSession = false
             rawZslFallbackDetail = null
             rawPreviewRetryUntilMs = 0L
@@ -2148,7 +2158,10 @@ class RawCameraController(
                 MergeGpuQuiet.saveJobRunning = pendingMergeCount.get() > 0 || pendingFrameSaveCount.get() > 0
                 refreshIspDisplay()
                 if (!mergeQuiet) {
-                val sensorResult = latestPreviewResult?.let { pinnedSensorResult(it) ?: it }
+                val ownResult = meteringResults[image.timestamp]
+                val sensorResult = (ownResult ?: latestPreviewResult)?.let { pinnedSensorResult(it) ?: it }
+                rawViewfinder?.frameExposure =
+                    if (ownResult == null && startedExposuresTrue) startedExposures[image.timestamp] else null
                 if (!mergeLight) {   // scopes + exposure assist pause while a merge owns the GPU (VF itself keeps running)
                 characteristics?.let { publishRawScopeIfDue(image, it) }
                 characteristics?.let { rawExposureAssist.offer(image, it, developFocusView,
@@ -3313,7 +3326,7 @@ class RawCameraController(
     }
 
     private fun rawPreviewStaleAfterMs(): Long =
-        maxOf(3000L, (selectedExposureNanos ?: lastExposureNanos) / 1_000_000L + 2000L)
+        LongPreviewExposure.staleAfterMs(selectedExposureNanos ?: lastExposureNanos, pendingPreviewNanos)
 
     private fun hasRecentRawPreviewImage(): Boolean =
         lastRawImageReceivedMs > 0L &&
@@ -5301,8 +5314,8 @@ class RawCameraController(
         if (mode == CaptureExposureMode.MANUAL) return 0.0
         val step = characteristics?.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toDouble() ?: 0.0
         val dial = exposureCompensation * step
-        val profile = if (mode == CaptureExposureMode.PROGRAM || mode == CaptureExposureMode.SHUTTER_PRIORITY)
-            effectiveProgramProfile().evBias.toDouble() else 0.0
+        val profile = if ((mode == CaptureExposureMode.PROGRAM || mode == CaptureExposureMode.SHUTTER_PRIORITY) &&
+            DeviceLensProfiles.programMeterStrength() == 1f) effectiveProgramProfile().evBias.toDouble() else 0.0
         return (dial + profile).takeIf { it.isFinite() } ?: 0.0
     }
 
@@ -5776,7 +5789,7 @@ class RawCameraController(
             val mergeExposure = sweepExposure ?: if (activePhotoMerge) {
                 val seed = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
                 applyCameraControls(seed, applyDynamicCurve = true)
-                val manualSeed = seed.get(CaptureRequest.CONTROL_AE_MODE) == CaptureRequest.CONTROL_AE_MODE_OFF
+                val manualSeed = seed.sensorPair() != null
                 // AE-on templates can contain ignored sensor defaults. Auto must
                 // freeze the metered result rather than those template values.
                 RequestExposure.forPhotoMerge(
@@ -6268,6 +6281,15 @@ class RawCameraController(
         override fun onFocusLock(locked: Boolean, indefinite: Boolean, deadlineMs: Long) =
             this@RawCameraController.onFocusLock(locked, indefinite, deadlineMs)
         override fun onMeteringReleased() = this@RawCameraController.onMeteringReleased()
+        /**
+         * Samsung tele lenses bound to a logical camera ignore CONTROL_AF_REGIONS: with no AF keys of their
+         * own, every tap locks on the same subject (S26 Ultra 0/6 and 7, tester log 2026-12-17).
+         */
+        override fun tapSweepMaxDiopters(): Float? = characteristics
+            ?.takeIf {
+                Build.MANUFACTURER.equals("samsung", ignoreCase = true) && activePhysicalCameraId != null &&
+                    vendorKeyCharacteristics !== it && CaptureRequest.CONTROL_AF_REGIONS !in physical3aRequestKeys
+            }?.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE)?.takeIf { it > 0f }
     }
 
     /**
@@ -6588,6 +6610,7 @@ class RawCameraController(
         val values = exposureCompensationSteps(range.lower, range.upper)
         clearExposureHold()
         exposureCompensation = nextValue(exposureCompensation, values, includeAuto = false) ?: 0
+        program.onUserChange()
         controlsChanged()
     }
 
@@ -6842,9 +6865,19 @@ class RawCameraController(
 
     fun getProgramAeProfile(): ProgramAeProfile = programAeProfile
 
-    /** False on cameras without manual sensor control: PROGRAM falls back to Android AE. */
+    /**
+     * False on cameras without manual sensor control: PROGRAM falls back to Android AE.
+     * Settings closes the camera, so with none open this is the last camera's answer.
+     */
     fun hasManualSensorControl(): Boolean =
-        manualSensorUsable()
+        if (characteristics == null) lastManualSensorSupport
+        else manualSensorUsable().also { lastManualSensorSupport = it }
+
+    /** Newest ISO and shutter time the sensor reported; kept while the camera is closed. */
+    fun lastMeteredExposure(): Pair<Int, Long> = lastIso to lastExposureNanos
+
+    /** True until a camera says otherwise: never grey out settings for a camera not seen yet. */
+    @Volatile private var lastManualSensorSupport = true
 
     fun setProgramAeProfile(profile: ProgramAeProfile) {
         if (!isOnCameraThread()) {
@@ -7037,7 +7070,7 @@ class RawCameraController(
         val programDue = wantProgram &&
             RawHistogramThrottle.shouldSample(
                 now, program.lastUpdateMs,
-                meteringInterval(PROGRAM_UPDATE_INTERVAL_MS)
+                programMeteringInterval()
             )
         val ettrDue = wantEttr &&
             RawHistogramThrottle.shouldSample(
@@ -7045,15 +7078,26 @@ class RawCameraController(
                 meteringInterval(if (ettr.converged) ETTR_CONVERGED_INTERVAL_MS else ETTR_UPDATE_INTERVAL_MS)
             )
         // Night Sight flow runs on viewfinder frames (~15 Hz), not at the meter's rate.
-        val nightMotionDue = wantProgram && captureExposureMode == CaptureExposureMode.NIGHT &&
-            SystemClock.elapsedRealtimeNanos() - nightMotionSampledNanos >= NightMotionMeter.INTERVAL_NANOS
+        // PROGRAM measures pairs of such frames with a pause between them, to save power.
+        val programMotion = captureExposureMode == CaptureExposureMode.PROGRAM && smartExposureActive() &&
+            programAeProfile.lockMode == ProgramLockMode.NONE
+        val opensPair = programMotion && !motionPairOpen
+        val nightMotionDue = wantProgram && (captureExposureMode == CaptureExposureMode.NIGHT || programMotion) &&
+            SystemClock.elapsedRealtimeNanos() - nightMotionSampledNanos >=
+            (if (opensPair) NightMotionMeter.PROGRAM_PAUSE_NANOS else NightMotionMeter.INTERVAL_NANOS)
         if ((!programDue && !ettrDue && !nightMotionDue) || !meteringInFlight.compareAndSet(false, true)) {
             RawImageOwnership.release(image)
             return
         }
         if (programDue) program.lastUpdateMs = now
         if (ettrDue) ettr.lastUpdateMs = now
-        if (nightMotionDue) nightMotionSampledNanos = SystemClock.elapsedRealtimeNanos()
+        if (nightMotionDue) {
+            nightMotionSampledNanos = SystemClock.elapsedRealtimeNanos()
+            motionPairOpen = opensPair
+        }
+        val noiseDue = programDue && smartExposureActive() && now - programNoiseMs >= PROGRAM_NOISE_INTERVAL_MS
+        if (noiseDue) programNoiseMs = now
+        val subject = if (programDue) programSubject(frameResult, image.width, image.height) else null
         val nightFaces = if (nightMotionDue) nightMotionFaces(frameResult) else emptyList()
         val generation = lifecycleGeneration
         val sampleTimestamp = image.timestamp
@@ -7068,7 +7112,9 @@ class RawCameraController(
                 // Night motion metering: a green grid for preview flow (NightMotionMeter).
                 // The flow itself runs here too, never on the camera thread (it would delay exposure pushes).
                 val motionFlow = if (!nightMotionDue) Double.NaN else sampleSafely("night motion") {
-                    nightMotion.measure(nightMotionGrid(image), nightFocalPx(imageWidth), nightFaces)
+                    val grid = nightMotionGrid(image)
+                    if (opensPair) { nightMotion.open(grid); Double.NaN }
+                    else nightMotion.measure(grid, nightFocalPx(imageWidth), nightFaces)
                 } ?: Double.NaN
                 // Timed from here: the cadence doubling below reacts to the exposure sample only,
                 // so the night flow never slows the exposure loop.
@@ -7079,7 +7125,7 @@ class RawCameraController(
                 val sample = if (!programDue && !ettrDue) null else sampleSafely("metering") {
                     if (ettrDue) RawEttrSampler.sample(image, cameraCharacteristics, frameResult, meteringLevels)
                     else RawEttrSampler.sampleProgram(
-                        image, cameraCharacteristics, meteringMode, frameResult, meteringLevels
+                        image, cameraCharacteristics, meteringMode, frameResult, meteringLevels, subject
                     )
                 }
                     val sampleMs = SystemClock.elapsedRealtime() - sampleStartMs
@@ -7090,7 +7136,16 @@ class RawCameraController(
                         Log.d(LOG_TAG, "Metering sample ${sampleMs}ms ${imageWidth}x${imageHeight} " +
                             (if (ettrDue) "full" else "sparse"))
                     }
-                    if (nightMotionDue) cameraHandler.post {
+                    val noise = if (!noiseDue) null else sampleSafely("noise") {
+                        RawEttrSampler.noise(image, cameraCharacteristics, frameResult, meteringLevels)
+                    }
+                    if (noise != null) cameraHandler.post {
+                        if (generation == lifecycleGeneration) {
+                            programNoise = ExposureQuality.Noise(noise.a, noise.b, baselineIso)
+                            programNoiseGeneration = generation
+                        }
+                    }
+                    if (nightMotionDue && !opensPair) cameraHandler.post {
                         if (generation == lifecycleGeneration && running && !destroyed) {
                             onNightMotionFrame(motionFlow)
                         }
@@ -7191,24 +7246,13 @@ class RawCameraController(
     private fun updateProgramFromSample(sample: EttrRawSample, baselineIso: Int, baselineShutter: Long, frameResult: CaptureResult) {
         if (exposureHoldRequested || !programCustomActive() || ettrCaptureActive()) return
         val c = characteristics ?: return
-        val isoRange = c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) ?: return
-        val shutterRange = c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return
-        // AE runs OFF here, so the HAL never sees CONTROL_AE_EXPOSURE_COMPENSATION: the
-        // user's EV trims this loop's target on top of the profile's own bias.
-        val evStep = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: 0f
-        val activeProfile = effectiveProgramProfile()
-        val profile = if (exposureCompensation != 0 && evStep > 0f)
-            activeProfile.copy(evBias = activeProfile.evBias + exposureCompensation * evStep)
-        else activeProfile
-        val limits = ProgramAeSolver.resolveLimits(
-            profile, isoRange.lower, isoRange.upper, shutterRange.lower, shutterRange.upper,
-            autoSafeShutterNanos = { resolveDynamicShutterLimit(DynamicExposureSettings(enabled = true), shutterRange.upper) },
-            autoSafeStartNanos = { photonCapStartNanos(shutterRange.upper) }
-        ) ?: return
+        val (profile, limits) = programSetup() ?: return
+        programLoopGeneration = lifecycleGeneration
         // The sampled frame's timestamp-matched exposure, as libcamera's
         // AGC measures against the device status of the frame it meters.
+        val flicker = sceneFlickerPeriodNanos(frameResult)
         val step = program.onSample(
-            sample, profile, limits, baselineIso, baselineShutter, sceneFlickerPeriodNanos(frameResult),
+            sample, profile, limits, baselineIso, baselineShutter, flicker,
             lighting = jpegOutputSettings.activeDLighting,
             // Requests stop at the analog max in every mode (PhotonCamera snaps
             // shutter-limited ISO down to clean analog gain); the rest is float digital gain.
@@ -7248,7 +7292,7 @@ class RawCameraController(
             scheduleProgramRampTick()
             return
         }
-        val (changed, settled) = program.tick(1) ?: return
+        val (changed, settled) = program.tick(1, previewFrameNanos() / 1e9) ?: return
         // A seeded or deadbanded pair reports "unchanged" although the repeating
         // request may still run HAL AE or an older pair: push until it carries it.
         val liveIso = program.iso
@@ -7259,6 +7303,9 @@ class RawCameraController(
         if (!settled) scheduleProgramRampTick()
     }
 
+    private fun previewFrameNanos(): Long =
+        (latestPreviewResult?.get(CaptureResult.SENSOR_FRAME_DURATION) ?: 0L).takeIf { it > 0L } ?: 33_333_333L
+
     private fun scheduleProgramRampTick() {
         cancelProgramRampTick()
         val generation = lifecycleGeneration
@@ -7266,8 +7313,7 @@ class RawCameraController(
             programRampCallback = null
             if (generation == lifecycleGeneration) programRampTick()
         }.also {
-            val frameNs = (latestPreviewResult?.get(CaptureResult.SENSOR_FRAME_DURATION) ?: 0L)
-                .takeIf { duration -> duration > 0L } ?: 33_333_333L
+            val frameNs = previewFrameNanos()
             // Round up so there is at most one new request per preview-frame interval.
             cameraHandler.postDelayed(it, (frameNs / 1_000_000L +
                 if (frameNs % 1_000_000L != 0L) 1L else 0L).coerceAtLeast(1L))
@@ -7949,6 +7995,10 @@ class RawCameraController(
         return ManualControlRange(minimum, maximum, shutterPriorityNanos.coerceIn(minimum, maximum), false)
     }
 
+    /** Shutter priority dialled longer than a live preview can run at. */
+    private fun longShutterPriority(): Boolean = captureExposureMode == CaptureExposureMode.SHUTTER_PRIORITY &&
+        (shutterPriorityRange()?.current ?: 0L) > LONG_STILL_PREVIEW_CAP_NS
+
     internal fun setShutterPrioritySpeed(nanos: Long) {
         if (!isOnCameraThread()) {
             cameraHandler.post { setShutterPrioritySpeed(nanos) }
@@ -8254,6 +8304,7 @@ class RawCameraController(
             ManualControl.EXPOSURE_COMPENSATION -> {
                 clearExposureHold()
                 exposureCompensation = value?.toInt() ?: 0
+                program.onUserChange()
             }
         }
         if (focusModeChanged) scopes.refreshPeaking()
@@ -8421,9 +8472,11 @@ class RawCameraController(
                 if (companionTargeted) companionReader?.let { addTarget(it.surface) }
                 setTag(includeRaw)
                 applyCameraControls(this, deviceAeFpsRange = deviceAeRange)
-                if (shortPreviewDuringStill) {
+                // Shutter priority: AE keeps tracking the full pair, only the preview request is shortened.
+                val longPriorityPair = if (longShutterPriority()) sensorPair() else null
+                if (shortPreviewDuringStill || longPriorityPair != null) {
                     // Brightness kept by trading exposure for gain (capped at
-                    // the sensor maximum); only shown while the burst runs.
+                    // the sensor maximum): during a long burst, and for a long shutter-priority dial.
                     val ns = get(CaptureRequest.SENSOR_EXPOSURE_TIME) ?: 0L
                     val iso = get(CaptureRequest.SENSOR_SENSITIVITY)
                     if (ns > LONG_STILL_PREVIEW_CAP_NS) {
@@ -8510,6 +8563,7 @@ class RawCameraController(
                         repeat(rawPeriod - 1) { add(between) }
                     }
                 }
+                flushLongPreviewFrames(currentSession, light)
                 if (requests.size == 1) {
                     currentSession.setRepeatingRequest(requests.single(), callback, cameraHandler)
                 } else {
@@ -8521,9 +8575,9 @@ class RawCameraController(
                 // repeating untouched instead of stopping the stream the
                 // backoff will resume.
                 if (surface != null) {
-                    currentSession.setRepeatingRequest(
-                        previewRequest(includeRaw = false), callback, cameraHandler
-                    )
+                    val request = previewRequest(includeRaw = false)
+                    flushLongPreviewFrames(currentSession, light)
+                    currentSession.setRepeatingRequest(request, callback, cameraHandler)
                 } else if (rawPreviewUnavailable) {
                     currentSession.stopRepeating()
                 }
@@ -8649,6 +8703,12 @@ class RawCameraController(
             private val diagnostics = previewTrace(generation).diagnostics
             private val displayCadence = previewTrace(generation).cadence
             private var resultFpsWarned = false
+            override fun onCaptureStarted(
+                session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long
+            ) {
+                if (!isCurrent(generation) || requestEpoch != rawZslRequestEpoch) return
+                askedExposure(request)?.let { startedExposures.put(timestamp, it) }
+            }
             override fun onCaptureCompleted(
                 session: CameraCaptureSession,
                 request: CaptureRequest,
@@ -8688,6 +8748,10 @@ class RawCameraController(
                 }
                 val iso = LapisRootSession.realIso(characteristics, sensor(CaptureResult.SENSOR_SENSITIVITY)) ?: 0
                 val shutter = sensor(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
+                startedExposuresTrue = askedExposure(request)?.let { (askedIso, askedNanos) ->
+                    iso > 0 && shutter > 0L &&
+                        kotlin.math.abs(kotlin.math.log2(iso.toDouble() * shutter / (askedIso.toDouble() * askedNanos))) < 0.05
+                } ?: false
                 rawViewfinder?.expectFrameInterval(maxOf(shutter, sensor(CaptureResult.SENSOR_FRAME_DURATION) ?: 0L))
                 bguViewfinder?.expectFrameInterval(maxOf(shutter, sensor(CaptureResult.SENSOR_FRAME_DURATION) ?: 0L))
                 result.get(CaptureResult.SENSOR_TIMESTAMP)?.let { ts ->
@@ -8704,7 +8768,7 @@ class RawCameraController(
                     if (mapState != shadingMapLogged) sensor(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP)?.let { map ->
                         shadingMapLogged = mapState
                         LensShadingAuto.logMap("preview", shadingLens.second ?: "?", map, "mode=$captureExposureMode " +
-                            "ae=${mapState.second} iso=$iso ns=$shutter " +
+                            "ae=${mapState.second} shading=${sensor(CaptureResult.SHADING_MODE)} iso=$iso ns=$shutter " +
                             "dynamicBlack=${sensor(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)?.joinToString()}")
                     }
                     // Crop mode: frames from here on are saved as framed now.
@@ -9060,6 +9124,8 @@ class RawCameraController(
                 sensorExposure.iso.toDouble() * sensorExposure.exposureNanos * program.digitalGain
             else -> 0.0
         }
+        DigitalGain.programSensorTotal = if (DigitalGain.programStillTotal > 0.0 && sensorExposure != null)
+            sensorExposure.iso.toDouble() * sensorExposure.exposureNanos else 0.0
         val nightStill = applyDynamicCurve && sensorExposure?.programDriven == true &&
             heldProgramExposure == null && nightModeActive()
         // Night: PROGRAM's digital gain is light the longer night shutter can
@@ -9075,7 +9141,7 @@ class RawCameraController(
         // 12700/3000 x the analog max, double the shutter and halve the gain.
         val photonStill = applyDynamicCurve && !nightStill && heldProgramExposure == null &&
             sensorExposure?.programDriven == true && captureExposureMode == CaptureExposureMode.PROGRAM &&
-            programAeProfile.lockMode == ProgramLockMode.NONE && program.shutterLimited
+            programAeProfile.lockMode == ProgramLockMode.NONE && program.shutterLimited && !program.shutterShortened
         val photonReduced = if (photonStill && sensorExposure != null) {
             val c = characteristics
             val frameMax = c?.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION)?.takeIf { it > 0L } ?: Long.MAX_VALUE
@@ -9709,14 +9775,25 @@ class RawCameraController(
     private fun photonCapStartNanos(sensorMax: Long): Long =
         PhotonExposureRules.photoCaps(photonDynamicFactor()).first.coerceIn(1L, sensorMax)
 
-    /** PhotonCamera getDynamicScalingFactor for the current lens and hand (no digital zoom here). */
+    private val handheldFactor = PhotonExposureRules.FactorHold()
+
+    /**
+     * PhotonCamera getDynamicScalingFactor for the current lens and hand (no digital zoom here).
+     * It limits a live exposure, so it uses the slow shake reading and is held: the raw one spans
+     * ~0.1 s and swung the limit between 1/15 and 1/71 s several times a second.
+     */
     private fun photonDynamicFactor(): Double {
+        val shakiness = motionTracker.steadyShakiness().takeIf { it >= 0f && motionTracker.isRunning() }
+        return handheldFactor.update(selectedCameraId, photonLensFactor(shakiness?.toDouble()))
+    }
+
+    /** [shakiness] null: the lens alone, at PhotonCamera's nominal hand. */
+    private fun photonLensFactor(shakiness: Double?): Double {
         val focalLength = characteristics?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
             ?.firstOrNull() ?: 4.75f
         val sensorWidth = characteristics?.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)?.width ?: 7.1f
         val equivalentFocalLength = (36f / sensorWidth.coerceAtLeast(0.1f)) * focalLength
-        val shakiness = motionTracker.filteredShakiness().takeIf { it >= 0f && motionTracker.isRunning() }
-        return PhotonExposureRules.dynamicFactor(equivalentFocalLength.toDouble(), 1.0, lensHasOis(), shakiness?.toDouble())
+        return PhotonExposureRules.dynamicFactor(equivalentFocalLength.toDouble(), 1.0, lensHasOis(), shakiness)
     }
 
     private fun standardAeMeteringRegions(): Array<MeteringRectangle>? {
@@ -11598,6 +11675,7 @@ class RawCameraController(
             // into "unlock() on a buffer locked with invalid write locks".
             clearPendingMetering()
             meteringResults.clear()
+            startedExposures.clear()
             pairing.clearForTeardown(ignoreReleaseFailures = true)
             if (live == null) {
                 rawReader?.setOnImageAvailableListener(null, null)
@@ -12321,6 +12399,79 @@ class RawCameraController(
     }.build()
 
     /** Built fresh: vivo's provider crashes on stills that copy the preview's statistics and map entries. */
+    /**
+     * Focus lock before the live full-size still (X200 Ultra H lenses): AF trigger START on a viewfinder-shaped request, then
+     * wait for a locked AF state before the still; the still holds that lock (AUTO + IDLE) and
+     * the viewfinder gets a CANCEL afterwards so continuous AF resumes. Without it the still
+     * went out with whatever the continuous scan was doing (lens can be moving at exposure).
+     * Skipped for manual focus, a tap-held point (already locked) or fixed-focus lenses;
+     * any failure or 1.5 s without a lock shoots anyway. Afterwards the viewfinder holds the locked
+     * distance for a few frames ([postStillFocusHold]) instead of hunting from infinity.
+     */
+    private fun lockFocusThen(device: CameraDevice, target: CameraCaptureSession, live: () -> Boolean, then: () -> Unit) {
+        liveStillFocusLocked = false
+        val afModes = characteristics?.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: IntArray(0)
+        val surface = singleShotTarget()
+        // Continuous lenses lock their running scan; AUTO-only lenses run one sweep. A mode the
+        // lens lacks would be coerced to OFF, where START never locks (1.5 s lost per shot).
+        val lockMode = PhotoAutoFocus.idleMode(afModes).takeIf {
+            it == CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE || it == CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO ||
+                it == CaptureRequest.CONTROL_AF_MODE_AUTO || it == CaptureRequest.CONTROL_AF_MODE_MACRO
+        }
+        if (selectedFocusDistanceDiopters != null || afRegion != null || heldAfRegion != null || surface == null ||
+            lockMode == null) { then(); return }
+        val started = SystemClock.elapsedRealtime()
+        var finished = false
+        fun request(trigger: Int) = createSensorRequest(device, CameraDevice.TEMPLATE_PREVIEW).apply {
+            addTarget(surface)
+            applyCameraControls(this)
+            applyPhysical3a(this)
+            set(CaptureRequest.CONTROL_AF_MODE, lockMode)
+            set(CaptureRequest.CONTROL_AF_TRIGGER, trigger)
+        }.build()
+        fun done(locked: Boolean, why: String) {
+            if (finished) return
+            finished = true
+            liveStillFocusLocked = locked
+            Log.i(LOG_TAG, "Live full-size focus lock: $why in ${SystemClock.elapsedRealtime() - started} ms")
+            if (!live()) return
+            // The locked distance, read before the still switches the sensor mode.
+            val distance = latestPreviewResult?.let { r ->
+                physicalCaptureResult(r, activePhysicalCameraId)?.get(CaptureResult.LENS_FOCUS_DISTANCE)
+                    ?: r.get(CaptureResult.LENS_FOCUS_DISTANCE)
+            }?.takeIf { locked && it.isFinite() && manualSensorUsable() }
+            then()
+            liveStillFocusLocked = false
+            // The fresh viewfinder request after the still (photoBusy ends) picks the hold up.
+            postStillFocusHold = distance
+            postStillHoldFrames = POST_STILL_HOLD_FRAMES
+            if (distance == null && locked) cameraHandler.post {
+                // No usable distance: release the lock so continuous AF resumes.
+                runCatching { target.capture(request(CaptureRequest.CONTROL_AF_TRIGGER_CANCEL), null, cameraHandler) }
+            }
+        }
+        val callback = object : CameraCaptureSession.CaptureCallback() {
+            override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) {
+                if (finished || !live()) return
+                when (result.get(CaptureResult.CONTROL_AF_STATE)) {
+                    CameraMetadata.CONTROL_AF_STATE_FOCUSED_LOCKED -> done(true, "locked")
+                    CameraMetadata.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED -> done(true, "locked (not focused)")
+                    else -> if (SystemClock.elapsedRealtime() - started > 1500) done(false, "timed out")
+                        else runCatching { s.capture(request(CaptureRequest.CONTROL_AF_TRIGGER_IDLE), this, cameraHandler) }
+                            .onFailure { done(false, "poll failed: ${it.message}") }
+                }
+            }
+            override fun onCaptureFailed(s: CameraCaptureSession, r: CaptureRequest, failure: CaptureFailure) =
+                done(false, "trigger failed (${failure.reason})")
+        }
+        try {
+            target.capture(request(CaptureRequest.CONTROL_AF_TRIGGER_START), callback, cameraHandler)
+        } catch (failure: Exception) {
+            done(false, "trigger refused: ${failure.message}")
+        }
+        cameraHandler.postDelayed({ done(false, "no result") }, 2000)
+    }
+
     private fun fullSizeStill(
         device: CameraDevice, photo: DeviceLensProfiles.Photo, seed: CaptureRequest.Builder,
         iso: Int, exposureNs: Long, captureId: Int
@@ -12847,7 +12998,7 @@ class RawCameraController(
         /** Exposures a chained still may wait: own + in-flight repeating frames (5x measured). */
         private const val CHAINED_STILL_QUEUE_EXPOSURES = 7L
         /** Preview exposure cap while a long-shutter burst runs. */
-        private const val LONG_STILL_PREVIEW_CAP_NS = 100_000_000L
+        private const val LONG_STILL_PREVIEW_CAP_NS = LongPreviewExposure.CAP_NANOS
         private const val PAIR_TIMEOUT_MS = 5_000L
         private const val FULL_SIZE_PAIR_TIMEOUT_MS = 20_000L
         /** Viewfinder frames that keep the locked lens distance after a live full-size still (~0.7 s at 30 fps). */
@@ -13018,6 +13169,9 @@ class RawCameraController(
         private const val SICK_SAMPLE_LOG_MS = 150L
         /** PROGRAM custom AE tracks RAW mid-tone; cheap samples allow 4 Hz. */
         private const val PROGRAM_UPDATE_INTERVAL_MS = 250L
+        /** While the exposure moves or a change awaits its second reading (whole 50 and 60 Hz lamp periods). */
+        private const val PROGRAM_MOVING_INTERVAL_MS = 100L
+        private const val PROGRAM_NOISE_INTERVAL_MS = 1_000L
         /** Relaxed metering once ETTR has converged; any correction snaps back. */
         private const val ETTR_CONVERGED_INTERVAL_MS = 1000L
         private const val MIN_WB_KELVIN = 2000

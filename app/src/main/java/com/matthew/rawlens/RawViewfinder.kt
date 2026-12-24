@@ -611,6 +611,11 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     private val previewEvWorkspace = AdaptiveDevelopmentExposure.workspace()
     private var lastPreviewEvMs = 0L
     private var previewEvSeeded = false
+    /** log2 of the PROGRAM sensor exposure [previewExposureEv] belongs to; NaN = not PROGRAM-driven. Camera thread only. */
+    private var previewProgramEv = Double.NaN
+    private val flashLog = VfFlashLog()
+    private var flashMean = 0.0
+    private var flashLoggedMs = 0L
     @Volatile private var sampleIntervalMs = VfResolution.RATE_FULL_MS
     /**
      * Floor for [sampleIntervalMs]: 30 fps normally, raised by record mode
@@ -980,6 +985,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         previewExposureEv = 0f
         targetPreviewEv = 0f
         previewEvSeeded = false
+        previewProgramEv = Double.NaN
         smoothColorSeeded = false
         lastSmoothMs = 0L
         lastPairedResult = null
@@ -1346,8 +1352,8 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                 runCatching {
                     RawWhiteBalanceFallback.estimateDetailed(copied.value, rowStride, pixelStride,
                         image.width, image.height, cfaInt, levels, white, RawWhiteBalanceFallback.locusFor(c),
-                        RawWhiteBalanceFallback.exposureEv100(result?.get(CaptureResult.SENSOR_EXPOSURE_TIME),
-                            result?.get(CaptureResult.SENSOR_SENSITIVITY), result?.get(CaptureResult.LENS_APERTURE)))
+                        RawWhiteBalanceFallback.exposureEv100(frameNanos(result),
+                            frameIso(c, result), result?.get(CaptureResult.LENS_APERTURE)))
                 }.getOrNull()
             }
             if (wbFallbackNeutral != null && !wbFallbackLogged) {
@@ -1934,6 +1940,25 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     }
 
     /**
+     * PROGRAM, shutter priority and night show every frame at the exposure a still
+     * would get now ([DigitalGain.viewfinderGainFor]), so a new exposure shows at
+     * once, while the adaptive EV was metered on an older one and followed up to
+     * half a second later: the picture got too bright, then dark again. Move the EV
+     * the opposite way in the same frame; the next reading confirms it.
+     */
+    private fun followProgramExposure() {
+        // Without the digital gain: saves meter the plain RAW and add that gain on top.
+        val total = DigitalGain.programSensorTotal
+        val ev = if (total > 0.0 && DigitalGain.requestedIso == null) kotlin.math.log2(total) else Double.NaN
+        val moved = ev - previewProgramEv
+        previewProgramEv = ev
+        if (!previewEvSeeded || !moved.isFinite() || moved == 0.0) return
+        val shift = (moved * previewExposureStrength).toFloat()
+        targetPreviewEv = (targetPreviewEv - shift).coerceIn(-MAX_PREVIEW_EV, MAX_PREVIEW_EV)
+        previewExposureEv = (previewExposureEv - shift).coerceIn(-MAX_PREVIEW_EV, MAX_PREVIEW_EV)
+    }
+
+    /**
      * 2 Hz adaptive preview-EV refresh: the same percentile statistic the saved
      * JPEG uses, on a coarse grid (≤4096 samples, sub-millisecond). Writes the
      * target only; snapshotRenderState ramps the applied value toward it every
@@ -1942,7 +1967,9 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     private fun updatePreviewExposure(
         plane: () -> ByteBuffer, rowStride: Int, pixelStride: Int, left: Int, top: Int, width: Int, height: Int, step: Int,
         levels: FloatArray, white: Float, now: Long, lens: VfLensSnapshot = VfLensSnapshot.IDENTITY,
-        ev100: Double? = null
+        ev100: Double? = null, channels: IntArray? = null,
+        /** ISO x ns the frame was taken with; 0 = unknown. */
+        frameTotal: Double = 0.0
     ) {
         val strength = previewExposureStrength
         if (!renderJpeg || strength <= 0f) {
@@ -1973,8 +2000,13 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         )
         if (ltmEnabled) updateLtmInputs(buffer, rowStride, pixelStride, left, top, width, height, step, levels, white, channels, now)
         if (!correction.isFinite()) return
-        val applied = (correction * strength).toFloat().coerceIn(-MAX_PREVIEW_EV, MAX_PREVIEW_EV)
-        targetPreviewEv = applied
+        followProgramExposure()
+        // The frame may still carry an older exposure than the one shown: refer the reading to the latter.
+        val behind = if (previewProgramEv.isFinite() && frameTotal > 0.0)
+            kotlin.math.log2(frameTotal) - previewProgramEv else 0.0
+        val applied = ((correction + behind) * strength).toFloat().coerceIn(-MAX_PREVIEW_EV, MAX_PREVIEW_EV)
+        targetPreviewEv = if (!previewEvSeeded) applied
+            else AdaptiveDevelopmentExposure.chaseToward(targetPreviewEv, applied, PREVIEW_EV_DEADBAND)
         if (!previewEvSeeded) {
             // Snap on seed: no startup ramp from 0 on session/mode entry.
             previewEvSeeded = true
@@ -2201,8 +2233,9 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             // color target: pans ramp continuously instead of stepping.
             val dtMs = if (lastSmoothMs == 0L) 0L else (now - lastSmoothMs).coerceIn(0L, 1000L)
             lastSmoothMs = now
+            followProgramExposure()
             if (previewEvSeeded) {
-                previewExposureEv = VfGpuImport.smoothToward(previewExposureEv, targetPreviewEv, dtMs)
+                previewExposureEv = VfGpuImport.smoothToward(previewExposureEv, targetPreviewEv, dtMs, PREVIEW_EV_TAU_MS)
             }
             if (!smoothColorSeeded) {
                 smoothColorSeeded = true
@@ -2255,7 +2288,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         out.rotation = c.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
         out.mirrored = c.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
         expectFrameInterval(maxOf(result?.get(CaptureResult.SENSOR_FRAME_DURATION) ?: 0L,
-            result?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L))
+            frameNanos(result) ?: 0L))
     }
 
     /** Shared camera-thread cost accounting driving the debug overlay and throttle. */
@@ -2864,36 +2897,6 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                         if (onePass) refuseOnePass(onePassKey(frame), "bind=$bindError") else noteGpuFailure("egl-bind=$bindError")
                         return@Runnable
                     }
-                    glUniform1i(gpuBayerLoc, 0)
-                    glUniform2i(gpuQuadBaseLoc, frame.left, frame.top)
-                    glUniform2i(gpuFrameSizeLoc, frame.width, frame.height)
-                    glUniform1i(gpuStepLoc, frame.step)
-                    glUniform4i(gpuChansLoc, frame.channels[0], frame.channels[1], frame.channels[2], frame.channels[3])
-                    val (blackQ, denQ) = VfLevels.toFixedQ6(frame.levels, frame.white)
-                    glUniform4i(gpuBlackQLoc, blackQ[0], blackQ[1], blackQ[2], blackQ[3])
-                    glUniform4i(gpuDenQLoc, denQ[0], denQ[1], denQ[2], denQ[3])
-                    glUniform4fv(gpuGainsLoc, 1, frame.gains, 0)
-                    glUniformMatrix3fv(gpuColorLoc, 1, false, frame.matrix, 0)
-                    glUniformMatrix3fv(gpuCamToAcesLoc, 1, false, frame.camToAces, 0)
-                    glUniform3fv(gpuCameraWhiteLoc, 1, frame.camWhite, 0)
-                    glUniform1i(gpuDisplayP3Loc, if (frame.displayP3) 1 else 0)
-                    photoLutGl.bind(gpuProgram, frame.photoLut)
-                    glUniform1i(gpuJpegLoc, if (frame.jpeg && toneLutGl.bind(gpuProgram, TONE_LUT_UNIT, glEs3)) 1 else 0)
-                    glUniform1i(gpuBasicToneLoc, frame.basicTone)
-                    aces2.bind(gpuProgram, frame.basicTone, frame.toneLook)
-                    android.opengl.GLES20.glUniform2f(gpuCameraToneLoc, frame.shadowLift, frame.highlightRecovery)
-                    glUniform1f(gpuAgxPunchyLoc, frame.agxPunchy)
-                    glUniform1f(gpuAgxContrastLoc, frame.agxContrast)
-                    glUniform1f(gpuAgxSaturationLoc, frame.agxSaturation)
-                    glUniform1f(gpuAgxPurityLoc, frame.agxPurity)
-                    glUniform1f(gpuAgxHueLoc, frame.agxHue)
-                    glUniform1f(gpuAgxShadowEvLoc, frame.agxShadowEv)
-                    glUniform1f(gpuAgxHighlightEvLoc, frame.agxHighlightEv)
-                    glUniform1f(gpuAgxGamutLoc, frame.agxGamut)
-                    glUniform1f(gpuHighlightShoulderLoc, frame.highlightShoulder)
-                    glUniform1f(gpuExposureEvLoc, frame.exposureEv)
-                    bindGpuLens(frame)
-                    bindQuadAttribs(gpuPositionLoc, gpuUvLoc, frame.rotation, frame.mirrored)
                 }
                 if (bayer) drawBayer(frame) else {
                     ltmPrepass(program, jpegLoc, ltmLoc, positionLoc, uvLoc, frame.width, frame.height) {
@@ -3762,6 +3765,10 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         // JpegOutputSettings. No AMaZE detail, denoise or grain: those stay save-only.
         /** Preview-EV refresh cadence: the percentile statistic is stable at 2 Hz. */
         private const val PREVIEW_EV_INTERVAL_MS = 500L
+        /** Slower than the colour smoothing: close to the meter interval, so its readings blend into one ramp. */
+        private const val PREVIEW_EV_TAU_MS = 350f
+        /** Meter noise the shown brightness ignores (same as the BGU viewfinder). */
+        private const val PREVIEW_EV_DEADBAND = 0.05f
         /** Save-path adaptive correction bound (AdaptiveDevelopmentExposure). */
         /** Same range the save path applies, so a night lift is not cut short in the VF. */
         private const val MAX_PREVIEW_EV = AdaptiveDevelopmentExposure.MAX_CORRECTION_EV.toFloat()

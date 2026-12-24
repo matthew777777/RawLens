@@ -2761,7 +2761,7 @@ class MainActivity : Activity() {
     }
 
     private fun doStartEncodedVideo(withAudio: Boolean) {
-        // First use after an install: the GPU programs are still compiling. The tap is kept
+        // First use after an install or of a new setting: the GPU programs are still compiling. The tap is kept
         // and the take starts by itself, instead of freezing the app for those seconds.
         if (RecordPipelinePrewarm.start(applicationContext)) {
             setStatus("PREPARING VIDEO… (ONCE)")

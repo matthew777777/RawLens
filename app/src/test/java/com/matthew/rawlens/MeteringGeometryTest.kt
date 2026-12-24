@@ -68,4 +68,15 @@ class MeteringGeometryTest {
             }
         }
     }
+
+    @Test fun edgeTapKeepsFullBoxInsideCrop() {
+        val crop = SensorActiveArray(0, 0, 4000, 3000)
+        val centre = MeteringGeometry.tap(.5f, .5f, crop, 0, false)
+        for ((x, y) in listOf(0f to 0f, 1f to 1f, 0f to 1f, 1f to .5f)) {
+            val r = MeteringGeometry.tap(x, y, crop, 0, false)
+            assertEquals(centre.right - centre.left, r.right - r.left)
+            assertEquals(centre.bottom - centre.top, r.bottom - r.top)
+            assertTrue(r.left >= 0 && r.top >= 0 && r.right <= 4000 && r.bottom <= 3000)
+        }
+    }
 }

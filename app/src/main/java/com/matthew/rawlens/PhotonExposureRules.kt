@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.matthew.rawlens
 
+import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
@@ -47,6 +48,21 @@ internal object PhotonExposureRules {
         val f = (focal * stability).coerceIn(0.2, 2.5)
         return 2.0.pow((ln(f) / ln(2.0) * 4).roundToInt() / 4.0)
     }
+
+    /**
+     * Keeps the live handheld factor still: it follows only a change of [HOLD_EV] or more, so a hand
+     * near a step does not move the shutter limit back and forth. Another [lens] starts afresh.
+     */
+    class FactorHold {
+        private var lens: Any? = null
+        private var held = Double.NaN
+        fun update(lens: Any?, factor: Double): Double {
+            if (held.isNaN() || lens != this.lens || abs(ln(factor / held) / ln(2.0)) >= HOLD_EV - 1e-6) held = factor
+            this.lens = lens
+            return held
+        }
+    }
+    private const val HOLD_EV = 0.5
 
     /** Photo handheld (start, end) caps for [factor]. */
     fun photoCaps(factor: Double): Pair<Long, Long> {

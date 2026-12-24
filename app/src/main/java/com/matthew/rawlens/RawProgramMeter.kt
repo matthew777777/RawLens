@@ -36,6 +36,21 @@ internal object RawProgramMeter {
     }
 
     /**
+     * [brightness] with the tapped point or tracked face: spot metering follows it,
+     * the wider modes give it half the say (in EV) so the scene still counts.
+     */
+    fun meteredBrightness(sample: EttrRawSample, metering: ProgramMetering): Float {
+        val scene = brightness(sample, metering)
+        val subject = sample.subjectGreen
+        if (metering == ProgramMetering.HIGHLIGHT_WEIGHTED || !subject.isFinite()) return scene
+        if (metering == ProgramMetering.SPOT || !scene.isFinite()) return subject
+        return kotlin.math.sqrt(maxOf(scene, MIN_LEVEL) * maxOf(subject, MIN_LEVEL))
+    }
+
+    /** Darkest level a blend takes at face value (one step of the 256-bin meter is 0.004). */
+    private const val MIN_LEVEL = 0.001f
+
+    /**
      * Brightness-squared votes times sample area: sum(n*x^3)/sum(n*x^2).
      * Evaluate all CFA colours separately and keep the largest: saturated red/blue
      * must not disappear in pooled green. Full-frame bins ignore tap/spot crops.

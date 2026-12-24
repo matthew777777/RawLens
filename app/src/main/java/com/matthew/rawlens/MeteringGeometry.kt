@@ -40,14 +40,20 @@ internal object MeteringGeometry {
 
     fun tap(x: Float, y: Float, crop: SensorActiveArray, rotation: Int, mirrored: Boolean): FaceRegion {
         val point = RawPreviewGeometry.sensorPoint(x.coerceIn(0f, 1f), y.coerceIn(0f, 1f), rotation, mirrored)
-        val cx = crop.left + (point.first * crop.width).toInt()
-        val cy = crop.top + (point.second * crop.height).toInt()
-        val hw = (crop.width * 0.05f).toInt().coerceAtLeast(1)
-        val hh = (crop.height * 0.05f).toInt().coerceAtLeast(1)
-        return FaceRegion(
-            (cx - hw).coerceIn(crop.left, crop.right - 1),
-            (cy - hh).coerceIn(crop.top, crop.bottom - 1),
-            (cx + hw).coerceIn(crop.left + 1, crop.right),
-            (cy + hh).coerceIn(crop.top + 1, crop.bottom))
+            .let { (u, v) -> VfLensWarp.toSource(u, v) }
+        return box(point.first, point.second, crop)
+    }
+
+    /** Tap box (10 % of [crop] per side) around normalized ([u], [v]) in [crop], kept inside it. */
+    fun box(u: Float, v: Float, crop: SensorActiveArray): FaceRegion {
+        val cx = crop.left + (u.coerceIn(0f, 1f) * crop.width).toInt()
+        val cy = crop.top + (v.coerceIn(0f, 1f) * crop.height).toInt()
+        val hw = (crop.width * 0.05f).toInt().coerceIn(1, maxOf(1, crop.width / 2))
+        val hh = (crop.height * 0.05f).toInt().coerceIn(1, maxOf(1, crop.height / 2))
+        // Slide the box inside the crop instead of clipping it: an edge tap keeps the full
+        // box (a quarter-size corner box is below what some HALs meter on).
+        val left = (cx - hw).coerceIn(crop.left, maxOf(crop.left, crop.right - 2 * hw))
+        val top = (cy - hh).coerceIn(crop.top, maxOf(crop.top, crop.bottom - 2 * hh))
+        return FaceRegion(left, top, minOf(left + 2 * hw, crop.right), minOf(top + 2 * hh, crop.bottom))
     }
 }

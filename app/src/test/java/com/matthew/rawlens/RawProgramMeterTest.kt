@@ -149,4 +149,13 @@ class RawProgramMeterTest {
 
 
 
+
+    @Test fun aTappedPointOrFaceTakesPart() {
+        fun meter(metering: ProgramMetering, subject: Float) = RawProgramMeter.meteredBrightness(
+            EttrRawSample(EttrChannelLevels(0.5f, 0.5f, 0.5f, 0.5f), Array(4) { IntArray(256) }, IntArray(4), IntArray(4),
+                centerWeightedGreen = 0.16f, spotGreen = 0.16f, subjectGreen = subject), metering)
+        assertEquals(0.04f, meter(ProgramMetering.SPOT, 0.04f), 1e-6f)
+        assertEquals(0.08f, meter(ProgramMetering.CENTER_WEIGHTED, 0.04f), 1e-6f)
+        assertEquals(0.16f, meter(ProgramMetering.CENTER_WEIGHTED, Float.NaN), 1e-6f)
+    }
 }

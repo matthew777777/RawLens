@@ -32,6 +32,9 @@ object DigitalGain {
      */
     @Volatile var programStillTotal: Double = 0.0
 
+    /** Sensor part (ISO x ns) of [programStillTotal]: what the adaptive develop EV is metered on. */
+    @Volatile var programSensorTotal: Double = 0.0
+
     /** rawr residual clamp (kMinResidualEv / kMaxResidualEv). */
     private const val MIN_RESIDUAL = 0.25f
     private const val MAX_RESIDUAL = 16f

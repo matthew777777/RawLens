@@ -57,6 +57,9 @@ internal class NightMotionMeter {
     @Volatile var lastGyroRad = 0.0
         private set
 
+    /** Metering thread: [grid] opens a new pair (PROGRAM measures pairs with pauses between them). */
+    fun open(grid: Grid?) { last = grid }
+
     /**
      * Metering thread: flow of [grid] against the previous grid (rad/s), NaN when
      * there is no pair (first frame, packed RAW, stalled preview).
@@ -130,6 +133,8 @@ internal class NightMotionMeter {
         const val HISTORY_PAIRS = 10
         /** Viewfinder flow cadence (the metering thread samples a frame this often in NIGHT). */
         const val INTERVAL_NANOS = 66_000_000L
+        /** PROGRAM: pause between two pairs; the history then spans about the last 3 s. */
+        const val PROGRAM_PAUSE_NANOS = 200_000_000L
         /** Pairs further apart than this (stalled preview) are not compared. */
         const val MAX_PAIR_NANOS = 1_000_000_000L
         /** History older than this at the press is ignored (preview stopped). */

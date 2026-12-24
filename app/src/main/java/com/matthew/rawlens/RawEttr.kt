@@ -195,7 +195,10 @@ class EttrRawSample(
      */
     val frameBins: Array<IntArray>? = null,
     /** Magic Lantern quad projections for ETTR (null on PROGRAM-only samples). */
-    val quads: EttrQuadStats? = null
+    val quads: EttrQuadStats? = null,
+    /** Pooled-green mean and histograms of the tapped point or tracked face; NaN / null without one. */
+    val subjectGreen: Float = Float.NaN,
+    val subjectBins: Array<IntArray>? = null
 )
 
 /**
@@ -222,6 +225,8 @@ object RawEttrSampler {
      * the AGC histogram constraints (top 2 % inter-quantile mean, ~330 samples).
      */
     internal const val GUARD_PIXELS = 16_384
+    /** Scan density of the tapped point / tracked face. */
+    private const val SUBJECT_PIXELS = 4_096
 
     fun sample(
         image: Image, characteristics: CameraCharacteristics, result: CaptureResult? = null,
@@ -327,18 +332,62 @@ object RawEttrSampler {
         characteristics: CameraCharacteristics,
         metering: ProgramMetering,
         result: CaptureResult? = null,
-        overrides: DngMetadataOverrides = DngMetadataOverrides()
+        overrides: DngMetadataOverrides = DngMetadataOverrides(),
+        /** Tapped point or tracked face in image pixels (left, top, right, bottom), if any. */
+        subject: IntArray? = null
     ): EttrRawSample? {
         val region = meteringScanRegion(image.width, image.height, metering)
         val sample = sampleGrid(image, characteristics, TARGET_BLOCKS_PROGRAM * 4, region, result, overrides)
             ?: return null
-        if (metering == ProgramMetering.AVERAGE || metering == ProgramMetering.HIGHLIGHT_WEIGHTED) return sample
+        val point = if (subject == null || metering == ProgramMetering.HIGHLIGHT_WEIGHTED) null
+            else sampleGrid(image, characteristics, SUBJECT_PIXELS, subject, result, overrides)
+        val pointGreen = point?.let(RawProgramMeter::meanBrightness) ?: Float.NaN
+        if (metering == ProgramMetering.AVERAGE || metering == ProgramMetering.HIGHLIGHT_WEIGHTED) {
+            return if (point == null) sample else EttrRawSample(
+                sample.levels, sample.bins, sample.saturated, sample.totals,
+                sample.centerWeightedGreen, sample.spotGreen,
+                subjectGreen = pointGreen, subjectBins = point.bins
+            )
+        }
         val frame = sampleGrid(image, characteristics, GUARD_PIXELS, fullFrame(image.width, image.height), result, overrides)
         return EttrRawSample(
             sample.levels, sample.bins, sample.saturated, sample.totals,
             sample.centerWeightedGreen, sample.spotGreen,
-            frame?.levels?.hottest ?: Float.NaN, frame?.bins
+            frame?.levels?.hottest ?: Float.NaN, frame?.bins,
+            subjectGreen = pointGreen, subjectBins = point?.bins
         )
+    }
+
+    /** Our own noise fit of one live RAW frame (never the HAL's profile); null when it cannot say. */
+    internal fun noise(
+        image: Image, characteristics: CameraCharacteristics, result: CaptureResult?, overrides: DngMetadataOverrides
+    ): RawNoiseEstimate? {
+        val plane = image.planes.singleOrNull() ?: return null
+        val (black, white) = calibratedLevels(characteristics, result, overrides) ?: return null
+        val buffer = plane.buffer.duplicate().order(ByteOrder.nativeOrder())
+        val rowStride = plane.rowStride
+        val pixelStride = plane.pixelStride
+        // One cached row per line of the 4x4 patches the fit reads.
+        val packed = if (pixelStride < 2) {
+            val format = PackedRawFormat.ofInt(image.format) ?: return null
+            try {
+                Array(4) {
+                    RawPackedUnpacker.PackedSampleReader(buffer, image.width, image.height, rowStride, 0, format)
+                }
+            } catch (_: IllegalArgumentException) {
+                return null
+            }
+        } else null
+        if (packed == null && (image.height - 1L) * rowStride + (image.width - 1L) * pixelStride + 2 > buffer.limit())
+            return null
+        val samples = RawSceneNoise.sampleCodes(
+            image.width, image.height, DoubleArray(4) { black[it].toDouble() }, white.toInt()
+        ) { x, y ->
+            packed?.get(y and 3)?.codeAt(x, y) ?: (buffer.getShort(y * rowStride + x * pixelStride).toInt() and 0xffff)
+        } ?: return null
+        // A bright frame cannot show its read noise; the sensor's integer steps are the floor.
+        val range = (white - black.min()).toDouble()
+        return RawSceneNoise.fit(listOf(samples), quantFloor = 1.0 / (12.0 * range * range))
     }
 
     /**

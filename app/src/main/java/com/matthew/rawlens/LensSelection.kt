@@ -129,7 +129,10 @@ internal fun MainActivity.pickDeviceLensProfile(onApplied: () -> Unit) {
             .setMessage(profile.description + "\n\nLenses: " +
                 profile.lenses.joinToString(", ") { it.name } +
                 "\n\nReplaces the lens list, names, RAW size/format, vendor keys and fixed levels " +
-                "of these lenses. Other settings stay.")
+                "of these lenses." +
+                (if (profile.lenses.any { it.program != null })
+                    " Sets their P mode exposure where you have not changed it." else "") +
+                " Other settings stay.")
             .setPositiveButton("Load") { _, _ ->
                 DeviceLensProfiles.apply(this, profile)
                 controller.reloadLenses()

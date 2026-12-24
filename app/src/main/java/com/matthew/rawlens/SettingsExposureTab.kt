@@ -518,7 +518,10 @@ internal fun MainActivity.showExposureSettings(p: SettingsPage) {
         })
         markActive(exposureTab)
         polish()
-        p.kit.collapseSection("ETTR", "ETTR", "Expose to the right: headroom and limits")
-        p.kit.collapseSection("RAW HDR", "RAW HDR", "Two-exposure RAW HDR")
-        p.kit.collapseSection("Exposure brackets", "Exposure brackets", "Bracket spacing and merge")
+        // Program AE and focus stay on the page; white balance trims and the HDR /
+        // ETTR exposure modes each get one sub-page instead of four.
+        p.kit.collapseSections("White balance", "Manual tint, auto WB warmth and tint, learned WB",
+            "Manual exposure", "Auto white balance taste")
+        p.kit.collapseSections("HDR & ETTR", "Expose to the right, two-exposure RAW HDR, brackets",
+            "ETTR", "RAW HDR", "Exposure brackets")
 }
