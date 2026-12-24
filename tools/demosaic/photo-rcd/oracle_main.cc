@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// New host adapter, RawLens/Codex, 2026-11-01.
+// New host adapter, RawLens, 2026-11-01.
 #include "oracle_shim.h"
 static int number(const char* s) {
     size_t end=0; auto n=std::stoll(s,&end);

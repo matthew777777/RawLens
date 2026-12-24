@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Requirements-derived RAW16 cell packing, RawLens/Codex 2026-11-01.
+// Requirements-derived RAW16 cell packing, RawLens 2026-11-01.
 // No reconstruction equations or historical backend dependency.
 #version 450
 layout(local_size_x=8,local_size_y=8) in;

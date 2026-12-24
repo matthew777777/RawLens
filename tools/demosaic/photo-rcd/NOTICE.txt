@@ -9,8 +9,8 @@ https://github.com/LuisSR/RCD-Demosaicing
 Border interpolation: RawTherapee rtengine/demosaic_algos.cc,
 Copyright (c) 2004-2010 Gabor Horvath, GPL-3.0-or-later.
 
-New Vulkan layout, scheduling and Android/host integration written for RawLens
-by Codex, 2026-11-01, GPL-3.0-or-later. No warranty. See the accompanying GPL.
+New Vulkan layout, scheduling and Android/host integration written for RawLens,
+2026-11-01, GPL-3.0-or-later. No warranty. See the accompanying GPL.
 This is an attributed public-source port, not a strict clean-room certification
 or legal clearance. Historical distribution questions remain separate.
 

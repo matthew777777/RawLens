@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Host-only RAW cell-pack validation adapter, derived from our baseline runner,
-// RawLens/Codex, 2026-11-01.
+// RawLens, 2026-11-01.
 #include <algorithm>
 #include <array>
 #include <cmath>

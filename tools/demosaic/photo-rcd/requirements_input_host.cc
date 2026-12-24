@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Host-only requirements input→public RCD baseline runner, RawLens/Codex,
+// Host-only requirements input→public RCD baseline runner, RawLens,
 // 2026-11-01.
 #include <algorithm>
 #include <array>

@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Diagnostic detail-loss estimates for independently specified CFA-cell reduction.
 
-GPL-3.0-or-later. RawLens/Codex 2026-11-01. Not a quality acceptance gate.
+GPL-3.0-or-later. RawLens 2026-11-01. Not a quality acceptance gate.
 """
 import argparse
 from array import array

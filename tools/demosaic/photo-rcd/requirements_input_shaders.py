@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Requirements-derived integer input adapter around the pinned public baseline.
 
-GPL-3.0-or-later; RawLens/Codex 2026-11-01. Reconstruction remains baseline.comp.
+GPL-3.0-or-later; RawLens 2026-11-01. Reconstruction remains baseline.comp.
 """
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
