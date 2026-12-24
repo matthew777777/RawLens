@@ -141,9 +141,11 @@ class RawGpuRouteProbeDeviceTest {
                 else -> "WRONG ${got.indices.count { got[it] != want[it] }}/$samples"
             }
             while (GL.glGetError() != 0) Unit
-            val viaBuffer = if (VfEglImport.bindRawBuffer(buffer, stride.toLong() * h)) run(BUFFER_CS, words, gap, w, 0) else null
+            // ANGLE crashes in the dispatch.
+            val angle = GL.glGetString(GL.GL_RENDERER).contains("ANGLE")
+            val viaBuffer = if (!angle && VfEglImport.bindRawBuffer(buffer, stride.toLong() * h)) run(BUFFER_CS, words, gap, w, 0) else null
             var viaTexture: IntArray? = null
-            if (format == ImageFormat.RAW_SENSOR) {
+            if (format == ImageFormat.RAW_SENSOR && VfGpuImport.rawTextureSafe(GL.glGetString(GL.GL_RENDERER))) {
                 val egl = runCatching { VfEglImport.createEGLImage(buffer) }.getOrDefault(0L)
                 if (egl != 0L) {
                     val t = IntArray(1).also { GL.glGenTextures(1, it, 0) }
