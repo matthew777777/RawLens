@@ -9,6 +9,7 @@
 #include <limits>
 #include <numeric>
 
+#include "lkrl_api.h"
 #include "lkrl_image.h"
 #include "srp_dng.h"
 
@@ -334,6 +335,118 @@ static inline double tap(const double* a, size_t o, int w, double ax, double ay)
   return (a[o] * (1 - ax) + a[o + 1] * ax) * (1 - ay) + (a[o + w] * (1 - ax) + a[o + w + 1] * ax) * ay;
 }
 
+// Vector form of the LK inner loops (2026-12-22): the alignment was 63 % of the phone's CPU time in a 1x v2 merge (41 s summed over
+// threads), one sample at a time in double. Here four samples at a time in float, one 4-vector load per bilinear tap with all three
+// components in it; sums go to double once per row. LKRL_LK_VEC=0 = the double loops.
+typedef float f4 __attribute__((ext_vector_type(4)));
+typedef int i4 __attribute__((ext_vector_type(4)));
+static bool LkVec() {
+  static const bool on = !(std::getenv("LKRL_LK_VEC") && std::getenv("LKRL_LK_VEC")[0] == '0');
+  return on && HasTileSolverHook();   // v2 merges; Lite keeps its own results
+}
+static inline f4 ld4(const float* p) { f4 v; std::memcpy(&v, p, 16); return v; }
+// Columns [*j0, *j1) of a row whose warped position has all four taps inside: an interval, both coordinates are linear in j.
+static void LkRowRange(double p0, double bx, double p3, double by, int W, int H, int* j0, int* j1) {
+  auto in = [&](int j) {
+    const double x = p0 * (j + 0.5) + bx, y = p3 * (j + 0.5) + by;
+    return x >= 0 && y >= 0 && x < W - 1.001 && y < H - 1.001;   // margin: the vector loop's positions are float
+  };
+  int a = 0, b = W;
+  while (a < b && !in(a)) ++a;
+  while (b > a && !in(b - 1)) --b;
+  *j0 = a; *j1 = b;
+}
+// (r, gx, gy) at four warped positions, as three vectors
+static inline void LkTaps(const float* a, int W, f4 fx, f4 fy, f4* r, f4* gx, f4* gy) {
+  const i4 x0 = __builtin_convertvector(fx, i4), y0 = __builtin_convertvector(fy, i4);
+  const f4 ax = fx - __builtin_convertvector(x0, f4), ay = fy - __builtin_convertvector(y0, f4);
+  f4 t[4];
+  for (int l = 0; l < 4; ++l) {
+    const float* p = a + 4 * (size_t(y0[l]) * size_t(W) + size_t(x0[l]));
+    const float* q = p + 4 * size_t(W);
+    const f4 u = ld4(p), v = ld4(q);
+    const f4 top = u + (ld4(p + 4) - u) * ax[l], bot = v + (ld4(q + 4) - v) * ax[l];
+    t[l] = top + (bot - top) * ay[l];
+  }
+  const f4 a0 = __builtin_shufflevector(t[0], t[1], 0, 4, 1, 5), a1 = __builtin_shufflevector(t[2], t[3], 0, 4, 1, 5);
+  const f4 b0 = __builtin_shufflevector(t[0], t[1], 2, 6, 3, 7), b1 = __builtin_shufflevector(t[2], t[3], 2, 6, 3, 7);
+  *r = __builtin_shufflevector(a0, a1, 0, 1, 4, 5); *gx = __builtin_shufflevector(a0, a1, 2, 3, 6, 7);
+  *gy = __builtin_shufflevector(b0, b1, 0, 1, 4, 5);
+}
+static inline double hsum(f4 v) { return double(v[0]) + double(v[1]) + double(v[2]) + double(v[3]); }
+// One row of LkAffineT's normal equations: s = xx[3], xy[3], yy[3], ex[2], ey[2]. rabs: every rcol-th |e| of the row (null = none).
+static void LkRowSums(const float* a, const float* mrow, int W, int H, const std::array<double, 6>& p, double bx, double by, double ic2,
+                      int rcol, std::vector<float>* rabs, double s[13]) {
+  int j0, j1;
+  LkRowRange(p[0], bx, p[3], by, W, H, &j0, &j1);
+  f4 A[13] = {};
+  const f4 px = float(p[0]), py = float(p[3]), cx = float(bx), cy = float(by), c2 = float(ic2);
+  int next = 0;
+  for (int j = j0; j < j1; j += 4) {
+    const int n = std::min(4, j1 - j);
+    f4 ux = f4{0.5f, 1.5f, 2.5f, 3.5f} + float(j), mv;
+    if (n == 4) mv = ld4(mrow + j);
+    else { mv = 0.0f; for (int l = 0; l < 4; ++l) { if (l < n) mv[l] = mrow[j + l]; else ux[l] = float(j) + 0.5f; } }   // spare lanes: a valid place, masked below
+    f4 r, sx, sy;
+    LkTaps(a, W, px * ux + cx, py * ux + cy, &r, &sx, &sy);
+    f4 e = mv - r;
+    const f4 chk = e + sx + sy;
+    i4 ok = chk == chk;   // NaN = masked (HDR bracket: clipped in either image)
+    for (int l = n; l < 4; ++l) ok[l] = 0;
+    if (rabs) for (int l = 0; l < n; ++l) if (ok[l] && --next <= 0) { rabs->push_back(std::fabs(e[l])); next = rcol; }
+    const f4 rw = (f4)((i4)(1.0f / (1.0f + e * e * c2)) & ok);
+    e = (f4)((i4)e & ok); sx = (f4)((i4)sx & ok); sy = (f4)((i4)sy & ok);
+    const f4 wx = rw * sx, wy = rw * sy, u2 = ux * ux;
+    const f4 q[5] = {wx * sx, wx * sy, wy * sy, wx * e, wy * e};
+    for (int t = 0; t < 3; ++t) { A[3 * t] += q[t]; A[3 * t + 1] += q[t] * ux; A[3 * t + 2] += q[t] * u2; }
+    A[9] += q[3]; A[10] += q[3] * ux; A[11] += q[4]; A[12] += q[4] * ux;
+  }
+  for (int t = 0; t < 13; ++t) s[t] = hsum(A[t]);
+}
+
+// gauss1 + zoomHalf in float (the moving image's next level)
+static std::vector<float> HalfF(const std::vector<float>& a, int h, int w, int* oh, int* ow) {
+  float k[9], s = 0;
+  for (int i = -4; i <= 4; ++i) s += (k[i + 4] = float(std::exp(-0.5 * i * i)));
+  for (float& v : k) v /= s;
+  auto refl = [](int i, int n) { while (i < 0 || i >= n) i = i < 0 ? -i - 1 : 2 * n - 1 - i; return i; };
+  std::vector<float> t(a.size()), o(a.size()), pad(size_t(w) + 8);
+  for (int i = 0; i < h; ++i) {
+    const float* r = a.data() + size_t(i) * w;
+    std::copy(r, r + w, pad.begin() + 4);
+    for (int d = 1; d <= 4; ++d) { pad[size_t(4 - d)] = r[refl(-d, w)]; pad[size_t(w + 3 + d)] = r[refl(w - 1 + d, w)]; }
+    const float* __restrict p = pad.data();
+    float* __restrict q = t.data() + size_t(i) * w;
+    for (int j = 0; j < w; ++j)
+      q[j] = k[4] * p[j + 4] + k[3] * (p[j + 3] + p[j + 5]) + k[2] * (p[j + 2] + p[j + 6]) + k[1] * (p[j + 1] + p[j + 7]) + k[0] * (p[j] + p[j + 8]);
+  }
+  for (int i = 0; i < h; ++i) {
+    const float* r[9];
+    for (int d = -4; d <= 4; ++d) r[d + 4] = t.data() + size_t(refl(i + d, h)) * w;
+    float* __restrict q = o.data() + size_t(i) * w;
+    for (int j = 0; j < w; ++j)
+      q[j] = k[4] * r[4][j] + k[3] * (r[3][j] + r[5][j]) + k[2] * (r[2][j] + r[6][j]) + k[1] * (r[1][j] + r[7][j]) + k[0] * (r[0][j] + r[8][j]);
+  }
+  const int H = int(std::lround(h * 0.5)), W = int(std::lround(w * 0.5));
+  std::vector<float> z(size_t(H) * W);
+  const double sy = H > 1 ? double(h - 1) / (H - 1) : 0, sx = W > 1 ? double(w - 1) / (W - 1) : 0;
+  std::vector<int> x0(static_cast<size_t>(W)), x1(static_cast<size_t>(W));
+  std::vector<float> fx(static_cast<size_t>(W));
+  for (int j = 0; j < W; ++j) { const double x = j * sx; x0[size_t(j)] = std::min(int(x), w - 1); x1[size_t(j)] = std::min(x0[size_t(j)] + 1, w - 1); fx[size_t(j)] = float(x - x0[size_t(j)]); }
+  for (int i = 0; i < H; ++i) {
+    const double y = i * sy;
+    const int y0 = std::min(int(y), h - 1), y1 = std::min(y0 + 1, h - 1);
+    const float fy = float(y - y0), *a0 = o.data() + size_t(y0) * w, *a1 = o.data() + size_t(y1) * w;
+    for (int j = 0; j < W; ++j) {
+      const int c = x0[size_t(j)], d = x1[size_t(j)];
+      const float f = fx[size_t(j)];
+      z[size_t(i) * W + j] = (a0[c] * (1 - f) + a0[d] * f) * (1 - fy) + (a1[c] * (1 - f) + a1[d] * f) * fy;
+    }
+  }
+  *oh = H; *ow = W;
+  return z;
+}
+
 LkRef LkPrepare(const float* ref, int h, int w, int levels) {
   LkRef R;
   R.r.resize(size_t(levels));
@@ -362,6 +475,15 @@ LkRef LkPrepare(const float* ref, int h, int w, int levels) {
       }
   }
   R.rgg.resize(R.r.size());
+  R.rgf.resize(R.r.size());
+  for (size_t l = 0; LkVec() && l < R.r.size(); ++l) {
+    const size_t n = R.r[l].size();
+    R.rgf[l].resize(4 * n);
+    for (size_t q = 0; q < n; ++q) {
+      float* o = &R.rgf[l][4 * q];
+      o[0] = float(R.r[l][q]); o[1] = float(R.gx[l][q]); o[2] = float(R.gy[l][q]); o[3] = 0.0f;
+    }
+  }
   for (size_t l = 0; l < R.r.size(); ++l) {
     const size_t n = R.r[l].size();
     R.rgg[l].resize(3 * n);
@@ -388,6 +510,53 @@ LkFitComparison LkCompareFits(const LkRef& ref, const float* mov,
     const int ix = int(x), iy = int(y);
     return tap(r, size_t(iy) * w + ix, w, x - ix, y - iy);
   };
+  if (!ref.rgf.empty() && !ref.rgf[0].empty()) {   // vector form: same samples, medians over every st-th of them (~2k), rows thinned on large patches
+    const float* a = ref.rgf[0].data();
+    const int rst = std::max(1, h / 80), st = std::max(1, int(size_t(h) * w / size_t(rst) / 2048));
+    std::vector<float> vs, vc;
+    vs.reserve(size_t(h) * w / st + 8); vc.reserve(size_t(h) * w / st + 8);
+    int next = 0;
+    for (int i = 0; i < h; i += rst) {
+      const double uy = i + 0.5, sbx = seed[1] * uy + seed[2] - 0.5, sby = seed[4] * uy + seed[5] - 0.5,
+                   cbx = candidate[1] * uy + candidate[2] - 0.5, cby = candidate[4] * uy + candidate[5] - 0.5;
+      int j0, j1, c0, c1;
+      LkRowRange(seed[0], sbx, seed[3], sby, w, h, &j0, &j1);
+      LkRowRange(candidate[0], cbx, candidate[3], cby, w, h, &c0, &c1);
+      const float* mrow = mov + size_t(i) * w;
+      f4 S = 0.0f, C = 0.0f;
+      for (int j = j0; j < j1; j += 4) {
+        const int n = std::min(4, j1 - j);
+        f4 ux = f4{0.5f, 1.5f, 2.5f, 3.5f} + float(j), mv = 0.0f, r, g1, g2;
+        i4 inS = 0, inC = 0;
+        for (int l = 0; l < n; ++l) { mv[l] = mrow[j + l]; inS[l] = -1; inC[l] = j + l >= c0 && j + l < c1 ? -1 : 0; }
+        f4 us = ux, uc = ux;
+        for (int l = 0; l < 4; ++l) { if (!inS[l]) us[l] = float(j) + 0.5f; if (!inC[l]) uc[l] = float(c0) + 0.5f; }
+        LkTaps(a, w, float(seed[0]) * us + float(sbx), float(seed[3]) * us + float(sby), &r, &g1, &g2);
+        f4 es4 = r - mv;
+        inS &= es4 == es4;
+        f4 ec4 = 0.0f;
+        if (c1 > c0) { LkTaps(a, w, float(candidate[0]) * uc + float(cbx), float(candidate[3]) * uc + float(cby), &r, &g1, &g2); ec4 = r - mv; }
+        inC &= inS & (ec4 == ec4);
+        const i4 absm = 0x7fffffff;
+        es4 = (f4)((i4)es4 & absm & inC); ec4 = (f4)((i4)ec4 & absm & inC);
+        S += es4; C += ec4;
+        for (int l = 0; l < n; ++l) {
+          fit.seed_samples += inS[l] != 0;
+          if (!inC[l]) continue;
+          ++fit.common_samples;
+          if (--next <= 0) { vs.push_back(es4[l]); vc.push_back(ec4[l]); next = st; }
+        }
+      }
+      fit.seed_error += hsum(S); fit.candidate_error += hsum(C);
+    }
+    if (fit.common_samples) {
+      fit.seed_error /= fit.common_samples;
+      fit.candidate_error /= fit.common_samples;
+      auto med = [](std::vector<float>& v) { auto m = v.begin() + v.size() / 2; std::nth_element(v.begin(), m, v.end()); return double(*m); };
+      fit.seed_median = med(vs); fit.candidate_median = med(vc);
+    }
+    return fit;
+  }
   std::vector<float> es, ec;
   es.reserve(size_t(h) * w); ec.reserve(size_t(h) * w);
   for (int i = 0; i < h; ++i)
@@ -475,11 +644,18 @@ std::array<double, 6> LkAffineT(const LkRef& ref, const float* mov, int iters,
   std::array<double, 6> p{1, 0, 0, 0, 1, 0};
   if (p0) p = *p0;
   std::vector<Img> M(static_cast<size_t>(levels));
+  const bool vec = !ref.rgf.empty() && !ref.rgf[0].empty();
+  std::vector<std::vector<float>> MF(static_cast<size_t>(vec ? levels : 0));
+  if (vec) {
+    MF[0].assign(mov, mov + size_t(ref.hs[0]) * ref.ws[0]);
+    for (int l = 1, nh, nw; l < levels; ++l) MF[size_t(l)] = HalfF(MF[size_t(l - 1)], ref.hs[size_t(l - 1)], ref.ws[size_t(l - 1)], &nh, &nw);
+  } else {
   M[0].assign(mov, mov + size_t(ref.hs[0]) * ref.ws[0]);
   for (int l = 1; l < levels; ++l) {
     int nh, nw;
     M[size_t(l)] = zoomHalf(gauss1(M[size_t(l - 1)], ref.hs[size_t(l - 1)], ref.ws[size_t(l - 1)]), ref.hs[size_t(l - 1)],
                             ref.ws[size_t(l - 1)], &nh, &nw);
+  }
   }
   p[2] /= std::pow(2.0, levels - 1);
   p[5] /= std::pow(2.0, levels - 1);
@@ -499,10 +675,13 @@ std::array<double, 6> LkAffineT(const LkRef& ref, const float* mov, int iters,
   for (int lv = levels - 1; lv >= 0; --lv) {
     const int H = ref.hs[size_t(lv)], W = ref.ws[size_t(lv)];
     const double* rg = ref.rgg[size_t(lv)].data();
-    const double* m = M[size_t(lv)].data();
+    const double* m = vec ? nullptr : M[size_t(lv)].data();
     // The scale carries over from the coarser level (finer levels are a little noisier, so their weights start
     // slightly stricter); only the coarsest level begins unweighted. Restarting per level cost +50 % CPU prep.
-    const int rrow = std::max(1, H / 128), rcol = std::max(1, W / 128);   // ~16k residual samples
+    const int smp = vec ? 40 : 128;   // ~1.6k residual samples: the scale to 2-3 % (16k: the median alone was 10 % of the phone's CPU time)
+    const int rrow = std::max(1, H / smp), rcol = std::max(1, W / smp);
+    // Large patches: 80 or more rows (25k samples on a 320 px tile) are plenty of evidence for six parameters.
+    const int rstep = vec && levels > 1 ? std::max(1, H / 80) : 1;
     for (int it = 0; it < iters; ++it) {
       const double ic2 = (robust && rsig > 0.0) ? 1.0 / (2.385 * 2.385 * rsig * rsig) : 0.0;
       if (robust) rabs.clear();
@@ -510,14 +689,19 @@ std::array<double, 6> LkAffineT(const LkRef& ref, const float* mov, int iters,
       // (and two residual products) times monomials of (ux, uy). uy is constant along a row, so a
       // row accumulates only the ux moments and the uy factors are applied once per row.
       double A[6][6] = {}, b[6] = {};
-      for (int i = 0; i < H; ++i) {
+      for (int i = 0; i < H; i += rstep) {
         const double uy = i + 0.5;
         double xx[3] = {}, xy[3] = {}, yy[3] = {}, ex[2] = {}, ey[2] = {};   // sums of q, q ux, q ux^2
         const double bx = p[1] * uy + p[2] - 0.5, by = p[4] * uy + p[5] - 0.5;
-        const double* mrow = m + size_t(i) * W;
-        const bool srow = robust && i % rrow == 0;
+        const double* mrow = vec ? nullptr : m + size_t(i) * W;
+        const bool srow = robust && (i / rstep) % std::max(1, rrow / rstep) == 0;
         int scnt = 0;
-        for (int j = 0; j < W; ++j) {
+        if (vec) {
+          double s[13];
+          LkRowSums(ref.rgf[size_t(lv)].data(), MF[size_t(lv)].data() + size_t(i) * W, W, H, p, bx, by, ic2, rcol, srow ? &rabs : nullptr, s);
+          for (int t = 0; t < 3; ++t) { xx[t] = s[t]; xy[t] = s[3 + t]; yy[t] = s[6 + t]; }
+          ex[0] = s[9]; ex[1] = s[10]; ey[0] = s[11]; ey[1] = s[12];
+        } else for (int j = 0; j < W; ++j) {
           const double ux = j + 0.5;
           const double fx = p[0] * ux + bx, fy = p[3] * ux + by;
           if (fx < 0 || fy < 0) continue;

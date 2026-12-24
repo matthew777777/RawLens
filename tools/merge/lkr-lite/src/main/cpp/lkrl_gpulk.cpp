@@ -19,7 +19,7 @@ struct Push { int32_t H, W, nFit, groupsPerFit; };
 LkBatchGpu::LkBatchGpu(Gpu* gpu) : gpu_(gpu) {
   if (!gpu_ || !gpu_->ok()) return;
   pipe_ = gpu_->pipeline(spv::lkfit, sizeof(spv::lkfit), 5, sizeof(Push));
-  ok_ = pipe_.pipe != VK_NULL_HANDLE;
+  ok_ = pipe_.made();
 }
 
 LkBatchGpu::~LkBatchGpu() {

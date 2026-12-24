@@ -502,6 +502,150 @@ bool solve6(double A[6][6], double b[6], double x[6]) {   // Gaussian eliminatio
 
 #define LKRL_PIPE(name, nb) name##_ = gpu_->pipeline(spv::name, sizeof(spv::name), nb, sizeof(Push))
 
+// After the solve, CPU (shared with LK-R Lite v2's tile hook since 2026-12-17; the maps are empty on normal bursts).
+void SolveSafety(std::vector<float>* z_out, const float* ref_start, int h, int w, int s, float clip, const float* wb,
+                 const std::vector<uint8_t>& hdr_unfilled, const std::vector<float>& hdr_lower, LiteStats* st) {
+  const int H = s * h, W = s * w;
+  // NaN safety net (2026-11-20). A merge that overflows the int32 fixed-point accumulators (an exposure
+  // bracket merged without its exposures) produced NaN, which the later passes (LFC, DCT) spread into
+  // blank areas. Any bad output pixel (below) takes the reference frame's own colour at that point
+  // (mean of its same-colour raw samples in the 3 x 3 LR neighbourhood, clipped samples at the clip
+  // level): a local, plausible value, never NaN. Normal merges are unchanged (no non-finite pixels).
+  {
+    const size_t HWp = size_t(H) * W;
+    float* zo = z_out->data();
+    const float cl = HalfRound(clip);
+    // Bad = non-finite, dilated by 6 px: the overflow also leaves finite garbage next to each NaN and the
+    // GPU post passes (gcf, canc) ran before this and smeared it into rings ~5 px out (2 px left visible
+    // rings on My/HDR merged without exposures). No value-range test: merged lamps legitimately exceed
+    // 2 x clip (a range test boxed every street light of IMG_20260921_194618_520).
+    std::vector<uint8_t> bm(HWp, 0);
+    bool any = false;
+    for (size_t q = 0; q < HWp; ++q)
+      for (int c = 0; c < 3; ++c) {
+        const float v = zo[c * HWp + q];
+        if (!std::isfinite(v)) { bm[q] = 1; any = true; break; }
+      }
+    if (any) {
+      std::vector<uint8_t> d(bm);
+      for (int Y = 0; Y < H; ++Y)
+        for (int X = 0; X < W; ++X)
+          if (bm[size_t(Y) * W + X])
+            for (int dy = -6; dy <= 6; ++dy)
+              for (int dx = -6; dx <= 6; ++dx) {
+                const int yy = Y + dy, xx = X + dx;
+                if (yy >= 0 && xx >= 0 && yy < H && xx < W) d[size_t(yy) * W + xx] = 1;
+              }
+      bm.swap(d);
+    }
+    size_t bad = 0;
+    for (size_t q = 0; q < HWp && any; ++q) {
+      if (!bm[q]) continue;
+      ++bad;
+      const int i = std::min(int(q / W) / s, h - 1), j = std::min(int(q % W) / s, w - 1);
+      float sum[3] = {0, 0, 0}, cnt[3] = {0, 0, 0};
+      for (int di = -1; di <= 1; ++di)
+        for (int dj = -1; dj <= 1; ++dj) {
+          const int ii = std::clamp(i + di, 0, h - 1), jj = std::clamp(j + dj, 0, w - 1);
+          const float v = ref_start[size_t(ii) * w + jj];
+          if (!std::isfinite(v)) continue;
+          const int c = (ii & 1) == 0 ? ((jj & 1) == 0 ? 0 : 1) : ((jj & 1) == 0 ? 1 : 2);   // RGGB
+          sum[c] += std::min(v, cl); cnt[c] += 1.0f;
+        }
+      for (int c = 0; c < 3; ++c) zo[c * HWp + q] = cnt[c] > 0.0f ? sum[c] / cnt[c] : 0.0f;
+    }
+    if (bad) {
+      if (st) st->nonfinite += bad;
+      std::fprintf(stderr, "lkr-lite: NaN safety net replaced %zu bad pixels in a %dx%d tile\n", bad, W, H);
+    }
+  }
+  // HDR bracket: where no frame saw the scene unclipped (bare lamps, the sun) the solve has no data and
+  // neighbouring edge samples pulled z down to ~ the reference's clip level, coloured (real bracket
+  // IMG_20261120_151412_514: a ceiling tube at 1/4 of white, magenta with blue / orange beads). Such
+  // pixels are at least the shortest frame's clip: set them clipped (all planes) so the finish turns
+  // them neutral white like any clipped area. Mask = reference samples that clipped themselves and no
+  // frame filled (HdrFillReference).
+  static const bool hdr_fill_off = std::getenv("LKRL_HDR_FILL") && std::getenv("LKRL_HDR_FILL")[0] == '0';
+  if (!hdr_lower.empty() && !hdr_fill_off) {
+    const float cl = HalfRound(clip);
+    // Soft: strength f = clamp(2 x binomial 3 x 3 of the mask) (often only the green sites of a lamp clip:
+    // the raw mask is a checkerboard; a hard fill gave a dotted / jagged line). z = max(z, f x white),
+    // white = neutral after white balance.
+    std::vector<float> f(size_t(h) * w, 0.0f);
+    for (int i = 0; i < h; ++i)
+      for (int j = 0; j < w; ++j) {
+        float a = 0.0f;
+        for (int di = -1; di <= 1; ++di)
+          for (int dj = -1; dj <= 1; ++dj) {
+            const int ii = std::clamp(i + di, 0, h - 1), jj = std::clamp(j + dj, 0, w - 1);
+            a += float((2 - std::abs(di)) * (2 - std::abs(dj))) * hdr_unfilled[size_t(ii) * w + jj];
+          }
+        f[size_t(i) * w + j] = std::min(1.0f, a * (2.0f / 16.0f));
+      }
+    const size_t HWp = size_t(H) * W;
+    float* zo = z_out->data();
+    const float v = 1.02f * cl;
+    for (int Y = 0; Y < H; ++Y)
+      for (int X = 0; X < W; ++X) {
+        // bilinear of the LR strength at the HR pixel centre
+        const float fy = std::clamp((Y + 0.5f) / s - 0.5f, 0.0f, float(h - 1)), fx = std::clamp((X + 0.5f) / s - 0.5f, 0.0f, float(w - 1));
+        const int y0 = int(fy), x0 = int(fx), y1 = std::min(y0 + 1, h - 1), x1 = std::min(x0 + 1, w - 1);
+        const float ay = fy - y0, ax = fx - x0;
+        float st = (1 - ay) * ((1 - ax) * f[size_t(y0) * w + x0] + ax * f[size_t(y0) * w + x1]) +
+                         ay * ((1 - ax) * f[size_t(y1) * w + x0] + ax * f[size_t(y1) * w + x1]);
+        if (st <= 0.0f) continue;
+        const size_t q = size_t(Y) * W + X;
+        // Lift only as far as the solve fell below the clip (33TJ sunset, 2026-12-02): where the solved
+        // pixel already sits at the clip (the sun's rim, data from the reference itself) a full neutral fill
+        // made the area all-clipped, the finish lifted it to one flat level and drew a hard-edged blob.
+        // Lamps pulled down to ~1/4 of white still get the full fill; continuous in z, so no edge.
+        const float zmax = std::max({zo[q], zo[HWp + q], zo[2 * HWp + q]});
+        const float pulled = std::clamp((cl - zmax) / (0.25f * cl), 0.0f, 1.0f);
+        st *= pulled;
+        if (st <= 0.0f) continue;
+        // neutral after white balance (equal camera RGB turned magenta); G reaches the clip mark at st = 1
+        for (int c = 0; c < 3; ++c) zo[c * HWp + q] = std::max(zo[c * HWp + q], st * v * wb[1] / std::max(wb[c], 1e-3f));
+      }
+  }
+  // HDR bracket, physical lower bound on the SOLVED image (2026-12-04): where the reference clipped, the
+  // scene is at least the bound (reference clip, or a clipped shorter frame's clip). The solve fits the
+  // -6 EV frame's samples there, whose noise is ~64x in reference units: night lamps came out with black
+  // holes. Lift a pixel whose brightest plane is under the bound of its nearest LR sample (min over the
+  // 2 x 2 LR neighbourhood: edges keep their own value), all planes scaled together (keeps lamp colour).
+  if (!hdr_lower.empty() && !hdr_fill_off) {
+    const size_t HWp = size_t(H) * W;
+    float* zo = z_out->data();
+    size_t lifted = 0, nb = 0;
+    for (float v : hdr_lower) nb += v > 0.0f;
+    if (std::getenv("LKRL_HDR_LB_LOG")) std::fprintf(stderr, "hdr lower bound: %zu LR samples bounded\n", nb);
+    for (int Y = 0; Y < H; ++Y)
+      for (int X = 0; X < W; ++X) {
+        const int y0 = std::clamp(int((Y + 0.5f) / s - 0.5f), 0, h - 1), x0 = std::clamp(int((X + 0.5f) / s - 0.5f), 0, w - 1);
+        const int y1 = std::min(y0 + 1, h - 1), x1 = std::min(x0 + 1, w - 1);
+        const float lb = std::min({hdr_lower[size_t(y0) * w + x0], hdr_lower[size_t(y0) * w + x1],
+                                   hdr_lower[size_t(y1) * w + x0], hdr_lower[size_t(y1) * w + x1]});
+        if (lb <= 0.0f) continue;
+        const size_t q = size_t(Y) * W + X;
+        const float zmax = std::max({zo[q], zo[HWp + q], zo[2 * HWp + q]});
+        if (zmax >= lb) continue;
+        const float g = zmax > 1e-6f ? lb / zmax : 0.0f;
+        for (int c = 0; c < 3; ++c) zo[c * HWp + q] = g > 0.0f ? zo[c * HWp + q] * g : lb;
+        ++lifted;
+      }
+    if (std::getenv("LKRL_HDR_LB_LOG")) std::fprintf(stderr, "hdr lower bound: lifted %zu px\n", lifted);
+  }
+}
+
+bool HdrStart(const float* frames, int K, int h, int w, const float* p, const std::vector<float>& exposure, float clip, float na, float nb,
+              std::vector<float>* fused, std::vector<uint8_t>* unfilled, std::vector<float>* lower) {
+  if (int(exposure.size()) < K || !std::any_of(exposure.begin(), exposure.begin() + K, [](float v) { return std::fabs(v - 1.0f) > 1e-3f; })) return false;
+  unfilled->assign(size_t(h) * w, 0);
+  lower->assign(size_t(h) * w, 0.0f);
+  *fused = HdrFillReference(frames, K, h, w, std::vector<float>(p, p + size_t(K) * 6), std::vector<float>(exposure.begin(), exposure.begin() + K),
+                            HalfRound(clip), na, nb, unfilled, lower);
+  return true;
+}
+
 LiteSolver::LiteSolver(Gpu* gpu) : gpu_(gpu) {
   if (!gpu_ || !gpu_->ok()) return;
   // Old Adreno driver or a recorded hang: the UNet and learned rejection still run (never DCT), on the UNET_SAFE build.
@@ -529,7 +673,7 @@ LiteSolver::LiteSolver(Gpu* gpu) : gpu_(gpu) {
   fin_ = gpu_->pipeline(spv::fin, sizeof(spv::fin), 7, 80);
   ok_ = true;
   for (Pipeline* q : {&resid_, &werr_, &wavg_, &wminh_, &wminv_, &adj_, &adj_s1_, &adj_s2_, &zupd_, &jac_, &jacblk_, &solveblk_, &gstats_, &wguide_, &wvalid_, &kresid_, &ktdet_, &kth_, &kt_, &ktv_, &ktd_, &kguide_, &kminh_, &kmin_, &kdy_, &kdu_, &kdv_, &kdyuv_, &kdyo_, &kduo_, &kdvo_, &hyb_, &adjwg_, &fin_, &edgeshift_, &cdupd_, &cdrow_, &le_tensor_, &le_blur_, &le_apply_, &dln_apply_, &axn_apply_, &gcf_apply_, &canc_apply_, &rcd_start_, &prior_conv_})
-    ok_ = ok_ && q->pipe != VK_NULL_HANDLE;
+    ok_ = ok_ && q->made();
 }
 
 std::string LiteSolver::profileNames() const {
@@ -557,7 +701,7 @@ LiteSolver::~LiteSolver() {
   for (Buffer& b : ugq_) gpu_->free(b);
   gpu_->free(wnw_); gpu_->free(wnq_);
   gpu_->destroy(local_search_);
-  for (Pipeline* q : {&ne_zupd_, &upfine_, &finelk_, &perpix_, &rescue_e_, &rescue_apply_, &adj_cubic_, &jac_cubic_, &jacblk_cubic_, &kresid_cubic_}) if (q->pipe) gpu_->destroy(*q);
+  for (Pipeline* q : {&ne_zupd_, &upfine_, &finelk_, &perpix_, &rescue_e_, &rescue_apply_, &adj_cubic_, &jac_cubic_, &jacblk_cubic_, &kresid_cubic_}) if (q->made()) gpu_->destroy(*q);
   for (Entry& e : cache_) gpu_->free(e.buf);
   for (Entry& e : dcache_) gpu_->free(e.buf);
   for (Entry& e : fcache_) gpu_->free(e.buf);
@@ -723,7 +867,7 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
   // In-loop UNet with GPU pack / unpack (unet_pack.comp, unet_unpack.comp): the host only moves the packed tensors
   // to and from the network (LiteRT NPU, else CPU). LKRL_UNET_HOST=1: the older host pack path (lkrl_unet.cpp UnetApply).
   const bool unet_gpu = inloop_hqs && unet_default && !std::getenv("LKRL_UNET_HOST") &&
-                        unet_pack_.pipe && unet_unpack_.pipe && !((H | W) & 1);
+                        unet_pack_.made() && unet_unpack_.made() && !((H | W) & 1);
   // Network grid: the NPU model's fixed input when the tile fits it (padded by edge repeat; the app's 2x tiles are
   // <= 672 px, the shipped model 336 x 336 packed), else the tile rounded up to 4 (CPU network).
   int unet_mh = (H / 2 + 3) / 4 * 4, unet_mw = (W / 2 + 3) / 4 * 4;
@@ -749,7 +893,7 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
   // =1 prefers Vulkan over the NPU.
   const int uk = prm.s == 1 ? 0 : 1;
   bool unet_vk = false;
-  if (unet_gpu && unet_conv_.pipe) {
+  if (unet_gpu && unet_conv_.made()) {
     const char* ve = std::getenv("LKRL_UNET_VK");
     unet_vk = ve ? std::atoi(ve) != 0 : !unet_model_fits;
     if (unet_vk && !ugw_[uk].buf && !ugw_failed_[uk]) {
@@ -802,7 +946,7 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
   bool hqs_on = false;
   if (inloop_hqs && !x_file) {   // x comes from the in-loop prior; mu stays 0 until its first run
     std::memset(xsb.map, 0, (nHR + 1) * 4);
-    hqs_on = hqs_.pipe != VK_NULL_HANDLE;
+    hqs_on = hqs_.made();
   }
   if (x_file) {
     float* xs = static_cast<float*>(xsb.map);
@@ -810,7 +954,7 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
     if (FILE* f = std::fopen(x_file, "rb")) {
       const size_t got = std::fread(xs, sizeof(float), nHR, f); std::fclose(f);
       xs[nHR] = std::getenv("LKRL_MU") ? float(std::atof(std::getenv("LKRL_MU"))) : 1.0f;
-      hqs_on = got == nHR && xs[nHR] > 0.0f && hqs_.pipe;
+      hqs_on = got == nHR && xs[nHR] > 0.0f && hqs_.made();
       std::fprintf(stderr, "lkr-lite: HQS x %s (%zu of %zu), mu %.3g%s\n", x_file, got, size_t(nHR), xs[nHR], hqs_on ? "" : " OFF");
     }
   }
@@ -926,12 +1070,12 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
     if (fine) {
       if (prm.local_fine) std::memcpy(fxb.map, prm.local_fine, size_t(K) * nbf * 8);
       else std::fill_n(fxb.as<float>(), size_t(K) * nbf * 2, 1e9f);   // no own offsets: upfine resamples the 16 px field
-      if (!upfine_.pipe) upfine_ = gpu_->pipeline(spv::upfine, sizeof(spv::upfine), 3, sizeof(Push));
-      if (!upfine_.pipe) return fail("upfine pipeline");
-      if (finelk_on && !finelk_.pipe) finelk_ = gpu_->pipeline(spv::finelk, sizeof(spv::finelk), 6, sizeof(Push));
-      if (finelk_on && !finelk_.pipe) return fail("finelk pipeline");
-      if (perpix_on && !perpix_.pipe) perpix_ = gpu_->pipeline(spv::perpix, sizeof(spv::perpix), 6, sizeof(Push));
-      if (perpix_on && !perpix_.pipe) return fail("perpix pipeline");
+      if (!upfine_.made()) upfine_ = gpu_->pipeline(spv::upfine, sizeof(spv::upfine), 3, sizeof(Push));
+      if (!upfine_.made()) return fail("upfine pipeline");
+      if (finelk_on && !finelk_.made()) finelk_ = gpu_->pipeline(spv::finelk, sizeof(spv::finelk), 6, sizeof(Push));
+      if (finelk_on && !finelk_.made()) return fail("finelk pipeline");
+      if (perpix_on && !perpix_.made()) perpix_ = gpu_->pipeline(spv::perpix, sizeof(spv::perpix), 6, sizeof(Push));
+      if (perpix_on && !perpix_.made()) return fail("perpix pipeline");
     }
   }
   // HDR bracket: the start images demosaic the reference with its clipped samples filled from the
@@ -1056,7 +1200,7 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
   // Weight floor for samples far brighter / darker than the prediction (wnet_floor.comp): the sigmoid never reaches 0,
   // moved background leaked into dark hair (33TJ purple hair, 2026-12-10). LKRL_WNET_FLOOR=0 = the raw network.
   static const float wnet_floor_f = std::getenv("LKRL_WNET_FLOOR") ? std::clamp(float(std::atof(std::getenv("LKRL_WNET_FLOOR"))), 0.0f, 0.9f) : 0.15f;
-  const bool wnet_gpu = wnet_file && !std::getenv("LKRL_WNET_CPU") && wnet_feat_.pipe && unet_conv_.pipe;
+  const bool wnet_gpu = wnet_file && !std::getenv("LKRL_WNET_CPU") && wnet_feat_.made() && unet_conv_.made();
   if (wnet_gpu && wn_file_ != wnet_file) {   // weights: "WNT1" c, 4 conv 3x3 (5 -> c -> c -> c -> 1), torch layout
     gpu_->free(wnw_); gpu_->free(wnq_); wn_file_.clear();
     FILE* f = std::fopen(wnet_file, "rb"); char mg[4]; int32_t c = 0;
@@ -1138,8 +1282,8 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
   // Catmull-Rom forward model (experiment): LKRL_CUBIC bits 1 merge steps (U and U^T), 2 motion steps, 4 weight residual.
   static const int cubic = std::getenv("LKRL_CUBIC") ? std::atoi(std::getenv("LKRL_CUBIC")) : 0;
   auto lazy = [&](Pipeline& q, const uint32_t* code, size_t bytes, int nb_, size_t push) {
-    if (!q.pipe) q = gpu_->pipeline(code, bytes, nb_, push);
-    return q.pipe != VK_NULL_HANDLE;
+    if (!q.made()) q = gpu_->pipeline(code, bytes, nb_, push);
+    return q.made();
   };
   if (((cubic & 1) && !lazy(adj_cubic_, spv::adj_cubic, sizeof(spv::adj_cubic), 7, sizeof(Push))) ||
       ((cubic & 2) && (!lazy(jac_cubic_, spv::jac_cubic, sizeof(spv::jac_cubic), 6, sizeof(Push)) ||
@@ -1205,10 +1349,10 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
   bool wvalid_skip = false;   // weights(): leave wt to the rescue that follows
   bool cov1_done = false; // cov1 (plain coverage) taken from the rescue's weight-1 sums
   if (ne) {
-    if (!nes_.pipe) nes_ = gpu_->pipeline(spv::nes, sizeof(spv::nes), 9, sizeof(Push));
-    if (!ne_apply_.pipe) ne_apply_ = gpu_->pipeline(spv::ne_apply, sizeof(spv::ne_apply), 5, sizeof(Push));
-    if (!ne_zupd_.pipe) ne_zupd_ = gpu_->pipeline(spv::ne_zupd, sizeof(spv::ne_zupd), 7, sizeof(Push));
-    if (!nes_.pipe || !ne_apply_.pipe || !ne_zupd_.pipe) return fail("ne pipelines");
+    if (!nes_.made()) nes_ = gpu_->pipeline(spv::nes, sizeof(spv::nes), 9, sizeof(Push));
+    if (!ne_apply_.made()) ne_apply_ = gpu_->pipeline(spv::ne_apply, sizeof(spv::ne_apply), 5, sizeof(Push));
+    if (!ne_zupd_.made()) ne_zupd_ = gpu_->pipeline(spv::ne_zupd, sizeof(spv::ne_zupd), 7, sizeof(Push));
+    if (!nes_.made() || !ne_apply_.made() || !ne_zupd_.made()) return fail("ne pipelines");
   }
   VkDescriptorSet sNes = ne ? gpu_->set(nes_, {&nelk, &y, &pb, &db, &wt, &acc, &cov, &ne2, &s4}) : VK_NULL_HANDLE;
   VkDescriptorSet sNesVm = ne ? gpu_->set(nes_, {&nelk, &y, &pb, &db, &vm, &acc, &cov, &ne2, &s4}) : VK_NULL_HANDLE;    // weights = validity
@@ -1317,7 +1461,7 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
           gpu_->dispatch(unet_conv_, gpu_->set(unet_conv_, {io[l], io[l + 1], &wnw_, io[l], &wnq_}), &cp,
                          div_up(uint32_t(ow), unet_safe_ ? 8 : 16), div_up(uint32_t(K * oh), unet_safe_ ? 8 : 16), div_up(uint32_t(co[l]), 8));
         }
-        if (wnet_floor_f > 0.0f && wnet_floor_.pipe) {
+        if (wnet_floor_f > 0.0f && wnet_floor_.made()) {
           Push fp = q; fp.tau = wnet_floor_f;
           gpu_->dispatch(wnet_floor_, gpu_->set(wnet_floor_, {&or2, &y, &wl}), &fp, div_up(uint32_t(nLR), 256));
         }
@@ -1505,11 +1649,11 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
   const int search_mode = search_opt ? std::atoi(search_opt) : 0;
   bool local_search_pending = search_mode > 0 && !dense_path &&
                               !hdr && K > 1 && !prm.direct_rgb;
-  if (local_search_pending && !local_search_.pipe) {
+  if (local_search_pending && !local_search_.made()) {
     gpu_->destroy(local_search_);
     local_search_ = gpu_->pipeline(spv::local_search, sizeof(spv::local_search), 5, sizeof(Push));
   }
-  local_search_pending = local_search_pending && local_search_.pipe;
+  local_search_pending = local_search_pending && local_search_.made();
   int trace_j = 0;
   // Default bit 0 only (the start pass against z0), 2026-12-03: the passes against the merged z (bits 2, 3) misfit
   // the moving car's plate text in 184641 at 2x (fine detail 0.132 HEAD -> 0.109; bit 0 only 0.131) with the same
@@ -1817,9 +1961,9 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
       wvalid_skip = false;
       if (rescue_now) {
         rescued = true;
-        if (!rescue_e_.pipe) rescue_e_ = gpu_->pipeline(spv::rescue_e, sizeof(spv::rescue_e), 5, sizeof(Push));
-        if (!rescue_apply_.pipe) rescue_apply_ = gpu_->pipeline(spv::rescue_apply, sizeof(spv::rescue_apply), 5, sizeof(Push));
-        if (!rescue_e_.pipe || !rescue_apply_.pipe) return fail("rescue pipelines");
+        if (!rescue_e_.made()) rescue_e_ = gpu_->pipeline(spv::rescue_e, sizeof(spv::rescue_e), 5, sizeof(Push));
+        if (!rescue_apply_.made()) rescue_apply_ = gpu_->pipeline(spv::rescue_apply, sizeof(spv::rescue_apply), 5, sizeof(Push));
+        if (!rescue_e_.made() || !rescue_apply_.made()) return fail("rescue pipelines");
         if (!rvm) {   // s4 keeps LK-R's weights, s3 the support (both free between weight refreshes).
           gpu_->copy(wl, s4, nLR * 4);
           gpu_->fill(wl, 0x3f800000u);
@@ -1827,7 +1971,7 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
         }
         Push p1 = q; p1.s = 1; p1.H = h; p1.W = w;
         const uint32_t n3 = div_up(uint32_t(3 * size_t(h) * w), 256);
-        Pipeline& a1 = adj_s1_.pipe ? adj_s1_ : adj_;
+        Pipeline& a1 = adj_s1_.made() ? adj_s1_ : adj_;
         const VkDescriptorSet sA1 = gpu_->set(a1, {&z, &y, &pb, &db, &wt, &acc, &cov});
         gpu_->fill(z, 0); gpu_->fill(cov, 0); gpu_->fill(acc, 0);
         static const int rj = std::getenv("LKRL_RESCUE_J") ? std::atoi(std::getenv("LKRL_RESCUE_J")) : 1;
@@ -2390,134 +2534,7 @@ bool LiteSolver::solve(const float* frames, int K, int h, int w, std::vector<flo
   if (!submit()) return fail("final submit");
   if (hyb_done) z_out->assign(hybO.as<float>(), hybO.as<float>() + nHR);
   else z_out->assign(z.as<float>(), z.as<float>() + nHR);
-  // NaN safety net (2026-11-20). A merge that overflows the int32 fixed-point accumulators (an exposure
-  // bracket merged without its exposures) produced NaN, which the later passes (LFC, DCT) spread into
-  // blank areas. Any bad output pixel (below) takes the reference frame's own colour at that point
-  // (mean of its same-colour raw samples in the 3 x 3 LR neighbourhood, clipped samples at the clip
-  // level): a local, plausible value, never NaN. Normal merges are unchanged (no non-finite pixels).
-  {
-    const size_t HWp = size_t(H) * W;
-    float* zo = z_out->data();
-    const float cl = HalfRound(prm.clip);
-    // Bad = non-finite, dilated by 6 px: the overflow also leaves finite garbage next to each NaN and the
-    // GPU post passes (gcf, canc) ran before this and smeared it into rings ~5 px out (2 px left visible
-    // rings on My/HDR merged without exposures). No value-range test: merged lamps legitimately exceed
-    // 2 x clip (a range test boxed every street light of IMG_20260921_194618_520).
-    std::vector<uint8_t> bm(HWp, 0);
-    bool any = false;
-    for (size_t q = 0; q < HWp; ++q)
-      for (int c = 0; c < 3; ++c) {
-        const float v = zo[c * HWp + q];
-        if (!std::isfinite(v)) { bm[q] = 1; any = true; break; }
-      }
-    if (any) {
-      std::vector<uint8_t> d(bm);
-      for (int Y = 0; Y < H; ++Y)
-        for (int X = 0; X < W; ++X)
-          if (bm[size_t(Y) * W + X])
-            for (int dy = -6; dy <= 6; ++dy)
-              for (int dx = -6; dx <= 6; ++dx) {
-                const int yy = Y + dy, xx = X + dx;
-                if (yy >= 0 && xx >= 0 && yy < H && xx < W) d[size_t(yy) * W + xx] = 1;
-              }
-      bm.swap(d);
-    }
-    size_t bad = 0;
-    for (size_t q = 0; q < HWp && any; ++q) {
-      if (!bm[q]) continue;
-      ++bad;
-      const int i = std::min(int(q / W) / s, h - 1), j = std::min(int(q % W) / s, w - 1);
-      float sum[3] = {0, 0, 0}, cnt[3] = {0, 0, 0};
-      for (int di = -1; di <= 1; ++di)
-        for (int dj = -1; dj <= 1; ++dj) {
-          const int ii = std::clamp(i + di, 0, h - 1), jj = std::clamp(j + dj, 0, w - 1);
-          const float v = ref_start[size_t(ii) * w + jj];
-          if (!std::isfinite(v)) continue;
-          const int c = (ii & 1) == 0 ? ((jj & 1) == 0 ? 0 : 1) : ((jj & 1) == 0 ? 1 : 2);   // RGGB
-          sum[c] += std::min(v, cl); cnt[c] += 1.0f;
-        }
-      for (int c = 0; c < 3; ++c) zo[c * HWp + q] = cnt[c] > 0.0f ? sum[c] / cnt[c] : 0.0f;
-    }
-    if (bad) {
-      if (st) st->nonfinite += bad;
-      std::fprintf(stderr, "lkr-lite: NaN safety net replaced %zu bad pixels in a %dx%d tile\n", bad, W, H);
-    }
-  }
-  // HDR bracket: where no frame saw the scene unclipped (bare lamps, the sun) the solve has no data and
-  // neighbouring edge samples pulled z down to ~ the reference's clip level, coloured (real bracket
-  // IMG_20261120_151412_514: a ceiling tube at 1/4 of white, magenta with blue / orange beads). Such
-  // pixels are at least the shortest frame's clip: set them clipped (all planes) so the finish turns
-  // them neutral white like any clipped area. Mask = reference samples that clipped themselves and no
-  // frame filled (HdrFillReference).
-  static const bool hdr_fill_off = std::getenv("LKRL_HDR_FILL") && std::getenv("LKRL_HDR_FILL")[0] == '0';
-  if (!ref_fused.empty() && !hdr_fill_off) {
-    const float cl = HalfRound(prm.clip);
-    // Soft: strength f = clamp(2 x binomial 3 x 3 of the mask) (often only the green sites of a lamp clip:
-    // the raw mask is a checkerboard; a hard fill gave a dotted / jagged line). z = max(z, f x white),
-    // white = neutral after white balance.
-    std::vector<float> f(size_t(h) * w, 0.0f);
-    for (int i = 0; i < h; ++i)
-      for (int j = 0; j < w; ++j) {
-        float a = 0.0f;
-        for (int di = -1; di <= 1; ++di)
-          for (int dj = -1; dj <= 1; ++dj) {
-            const int ii = std::clamp(i + di, 0, h - 1), jj = std::clamp(j + dj, 0, w - 1);
-            a += float((2 - std::abs(di)) * (2 - std::abs(dj))) * hdr_unfilled[size_t(ii) * w + jj];
-          }
-        f[size_t(i) * w + j] = std::min(1.0f, a * (2.0f / 16.0f));
-      }
-    const size_t HWp = size_t(H) * W;
-    float* zo = z_out->data();
-    const float v = 1.02f * cl;
-    for (int Y = 0; Y < H; ++Y)
-      for (int X = 0; X < W; ++X) {
-        // bilinear of the LR strength at the HR pixel centre
-        const float fy = std::clamp((Y + 0.5f) / s - 0.5f, 0.0f, float(h - 1)), fx = std::clamp((X + 0.5f) / s - 0.5f, 0.0f, float(w - 1));
-        const int y0 = int(fy), x0 = int(fx), y1 = std::min(y0 + 1, h - 1), x1 = std::min(x0 + 1, w - 1);
-        const float ay = fy - y0, ax = fx - x0;
-        float st = (1 - ay) * ((1 - ax) * f[size_t(y0) * w + x0] + ax * f[size_t(y0) * w + x1]) +
-                         ay * ((1 - ax) * f[size_t(y1) * w + x0] + ax * f[size_t(y1) * w + x1]);
-        if (st <= 0.0f) continue;
-        const size_t q = size_t(Y) * W + X;
-        // Lift only as far as the solve fell below the clip (33TJ sunset, 2026-12-02): where the solved
-        // pixel already sits at the clip (the sun's rim, data from the reference itself) a full neutral fill
-        // made the area all-clipped, the finish lifted it to one flat level and drew a hard-edged blob.
-        // Lamps pulled down to ~1/4 of white still get the full fill; continuous in z, so no edge.
-        const float zmax = std::max({zo[q], zo[HWp + q], zo[2 * HWp + q]});
-        const float pulled = std::clamp((cl - zmax) / (0.25f * cl), 0.0f, 1.0f);
-        st *= pulled;
-        if (st <= 0.0f) continue;
-        // neutral after white balance (equal camera RGB turned magenta); G reaches the clip mark at st = 1
-        for (int c = 0; c < 3; ++c) zo[c * HWp + q] = std::max(zo[c * HWp + q], st * v * prm.wb[1] / std::max(prm.wb[c], 1e-3f));
-      }
-  }
-  // HDR bracket, physical lower bound on the SOLVED image (2026-12-04): where the reference clipped, the
-  // scene is at least the bound (reference clip, or a clipped shorter frame's clip). The solve fits the
-  // -6 EV frame's samples there, whose noise is ~64x in reference units: night lamps came out with black
-  // holes. Lift a pixel whose brightest plane is under the bound of its nearest LR sample (min over the
-  // 2 x 2 LR neighbourhood: edges keep their own value), all planes scaled together (keeps lamp colour).
-  if (!hdr_lower.empty() && !hdr_fill_off) {
-    const size_t HWp = size_t(H) * W;
-    float* zo = z_out->data();
-    size_t lifted = 0, nb = 0;
-    for (float v : hdr_lower) nb += v > 0.0f;
-    if (std::getenv("LKRL_HDR_LB_LOG")) std::fprintf(stderr, "hdr lower bound: %zu LR samples bounded\n", nb);
-    for (int Y = 0; Y < H; ++Y)
-      for (int X = 0; X < W; ++X) {
-        const int y0 = std::clamp(int((Y + 0.5f) / s - 0.5f), 0, h - 1), x0 = std::clamp(int((X + 0.5f) / s - 0.5f), 0, w - 1);
-        const int y1 = std::min(y0 + 1, h - 1), x1 = std::min(x0 + 1, w - 1);
-        const float lb = std::min({hdr_lower[size_t(y0) * w + x0], hdr_lower[size_t(y0) * w + x1],
-                                   hdr_lower[size_t(y1) * w + x0], hdr_lower[size_t(y1) * w + x1]});
-        if (lb <= 0.0f) continue;
-        const size_t q = size_t(Y) * W + X;
-        const float zmax = std::max({zo[q], zo[HWp + q], zo[2 * HWp + q]});
-        if (zmax >= lb) continue;
-        const float g = zmax > 1e-6f ? lb / zmax : 0.0f;
-        for (int c = 0; c < 3; ++c) zo[c * HWp + q] = g > 0.0f ? zo[c * HWp + q] * g : lb;
-        ++lifted;
-      }
-    if (std::getenv("LKRL_HDR_LB_LOG")) std::fprintf(stderr, "hdr lower bound: lifted %zu px\n", lifted);
-  }
+  SolveSafety(z_out, ref_start, h, w, s, prm.clip, prm.wb, hdr_unfilled, hdr_lower, st);
   if (!zavg.empty()) {   // luma of the fit (z), chroma (wb-space R-Y, B-Y) of the average
     const size_t HW = size_t(H) * W;
     const float* wb = prm.wb;
@@ -3015,7 +3032,7 @@ bool LiteSolver::denoiseDct(const std::vector<float>& fit, int H, int W, const L
 bool LiteSolver::finish(const float* z, std::vector<float>* x, int H, int W, const FinishArgs& fa,
                         const std::vector<float>* noise_scale, std::string* err) {
   auto fail = [&](const char* m) { if (err) *err = m; gpu_->resetSets(); return false; };
-  if (!ok_ || !fin_.pipe) return fail("fin pipeline");
+  if (!ok_ || !fin_.made()) return fail("fin pipeline");
   const size_t HW = size_t(H) * W;
   size_t slot = 0;
   auto buf = [&](size_t bytes, bool host_read = false) -> Buffer& {

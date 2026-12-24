@@ -26,11 +26,39 @@
 namespace lkrl {
 static std::atomic<TileSolverHook> g_tile_hook{nullptr};   // LK-R Lite v2 (opt-in), nullptr = Lite
 void SetTileSolverHook(TileSolverHook hook) { g_tile_hook.store(hook); }
+bool HasTileSolverHook() { return g_tile_hook.load() != nullptr; }
+std::mutex& NpuSetupMutex() { static std::mutex m; return m; }
+// One entry per scale (index s - 1, 1x and 2x): the hook may hold a network for each.
+static std::atomic<int> g_hook_tile[2]{{0}, {0}}, g_hook_align[2]{{0}, {0}};
+void SetTileSolverShape(int s, int tile, int align) {
+  if (s < 1 || s > 2) return;
+  g_hook_tile[s - 1] = tile; g_hook_align[s - 1] = align;
+}
+void TileSolverShape(int s, int* tile, int* align) {
+  const bool on = g_tile_hook.load() != nullptr && s >= 1 && s <= 2;
+  *tile = on ? g_hook_tile[s - 1].load() : 0;
+  *align = on ? g_hook_align[s - 1].load() : 0;
+}
 
 namespace {
 double now_ms() {
   return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
+// LKRL_STAGE_MS=1: wall time of the host stages around a hooked tile, summed over tiles and workers, printed at exit.
+struct StageMs {
+  enum { kSetup, kHook, kNoise, kRefFb, kColour, kLostChroma, kRest, kN };
+  std::atomic<long long> us[kN] = {};
+  const bool on = std::getenv("LKRL_STAGE_MS") != nullptr;
+  ~StageMs() {
+    if (on) std::fprintf(stderr, "adapter ms (sum over workers): setup %.0f, hook %.0f, noise map %.0f, RefFallback %.0f, colour check %.0f, LostFrameChroma %.0f, rest %.0f\n",
+                         us[0] / 1e3, us[1] / 1e3, us[2] / 1e3, us[3] / 1e3, us[4] / 1e3, us[5] / 1e3, us[6] / 1e3);
+  }
+};
+static StageMs g_stage;
+struct StageLap {
+  double t = now_ms();
+  void operator()(int i) { if (g_stage.on) { const double n = now_ms(); g_stage.us[i] += (long long)((n - t) * 1e3); t = n; } }
+};
 
 // Lost-frame colour cleanup for the learned path (2026-12-08). Where motion rejection left few frames
 // (walkers' hair and faces in 33TJ), the noise is up to sqrt(K) x the merge's and the UNet, told one noise
@@ -39,6 +67,43 @@ double now_ms() {
 // filter (box radius 8 s, double sums), blended in by w = 1 - 1 / ns^2 (ns = the solve's per-pixel noise
 // scale = sqrt(0.8 / kept fraction), >= 1): the share of the noise variance that the lost frames added.
 // Fully merged areas (ns 1) are unchanged; luma is never changed. LKRL_LOSTC=0 off.
+// Streaming (2 r + 1)^2 box mean of Q interleaved planes with clamped edges: push rows top to bottom, pull each output row as
+// soon as its last input row is in. Holds 2 r + 2 rows instead of whole planes.
+template <int Q>
+struct RowBox {
+  int H, W, r, in = 0, out = 0;
+  double inv;
+  std::vector<double> ring, acc;
+  RowBox(int h, int w, int rad) : H(h), W(w), r(rad), inv(1.0 / (2 * rad + 1)), ring(size_t(2 * rad + 2) * w * Q), acc(size_t(w) * Q, 0.0) {}
+  const double* row(int y) const { return &ring[size_t(y % (2 * r + 2)) * W * Q]; }
+  void push(const double* v) {
+    double* t = &ring[size_t(in % (2 * r + 2)) * W * Q];
+    double a[Q] = {};
+    for (int k = -r; k <= r; ++k) for (int q = 0; q < Q; ++q) a[q] += v[std::clamp(k, 0, W - 1) * Q + q];
+    for (int x = 0; x < W; ++x) {
+      const double* hi = v + std::min(x + r + 1, W - 1) * Q;
+      const double* lo = v + std::max(x - r, 0) * Q;
+      for (int q = 0; q < Q; ++q) { t[x * Q + q] = a[q] * inv; a[q] += hi[q] - lo[q]; }
+    }
+    ++in;
+  }
+  bool ready() const { return out < H && in > std::min(out + r, H - 1); }
+  void pull(double* o) {
+    const int n = W * Q;
+    if (out == 0) {
+      for (int k = -r; k <= r; ++k) { const double* t = row(std::clamp(k, 0, H - 1)); for (int x = 0; x < n; ++x) acc[size_t(x)] += t[x]; }
+    } else {
+      const double* t = row(std::min(out + r, H - 1));
+      const double* b = row(std::max(out - 1 - r, 0));
+      for (int x = 0; x < n; ++x) acc[size_t(x)] += t[x] - b[x];
+    }
+    for (int x = 0; x < n; ++x) o[x] = acc[size_t(x)] * inv;
+    ++out;
+  }
+};
+
+// 2026-12-16: one streaming pass over rows (was ~25 whole planes of doubles, 80 MB and ~245 ms per 640 px tile on lapis).
+// Same arithmetic in the same order, bit-identical output.
 void LostFrameChroma(std::vector<float>& z, const std::vector<float>& ns, int H, int W, int s, float na, float nb, int K) {
   const size_t n = size_t(H) * W;
   if (z.size() != 3 * n || ns.size() != n) return;
@@ -46,75 +111,79 @@ void LostFrameChroma(std::vector<float>& z, const std::vector<float>& ns, int H,
     std::vector<float> v(ns); std::sort(v.begin(), v.end());
     std::fprintf(stderr, "lostc ns p50 %.2f p90 %.2f p99 %.2f max %.2f\n", v[n / 2], v[n * 9 / 10], v[n * 99 / 100], v.back());
   }
-  const int r = 8 * std::max(s, 1);
-  auto box = [&](const std::vector<double>& in, std::vector<double>& out) {
-    std::vector<double> t(n);
-    const double inv = 1.0 / (2 * r + 1);
-    for (int y = 0; y < H; ++y) {
-      const double* row = &in[size_t(y) * W];
-      double acc = 0;
-      for (int k = -r; k <= r; ++k) acc += row[std::clamp(k, 0, W - 1)];
-      for (int x = 0; x < W; ++x) {
-        t[size_t(y) * W + x] = acc * inv;
-        acc += row[std::min(x + r + 1, W - 1)] - row[std::max(x - r, 0)];
-      }
-    }
-    out.assign(n, 0.0);
-    for (int x = 0; x < W; ++x) {
-      double acc = 0;
-      for (int k = -r; k <= r; ++k) acc += t[size_t(std::clamp(k, 0, H - 1)) * W + x];
-      for (int y = 0; y < H; ++y) {
-        out[size_t(y) * W + x] = acc * inv;
-        acc += t[size_t(std::min(y + r + 1, H - 1)) * W + x] - t[size_t(std::max(y - r, 0)) * W + x];
-      }
-    }
-  };
-  float* R = z.data(); float* G = R + n; float* B = G + n;
-  std::vector<double> Y(n), U(n), V(n), YY(n), UY(n), VY(n), w(n);
-  for (size_t i = 0; i < n; ++i) {
-    Y[i] = 0.25 * R[i] + 0.5 * G[i] + 0.25 * B[i];
-    U[i] = R[i] - Y[i]; V[i] = B[i] - Y[i];
-    YY[i] = Y[i] * Y[i]; UY[i] = U[i] * Y[i]; VY[i] = V[i] * Y[i];
-    const double q = std::max(double(ns[i]), 1.0);
-    w[i] = 1.0 - 1.0 / (q * q);
-  }
-  std::vector<double> mY, mU, mV, mYY, mUY, mVY, mw;
-  box(Y, mY); box(U, mU); box(V, mV); box(YY, mYY); box(UY, mUY); box(VY, mVY); box(w, mw);
-  std::vector<double> aU(n), bU(n), aV(n), bV(n);
-  for (size_t i = 0; i < n; ++i) {
-    const double vy = std::max(mYY[i] - mY[i] * mY[i], 0.0);
-    const double eps = std::max(double(na) * std::max(mY[i], 0.0) + double(nb), 1e-12);   // single-frame luma noise
-    aU[i] = (mUY[i] - mY[i] * mU[i]) / (vy + eps); bU[i] = mU[i] - aU[i] * mY[i];
-    aV[i] = (mVY[i] - mY[i] * mV[i]) / (vy + eps); bV[i] = mV[i] - aV[i] * mY[i];
-  }
-  std::vector<double> AU, BU, AV, BV;
-  box(aU, AU); box(bU, BU); box(aV, AV); box(bV, BV);
-  // Wiener on the part the refit removes (d = C - fit): signal energy = local d^2 minus the expected merged
-  // noise there, (a Y + b) ns^2 / (0.8 K) (ns^2 = 0.8 / kept fraction). Colour variation at noise level goes,
-  // real colour texture well above it stays. Dark / lost areas get the most; clean merged daylight ~nothing.
-  std::vector<double> dU2(n), dV2(n), EU, EV;
-  for (size_t i = 0; i < n; ++i) {
-    const double du = U[i] - (AU[i] * Y[i] + BU[i]), dv = V[i] - (AV[i] * Y[i] + BV[i]);
-    dU2[i] = du * du; dV2[i] = dv * dv;
-  }
-  box(dU2, EU); box(dV2, EV);
   static const double kc = std::getenv("LKRL_LOSTC_K") ? std::atof(std::getenv("LKRL_LOSTC_K")) : 1.0;
   static const double kg = std::getenv("LKRL_LOSTC_G") ? std::atof(std::getenv("LKRL_LOSTC_G")) : 1.0;
-  for (size_t i = 0; i < n; ++i) {
-    const double q = std::max(double(ns[i]), 1.0);
-    const double nv = kc * std::max(double(na) * std::max(mY[i], 0.0) + double(nb), 0.0) * q * q / (0.8 * std::max(K, 1));
-    const double su = std::max(EU[i] - nv, 0.0), sv = std::max(EV[i] - nv, 0.0);
-    // Edge guard: next to real luma structure (plate letters, grille: local luma variance far above one
-    // frame's noise) the local linear colour model breaks (3 colours in a window -> invented cyan / green
-    // fringes); keep the original colour there. Blotchy dark hair / skin is flat in luma and is not guarded.
-    const double vy = std::max(mYY[i] - mY[i] * mY[i], 0.0);
-    const double e1 = std::max(double(na) * std::max(mY[i], 0.0) + double(nb), 1e-12);
-    const double ke = vy / (vy + kg * e1);
-    const double ku = std::max(su / (su + nv + 1e-20), ke), kv = std::max(sv / (sv + nv + 1e-20), ke);   // kept share of d
-    const double fu = AU[i] * Y[i] + BU[i], fv = AV[i] * Y[i] + BV[i];
-    const double u = fu + ku * (U[i] - fu), v = fv + kv * (V[i] - fv);
-    const double r2 = Y[i] + u, b2 = Y[i] + v, g2 = 2.0 * (Y[i] - 0.25 * r2 - 0.25 * b2);
-    R[i] = float(r2); G[i] = float(g2); B[i] = float(b2);
+  const int r = 8 * std::max(s, 1);
+  float* R = z.data(); float* G = R + n; float* B = G + n;
+  auto yuv = [&](size_t i, double& Y, double& U, double& V) { Y = 0.25 * R[i] + 0.5 * G[i] + 0.25 * B[i]; U = R[i] - Y; V = B[i] - Y; };
+  RowBox<6> b1(H, W, r);   // Y U V YY UY VY
+  RowBox<4> b2(H, W, r);   // aU bU aV bV: local linear model colour = a Y + b
+  RowBox<2> b3(H, W, r);   // squared residuals of that model
+  const int hold = 2 * r + 2;   // rows between a stage-1 / stage-2 output and its last use (stage 2 + 3 delay = 2 r)
+  std::vector<double> v6(size_t(W) * 6), m6(size_t(W) * 6), v4(size_t(W) * 4), v2(size_t(W) * 2), e2(size_t(W) * 2);
+  std::vector<double> mean(size_t(hold) * W * 2), fit(size_t(hold) * W * 4);
+  for (int yi = 0; yi < H; ++yi) {
+    for (int x = 0; x < W; ++x) {
+      double Y, U, V; yuv(size_t(yi) * W + x, Y, U, V);
+      double* o = &v6[size_t(x) * 6];
+      o[0] = Y; o[1] = U; o[2] = V; o[3] = Y * Y; o[4] = U * Y; o[5] = V * Y;
+    }
+    b1.push(v6.data());
+    while (b1.ready()) {
+      double* mk = &mean[size_t(b1.out % hold) * W * 2];
+      b1.pull(m6.data());
+      for (int x = 0; x < W; ++x) {
+        const double* m = &m6[size_t(x) * 6];
+        const double vy = std::max(m[3] - m[0] * m[0], 0.0);
+        const double eps = std::max(double(na) * std::max(m[0], 0.0) + double(nb), 1e-12);   // single-frame luma noise
+        double* o = &v4[size_t(x) * 4];
+        o[0] = (m[4] - m[0] * m[1]) / (vy + eps); o[1] = m[1] - o[0] * m[0];
+        o[2] = (m[5] - m[0] * m[2]) / (vy + eps); o[3] = m[2] - o[2] * m[0];
+        mk[x * 2] = m[0]; mk[x * 2 + 1] = m[3];
+      }
+      b2.push(v4.data());
+      while (b2.ready()) {
+        const size_t y2 = size_t(b2.out);
+        double* f = &fit[(y2 % hold) * W * 4];
+        b2.pull(f);
+        // Wiener on the part the refit removes (d = C - fit): signal energy = local d^2 minus the expected merged
+        // noise there, (a Y + b) ns^2 / (0.8 K) (ns^2 = 0.8 / kept fraction). Colour variation at noise level goes,
+        // real colour texture well above it stays. Dark / lost areas get the most; clean merged daylight ~nothing.
+        for (int x = 0; x < W; ++x) {
+          double Y, U, V; yuv(y2 * W + x, Y, U, V);
+          const double* a = f + x * 4;
+          const double du = U - (a[0] * Y + a[1]), dv = V - (a[2] * Y + a[3]);
+          v2[size_t(x) * 2] = du * du; v2[size_t(x) * 2 + 1] = dv * dv;
+        }
+        b3.push(v2.data());
+        while (b3.ready()) {
+          const size_t y3 = size_t(b3.out);
+          b3.pull(e2.data());
+          const double* mk3 = &mean[(y3 % hold) * W * 2];
+          const double* f3 = &fit[(y3 % hold) * W * 4];
+          for (int x = 0; x < W; ++x) {
+            const size_t i = y3 * W + x;
+            double Y, U, V; yuv(i, Y, U, V);
+            const double mY = mk3[x * 2], mYY = mk3[x * 2 + 1];
+            const double* a = f3 + x * 4;
+            const double q = std::max(double(ns[i]), 1.0);
+            const double nv = kc * std::max(double(na) * std::max(mY, 0.0) + double(nb), 0.0) * q * q / (0.8 * std::max(K, 1));
+            const double su = std::max(e2[size_t(x) * 2] - nv, 0.0), sv = std::max(e2[size_t(x) * 2 + 1] - nv, 0.0);
+            // Edge guard: next to real luma structure (plate letters, grille: local luma variance far above one
+            // frame's noise) the local linear colour model breaks (3 colours in a window -> invented cyan / green
+            // fringes); keep the original colour there. Blotchy dark hair / skin is flat in luma and is not guarded.
+            const double vy = std::max(mYY - mY * mY, 0.0);
+            const double e1 = std::max(double(na) * std::max(mY, 0.0) + double(nb), 1e-12);
+            const double ke = vy / (vy + kg * e1);
+            const double ku = std::max(su / (su + nv + 1e-20), ke), kv = std::max(sv / (sv + nv + 1e-20), ke);   // kept share of d
+            const double fu = a[0] * Y + a[1], fv = a[2] * Y + a[3];
+            const double u = fu + ku * (U - fu), v = fv + kv * (V - fv);
+            const double r2 = Y + u, b2v = Y + v, g2 = 2.0 * (Y - 0.25 * r2 - 0.25 * b2v);
+            R[i] = float(r2); G[i] = float(g2); B[i] = float(b2v);
+          }
+        }
+      }
+    }
   }
 }
 
@@ -300,7 +369,7 @@ std::string Solver::profileNames() const { return lite_.profileNames(); }
 struct PendingTile {
   SolveParams prm;
   std::vector<float> z, xd, nscale, delta;
-  bool dct = false, prior_ok = false, done_sync = false, npu_denoise = false;
+  bool dct = false, prior_ok = false, done_sync = false, npu_denoise = false, v2_final = false;
   LiteParams dct_fallback;
   int H = 0, W = 0;
   double t0 = 0.0;
@@ -500,15 +569,20 @@ bool Solver::solveBegin(const float* frames, int Kall, int h, int w, float* p, c
     if (std::sscanf(v, "%f,%f", &fb_lo, &fb_hi) != 2) fb_hi = 0;
   }
   bool reffb = fb_hi > fb_lo && K > 1;
+  StageLap lap;
   bool v2 = false;   // LK-R Lite v2 hook (SetTileSolverHook): its z is final
+  std::vector<float> xfin;   // v2 finished the tile itself (TileSolveArgs::x_final)
   if (const TileSolverHook hk = g_tile_hook.load()) {
     bool declined = false;
-    const TileSolveArgs ta{gpu_, frames, K, h, w, pv.data(), &prm};
+    TileSolveArgs ta{gpu_, frames, K, h, w, pv.data(), &prm};
+    ta.x_final = &xfin;
     // LKRV2_LITEFIX=0: v2 tiles without Lite's few-frame fallback / lost-frame chroma / noise map (A/B)
     static const bool litefix = !(std::getenv("LKRV2_LITEFIX") && std::getenv("LKRV2_LITEFIX")[0] == '0');
     if (hk(ta, &z, litefix ? &wt : nullptr, &declined, &err)) {
+      lap(StageMs::kHook);
       v2 = true; unet_on = false; T.npu_denoise = false;
-      if (!litefix || wt.size() != size_t(K) * h * w) { reffb = false; wt.clear(); }
+      if (!xfin.empty()) { reffb = false; lp.dct = false; }
+      else if (!litefix || wt.size() != size_t(K) * h * w) { reffb = false; wt.clear(); }
       else if (!bracketed_tile(lp.exposure)) {   // noise map as the Lite solve's: ns = sqrt(0.8 / kept fraction)
         const int Hs = prm.s * h, Ws = prm.s * w;
         const size_t hw = size_t(h) * w;
@@ -521,10 +595,32 @@ bool Solver::solveBegin(const float* frames, int Kall, int h, int w, float* p, c
             const float rho = float(std::min(kept / K, 1.0));
             nscale[size_t(Y) * Ws + X] = std::min(std::sqrt(std::max(0.8f / std::max(rho, 1e-3f), 1.0f)), std::sqrt(float(K)));
           }
+      } else {   // exposure bracket, as the Lite solve's hdr branch (2026-12-16: HDR1-3 v2 chroma 4x Lite without it):
+                 // merged information = sum_k wt_k (kept x e_k^2 / max e^2) x max e^2 over the usable (unclipped)
+                 // samples; ns = sqrt(0.8 / inf), below 1 where the long frame cleans the shadows
+        const int Hs = prm.s * h, Ws = prm.s * w;
+        const size_t hw = size_t(h) * w;
+        float fmax = 1.0f;
+        for (float e : lp.exposure) fmax = std::max(fmax, e * e / (lp.exposure[0] * lp.exposure[0]));
+        std::vector<float> lr_ns(hw, 1.0f);
+        for (size_t i = 0; i < hw; ++i) {
+          double inf = 0, use = 0;
+          for (int k = 0; k < K; ++k) {
+            if (!(frames[size_t(k) * hw + i] < prm.clip)) continue;
+            use += 1;
+            inf += double(wt[size_t(k) * hw + i]) * fmax;
+          }
+          inf = use > 0 ? inf / use : 1.0;
+          lr_ns[i] = std::clamp(float(std::sqrt(0.8 / std::max(inf, 1e-3))), 0.3f, 2.0f * std::sqrt(float(K)));
+        }
+        nscale.assign(size_t(Hs) * Ws, 1.0f);
+        for (int Y = 0; Y < Hs; ++Y)
+          for (int X = 0; X < Ws; ++X) nscale[size_t(Y) * Ws + X] = lr_ns[size_t(Y / prm.s) * w + X / prm.s];
       }
       // LKRV2_POSTDCT=1 (diagnostic, 2026-12-15 category gate): Lite's DCT denoiser on the v2 fit, as after RefFallback
       static const bool postdct = std::getenv("LKRV2_POSTDCT") && std::getenv("LKRV2_POSTDCT")[0] == '1';
-      if (!(postdct && lp.dct)) lp.dct = false;
+      if (!xfin.empty()) {}
+      else if (!(postdct && lp.dct)) lp.dct = false;
       else if (!lite_.denoiseDct(z, prm.s * h, prm.s * w, lp, nullptr, &xd, &ls, &err)) {
         std::fprintf(stderr, "lkr-lite: %s\n", err.c_str());
         return false;
@@ -539,6 +635,7 @@ bool Solver::solveBegin(const float* frames, int Kall, int h, int w, float* p, c
     std::fprintf(stderr, "lkr-lite: %s\n", err.c_str());
     return false;
   }
+  lap(StageMs::kNoise);
   if (reffb) {
     RefFallback(frames, h, w, prm.s, wt, K, lp.exposure, fb_lo, fb_hi, lp.noise_a, lp.noise_b, &z, &nscale);
     if (lp.dct && !lite_.denoiseDct(z, prm.s * h, prm.s * w, lp, nscale.empty() ? nullptr : &nscale, &xd, &ls, &err)) {
@@ -546,6 +643,7 @@ bool Solver::solveBegin(const float* frames, int Kall, int h, int w, float* p, c
       return false;
     }
   }
+  lap(StageMs::kRefFb);
   std::copy(pv.begin(), pv.end(), p);
   // Colour sanity of the GPU solve (Adreno 650 pink LK-R, 2026-12-02: a saved DNG had green at 0.1x of
   // R/B in every tile while the finish check stayed quiet, so the solve itself broke). The solve keeps
@@ -560,7 +658,7 @@ bool Solver::solveBegin(const float* frames, int Kall, int h, int w, float* p, c
     float emin = 1.0f, emax = 1.0f;
     for (float e : lp.exposure) { emin = std::min(emin, e); emax = std::max(emax, e); }
     const bool bracketed = !(emin > 0.0f) || emax > 1.4f * emin;
-    if (z.size() == 3 * hrp && !bracketed) {
+    if (z.size() == 3 * hrp && !bracketed && xfin.empty()) {
       // Same 2x2 cells on both sides: a cell counts only when all four raw samples and the solved
       // pixel at its corner are below the clip. Separate masks (raw per site, solved per pixel) let the
       // unclipped blue sites around warm lamps into the raw mean only: a false "blue lost" and a whole
@@ -612,11 +710,13 @@ bool Solver::solveBegin(const float* frames, int Kall, int h, int w, float* p, c
       }
     }
   }
+  lap(StageMs::kColour);
   {
     static const bool lostc = !(std::getenv("LKRL_LOSTC") && std::getenv("LKRL_LOSTC")[0] == '0');
-    if (lostc && (unet_on || v2) && !lp.dct && !nscale.empty())
+    if (lostc && (unet_on || v2) && !lp.dct && !nscale.empty() && xfin.empty())
       LostFrameChroma(z, nscale, prm.s * h, prm.s * w, prm.s, lp.noise_a, lp.noise_b, K);
   }
+  lap(StageMs::kLostChroma);
   if (prm.holdout) {
     const size_t pixels = size_t(h) * w;
     T.holdout_raw.assign(frames + K * pixels, frames + Kall * pixels);
@@ -689,7 +789,11 @@ bool Solver::solveBegin(const float* frames, int Kall, int h, int w, float* p, c
       tp->prior_ok = PriorApply(tp->z.data(), tp->H, tp->W, tp->prm.noise_a, tp->dct ? tp->delta.data() : nullptr, &tp->pst, &tp->perr, tp->npu_denoise);
     });
   }
-  if (msmooth) {   // motion look reads the frames buffer, which the caller reuses: do it now (before finishing)
+  if (!xfin.empty()) {   // v2 finished it: solveEnd hands it out as is
+    T.x_sync = std::move(xfin);
+    T.done_sync = true;
+    T.v2_final = true;
+  } else if (msmooth) {   // motion look reads the frames buffer, which the caller reuses: do it now (before finishing)
     if (!waitPrior(T, lite_)) return false;
     T.x_sync = T.xd.empty() ? T.z : T.xd;
     MotionLook(frames, K, h, w, rr.data(), wt.data(), pv.data(), dloc.data(), prm, T.z.data(), T.x_sync.data());
@@ -709,6 +813,7 @@ bool Solver::solveEnd(PendingPtr* pend, std::vector<float>* x_out, SolveStats* s
   if (T.done_sync) *x_out = std::move(T.x_sync);
   else if (!T.xd.empty()) *x_out = std::move(T.xd); else *x_out = z;   // no prior: x = z (LK-R 'none')
   const double tf = now_ms();
+  if (!T.v2_final) {
   // GPU finish for the default options (fallback_chroma / shadow stay on the CPU path); LKRL_FIN_CPU=1.
   static const bool fin_cpu = std::getenv("LKRL_FIN_CPU") != nullptr;
   bool fin_done = false;
@@ -894,6 +999,7 @@ bool Solver::solveEnd(PendingPtr* pend, std::vector<float>* x_out, SolveStats* s
         }
       }
   }
+  }   // !T.v2_final
   if (!T.holdout_raw.empty()) {
     ScoreHoldout(x_out->data(), H / prm.s, W / prm.s, prm.s, prm.clip, T.holdout_raw,
                  T.holdout_affine, T.holdout_local, &T.S);

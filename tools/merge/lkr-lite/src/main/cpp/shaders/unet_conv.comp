@@ -16,19 +16,21 @@
 // Weights per layer [co block][tap][ci block][j = 0..7] uvec4 (4 input pairs of output j; tconv tap =
 // (Y & 1) * 2 + (X & 1)).
 #include "lite_common.glsl"
-layout(local_size_x = 8, local_size_y = 8) in;
 // UNET_SAFE (unet_conv_safe.inc, 2026-12-09): one output pixel per thread (8 accumulators, not 2 x 2 x 8), same math
 // and weights; dispatched over W / 8 x H / 8 groups. For GPU drivers where the 2 x 2 form hung (Zenfone 9 Adreno 730
 // driver 0615) or any driver with a recorded hang (Gpu::vkNetUnsafe).
 #ifdef UNET_SAFE
 #define NK 1
-#define STEP 1
+#define STEP ivec2(1)
+#define LSY 8
 #define OFS(k) ivec2(0)
-#else
-#define NK 4
-#define STEP 2
-#define OFS(k) ivec2((k) & 1, (k) >> 1)
+#else   // 2 x 1 pixels per thread, 8 x 16 threads (same 16 x 16 pixels per group as the old 2 x 2 x 8 x 8): 16 accumulators, no spill on Mali-G615 (2026-12-21)
+#define NK 2
+#define STEP ivec2(2, 1)
+#define LSY 16
+#define OFS(k) ivec2((k) & 1, 0)
 #endif
+layout(local_size_x = 8, local_size_y = LSY) in;
 layout(std430, binding = 0) readonly buffer AI { uvec4 ai[]; };
 layout(std430, binding = 1) writeonly buffer AO { uint ao[]; };
 layout(std430, binding = 2) readonly buffer WB { float wb[]; };
@@ -55,7 +57,7 @@ void main() {
     for (int b = 0; b < nbi; ++b) {
       uvec4 v = ai[b * hw + ip];
       [[unroll]] for (int k = 0; k < NK; ++k) {
-        int tp = NK == 4 ? k : (P0.y & 1) * 2 + (P0.x & 1);
+        int tp = ((P0.y + OFS(k).y) & 1) * 2 + ((P0.x + OFS(k).x) & 1);   // tap = output pixel parity
         int wi = wo + ((g * 4 + tp) * nbi + b) * 8;
         [[unroll]] for (int j = 0; j < 8; ++j) acc[k][j] += dot8(wq[wi + j], v);
       }

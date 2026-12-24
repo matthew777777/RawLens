@@ -10,7 +10,11 @@
 #include <vector>
 
 #include "lkrl_gpu.h"
+#ifdef LKRV2_APACHE   // Apache-only v2 build: LiteSolver is declared but never built
+namespace lkrl { struct UnetGpuLayer; }
+#else
 #include "lkrl_unet.h"
+#endif
 
 namespace lkrl {
 
