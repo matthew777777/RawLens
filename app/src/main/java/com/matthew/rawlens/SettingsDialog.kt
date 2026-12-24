@@ -124,15 +124,15 @@ internal fun MainActivity.showSettings(initialTab: Int = SETTINGS_ROOT) {
 
     // Name and one-line summary per page, in page-index order.
     val pageInfo = listOf(
-        "General" to "Storage, location, gestures, backup & restore",
-        "Photo" to "File type, JPEG look, DNG",
+        "General" to "Shutter, viewfinder, gestures, location",
+        "Photo" to "File type, JPEG look, DNG files",
         "Video" to "Codec, resolution, frame rate, sound, stabilisation",
         "Exposure" to "Shutter limits, auto exposure, HDR brackets",
         "Burst & ZSL" to "Zero shutter lag, motion data, offline merges",
         "Multi-frame" to "HDR+, MFSR v2 and LK-R v2: several shots merged into one",
         "Noise & detail" to "Noise reduction and sharpening",
         "Lenses" to "",
-        "Advanced" to "App log, camera diagnostics, debug frames",
+        "Advanced" to "Diagnostics, app log, backup & reset",
         "About" to "Version, licences, updates",
         "Remosaic" to "Quad Bayer, 50 MP and 200 MP photos",
     )
@@ -141,8 +141,8 @@ internal fun MainActivity.showSettings(initialTab: Int = SETTINGS_ROOT) {
         R.drawable.ic_set_burst, R.drawable.ic_set_merge, R.drawable.ic_set_denoise, R.drawable.ic_set_lenses,
         R.drawable.ic_set_debug, R.drawable.ic_set_about, R.drawable.ic_set_remosaic,
     )
-    // The list as cards (rawr-style): what you shoot, how it is processed, the
-    // camera, then the app. Everyday pages first; diagnostics last as "Advanced".
+    // In the order users look for things (app basics, what you shoot, how it is merged
+    // and processed, lenses, diagnostics, About), split into titled cards.
     val pageGroups = listOf(
         "Capture" to listOf(0, 1, 2, 4),
         "Processing" to listOf(SETTINGS_REMOSAIC_TAB, 5, 3, 6),
@@ -225,10 +225,12 @@ internal fun MainActivity.showSettings(initialTab: Int = SETTINGS_ROOT) {
     lateinit var photoTab: PhotoSettingsTab
     fun showJpegTab() {
         photoTab.show()
+        addDngFileRows(kit)
         markActive(jpegTab)
         polish()
+        kit.collapseSection("DNG files", "DNG files", "Writer, compression, embedded preview")
     }
-    photoTab = PhotoSettingsTab(kit, object : PhotoSettingsTab.Host {
+    val photoHost = object : PhotoSettingsTab.Host {
         override val controller: RawCameraController get() = this@showSettings.controller
         override var developedFormat: DevelopedFormat
             get() = this@showSettings.developedFormat
@@ -333,6 +335,10 @@ internal fun MainActivity.showSettings(initialTab: Int = SETTINGS_ROOT) {
         }
     }
     backButton.setOnClickListener { goBack() }
+    // targetSdk 36+: Android 16 no longer sends KEYCODE_BACK (predictive back), so the
+    // callback carries the same rule there; the key listener stays for Android 10-12.
+    if (android.os.Build.VERSION.SDK_INT >= 33) dialog.onBackInvokedDispatcher.registerOnBackInvokedCallback(
+        android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) { goBack() }
     dialog.setOnKeyListener { _, keyCode, event ->
         if (keyCode == KeyEvent.KEYCODE_BACK && (currentTab != SETTINGS_ROOT || subTitle != null)) {
             if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) goBack()

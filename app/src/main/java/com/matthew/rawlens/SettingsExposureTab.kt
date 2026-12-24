@@ -505,7 +505,7 @@ internal fun MainActivity.showExposureSettings(p: SettingsPage) {
             }
         })
         content.addView(sectionTitle("Focus point"))
-        content.addView(sectionDesc("AF-C point: a tap moves the continuous-AF area to that spot and keeps tracking there (no lock, no 10 s timeout) until AE/AF reset or double-tap. Press-and-hold still locks AF-S ∞. Off = tap runs a one-shot AF-S lock. Lenses without AF regions or continuous AF fall back to AF-S."))
+        content.addView(sectionDesc("AF-C point: a tap focuses on that spot, then continuous AF keeps tracking there (no lock, no 10 s timeout) until AE/AF reset or double-tap. Press-and-hold still locks AF-S ∞. Off = tap runs a one-shot AF-S lock. Lenses without AF regions or continuous AF fall back to AF-S."))
         content.addView(SettingsSwitch(this).apply {
             text = "AF-C with focus point"
             setTextColor(getColor(R.color.text_primary))
