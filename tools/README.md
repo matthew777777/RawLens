@@ -19,7 +19,7 @@ with `app/build.gradle.kts`, `app/src/main/cpp/CMakeLists.txt` and
 | ★ `sr-vulkan/src/main/cpp` | MFSR Vulkan sources compiled into the app by path. |
 | ★ `lkr-lite/` | LK-R front end (alignment, tiling, file I/O, JNI) of the app's `liblkrpipeline.so`; its own solver, LK-R Lite, is the desktop reference and the fallback. Its `src/main/resources/prior` is stripped by the F-Droid recipe. |
 | ★ `lkr-v2/` | LK-R Lite v2: the app's LK-R tile solver at 1x and 2x (`app.cmake`) and its CLI `lkrv2_full_run`. [README](merge/lkr-v2/README.md) |
-| `mfsrv2/` | Next MFSR engine (research, untracked, owned by its session). |
+| ★ `mfsrv2/` | MFSR v2: the multi-frame super-resolution engine, its Python reference and training. |
 | `hdrplus-burst/`, `hdrplus-parity/` | HDR+ merge on desktop Vulkan and its parity checks. |
 | `hdrplus-oracle/` | Burst Photo's own code, headless, as the reference for the HDR+ port. |
 | `hdrplus-auto/` | Opt-in HDR+ local burst fixture (`HdrPlusLocalBurstTest`). |

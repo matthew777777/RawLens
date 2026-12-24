@@ -143,7 +143,7 @@ All acceptance checks for F1/F2's available paths are complete. The measured
 4K rate is approximately 28–29 fps on this phone; this is not a guarantee of
 sustained 30 fps on all devices or a long thermal soak.
 
-[Recording, UI, RAW oracle and retained initial-failure evidence](results/f1-f2-2026-10-26/)
+Recording, UI, RAW oracle and retained initial-failure evidence (kept in Git history)
 are saved as text reports; private scene screenshots were inspected locally.
 
 Final owner-approved control refinement: 40 dp round assist button beside the

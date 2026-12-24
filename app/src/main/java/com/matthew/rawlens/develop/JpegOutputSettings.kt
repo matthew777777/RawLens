@@ -89,7 +89,7 @@ data class JpegOutputSettings(
      * uniform whole-frame metering. Range 0..3; default 0 (off).
      */
     val centerWeight: Float = 0f,
-    /** Still-JPEG demosaic backend (AMaZE default; RCD via the Vulkan bridge; HGF = own network). */
+    /** Still-JPEG demosaic backend (HGF = own network, default; AMaZE; RCD via the Vulkan bridge). */
     val demosaic: JpegDemosaic = JpegDemosaic.HGF,
     /** Single Quad / 4x4 photos: HGF-U straight to RGB instead of remosaic + [demosaic]. DNGs and merges stay Bayer. */
     val quadDirect: Boolean = false,

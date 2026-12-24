@@ -46,7 +46,7 @@ EttrLoop) checked against non-AI references.
 | Handheld limit | gyro: 0.006 rad x 24/f_eq, x2 with OIS, 0.01 rad/s deadband | ML: user shutter limit (default ~1/30 s-class), no gyro | RawLens extension; blur-angle constants unreferenced |
 | Noise floor | none | midtone SNR >= 6 EV, shadow SNR >= 2 EV limits (allow some clipping rather than noisy mids) | **gap** |
 
-## Proposed (owner decisions, behaviour changes)
+## Proposed (behaviour changes)
 1. PROGRAM: replace the EMA + glide + step-cap stack with libcamera's
    single total-exposure filter (speed 0.2, sqrt near target, startup
    frames at 1.0, desaturate x0.4), and its Y-target + q0.98-1.0 highlight
@@ -60,7 +60,7 @@ EttrLoop) checked against non-AI references.
 4. Keep, documented as RawLens extensions: gyro handheld ceiling, sampling
    cadence back-off.
 
-## Done: PROGRAM on libcamera RPi AGC (A1, owner 2026-10-22)
+## Done: PROGRAM on libcamera RPi AGC (A1, 2026-10-22)
 Owner: no +0.5 EV default (the profile default was already 0.0; only a
 stale doc said +0.5). `ProgramAgc` ports computeGain (Y target 0.16,
 8 iterations, x10 cap, saturation modelled on the frame green histogram),
@@ -74,12 +74,12 @@ shutter curve, profile balance/locks, metering zones. SPOT/CENTER samples
 now carry a 16k-sample full-frame histogram for the constraints.
 Device verification pending (phone disconnected at commit time).
 
-Changed 2026-12-23 (owner: brightness flickers in P, S and Night):
+Changed 2026-12-23 (brightness flickered in P, S and Night):
 filterExposure, its startup frames and the x0.4 desaturate step are replaced
 by `ProgramExposureGlide` (critically damped in EV, hold band at rest).
 Constants are ours, not tuned on a phone yet.
 
-Added 2026-12-23 (owner: "next gen", not built or phone-tested yet):
+Added 2026-12-23 (not built or phone-tested yet):
 - Subject metering: tapped point, else tracked face. SPOT follows it, CENTER and
   AVERAGE give it half the say in EV, HIGHLIGHT ignores it. P, S and Night.
 - `ExposureQuality` ("Smart exposure" in the PROGRAM panel, per lens, default on):
@@ -95,7 +95,7 @@ SWITCH_GAIN 0.05. Checked only in a Python closed-loop simulation.
   rest. That one part arrives a frame before the other is assumed, not proven; `VF flash:` in the log
   lists the frames of any flash that is left.
 
-## Done: ETTR on Magic Lantern auto ETTR (A2, owner 2026-10-22)
+## Done: ETTR on Magic Lantern auto ETTR (A2, 2026-10-22)
 `MagicLanternEttr` ports auto_ettr_get_correction (single-ISO path):
 99.9 % percentile of per-pixel max(RGB) (new Bayer-quad sampler, 1/64 EV
 log histogram, ~21.6k quads), target min(level, -0.5 EV) with default

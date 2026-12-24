@@ -1,19 +1,13 @@
-# LK-R Lite maze investigation — handoff, unresolved
+# LK-R Lite maze investigation, unresolved
 
 ## Actual objective and status
 
 Remove the repeated maze/zigzag/zipper within foliage, rocks, car, lamps and
-road **without losing the current look or fine detail**. The owner explicitly
-rejected `_2x_2.dng` and `_2x_3.dng`; screenshots show the remaining artifact.
-There is no accepted maze-free output. Do not call the goal complete.
+road **without losing the current look or fine detail**. `_2x_2.dng` and `_2x_3.dng`
+were rejected on review. There is no accepted maze-free output.
 
-Input: `/Users/[REDACTED]/Downloads/My/Bursts/IMG_20260919_184641_979`
-(eight 4080x3060 CFA DNGs). Owner's outputs are beside that directory in `My/`.
-GPU currently works with unrestricted session access: Apple M1/MoltenVK.
-Earlier zero-Metal-device failures were session-access-specific and resolved.
-
-The worktree contains unrelated ongoing RapidRAW/JPEG work. Do not reset it.
-No release, commit, installation or version bump was made for a complete fix.
+Input: `~/Downloads/My/Bursts/IMG_20260919_184641_979`
+(eight 4080x3060 CFA DNGs), Apple M1.
 
 ## Reproduce and inspect
 
@@ -23,7 +17,7 @@ cmake --build tools/merge/lkr-lite/build/host --target lkrl_full_run lkrl_run lk
 tools/merge/lkr-lite/build/host/lkrl_denoise_check
 
 LKRL_TRACE_PREFIX=/tmp/ridge tools/merge/lkr-lite/build/host/lkrl_full_run \
-  /Users/[REDACTED]/Downloads/My/Bursts/IMG_20260919_184641_979 \
+  ~/Downloads/My/Bursts/IMG_20260919_184641_979 \
   /tmp/ridge.dng --s 2 --prior 0 --crop 512 512 --at 1280 1536 \
   --noise 0.00000821 0.00000161 --workers 1
 ```
@@ -60,7 +54,7 @@ changing schedule length alone changes the gain per update.
   This suggests an unmodelled sensor-coordinate component. Its physical
   source and contribution to the whole artifact remain unproven.
 
-## Avoid repeating these as purported fixes
+## Controls that did not fix it
 
 These controls did not establish the requested result: rollback; average
 luminance; unconditional chroma smoothing; seed-only pixel-mean correction;
@@ -83,7 +77,7 @@ retained matched-engine comparison; identical CLI coordinates are wrong.
 
 Artifacts/builders below are in `/tmp/lkrl-source-audit/`; inspect their actual
 source/results before relying on them. Some scripts are exploratory and use
-hard-coded trace paths. No background jobs from these experiments remain.
+hard-coded trace paths.
 
 1. **No-added-noise initialization:** analytic texture was rendered through
    captured geometry and reconstructed with the actual GPU initializer.
@@ -126,7 +120,7 @@ hard-coded trace paths. No background jobs from these experiments remain.
    tested. Review `measurement_projection*.py`, `projection-ridge/`, and
    `projection-init-ridge/`; no acceptance or implementation decision exists.
 
-## Evidence and next-pass discipline
+## Evidence and acceptance
 
 Durable detailed record: `lkrl-update-stability-2026-11-16.md` and `results/`
 in this directory. Additional earlier record: `lkrl-residual-maze-2026-11-16.md`.

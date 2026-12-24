@@ -54,7 +54,7 @@ FIRED; explicit manual, PROGRAM and ETTR forced ON reported FIRED with AE_OFF.
 The owner also confirmed seeing the LED pulse. Tests check Auto suppression,
 selection reset, and cleanup. **91 focused unit tests passed** in isolated
 reports. The tested minified release **1.0.434** was installed on the phone.
-[Device traces, test result and release hash](results/flash-2026-10-26/).
+Device traces, test result and release hash (kept in Git history).
 The probe creates real still captures; existing media was not deleted.
 
 TODO: implement RawLens-owned auto-flash metering for PROGRAM/ETTR before

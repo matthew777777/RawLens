@@ -1,12 +1,12 @@
 # Encoded Video color audit — 2026-10-26
 
-> Repository context: [current source state](CURRENT_STATE.md). This audit, plan or evidence records its original scope; historical defaults, results and pending work do not establish current app behavior.
+> Repository context: [current source state](../CURRENT_STATE.md). This audit, plan or evidence records its original scope; historical defaults, results and pending work do not establish current app behavior.
 
 **S-Log3 update 2026-10-28:** the Sony-specific pipeline and interpretation
 below describe the older Rec.709-gamut implementation. New output converts
 linear sRGB to S-Gamut3.Cine before Sony S-Log3. Use S-Gamut3.Cine/S-Log3
 with Video/limited data levels for new clips. See the
-[Sony audit](refactor/sony-encoded_video-audit.md) for exact packed codes,
+[Sony audit](../refactor/sony-encoded_video-audit.md) for exact packed codes,
 container differences, LUT imports/monitoring and remaining acceptance gates.
 The ACES/BT.709/HLG findings below are unchanged by that correction.
 

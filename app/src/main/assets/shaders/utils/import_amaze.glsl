@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Common header of the AMaZE compute passes (amaze/*.glsl).
 // GLES 3.1 port derived from the GLSL 4.30 pipeline in amazeGLSL.
-// See docs/amaze-rawtherapee-audit.md for remaining differences from RawTherapee.
+// See docs/audits/amaze-rawtherapee-audit.md for remaining differences from RawTherapee.
 //
 // AMaZE demosaicing: Copyright (c) 2008-2010 Emil Martinec,
 // (c) Ingo Weyrich - GPL-3.0-or-later.

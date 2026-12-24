@@ -6,11 +6,52 @@ See the [README](../README.md) for a quick start and [current repository state](
 
 - Android 10 or newer (minSdk 29; GPU video record needs Android 13+ for half-float buffers, the Android APV encoder Android 16+)
 - A Camera2 camera advertising `REQUEST_AVAILABLE_CAPABILITIES_RAW`
-- JDK 27 for the pinned Gradle daemon (the project compiles to Java 21), Android SDK 37 (compileSdk 37, targetSdk 35), NDK 30.0.16248370, CMake 4.4.5
-- Gradle 9.8.2 (wrapper), AGP 9.4.1, Kotlin 2.4.21
+- JDK 27 for the pinned Gradle daemon (the project compiles to Java 21), Android SDK 37 (compileSdk 37, targetSdk 37), NDK 30.0.16248370, CMake 4.4.5
+- Gradle 9.9.4 (wrapper), AGP 9.5.3, Kotlin 2.5.0
 
 The application requests camera permission, microphone permission on the first video record (mic-less devices record silent video), location only when geotagging is enabled, and one photo-folder grant (asked on first install, re-grantable from Burst settings). Stills and bursts are written through `MediaStore` to `DCIM/RawLens/<stem>`, and gyro sidecars (`burst.json` + `gyro/` CSVs) land next to the DNGs — falling back to `Download/RawLens/<stem>` only until the folder is granted. Copy any split sidecars next to the DNGs before desktop `import`.
 See [PRIVACY.md](../PRIVACY.md) for the project's privacy statement.
+
+## Source layout
+
+Kotlin lives in `app/src/main/java/com/matthew/rawlens/`, one folder per area. All files share the
+package `com.matthew.rawlens`: folders group files for reading and do not change names, JNI symbols
+or visibility. Put a test in the same folder as the class it tests.
+
+| Folder | Contents |
+|---|---|
+| `app/` | activities, start-up, updates, logging |
+| `burst/` | burst queue, ZSL ring, sidecars |
+| `camera/` | Camera2 session, stream plan, RAW formats, still capture |
+| `color/` | white balance, colour matrices, B&W |
+| `craw/` | `.craw` container |
+| `demosaic/` | AMaZE, RCD, HGF, quad preparation |
+| `denoise/` | noise model, RAW denoisers, hot pixels |
+| `develop/` | RAW to JPEG / JPEG XL / Ultra HDR, develop queue |
+| `dng/` | DNG writers and importer |
+| `exposure/` | metering, PROGRAM, ETTR, flash, night exposure |
+| `focus/` | autofocus, faces, peaking |
+| `gpu/` | shared Vulkan helpers |
+| `highlights/` | highlight reconstruction |
+| `lapis/` | one phone's root sensor modes |
+| `lens/` | lens list, profiles, vendor keys, high-resolution modes |
+| `location/` | GPS |
+| `merge/` | merge queue and brackets; `hdrplus/`, `lkr/`, `mfsr/` per engine |
+| `panorama/` | RAW panorama |
+| `probe/` | hidden sensor mode scan |
+| `scopes/` | histogram and waveform |
+| `settings/` | settings pages |
+| `stabilization/` | gyro and picture stabilization |
+| `tone/` | tone mappers, LTM, LUTs, sliders |
+| `ui/` | camera screen controls |
+| `video/` | RAW and encoded recording; `encoder/`, `ui/` |
+| `viewfinder/` | live RAW preview |
+
+The two `Lapis*.java` files stay beside the folders because the Kotlin compiler finds Java sources by
+package path.
+
+Native code in `app/src/main/cpp/` follows the same idea: one folder per library or engine, with
+shared helpers in `common/`. Engines that also run on a desktop live under [`tools/`](../tools/README.md).
 
 ## Build from source
 
