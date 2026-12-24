@@ -25,7 +25,7 @@ abstract class CopySharedSources : DefaultTask() {
 
 val copySharedSources = tasks.register<CopySharedSources>("copySharedSources") {
     val dir = rootProject.layout.projectDirectory.dir("app/src/main/java/com/matthew/rawlens")
-    sources.from(sharedSources.map { dir.file("$it.kt") })
+    sources.from(fileTree(dir) { include(sharedSources.map { "**/$it.kt" }) })
 }
 
 android {

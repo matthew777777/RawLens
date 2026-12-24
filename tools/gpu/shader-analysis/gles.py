@@ -25,7 +25,7 @@ DEFAULT = ['amaze/' + n for n in (
 
 
 def kotlin_glsl(name):
-    source = (KOTLIN / (name + '.kt')).read_text()
+    source = next(KOTLIN.rglob(name + '.kt')).read_text()
     match = re.search(r'val glsl(?:\s*:\s*String)?\s*=[^"]*?(?:ToneLook\.glsl \+ "\\n" \+ )?"""(.*?)"""', source, re.S)
     return textwrap.dedent(match.group(1)).strip()
 
