@@ -1,0 +1,409 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// CineForm (CFHD) highpass entropy coding = cfhd_ref.cpp codeBand with a chunk
+// size of 4096: each band is cut into chunks of 4096 coefficients and a zero
+// run is closed at every chunk end, so chunks code independently and the
+// decoder still sees one run-length + VLC stream per band (codeset cs17,
+// tables from the GoPro CineForm SDK, Apache-2.0 OR MIT).
+// Modes (one SPIR-V each):
+//   MODE_COUNT    one workgroup per chunk: bits of the chunk -> chunkBits, and
+//                 the chunk's bits themselves (+ band end) when they fit in
+//                 16 bits per coefficient: coded in shared memory, then
+//                 written over the chunk's own coefficients (chunkBits bit 31)
+//   MODE_SCAN     one workgroup: chunk bit offsets in the sample, band body
+//                 sizes, lowpass offsets, total -> chunkOff, info
+//   MODE_ZERO     one workgroup per chunk: clear the words the chunk writes
+//   MODE_LOWPASS  (x = word group, y = channel): big-endian int16 lowpass
+//   MODE_WRITE    one workgroup per chunk: copy a coded chunk (bit 31) to its
+//                 bit offset (shift + edge atomicOr), else code it from the
+//                 coefficients (the rare chunk over 16 bits per coefficient)
+// Scans use shared memory only, no subgroup operations (Adreno 750
+// subgroup-scan undercount seen with APV): double-buffered Hillis-Steele, one
+// barrier per step. (A raking scan with 4 barriers was slower on Mali-G615:
+// its serial walk is latency bound.) Bit offsets are uint (< 512 MiB).
+// The host writes every tag word around the lowpass data and band bodies.
+// Coefficients are int16, two per uint, band rows padded to an even width;
+// a chunk is staged in shared memory with coalesced uvec4 loads (band
+// offsets are multiples of 8 coefficients).
+#extension GL_EXT_control_flow_attributes : require
+#ifndef WGS
+#define WGS 256  // threads per workgroup (count / write: per chunk; any power of two 32..256)
+#endif
+layout(local_size_x = WGS) in;
+
+const uint WG = uint(WGS);
+// Buffer that holds a double-buffered scan's result: log2(WG) steps.
+#if WGS == 32 || WGS == 128
+const uint SCAN_OUT = 1u;
+#else
+const uint SCAN_OUT = 0u;
+#endif
+const uint CHUNK = 4096u;
+const uint PER = CHUNK / WG;  // coefficients per thread
+const uint NBANDS = 27u;
+const uint BAND_END_CODE = 0x3114ba3u;
+const uint BAND_END_SIZE = 26u;
+const uint RUN_LEN = 3072u;
+const uint RUN_BITS_AT = 2048u + 2u * RUN_LEN;
+
+#ifdef MODE_COUNT
+layout(std430, binding = 1) buffer Coef { uvec4 coef4[]; };  // coded chunks replace their coefficients
+#else
+layout(std430, binding = 1) readonly buffer Coef { uvec4 coef4[]; };
+layout(std430, binding = 1) readonly buffer CoefW { uint coefw[]; };  // same buffer: coded chunk words
+#endif
+layout(std430, binding = 2) readonly buffer LL { uint ll[]; };
+// [0, 2048): value code = size << 27 | bits, index clamp(v, -1023, 1023) & 2047;
+// then RUN_LEN pairs {size | count << 16, bits}: longest run code <= index;
+// then CHUNK + 1 entries: total bits of a zero run of length n (n <= CHUNK).
+layout(std430, binding = 3) readonly buffer Tables { uint tables[]; };
+// Per chunk: band | 256 if last chunk of its band, band offset in coef (int16
+// index, multiple of 8), first coefficient (raster index in the band), count.
+layout(std430, binding = 4) readonly buffer Chunks { uvec4 chunks[]; };
+// Per band (stream order): first chunk, chunk count, body offset with empty
+// bodies (bytes), band width (rows are stored padded to an even width). Entry NBANDS: lowpass offsets with empty bodies, total.
+layout(std430, binding = 5) readonly buffer Bands { uvec4 bands[]; };
+// Per chunk: bits (without band end) | trailing zero run << 17 (both < 2^17 / 2^13)
+// | 1 << 31 when MODE_COUNT left the coded chunk in place of its coefficients.
+layout(std430, binding = 6) buffer ChunkBits { uint chunkBits[]; };
+layout(std430, binding = 7) buffer ChunkOff { uint chunkOff[]; };  // absolute bit offset in the sample
+// [0, 27) body bytes, [27, 30) lowpass byte offsets, 30 total bytes, 31 overflow.
+layout(std430, binding = 8) buffer Info { uint info[]; };
+layout(std430, binding = 9) buffer Out { uint outw[]; };
+// Count -> write, per chunk thread: bit offset in the chunk | lead run << 17.
+layout(std430, binding = 10) buffer ThreadInfo { uint threadInfo[]; };
+
+layout(push_constant) uniform PC {
+    uint numChunks;
+    uint capBytes;
+    uint llOff0, llOff1, llOff2;  // MODE_LOWPASS: lowpass offsets in ll (int16 index, even)
+    uint lpCount0, lpCount1, lpCount2;  // value counts
+    uint lpW0, lpW1, lpW2;              // widths
+} pc;
+
+shared uint sh[2][WG];
+shared int shi[2][WG];
+
+uint t;
+
+uint bswap(uint x) {
+    return (x << 24) | ((x & 0xFF00u) << 8) | ((x >> 8) & 0xFF00u) | (x >> 24);
+}
+
+// Inclusive prefix sum / max over the workgroup (all threads must call).
+// Results stay in sh[SCAN_OUT] / shi[SCAN_OUT].
+uint scanAdd(uint v) {
+    sh[0][t] = v;
+    barrier();
+    uint b = 0u;
+    for (uint d = 1u; d < WG; d <<= 1) {
+        uint x = sh[b][t] + (t >= d ? sh[b][t - d] : 0u);
+        b ^= 1u;
+        sh[b][t] = x;
+        barrier();
+    }
+    return sh[b][t];
+}
+
+int scanMax(int v) {
+    shi[0][t] = v;
+    barrier();
+    uint b = 0u;
+    for (uint d = 1u; d < WG; d <<= 1) {
+        int x = max(shi[b][t], t >= d ? shi[b][t - d] : -1);
+        b ^= 1u;
+        shi[b][t] = x;
+        barrier();
+    }
+    return shi[b][t];
+}
+
+uint valueCode(int v) { return tables[uint(clamp(v, -1023, 1023)) & 2047u]; }
+
+uint runBits(uint n) { return tables[RUN_BITS_AT + n]; }  // n <= CHUNK
+
+#if defined(MODE_COUNT) || defined(MODE_WRITE)
+shared uvec4 sC4[CHUNK / 8u];  // the chunk, int16 pairs
+uint mine[PER / 2u];           // this thread's PER coefficients
+
+void stage(uvec4 ch) {
+    const uint base = ch.y, start = ch.z, cnt = ch.w;
+    const uint w = bands[ch.x & 0xFFu].w;
+    if ((w & 1u) == 0u) {  // stride == width: the chunk is contiguous (and its count even)
+        const uint b4 = (base + start) >> 3, n4 = (cnt + 7u) >> 3;
+        for (uint p = t; p < n4; p += WG) sC4[p] = coef4[b4 + p];
+    } else {               // odd width: skip the pad column of each row
+        const uint stride = w + 1u;
+        for (uint p = t; p < (cnt + 1u) / 2u; p += WG) {
+            uint pair = 0u;
+            for (uint j = 0u; j < 2u; ++j) {
+                uint i = 2u * p + j;
+                if (i >= cnt) break;
+                uint gi = start + i, row = gi / w;
+                uint k = base + row * stride + (gi - row * w);
+                pair |= ((coef4[k >> 3][(k >> 1) & 3u] >> ((k & 1u) * 16u)) & 0xFFFFu) << (16u * j);
+            }
+            sC4[p >> 2][p & 3u] = pair;
+        }
+    }
+    barrier();
+    [[unroll]] for (uint q = 0u; q < PER / 8u; ++q) {
+        uvec4 a = sC4[t * (PER / 8u) + q];
+        mine[4u * q] = a.x; mine[4u * q + 1u] = a.y; mine[4u * q + 2u] = a.z; mine[4u * q + 3u] = a.w;
+    }
+}
+
+int coefAt(uint j) { return bitfieldExtract(int(mine[j >> 1]), int((j & 1u) * 16u), 16); }
+
+// Per thread: its PER coefficients. The zero run before a thread's first
+// nonzero is coded by that thread (its length reaches back to the last
+// nonzero of earlier threads: prefix max); the run after the chunk's last
+// nonzero is coded by the last thread. The count pass finds both and stores
+// them with each thread's bit offset, so the write pass needs no scans.
+struct Seg { uint s0, n, cnt; int first, last; uint inner; };
+
+Seg segment(uvec4 ch) {
+    stage(ch);
+    Seg g;
+    g.cnt = ch.w;
+    g.s0 = t * PER;
+    g.n = g.s0 < g.cnt ? min(PER, g.cnt - g.s0) : 0u;
+    g.first = -1; g.last = -1; g.inner = 0u;
+    uint any = 0u;
+    [[unroll]] for (uint j = 0u; j < PER / 2u; ++j) any |= mine[j];
+    if (any != 0u) [[unroll]] for (uint j = 0u; j < PER; ++j) {
+        int v = coefAt(j);
+        if (j >= g.n || v == 0) continue;
+        int i = int(g.s0 + j);
+        if (g.last >= 0 && i - g.last > 1) g.inner += runBits(uint(i - g.last - 1));
+        if (g.first < 0) g.first = i;
+        g.last = i;
+        g.inner += valueCode(v) >> 27;
+    }
+    return g;
+}
+
+// Bit writer: cur = the word being filled (MSB first), flushWord stores it.
+// MODE_COUNT: chunk-local positions into shared sC4 (atomicOr, cleared first);
+// MODE_WRITE: absolute positions into the sample (byte-swapped).
+uint pos, cur, tStart, tEnd, capWords;
+void flushWord(uint wi);
+
+void put(uint code, uint size) {
+    if (size == 0u) return;
+    uint avail = 32u - (pos & 31u);
+    if (size < avail) {
+        cur |= code << (avail - size);
+    } else if (size == avail) {
+        cur |= code;
+        flushWord(pos >> 5);
+        cur = 0u;
+    } else {
+        uint rem = size - avail;
+        cur |= code >> rem;
+        flushWord(pos >> 5);
+        cur = code << (32u - rem);
+    }
+    pos += size;
+}
+
+void putRun(uint n) {
+    while (n > 0u) {
+        uint i = 2048u + 2u * min(n, RUN_LEN - 1u);
+        uint e = tables[i];
+        put(tables[i + 1u], e & 0xFFFFu);
+        n -= e >> 16;
+    }
+}
+
+// This thread's codes: lead run, its values and inner runs, tail run, band end.
+void emit(Seg g, uint lead, uint tail, bool bandEnd) {
+    cur = 0u;
+    putRun(lead);
+    int prevNz = g.first - 1;
+    if (g.first >= 0) [[unroll]] for (uint j = 0u; j < PER; ++j) {
+        int v = coefAt(j);
+        int i = int(g.s0 + j);
+        if (j >= g.n || v == 0 || i < g.first) continue;
+        if (i - prevNz > 1) putRun(uint(i - prevNz - 1));
+        uint e = valueCode(v);
+        put(e & 0x7FFFFFFu, e >> 27);
+        prevNz = i;
+    }
+    putRun(tail);
+    if (bandEnd) put(BAND_END_CODE, BAND_END_SIZE);
+    if ((pos & 31u) != 0u) flushWord(pos >> 5);
+}
+#endif
+
+#ifdef MODE_COUNT
+void flushWord(uint wi) {
+    uint wb = wi * 32u;
+    if (wb >= tStart && wb + 32u <= tEnd) sC4[wi >> 2][wi & 3u] = cur;  // whole word is ours
+    else atomicOr(sC4[wi >> 2][wi & 3u], cur);                          // shared with a neighbour
+}
+
+void main() {
+    t = gl_LocalInvocationID.x;
+    uint k = gl_WorkGroupID.x;
+    const uvec4 ch = chunks[k];
+    Seg g = segment(ch);
+    scanMax(g.last);
+    int prev = t > 0u ? shi[SCAN_OUT][t - 1u] : -1;
+    int all = shi[SCAN_OUT][WG - 1u];
+    uint lead = g.first >= 0 ? uint(g.first - prev - 1) : 0u;
+    uint tail = t == WG - 1u ? uint(int(g.cnt) - all - 1) : 0u;
+    uint bits = runBits(lead) + g.inner + runBits(tail);
+    uint incl = scanAdd(bits);  // sh, not shi: no barrier needed after the reads above
+    // Chunk total (workgroup-uniform). The coded chunk replaces its own
+    // coefficients when it fits in their 16 bits each (contiguous chunks only:
+    // even band width); the write pass then only shifts it into place.
+    const bool bandEnd = (ch.x & 256u) != 0u;
+    const uint total = sh[SCAN_OUT][WG - 1u];
+    const uint slotBits = total + (bandEnd ? BAND_END_SIZE : 0u);
+    const bool inPlace = (bands[ch.x & 0xFFu].w & 1u) == 0u && slotBits <= ch.w * 16u;
+    if (t == WG - 1u) chunkBits[k] = incl | tail << 17 | (inPlace ? 0x80000000u : 0u);
+    if (!inPlace) {
+        threadInfo[k * WG + t] = (incl - bits) | lead << 17;
+        return;
+    }
+    // Every thread's coefficients are in registers (stage), and sC4 is no
+    // longer read: reuse it for the coded words.
+    const uint nw = (slotBits + 31u) >> 5;
+    for (uint w = t; w < nw; w += WG) sC4[w >> 2][w & 3u] = 0u;
+    barrier();
+    pos = incl - bits;
+    tStart = pos; tEnd = incl + (bandEnd && t == WG - 1u ? BAND_END_SIZE : 0u);
+    if (bits != 0u || (bandEnd && t == WG - 1u)) emit(g, lead, tail, bandEnd && t == WG - 1u);
+    barrier();
+    const uint b4 = (ch.y + ch.z) >> 3;
+    for (uint p = t; p < (nw + 3u) >> 2; p += WG) coef4[b4 + p] = sC4[p];
+}
+#endif
+
+#ifdef MODE_SCAN
+shared uint sBody[NBANDS], sOff[NBANDS], sStart[NBANDS];
+void main() {
+    t = gl_LocalInvocationID.x;
+    const uint n = pc.numChunks;
+    const uint per = (n + WG - 1u) / WG;
+    const uint k0 = min(t * per, n), k1 = min(k0 + per, n);
+    uint s = 0u;
+    for (uint k = k0; k < k1; ++k) s += chunkBits[k] & 0x1FFFFu;
+    const uint excl = scanAdd(s) - s;
+    barrier();        // everyone has read its scanAdd result
+    sh[0][t] = excl;  // keep the exclusive sums
+    barrier();
+    if (t < NBANDS) {
+        // exclusive bit offset of the band's first chunk (all chunks, stream order)
+        uint f = bands[t].x, nc = bands[t].y;
+        uint q = f / per, a = sh[0][q];
+        for (uint k = q * per; k < f; ++k) a += chunkBits[k] & 0x1FFFFu;
+        uint bits = 0u;
+        for (uint k = f; k < f + nc; ++k) bits += chunkBits[k] & 0x1FFFFu;
+        sStart[t] = a;
+        sBody[t] = (bits + BAND_END_SIZE + 31u) / 32u * 4u;
+    }
+    barrier();
+    if (t == 0u) {
+        uint run = 0u;
+        for (uint b = 0u; b < NBANDS; ++b) {
+            if (b % 9u == 0u) info[27u + b / 9u] = bands[NBANDS][b / 9u] + run;
+            sOff[b] = bands[b].z + run;
+            info[b] = sBody[b];
+            run += sBody[b];
+        }
+        uint total = bands[NBANDS].w + run;
+        info[30] = total;
+        info[31] = total > pc.capBytes ? 1u : 0u;
+    }
+    barrier();
+    uint run = excl;
+    for (uint k = k0; k < k1; ++k) {
+        uint b = chunks[k].x & 0xFFu;
+        chunkOff[k] = sOff[b] * 8u + (run - sStart[b]);
+        run += chunkBits[k] & 0x1FFFFu;
+    }
+}
+#endif
+
+#ifdef MODE_ZERO
+void main() {
+    t = gl_LocalInvocationID.x;
+    uint k = gl_WorkGroupID.x;
+    uint start = chunkOff[k];
+    uint bits = (chunkBits[k] & 0x1FFFFu) + ((chunks[k].x & 256u) != 0u ? BAND_END_SIZE : 0u);
+    if (bits == 0u || info[31] != 0u) return;
+    uint w1 = min((start + bits - 1u) >> 5, pc.capBytes / 4u - 1u);
+    for (uint w = (start >> 5) + t; w <= w1; w += WG) outw[w] = 0u;
+}
+#endif
+
+#ifdef MODE_LOWPASS
+uint lp(uint off, uint w, uint j) {  // value j (raster) of an LL plane (rows padded to 8)
+    uint row = j / w, k = off + row * ((w + 7u) & ~7u) + (j - row * w);
+    return (ll[k >> 1] >> ((k & 1u) * 16u)) & 0xFFFFu;
+}
+void main() {
+    t = gl_LocalInvocationID.x;
+    uint c = gl_WorkGroupID.y;
+    uint off = c == 0u ? pc.llOff0 : c == 1u ? pc.llOff1 : pc.llOff2;
+    uint cnt = c == 0u ? pc.lpCount0 : c == 1u ? pc.lpCount1 : pc.lpCount2;
+    uint w = c == 0u ? pc.lpW0 : c == 1u ? pc.lpW1 : pc.lpW2;
+    uint i = gl_WorkGroupID.x * WG + t;
+    if (i >= (cnt + 1u) / 2u || info[31] != 0u) return;
+    uint o = (info[27u + c] >> 2) + i;
+    if (o >= pc.capBytes / 4u) return;
+    uint v0 = lp(off, w, 2u * i);
+    uint v1 = 2u * i + 1u < cnt ? lp(off, w, 2u * i + 1u) : 0u;
+    outw[o] = bswap(v0 << 16 | v1);
+}
+#endif
+
+#ifdef MODE_WRITE
+void flushWord(uint wi) {
+    if (wi >= capWords) return;
+    uint wb = wi * 32u;
+    if (wb >= tStart && wb + 32u <= tEnd) outw[wi] = bswap(cur);  // whole word is ours
+    else atomicOr(outw[wi], bswap(cur));                          // shared with a neighbour
+}
+
+void main() {
+    t = gl_LocalInvocationID.x;
+    uint k = gl_WorkGroupID.x;
+    capWords = pc.capBytes / 4u;
+    uvec4 ch = chunks[k];
+    const uint cb = chunkBits[k];
+    if (info[31] != 0u) return;  // workgroup-uniform
+    if ((cb & 0x80000000u) != 0u) {
+        // Coded by the count pass, in place of the coefficients: words
+        // src[0, nw) at chunk bit 0 -> sample bits [O, O + n). Shift each word
+        // into place; the first and last output words are shared with the
+        // neighbouring chunks (zero pass cleared them), the rest are ours.
+        const uint n = (cb & 0x1FFFFu) + ((ch.x & 256u) != 0u ? BAND_END_SIZE : 0u);
+        const uint nw = (n + 31u) >> 5, O = chunkOff[k], sh0 = O & 31u, d0 = O >> 5;
+        const uint last = ((O + n - 1u) >> 5) - d0, src0 = (ch.y + ch.z) >> 1;
+        for (uint j = t; j <= last; j += WG) {
+            uint a = j < nw ? coefw[src0 + j] : 0u;
+            uint v = a;
+            if (sh0 != 0u) v = (a >> sh0) | (j > 0u ? coefw[src0 + j - 1u] << (32u - sh0) : 0u);
+            uint wi = d0 + j;
+            if (wi >= capWords) continue;
+            if (j == 0u || j == last) atomicOr(outw[wi], bswap(v));
+            else outw[wi] = bswap(v);
+        }
+        return;
+    }
+    Seg g = segment(ch);
+    const uint ti = threadInfo[k * WG + t];
+    const bool last = t == WG - 1u;
+    const uint lead = ti >> 17, tail = last ? (cb >> 17) & 0x3FFFu : 0u;
+    const uint next = last ? (cb & 0x1FFFFu) + ((ch.x & 256u) != 0u ? BAND_END_SIZE : 0u)
+                           : threadInfo[k * WG + t + 1u] & 0x1FFFFu;
+    const uint excl = ti & 0x1FFFFu;
+    if (next == excl) return;  // no bits
+    pos = chunkOff[k] + excl;
+    tStart = pos; tEnd = chunkOff[k] + next;
+    emit(g, lead, tail, last && (ch.x & 256u) != 0u);
+}
+#endif
