@@ -1,0 +1,6 @@
+Full-resolution FP32 run (12.5 MP, 8 frames, 1x) on an 8 GB MT6878 phone, MemAvailable 1.13 GB at start.
+07:25:42.7  low-memory killer starts closing cached apps (oom_adj 905-915), 8 within 0.4 s
+07:25:43.2  services and previous apps (oom_adj 200-500), 5 more
+07:25:46.3  home screen (oom_adj 100), exit reason LOW_MEMORY -> black screen until it restarted
+07:26:01-10 5 further kills while the run was being stopped
+No GPU, driver or watchdog error in the log. Fix: src/main/cpp/framework/memguard.hpp (finding F35).

@@ -1,0 +1,23 @@
+# M1.5 kernel shapes on the 20 real gate bursts, 2026-12-16: reference frame, 1536^2 centre crop, stage-2 noise model, per-channel GAT, IPOL law and schedule.
+# pure unit noise: sqrt(lam1) p10 0.367 median 0.576
+# flat floor = sqrt(lam1) median of the 2 % smoothest 16x16-quad tiles, relative to pure noise (1 = noise model right, selection biases it low)
+wall_buildings_133623    SNR  30.1 | wide (D>.9) 0.302  sharp round (D<.1,A<=1.9) 0.207  sharp edge (D<.1,A>1.9) 0.310  between 0.182 | linear-law mean stretch 3.63 | flat floor x0.92
+street_samsung           SNR  29.9 | wide (D>.9) 0.224  sharp round (D<.1,A<=1.9) 0.218  sharp edge (D<.1,A>1.9) 0.241  between 0.317 | linear-law mean stretch 3.57 | flat floor x0.96
+skyline_0543             SNR  17.3 | wide (D>.9) 0.617  sharp round (D<.1,A<=1.9) 0.026  sharp edge (D<.1,A>1.9) 0.061  between 0.297 | linear-law mean stretch 3.73 | flat floor x0.94
+road_rock_184641         SNR  41.1 | wide (D>.9) 0.077  sharp round (D<.1,A<=1.9) 0.569  sharp edge (D<.1,A>1.9) 0.274  between 0.081 | linear-law mean stretch 3.37 | flat floor x1.01
+foliage_field_153213     SNR  92.4 | wide (D>.9) 0.192  sharp round (D<.1,A<=1.9) 0.406  sharp edge (D<.1,A>1.9) 0.240  between 0.162 | linear-law mean stretch 3.42 | flat floor x1.09
+foliage_hedge_125318     SNR  55.9 | wide (D>.9) 0.105  sharp round (D<.1,A<=1.9) 0.435  sharp edge (D<.1,A>1.9) 0.338  between 0.121 | linear-law mean stretch 3.48 | flat floor x1.07
+tree_coast_5a9e          SNR  34.8 | wide (D>.9) 0.398  sharp round (D<.1,A<=1.9) 0.132  sharp edge (D<.1,A>1.9) 0.171  between 0.298 | linear-law mean stretch 3.60 | flat floor x0.99
+water_rocks_141353       SNR  72.5 | wide (D>.9) 0.128  sharp round (D<.1,A<=1.9) 0.336  sharp edge (D<.1,A>1.9) 0.437  between 0.099 | linear-law mean stretch 3.60 | flat floor x0.93
+water_rocks_155201       SNR  77.3 | wide (D>.9) 0.305  sharp round (D<.1,A<=1.9) 0.213  sharp edge (D<.1,A>1.9) 0.313  between 0.169 | linear-law mean stretch 3.62 | flat floor x0.98
+water_bay_115802         SNR  93.1 | wide (D>.9) 0.366  sharp round (D<.1,A<=1.9) 0.233  sharp edge (D<.1,A>1.9) 0.286  between 0.115 | linear-law mean stretch 3.59 | flat floor x0.98
+night_building_033221    SNR   1.4 | wide (D>.9) 0.970  sharp round (D<.1,A<=1.9) 0.000  sharp edge (D<.1,A>1.9) 0.001  between 0.028 | linear-law mean stretch 3.78 | flat floor x0.92
+night_building_033211    SNR   3.1 | wide (D>.9) 0.924  sharp round (D<.1,A<=1.9) 0.002  sharp edge (D<.1,A>1.9) 0.026  between 0.048 | linear-law mean stretch 3.91 | flat floor x0.94
+dusk_road_194618         SNR  10.1 | wide (D>.9) 0.832  sharp round (D<.1,A<=1.9) 0.021  sharp edge (D<.1,A>1.9) 0.052  between 0.095 | linear-law mean stretch 3.72 | flat floor x0.92
+dusk_taxis_33TJ          SNR  28.7 | wide (D>.9) 0.519  sharp round (D<.1,A<=1.9) 0.041  sharp edge (D<.1,A>1.9) 0.137  between 0.302 | linear-law mean stretch 3.78 | flat floor x0.95
+railing_160624           SNR  72.2 | wide (D>.9) 0.308  sharp round (D<.1,A<=1.9) 0.216  sharp edge (D<.1,A>1.9) 0.293  between 0.183 | linear-law mean stretch 3.61 | flat floor x0.93
+promenade_160700         SNR  80.7 | wide (D>.9) 0.268  sharp round (D<.1,A<=1.9) 0.379  sharp edge (D<.1,A>1.9) 0.251  between 0.102 | linear-law mean stretch 3.44 | flat floor x0.98
+sunflower_0030           SNR  27.1 | wide (D>.9) 0.378  sharp round (D<.1,A<=1.9) 0.133  sharp edge (D<.1,A>1.9) 0.282  between 0.207 | linear-law mean stretch 3.71 | flat floor x0.93
+person_rock_0039         SNR  25.4 | wide (D>.9) 0.364  sharp round (D<.1,A<=1.9) 0.108  sharp edge (D<.1,A>1.9) 0.175  between 0.353 | linear-law mean stretch 3.67 | flat floor x0.97
+museum_0009              SNR  10.1 | wide (D>.9) 0.766  sharp round (D<.1,A<=1.9) 0.017  sharp edge (D<.1,A>1.9) 0.099  between 0.118 | linear-law mean stretch 3.84 | flat floor x0.93
+plain_161912             SNR  81.7 | wide (D>.9) 0.323  sharp round (D<.1,A<=1.9) 0.361  sharp edge (D<.1,A>1.9) 0.210  between 0.106 | linear-law mean stretch 3.42 | flat floor x0.98

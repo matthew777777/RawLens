@@ -1,0 +1,558 @@
+SM-S938U SM8750 Android 16
+MemTotal:       11381328 kB
+MemAvailable:    5133516 kB
+== night_full_s1 fast --fast --strip 128 --cache cache
+memory guard: 5476 MiB available, reserve 1111 MiB, budget 4365 MiB
+load ms: 1.7
+gpu priority low, submissions whole
+gpu start ms: 35.0
+noise fit ms: 533.1 (spatial 62.4, align 309.9, temporal 88.3), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 29.0
+Date: 07/21/25
+Compiler Version: E031.47.18.36
+Driver Branch: 
+] api=1.3.284 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11114MiB rgba16f_storage_img=1
+align ms: 504.5 for 7 frames (cpu part 12.4; gpu blur 6.89, grey 26.48, ica 68.80, map 3.40, match coarse 42.38, match fine 104.54, pyramid 28.63, residual 13.18, tiles 5.44,)
+rgb 4096x3070 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 17.4 ms, gpu wait 205.4 ms, test sums 72.6 ms
+gpu ms: erode 16.11 final 8.46 front 7.58 mean 17.78 merge 27.97 omega 6.97 ref stats 9.39 robust 86.08
+merge ms: 472.6
+peak memory (VmHWM): 	  316756 kB
+peak gpu memory: 189 MiB
+total ms: 1602.3
+== night_full_s1 fast --fast --strip 128 --cache cache
+memory guard: 5492 MiB available, reserve 1111 MiB, budget 4381 MiB
+load ms: 0.3
+gpu priority low, submissions whole
+gpu start ms: 36.1
+noise fit ms: 453.6 (spatial 68.6, align 227.2, temporal 111.3), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 21.5
+Date: 07/21/25
+Compiler Version: E031.47.18.36
+Driver Branch: 
+] api=1.3.284 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11114MiB rgba16f_storage_img=1
+align ms: 541.9 for 7 frames (cpu part 40.8; gpu blur 6.88, grey 26.26, ica 69.02, map 3.40, match coarse 42.53, match fine 104.70, pyramid 28.69, residual 13.21, tiles 5.50,)
+rgb 4096x3070 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 38.3 ms, gpu wait 198.0 ms, test sums 189.7 ms
+gpu ms: erode 16.17 final 8.39 front 7.74 mean 17.79 merge 27.80 omega 6.94 ref stats 9.41 robust 86.12
+merge ms: 506.8
+peak memory (VmHWM): 	  296496 kB
+peak gpu memory: 189 MiB
+total ms: 1585.4
+== foliage_full_s1 fast --fast --strip 128 --cache cache
+memory guard: 5515 MiB available, reserve 1111 MiB, budget 4403 MiB
+load ms: 3.1
+gpu priority low, submissions whole
+gpu start ms: 37.9
+noise fit ms: 383.3 (spatial 46.6, align 192.9, temporal 70.5), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 21.4
+Date: 07/21/25
+Compiler Version: E031.47.18.36
+Driver Branch: 
+] api=1.3.284 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11114MiB rgba16f_storage_img=1
+align ms: 1012.2 for 7 frames (cpu part 306.3; gpu blur 7.29, grey 26.48, ica 82.25, map 3.38, match coarse 73.83, match fine 190.67, pyramid 28.41, residual 13.42, tiles 14.79,)
+rgb 4080x3064 mean 0.04636 0.11624 0.07394, non-finite 0; 24 strips of 128 rows, upload 18.1 ms, gpu wait 209.7 ms, test sums 73.8 ms
+gpu ms: erode 16.27 final 8.45 front 7.60 mean 17.77 merge 28.78 omega 6.94 ref stats 9.29 robust 99.59
+merge ms: 386.3
+peak memory (VmHWM): 	  315064 kB
+peak gpu memory: 193 MiB
+total ms: 1898.4
+== foliage_full_s1 fast --fast --strip 128 --cache cache
+memory guard: 5515 MiB available, reserve 1111 MiB, budget 4404 MiB
+load ms: 0.3
+gpu priority low, submissions whole
+gpu start ms: 34.6
+noise fit ms: 320.7 (spatial 52.5, align 164.4, temporal 64.4), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 16.6
+Date: 07/21/25
+Compiler Version: E031.47.18.36
+Driver Branch: 
+] api=1.3.284 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11114MiB rgba16f_storage_img=1
+align ms: 964.7 for 7 frames (cpu part 308.3; gpu blur 7.30, grey 26.49, ica 81.76, map 3.38, match coarse 73.83, match fine 190.73, pyramid 28.43, residual 13.42, tiles 14.78,)
+rgb 4080x3064 mean 0.04636 0.11624 0.07394, non-finite 0; 24 strips of 128 rows, upload 42.8 ms, gpu wait 216.7 ms, test sums 207.6 ms
+gpu ms: erode 16.24 final 8.41 front 7.54 mean 17.76 merge 28.61 omega 6.96 ref stats 9.31 robust 99.59
+merge ms: 573.5
+peak memory (VmHWM): 	  315364 kB
+peak gpu memory: 193 MiB
+total ms: 2011.9
+== night_full_s2 fast --fast --strip 128 --cache cache
+memory guard: 5608 MiB available, reserve 1111 MiB, budget 4497 MiB
+load ms: 3.0
+gpu priority low, submissions whole
+gpu start ms: 37.8
+noise fit ms: 418.9 (spatial 56.5, align 210.7, temporal 109.5), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 20.2
+Date: 07/21/25
+Compiler Version: E031.47.18.36
+Driver Branch: 
+] api=1.3.284 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11114MiB rgba16f_storage_img=1
+align ms: 575.7 for 7 frames (cpu part 50.7; gpu blur 6.88, grey 25.77, ica 68.83, map 3.40, match coarse 42.28, match fine 104.42, pyramid 28.60, residual 13.26, tiles 5.48,)
+rgb 8192x6140 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 24.8 ms, gpu wait 304.0 ms, test sums 587.9 ms
+gpu ms: erode 16.16 final 29.56 front 7.69 mean 17.79 merge 101.00 omega 6.90 ref stats 9.40 robust 86.09
+merge ms: 1078.1
+peak memory (VmHWM): 	  333056 kB
+peak gpu memory: 189 MiB
+total ms: 2158.4
+== night_full_s2 fast --fast --strip 128 --cache cache
+memory guard: 5646 MiB available, reserve 1111 MiB, budget 4535 MiB
+load ms: 0.3
+gpu priority low, submissions whole
+gpu start ms: 35.1
+noise fit ms: 390.9 (spatial 47.2, align 192.3, temporal 106.7), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 20.5
+Date: 07/21/25
+Compiler Version: E031.47.18.36
+Driver Branch: 
+] api=1.3.284 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11114MiB rgba16f_storage_img=1
+align ms: 585.6 for 7 frames (cpu part 48.6; gpu blur 6.88, grey 25.72, ica 69.16, map 3.40, match coarse 42.38, match fine 104.38, pyramid 28.60, residual 13.21, tiles 5.44,)
+rgb 8192x6140 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 25.6 ms, gpu wait 300.8 ms, test sums 595.0 ms
+gpu ms: erode 16.20 final 29.56 front 7.74 mean 17.78 merge 100.73 omega 7.02 ref stats 9.41 robust 86.16
+merge ms: 1090.5
+peak memory (VmHWM): 	  333616 kB
+peak gpu memory: 189 MiB
+total ms: 2171.2
+== night_full_s2 fast --fast --strip 128 --cache cache --vf 0
+memory guard: 5692 MiB available, reserve 1111 MiB, budget 4580 MiB
+load ms: 0.3
+viewfinder stand-in: 7.5 ms per frame when idle, default priority
+viewfinder alone: 30.0 fps, frame ready after 8.2 ms (median), 10.8 (95 %), 13.0 (worst), 0 of 60 frames dropped
+gpu priority low, submissions whole
+gpu start ms: 15.6
+noise fit ms: 469.2 (spatial 51.0, align 255.2, temporal 114.7), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 16.9
+Date: 07/21/25
+Compiler Version: E031.47.18.36
+Driver Branch: 
+] api=1.3.284 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11114MiB rgba16f_storage_img=1
+align ms: 617.1 for 7 frames (cpu part 36.8; gpu blur 6.88, grey 25.83, ica 84.74, map 3.40, match coarse 50.24, match fine 143.29, pyramid 29.11, residual 20.82, tiles 5.61,)
+rgb 8192x6140 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 28.7 ms, gpu wait 349.0 ms, test sums 627.5 ms
+gpu ms: erode 16.22 final 29.52 front 7.60 mean 32.99 merge 122.83 omega 6.96 ref stats 9.40 robust 93.70
+merge ms: 1172.8
+viewfinder during the merge: 29.6 fps, frame ready after 7.9 ms (median), 8.6 (95 %), 36.1 (worst), 1 of 70 frames dropped
+peak memory (VmHWM): 	  352288 kB
+peak gpu memory: 194 MiB
+total ms: 2334.4
+== night_full_s2 fast --fast --strip 128 --cache cache --vf 0 --priority 0 --nice 0
+memory guard: 5757 MiB available, reserve 1111 MiB, budget 4646 MiB
+load ms: 0.3
+viewfinder stand-in: 6.9 ms per frame when idle, default priority
+viewfinder alone: 30.0 fps, frame ready after 7.4 ms (median), 10.0 (95 %), 12.5 (worst), 0 of 60 frames dropped
+gpu priority default, submissions whole
+gpu start ms: 15.3
+noise fit ms: 413.0 (spatial 52.7, align 203.6, temporal 98.9), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 17.9
+Date: 07/21/25
+Compiler Version: E031.47.18.36
+Driver Branch: 
+] api=1.3.284 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11114MiB rgba16f_storage_img=1
+align ms: 553.4 for 7 frames (cpu part 44.4; gpu blur 6.87, grey 26.17, ica 68.47, map 3.40, match coarse 42.35, match fine 104.48, pyramid 28.60, residual 13.21, tiles 5.47,)
+rgb 8192x6140 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 24.7 ms, gpu wait 308.1 ms, test sums 642.5 ms
+gpu ms: erode 16.09 final 29.14 front 7.52 mean 17.77 merge 99.89 omega 6.98 ref stats 9.39 robust 86.13
+merge ms: 1137.6
+viewfinder during the merge: 29.1 fps, frame ready after 7.1 ms (median), 28.5 (95 %), 39.8 (worst), 2 of 66 frames dropped
+peak memory (VmHWM): 	  352328 kB
+peak gpu memory: 194 MiB
+total ms: 2201.0
+== night_full_s2 fast --fast --strip 128 --cache cache --vf 0 --priority 0 --slice 4
+memory guard: 5813 MiB available, reserve 1111 MiB, budget 4702 MiB
+load ms: 0.4
+viewfinder stand-in: 6.4 ms per frame when idle, default priority
+viewfinder alone: 30.0 fps, frame ready after 6.9 ms (median), 9.5 (95 %), 11.8 (worst), 0 of 61 frames dropped
+gpu priority default, submissions cut to about 4 ms
+gpu start ms: 15.5
+noise fit ms: 445.1 (spatial 51.6, align 231.0, temporal 106.3), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 15.8
+Date: 07/21/25
+Compiler Version: E031.47.18.36
+Driver Branch: 
+] api=1.3.284 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11114MiB rgba16f_storage_img=1
+align ms: 539.7 for 7 frames (cpu part 40.6; gpu blur 7.36, grey 25.89, ica 68.56, map 10.55, match coarse 42.56, match fine 104.99, pyramid 28.73, residual 13.24, tiles 5.43,)
+rgb 8192x6140 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 22.8 ms, gpu wait 314.5 ms, test sums 566.8 ms
+gpu ms: erode 16.19 final 29.51 front 7.73 mean 17.87 merge 107.29 omega 7.08 ref stats 9.56 robust 86.27
+merge ms: 1050.5
+viewfinder during the merge: 29.0 fps, frame ready after 6.7 ms (median), 30.8 (95 %), 39.6 (worst), 2 of 63 frames dropped
+peak memory (VmHWM): 	  376600 kB
+peak gpu memory: 194 MiB
+total ms: 2101.0
+== night_full_s2 fast --fast --strip 128 --cache cache --vf 1 --priority 0
+memory guard: 5833 MiB available, reserve 1111 MiB, budget 4721 MiB
+load ms: 0.3
+viewfinder stand-in: 7.1 ms per frame when idle, high priority
+viewfinder alone: 30.0 fps, frame ready after 7.8 ms (median), 10.4 (95 %), 12.7 (worst), 0 of 60 frames dropped
+gpu priority default, submissions whole
+gpu start ms: 16.0
+noise fit ms: 448.5 (spatial 49.6, align 232.8, temporal 112.3), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 21.0
+Date: 07/21/25
+Compiler Version: E031.47.18.36
+Driver Branch: 
+] api=1.3.284 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11114MiB rgba16f_storage_img=1
+align ms: 674.7 for 7 frames (cpu part 48.1; gpu blur 6.92, grey 32.47, ica 90.03, map 3.40, match coarse 56.84, match fine 126.25, pyramid 35.84, residual 20.35, tiles 5.43,)
+rgb 8192x6140 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 24.4 ms, gpu wait 357.2 ms, test sums 582.4 ms
+gpu ms: erode 16.20 final 51.17 front 7.66 mean 17.79 merge 121.25 omega 6.95 ref stats 9.43 robust 93.35
+merge ms: 1125.9
+viewfinder during the merge: 30.0 fps, frame ready after 7.5 ms (median), 9.3 (95 %), 11.7 (worst), 0 of 71 frames dropped
+peak memory (VmHWM): 	  352200 kB
+peak gpu memory: 194 MiB
+total ms: 2369.6
+== night_full_s2 fast --fast --strip 128 --cache cache --vf 0
+memory guard: 5873 MiB available, reserve 1111 MiB, budget 4762 MiB
+load ms: 0.3
+viewfinder stand-in: 7.5 ms per frame when idle, default priority
+viewfinder alone: 30.0 fps, frame ready after 8.2 ms (median), 12.8 (95 %), 12.9 (worst), 0 of 60 frames dropped
+gpu priority low, submissions whole
+gpu start ms: 16.7
+noise fit ms: 461.1 (spatial 52.7, align 249.4, temporal 106.1), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 31.2
+Date: 07/21/25
+Compiler Version: E031.47.18.36
+Driver Branch: 
+] api=1.3.284 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11114MiB rgba16f_storage_img=1
+align ms: 686.6 for 7 frames (cpu part 50.1; gpu blur 14.30, grey 32.72, ica 76.11, map 3.40, match coarse 57.39, match fine 134.40, pyramid 28.60, residual 13.22, tiles 5.43,)
+rgb 8192x6140 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 25.1 ms, gpu wait 344.0 ms, test sums 631.6 ms
+gpu ms: erode 16.13 final 29.62 front 7.68 mean 17.79 merge 144.61 omega 6.91 ref stats 9.41 robust 93.48
+merge ms: 1160.2
+viewfinder during the merge: 30.0 fps, frame ready after 7.7 ms (median), 10.8 (95 %), 21.8 (worst), 0 of 73 frames dropped
+peak memory (VmHWM): 	  352416 kB
+peak gpu memory: 194 MiB
+total ms: 2435.0
+== night_full_s2 fast --fast --strip 128 --cache cache --vf 0 --priority 0 --nice 0
+memory guard: 5900 MiB available, reserve 1111 MiB, budget 4788 MiB
+load ms: 0.3
+viewfinder stand-in: 6.9 ms per frame when idle, default priority
+viewfinder alone: 30.0 fps, frame ready after 7.5 ms (median), 10.3 (95 %), 12.6 (worst), 0 of 61 frames dropped
+gpu priority default, submissions whole
+gpu start ms: 15.4
+noise fit ms: 431.7 (spatial 51.8, align 222.8, temporal 103.0), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 18.3
+Date: 07/21/25
+Compiler Version: E031.47.18.36
+Driver Branch: 
+] api=1.3.284 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11114MiB rgba16f_storage_img=1
+align ms: 560.2 for 7 frames (cpu part 40.9; gpu blur 6.87, grey 25.91, ica 68.67, map 3.40, match coarse 42.46, match fine 104.44, pyramid 28.60, residual 13.25, tiles 5.43,)
+rgb 8192x6140 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 23.8 ms, gpu wait 299.5 ms, test sums 607.2 ms
+gpu ms: erode 16.16 final 29.07 front 7.53 mean 17.78 merge 99.88 omega 6.98 ref stats 9.38 robust 86.09
+merge ms: 1094.5
+viewfinder during the merge: 29.1 fps, frame ready after 7.1 ms (median), 22.3 (95 %), 35.7 (worst), 2 of 66 frames dropped
+peak memory (VmHWM): 	  352548 kB
+peak gpu memory: 194 MiB
+total ms: 2201.9
+== night_full_s2 fast --fast --strip 128 --cache cache --vf 0 --priority 0 --slice 4
+memory guard: 5899 MiB available, reserve 1111 MiB, budget 4787 MiB
+load ms: 0.5
+viewfinder stand-in: 7.3 ms per frame when idle, default priority
+viewfinder alone: 30.0 fps, frame ready after 8.2 ms (median), 10.7 (95 %), 13.0 (worst), 0 of 61 frames dropped
+gpu priority default, submissions cut to about 4 ms
+gpu start ms: 16.1
+noise fit ms: 477.0 (spatial 51.7, align 243.2, temporal 123.0), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 16.1
+Date: 07/21/25
+Compiler Version: E031.47.18.36
+Driver Branch: 
+] api=1.3.284 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11114MiB rgba16f_storage_img=1
+align ms: 547.0 for 7 frames (cpu part 41.9; gpu blur 7.36, grey 25.96, ica 68.67, map 11.80, match coarse 42.47, match fine 104.81, pyramid 28.71, residual 13.33, tiles 5.51,)
+rgb 8192x6140 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 23.8 ms, gpu wait 296.6 ms, test sums 580.8 ms
+gpu ms: erode 16.15 final 29.51 front 7.62 mean 17.88 merge 101.50 omega 7.09 ref stats 9.66 robust 86.35
+merge ms: 1065.8
+viewfinder during the merge: 28.6 fps, frame ready after 7.7 ms (median), 26.6 (95 %), 38.7 (worst), 3 of 66 frames dropped
+peak memory (VmHWM): 	  376528 kB
+peak gpu memory: 194 MiB
+total ms: 2201.5
+== night_full_s2 fast --fast --strip 128 --cache cache --vf 1 --priority 0
+memory guard: 5936 MiB available, reserve 1111 MiB, budget 4824 MiB
+load ms: 0.3
+viewfinder stand-in: 7.0 ms per frame when idle, high priority
+viewfinder alone: 30.0 fps, frame ready after 8.0 ms (median), 10.6 (95 %), 12.7 (worst), 0 of 60 frames dropped
+gpu priority default, submissions whole
+gpu start ms: 15.5
+noise fit ms: 438.5 (spatial 51.3, align 229.2, temporal 109.1), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 18.8
+Date: 07/21/25
+Compiler Version: E031.47.18.36
+Driver Branch: 
+] api=1.3.284 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11114MiB rgba16f_storage_img=1
+align ms: 646.9 for 7 frames (cpu part 47.6; gpu blur 6.88, grey 32.51, ica 89.54, map 3.40, match coarse 56.79, match fine 126.23, pyramid 43.06, residual 13.22, tiles 5.49,)
+rgb 8192x6140 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 25.0 ms, gpu wait 369.6 ms, test sums 631.0 ms
+gpu ms: erode 16.17 final 51.14 front 7.57 mean 17.79 merge 135.79 omega 6.96 ref stats 9.40 robust 100.41
+merge ms: 1212.3
+viewfinder during the merge: 30.0 fps, frame ready after 7.5 ms (median), 9.5 (95 %), 11.0 (worst), 0 of 72 frames dropped
+peak memory (VmHWM): 	  352496 kB
+peak gpu memory: 194 MiB
+total ms: 2403.0
+SM-S942U1 SM8850 Android 16
+MemTotal:       11389764 kB
+MemAvailable:    4776908 kB
+== night_full_s1 fast --fast --strip 128 --cache cache
+memory guard: 4814 MiB available, reserve 1112 MiB, budget 3702 MiB
+load ms: 0.2
+gpu priority low, submissions whole
+gpu start ms: 23.3
+noise fit ms: 891.4 (spatial 93.1, align 627.8, temporal 117.4), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 27.2
+Date: 11/20/25
+Compiler Version: E031.50.19.13
+Driver Branch: 
+] api=1.4.295 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11122MiB rgba16f_storage_img=1
+align ms: 390.3 for 7 frames (cpu part 15.6; gpu blur 6.21, grey 25.06, ica 82.63, map 2.27, match coarse 34.38, match fine 84.66, pyramid 23.36, residual 15.01, tiles 6.53,)
+rgb 4096x3070 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 16.7 ms, gpu wait 241.2 ms, test sums 96.8 ms
+gpu ms: erode 19.39 final 8.71 front 8.71 mean 23.63 merge 29.33 omega 8.84 ref stats 12.42 robust 114.55
+merge ms: 692.3
+peak memory (VmHWM): 	  317604 kB
+peak gpu memory: 189 MiB
+total ms: 2030.4
+== night_full_s1 fast --fast --strip 128 --cache cache
+memory guard: 4969 MiB available, reserve 1112 MiB, budget 3857 MiB
+load ms: 0.3
+gpu priority low, submissions whole
+gpu start ms: 31.5
+noise fit ms: 413.5 (spatial 77.1, align 165.2, temporal 120.1), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 26.4
+Date: 11/20/25
+Compiler Version: E031.50.19.13
+Driver Branch: 
+] api=1.4.295 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11122MiB rgba16f_storage_img=1
+align ms: 448.9 for 7 frames (cpu part 33.5; gpu blur 6.33, grey 25.32, ica 87.95, map 2.65, match coarse 34.73, match fine 85.12, pyramid 23.14, residual 16.13, tiles 6.79,)
+rgb 4096x3070 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 50.5 ms, gpu wait 266.5 ms, test sums 188.5 ms
+gpu ms: erode 20.70 final 13.32 front 12.22 mean 23.68 merge 36.12 omega 9.76 ref stats 12.57 robust 114.80
+merge ms: 548.6
+peak memory (VmHWM): 	  298080 kB
+peak gpu memory: 189 MiB
+total ms: 1476.6
+== foliage_full_s1 fast --fast --strip 128 --cache cache
+memory guard: 5049 MiB available, reserve 1112 MiB, budget 3936 MiB
+load ms: 3.8
+gpu priority low, submissions whole
+gpu start ms: 38.3
+noise fit ms: 368.7 (spatial 67.5, align 138.7, temporal 60.9), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 30.0
+Date: 11/20/25
+Compiler Version: E031.50.19.13
+Driver Branch: 
+] api=1.4.295 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11122MiB rgba16f_storage_img=1
+align ms: 910.2 for 7 frames (cpu part 262.7; gpu blur 8.21, grey 25.62, ica 94.48, map 2.56, match coarse 76.19, match fine 165.27, pyramid 22.63, residual 13.69, tiles 18.42,)
+rgb 4080x3064 mean 0.04636 0.11624 0.07394, non-finite 0; 24 strips of 128 rows, upload 21.0 ms, gpu wait 281.3 ms, test sums 80.3 ms
+gpu ms: erode 20.45 final 11.98 front 10.49 mean 23.61 merge 34.88 omega 9.26 ref stats 12.35 robust 132.30
+merge ms: 433.0
+peak memory (VmHWM): 	  318436 kB
+peak gpu memory: 193 MiB
+total ms: 1816.0
+== foliage_full_s1 fast --fast --strip 128 --cache cache
+memory guard: 5045 MiB available, reserve 1112 MiB, budget 3933 MiB
+load ms: 0.3
+gpu priority low, submissions whole
+gpu start ms: 28.7
+noise fit ms: 310.0 (spatial 62.6, align 135.9, temporal 66.5), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 19.9
+Date: 11/20/25
+Compiler Version: E031.50.19.13
+Driver Branch: 
+] api=1.4.295 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11122MiB rgba16f_storage_img=1
+align ms: 743.3 for 7 frames (cpu part 201.4; gpu blur 8.18, grey 25.28, ica 93.70, map 2.53, match coarse 76.16, match fine 165.12, pyramid 22.51, residual 13.53, tiles 18.42,)
+rgb 4080x3064 mean 0.04636 0.11624 0.07394, non-finite 0; 24 strips of 128 rows, upload 45.2 ms, gpu wait 274.6 ms, test sums 144.5 ms
+gpu ms: erode 20.50 final 12.40 front 10.80 mean 23.62 merge 35.66 omega 9.37 ref stats 12.38 robust 132.89
+merge ms: 518.8
+peak memory (VmHWM): 	  319148 kB
+peak gpu memory: 193 MiB
+total ms: 1653.3
+== night_full_s2 fast --fast --strip 128 --cache cache
+memory guard: 5127 MiB available, reserve 1112 MiB, budget 4014 MiB
+load ms: 3.0
+gpu priority low, submissions whole
+gpu start ms: 35.2
+noise fit ms: 383.1 (spatial 61.0, align 165.8, temporal 112.3), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 19.1
+Date: 11/20/25
+Compiler Version: E031.50.19.13
+Driver Branch: 
+] api=1.4.295 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11122MiB rgba16f_storage_img=1
+align ms: 406.0 for 7 frames (cpu part 21.9; gpu blur 6.38, grey 25.15, ica 87.11, map 2.64, match coarse 34.57, match fine 84.93, pyramid 22.92, residual 15.51, tiles 6.94,)
+rgb 8192x6140 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 19.7 ms, gpu wait 386.8 ms, test sums 452.4 ms
+gpu ms: erode 20.50 final 47.16 front 11.61 mean 23.69 merge 123.86 omega 9.65 ref stats 12.59 robust 115.35
+merge ms: 976.6
+peak memory (VmHWM): 	  334100 kB
+peak gpu memory: 189 MiB
+total ms: 1831.9
+== night_full_s2 fast --fast --strip 128 --cache cache
+memory guard: 5129 MiB available, reserve 1112 MiB, budget 4017 MiB
+load ms: 0.3
+gpu priority low, submissions whole
+gpu start ms: 29.2
+noise fit ms: 378.4 (spatial 60.3, align 166.8, temporal 109.3), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 18.1
+Date: 11/20/25
+Compiler Version: E031.50.19.13
+Driver Branch: 
+] api=1.4.295 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11122MiB rgba16f_storage_img=1
+align ms: 449.8 for 7 frames (cpu part 33.9; gpu blur 6.31, grey 25.42, ica 87.75, map 2.70, match coarse 34.67, match fine 85.28, pyramid 23.08, residual 15.45, tiles 6.74,)
+rgb 8192x6140 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 20.9 ms, gpu wait 393.4 ms, test sums 495.0 ms
+gpu ms: erode 20.49 final 48.05 front 11.54 mean 23.70 merge 125.14 omega 9.54 ref stats 12.56 robust 114.97
+merge ms: 1025.5
+peak memory (VmHWM): 	  334444 kB
+peak gpu memory: 189 MiB
+total ms: 1910.2
+== night_full_s2 fast --fast --strip 128 --cache cache --vf 0
+memory guard: 5181 MiB available, reserve 1112 MiB, budget 4069 MiB
+load ms: 0.2
+viewfinder stand-in: 7.1 ms per frame when idle, default priority
+viewfinder alone: 30.0 fps, frame ready after 8.3 ms (median), 11.8 (95 %), 12.0 (worst), 0 of 60 frames dropped
+gpu priority low, submissions whole
+gpu start ms: 10.1
+noise fit ms: 397.4 (spatial 60.9, align 181.5, temporal 108.8), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 21.0
+Date: 11/20/25
+Compiler Version: E031.50.19.13
+Driver Branch: 
+] api=1.4.295 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11122MiB rgba16f_storage_img=1
+align ms: 572.7 for 7 frames (cpu part 35.9; gpu blur 6.37, grey 33.27, ica 102.59, map 2.61, match coarse 34.84, match fine 137.24, pyramid 23.17, residual 15.56, tiles 14.15,)
+rgb 8192x6140 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 21.2 ms, gpu wait 503.3 ms, test sums 485.9 ms
+gpu ms: erode 27.97 final 70.88 front 11.81 mean 31.01 merge 141.91 omega 9.65 ref stats 12.75 robust 144.29
+merge ms: 1141.4
+viewfinder during the merge: 30.0 fps, frame ready after 7.8 ms (median), 8.5 (95 %), 15.0 (worst), 0 of 65 frames dropped
+peak memory (VmHWM): 	  353752 kB
+peak gpu memory: 194 MiB
+total ms: 2168.7
+== night_full_s2 fast --fast --strip 128 --cache cache --vf 0 --priority 0 --nice 0
+memory guard: 5170 MiB available, reserve 1112 MiB, budget 4058 MiB
+load ms: 0.3
+viewfinder stand-in: 6.9 ms per frame when idle, default priority
+viewfinder alone: 30.0 fps, frame ready after 8.0 ms (median), 11.6 (95 %), 13.6 (worst), 0 of 60 frames dropped
+gpu priority default, submissions whole
+gpu start ms: 3.7
+noise fit ms: 393.3 (spatial 50.3, align 193.1, temporal 104.8), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 19.5
+Date: 11/20/25
+Compiler Version: E031.50.19.13
+Driver Branch: 
+] api=1.4.295 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11122MiB rgba16f_storage_img=1
+align ms: 474.8 for 7 frames (cpu part 32.9; gpu blur 6.35, grey 25.38, ica 87.82, map 2.74, match coarse 34.75, match fine 85.14, pyramid 23.15, residual 15.54, tiles 6.91,)
+rgb 8192x6140 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 20.0 ms, gpu wait 402.6 ms, test sums 514.6 ms
+gpu ms: erode 20.53 final 48.10 front 11.75 mean 23.68 merge 124.91 omega 9.56 ref stats 12.54 robust 114.82
+merge ms: 1027.8
+viewfinder during the merge: 27.9 fps, frame ready after 7.6 ms (median), 35.1 (95 %), 42.1 (worst), 4 of 58 frames dropped
+peak memory (VmHWM): 	  353764 kB
+peak gpu memory: 194 MiB
+total ms: 1935.3
+== night_full_s2 fast --fast --strip 128 --cache cache --vf 0 --priority 0 --slice 4
+memory guard: 5265 MiB available, reserve 1112 MiB, budget 4153 MiB
+load ms: 0.2
+viewfinder stand-in: 6.2 ms per frame when idle, default priority
+viewfinder alone: 30.0 fps, frame ready after 7.3 ms (median), 10.6 (95 %), 10.8 (worst), 0 of 60 frames dropped
+gpu priority default, submissions cut to about 4 ms
+gpu start ms: 10.5
+noise fit ms: 393.8 (spatial 60.6, align 179.3, temporal 103.7), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 18.0
+Date: 11/20/25
+Compiler Version: E031.50.19.13
+Driver Branch: 
+] api=1.4.295 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11122MiB rgba16f_storage_img=1
+align ms: 458.9 for 7 frames (cpu part 32.7; gpu blur 9.02, grey 25.45, ica 87.86, map 11.14, match coarse 35.03, match fine 85.59, pyramid 23.15, residual 15.41, tiles 6.92,)
+rgb 8192x6140 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 21.6 ms, gpu wait 389.6 ms, test sums 509.9 ms
+gpu ms: erode 20.68 final 47.69 front 11.72 mean 24.21 merge 126.03 omega 15.94 ref stats 13.19 robust 121.76
+merge ms: 1064.2
+viewfinder during the merge: 29.5 fps, frame ready after 7.2 ms (median), 32.8 (95 %), 36.5 (worst), 1 of 59 frames dropped
+peak memory (VmHWM): 	  364736 kB
+peak gpu memory: 194 MiB
+total ms: 1969.0
+== night_full_s2 fast --fast --strip 128 --cache cache --vf 1 --priority 0
+memory guard: 5258 MiB available, reserve 1112 MiB, budget 4146 MiB
+load ms: 0.3
+viewfinder stand-in: 7.0 ms per frame when idle, high priority
+viewfinder alone: 30.0 fps, frame ready after 8.1 ms (median), 11.4 (95 %), 12.9 (worst), 0 of 60 frames dropped
+gpu priority default, submissions whole
+gpu start ms: 10.0
+noise fit ms: 410.1 (spatial 61.8, align 193.3, temporal 107.0), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 22.9
+Date: 11/20/25
+Compiler Version: E031.50.19.13
+Driver Branch: 
+] api=1.4.295 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11122MiB rgba16f_storage_img=1
+align ms: 545.8 for 7 frames (cpu part 33.0; gpu blur 6.34, grey 25.48, ica 102.05, map 2.70, match coarse 41.94, match fine 120.97, pyramid 38.67, residual 22.66, tiles 6.85,)
+rgb 8192x6140 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 20.5 ms, gpu wait 483.2 ms, test sums 492.4 ms
+gpu ms: erode 20.63 final 62.26 front 18.99 mean 30.83 merge 148.27 omega 16.71 ref stats 12.76 robust 136.25
+merge ms: 1108.5
+viewfinder during the merge: 30.0 fps, frame ready after 7.6 ms (median), 8.6 (95 %), 11.4 (worst), 0 of 64 frames dropped
+peak memory (VmHWM): 	  353932 kB
+peak gpu memory: 194 MiB
+total ms: 2135.6
+== night_full_s2 fast --fast --strip 128 --cache cache --vf 0
+memory guard: 5305 MiB available, reserve 1112 MiB, budget 4193 MiB
+load ms: 0.2
+viewfinder stand-in: 6.9 ms per frame when idle, default priority
+viewfinder alone: 30.0 fps, frame ready after 8.2 ms (median), 11.3 (95 %), 11.6 (worst), 0 of 60 frames dropped
+gpu priority low, submissions whole
+gpu start ms: 9.2
+noise fit ms: 402.3 (spatial 60.7, align 185.8, temporal 109.5), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 18.1
+Date: 11/20/25
+Compiler Version: E031.50.19.13
+Driver Branch: 
+] api=1.4.295 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11122MiB rgba16f_storage_img=1
+align ms: 560.7 for 7 frames (cpu part 35.3; gpu blur 6.35, grey 33.14, ica 94.85, map 9.79, match coarse 42.12, match fine 128.79, pyramid 23.66, residual 15.49, tiles 6.84,)
+rgb 8192x6140 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 22.4 ms, gpu wait 479.7 ms, test sums 494.0 ms
+gpu ms: erode 27.86 final 55.75 front 11.92 mean 30.86 merge 155.90 omega 16.79 ref stats 12.78 robust 129.20
+merge ms: 1124.5
+viewfinder during the merge: 30.0 fps, frame ready after 7.6 ms (median), 8.5 (95 %), 11.7 (worst), 0 of 64 frames dropped
+peak memory (VmHWM): 	  354160 kB
+peak gpu memory: 194 MiB
+total ms: 2135.8
+== night_full_s2 fast --fast --strip 128 --cache cache --vf 0 --priority 0 --nice 0
+memory guard: 5296 MiB available, reserve 1112 MiB, budget 4184 MiB
+load ms: 0.3
+viewfinder stand-in: 6.7 ms per frame when idle, default priority
+viewfinder alone: 30.0 fps, frame ready after 7.7 ms (median), 11.0 (95 %), 14.6 (worst), 0 of 60 frames dropped
+gpu priority default, submissions whole
+gpu start ms: 10.0
+noise fit ms: 383.5 (spatial 51.4, align 179.5, temporal 101.3), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 21.4
+Date: 11/20/25
+Compiler Version: E031.50.19.13
+Driver Branch: 
+] api=1.4.295 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11122MiB rgba16f_storage_img=1
+align ms: 474.1 for 7 frames (cpu part 32.2; gpu blur 6.33, grey 25.40, ica 87.20, map 2.68, match coarse 34.75, match fine 85.14, pyramid 23.17, residual 15.43, tiles 6.83,)
+rgb 8192x6140 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 22.4 ms, gpu wait 401.5 ms, test sums 492.4 ms
+gpu ms: erode 20.58 final 47.66 front 11.89 mean 23.68 merge 125.64 omega 9.57 ref stats 12.51 robust 114.86
+merge ms: 1027.3
+viewfinder during the merge: 29.5 fps, frame ready after 7.2 ms (median), 25.6 (95 %), 36.9 (worst), 1 of 58 frames dropped
+peak memory (VmHWM): 	  353616 kB
+peak gpu memory: 194 MiB
+total ms: 1935.1
+== night_full_s2 fast --fast --strip 128 --cache cache --vf 0 --priority 0 --slice 4
+memory guard: 5327 MiB available, reserve 1112 MiB, budget 4214 MiB
+load ms: 0.2
+viewfinder stand-in: 7.0 ms per frame when idle, default priority
+viewfinder alone: 30.0 fps, frame ready after 8.2 ms (median), 11.6 (95 %), 11.7 (worst), 0 of 60 frames dropped
+gpu priority default, submissions cut to about 4 ms
+gpu start ms: 9.9
+noise fit ms: 405.9 (spatial 60.3, align 184.3, temporal 112.2), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 18.8
+Date: 11/20/25
+Compiler Version: E031.50.19.13
+Driver Branch: 
+] api=1.4.295 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11122MiB rgba16f_storage_img=1
+align ms: 489.8 for 7 frames (cpu part 34.5; gpu blur 10.97, grey 25.47, ica 87.98, map 12.78, match coarse 35.05, match fine 85.64, pyramid 23.06, residual 15.55, tiles 6.97,)
+rgb 8192x6140 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 20.6 ms, gpu wait 394.6 ms, test sums 495.3 ms
+gpu ms: erode 20.79 final 55.20 front 11.89 mean 24.14 merge 126.99 omega 10.10 ref stats 13.14 robust 115.98
+merge ms: 1034.3
+viewfinder during the merge: 28.5 fps, frame ready after 7.6 ms (median), 35.5 (95 %), 44.2 (worst), 3 of 60 frames dropped
+peak memory (VmHWM): 	  365056 kB
+peak gpu memory: 194 MiB
+total ms: 2002.3
+== night_full_s2 fast --fast --strip 128 --cache cache --vf 1 --priority 0
+memory guard: 5299 MiB available, reserve 1112 MiB, budget 4187 MiB
+load ms: 0.3
+viewfinder stand-in: 6.9 ms per frame when idle, high priority
+viewfinder alone: 30.0 fps, frame ready after 7.9 ms (median), 11.1 (95 %), 11.9 (worst), 0 of 60 frames dropped
+gpu priority default, submissions whole
+gpu start ms: 9.7
+noise fit ms: 395.7 (spatial 60.7, align 181.3, temporal 101.5), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 18.4
+Date: 11/20/25
+Compiler Version: E031.50.19.13
+Driver Branch: 
+] api=1.4.295 vendor=0x5143 portability_subset=0 fp16=1 sb16=1 fp16_enabled=1 subgroup=64(arith) shared=32768 wg_max=1024 ssbo_range=2147483647 ts_period_ns=52.0833 ts_compute=1 unified_heap=11122MiB rgba16f_storage_img=1
+align ms: 531.7 for 7 frames (cpu part 33.8; gpu blur 6.37, grey 31.80, ica 123.31, map 2.52, match coarse 34.77, match fine 99.60, pyramid 24.62, residual 15.47, tiles 13.64,)
+rgb 8192x6140 mean 0.00408 0.00509 0.00231, non-finite 0; 24 strips of 128 rows, upload 19.4 ms, gpu wait 471.8 ms, test sums 492.2 ms
+gpu ms: erode 41.77 final 54.74 front 11.98 mean 30.73 merge 140.57 omega 9.58 ref stats 12.76 robust 128.90
+merge ms: 1086.8
+viewfinder during the merge: 30.0 fps, frame ready after 7.4 ms (median), 8.0 (95 %), 10.2 (worst), 0 of 62 frames dropped
+peak memory (VmHWM): 	  353916 kB
+peak gpu memory: 194 MiB
+total ms: 2068.7

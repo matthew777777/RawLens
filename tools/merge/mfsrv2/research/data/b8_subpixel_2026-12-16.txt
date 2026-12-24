@@ -1,0 +1,55 @@
+texture      lapis_day  ica        n=10240 med 0.032 p95 0.067 >1px 0.000 lock 0.026 1.57 s/pair
+texture      lapis_day  ica10      n=10240 med 0.031 p95 0.067 >1px 0.000 lock 0.026 3.67 s/pair
+texture      lapis_day  parab      n=10240 med 0.049 p95 0.129 >1px 0.000 lock 0.052 0.72 s/pair
+texture      lapis_day  parab+ica  n=10240 med 0.031 p95 0.067 >1px 0.000 lock 0.026 1.70 s/pair
+texture      lapis_day  dft        n=10240 med 0.137 p95 0.283 >1px 0.000 lock 0.251 1.16 s/pair
+texture      lapis_day  dft+ica    n=10240 med 0.031 p95 0.067 >1px 0.000 lock 0.026 2.08 s/pair
+texture      lapis_dusk ica        n=  725 med 0.055 p95 0.120 >1px 0.000 lock 0.021 1.63 s/pair
+texture      lapis_dusk ica10      n=  725 med 0.055 p95 0.120 >1px 0.000 lock 0.021 4.08 s/pair
+texture      lapis_dusk parab      n=  725 med 0.061 p95 0.126 >1px 0.000 lock 0.044 0.78 s/pair
+texture      lapis_dusk parab+ica  n=  725 med 0.055 p95 0.120 >1px 0.000 lock 0.021 1.85 s/pair
+texture      lapis_dusk dft        n=  725 med 0.157 p95 0.390 >1px 0.000 lock 0.167 0.83 s/pair
+texture      lapis_dusk dft+ica    n=  725 med 0.055 p95 0.120 >1px 0.000 lock 0.021 1.77 s/pair
+photo_kodak  lapis_day  ica        n=11680 med 0.060 p95 0.352 >1px 0.026 lock 0.158 2.55 s/pair
+photo_kodak  lapis_day  ica10      n=11680 med 0.059 p95 0.330 >1px 0.021 lock 0.154 6.04 s/pair
+photo_kodak  lapis_day  parab      n=11680 med 0.185 p95 1.201 >1px 0.063 lock 0.266 1.13 s/pair
+photo_kodak  lapis_day  parab+ica  n=11680 med 0.059 p95 0.352 >1px 0.026 lock 0.156 2.68 s/pair
+photo_kodak  lapis_day  dft        n=11680 med 0.210 p95 1.019 >1px 0.052 lock 0.203 1.76 s/pair
+photo_kodak  lapis_day  dft+ica    n=11680 med 0.060 p95 0.354 >1px 0.027 lock 0.155 3.74 s/pair
+photo_kodak  lapis_dusk ica        n=  800 med 0.035 p95 0.102 >1px 0.003 lock 0.043 2.23 s/pair
+photo_kodak  lapis_dusk ica10      n=  800 med 0.035 p95 0.101 >1px 0.003 lock 0.041 5.25 s/pair
+photo_kodak  lapis_dusk parab      n=  800 med 0.089 p95 0.378 >1px 0.006 lock 0.134 1.06 s/pair
+photo_kodak  lapis_dusk parab+ica  n=  800 med 0.035 p95 0.102 >1px 0.003 lock 0.042 2.33 s/pair
+photo_kodak  lapis_dusk dft        n=  800 med 0.327 p95 1.055 >1px 0.064 lock 0.213 1.14 s/pair
+photo_kodak  lapis_dusk dft+ica    n=  800 med 0.035 p95 0.103 >1px 0.003 lock 0.044 2.55 s/pair
+text         lapis_day  ica        n=10240 med 0.026 p95 0.064 >1px 0.009 lock 0.343 2.03 s/pair
+text         lapis_day  ica10      n=10240 med 0.024 p95 0.058 >1px 0.009 lock 0.345 4.88 s/pair
+text         lapis_day  parab      n=10240 med 0.046 p95 0.134 >1px 0.009 lock 0.404 0.95 s/pair
+text         lapis_day  parab+ica  n=10240 med 0.025 p95 0.059 >1px 0.009 lock 0.344 2.00 s/pair
+text         lapis_day  dft        n=10240 med 0.135 p95 0.341 >1px 0.009 lock 0.612 1.49 s/pair
+text         lapis_day  dft+ica    n=10240 med 0.026 p95 0.062 >1px 0.009 lock 0.343 2.86 s/pair
+text         lapis_dusk ica        n= 2560 med 0.028 p95 0.049 >1px 0.000 lock 0.051 1.58 s/pair
+text         lapis_dusk ica10      n= 2560 med 0.026 p95 0.047 >1px 0.000 lock 0.049 3.72 s/pair
+text         lapis_dusk parab      n= 2560 med 0.031 p95 0.073 >1px 0.000 lock 0.058 0.81 s/pair
+text         lapis_dusk parab+ica  n= 2560 med 0.026 p95 0.048 >1px 0.000 lock 0.050 1.73 s/pair
+text         lapis_dusk dft        n= 2560 med 0.085 p95 0.386 >1px 0.000 lock 0.197 1.01 s/pair
+text         lapis_dusk dft+ica    n= 2560 med 0.027 p95 0.049 >1px 0.000 lock 0.051 1.87 s/pair
+edge         lapis_day  ica        n=  170 med 30.592 p95 42.746 >1px 1.000 lock 6.586 1.42 s/pair
+edge         lapis_day  ica10      n=  170 med 30.596 p95 42.745 >1px 1.000 lock 6.587 3.12 s/pair
+edge         lapis_day  parab      n=  170 med 30.664 p95 42.680 >1px 1.000 lock 6.568 0.57 s/pair
+edge         lapis_day  parab+ica  n=  170 med 30.594 p95 42.745 >1px 1.000 lock 6.569 1.40 s/pair
+edge         lapis_day  dft        n=  170 med 30.253 p95 42.819 >1px 1.000 lock 6.614 0.86 s/pair
+edge         lapis_day  dft+ica    n=  170 med 30.591 p95 42.746 >1px 1.000 lock 6.586 1.61 s/pair
+Traceback (most recent call last):
+  File "~/AndroidStudioProjects/RawLens/tools/merge/mfsrv2/python/bench/subpixel_b8.py", line 146, in <module>
+    main()
+  File "~/AndroidStudioProjects/RawLens/tools/merge/mfsrv2/python/bench/subpixel_b8.py", line 133, in main
+    lock = np.ptp([ex[bins == q].mean() for q in range(8) if (bins == q).sum() >= 5])
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/AndroidStudioProjects/mfsr-refs/venv/lib/python3.12/site-packages/numpy/_core/fromnumeric.py", line 3041, in ptp
+    return _methods._ptp(a, axis=axis, out=out, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/AndroidStudioProjects/mfsr-refs/venv/lib/python3.12/site-packages/numpy/_core/_methods.py", line 233, in _ptp
+    umr_maximum(a, axis, None, out, keepdims),
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ValueError: zero-size array to reduction operation maximum which has no identity

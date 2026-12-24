@@ -1,0 +1,219 @@
+edge_pure                        noisefit             OK   noise_a 2.5e-06, noise_b 7.2e-06 x tolerance; load ms: 1.7
+noise fit ms: 81.0 (spatial 1.6, align 73.2, temporal 1.4), burst-fit (temporal, pairs within 0.0625 px)
+edge_pure                        noise                OK   mc_mosaic 0.67, mc_guide 0.68, snr 0.22, params 0 x tolerance; load ms: 1.7
+noise ms: 920.5
+edge_pure                        align64              OK   grey_0 5.5e-11, grey_1 4.5e-11, gain 0, bm_flow 0, ica_flow_1 2.5e-10, ica_flow_4 9.6e-11, ica_flow_7 2.2e-11, flow 6e-10 x tolerance; load ms: 1.9
+align ms: 144.7 for 7 frames
+total ms: 304.0
+edge_pure                        align32              OK   grey_0 0.0011, grey_1 0.0013, gain 0, bm_flow 0, ica_flow_1 0.04, ica_flow_4 0.0095, ica_flow_7 0.008, flow 0.25 x tolerance; load ms: 1.0
+align ms: 95.3 for 7 frames
+total ms: 187.2
+edge_pure                        alignvk kosmickrisp  OK   grey_0 0.0011, grey_1 0.0013, gain 0, bm_flow 0, ica_flow_1 0.039, ica_flow_4 0.003, ica_flow_7 0.0018, flow 0.3 x tolerance; load ms: 1.9
+align ms: 81.1 for 7 frames (cpu part 0.1; gpu ica 0.00, map 0.00, match coarse 0.00, match fine 0.00, pyramid 0.00, tiles 0.00,)
+total ms: 704.4
+edge_pure                        alignvk android      OK   grey_0 0.0011, grey_1 0.0013, gain 0, bm_flow 0, ica_flow_1 0.038, ica_flow_4 0.0034, ica_flow_7 0.0024, flow 0.3 x tolerance; memory guard: 1073 MiB available, reserve 768 MiB, budget 305 MiB
+load ms: 2.1
+align ms: 271.4 for 7 frames (cpu part 0.1; gpu ica 3.52, map 0.07, match coarse 7.37, match fine 14.99, pyramid 1.73, tiles 0.27,)
+peak memory (VmHWM): 	   70060 kB
+total ms: 679.3
+edge_pure                        cpu64        OK   33 arrays, worst sigma_0 0.0186 x tolerance, RGB 216.4 dB
+edge_pure                        cpu32        OK   33 arrays, worst num_moving 0.612 x tolerance, RGB 151.0 dB
+edge_pure                        kosmickrisp  OK   33 arrays, worst omega_1 0.488 x tolerance, RGB 150.8 dB
+edge_pure                        android      OK   33 arrays, worst num_moving 0.447 x tolerance, RGB 151.3 dB
+edge_mfsrv2                      noisefit             OK   noise_a 4.2e-06, noise_b 1.1e-05 x tolerance; load ms: 1.2
+noise fit ms: 99.7 (spatial 1.6, align 89.0, temporal 1.3), burst-fit (temporal, pairs within 0.0625 px)
+edge_mfsrv2                      noise                OK   mc_mosaic 0.67, mc_guide 0.8, snr 0.22, params 0 x tolerance; load ms: 1.2
+noise ms: 1170.3
+edge_mfsrv2                      align64              OK   grey_0 6e-12, grey_1 6.1e-12, gain 7.9e-12, bm_flow 0, ica_flow_1 4e-11, ica_flow_4 3.8e-11, ica_flow_7 2.9e-11, flow 2.4e-10 x tolerance; load ms: 1.4
+align ms: 124.1 for 7 frames
+total ms: 135.9
+edge_mfsrv2                      align32              OK   grey_0 0.003, grey_1 0.0033, gain 0.0002, bm_flow 0, ica_flow_1 0.0098, ica_flow_4 0.015, ica_flow_7 0.013, flow 0.074 x tolerance; load ms: 1.1
+align ms: 144.7 for 7 frames
+total ms: 155.3
+edge_mfsrv2                      alignvk kosmickrisp  OK   grey_0 0.003, grey_1 0.0033, gain 0.0018, bm_flow 0, ica_flow_1 0.0038, ica_flow_4 0.0068, ica_flow_7 0.0048, flow 0.075 x tolerance; load ms: 1.6
+align ms: 92.6 for 7 frames (cpu part 2.1; gpu blur 0.00, ica 0.00, map 0.00, match coarse 0.00, match fine 0.00, pyramid 0.00, residual 0.00, tiles 0.00,)
+total ms: 450.2
+edge_mfsrv2                      alignvk android      OK   grey_0 0.003, grey_1 0.0033, gain 0.0018, bm_flow 0, ica_flow_1 0.0045, ica_flow_4 0.0074, ica_flow_7 0.0051, flow 0.075 x tolerance; memory guard: 1109 MiB available, reserve 768 MiB, budget 341 MiB
+load ms: 10.4
+align ms: 458.9 for 7 frames (cpu part 10.9; gpu blur 2.36, ica 7.02, map 0.17, match coarse 7.10, match fine 20.04, pyramid 0.83, residual 3.22, tiles 0.34,)
+peak memory (VmHWM): 	   72672 kB
+total ms: 573.2
+edge_mfsrv2                      cpu64        OK   37 arrays, worst sigma_0 0.0186 x tolerance, RGB 225.2 dB
+edge_mfsrv2                      cpu32        OK   37 arrays, worst omega_3 0.53 x tolerance, RGB 148.3 dB
+edge_mfsrv2                      kosmickrisp  OK   37 arrays, worst omega_5 0.541 x tolerance, RGB 149.3 dB
+edge_mfsrv2                      android      OK   37 arrays, worst omega_1 0.448 x tolerance, RGB 149.8 dB
+texture_pure                     noisefit             OK   noise_a 3.7e-05, noise_b 7.4e-05 x tolerance; load ms: 2.4
+noise fit ms: 92.7 (spatial 2.7, align 80.2, temporal 4.3), burst-fit (temporal, pairs within 0.125 px)
+texture_pure                     noise                OK   mc_mosaic 0.67, mc_guide 0.68, snr 0.47, params 0 x tolerance; load ms: 1.5
+noise ms: 871.5
+texture_pure                     align64              OK   grey_0 8.7e-12, grey_1 8.9e-12, gain 0, bm_flow 0, ica_flow_1 3.7e-12, ica_flow_4 2.8e-12, ica_flow_7 2.9e-12, flow 3.7e-12 x tolerance; load ms: 1.9
+align ms: 78.6 for 7 frames
+total ms: 144.6
+texture_pure                     align32              OK   grey_0 0.00098, grey_1 0.00097, gain 0, bm_flow 0, ica_flow_1 0.0009, ica_flow_4 0.00075, ica_flow_7 0.00061, flow 0.001 x tolerance; load ms: 1.2
+align ms: 60.1 for 7 frames
+total ms: 112.6
+texture_pure                     alignvk kosmickrisp  OK   grey_0 0.00098, grey_1 0.00097, gain 0, bm_flow 0, ica_flow_1 0.00012, ica_flow_4 0.00013, ica_flow_7 0.00015, flow 0.00015 x tolerance; load ms: 1.4
+align ms: 129.4 for 7 frames (cpu part 0.1; gpu ica 0.00, map 0.00, match coarse 0.00, match fine 0.00, pyramid 0.00, tiles 0.00,)
+total ms: 776.4
+texture_pure                     android      RUN FAILED
+memory guard: too little free memory to start (702 MiB, limit 768 MiB); stopped to keep the phone responsive
+
+texture_pure                     cpu64        OK   33 arrays, worst num_moving 0.000582 x tolerance, RGB 222.3 dB
+texture_pure                     cpu32        OK   34 arrays, worst threshold ties 0.244 x tolerance, RGB 151.8 dB
+texture_pure                     kosmickrisp  OK   33 arrays, worst omega_7 0.174 x tolerance, RGB 151.8 dB
+texture_pure                     android      OK   33 arrays, worst omega_5 0.164 x tolerance, RGB 151.8 dB
+texture_mfsrv2                   noisefit             OK   noise_a 4.6e-05, noise_b 0.00011 x tolerance; load ms: 1.2
+noise fit ms: 105.2 (spatial 4.1, align 86.9, temporal 4.8), burst-fit (temporal, pairs within 0.125 px)
+texture_mfsrv2                   noise                OK   mc_mosaic 0.67, mc_guide 0.8, snr 0.47, params 0 x tolerance; load ms: 2.0
+noise ms: 1170.1
+texture_mfsrv2                   align64              OK   grey_0 8.5e-12, grey_1 7.6e-12, gain 4.5e-12, bm_flow 0, ica_flow_1 3.4e-12, ica_flow_4 3.5e-12, ica_flow_7 3.4e-12, flow 2.1e-12 x tolerance; load ms: 1.2
+align ms: 110.0 for 7 frames
+total ms: 121.2
+texture_mfsrv2                   align32              OK   grey_0 0.0031, grey_1 0.003, gain 0.00011, bm_flow 0, ica_flow_1 0.0014, ica_flow_4 0.0011, ica_flow_7 0.0017, flow 0.00083 x tolerance; load ms: 1.2
+align ms: 105.5 for 7 frames
+total ms: 118.8
+texture_mfsrv2                   alignvk kosmickrisp  OK   grey_0 0.0031, grey_1 0.003, gain 0.0019, bm_flow 0, ica_flow_1 0.0002, ica_flow_4 0.00014, ica_flow_7 0.00018, flow 0.00011 x tolerance; load ms: 2.6
+align ms: 109.7 for 7 frames (cpu part 3.4; gpu blur 0.00, ica 0.00, map 0.00, match coarse 0.00, match fine 0.00, pyramid 0.00, residual 0.00, tiles 0.00,)
+total ms: 538.2
+texture_mfsrv2                   alignvk android      OK   grey_0 0.0031, grey_1 0.003, gain 0.0019, bm_flow 0, ica_flow_1 0.00018, ica_flow_4 0.00018, ica_flow_7 0.00014, flow 0.00011 x tolerance; memory guard: 1397 MiB available, reserve 768 MiB, budget 629 MiB
+load ms: 2.2
+align ms: 371.7 for 7 frames (cpu part 7.2; gpu blur 3.17, ica 6.76, map 0.18, match coarse 5.68, match fine 17.61, pyramid 0.86, residual 3.32, tiles 0.31,)
+peak memory (VmHWM): 	   72732 kB
+total ms: 461.9
+texture_mfsrv2                   cpu64        OK   37 arrays, worst omega_5 0.000337 x tolerance, RGB 222.1 dB
+texture_mfsrv2                   cpu32        OK   37 arrays, worst omega_2 0.19 x tolerance, RGB 149.3 dB
+texture_mfsrv2                   kosmickrisp  OK   37 arrays, worst omega_5 0.399 x tolerance, RGB 150.2 dB
+texture_mfsrv2                   android      OK   37 arrays, worst num_moving 0.179 x tolerance, RGB 150.5 dB
+motion_pure                      noisefit             OK   noise_a 0.00017, noise_b 2.2e-05 x tolerance; load ms: 3.0
+noise fit ms: 147.5 (spatial 7.4, align 126.9, temporal 1.2), burst-fit (temporal, pairs within 0.0625 px)
+motion_pure                      noise                OK   mc_mosaic 0.67, mc_guide 0.68, snr 0.033, params 0 x tolerance; load ms: 2.1
+noise ms: 1319.3
+motion_pure                      align64              OK   grey_0 1.1e-11, grey_1 1.2e-11, gain 0, bm_flow 0, ica_flow_1 2.7e-12, ica_flow_4 5e-12, ica_flow_7 3.1e-12, flow 5e-12 x tolerance; load ms: 2.4
+align ms: 95.5 for 7 frames
+total ms: 170.1
+motion_pure                      align32              OK   grey_0 0.001, grey_1 0.00093, gain 0, bm_flow 0, ica_flow_1 0.00077, ica_flow_4 0.0015, ica_flow_7 0.00088, flow 0.0015 x tolerance; load ms: 1.6
+align ms: 67.7 for 7 frames
+total ms: 132.8
+motion_pure                      alignvk kosmickrisp  OK   grey_0 0.001, grey_1 0.00093, gain 0, bm_flow 0, ica_flow_1 0.00012, ica_flow_4 0.0002, ica_flow_7 0.00017, flow 0.0002 x tolerance; load ms: 1.2
+align ms: 131.4 for 7 frames (cpu part 0.1; gpu ica 0.00, map 0.00, match coarse 0.00, match fine 0.00, pyramid 0.00, tiles 0.00,)
+total ms: 685.0
+motion_pure                      alignvk android      OK   grey_0 0.001, grey_1 0.00093, gain 0, bm_flow 0, ica_flow_1 0.00012, ica_flow_4 0.00014, ica_flow_7 0.00011, flow 0.00014 x tolerance; memory guard: 1386 MiB available, reserve 768 MiB, budget 618 MiB
+load ms: 2.3
+align ms: 464.7 for 7 frames (cpu part 0.1; gpu ica 5.30, map 0.15, match coarse 11.80, match fine 18.04, pyramid 1.25, tiles 0.00,)
+peak memory (VmHWM): 	   70120 kB
+total ms: 995.3
+motion_pure                      cpu64        OK   33 arrays, worst num_moving 0.00106 x tolerance, RGB 223.9 dB
+motion_pure                      cpu32        OK   33 arrays, worst num_moving 0.264 x tolerance, RGB 152.2 dB
+motion_pure                      kosmickrisp  OK   33 arrays, worst omega_7 0.201 x tolerance, RGB 152.3 dB
+motion_pure                      android      OK   33 arrays, worst num_moving 0.18 x tolerance, RGB 152.3 dB
+motion_mfsrv2                    noisefit             OK   noise_a 0.013, noise_b 6.2e-05 x tolerance; load ms: 1.0
+noise fit ms: 103.4 (spatial 2.7, align 80.5, temporal 1.3), burst-fit (temporal, pairs within 0.0625 px)
+motion_mfsrv2                    noise                OK   mc_mosaic 0.67, mc_guide 0.8, snr 0.033, params 0 x tolerance; load ms: 1.6
+noise ms: 1199.0
+motion_mfsrv2                    align64              OK   grey_0 8.2e-12, grey_1 7.9e-12, gain 9.1e-12, bm_flow 0, ica_flow_1 4.4e-12, ica_flow_4 2.8e-12, ica_flow_7 3.9e-12, flow 2.6e-12 x tolerance; load ms: 3.6
+align ms: 165.6 for 7 frames
+total ms: 181.8
+motion_mfsrv2                    align32              OK   grey_0 0.0029, grey_1 0.0032, gain 6.3e-05, bm_flow 0, ica_flow_1 0.0012, ica_flow_4 0.0013, ica_flow_7 0.00081, flow 0.0013 x tolerance; load ms: 1.3
+align ms: 133.1 for 7 frames
+total ms: 143.0
+motion_mfsrv2                    alignvk kosmickrisp  OK   grey_0 0.0029, grey_1 0.0032, gain 0.003, bm_flow 0, ica_flow_1 0.00012, ica_flow_4 0.0002, ica_flow_7 0.00011, flow 0.00049 x tolerance; load ms: 1.4
+align ms: 131.1 for 7 frames (cpu part 4.2; gpu blur 0.00, ica 0.00, map 0.00, match coarse 0.00, match fine 0.00, pyramid 0.00, residual 0.00, tiles 0.00,)
+total ms: 641.8
+motion_mfsrv2                    alignvk android      OK   grey_0 0.0029, grey_1 0.0032, gain 0.003, bm_flow 0, ica_flow_1 0.00013, ica_flow_4 0.00021, ica_flow_7 0.0002, flow 0.00053 x tolerance; memory guard: 1423 MiB available, reserve 768 MiB, budget 655 MiB
+load ms: 2.5
+align ms: 448.6 for 7 frames (cpu part 6.7; gpu blur 5.62, ica 12.30, map 0.13, match coarse 9.88, match fine 31.06, pyramid 1.55, residual 6.40, tiles 0.49,)
+peak memory (VmHWM): 	   71808 kB
+total ms: 535.9
+motion_mfsrv2                    cpu64        OK   37 arrays, worst num_moving 0.00249 x tolerance, RGB 214.7 dB
+motion_mfsrv2                    cpu32        OK   37 arrays, worst num_moving 0.317 x tolerance, RGB 150.0 dB
+motion_mfsrv2                    kosmickrisp  OK   37 arrays, worst num_moving 0.306 x tolerance, RGB 150.3 dB
+motion_mfsrv2                    android      OK   37 arrays, worst num_moving 0.338 x tolerance, RGB 150.8 dB
+wall_buildings_133623_pure       noisefit             OK   noise_a 2.3e-06, noise_b 3.5e-06 x tolerance; load ms: 43.6
+noise fit ms: 5299.9 (spatial 131.6, align 4486.4, temporal 138.6), burst-fit (temporal, pairs within 0.0625 px)
+wall_buildings_133623_pure       noise                OK   mc_mosaic 0.67, mc_guide 0.68, snr 0.12, params 0 x tolerance; load ms: 49.0
+noise ms: 908.7
+wall_buildings_133623_pure       align64              OK   grey_0 1.1e-09, grey_1 1.5e-09, gain 0, bm_flow 0, ica_flow_1 2.1e-11, ica_flow_4 2e-11, ica_flow_7 2.4e-11, flow 2.5e-11 x tolerance; load ms: 3.6
+align ms: 183.3 for 7 frames
+total ms: 448.2
+wall_buildings_133623_pure       align32              OK   grey_0 0.015, grey_1 0.023, gain 0, bm_flow 0, ica_flow_1 0.0087, ica_flow_4 0.0089, ica_flow_7 0.0079, flow 0.012 x tolerance; load ms: 3.0
+align ms: 170.7 for 7 frames
+total ms: 385.0
+wall_buildings_133623_pure       alignvk kosmickrisp  OK   grey_0 0.015, grey_1 0.023, gain 0, bm_flow 0, ica_flow_1 0.00079, ica_flow_4 0.0014, ica_flow_7 0.00085, flow 0.0014 x tolerance; load ms: 3.1
+align ms: 493.0 for 7 frames (cpu part 1.4; gpu ica 0.00, map 0.00, match coarse 0.00, match fine 0.00, pyramid 0.00, tiles 0.00,)
+total ms: 1851.5
+wall_buildings_133623_pure       alignvk android      OK   grey_0 0.015, grey_1 0.023, gain 0, bm_flow 0, ica_flow_1 0.00081, ica_flow_4 0.0014, ica_flow_7 0.00075, flow 0.0014 x tolerance; memory guard: 1224 MiB available, reserve 768 MiB, budget 456 MiB
+load ms: 8.2
+align ms: 329.9 for 7 frames (cpu part 0.9; gpu ica 14.09, map 1.62, match coarse 17.11, match fine 43.95, pyramid 5.96, tiles 0.88,)
+peak memory (VmHWM): 	   84428 kB
+total ms: 1102.7
+wall_buildings_133623_pure       cpu64        OK   33 arrays, worst num_moving 0.00401 x tolerance, RGB 209.6 dB
+wall_buildings_133623_pure       cpu32        OK   33 arrays, worst num_moving 0.442 x tolerance, RGB 154.5 dB
+wall_buildings_133623_pure       kosmickrisp  OK   34 arrays, worst num_moving 0.557 x tolerance, RGB 135.0 dB
+wall_buildings_133623_pure       android      OK   34 arrays, worst J 0.53 x tolerance, RGB 135.0 dB
+wall_buildings_133623_mfsrv2     noisefit             OK   noise_a 3.5e-06, noise_b 2.6e-05 x tolerance; load ms: 6.9
+noise fit ms: 5439.9 (spatial 267.9, align 4522.5, temporal 165.6), burst-fit (temporal, pairs within 0.0625 px)
+wall_buildings_133623_mfsrv2     noise                OK   mc_mosaic 0.67, mc_guide 0.8, snr 0.12, params 0 x tolerance; load ms: 6.2
+noise ms: 1100.5
+wall_buildings_133623_mfsrv2     align64              OK   grey_0 1.3e-11, grey_1 7.2e-12, gain 6.7e-12, bm_flow 0, ica_flow_1 2.8e-11, ica_flow_4 3.7e-11, ica_flow_7 2.9e-11, flow 6.8e-11 x tolerance; load ms: 3.8
+align ms: 501.4 for 7 frames
+total ms: 529.3
+wall_buildings_133623_mfsrv2     align32              OK   grey_0 0.0048, grey_1 0.0057, gain 7.1e-05, bm_flow 0, ica_flow_1 0.011, ica_flow_4 0.0076, ica_flow_7 0.011, flow 0.025 x tolerance; load ms: 4.5
+align ms: 453.2 for 7 frames
+total ms: 480.9
+wall_buildings_133623_mfsrv2     alignvk kosmickrisp  OK   grey_0 0.0048, grey_1 0.0057, gain 0.0036, bm_flow 0, ica_flow_1 0.0027, ica_flow_4 0.0011, ica_flow_7 0.002, flow 0.036 x tolerance; load ms: 3.7
+align ms: 216.7 for 7 frames (cpu part 9.6; gpu blur 0.00, ica 0.00, map 0.00, match coarse 0.00, match fine 0.00, pyramid 0.00, residual 0.00, tiles 0.00,)
+total ms: 699.4
+wall_buildings_133623_mfsrv2     alignvk android      OK   grey_0 0.0048, grey_1 0.0057, gain 0.0036, bm_flow 0, ica_flow_1 0.0032, ica_flow_4 0.0012, ica_flow_7 0.0021, flow 0.037 x tolerance; memory guard: 1352 MiB available, reserve 768 MiB, budget 584 MiB
+load ms: 8.5
+align ms: 570.4 for 7 frames (cpu part 78.3; gpu blur 11.57, ica 21.98, map 0.45, match coarse 18.46, match fine 81.93, pyramid 3.08, residual 12.12, tiles 1.83,)
+peak memory (VmHWM): 	   89808 kB
+total ms: 852.4
+wall_buildings_133623_mfsrv2     cpu64        OK   37 arrays, worst num_moving 0.00421 x tolerance, RGB 210.0 dB
+wall_buildings_133623_mfsrv2     cpu32        OK   37 arrays, worst num_moving 0.466 x tolerance, RGB 150.5 dB
+wall_buildings_133623_mfsrv2     kosmickrisp  OK   38 arrays, worst num_moving 0.547 x tolerance, RGB 132.4 dB
+wall_buildings_133623_mfsrv2     android      OK   37 arrays, worst J 0.53 x tolerance, RGB 151.6 dB
+night_building_033221_pure       noisefit             OK   noise_a 7.6e-06, noise_b 4.2e-06 x tolerance; load ms: 8.7
+noise fit ms: 5340.9 (spatial 136.4, align 4600.4, temporal 211.3), burst-fit (temporal, pairs within 0.0625 px)
+night_building_033221_pure       noise                OK   mc_mosaic 0.67, mc_guide 0.68, snr 0.3, params 0 x tolerance; load ms: 3.4
+noise ms: 1116.7
+night_building_033221_pure       align64              OK   grey_0 1e-10, grey_1 1e-10, gain 0, bm_flow 0, ica_flow_1 6.1e-13, ica_flow_4 4.2e-13, ica_flow_7 5.3e-13, flow 6.7e-13 x tolerance; load ms: 4.3
+align ms: 203.4 for 7 frames
+total ms: 471.6
+night_building_033221_pure       align32              OK   grey_0 0.0034, grey_1 0.0035, gain 0, bm_flow 0, ica_flow_1 3e-05, ica_flow_4 4.5e-05, ica_flow_7 1.8e-05, flow 4.5e-05 x tolerance; load ms: 4.5
+align ms: 296.3 for 7 frames
+total ms: 587.1
+night_building_033221_pure       alignvk kosmickrisp  OK   grey_0 0.0034, grey_1 0.0035, gain 0, bm_flow 0, ica_flow_1 8.4e-05, ica_flow_4 9.5e-05, ica_flow_7 0.00011, flow 0.00012 x tolerance; load ms: 3.7
+align ms: 128.4 for 7 frames (cpu part 0.0; gpu ica 0.00, map 0.00, match coarse 0.00, match fine 0.00, pyramid 0.00, tiles 0.00,)
+total ms: 826.1
+night_building_033221_pure       alignvk android      OK   grey_0 0.0034, grey_1 0.0035, gain 0, bm_flow 0, ica_flow_1 8.4e-05, ica_flow_4 9.5e-05, ica_flow_7 0.00011, flow 0.00012 x tolerance; memory guard: 1352 MiB available, reserve 768 MiB, budget 584 MiB
+load ms: 7.5
+align ms: 343.1 for 7 frames (cpu part 0.1; gpu ica 10.78, map 1.09, match coarse 27.15, match fine 49.05, pyramid 5.49, tiles 0.37,)
+peak memory (VmHWM): 	   83924 kB
+total ms: 1125.3
+night_building_033221_pure       cpu64        OK   33 arrays, worst omega_1 0.00184 x tolerance, RGB 220.9 dB
+night_building_033221_pure       cpu32        OK   33 arrays, worst mu_0 0.0191 x tolerance, RGB 182.5 dB
+night_building_033221_pure       kosmickrisp  OK   33 arrays, worst mu_0 0.0177 x tolerance, RGB 184.1 dB
+night_building_033221_pure       android      OK   33 arrays, worst mu_0 0.0177 x tolerance, RGB 181.0 dB
+night_building_033221_mfsrv2     noisefit             OK   noise_a 1.6e-05, noise_b 6.9e-06 x tolerance; load ms: 7.0
+noise fit ms: 4204.7 (spatial 128.5, align 3596.9, temporal 163.0), burst-fit (temporal, pairs within 0.0625 px)
+night_building_033221_mfsrv2     noise                OK   mc_mosaic 0.67, mc_guide 0.8, snr 0.3, params 0 x tolerance; load ms: 2.9
+noise ms: 1027.4
+night_building_033221_mfsrv2     align64              OK   grey_0 2e-11, grey_1 1.8e-11, gain 2.6e-11, bm_flow 0, ica_flow_1 7.2e-13, ica_flow_4 6.2e-13, ica_flow_7 5.4e-13, flow 1.2e-10 x tolerance; load ms: 4.4
+align ms: 353.6 for 7 frames
+total ms: 375.5
+night_building_033221_mfsrv2     align32              OK   grey_0 0.0083, grey_1 0.008, gain 3e-05, bm_flow 0, ica_flow_1 2.9e-05, ica_flow_4 2.8e-05, ica_flow_7 2.9e-05, flow 0.00022 x tolerance; load ms: 4.8
+align ms: 340.8 for 7 frames
+total ms: 358.9
+night_building_033221_mfsrv2     alignvk kosmickrisp  OK   grey_0 0.0083, grey_1 0.008, gain 0.0016, bm_flow 0.45, ica_flow_1 4.5e-05, ica_flow_4 9.2e-05, ica_flow_7 0.00011, flow 0.00086 x tolerance; load ms: 3.9
+align ms: 143.6 for 7 frames (cpu part 0.6; gpu blur 0.00, ica 0.00, map 0.00, match coarse 0.00, match fine 0.00, pyramid 0.00, residual 0.00, tiles 0.00,)
+total ms: 675.6
+night_building_033221_mfsrv2     alignvk android      OK   grey_0 0.0083, grey_1 0.008, gain 0.0016, bm_flow 0.45, ica_flow_1 4.5e-05, ica_flow_4 9.2e-05, ica_flow_7 0.00011, flow 0.00086 x tolerance; memory guard: 1125 MiB available, reserve 768 MiB, budget 357 MiB
+load ms: 8.9
+align ms: 748.3 for 7 frames (cpu part 3.7; gpu blur 20.72, ica 13.38, map 2.65, match coarse 71.07, match fine 86.25, pyramid 6.28, residual 15.94, tiles 0.83,)
+peak memory (VmHWM): 	   88384 kB
+total ms: 964.1
+night_building_033221_mfsrv2     cpu64        OK   37 arrays, worst omega_1 0.00184 x tolerance, RGB 216.2 dB
+night_building_033221_mfsrv2     cpu32        OK   37 arrays, worst mu_0 0.0191 x tolerance, RGB 179.8 dB
+night_building_033221_mfsrv2     kosmickrisp  OK   37 arrays, worst mu_0 0.0177 x tolerance, RGB 181.3 dB
+night_building_033221_mfsrv2     android      OK   37 arrays, worst omega_1 0.965 x tolerance, RGB 172.4 dB
+1 runs NOT within tolerance

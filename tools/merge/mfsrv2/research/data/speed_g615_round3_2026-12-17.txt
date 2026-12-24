@@ -1,0 +1,60 @@
+== s1 (1249 MiB available)
+noise fit ms: 1348.6 (spatial 101.4, align 756.0, temporal 150.8), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 53.3
+align ms: 1421.5 for 7 frames (cpu part 62.6; gpu blur 28.13, grey 149.83, ica 243.67, map 9.56, match coarse 119.77, match fine 208.97, pyramid 84.73, residual 54.27, tiles 33.99,)
+gpu ms: erode 101.38 final 43.78 front 52.65 mean 34.72 merge 171.32 omega 36.48 ref stats 31.44 robust 242.27
+merge ms: 1352.4
+peak gpu memory: 188 MiB
+total ms: 4544.7
+exit 0
+== s1 (1256 MiB available)
+noise fit ms: 1112.8 (spatial 100.9, align 643.4, temporal 156.0), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 31.1
+align ms: 1208.8 for 7 frames (cpu part 55.3; gpu blur 27.17, grey 146.89, ica 233.04, map 9.57, match coarse 119.36, match fine 208.74, pyramid 84.64, residual 52.05, tiles 31.13,)
+gpu ms: erode 104.15 final 43.96 front 55.68 mean 36.33 merge 174.39 omega 36.70 ref stats 30.74 robust 247.68
+merge ms: 1188.3
+peak gpu memory: 188 MiB
+total ms: 3617.7
+exit 0
+== s2 (1254 MiB available)
+noise fit ms: 1220.5 (spatial 118.2, align 740.3, temporal 148.5), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 31.2
+align ms: 1183.3 for 7 frames (cpu part 62.1; gpu blur 27.67, grey 144.14, ica 219.10, map 9.43, match coarse 119.38, match fine 208.77, pyramid 85.04, residual 53.25, tiles 31.06,)
+gpu ms: erode 105.53 final 146.69 front 55.42 mean 36.96 merge 694.17 omega 37.88 ref stats 30.75 robust 248.71
+merge ms: 2205.4
+peak gpu memory: 188 MiB
+total ms: 4697.1
+exit 0
+== s2 (1237 MiB available)
+noise fit ms: 1118.3 (spatial 96.2, align 677.1, temporal 150.6), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 31.1
+align ms: 1152.2 for 7 frames (cpu part 53.8; gpu blur 27.17, grey 145.08, ica 221.00, map 9.43, match coarse 119.75, match fine 208.84, pyramid 84.27, residual 52.22, tiles 31.33,)
+gpu ms: erode 105.76 final 137.44 front 51.26 mean 35.11 merge 675.04 omega 36.20 ref stats 30.88 robust 240.57
+merge ms: 2133.0
+peak gpu memory: 188 MiB
+total ms: 4487.6
+exit 0
+== day (1239 MiB available)
+noise fit ms: 1076.1 (spatial 86.2, align 582.5, temporal 100.2), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 53.4
+align ms: 2327.4 for 7 frames (cpu part 402.0; gpu blur 27.58, grey 138.00, ica 399.18, map 9.78, match coarse 198.74, match fine 449.08, pyramid 84.54, residual 101.31, tiles 73.66,)
+gpu ms: erode 103.44 final 45.80 front 49.29 mean 33.92 merge 162.42 omega 34.94 ref stats 29.51 robust 258.91
+merge ms: 1178.3
+peak gpu memory: 191 MiB
+total ms: 4730.9
+exit 0
+== day (1283 MiB available)
+noise fit ms: 1042.2 (spatial 105.0, align 610.5, temporal 97.8), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 42.1
+align ms: 2061.4 for 7 frames (cpu part 326.1; gpu blur 26.94, grey 136.34, ica 399.04, map 9.34, match coarse 198.54, match fine 447.43, pyramid 84.81, residual 99.28, tiles 70.44,)
+gpu ms: erode 99.70 final 45.81 front 49.85 mean 34.41 merge 161.53 omega 34.28 ref stats 28.91 robust 258.47
+merge ms: 1154.8
+peak gpu memory: 191 MiB
+total ms: 4405.6
+exit 0
+== s1 (1175 MiB available)
+memory guard: free memory fell below the reserve (757 MiB, limit 768 MiB); stopped to keep the phone responsive
+noise fit ms: 932.2 (spatial 100.0, align 444.2, temporal 254.2), burst-fit (temporal, pairs within 0.0625 px)
+noise ms: 58.2
+align ms: 1538.3 for 7 frames (cpu part 42.8; gpu blur 28.96, grey 157.57, ica 280.35, map 13.63, match coarse 130.71, match fine 212.02, pyramid 96.15, residual 51.76, tiles 37.64,)
+exit 3

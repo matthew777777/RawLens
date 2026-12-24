@@ -1,0 +1,8 @@
+lapis_day blur 0: 1 frame 38.00 (0.152) | 8 frames 38.87 (0.140) | overlap 39.20 (0.138) | exact flow 46.68 (0.046)
+lapis_day blur 0.3: 1 frame 39.49 (0.149) | 8 frames 40.82 (0.130) | overlap 41.34 (0.126) | exact flow 50.58 (0.045)
+lapis_day blur 0.5: 1 frame 40.82 (0.141) | 8 frames 42.20 (0.126) | overlap 42.85 (0.121) | exact flow 53.05 (0.044)
+lapis_day blur 0.7: 1 frame 41.93 (0.137) | 8 frames 43.60 (0.120) | overlap 44.33 (0.117) | exact flow 54.64 (0.043)
+lapis_dusk blur 0: 1 frame 34.59 (0.161) | 8 frames 38.59 (0.139) | overlap 39.10 (0.134) | exact flow 43.30 (0.058)
+lapis_dusk blur 0.3: 1 frame 35.36 (0.156) | 8 frames 39.58 (0.134) | overlap 41.39 (0.129) | exact flow 45.02 (0.057)
+lapis_dusk blur 0.5: 1 frame 35.89 (0.156) | 8 frames 41.09 (0.129) | overlap 42.52 (0.123) | exact flow 45.74 (0.057)
+lapis_dusk blur 0.7: 1 frame 36.27 (0.157) | 8 frames 41.70 (0.123) | overlap 43.31 (0.119) | exact flow 46.07 (0.061)

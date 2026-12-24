@@ -1,0 +1,44 @@
+== a1x8 07:42:09 temp=temperature:276 batt=level:80
+MERGEMEM[mfsr warm1 4080x3060 N=8 2x=false] wall=8237ms rss 398->1638MB (+1240) pss 290->1423MB (+1132) gfx 0->864MB (+864) native 227->380MB (+152)
+MERGEMEM[mfsr warm2 4080x3060 N=8 2x=false] wall=8360ms rss 469->1631MB (+1162) pss 337->1408MB (+1070) gfx 0->842MB (+842) native 230->380MB (+149)
+MERGEMEM[mfsr 4080x3060 N=8 2x=false] wall=8036ms rss 470->1632MB (+1161) pss 338->1472MB (+1134) gfx 0->901MB (+901) native 230->380MB (+149)
+MERGEMEM[mfsr] sha=786d75b048c03098 4080x3060
+OK (1 test)
+== a2x8 07:43:41 temp=temperature:281 batt=level:80
+MERGEMEM[mfsr warm1 4080x3060 N=8 2x=true] wall=13517ms rss 398->2488MB (+2089) pss 290->2064MB (+1774) gfx 0->1467MB (+1467) native 227->809MB (+581)
+MERGEMEM[mfsr warm2 4080x3060 N=8 2x=true] wall=14226ms rss 440->2286MB (+1846) pss 312->2057MB (+1744) gfx 0->1467MB (+1467) native 230->809MB (+578)
+MERGEMEM[mfsr 4080x3060 N=8 2x=true] wall=13234ms rss 400->2182MB (+1782) pss 302->2051MB (+1749) gfx 0->1467MB (+1467) native 230->809MB (+578)
+MERGEMEM[mfsr] sha=cf8474e5e9bb3a24 8160x6120
+OK (1 test)
+== a1x16 07:45:29 temp=temperature:287 batt=level:80
+MERGEMEM[mfsr warm1 4080x3060 N=16 2x=false] wall=14268ms rss 644->1859MB (+1215) pss 539->1657MB (+1118) gfx 0->842MB (+842) native 418->571MB (+152)
+MERGEMEM[mfsr warm2 4080x3060 N=16 2x=false] wall=12601ms rss 714->1777MB (+1062) pss 586->1649MB (+1063) gfx 0->842MB (+842) native 421->571MB (+149)
+MERGEMEM[mfsr 4080x3060 N=16 2x=false] wall=12305ms rss 715->1877MB (+1161) pss 586->1687MB (+1100) gfx 0->870MB (+870) native 421->571MB (+149)
+MERGEMEM[mfsr] sha=e06774ffba47ff22 4080x3060
+OK (1 test)
+== a2x16 07:47:18 temp=temperature:291 batt=level:80
+MERGEMEM[mfsr warm1 4080x3060 N=16 2x=true] wall=24650ms rss 644->2442MB (+1798) pss 536->2307MB (+1770) gfx 0->1467MB (+1467) native 418->999MB (+581)
+MERGEMEM[mfsr warm2 4080x3060 N=16 2x=true] wall=23023ms rss 553->2479MB (+1925) pss 445->2187MB (+1741) gfx 0->1467MB (+1467) native 421->999MB (+578)
+MERGEMEM[mfsr 4080x3060 N=16 2x=true] wall=21297ms rss 533->2294MB (+1760) pss 447->2194MB (+1747) gfx 0->1467MB (+1467) native 421->999MB (+578)
+MERGEMEM[mfsr] sha=c0d7a5ca55e7400d 8160x6120
+OK (1 test)
+== p1x8 07:49:38 temp=temperature:299 batt=level:80
+MERGEMEM[mfsr warm1 4080x3060 N=8 2x=false] wall=10681ms rss 398->1638MB (+1239) pss 294->1406MB (+1111) gfx 0->833MB (+833) native 227->574MB (+346)
+MERGEMEM[mfsr 4080x3060 N=8 2x=false] wall=10930ms rss 461->1590MB (+1129) pss 333->1380MB (+1047) gfx 0->857MB (+857) native 230->574MB (+343)
+MERGEMEM[mfsr] sha=786d75b048c03098 4080x3060
+OK (1 test)
+== p2x8 07:51:08 temp=temperature:298 batt=level:80
+MERGEMEM[mfsr warm1 4080x3060 N=8 2x=true] wall=16286ms rss 398->2537MB (+2138) pss 294->2352MB (+2058) gfx 0->1459MB (+1459) native 227->1009MB (+781)
+MERGEMEM[mfsr 4080x3060 N=8 2x=true] wall=15690ms rss 437->2488MB (+2051) pss 311->2276MB (+1965) gfx 0->1459MB (+1459) native 230->1009MB (+778)
+MERGEMEM[mfsr] sha=cf8474e5e9bb3a24 8160x6120
+OK (1 test)
+== soak2x16 07:52:47 temp=temperature:300 batt=level:80
+MERGEMEM[mfsr warm1 4080x3060 N=16 2x=true] wall=21510ms rss 640->2569MB (+1929) pss 534->2268MB (+1734) gfx 0->1467MB (+1467) native 418->999MB (+581)
+MERGEMEM[mfsr warm2 4080x3060 N=16 2x=true] wall=20756ms rss 555->2598MB (+2043) pss 452->2196MB (+1743) gfx 0->1467MB (+1467) native 421->999MB (+578)
+MERGEMEM[mfsr warm3 4080x3060 N=16 2x=true] wall=20301ms rss 575->2642MB (+2067) pss 472->2195MB (+1723) gfx 0->1467MB (+1467) native 421->999MB (+578)
+MERGEMEM[mfsr warm4 4080x3060 N=16 2x=true] wall=20127ms rss 555->2331MB (+1775) pss 452->2197MB (+1744) gfx 0->1467MB (+1467) native 421->999MB (+578)
+MERGEMEM[mfsr warm5 4080x3060 N=16 2x=true] wall=20544ms rss 574->2584MB (+2010) pss 472->2148MB (+1676) gfx 0->1467MB (+1467) native 421->999MB (+578)
+MERGEMEM[mfsr 4080x3060 N=16 2x=true] wall=19592ms rss 573->2419MB (+1846) pss 470->2149MB (+1678) gfx 0->1467MB (+1467) native 421->999MB (+578)
+MERGEMEM[mfsr] sha=c0d7a5ca55e7400d 8160x6120
+OK (1 test)
+done 07:56:03 temp=temperature:306 batt=level:80

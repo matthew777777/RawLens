@@ -1,0 +1,10 @@
+# M1.4 2026-12-16: tiles straying >2 px from a robust affine fit of the flow, 1536^2 centre crop, 6 frames, FIR grey, T from the SNR schedule.
+# textured = weakest structure-tensor eigenvalue: signal >= noise (stage-2 noise model). single = IPOL BM chain, dual = D35. Exposure gain on in both.
+railing_160624         SNR  78.1 T 16 textured 0.55 | stray >2px textured: single 0.0061 dual 0.0040 | flat: single 0.329 dual 0.322
+wall_buildings_133623  SNR  29.6 T 16 textured 0.61 | stray >2px textured: single 0.0184 dual 0.0172 | flat: single 0.529 dual 0.523
+promenade_160700       SNR  83.5 T 16 textured 0.66 | stray >2px textured: single 0.0085 dual 0.0080 | flat: single 0.521 dual 0.507
+foliage_hedge_125318   SNR  60.4 T 16 textured 0.86 | stray >2px textured: single 0.0794 dual 0.0794 | flat: single 0.329 dual 0.331
+skyline_0543           SNR  17.6 T 32 textured 0.43 | stray >2px textured: single 0.0004 dual 0.0004 | flat: single 0.214 dual 0.212
+dusk_road_194618       SNR  10.2 T 64 textured 0.24 | stray >2px textured: single 0.0000 dual 0.0000 | flat: single 0.171 dual 0.158
+museum_0009            SNR  10.2 T 64 textured 0.40 | stray >2px textured: single 0.0000 dual 0.0000 | flat: single 0.184 dual 0.183
+night_building_033221  SNR   1.4 T 64 textured 0.01 | stray >2px textured: single 0.0000 dual 0.0000 | flat: single 0.623 dual 0.628
