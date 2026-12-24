@@ -16,6 +16,7 @@ object VulkanPipelineCache {
     const val HOST_VF = "vf"
     const val HOST_OPPOSED = "opposed"
     const val HOST_HDRPLUS = "hdrplus"
+    const val HOST_APV = "apv"
 
     private val HOSTS = setOf(HOST_VF, HOST_HDRPLUS, HOST_OPPOSED)
 

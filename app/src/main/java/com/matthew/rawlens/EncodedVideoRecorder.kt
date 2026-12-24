@@ -378,9 +378,10 @@ class EncodedVideoRecorder internal constructor(
         if (t.size < 15 || t[2] <= 0f) return
         Log.i(TAG, ("APV perf %.0ffps slots=%.0f contended=%.0f | avg/max ms wait %.1f/%.1f " +
             "upload %.1f/%.1f encode %.1f/%.1f (gpu %.1f/%.1f) out %.1f/%.1f | job %.1f/%.1f " +
-            "dropped=%d starved=%d pool=%d muxQ=%d").format(
+            "dropped=%d starved=%d pool=%d muxQ=%d | qp=%d pace=%d").format(
             t[2] * 1e9f / (now - last), t[4], t[3], t[5], t[10], t[6], t[11], t[7], t[12], t[9], t[14],
-            t[8], t[13], copyMsAvg, copyMsMax, dropped.get(), inputStarved.get(), apvPool.size, apvSamples.size))
+            t[8], t[13], copyMsAvg, copyMsMax, dropped.get(), inputStarved.get(), apvPool.size, apvSamples.size,
+            apvRate?.nextQp() ?: apvQuality.qp, apvRate?.paceQp ?: 0))
     }
     /** True when this take feeds the encoder through a P010 ImageWriter (Surface-only encoders). */
     internal var preferRcdGpuWriter = false // Compatibility test lever; GPU writer is retired.
@@ -805,7 +806,7 @@ class EncodedVideoRecorder internal constructor(
                 Log.i(TAG, "encode ${width}w > crop ${geometry.crop.width}w; capped to ${it.width}w")
                 width = it.width
             }
-        VfVulkan.setRecordSessionNative(true, keepPipelines = sessionRecordLut == null)
+        VfVulkan.setRecordSessionNative(true, bakeLut = sessionRecordLut != null, forGpuEncoder = videoCodec == VideoCodec.APV)
         gpuSessionPinned = true
         initGpuStages(geometry.crop, geometry.preferMhc)
         startEncoder()
@@ -1113,7 +1114,7 @@ class EncodedVideoRecorder internal constructor(
         // True 4:2:2 only on our Vulkan APV encoder fed by the fused record
         // shader (DualGreen/MHC). HEVC, Android APV and superpixel takes stay
         // P010 4:2:0. Always set: the native switch outlives the take.
-        chroma422 = videoCodec == VideoCodec.APV && useFused && photoRcdRenderer == null
+        chroma422 = wantsChroma422()
         VfVideoGrade.setChroma422Native(chroma422)
         if (videoCodec == VideoCodec.APV) {
             startApvEncoder()
@@ -1379,9 +1380,13 @@ class EncodedVideoRecorder internal constructor(
     }
 
     /**
-     * APV take on the platform encoder (Android 16+: c2.android.apv.encoder,
-     * software on most phones). Direct P010 input through the regular
-     * MediaCodec plane-copy path; fails loudly, never switches to HEVC.
+     * APV take on the platform encoder (Android 16+). Hardware first, as
+     * rawr's 17U fork: c2.qti.apv.encoder (Snapdragon 8 Elite Gen 5), then any
+     * other hardware APV encoder; never the software c2.android.apv.encoder. Bitrate follows
+     * apvQuality.bpp (bits/pixel/frame, not the HEVC ladder: APV wants
+     * ~1 Gb/s at 4K30); VBR, intra-only. Input: direct P010 plane copy, else
+     * ImageWriter P010 over the codec Surface (Qualcomm encoders are often
+     * Surface-only). Fails loudly, never switches to HEVC.
      */
     private fun startAndroidApvEncoder() {
         if (Build.VERSION.SDK_INT < 36) error("Android APV encoder needs Android 16")
@@ -1389,36 +1394,70 @@ class EncodedVideoRecorder internal constructor(
         val gate = cropRect ?: error("geometry not resolved")
         height = EncodedVideoLadder.encodedVideoHeight(width, recordingCrop, gate.width, gate.height)
         val p010 = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUVP010
-        val infos = android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos
-            .filter { it.isEncoder && it.supportedTypes.any { t -> t.equals(mime, true) } }
-            .sortedBy { if (it.isHardwareAccelerated) 0 else 1 }
+        val surfaceFmt = MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+        val infos = ApvEncoderPool.encoders()
         if (infos.isEmpty()) error("no APV encoder on this device (Android 16+ platform encoder missing)")
+        val wanted = apvQuality.platformBitrate(width, height, fps)
         val tried = ArrayList<String>()
         for (info in infos) {
+            val hw = info.isHardwareAccelerated && !info.isSoftwareOnly
             val caps = info.getCapabilitiesForType(mime)
-            if (p010 !in caps.colorFormats) { tried += "${info.name}: no P010"; continue }
             if (caps.videoCapabilities?.areSizeAndRateSupported(width, height, fps.toDouble()) == false) {
                 tried += "${info.name}: ${width}x$height@$fps unsupported"; continue
             }
-            val br = caps.videoCapabilities?.bitrateRange?.clamp(bitrate) ?: bitrate
+            val br = caps.videoCapabilities?.bitrateRange?.clamp(wanted) ?: wanted
             val colors = outputProfile.targetColors().copy(
                 mime = mime, width = width, height = height, fps = fps, bitrate = br,
-                profile = MediaCodecInfo.CodecProfileLevel.APVProfile422_10)
-            val mc = MediaCodec.createByCodecName(info.name)
-            try {
-                EncodedVideoProbe.configureRecording(mc, colors, p010)
-            } catch (e: Exception) {
-                tried += "${info.name}: ${e.message}"
-                runCatching { mc.release() }
-                continue
+                profile = MediaCodecInfo.CodecProfileLevel.APVProfile422_10,
+                bitrateMode = MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR,
+                iFrameIntervalS = 0f)
+            var mc: MediaCodec? = null
+            var mode = EncodedVideoProbe.EncoderInputMode.DIRECT_P010
+            if (p010 in caps.colorFormats) {
+                val c = ApvEncoderPool.take(info.name)
+                try {
+                    EncodedVideoProbe.configureRecording(c, colors, p010)
+                    c.start()
+                    mc = c
+                } catch (e: Exception) {
+                    tried += "${info.name} direct-P010: ${e.message}"
+                    runCatching { c.release() }
+                }
+            } else tried += "${info.name}: no P010 buffer input"
+            if (mc == null && EncodedVideoProbe.writerPathAvailable() && surfaceFmt in caps.colorFormats) {
+                val c = MediaCodec.createByCodecName(info.name)
+                var surface: Surface? = null
+                try {
+                    EncodedVideoProbe.configureRecording(c, colors, surfaceFmt)
+                    surface = c.createInputSurface()
+                    imageWriter = ImageWriter.Builder(surface)
+                        .setImageFormat(ImageFormat.YCBCR_P010)
+                        .setMaxImages(EncodedVideoProbe.WRITER_MAX_IMAGES)
+                        .setUsage(EncodedVideoProbe.WRITER_P010_USAGE)
+                        .build()
+                    writerSurface = surface
+                    c.start()
+                    mc = c
+                    mode = EncodedVideoProbe.EncoderInputMode.IMAGE_WRITER
+                } catch (e: Exception) {
+                    tried += "${info.name} writer: ${e.message}"
+                    runCatching { imageWriter?.close() }
+                    imageWriter = null
+                    runCatching { surface?.release() }
+                    writerSurface = null
+                    runCatching { c.release() }
+                }
             }
-            writerMode = false
+            if (mc == null) continue
+            writerMode = mode == EncodedVideoProbe.EncoderInputMode.IMAGE_WRITER
             gpuWriterMode = false
             eightBitMode = false
             codec = mc
-            Log.i(TAG, "Android APV encoder ${info.name} hw=${info.isHardwareAccelerated} " +
-                "${width}x$height@$fps ${br / 1_000_000} Mbps")
-            mc.start()
+            activeCodecName = info.name
+            if (!hw) Log.w(TAG, "Android APV on SOFTWARE encoder ${info.name}: expect drops above 1080p " +
+                "(no hardware APV encoder; tried ${tried.joinToString("; ")})")
+            Log.i(TAG, "Android APV encoder ${info.name} hw=$hw input=$mode " +
+                "${width}x$height@$fps ${br / 1_000_000} Mbps (${apvQuality.label} ${apvQuality.bpp} bpp)")
             if (previewEnabled) {
                 val dims = VfRecordPreview.previewDims(width, height)
                 previewWidth = dims[0]
@@ -1446,13 +1485,16 @@ class EncodedVideoRecorder internal constructor(
             throw IllegalStateException("APV encoder unavailable for ${width}x$height: ${e.message}", e)
         }
         apvEncoder = enc
+        // two copy workers encode at once: each may take two frame intervals
+        apvRate = ApvRateControl(apvQuality.qp, ApvRateControl.budget(apvQuality.bpp, width, height), frameMs = 2000f / fps)
         apvPool.clear(); apvSamples.clear()
         repeat(APV_POOL_BUFFERS) { apvPool.add(enc.newOutputBuffer()) }
         videoFormat = enc.mediaFormat(fps)
         eightBitMode = false
         writerMode = false
         gpuWriterMode = false
-        Log.i(TAG, "APV encoder ${width}x$height ${if (chroma422) "4:2:2" else "4:2:0->4:2:2"} qp=${apvQuality.qp} (${apvQuality.label}) " +
+        Log.i(TAG, "APV encoder ${width}x$height ${if (chroma422) "4:2:2" else "4:2:0->4:2:2"} qp>=${apvQuality.qp} " +
+            "cap ${apvRate?.budgetBytes?.div(1024)} KiB/frame (${apvQuality.label}) " +
             "output profile=${outputProfile.name} inputProfile=${sessionProfile.name}")
         if (previewEnabled) {
             val dims = VfRecordPreview.previewDims(width, height)
@@ -2668,8 +2710,8 @@ class EncodedVideoRecorder internal constructor(
         copyQueue.put(
             CopyJob(
                 if (writerBuffer != null) HardwareBufferRef(writerBuffer) else s.p010!!,
-                copyFd, cfrUs, latch, seq, ts, lease,
-                if (eightBitMode) s.rgb8 else null, slotIndex, gpuComplete, writerImage
+                copyFd, jobPts, latch, seq, jobTs, lease,
+                if (eightBitMode) s.rgb8 else null, slotIndex, gpuComplete, writerImage, noOutput = warmup
             )
         )
         // Delivery retains the RAW lease until the completion fence signals.
@@ -3305,7 +3347,15 @@ class EncodedVideoRecorder internal constructor(
     }
 
     private fun processCopyJob(job: CopyJob): ReadyQueue? {
-        if (!awaitGpuFence(job)) {
+        // APV: the encode is queued on the GPU behind the job's own fence before
+        // this worker waits for it, so it starts without a trip through the CPU.
+        val early = submitApvEarly(job)
+        val fenced = try { awaitGpuFence(job) } catch (e: Throwable) {
+            if (early != null) apvEncoder?.finish(early.slot, null)
+            throw e
+        }
+        if (early != null && !fenced) apvEncoder?.finish(early.slot, null)
+        if (!fenced) {
             frameErrors.incrementAndGet()
             dropped.incrementAndGet()
             return null
@@ -3314,7 +3364,7 @@ class EncodedVideoRecorder internal constructor(
             logDiagnosticImage("gpu-writer-output", job, job.writerImage)
             return ReadyQueue(-1, null, 0, job.writerImage)
         }
-        if (apvMode) return processApvJob(job)
+        if (apvMode) return processApvJob(job, early)
         val diagnosticSource = if (!eightBitMode) sampleDiagnosticStaging(job) else null
         if (writerMode) return processWriterCopyJob(job, diagnosticSource)
         if (eightBitMode) return processSdrCopyJob(job)
@@ -3405,8 +3455,18 @@ class EncodedVideoRecorder internal constructor(
         return ReadyQueue(inIdx, inImage, p010Size)
     }
 
-    /** APV take: encode the fenced P010 staging into a pooled sample buffer. */
-    private fun processApvJob(job: CopyJob): ReadyQueue? {
+    /** An encode already submitted behind the job's GPU fence. */
+    private class ApvInFlight(val slot: Int, val qp: Int)
+
+    private fun submitApv(enc: ApvVideoEncoder, job: CopyJob, qp: Int, waitFd: Int): Int = try {
+        enc.submit(job.p010.buffer, ourYStrideB, if (chroma422) width * 2 else ourUvStrideB, qp, waitFd)
+    } catch (e: Exception) {
+        Log.w(TAG, "APV submit threw: ${e.message}")
+        -3
+    }
+
+    /** Null = not an APV frame, or one that has to wait for the fence on the CPU. */
+    private fun submitApvEarly(job: CopyJob): ApvInFlight? {
         val enc = apvEncoder ?: return null
         val buf = apvPool.poll(50L, TimeUnit.MILLISECONDS)
         if (buf == null) {
@@ -3816,6 +3876,39 @@ class EncodedVideoRecorder internal constructor(
 
     // ---- drain thread -> muxer ----
 
+    /** Android-encoder APV S-Log3 take: colour fields say unspecified primaries/transfer (rawr parity). */
+    private val apvLogPatch get() =
+        videoCodec == VideoCodec.APV_ANDROID && outputProfile == EncodedVideoProfile.SLOG3
+    private var apvLogScratch = ByteArray(0)
+    private var apvLogWarned = false
+
+    /** Patches the apvC record (csd-0) and drops the BT.709 colr keys for an APV LOG take. */
+    private fun patchApvLogFormat(vf: MediaFormat) {
+        val csd = vf.getByteBuffer("csd-0") ?: return
+        val bytes = ByteArray(csd.remaining()).also { csd.duplicate().get(it) }
+        val n = ApvColourPatch.patchConfigRecord(bytes)
+        if (n == 0) Log.w(TAG, "APV LOG: apvC config record not rewritten")
+        vf.setByteBuffer("csd-0", java.nio.ByteBuffer.wrap(bytes))
+        // No colr box claiming BT.709 primaries/transfer: the bitstream says unspecified.
+        vf.removeKey(MediaFormat.KEY_COLOR_STANDARD)
+        vf.removeKey(MediaFormat.KEY_COLOR_TRANSFER)
+        Log.i(TAG, "APV LOG colour: config entries rewritten=$n (unspecified primaries/transfer, BT.709 matrix)")
+    }
+
+    /** Copies one APV access unit (encoder buffers may be read-only), patches it, muxes the copy. */
+    private fun writeApvLogSample(src: java.nio.ByteBuffer, info: MediaCodec.BufferInfo) {
+        if (apvLogScratch.size < info.size) apvLogScratch = ByteArray(info.size + (info.size shr 3))
+        val view = src.duplicate()
+        view.position(info.offset).limit(info.offset + info.size)
+        view.get(apvLogScratch, 0, info.size)
+        if (ApvColourPatch.patchAccessUnit(apvLogScratch, info.size) == 0 && !apvLogWarned) {
+            apvLogWarned = true
+            Log.w(TAG, "APV LOG colour not rewritten (no frame header found)")
+        }
+        val copy = MediaCodec.BufferInfo().apply { set(0, info.size, info.presentationTimeUs, info.flags) }
+        muxer?.writeSampleData(videoTrack, java.nio.ByteBuffer.wrap(apvLogScratch, 0, info.size), copy)
+    }
+
     /** Starts the muxer once every required track format is known. */
     private fun maybeStartMuxer() {
         if (muxerStarted) return
@@ -3825,6 +3918,7 @@ class EncodedVideoRecorder internal constructor(
         val mux = muxer ?: return
         try {
             if (orientationHintDegrees != 0) mux.setOrientationHint(orientationHintDegrees)
+            if (apvLogPatch) patchApvLogFormat(vf)
             videoTrack = mux.addTrack(vf)
             if (audioRequired) {
                 audioTrack = mux.addTrack(audioFormat!!)
@@ -3924,7 +4018,11 @@ class EncodedVideoRecorder internal constructor(
                         }
                         if (info.size > 0 && !config && muxerStarted && videoTrack >= 0) {
                             val w0 = android.os.SystemClock.elapsedRealtimeNanos()
-                            muxer?.writeSampleData(videoTrack, mc.getOutputBuffer(idx)!!, info)
+                            if (apvLogPatch) {
+                                writeApvLogSample(mc.getOutputBuffer(idx)!!, info)
+                            } else {
+                                muxer?.writeSampleData(videoTrack, mc.getOutputBuffer(idx)!!, info)
+                            }
                             val w1 = android.os.SystemClock.elapsedRealtimeNanos()
                             recordMuxedSample(w1)
                             val writeMs = (w1 - w0) / 1e6f
@@ -4202,7 +4300,7 @@ class EncodedVideoRecorder internal constructor(
         // Frees the take's imports and hands the GPU back to the viewfinder. No
         // resetNative here: the viewfinder may already be drawing on its own device.
         if (gpuSessionPinned) {
-            try { VfVulkan.setRecordSessionNative(false, keepPipelines = true) } catch (_: Exception) {}
+            try { VfVulkan.setRecordSessionNative(false, bakeLut = false, forGpuEncoder = false) } catch (_: Exception) {}
             gpuSessionPinned = false
         }
     }
@@ -4211,6 +4309,7 @@ class EncodedVideoRecorder internal constructor(
     private fun releaseEncoder() {
         val apv = apvEncoder
         apvEncoder = null
+        apvRate = null
         try { apv?.close() } catch (_: Exception) {}
         apvSamples.clear(); apvPool.clear()
         val mc = codec

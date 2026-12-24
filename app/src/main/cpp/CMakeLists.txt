@@ -296,8 +296,8 @@ target_link_options(rawLensRawDn PRIVATE "-Wl,-z,max-page-size=16384")
 # tools/video/apv-vk, referenced by path; SPIR-V in assets spirv/apv, built by
 # tools/video/apv-vk/build_app_spv.sh.
 set(APV_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/video/apv-vk")
-add_library(rawLensApv SHARED apv/apv_jni.cpp "${APV_DIR}/apv_encoder.cpp")
-target_include_directories(rawLensApv PRIVATE "${APV_DIR}")
+add_library(rawLensApv SHARED apv/apv_jni.cpp vulkan_pipeline_cache.cpp "${APV_DIR}/apv_encoder.cpp")
+target_include_directories(rawLensApv PRIVATE "${APV_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_options(rawLensApv PRIVATE -O2 -Wall -Werror=return-type)
 target_link_libraries(rawLensApv PRIVATE ${RAWDN_VULKAN_LIB} ${RAWDN_LOG_LIB} ${RAWDN_ANDROID_LIB})
 set_target_properties(rawLensApv PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)

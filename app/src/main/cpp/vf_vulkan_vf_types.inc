@@ -728,9 +728,12 @@ struct Context {
 Context* g = nullptr;
 // Guarded by vkMutex; recorder owns shared pipelines until its take drains.
 static bool recordSessionActive = false;
+// The take's codec runs on the GPU (our APV encoder); see createContext. Guarded by vkMutex.
+static bool recordForGpuEncoder = false;
 // The viewfinder and the recorder each keep their own device, because a queue's
 // global priority is fixed when the device is created: the viewfinder runs at
-// HIGH (it must overtake merge compute), the recorder at the default. A 4K take
+// HIGH (it must overtake merge compute), the recorder below it (the default, or
+// LOW for APV on Arm; see createContext). A 4K take
 // keeps the GPU busy for most of every frame, and at HIGH it starved the system
 // UI renderer and the take monitor for 10+ s at a time (Mali-G615, 2026-12-10).
 // [g] is the active role's context; this is the other one. Guarded by vkMutex.
