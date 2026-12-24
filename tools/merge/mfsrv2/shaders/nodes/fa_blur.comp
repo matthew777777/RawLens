@@ -1,0 +1,20 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// Fast path of al_blur (D45): one axis of the Gaussian, on the half-size level 1, two taps per bilinear read. Border replicated instead of
+// mirrored: the result only decides between two vectors.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "align.glsl"
+layout(binding = 0) uniform sampler2D src;
+layout(binding = 1, r16) writeonly uniform image2D dst;
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.W || p.y >= pc.H) return;
+    vec2 one = 1.0 / vec2(pc.W, pc.H), c = (vec2(p) + 0.5) * one, e = (pc.mode == 0 ? vec2(0, 1) : vec2(1, 0)) * one;
+    float s = pc.taps[0] * textureLod(src, c, 0.0).r;
+    for (int k = 1; k < pc.r; k += 2) {
+        float w = pc.taps[k] + pc.taps[k + 1], o = float(k) + pc.taps[k + 1] / w;
+        s += w * (textureLod(src, c - e * o, 0.0).r + textureLod(src, c + e * o, 0.0).r);
+    }
+    imageStore(dst, p, vec4(s));
+}

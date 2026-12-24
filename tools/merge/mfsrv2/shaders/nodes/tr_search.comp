@@ -1,0 +1,76 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D110, one frame. mode 0: misfit of the vectors from block matching. mode 1: proposals from the neighbours, from this place's motion
+// in the frames before (constant velocity, scaled) or after, then a local search. mode 2: 3 x 3 vector median where it fits about as well.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+layout(binding = 0) uniform sampler2D ref;
+layout(binding = 1) uniform sampler2DArray mov;
+#define COST
+#include "tr.glsl"
+layout(std430, binding = 2) buffer V { uint vec[]; };      // M x tiles
+layout(std430, binding = 3) buffer C { float cst[]; };     // M x tiles
+layout(std430, binding = 4) buffer O { uint on[]; };       // M x tiles
+layout(std430, binding = 5) writeonly buffer N { uint next[]; };   // tiles: this frame's new vectors
+layout(std430, binding = 6) readonly buffer S { int stamp[]; };    // M x tiles: number of the search that last changed the vector
+bool moved(int m, int t) {                                 // did a vector around tile t of frame m change since pc.last?
+    int o = m * pc.nx * pc.ny;
+    for (int i = 0; i < 9; ++i) {
+        ivec2 g = i == 0 ? ivec2(0) : i < 3 ? ivec2(0, 2 * i - 3) : i < 5 ? ivec2(2 * i - 7, 0) : i == 5 ? ivec2(-2) : i == 6 ? ivec2(2) : i == 7 ? ivec2(2, -2) : ivec2(-2, 2);
+        if (stamp[o + at(t, g.x, g.y)] >= pc.last) return true;
+    }
+    return false;
+}
+void main() {
+    ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (g.x >= pc.nx || g.y >= pc.ny) return;
+    int nt = pc.nx * pc.ny, t = g.y * pc.nx + g.x, o = pc.m * nt;
+    ivec2 best = unp(vec[o + t]);
+    if (pc.mode == 0) { cst[o + t] = cost(t, best, 1e8); return; }
+    float bc = cst[o + t];
+    if (on[o + t] == 0u) { next[t] = vec[o + t]; return; }
+    if (pc.mode == 2) {
+        ivec2 md = best;
+        int bd = 1 << 30;
+        for (int i = 0; i < 9; ++i) {
+            ivec2 c = unp(vec[o + at(t, i % 3 - 1, i / 3 - 1)]);
+            int d = 0;
+            for (int j = 0; j < 9; ++j) { ivec2 u = abs(unp(vec[o + at(t, j % 3 - 1, j / 3 - 1)]) - c); d += u.x + u.y; }
+            if (d < bd) bd = d, md = c;
+        }
+        float most = bc * 1.1 + 0.25, e = md == best ? bc : cost(t, md, most);
+        if (e < most) best = md, cst[o + t] = e;
+        next[t] = pck(best);
+        return;
+    }
+    // the search depends only on these vectors: unchanged since the last search in this direction = the same result again
+    if (pc.last >= 0 && !moved(pc.m, t) && !(pc.from >= 1 && moved(pc.from, t)) && !(pc.s1 > 0.0 && (moved(pc.m - 1, t) || moved(pc.m - 2, t)))) { next[t] = vec[o + t]; return; }
+    uvec4 seen = uvec4(pck(best));                         // the last ones tried: a repeat cannot win, so skipping it only saves time
+    for (int k = 0; k < 3; ++k) {
+        if (k == 1 && !(pc.s1 > 0.0)) continue;
+        for (int i = 0; i < 9; ++i) {
+            // the tile, its 4 neighbours, 4 two tiles off on the diagonals
+            ivec2 g2 = i == 0 ? ivec2(0) : i < 3 ? ivec2(0, 2 * i - 3) : i < 5 ? ivec2(2 * i - 7, 0) : i == 5 ? ivec2(-2) : i == 6 ? ivec2(2) : i == 7 ? ivec2(2, -2) : ivec2(-2, 2);
+            int u = at(t, g2.x, g2.y);
+            ivec2 c;
+            if (k == 0) c = unp(vec[o + u]);
+            else if (k == 1) { ivec2 p1 = unp(vec[o - nt + u]), p2 = unp(vec[o - 2 * nt + u]); c = p1 + ivec2(roundEven(vec2(p1 - p2) * pc.s1)); }
+            else { if (pc.from < 1) continue; c = ivec2(roundEven(vec2(unp(vec[pc.from * nt + u])) * pc.s2)); }
+            uint z = pck(c);
+            if (any(equal(seen, uvec4(z))) || c == best) continue;
+            seen = uvec4(z, seen.xyz);
+            float e = cost(t, c, bc - 0.25);
+            if (e < bc - 0.25) best = c, bc = e;
+        }
+    }
+    for (int s = 2; s > 0; --s) {
+        ivec2 z = best;
+        for (int i = 0; i < 9; ++i) {
+            ivec2 c = z + s * ivec2(i % 3 - 1, i / 3 - 1);
+            if (c == best) continue;
+            float e = cost(t, c, bc - 0.02);
+            if (e < bc - 0.02) best = c, bc = e;
+        }
+    }
+    next[t] = pck(best), cst[o + t] = bc;
+}

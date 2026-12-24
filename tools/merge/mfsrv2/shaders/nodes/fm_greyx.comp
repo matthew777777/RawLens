@@ -1,0 +1,36 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D59: horizontal half-band pass of the normalised RAW (divided by the frame gain) over the region rows sy - 6 .. sy + sh + 5 (a band; tmp starts there).
+// One thread = one RAW quad = 2 x 2 pixels, packed (x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1) into one texel of tmp: 7 reads and one write for 4 pixels.
+// REF: the reference quads (sampler2D); otherwise batch layer pc.oh of the moving quads.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "strip.glsl"
+#include "fm_grey.glsl"
+#ifdef REF
+layout(binding = 0) uniform sampler2D quads;
+vec4 quadAt(ivec2 q) { return norm(texelFetch(quads, q, 0)); }
+#else
+layout(binding = 0) uniform sampler2DArray quads;
+vec4 quadAt(ivec2 q) { return norm(texelFetch(quads, ivec3(q, pc.oh), 0)) / pc.gain; }
+#endif
+layout(binding = 1, rgba16f) writeonly uniform image2D tmp;
+vec2 colAt(int x, int qy) { x = mirrorFir(x, pc.W); vec4 q = quadAt(ivec2(x >> 1, qy)); return (x & 1) == 0 ? q.xz : q.yw; }   // both rows of one column
+void main() {
+    ivec2 o = ivec2(gl_GlobalInvocationID.xy), q = ivec2(o.x, o.y + (pc.sy >> 1) - 3);
+    int QW = pc.W >> 1;
+    if (o.x >= QW || o.y >= (pc.sh >> 1) + 6 || q.y < 0 || q.y >= (pc.rh >> 1)) return;
+    vec2 a, b;                                                       // even and odd column
+    if (q.x >= 3 && q.x + 3 < QW) {
+        vec4 m3 = quadAt(q - ivec2(3, 0)), m2 = quadAt(q - ivec2(2, 0)), m1 = quadAt(q - ivec2(1, 0)), c = quadAt(q);
+        vec4 p1 = quadAt(q + ivec2(1, 0)), p2 = quadAt(q + ivec2(2, 0)), p3 = quadAt(q + ivec2(3, 0));
+        a = HB[0] * c.xz + HB[1] * (m1.yw + c.yw) + HB[3] * (m2.yw + p1.yw) + HB[5] * (m3.yw + p2.yw);
+        b = HB[0] * c.yw + HB[1] * (c.xz + p1.xz) + HB[3] * (m1.xz + p2.xz) + HB[5] * (m2.xz + p3.xz);
+    } else {
+        int x = 2 * q.x;
+        a = HB[0] * colAt(x, q.y), b = HB[0] * colAt(x + 1, q.y);
+        for (int k = 1; k <= 5; k += 2)
+            a += HB[k] * (colAt(x - k, q.y) + colAt(x + k, q.y)), b += HB[k] * (colAt(x + 1 - k, q.y) + colAt(x + 1 + k, q.y));
+    }
+    imageStore(tmp, o, vec4(a.x, b.x, a.y, b.y));
+}

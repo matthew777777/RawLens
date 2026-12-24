@@ -1,0 +1,17 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D131: cleaned merge where noisy, the finished picture where clean (every output pixel, the change enlarged at 2x)
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "nc.glsl"
+layout(std430, binding = 0) readonly buffer A { float merged[]; };        // before the colour and texture steps
+layout(std430, binding = 1) buffer B { float rgb[]; };
+layout(binding = 2) uniform sampler2D k;                                  // linear
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (outside(t)) return;
+    vec4 d = pc.s == 1 ? texelFetch(k, t, 0) : textureLod(k, (vec2(t) + 0.5) / (float(pc.s) * vec2(textureSize(k, 0))), 0.0);
+    if (d.w >= 1.0) return;
+    int j = 3 * (t.y * pc.w + t.x);
+    for (int i = 0; i < 3; ++i) rgb[j + i] = mix(merged[j + i] + d[i], rgb[j + i], d.w);
+}

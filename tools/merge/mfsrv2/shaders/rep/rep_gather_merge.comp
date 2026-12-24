@@ -1,0 +1,57 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+// SPDX-License-Identifier: Apache-2.0
+// M0 S1 representative shader ("combine style") for the section 9 toolchain baseline report.
+// Shape of the MFSRv2 gather merge, NOT the parity implementation: thread per output quad
+// (RGGB packed as 4 FP16 = uvec2), one dispatch per frame (online accumulation, memory
+// independent of N), shared-memory tile + 1-quad halo loaded once, tile-constant flow offset,
+// 3x3 quad neighbourhood, per-output 2x2 inverse covariance from a packed kernel map,
+// per-sample robustness weight, FP32 num/den read-modify-write.
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(std430, binding = 0) readonly buffer Frame { uvec2 quads[]; };       // RGGB fp16x4
+layout(std430, binding = 1) readonly buffer Flow { vec2 flow[]; };          // per tile, quad units
+layout(std430, binding = 2) readonly buffer KMap { uvec2 kmap[]; };         // (a,b,c,_) fp16 inv cov
+layout(std430, binding = 3) readonly buffer Rob { uint rob[]; };            // fp16x2 (R, _)
+layout(std430, binding = 4) buffer Acc { vec4 acc[]; };                     // num.rggb, den.rggb interleaved
+layout(push_constant) uniform P { int W, H, tileQ, tilesX, isBase; } pc;    // W,H in quads
+
+const int TS = 8 + 2 + 2;  // tile + halo (+1 extra each side for the integer flow offset)
+shared uvec2 tileQuads[TS * TS];
+
+vec4 unpackQuad(uvec2 q) { return vec4(unpackHalf2x16(q.x), unpackHalf2x16(q.y)); }
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 base = ivec2(gl_WorkGroupID.xy) * 8;
+    ivec2 tile = clamp(base / pc.tileQ, ivec2(0), ivec2(pc.tilesX - 1, (pc.H + pc.tileQ - 1) / pc.tileQ - 1));
+    vec2 f = flow[tile.y * pc.tilesX + tile.x];
+    ivec2 fi = ivec2(floor(f));
+    vec2 ff = f - vec2(fi);
+    // cooperative halo load (consumed once by all invocations, incl. partial edge groups)
+    for (int i = int(gl_LocalInvocationIndex); i < TS * TS; i += 64) {
+        ivec2 l = ivec2(i % TS, i / TS);
+        ivec2 s = clamp(base + fi + l - 2, ivec2(0), ivec2(pc.W - 1, pc.H - 1));
+        tileQuads[i] = quads[s.y * pc.W + s.x];
+    }
+    barrier();
+    if (gid.x >= pc.W || gid.y >= pc.H) return;
+    int o = gid.y * pc.W + gid.x;
+    vec4 k = unpackQuad(kmap[o]);        // inverse covariance a,b,c
+    float r = pc.isBase != 0 ? 1.0 : unpackHalf2x16(rob[o]).x;
+    vec4 num = vec4(0.0), den = vec4(0.0);
+    ivec2 l0 = ivec2(gl_LocalInvocationID.xy) + 2;
+    [[unroll]] for (int dy = -1; dy <= 1; ++dy)
+        [[unroll]] for (int dx = -1; dx <= 1; ++dx) {
+            vec4 s = unpackQuad(tileQuads[(l0.y + dy) * TS + (l0.x + dx)]);
+            // per-site sub-quad position: R(0,0) G(.5,0) G(0,.5) B(.5,.5) quad units
+            vec2 d0 = vec2(dx, dy) - ff;
+            vec4 dxs = d0.x + vec4(0.0, 0.5, 0.0, 0.5);
+            vec4 dys = d0.y + vec4(0.0, 0.0, 0.5, 0.5);
+            vec4 q = k.x * dxs * dxs + 2.0 * k.y * dxs * dys + k.z * dys * dys;
+            vec4 w = exp(-0.5 * q) * r;
+            num += w * s;
+            den += w;
+        }
+    acc[2 * o] += num;
+    acc[2 * o + 1] += den;
+}

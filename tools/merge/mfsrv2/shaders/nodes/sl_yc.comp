@@ -1,0 +1,16 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D118: colour of the clean candidate in white-balanced units: (R - Y, B - Y, Y), Y = (R + 2 G + B) / 4.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "sl.glsl"
+layout(std430, binding = 0) readonly buffer C_ { float clean[]; };
+layout(binding = 1, rgba16f) writeonly uniform image2D dst;
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (t.x >= pc.W || t.y >= pc.rows) return;
+    int i = 3 * (t.y * pc.W + t.x);
+    vec3 c = vec3(clean[i] * pc.wbR, clean[i + 1], clean[i + 2] * pc.wbB);
+    float Y = dot(c, vec3(0.25, 0.5, 0.25));
+    imageStore(dst, t, vec4(c.r - Y, c.b - Y, Y, 0.0));
+}

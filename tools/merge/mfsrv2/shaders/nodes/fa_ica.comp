@@ -1,0 +1,104 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// Fast path of al_ica (N9): six texture reads per sample (reference, its gradient, 4 x 4 moving texels in four gathers).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 64) in;
+#include "align.glsl"
+layout(binding = 0) uniform sampler2D ref;
+layout(binding = 1) uniform sampler2D mov;
+layout(std430, binding = 2) readonly buffer D { int start[]; };
+layout(std430, binding = 3) writeonly buffer E { float flow[]; };
+layout(std430, binding = 4) readonly buffer F { int startN[]; };
+layout(binding = 5) uniform sampler2D grad;
+#include "fa_tex.glsl"
+shared vec3 sh[64];
+shared vec2 sb[64];
+shared vec2 V;
+vec2 pinvMul(vec3 h, vec2 b) {                 // as al_ica
+    float d = 0.5 * (h.x - h.z), r = length(vec2(d, h.y)), l1 = 0.5 * (h.x + h.z) + r;
+    if (!(l1 > 0.0)) return vec2(0);
+    float det = h.x * h.z - h.y * h.y, l2 = det / l1;
+    if (l2 > 1e-6 * l1) return vec2(h.z * b.x - h.y * b.y, h.x * b.y - h.y * b.x) / det;
+    vec2 e = d >= 0.0 ? vec2(d + r, h.y) : vec2(h.y, r - d);
+    float n = dot(e, e);
+    return n > 0.0 ? e * (dot(e, b) / (n * l1)) : b / l1;
+}
+// Speed (same maths): the tile's warp is one 4 x 4 cubic filter, so it is applied separably. A thread owns a 2 x 2 pixel block column
+// and walks down it: one new pair of moving rows (3 gathers = 6 columns x 2 rows, filtered horizontally) serves two output rows; ref
+// and the gradients are gathered (1 + 2 reads per 4 pixels). About 1.5 texture reads per pixel instead of 6. Clamped sampler = the
+// replicated border of quadAt (pure mode keeps the per-pixel path).
+vec4 gat(sampler2D t, ivec2 p) { return textureGather(t, (vec2(p) + 1.0) / vec2(pc.W, pc.H), 0); }   // texels p .. p + 1
+vec4 gat1(sampler2D t, ivec2 p) { return textureGather(t, (vec2(p) + 1.0) / vec2(pc.W, pc.H), 1); }
+void hrow(ivec2 p, vec4 X, out vec2 r0, out vec2 r1) {      // horizontal cubic of moving rows p.y, p.y + 1 at columns p.x - o.x, +1
+    vec4 a = dec(gat(mov, p)), b = dec(gat(mov, p + ivec2(2, 0))), c = dec(gat(mov, p + ivec2(4, 0)));
+    //
+    // gathered quad = (x0 y1, x1 y1, x1 y0, x0 y0): row y0 = (.w, .z), row y1 = (.x, .y)
+    vec4 t0a = vec4(a.w, a.z, b.w, b.z), t1a = vec4(a.x, a.y, b.x, b.y);
+    vec4 t0b = vec4(a.z, b.w, b.z, c.w), t1b = vec4(a.y, b.x, b.y, c.x);
+    r0 = vec2(dot(X, t0a), dot(X, t0b)), r1 = vec2(dot(X, t1a), dot(X, t1b));
+}
+void sep(ivec4 q, vec2 v, int i, inout vec3 h, inout vec2 b) {
+    vec2 fl = floor(v);
+    vec4 X, Y;
+    cubic(v.x - fl.x, X);
+    cubic(v.y - fl.y, Y);
+    ivec2 o = ivec2(fl) - 1;
+    int pairs = (q.z - q.x + 1) / 2, rowsN = q.w - q.y;
+    int bands = clamp(64 / max(pairs, 1), 1, max((rowsN + 1) / 2, 1));
+    int bandH = ((rowsN + bands - 1) / bands + 1) & ~1;
+    for (int k = i; k < pairs * bands; k += 64) {
+        int x = q.x + 2 * (k % pairs), y0 = q.y + bandH * (k / pairs), y1 = min(y0 + bandH, q.w);
+        if (y0 >= y1) continue;
+        bool x2 = x + 1 < q.z;
+        vec2 h0, h1, h2, h3, h4, h5;                          // horizontal rows R .. R + 5, R = y + o.y
+        hrow(ivec2(x, y0) + o, X, h0, h1);
+        hrow(ivec2(x, y0 + 2) + o, X, h2, h3);
+        for (int y = y0; y < y1; y += 2) {
+            hrow(ivec2(x, y + 4) + o, X, h4, h5);
+            vec2 m0 = Y.x * h0 + Y.y * h1 + Y.z * h2 + Y.w * h3;      // warped, row y (columns x, x + 1)
+            vec2 m1 = Y.x * h1 + Y.y * h2 + Y.z * h3 + Y.w * h4;      // row y + 1
+            vec4 r = dec(gat(ref, ivec2(x, y))), gx = gat(grad, ivec2(x, y)), gy = gat1(grad, ivec2(x, y));
+            vec4 m = vec4(m1.x, m1.y, m0.y, m0.x);                     // in gather order
+            vec4 msk = vec4(y + 1 < y1, y + 1 < y1 && x2, x2, 1.0);
+            vec4 e = (m - r) * msk;
+            gx *= msk, gy *= msk;
+            h += vec3(dot(gx, gx), dot(gx, gy), dot(gy, gy));
+            b += vec2(dot(gx, e), dot(gy, e));
+            h0 = h2, h1 = h3, h2 = h4, h3 = h5;
+        }
+    }
+}
+void main() {
+    ivec2 t = ivec2(gl_WorkGroupID.xy);
+    int i = int(gl_LocalInvocationIndex), id = t.y * pc.NX + t.x;
+    if (pc.r != 0 && start[2 * id] == startN[2 * id] && start[2 * id + 1] == startN[2 * id + 1]) return;
+    ivec4 tr = tileRect(t);
+    if (i == 0) V = vec2(start[2 * id], start[2 * id + 1]);
+    barrier();
+    for (int it = 0; it < pc.mode; ++it) {
+        vec2 v = V;
+        ivec4 q = pc.zeroEdge != 0 ? tr : inside(tr, v);
+        Cubic4 c = cubic4(v);
+        int st = max(pc.f, 1), w = (q.z - q.x + st - 1) / st, N = w * ((q.w - q.y + st - 1) / st);   // D96: every st-th pixel
+        vec3 h = vec3(0);
+        vec2 b = vec2(0);
+        if (pc.zeroEdge == 0 && st == 1) sep(q, v, i, h, b);
+        else
+        for (int k = i; k < N; k += 64) {
+            ivec2 p = q.xy + st * ivec2(k % w, k / w);
+            vec3 g = vec3(dec(texelFetch(ref, p, 0).r), texelFetch(grad, p, 0).rg);
+            h += vec3(g.y * g.y, g.y * g.z, g.z * g.z);
+            b += g.yz * (warped(mov, p, c) - g.x);
+        }
+        sh[i] = h;
+        sb[i] = b;
+        barrier();
+        for (int m = 32; m > 0; m >>= 1) {                         // tree sum: a serial 64-term loop on one thread was load-bound on Mali
+            if (i < m) sh[i] += sh[i + m], sb[i] += sb[i + m];
+            barrier();
+        }
+        if (i == 0) V = v - pinvMul(sh[0], sb[0]);
+        barrier();
+    }
+    if (i == 0) flow[2 * id] = V.x, flow[2 * id + 1] = V.y;
+}

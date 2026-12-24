@@ -1,0 +1,12 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// The noise tables [channel][sigma, d][0..L] (N14) as a texture: x = mean brightness, y = channel, value = (sigma, d); read with linear filtering.
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+layout(std430, binding = 0) readonly buffer F { float tab[]; };
+layout(binding = 1, rg16f) writeonly uniform image2D o;
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    int n = tab.length() / 6;
+    if (t.x >= n || t.y >= 3) return;
+    imageStore(o, t, vec4(tab[2 * t.y * n + t.x], tab[(2 * t.y + 1) * n + t.x], 0.0, 0.0));
+}

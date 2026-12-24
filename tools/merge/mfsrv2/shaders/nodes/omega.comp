@@ -1,0 +1,39 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// N10 + N11: structure tensor of the four pixel corners (IPOL Alg.5, border sum rescaled, D36) and the kernel
+// covariance (IPOL Eq.15 threshold law) in raw px^2, without eigenvectors.
+#extension GL_GOOGLE_include_directive : require
+#include "node.glsl"
+layout(std430, binding = 0) readonly buffer A { float G[]; };
+layout(std430, binding = 1) writeonly buffer B { vec4 om[]; };
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy), Q = ivec2(pc.W, pc.H) >> 1;
+    if (p.x >= Q.x || p.y >= Q.y) return;
+    float g[9];
+    for (int j = 0; j < 3; ++j)
+        for (int i = 0; i < 3; ++i) {
+            ivec2 c = clamp(p + ivec2(i, j) - 1, ivec2(0), Q - 1);
+            g[3 * j + i] = G[c.y * Q.x + c.x];
+        }
+    vec3 t = vec3(0);
+    float n = 0.0;
+    for (int j = 0; j < 2; ++j)
+        for (int i = 0; i < 2; ++i) {
+            ivec2 c = p + ivec2(i, j) - 1;
+            if (any(lessThan(c, ivec2(0))) || any(greaterThanEqual(c + 1, Q))) continue;
+            float a = g[3 * j + i], b = g[3 * j + i + 1], d = g[3 * j + i + 3], e = g[3 * j + i + 4];
+            vec2 v = 0.25 * vec2((b - a) + (e - d), (d - a) + (e - b));
+            t += vec3(v.x * v.x, v.x * v.y, v.y * v.y);
+            n += 1.0;
+        }
+    t *= 4.0 / n;
+    float dx = t.x - t.z, r = sqrt(dx * dx + 4.0 * t.y * t.y), tr = t.x + t.z;
+    float A = 1.0 + sqrt(tr > 0.0 ? clamp(r / tr, 0.0, 1.0) : 0.0);
+    float D = clamp(1.0 - sqrt(0.5 * (tr + r)) / pc.dTr + pc.dTh, 0.0, 1.0);
+    vec2 f = A > 1.9 ? vec2(1.0 / pc.kShrink, pc.kStretch) : vec2(1.0);
+    vec2 k = pc.kDetail * ((1.0 - D) * f + D * pc.kDenoise);
+    k *= k;
+    float m = 0.5 * (k.x + k.y), h = 0.5 * (k.x - k.y);
+    vec2 ax = r > 0.0 ? vec2(dx, 2.0 * t.y) / r : vec2(0);
+    om[p.y * Q.x + p.x] = vec4(m + h * ax.x, h * ax.y, m - h * ax.x, 0.0);
+}

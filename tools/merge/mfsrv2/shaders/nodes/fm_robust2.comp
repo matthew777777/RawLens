@@ -1,0 +1,51 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D116: fm_robust.comp per quad instead of per raw pixel. The guides exist once per quad, so four pixels decided the same thing from
+// four interpolations of the same samples. x, y, z = the block's own vector, the vectors across the nearest block border above / below and
+// left / right (D44): R * 254 / 255, or 1 = match outside the frame, which a minimum ignores by itself. Blocks of 4 px (fm_fine3).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "strip.glsl"
+layout(binding = 0) uniform sampler2D mu1;                            // reference mean and std (fm_refstats), rows ry / 2 of the reference = oy
+layout(binding = 1) uniform sampler2D sg1;
+layout(binding = 2) uniform sampler2D tab;                            // fm_table: noise std and expected difference of two means, linear
+layout(binding = 3) uniform sampler2D mun;                            // moving mean and std, linear, rows from ry / 2
+layout(binding = 4) uniform sampler2D sgn;
+layout(binding = 5) uniform sampler2DArray blkT;                  // block motion (x, y, span, w), one layer per frame of the batch
+layout(binding = 6, rgba8) writeonly uniform image2D R;
+#include "spline.glsl"
+float one(ivec2 p, vec2 v, vec3 m, vec3 dt, vec3 st, vec4 s1, float s) {
+    vec2 x = vec2(2 * p) + 0.5;
+    if (any(lessThan(v, -0.5 - x)) || any(greaterThan(v, vec2(pc.W, pc.H) - 0.5 - x))) return 1.0;
+    vec2 f = 0.5 * v, fl = floor(f);
+    ivec2 q = p + ivec2(fl) - ivec2(0, pc.ry >> 1);
+    f -= fl;
+    vec3 d = abs(m - dec(spline(mun, q, f, float(pc.rh >> 1))).rgb);
+    d = d * d * d / max(d * d + dt * dt, vec3(1e-30));
+    vec3 sg = s1.rgb;                                                 // D59 (bit 10 = off, tests): the smaller std of the two frames, then the noise floor
+    if ((pc.opening & 1024) == 0) sg = min(sg, spline(sgn, q, f, float(pc.rh >> 1)).rgb);
+    sg = max(sg, st);
+    vec3 al = (pc.opening & (524288 | 1024)) == 0 ? (s > S_MOVING ? 1.0 : 0.5) * s1.w * m / max(m.g, 1e-4) : vec3(0);   // D99
+    return clamp(s * exp(-dot(d, d) / max(dot(sg, sg) + dot(al, al), 1e-30)) - T_BIAS, 0.0, 1.0) * (254.0 / 255.0);
+}
+void main() {
+    ivec2 g = ivec2(gl_GlobalInvocationID.xy), nb = ivec2(pc.W, pc.H) >> 2;
+    if (g.x >= pc.W / 2 || g.y >= pc.sh / 2) return;
+    ivec2 p = g + ivec2(0, pc.sy / 2), t = min(p >> 1, nb - 1), a = clamp(t + 2 * (p & 1) - 1, ivec2(0), nb - 1), r = ivec2(p.x, p.y - pc.oy / 2);
+    vec3 own = texelFetch(blkT, ivec3(t, pc.frame), 0).xyz;
+    vec2 vy = texelFetch(blkT, ivec3(t.x, a.y, pc.frame), 0).xy, vx = texelFetch(blkT, ivec3(a.x, t.y, pc.frame), 0).xy;
+    float s = own.z > M_TH ? S_MOVING : S_STATIC;
+    vec3 m = dec(texelFetch(mu1, r, 0)).rgb, dt, st;
+    for (int c = 0; c < 3; ++c) {
+        float n = float(textureSize(tab, 0).x);
+        vec2 e = textureLod(tab, vec2((clamp(m[c], 0.0, 1.0) * (n - 1.0) + 0.5) / n, (float(c) + 0.5) / 3.0), 0.0).xy;
+        st[c] = e.x, dt[c] = e.y;
+    }
+    vec4 s1 = texelFetch(sg1, r, 0);
+    vec3 e = vec3(0);                                                 // a loop, so that the compiler keeps one copy of one() in registers
+    for (int i = 0; i < 3; ++i) {
+        vec2 v = i == 0 ? own.xy : i == 1 ? vy : vx;
+        e[i] = i > 0 && distance(v, own.xy) < 0.05 ? e.x : one(p, v, m, dt, st, s1, s);   // practically the same motion decides the same
+    }
+    imageStore(R, g, vec4(e, 0.0));
+}

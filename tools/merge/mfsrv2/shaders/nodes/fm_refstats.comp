@@ -1,0 +1,36 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// Strip merge, reference frame: 3x3 mean and std of the guide per quad (N13). sg.w (D99): the part of the raw greens' std over the same window that
+// the guide's average of a quad's two greens removes, beyond noise and beyond what the guide itself still shows (a plain edge
+// shows in both and gets nothing). That average beats on fine periodic texture to nothing in places where the raw samples still
+// alternate, and the rejection then mistakes another frame's aliasing phase for motion.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "strip.glsl"
+layout(binding = 0) uniform sampler2D quads;
+layout(binding = 1, rgba16) writeonly uniform image2D mu;
+layout(binding = 2, rgba16f) writeonly uniform image2D sg;
+#ifndef ALIAS_K2
+#define ALIAS_K2 4.0
+#endif
+vec3 guide(ivec2 c) { vec4 q = norm(texelFetch(quads, clamp(c, ivec2(0), ivec2(pc.W, pc.rh) / 2 - 1), 0)); return vec3(q.x, 0.5 * (q.y + q.z), q.w); }
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= (pc.W >> 1) || p.y >= (pc.rh >> 1)) return;
+    vec3 g0 = guide(p), m = vec3(0), q = vec3(0);
+    float gq = 0.0;                                                   // sum of the two greens' squared difference from their quad mean
+    for (int j = -1; j <= 1; ++j)
+        for (int i = -1; i <= 1; ++i) {
+            vec4 n = norm(texelFetch(quads, clamp(p + ivec2(i, j), ivec2(0), ivec2(pc.W, pc.rh) / 2 - 1), 0));
+            vec3 d = vec3(n.x, 0.5 * (n.y + n.z), n.w) - g0;
+            m += d;
+            q += d * d;
+            float h = 0.5 * (n.y - n.z);
+            gq += h * h;
+        }
+    m /= 9.0;
+    q /= 9.0;
+    imageStore(mu, p, enc(vec4(g0 + m, 0.0)));
+    vec3 v = max(q - m * m, vec3(0));
+    imageStore(sg, p, vec4(sqrt(v), sqrt(max(ALIAS_K2 * (gq / 9.0 - 0.5 * max(pc.a1 * (g0.g + m.g) + pc.b1, 0.0)) - v.g, 0.0))));
+}

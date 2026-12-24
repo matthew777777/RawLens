@@ -1,0 +1,6 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// fa_bmprobe.comp with separate block-match descriptors.
+#extension GL_GOOGLE_include_directive : require
+#define SEP
+#include "fa_bmprobe.glsl"

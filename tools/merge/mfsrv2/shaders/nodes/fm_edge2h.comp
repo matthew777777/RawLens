@@ -1,0 +1,39 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D115: the edge-shift weight of D59 on every second pixel per axis (the greys are half-band filtered). Pass 1 of 2: structure-tensor
+// products of the mean gradient and the difference, reference against the moving grey at the block's vector; blurred along x by a 5-tap
+// Gaussian (sigma 1.5 px). Rows sy - 16 .. sy + sh + 15 in steps of 2 px. Push as fm_edgeh; group 32 x 1.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+#include "strip.glsl"
+const float EDGE_GS = 1024.0;                                       // as in fm_edge2v
+layout(binding = 0) uniform sampler2D refGrey;                      // rows from oy
+layout(binding = 1) uniform sampler2D movGrey;                      // rows from ry, linear
+layout(binding = 2) uniform sampler2DArray blkT;                  // block motion (x, y, span, w), one layer per frame of the batch
+layout(binding = 3, rgba16f) writeonly uniform image2D H4;          // xx, xy, yy, bx, all x EDGE_GS (FP16 storage)
+layout(binding = 4, rg16f) writeonly uniform image2D H1;            // by, dd
+const float K[3] = float[3](1.0, 0.41111229, 0.02856550);           // exp(-(2 i)^2 / 4.5)
+shared vec4 sA[36];
+shared vec2 sB[36];
+float g1(ivec2 p) { p = clamp(p, ivec2(0), ivec2(pc.W - 1, pc.H - 1)); return texelFetch(refGrey, ivec2(p.x, clamp(p.y - pc.oy, 0, textureSize(refGrey, 0).y - 1)), 0).x; }
+void main() {
+    int lx = int(gl_LocalInvocationID.x), x0 = int(gl_WorkGroupID.x) * 32, row = int(gl_WorkGroupID.y);
+    if (row >= pc.sh / 2 + 16) return;                                 // whole group: uniform
+    vec2 one = 1.0 / vec2(textureSize(movGrey, 0));
+    ivec2 nb = ivec2(pc.W, pc.H) >> 2;
+    for (int i = lx; i < 36; i += 32) {
+        ivec2 p = clamp(ivec2(x0 + i - 2, 0) * 2 + ivec2(0, pc.sy - 16 + 2 * row), ivec2(0), ivec2(pc.W, pc.H) - 2);
+        ivec2 q = min(p >> 2, nb - 1);
+        vec2 u = (vec2(p) + texelFetch(blkT, ivec3(q, pc.oh), 0).xy + vec2(0.5, 0.5 - float(pc.ry))) * one;
+#define M(a, b) textureLod(movGrey, u + vec2(a, b) * one, 0.0).x
+        vec2 gr = 0.25 * vec2(g1(p + ivec2(1, 0)) - g1(p - ivec2(1, 0)) + M(1, 0) - M(-1, 0), g1(p + ivec2(0, 1)) - g1(p - ivec2(0, 1)) + M(0, 1) - M(0, -1));
+        float d = M(0, 0) - g1(p);
+        sA[i] = vec4(gr.x * gr.x, gr.x * gr.y, gr.y * gr.y, gr.x * d);
+        sB[i] = vec2(gr.y * d, d * d);
+    }
+    barrier();
+    ivec2 o = ivec2(x0 + lx, row);
+    if (o.x >= pc.W / 2) return;
+    imageStore(H4, o, EDGE_GS * (sA[lx + 2] + K[1] * (sA[lx + 1] + sA[lx + 3]) + K[2] * (sA[lx] + sA[lx + 4])));
+    imageStore(H1, o, vec4(EDGE_GS * (sB[lx + 2] + K[1] * (sB[lx + 1] + sB[lx + 3]) + K[2] * (sB[lx] + sB[lx + 4])), 0, 0));
+}

@@ -1,0 +1,25 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// N15: adds one moving frame to num / den on the output grid.
+#extension GL_GOOGLE_include_directive : require
+#include "node.glsl"
+layout(std430, binding = 0) readonly buffer A { float J[]; };
+layout(std430, binding = 1) readonly buffer B { vec4 om[]; };
+#include "gather.glsl"
+layout(std430, binding = 2) readonly buffer C { vec2 flow[]; };
+layout(std430, binding = 3) readonly buffer D { float r[]; };
+layout(std430, binding = 4) buffer E { vec4 num[]; };
+layout(std430, binding = 5) buffer F { vec4 den[]; };
+void main() {
+    ivec2 u = ivec2(gl_GlobalInvocationID.xy), N = ivec2(pc.W, pc.H);
+    if (u.x >= N.x * pc.S || u.y >= N.y * pc.S) return;
+    ivec2 p;
+    vec2 o;
+    outToRaw(u, p, o);
+    ivec2 t = min(p / pc.T, ivec2(pc.NX, pc.NY) - 1);
+    vec3 n = vec3(0), d = vec3(0);
+    gather(p, o + flow[t.y * pc.NX + t.x], r[p.y * N.x + p.x], 1, 1.0, n, d);
+    int i = u.y * N.x * pc.S + u.x;
+    num[i].rgb += n / pc.gain;
+    den[i].rgb += d;
+}

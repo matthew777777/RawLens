@@ -1,0 +1,34 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D112: misfit window along y, the better of the two motions, strict weight, and the sums: weighted difference to the reference (exact in
+// FP16 because it is small), evidence (log misfit before / after, extra motion in raw px, weight) and squared weights.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+
+#define CL_CUBIC
+layout(binding = 0) uniform sampler2D movQ;                       // linear
+#include "cl.glsl"
+layout(binding = 1) uniform sampler2D cq;
+layout(binding = 2) uniform sampler2D err;
+layout(binding = 3) uniform sampler2D v;
+layout(binding = 4) uniform sampler2DArray blkT;                  // block motion (x, y, span, w), one layer per frame of the batch
+layout(binding = 5, rgba16f) uniform image2D sumD;
+layout(binding = 6, rgba16f) uniform image2D sumE;
+layout(binding = 7, r32f) uniform image2D sumW;
+#include "cl_vec.glsl"
+#include "cl_up.glsl"
+void main() {
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (q.x >= QN().x || q.y >= QH()) return;
+    vec2 c = vec2(0);
+    float ws = 0.0;
+    for (int i = -3; i <= 3; ++i) { float w = exp(-0.5 * float(i * i) / (CL_COST_SIG * CL_COST_SIG)); c += w * texelFetch(err, ivec2(q.x, clamp(q.y + i, 0, QH() - 1)), 0).xy, ws += w; }
+    c /= ws;
+    vec2 v0 = blkAt(q >> 1), v1 = vecUp(q), u = c.y < c.x ? v1 : v0, x = vec2(q + ivec2(0, pc.sy >> 1)) + u, hi = vec2(QN() - 1);
+    float m = min(c.x, c.y), w = exp(-CL_STRICT * max(m - 1.0, 0.0));
+    if (x.x <= 0.0 || x.y <= 0.0 || x.x >= hi.x || x.y >= hi.y) w = 0.0;
+    vec4 d = w > 1e-4 ? w * (movAt(x) - norm(texelFetch(cq, q, 0))) : vec4(0), e = vec4(log(1.0 + c.x), log(1.0 + m), 2.0 * length(u - v0), w);
+    float w2 = w * w;
+    if (pc.first == 0) d += imageLoad(sumD, q), e += imageLoad(sumE, q), w2 += imageLoad(sumW, q).x;    // first = 1: first moving frame
+    imageStore(sumD, q, d), imageStore(sumE, q, e), imageStore(sumW, q, vec4(w2));
+}

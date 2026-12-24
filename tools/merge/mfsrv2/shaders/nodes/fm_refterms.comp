@@ -1,0 +1,37 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// Strip merge: everything N14 needs from the reference, once per strip instead of three times per moving frame: its resampled mean,
+// the expected difference d_t of two means, and |sigma| (the larger of measured and expected std).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "strip.glsl"
+layout(binding = 0) uniform sampler2D mu;                             // linear
+layout(binding = 1) uniform sampler2D sg;                     // linear
+layout(std430, binding = 2) readonly buffer F { float tab[]; };       // [channel][sigma, d][0..L]
+layout(binding = 3, rgba16) writeonly uniform image2D m1;
+layout(binding = 4, rgba16f) writeonly uniform image2D terms;
+layout(binding = 5, rgba16f) writeonly uniform image2D sep;            // D59: ref std and noise std per channel, packed (s1.rgb in .xyz, |st| in .w)
+layout(binding = 6, rgba16f) writeonly uniform image2D stab;           // D59: noise std per channel
+#include "spline.glsl"
+float table(int c, int kind, float m) {
+    int L = tab.length() / 6 - 1;
+    float x = clamp(m, 0.0, 1.0) * float(L);
+    int i = min(int(x), L - 1), o = (2 * c + kind) * (L + 1) + i;
+    return mix(tab[o], tab[o + 1], x - float(i));
+}
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy), q;
+    if (p.x >= pc.W || p.y >= pc.sh) return;
+    vec2 f;
+    toQuad(p + ivec2(0, pc.sy - pc.ry), vec2(0), q, f);               // both starts are even
+    float rows = float(pc.rh >> 1);
+    vec4 e = spline(mu, q, f, rows);
+    vec4 s4 = spline(sg, q, f, rows);
+    vec3 m = dec(e).rgb, s = s4.rgb;
+    vec3 st = vec3(table(0, 0, m.r), table(1, 0, m.g), table(2, 0, m.b));
+    imageStore(sep, p, vec4(s, s4.w));                                // w: D99 raw green std
+    imageStore(stab, p, vec4(st, 0.0));
+    s = max(s, st);
+    imageStore(m1, p, e);
+    imageStore(terms, p, vec4(table(0, 1, m.r), table(1, 1, m.g), table(2, 1, m.b), length(s)));
+}

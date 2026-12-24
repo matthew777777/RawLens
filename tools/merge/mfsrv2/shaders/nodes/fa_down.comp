@@ -1,0 +1,16 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// Fast path of al_down: one axis of the decimating pyramid filter on R16 textures (the taps sum to 1, so the encoding passes through) (border replicated by the sampler).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "align.glsl"
+layout(binding = 0) uniform sampler2D src;
+layout(binding = 1, r16) writeonly uniform image2D dst;
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy), d = pc.mode == 0 ? ivec2(0, 1) : ivec2(1, 0), st = d * (pc.f - 1) + 1, O = ivec2(pc.W, pc.H) / st;
+    if (p.x >= O.x || p.y >= O.y) return;
+    vec2 one = 1.0 / vec2(textureSize(src, 0)), c = (vec2(p * st + d * (pc.f / 2)) + 0.5) * one, e = vec2(d) * one;
+    float s = 0.0;
+    for (int k = pc.r - 1; k >= 0; --k) s += pc.taps[k] * (textureLod(src, c - e * float(k + 1), 0.0).r + textureLod(src, c + e * float(k), 0.0).r);
+    imageStore(dst, p, vec4(s));
+}

@@ -1,0 +1,24 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// N13: 3x3 mean and population std of the guide, taken around the centre value (E[g^2] - E[g]^2 loses the noise in FP32).
+#extension GL_GOOGLE_include_directive : require
+#include "node.glsl"
+layout(std430, binding = 0) readonly buffer A { vec4 g[]; };
+layout(std430, binding = 1) writeonly buffer B { vec4 mu[]; };
+layout(std430, binding = 2) writeonly buffer C { vec4 sg[]; };
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy), Q = ivec2(pc.W, pc.H) >> 1;
+    if (p.x >= Q.x || p.y >= Q.y) return;
+    vec3 g0 = g[p.y * Q.x + p.x].rgb, m = vec3(0), q = vec3(0);
+    for (int j = -1; j <= 1; ++j)
+        for (int i = -1; i <= 1; ++i) {
+            ivec2 c = clamp(p + ivec2(i, j), ivec2(0), Q - 1);
+            vec3 d = g[c.y * Q.x + c.x].rgb - g0;
+            m += d;
+            q += d * d;
+        }
+    m /= 9.0;
+    q /= 9.0;
+    mu[p.y * Q.x + p.x] = vec4(g0 + m, 0.0);
+    sg[p.y * Q.x + p.x] = vec4(sqrt(max(q - m * m, vec3(0))), 0.0);
+}

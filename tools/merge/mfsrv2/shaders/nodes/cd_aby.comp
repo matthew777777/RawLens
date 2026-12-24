@@ -1,0 +1,23 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D66 speed: the vertical cd_box of cd_statsx's sums + cd_ab in one pass (same arithmetic): writes A, B directly.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "cd.glsl"
+layout(binding = 0) uniform sampler2D in0;
+layout(binding = 1) uniform sampler2D in1;
+layout(binding = 2, rgba16f) writeonly uniform image2D ab;   // A_R, B_R, A_B, B_B
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (t.x >= pc.W || t.y >= pc.rows) return;
+    vec4 s0 = vec4(0), s1 = vec4(0);
+    for (int k = -pc.radius; k <= pc.radius; ++k) {
+        ivec2 u = ivec2(t.x, rowOf(t.y + k));
+        s0 += texelFetch(in0, u, 0), s1 += texelFetch(in1, u, 0);
+    }
+    float n = float(2 * pc.radius + 1);
+    vec4 a = s0 / n, b = s1 / n;
+    float vG = b.z - a.x * a.x;
+    float AR = (b.x - a.x * a.y) / (vG + pc.strength * a.w), AB = (b.y - a.x * a.z) / (vG + pc.strength * b.w);
+    imageStore(ab, t, vec4(AR, a.y - AR * a.x, AB, a.z - AB * a.x));
+}

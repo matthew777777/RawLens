@@ -1,0 +1,28 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D131: Gaussian along x (f 0) or y (f 1). level 0: what the fine pass took off brightness, and brightness (sigma 1.2); 1: detail energy (sigma 4)
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "nc.glsl"
+layout(binding = 0) uniform sampler2D i0;
+layout(binding = 1) uniform sampler2D mean;                               // nc_mean
+layout(binding = 2, rgba16f) writeonly uniform image2D o;
+vec2 at(ivec2 q) {
+    vec4 v = texelFetch(i0, clamp(q, ivec2(0), ivec2(pc.w, pc.h) - 1), 0);
+    return pc.level == 0 && pc.f == 0 ? vec2(v.w - v.x, v.w) : v.xy;
+}
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy), d = pc.f == 0 ? ivec2(1, 0) : ivec2(0, 1);
+    if (outside(t)) return;
+    vec2 v = at(t);
+    float n = 1.0, k = pc.level == 0 ? -0.5 / 1.44 : -0.5 / 16.0;
+    int r = pc.level == 0 ? 3 : 8, st = pc.level == 0 ? 1 : 2;           // sigma 4: every second pixel is enough
+    for (int i = st; i <= r; i += st) { float w = exp(k * float(i * i)); v += w * (at(t + i * d) + at(t - i * d)), n += 2.0 * w; }
+    v /= n;
+    if (pc.level == 0 && pc.f == 1) {                                    // -> detail energy, fine part of what was taken
+        vec4 m = texelFetch(mean, t, 0);
+        float hb = m.w - v.y;
+        v = vec2(min(hb * hb, 1e4), m.w - m.x - v.x);
+    }
+    imageStore(o, t, vec4(v, 0.0, 0.0));
+}

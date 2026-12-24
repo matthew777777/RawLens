@@ -1,0 +1,9 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// fm_accum.comp for bursts with frames of another exposure: also adds their D72 factor to the frame count Rc, as the Python pipeline
+// does, so that the reference rule and the colour / texture steps see the noise that is really left (D113).
+#extension GL_GOOGLE_include_directive : require
+#define LONG_FRAMES
+#define NET 7                                                            // D122: with the kernel change of KernelNet
+#define FLOW_BUF
+#include "fm_accum.glsl"

@@ -1,0 +1,19 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D95: 2 x 2 means of the wide pass's inputs (cd_prep's q0, q1) for the guided filter on the half grid (single.py _down2: an odd last
+// row / column repeats). Push: W, rows = the half grid's; the full strip is 2 W x 2 rows (clamped to the full size via H / s fields).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "cd.glsl"
+layout(binding = 0) uniform sampler2D q0;
+layout(binding = 1) uniform sampler2D q1;
+layout(binding = 2, rgba16f) writeonly uniform image2D h0;
+layout(binding = 3, rgba16f) writeonly uniform image2D h1;
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (t.x >= pc.W || t.y >= pc.rows) return;
+    ivec2 full = ivec2(pc.radius, pc.dir);                            // full strip width and rows (radius / dir carry them here)
+    ivec2 a = min(2 * t, full - 1), b = min(2 * t + 1, full - 1);
+    imageStore(h0, t, 0.25 * (texelFetch(q0, a, 0) + texelFetch(q0, ivec2(b.x, a.y), 0) + texelFetch(q0, ivec2(a.x, b.y), 0) + texelFetch(q0, b, 0)));
+    imageStore(h1, t, 0.25 * (texelFetch(q1, a, 0) + texelFetch(q1, ivec2(b.x, a.y), 0) + texelFetch(q1, ivec2(a.x, b.y), 0) + texelFetch(q1, b, 0)));
+}

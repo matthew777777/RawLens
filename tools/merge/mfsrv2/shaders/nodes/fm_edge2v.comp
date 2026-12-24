@@ -1,0 +1,67 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D115, pass 2 of 2: the Gaussian along y and D59's edge-shift weight, one value per 2 x 2 raw px, only where the block's tile span
+// > 0.5 px; D138's missing-line test everywhere. Rows sy .. sy + sh - 1 in steps of 2 px into batch layer oh, from its row `first` (bands).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "strip.glsl"
+#include "fm_grey.glsl"
+layout(binding = 0) uniform sampler2D refGrey;                      // rows from oy
+layout(binding = 1) uniform sampler2D H4;                           // rows from sy - 16, half size
+layout(binding = 2) uniform sampler2D H1;
+layout(binding = 3) uniform sampler2DArray blkT;                  // block motion (x, y, span, w), one layer per frame of the batch
+layout(binding = 4, r16f) writeonly uniform image2DArray E;         // rows from sy, half size
+const float GONE_SCALE = 0.3, GONE_MIN = 0.5, GONE_SURE = 3.5, LINE = 0.7;        // D138, below
+#ifndef TRY
+#define TRY 1.5
+#endif
+#ifndef CLEAR
+#define CLEAR 1.6
+#endif
+#ifndef CTOP
+#define CTOP 2.4
+#endif
+const float SIGMA = 1.5, SCALE = 0.3, NOISE = 1.5,  KS = 1.0 / (1.87935558 * 1.87935558), K[3] = float[3](1.0, 0.41111229, 0.02856550);
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy), nb = ivec2(pc.W, pc.H) >> 2;
+    if (t.x >= pc.W / 2 || t.y >= pc.sh / 2) return;
+    ivec2 c = 2 * t + ivec2(0, pc.sy), q = min(c >> 2, nb - 1);
+    float w = 1.0;
+    {
+        vec4 a = vec4(0);
+        vec2 by = vec2(0);
+        for (int j = -2; j <= 2; ++j) {
+            float k = K[abs(j)] * KS;
+            a += k * texelFetch(H4, ivec2(t.x, t.y + 8 + j), 0), by += k * texelFetch(H1, ivec2(t.x, t.y + 8 + j), 0).xy;
+        }
+        const float EDGE_GS = 1024.0;                                   // fm_edge2h stores its sums scaled
+        a /= EDGE_GS, by /= EDGE_GS;
+        float r = length(vec2(a.x - a.z, 2.0 * a.y)), l1 = 0.5 * (a.x + a.z + r) + 1e-30, th = 0.5 * atan(2.0 * a.y, a.x - a.z);
+        float e = abs(cos(th) * a.w + sin(th) * by.x) / l1;
+        float aa = 0.25 * pc.a0 + 0.5 * pc.a1 + 0.25 * pc.a2, bb = 0.25 * pc.b0 + 0.5 * pc.b1 + 0.25 * pc.b2;
+        float g = texelFetch(refGrey, ivec2(c.x, clamp(c.y - pc.oy, 0, textureSize(refGrey, 0).y - 1)), 0).x;
+        float sd = sqrt(4.0 * max(aa * g + bb, 1e-12) * FIR_NOISE_GAIN / (l1 * 4.0 * 3.14159265 * SIGMA * SIGMA));
+        // D138: a thin line that moved clear of itself leaves the regression above at zero (its difference is even, its gradient odd). The size of the
+        // difference cannot cancel: mean square difference beyond the noise, in units of the gradient = an equivalent shift in px.
+        // Its noise from the brightness around: a random dark dot must not vouch for itself with a low noise of its own.
+        float m = g;
+        for (int i = 0; i < 4; ++i) m += texelFetch(refGrey, ivec2(clamp(c.x + (i < 2 ? 6 * i - 3 : 0), 0, pc.W - 1), clamp(c.y - pc.oy + (i < 2 ? 0 : 6 * i - 15), 0, textureSize(refGrey, 0).y - 1)), 0).x;
+        float nd = 2.0 * max(aa * 0.2 * m + bb, 1e-12) * FIR_NOISE_GAIN;
+        float tr = a.x + a.z, old = clamp((r / max(tr, 1e-30) - 0.3) / 0.3, 0.0, 1.0), miss = 0.0;
+        if (by.y > nd * TRY && tr > 0.25 * nd * TRY) {                  // along the line, 12 px each way: a line goes on, a random dot of a night burst does not
+            vec2 u = vec2(-sin(th), cos(th));
+            for (int k = 2; k <= 6; k += 2)
+                for (int s = -1; s <= 1; s += 2) {
+                    ivec2 o = ivec2(clamp(t.x + int(round(float(s * k) * u.x)), 0, pc.W / 2 - 1), t.y + 8 + int(round(float(s * k) * u.y)));
+                    a += texelFetch(H4, o, 0) / (1.87935558 * EDGE_GS), by += texelFetch(H1, o, 0).xy / (1.87935558 * EDGE_GS);
+                }
+            a /= 7.0, by /= 7.0, tr = a.x + a.z, r = length(vec2(a.x - a.z, 2.0 * a.y));
+            float gone = sqrt(max(by.y - nd * (1.0 + GONE_SURE * sqrt(2.0 / 15.0)), 0.0) / max(tr, 1e-30));
+            float line = min(r / max(max(tr - 0.25 * nd, 0.3 * tr), 1e-30), 1.0);                            // 1 = one direction, the noise's own gradients taken out
+            miss = max(gone - GONE_MIN, 0.0) / GONE_SCALE * smoothstep(LINE, LINE + 0.25, line) * smoothstep(CLEAR, CTOP, tr / (0.25 * nd));
+        }
+        e = max(old * (texelFetch(blkT, ivec3(q, pc.oh), 0).z > 0.5 ? max(e - NOISE * sd, 0.0) : 0.0), SCALE * miss);
+        w = exp(-(e / SCALE) * (e / SCALE));
+    }
+    imageStore(E, ivec3(t.x, t.y + pc.first, pc.oh), vec4(w));
+}

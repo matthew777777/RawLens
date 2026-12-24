@@ -1,0 +1,14 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// N12: half-resolution RGB guide (R, mean G, B of each quad), divided by the frame's exposure gain.
+#extension GL_GOOGLE_include_directive : require
+#include "node.glsl"
+layout(std430, binding = 0) readonly buffer A { float J[]; };
+layout(std430, binding = 1) writeonly buffer B { vec4 g[]; };
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    int QW = pc.W >> 1;
+    if (p.x >= QW || p.y >= (pc.H >> 1)) return;
+    int i = 2 * p.y * pc.W + 2 * p.x;
+    g[p.y * QW + p.x] = vec4(J[i], 0.5 * (J[i + 1] + J[i + pc.W]), J[i + pc.W + 1], 0.0) / pc.gain;
+}

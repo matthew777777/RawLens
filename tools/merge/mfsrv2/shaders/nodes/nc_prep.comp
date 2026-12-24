@@ -1,0 +1,22 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D131: merged strip -> brightness, R - G, B - G in noise units (.w: 1x mean green, unused)
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "nc.glsl"
+layout(std430, binding = 0) readonly buffer I { float rgb[]; };           // output rows from s y0
+layout(std430, binding = 1) readonly buffer R { float Rc[]; };
+layout(binding = 2) uniform sampler2D lev;                                // local mean colour, every 4th pixel
+layout(binding = 3, rgba16f) writeonly uniform image2D o;
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (outside(t)) return;
+    vec3 c = vec3(0);
+    for (int y = 0; y < pc.s; ++y) for (int x = 0; x < pc.s; ++x) {
+        int i = 3 * ((t.y * pc.s + y) * pc.W * pc.s + t.x * pc.s + x);
+        c += vec3(rgb[i], rgb[i + 1], rgb[i + 2]);
+    }
+    c *= vec3(pc.wbR, 1.0, pc.wbB) / float(pc.s * pc.s);
+    vec3 u = units(pixelVar(textureLod(lev, (vec2(t.x, t.y + pc.y0) + 0.5) / (4.0 * vec2(textureSize(lev, 0))), 0.0).rgb, 1.0 + Rc[t.y * pc.W + t.x]));
+    imageStore(o, t, vec4(vec3(dot(c, vec3(0.25, 0.5, 0.25)), c.r - c.g, c.b - c.g) / u, 0.0));
+}

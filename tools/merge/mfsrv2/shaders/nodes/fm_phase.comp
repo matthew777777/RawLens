@@ -1,0 +1,48 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D87: phase-locked coverage notch (python/mfsrv2/single.py phase_notch). Where the frames do not cover every sampling phase (few
+// frames: wind, water, people; or small handheld shifts that cluster the phases) the merge's weight field d alternates with the Bayer
+// phase (the reference alone: green quincunx, red / blue period 2), and so do the estimate's sharpness and grain: checker / zipper.
+// Per channel and per Bayer frequency s in (-1)^(x+y), (-1)^x, (-1)^y: k = min(1, G |B (s d)| / B d), the weight field's modulation
+// depth there, and the value loses that much of the same modulation: v -= share k s B (s v), B = [1 2 1] x [1 2 1] / 16 over the strip
+// (rows clamped). All three from the unfiltered value. 1x only (at 2x the Bayer frequencies are not the output's Nyquist).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "strip.glsl"
+layout(std430, binding = 0) readonly buffer V_ { float v[]; };         // merged RGB (fm_final), 3 floats per pixel
+layout(std430, binding = 1) readonly buffer W_ { vec4 dw[]; };         // weight field d (rgb) and the burst share (fm_final)
+layout(std430, binding = 2) writeonly buffer F { float rgb[]; };
+#ifndef PHASE_GAIN
+#define PHASE_GAIN 4.0
+#endif
+void main() {
+    ivec2 u = ivec2(gl_GlobalInvocationID.xy);
+    int OW = pc.W * pc.S, OH = pc.oh * pc.S;
+    if (u.x >= OW || u.y >= OH) return;
+    int i = u.y * OW + u.x;
+    vec3 c = vec3(v[3 * i], v[3 * i + 1], v[3 * i + 2]);
+    float share = dw[i].w;
+    if (pc.S == 1 && share > 0.0) {
+        vec3 sv[3], sd[3], bd = vec3(0);
+        for (int m = 0; m < 3; ++m) sv[m] = sd[m] = vec3(0);
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx) {
+                ivec2 q = clamp(u + ivec2(dx, dy), ivec2(0), ivec2(OW - 1, OH - 1));
+                int j = q.y * OW + q.x, y = q.y + pc.oy;
+                float b = float((2 - abs(dx)) * (2 - abs(dy))) / 16.0;
+                vec3 val = vec3(v[3 * j], v[3 * j + 1], v[3 * j + 2]), d = dw[j].xyz;
+                vec3 s = vec3(((q.x + y) & 1) != 0 ? -1.0 : 1.0, (q.x & 1) != 0 ? -1.0 : 1.0, (y & 1) != 0 ? -1.0 : 1.0);
+                for (int m = 0; m < 3; ++m) sv[m] += (b * s[m]) * val, sd[m] += (b * s[m]) * d;
+                bd += b * d;
+            }
+        int y = u.y + pc.oy;
+        vec3 s0 = vec3(((u.x + y) & 1) != 0 ? -1.0 : 1.0, (u.x & 1) != 0 ? -1.0 : 1.0, (y & 1) != 0 ? -1.0 : 1.0);
+        vec3 out_ = c;
+        for (int m = 0; m < 3; ++m) {
+            vec3 k = min(vec3(1.0), PHASE_GAIN * abs(sd[m]) / max(bd, vec3(1e-30)));
+            out_ -= share * k * s0[m] * sv[m];
+        }
+        c = out_;
+    }
+    rgb[3 * i] = c.r, rgb[3 * i + 1] = c.g, rgb[3 * i + 2] = c.b;
+}

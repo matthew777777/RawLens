@@ -1,0 +1,17 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D112: window sum of the right-hand side along x.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+
+#include "cl.glsl"
+layout(binding = 0) uniform sampler2D src;
+layout(binding = 1, rg32f) writeonly uniform image2D dst;
+void main() {
+    ivec2 h = ivec2(gl_GlobalInvocationID.xy), n = HN();
+    if (h.x >= n.x || h.y >= n.y) return;
+    vec2 s = vec2(0);
+    float ws = 0.0, k = -0.5 / (CL_SIG[pc.T] * CL_SIG[pc.T]);
+    for (int i = -CL_RAD[pc.T]; i <= CL_RAD[pc.T]; ++i) { float w = exp(k * float(i * i)); s += w * texelFetch(src, ivec2(clamp(h.x + i, 0, n.x - 1), h.y), 0).xy, ws += w; }
+    imageStore(dst, h, vec4(s / ws, 0, 0));
+}

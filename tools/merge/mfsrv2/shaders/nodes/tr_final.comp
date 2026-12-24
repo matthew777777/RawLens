@@ -1,0 +1,33 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D110: a followed vector replaces the block-matching one where it fits clearly better, lies more than 1.5 raw px away and agrees with the
+// frame before or after (or fits decisively better); sub-pixel by a parabola per axis. flow: raw px, changed in place.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+layout(binding = 0) uniform sampler2D ref;
+layout(binding = 1) uniform sampler2DArray mov;
+#define COST
+#include "tr.glsl"
+layout(std430, binding = 2) readonly buffer V { uint vec[]; };
+layout(std430, binding = 3) readonly buffer C { float cst[]; };
+layout(std430, binding = 4) readonly buffer O { uint on[]; };
+layout(std430, binding = 5) readonly buffer L { float old[]; };
+layout(std430, binding = 6) buffer F { vec2 flow[]; };      // M x tiles
+bool agrees(ivec2 u, int n, float s) {
+    if (n < 1 || n >= pc.M) return false;
+    vec2 d = vec2(u) - s * vec2(unp(vec[n * pc.nx * pc.ny + gl_GlobalInvocationID.y * pc.nx + gl_GlobalInvocationID.x]));
+    return length(d) < pc.steadyPx * max(s, 1.0) + 0.08 * length(vec2(u));
+}
+float sub(float l, float r, float c) { float z = l + r - 2.0 * c; return z > 0.05 ? clamp((l - r) / (2.0 * z), -0.5, 0.5) : 0.0; }
+void main() {
+    ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (g.x >= pc.nx || g.y >= pc.ny) return;
+    int t = g.y * pc.nx + g.x, i = pc.m * pc.nx * pc.ny + t;
+    float c = cst[i], w = old[i];
+    if (on[i] == 0u || !(c < w * 0.85 - 0.25)) return;
+    ivec2 u = unp(vec[i]);
+    if (length(vec2(2 * u) - flow[i]) <= 1.5) return;
+    if (!agrees(u, pc.m - 1, pc.s1) && !agrees(u, pc.m + 1, pc.s2) && !(c < w * pc.sure && w - c > pc.sureBy)) return;
+    vec2 q = 2.0 * (vec2(u) + vec2(sub(cost(t, u - ivec2(1, 0), 1e8), cost(t, u + ivec2(1, 0), 1e8), c), sub(cost(t, u - ivec2(0, 1), 1e8), cost(t, u + ivec2(0, 1), 1e8), c)));
+    if (length(q - flow[i]) > 1.5) flow[i] = q;
+}

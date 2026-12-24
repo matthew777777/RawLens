@@ -1,0 +1,59 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// N14: R of one moving frame on the reference raw grid, before the 5x5 minimum (IPOL Eq.17-20); -1 where the match lies
+// outside the frame. mode 0 = the pixel's own tile vector, 1 / 2 = the vector across the nearest horizontal / vertical border (D44).
+#extension GL_GOOGLE_include_directive : require
+#include "node.glsl"
+layout(std430, binding = 0) readonly buffer A { vec4 mu1[]; };
+layout(std430, binding = 1) readonly buffer B { vec4 sg1[]; };
+layout(std430, binding = 2) readonly buffer C { vec4 mun[]; };
+layout(std430, binding = 3) readonly buffer D { vec2 flow[]; };
+layout(std430, binding = 4) readonly buffer E { float span[]; };
+layout(std430, binding = 5) readonly buffer F { float tab[]; };    // [channel][sigma, d][0..L]
+layout(std430, binding = 6) writeonly buffer G { float R[]; };
+
+void weights(float f, out vec3 w) { w = vec3(0.5 * (0.5 - f) * (0.5 - f), 0.75 - f * f, 0.5 * (0.5 + f) * (0.5 + f)); }
+float table(int c, int kind, float mu) {
+    float x = clamp(mu, 0.0, 1.0) * float(pc.L);
+    int i = min(int(x), pc.L - 1), o = (2 * c + kind) * (pc.L + 1) + i;
+    return mix(tab[o], tab[o + 1], x - float(i));
+}
+int across(int i, int n) {
+    int own = min(i / pc.T, n - 1);
+    return clamp(((i + pc.T / 2) / pc.T) * 2 - 1 - own, 0, n - 1);
+}
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy), Q = ivec2(pc.W, pc.H) >> 1;
+    if (p.x >= pc.W || p.y >= pc.H) return;
+    ivec2 t = min(p / pc.T, ivec2(pc.NX, pc.NY) - 1), ft = t;
+    if (pc.mode == 1) ft.y = across(p.y, pc.NY);
+    if (pc.mode == 2) ft.x = across(p.x, pc.NX);
+    vec2 v = flow[ft.y * pc.NX + ft.x], x = vec2(p);
+    int at = p.y * pc.W + p.x;
+    if (any(lessThan(v, -0.5 - x)) || any(greaterThan(v, vec2(pc.W, pc.H) - 0.5 - x))) { R[at] = -1.0; return; }
+    ivec2 c, cn;
+    vec2 f, fn;
+    toQuad(p, vec2(0), c, f);
+    toQuad(p, v, cn, fn);
+    c += ivec2(floor(f + 0.5)), f -= floor(f + 0.5);          // nearest quad and the offset from it
+    cn += ivec2(floor(fn + 0.5)), fn -= floor(fn + 0.5);
+    vec3 wx, wy, vx, vy;
+    weights(f.x, wx);
+    weights(f.y, wy);
+    weights(fn.x, vx);
+    weights(fn.y, vy);
+    vec3 m1 = vec3(0), s1 = vec3(0), mn = vec3(0);
+    for (int j = 0; j < 3; ++j)
+        for (int i = 0; i < 3; ++i) {
+            ivec2 a = clamp(c + ivec2(i, j) - 1, ivec2(0), Q - 1), b = clamp(cn + ivec2(i, j) - 1, ivec2(0), Q - 1);
+            m1 += wx[i] * wy[j] * mu1[a.y * Q.x + a.x].rgb;
+            s1 += wx[i] * wy[j] * sg1[a.y * Q.x + a.x].rgb;
+            mn += vx[i] * vy[j] * mun[b.y * Q.x + b.x].rgb;
+        }
+    vec3 st = vec3(table(0, 0, m1.r), table(1, 0, m1.g), table(2, 0, m1.b));
+    vec3 dt = vec3(table(0, 1, m1.r), table(1, 1, m1.g), table(2, 1, m1.b));
+    vec3 s = max(s1, st), d = abs(m1 - mn);
+    d = d * d * d / max(d * d + dt * dt, vec3(1e-30));
+    float e = dot(d, d) / max(dot(s, s), 1e-30);
+    R[at] = clamp((span[t.y * pc.NX + t.x] > pc.mTh ? pc.sMoving : pc.sStatic) * exp(-e) - pc.tBias, 0.0, 1.0);
+}

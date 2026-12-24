@@ -1,0 +1,6 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D66: C' = mean(A) G + mean(B), each change limited to limit x the noise std; the wide pass (stage 0) is blended in by the share of
+// missing frames (1 - (frames - 1) / wideFrames), the fine pass (stage 1) fully. Writes the strip's RGB in place.
+#extension GL_GOOGLE_include_directive : require
+#include "cd_final.glsl"

@@ -1,0 +1,6 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// fm_rfinal.comp with the robustness opening (pc.opening bits 0-7 != 0).
+#extension GL_GOOGLE_include_directive : require
+#define ROB_OPEN
+#include "fm_rfinal.glsl"

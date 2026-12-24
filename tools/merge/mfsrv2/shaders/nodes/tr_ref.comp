@@ -1,0 +1,16 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D110: the reference on even px: brightness (blurred along y) and 1 / (its noise + what a whole-pixel vector misses).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "tr.glsl"
+#define BLUR_Y
+#include "tr_blur.glsl"
+layout(binding = 1, rg32f) writeonly uniform image2D dst;
+void main() {
+    ivec2 p = 2 * ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.w || p.y >= pc.h) return;
+    float c = blurY(p.x, p.y);
+    vec2 g = 0.5 * vec2(blurY(min(p.x + 1, pc.w - 1), p.y) - blurY(max(p.x - 1, 0), p.y), blurY(p.x, min(p.y + 1, pc.h - 1)) - blurY(p.x, max(p.y - 1, 0)));
+    imageStore(dst, p >> 1, vec4(c, 1.0 / ((pc.a * max(c, 0.0) + pc.b) * 0.0590 + pc.kGrad * dot(g, g) + 1e-12), 0, 0));
+}

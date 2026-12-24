@@ -1,0 +1,23 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D112 selector at 2x, last pass: result = o1 - a_c coarse - a_m (low - coarse) - a_h (d - low), d = o1 - clean candidate.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "sl.glsl"
+#include "s2_lp.glsl"
+
+layout(std430, binding = 0) buffer M_ { float merged[]; };
+layout(binding = 1) uniform sampler2D D;
+layout(binding = 2) uniform sampler2D L;
+layout(binding = 3) uniform sampler2D K;                               // linear, raw grid
+layout(binding = 4) uniform sampler2D B;                               // linear, quad grid: gates of the coarse, middle, finest band
+void main() {
+    ivec2 u = ivec2(gl_GlobalInvocationID.xy);
+    if (u.x >= 2 * pc.W || u.y >= 2 * pc.rows) return;
+    vec2 p = vec2(u) + 0.5, n = vec2(pc.W, pc.rows);
+    vec3 l = vec3(0), d = texelFetch(D, u, 0).xyz, c = textureLod(K, clamp(0.5 * p, vec2(0.5), n - 0.5) / vec2(textureSize(K, 0)), 0.0).xyz;
+    for (int k = -4; k <= 4; ++k) l += LP[abs(k)] * texelFetch(L, ivec2(u.x, clamp(u.y + k, 0, 2 * pc.rows - 1)), 0).xyz;
+    vec3 a = textureLod(B, clamp(0.25 * p, vec2(0.5), 0.5 * n - 0.5) / vec2(textureSize(B, 0)), 0.0).xyz, r = a.x * c + a.y * (l - c) + a.z * (d - l);
+    int i = 3 * (u.y * 2 * pc.W + u.x);
+    merged[i] -= r.r, merged[i + 1] -= r.g, merged[i + 2] -= r.b;
+}

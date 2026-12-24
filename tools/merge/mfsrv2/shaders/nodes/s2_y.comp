@@ -1,0 +1,17 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D112 selector at 2x: the coarse band along y (raw grid).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "sl.glsl"
+
+layout(binding = 0) uniform sampler2D T;
+layout(binding = 1, rgba16f) writeonly uniform image2D K;
+void main() {
+    ivec2 u = ivec2(gl_GlobalInvocationID.xy);
+    if (u.x >= pc.W || u.y >= pc.rows) return;
+    vec3 s = vec3(0);
+    float ws = 0.0;
+    for (int k = -4; k <= 4; ++k) { float w = gs(k, 1.46); s += w * texelFetch(T, ivec2(u.x, clamp(u.y + k, 0, pc.rows - 1)), 0).xyz, ws += w; }
+    imageStore(K, u, vec4(s / ws, 0));
+}

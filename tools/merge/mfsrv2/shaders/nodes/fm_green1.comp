@@ -1,0 +1,41 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D60 pass 1: red and blue samples levelled to the local green (5x5 binomial means per site), so that second differences across
+// colours mean something. Output K at every raw pixel of the reference region (single.py _levelled).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "strip.glsl"
+#include "fm_demosaic.glsl"
+layout(binding = 0) uniform sampler2D quads;                          // reference quads, region rows
+layout(binding = 1, r32f) writeonly uniform image2D K;
+float rawAt(ivec2 g) {                                                // normalised raw value at a global position (mirrored)
+    g = mirrorP(g);
+    ivec2 q = ivec2(g.x >> 1, clamp((g.y >> 1) - (pc.ry >> 1), 0, (pc.rh >> 1) - 1));
+    vec4 v = norm(texelFetch(quads, q, 0));
+    int i = (g.y & 1) * 2 + (g.x & 1);
+    return v[i];
+}
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (t.x >= pc.W || t.y >= pc.rh) return;
+    ivec2 g = t + ivec2(0, pc.ry);
+    float j = rawAt(g);
+    int s = siteOf(g);
+    float k = j;
+    if (s != 1) {
+        const float B[5] = float[5](1.0, 4.0, 6.0, 4.0, 1.0);
+        vec3 sum = vec3(0), w = vec3(0);
+        for (int dy = -2; dy <= 2; ++dy)
+            for (int dx = -2; dx <= 2; ++dx) {
+                ivec2 h = g + ivec2(dx, dy);
+                float b = B[dx + 2] * B[dy + 2];
+                int c = siteOf(mirrorP(h));
+                float v = rawAt(h);
+                if (c == 0) sum.x += b * v, w.x += b; else if (c == 1) sum.y += b * v, w.y += b; else sum.z += b * v, w.z += b;
+            }
+        vec3 m = sum / max(w, vec3(1e-20));
+        float mc = s == 0 ? m.x : m.z, nu = 0.1 * (mosaicA() * max(mc, 0.0) + mosaicB());
+        k = j * clamp(m.y * mc / (mc * mc + nu), 0.0, 8.0);
+    }
+    imageStore(K, t, vec4(k));
+}

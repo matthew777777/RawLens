@@ -1,0 +1,12 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D131: local mean colour into a texture
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "nc.glsl"
+layout(std430, binding = 0) readonly buffer I { vec4 v[]; };
+layout(binding = 1, rgba16f) writeonly uniform image2D o;
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (!outside(t)) imageStore(o, t, v[t.y * pc.w + t.x]);
+}

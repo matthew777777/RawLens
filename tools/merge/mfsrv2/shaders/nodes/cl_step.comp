@@ -1,0 +1,24 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D112: window sum along y and one damped motion step (at most CL_STEP quad px per axis).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+
+#include "cl.glsl"
+layout(binding = 0) uniform sampler2D src;
+layout(binding = 1) uniform sampler2D ten;                        // cl_win: tensor with noise term
+layout(binding = 2) uniform sampler2D v;
+layout(binding = 3) uniform sampler2DArray blkT;                  // block motion (x, y, span, w), one layer per frame of the batch
+layout(binding = 4, rg32f) writeonly uniform image2D dst;
+#include "cl_vec.glsl"
+void main() {
+    ivec2 h = ivec2(gl_GlobalInvocationID.xy), n = HN();
+    if (h.x >= n.x || h.y >= n.y) return;
+    vec2 s = vec2(0);
+    float ws = 0.0, k = -0.5 / (CL_SIG[pc.T] * CL_SIG[pc.T]);
+    for (int i = -CL_RAD[pc.T]; i <= CL_RAD[pc.T]; ++i) { float w = exp(k * float(i * i)); s += w * texelFetch(src, ivec2(h.x, clamp(h.y + i, 0, n.y - 1)), 0).xy, ws += w; }
+    s /= ws;
+    vec3 t = texelFetch(ten, h, 0).xyz;
+    vec2 d = vec2(t.z * s.x - t.y * s.y, t.x * s.y - t.y * s.x) / (t.x * t.z - t.y * t.y);
+    imageStore(dst, h, vec4((pc.first == 0 ? blkAt(h) : vecAt(h)) - clamp(d, vec2(-CL_STEP), vec2(CL_STEP)), 0, 0));
+}

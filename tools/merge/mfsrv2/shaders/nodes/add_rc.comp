@@ -1,0 +1,12 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// Rc = sum of r over the moving frames (IPOL Eq.25).
+#extension GL_GOOGLE_include_directive : require
+#include "node.glsl"
+layout(std430, binding = 0) readonly buffer A { float r[]; };
+layout(std430, binding = 1) buffer B { float Rc[]; };
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.W || p.y >= pc.H) return;
+    Rc[p.y * pc.W + p.x] += r[p.y * pc.W + p.x];
+}

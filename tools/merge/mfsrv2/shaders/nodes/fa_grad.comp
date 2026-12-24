@@ -1,0 +1,16 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// Fast path: gradient of the reference grey (central differences, one-sided at the border), RG16F.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "align.glsl"
+layout(binding = 0) uniform sampler2D G;
+layout(binding = 1, rg16f) writeonly uniform image2D dst;
+#include "fa_tex.glsl"
+float at(int x, int y) { return dec(texelFetch(G, ivec2(x, y), 0).r); }
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.W || p.y >= pc.H) return;
+    ivec2 a = max(p - 1, ivec2(0)), b = min(p + 1, ivec2(pc.W, pc.H) - 1);
+    imageStore(dst, p, vec4((at(b.x, p.y) - at(a.x, p.y)) / float(b.x - a.x), (at(p.x, b.y) - at(p.x, a.y)) / float(b.y - a.y), 0.0, 0.0));
+}

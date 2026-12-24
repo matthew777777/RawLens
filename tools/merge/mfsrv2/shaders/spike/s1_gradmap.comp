@@ -1,0 +1,16 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// Stub for KernelMap: central-difference gradient energy of the reference frame.
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(std430, binding = 0) readonly buffer In { float norm[]; };
+layout(std430, binding = 1) writeonly buffer Out { float kmap[]; };
+layout(push_constant) uniform P { int W, H; } pc;
+float at(ivec2 p) { p = clamp(p, ivec2(0), ivec2(pc.W - 1, pc.H - 1)); return norm[p.y * pc.W + p.x]; }
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.W || p.y >= pc.H) return;
+    float gx = 0.5 * (at(p + ivec2(1, 0)) - at(p - ivec2(1, 0)));
+    float gy = 0.5 * (at(p + ivec2(0, 1)) - at(p - ivec2(0, 1)));
+    kmap[p.y * pc.W + p.x] = gx * gx + gy * gy;
+}

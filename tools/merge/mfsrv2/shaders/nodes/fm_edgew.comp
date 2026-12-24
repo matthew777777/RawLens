@@ -1,0 +1,23 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D59 speed, pass 1 of 3 (fm_edgew, fm_edgeh, fm_edgev = fm_edgefull.comp, same sums in another order): the moving grey warped by
+// each pixel's own block vector, once per pixel (fm_edgefull read it about 400 times per pixel). Virtual rows sy - 5 .. sy + sh + 4,
+// coordinates clamped as in fm_edgefull's gw(). Push as fm_edgefull: sy / sh = the strip's output rows, oy = reference region
+// row, ry = moving region row, oh = batch layer.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "strip.glsl"
+layout(binding = 0) uniform sampler2D movGrey;                      // rows from ry, linear
+layout(std430, binding = 1) readonly buffer B { vec4 blk[]; };
+layout(binding = 2, r32f) writeonly uniform image2D Wout;           // rows from sy - 5
+int nxb() { return pc.W >> 2; }
+int nyb() { return pc.H >> 2; }
+vec4 blockAt(ivec2 p) { ivec2 b = clamp(p / 4, ivec2(0), ivec2(nxb(), nyb()) - 1); return blk[pc.oh * nxb() * nyb() + b.y * nxb() + b.x]; }
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (t.x >= pc.W || t.y >= pc.sh + 10) return;
+    ivec2 p = clamp(ivec2(t.x, pc.sy - 5 + t.y), ivec2(0), ivec2(pc.W - 1, pc.H - 1));
+    vec2 x = vec2(p) + blockAt(p).xy;
+    vec2 sz = vec2(textureSize(movGrey, 0));
+    imageStore(Wout, t, vec4(textureLod(movGrey, vec2(x.x + 0.5, x.y - float(pc.ry) + 0.5) / sz, 0.0).x));
+}

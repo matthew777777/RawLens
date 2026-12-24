@@ -1,0 +1,23 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D66 speed: cd_stats + the horizontal cd_box in one pass (same sums in the same order): the products are formed per tap instead
+// of being written and read back as two full rgba32f images (the colour passes are bandwidth-bound on Mali).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "cd.glsl"
+layout(binding = 0) uniform sampler2D q0;
+layout(binding = 1) uniform sampler2D q1;
+layout(binding = 2, rgba32f) writeonly uniform image2D out0;
+layout(binding = 3, rgba32f) writeonly uniform image2D out1;
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (t.x >= pc.W || t.y >= pc.rows) return;
+    vec4 s0 = vec4(0), s1 = vec4(0);
+    for (int k = -pc.radius; k <= pc.radius; ++k) {
+        ivec2 u = ivec2(reflectI(t.x + k, pc.W), t.y);
+        vec4 a = texelFetch(q0, u, 0), b = texelFetch(q1, u, 0);
+        s0 += a, s1 += vec4(a.x * a.y, a.x * a.z, a.x * a.x, b.x);
+    }
+    float n = float(2 * pc.radius + 1);
+    imageStore(out0, t, s0 / n), imageStore(out1, t, s1 / n);
+}

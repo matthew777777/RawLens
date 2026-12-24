@@ -1,0 +1,6 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// cd_final.comp with the last vertical cd_box fused in (mab, mq1 hold horizontal box means).
+#extension GL_GOOGLE_include_directive : require
+#define FUSED_Y
+#include "cd_final.glsl"

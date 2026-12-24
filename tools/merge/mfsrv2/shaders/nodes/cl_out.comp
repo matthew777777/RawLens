@@ -1,0 +1,16 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D112: evidence of band oy .. oy + oh as four halves per quad, mean over the moving frames (frame = their number).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+
+#include "cl.glsl"
+layout(binding = 0) uniform sampler2D sumE;
+layout(std430, binding = 1) writeonly buffer O { uvec2 ev[]; };
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= (pc.W >> 1) || p.y >= (pc.oh >> 1)) return;
+    ivec2 q = ivec2(p.x, clamp(p.y + ((pc.oy - pc.sy) >> 1), 0, QH() - 1));
+    vec4 e = texelFetch(sumE, q, 0), m = e / float(pc.frame);
+    ev[p.y * (pc.W >> 1) + p.x] = uvec2(packHalf2x16(m.xy), packHalf2x16(m.zw));
+}

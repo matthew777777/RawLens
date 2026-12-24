@@ -1,0 +1,26 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D60 pass 2: green estimates along x and y (half the neighbours plus a quarter of the second difference) and their gradient
+// energies, at every raw pixel of the reference region (single.py green_plane, before the 5x5 sums).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "strip.glsl"
+#include "fm_demosaic.glsl"
+layout(binding = 0) uniform sampler2D K;
+layout(binding = 1, rgba32f) writeonly uniform image2D HV;           // est_h, est_v, e_h, e_v
+float k(ivec2 g) { return texelFetch(K, regionRow(mirrorP(g)), 0).x; }
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (t.x >= pc.W || t.y >= pc.rh) return;
+    ivec2 g = t + ivec2(0, pc.ry);
+    float c = k(g);
+    vec4 o;
+    for (int a = 0; a < 2; ++a) {
+        ivec2 u = a == 0 ? ivec2(1, 0) : ivec2(0, 1);
+        float p = k(g + u), m = k(g - u), second = 2.0 * c - k(g + 2 * u) - k(g - 2 * u);
+        o[a] = 0.5 * (p + m) + 0.25 * second;
+        float e = abs(p - m) + abs(second);
+        o[2 + a] = e * e;
+    }
+    imageStore(HV, t, o);
+}

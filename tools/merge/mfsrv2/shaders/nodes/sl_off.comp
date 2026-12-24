@@ -1,0 +1,28 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D118: broad colour difference, merged image minus clean candidate, per brightness, over cells of 4 x 4 raw pixels (the clean colour may be off as a whole).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "sl.glsl"
+layout(std430, binding = 0) readonly buffer M_ { float merged[]; };
+layout(binding = 1) uniform sampler2D C;
+layout(binding = 2, rgba16f) writeonly uniform image2D dst;
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    int S = pc.layer;
+    if (4 * t.x >= pc.W || 4 * t.y >= pc.rows) return;
+    vec2 s = vec2(0);
+    float n = 0.0;                                                     // sum of the brightness
+    for (int y = 4 * t.y; y < min(4 * t.y + 4, pc.rows); ++y)
+        for (int x = 4 * t.x; x < min(4 * t.x + 4, pc.W); ++x) {
+            vec3 m = vec3(0);
+            for (int k = 0; k < S * S; ++k) {
+                int i = 3 * ((S * y + k / S) * S * pc.W + S * x + k % S);
+                m += vec3(merged[i], merged[i + 1], merged[i + 2]);
+            }
+            m *= vec3(pc.wbR, 1.0, pc.wbB) / float(S * S);
+            float Y = dot(m, vec3(0.25, 0.5, 0.25));
+            s += m.rb - Y - texelFetch(C, ivec2(x, y), 0).xy, n += Y;
+        }
+    imageStore(dst, t, vec4(clamp(s / max(n, 1e-3), -1.0, 1.0), 0.0, 0.0));
+}

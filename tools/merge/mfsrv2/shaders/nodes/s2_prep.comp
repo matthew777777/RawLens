@@ -1,0 +1,32 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D112 selector at 2x, first pass (reference: ltrain2x.py feats2): the clean candidate with its dark limit, the merged image at raw pitch (mean of
+// its 2 x 2 output pixels) and the variance of brightness inside each raw pixel. sl_quad .. sl_net then run on these as at 1x.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "sl.glsl"
+
+layout(std430, binding = 0) readonly buffer M_ { float merged[]; };   // 2W x 2 rows
+layout(std430, binding = 1) readonly buffer C_ { float clean[]; };
+layout(std430, binding = 2) readonly buffer R_ { uint raw[]; };
+layout(std430, binding = 3) writeonly buffer O_ { float coarse[]; };
+layout(std430, binding = 4) writeonly buffer L_ { float limited[]; };
+layout(binding = 5, rgba16f) writeonly uniform image2D CI;            // limited clean candidate, variance / noise
+#include "sl_raw.glsl"
+#include "sl_low.glsl"
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (t.x >= pc.W || t.y >= pc.rows) return;
+    vec3 s = vec3(0), c = cleanAt(t);
+    float y1 = 0.0, y[4];
+    for (int k = 0; k < 4; ++k) {
+        int i = 3 * ((2 * t.y + (k >> 1)) * 2 * pc.W + 2 * t.x + (k & 1));
+        vec3 v = vec3(merged[i], merged[i + 1], merged[i + 2]);
+        s += 0.25 * v, y[k] = lum(v), y1 += 0.25 * y[k];
+    }
+    vec4 e = vec4(y[0], y[1], y[2], y[3]) - y1;
+    int i = 3 * (t.y * pc.W + t.x);
+    coarse[i] = s.r, coarse[i + 1] = s.g, coarse[i + 2] = s.b;
+    limited[i] = c.r, limited[i + 1] = c.g, limited[i + 2] = c.b;
+    imageStore(CI, t, vec4(c, min(0.25 * dot(e, e) / noiseOf(lum(c)), 6e4)));
+}

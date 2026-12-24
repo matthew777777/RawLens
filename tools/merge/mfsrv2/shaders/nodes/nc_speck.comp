@@ -1,0 +1,23 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D131: a lone pixel may stand 1 (brightness) or 1.5 (colour) noise units outside its 8 neighbours; broad colour correction added. .w: brightness as it was
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "nc.glsl"
+layout(binding = 0) uniform sampler2D i0;
+layout(binding = 1) uniform sampler2D broad;                              // correction of R - G, B - G, every 2nd pixel of the strip; out0: its filled rows
+layout(binding = 2, rgba16f) writeonly uniform image2D o;
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy), m = ivec2(pc.w, pc.h) - 1;
+    if (outside(t)) return;
+    vec3 c = texelFetch(i0, t, 0).rgb, h1 = vec3(-1e9), h2 = h1, l1 = vec3(1e9), l2 = l1;     // largest, second; smallest, second
+    for (int k = 0; k < 9; ++k) {
+        if (k == 4) continue;
+        vec3 v = texelFetch(i0, clamp(t + ivec2(k % 3, k / 3) - 1, ivec2(0), m), 0).rgb;
+        h2 = max(h2, min(h1, v)), h1 = max(h1, v), l2 = min(l2, max(l1, v)), l1 = min(l1, v);
+    }
+    const vec3 room = vec3(1.0, 1.5, 1.5);
+    vec3 r = clamp(c, l2 - room, h2 + room);
+    if (pc.f != 0) r.yz += textureLod(broad, min(0.5 * vec2(t) + 0.25, vec2(1e9, float(pc.out0) - 0.5)) / vec2(textureSize(broad, 0)), 0.0).xy;
+    imageStore(o, t, vec4(r, c.x));
+}

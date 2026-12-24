@@ -1,0 +1,29 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// Stub for MergeAccumulate: gather, thread per output pixel, frames x 3x3 samples, FP32 num/den.
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(std430, binding = 0) readonly buffer In { float norm[]; };
+layout(std430, binding = 1) readonly buffer K { float kmap[]; };
+layout(std430, binding = 2) readonly buffer Wt { float wgt[]; };
+layout(std430, binding = 3) writeonly buffer Num { float num[]; };
+layout(std430, binding = 4) writeonly buffer Den { float den[]; };
+layout(push_constant) uniform P { int W, H, F; } pc;
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.W || p.y >= pc.H) return;
+    float inv2s = 1.0 / (2.0 * (0.5 + 50.0 * kmap[p.y * pc.W + p.x]));
+    float n = 0.0, d = 0.0;
+    for (int f = 0; f < pc.F; ++f) {
+        float w = wgt[(f * pc.H + p.y) * pc.W + p.x];
+        for (int oy = -1; oy <= 1; ++oy)
+            for (int ox = -1; ox <= 1; ++ox) {
+                ivec2 q = clamp(p + ivec2(ox, oy), ivec2(0), ivec2(pc.W - 1, pc.H - 1));
+                float g = exp(-float(ox * ox + oy * oy) * inv2s) * w;
+                n += g * norm[(f * pc.H + q.y) * pc.W + q.x];
+                d += g;
+            }
+    }
+    num[p.y * pc.W + p.x] = n;
+    den[p.y * pc.W + p.x] = d;
+}

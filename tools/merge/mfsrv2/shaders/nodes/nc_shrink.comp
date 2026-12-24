@@ -1,0 +1,31 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D131: clean next level enlarged + the detail that stands above the known noise
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "nc.glsl"
+layout(binding = 0) uniform sampler2D bd;
+layout(binding = 1) uniform sampler2D g;                                  // clean next level
+layout(binding = 2, rgba16f) writeonly uniform image2D o;
+#include "nc_up.glsl"
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy), m = ivec2(pc.w, pc.h) - 1;
+    if (outside(t)) return;
+    vec3 b = texelFetch(bd, t, 0).xyz, u = enlarge(g, t);
+    int r = pc.level == 0 ? 1 : 2;
+    float ring = 0.0;
+    vec2 ec = vec2(0);
+    for (int y = -r; y <= r; ++y) for (int x = -r; x <= r; ++x) {
+        vec3 v = texelFetch(bd, clamp(t + ivec2(x, y), ivec2(0), m), 0).xyz;
+        ec += v.yz * v.yz;
+        if (max(abs(x), abs(y)) == 1) ring += 0.125 * v.x * v.x;
+    }
+    vec2 n = 1.0 / vec2(textureSize(g, 0)), c = (0.5 * vec2(t) + vec2(0.5, 0.5 + float(pc.f))) * n;    // slope of the clean picture: edges support their detail
+    float yl = (float(pc.out0) - 0.5) * n.y;
+    c.y = min(c.y, yl);
+    vec2 sl = 0.5 * vec2(textureLod(g, c + vec2(0.5 * n.x, 0), 0.0).x - textureLod(g, c - vec2(0.5 * n.x, 0), 0.0).x, textureLod(g, vec2(c.x, min(c.y + 0.5 * n.y, yl)), 0.0).x - textureLod(g, c - vec2(0, 0.5 * n.y), 0.0).x);
+    float p = max((8.0 * ring + min(b.x * b.x, 2.0 * ring)) / 9.0 - 3.0 * pc.n0, 0.0) + 0.5 * dot(sl, sl);
+    vec2 q = max(ec / float((2 * r + 1) * (2 * r + 1)) - 3.0 * pc.n1, 0.0);
+    float qc = max(q.x, q.y);
+    imageStore(o, t, vec4(u + b * vec3(p / (p + 3.0 * pc.n0), vec2(qc / (qc + 3.0 * pc.n1))), 0.0));
+}

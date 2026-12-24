@@ -1,0 +1,20 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D111: brightness blur along pc.dir on .a only (radius rB); .xy = brightness and merged frames pass through
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "tx.glsl"
+layout(binding = 0) uniform sampler2D i0;
+layout(binding = 1, rgba32f) writeonly uniform image2D o;
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (outside(t)) return;
+    vec4 c = texelFetch(i0, t, 0);
+    float v = c.a, n = 1.0, g = -0.5 / (pc.sigB * pc.sigB);
+    for (int k = 1; k <= pc.rB; ++k) {
+        float w = exp(g * float(k * k));
+        v += w * (texelFetch(i0, pc.dir == 0 ? ivec2(colAt(t.x - k), t.y) : ivec2(t.x, rowAt(t.y - k)), 0).a + texelFetch(i0, pc.dir == 0 ? ivec2(colAt(t.x + k), t.y) : ivec2(t.x, rowAt(t.y + k)), 0).a);
+        n += 2.0 * w;
+    }
+    imageStore(o, t, vec4(c.xyz, v / n));
+}

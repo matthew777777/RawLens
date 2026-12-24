@@ -1,0 +1,20 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D111: the finest scale of the removed colour grain comes back; out: brightness twice (one is blurred next), merged frames
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "tx.glsl"
+layout(std430, binding = 0) buffer B { float rgb[]; };
+layout(binding = 1) uniform sampler2D diff;
+layout(binding = 2) uniform sampler2D low;
+layout(binding = 3, rgba32f) writeonly uniform image2D o;
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (outside(t)) return;
+    int j = 3 * (t.y * pc.W + t.x);
+    vec4 l = texelFetch(low, t, 0);
+    vec3 c = vec3(rgb[j], rgb[j + 1], rgb[j + 2]) + pc.colour * (texelFetch(diff, t, 0).rgb - l.rgb);
+    rgb[j] = c.r, rgb[j + 1] = c.g, rgb[j + 2] = c.b;
+    float Y = 0.25 * pc.wbR * c.r + 0.5 * c.g + 0.25 * pc.wbB * c.b;
+    imageStore(o, t, vec4(Y, l.a, 0.0, Y));
+}

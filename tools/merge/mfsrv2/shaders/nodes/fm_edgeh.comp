@@ -1,0 +1,42 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D59 speed, pass 2 of 3: the five structure-tensor products (gx gx, gx gy, gy gy, gx d, gy d) of fm_edgefull per pixel, blurred
+// horizontally by the 9-tap Gaussian (sigma 1.5): the 9 x 9 Gaussian is the product of two 1-D ones. A 64 x 1 group keeps its row
+// of products in shared memory (contiguous, one line per warp). Rows sy - 4 .. sy + sh + 3.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+#include "strip.glsl"
+layout(binding = 0) uniform sampler2D refGrey;                      // rows from oy
+layout(binding = 1) uniform sampler2D Win;                          // fm_edgew, rows from sy - 5
+layout(binding = 2, rgba32f) writeonly uniform image2D H4;          // xx, xy, yy, bx; rows from sy - 4
+layout(binding = 3, r32f) writeonly uniform image2D H1;             // by
+const float SIGMA = 1.5;
+const int RAD = 4;
+shared vec4 sA[64 + 2 * RAD];
+shared float sB[64 + 2 * RAD];
+float g1(ivec2 p) { p = clamp(p, ivec2(0), ivec2(pc.W - 1, pc.H - 1)); return texelFetch(refGrey, ivec2(p.x, clamp(p.y - pc.oy, 0, textureSize(refGrey, 0).y - 1)), 0).x; }
+float gw(ivec2 p) { return texelFetch(Win, ivec2(clamp(p.x, 0, pc.W - 1), p.y - (pc.sy - 5)), 0).x; }   // p.y virtual
+void main() {
+    int lx = int(gl_LocalInvocationID.x), x0 = int(gl_WorkGroupID.x) * 64, row = int(gl_WorkGroupID.y);
+    if (row >= pc.sh + 8) return;                                     // whole group: uniform
+    int y = pc.sy - 4 + row;
+    for (int i = lx; i < 64 + 2 * RAD; i += 64) {
+        ivec2 q = ivec2(x0 - RAD + i, y);
+        vec2 gr = 0.25 * vec2(g1(q + ivec2(1, 0)) + gw(q + ivec2(1, 0)) - g1(q - ivec2(1, 0)) - gw(q - ivec2(1, 0)),
+                              g1(q + ivec2(0, 1)) + gw(q + ivec2(0, 1)) - g1(q - ivec2(0, 1)) - gw(q - ivec2(0, 1)));
+        float d = gw(q) - g1(q);
+        sA[i] = vec4(gr.x * gr.x, gr.x * gr.y, gr.y * gr.y, gr.x * d);
+        sB[i] = gr.y * d;
+    }
+    barrier();
+    int x = x0 + lx;
+    if (x >= pc.W) return;
+    vec4 a = vec4(0);
+    float b = 0.0;
+    for (int i = -RAD; i <= RAD; ++i) {
+        float k = exp(-float(i * i) / (2.0 * SIGMA * SIGMA));
+        a += k * sA[lx + RAD + i], b += k * sB[lx + RAD + i];
+    }
+    imageStore(H4, ivec2(x, row), a);
+    imageStore(H1, ivec2(x, row), vec4(b));
+}

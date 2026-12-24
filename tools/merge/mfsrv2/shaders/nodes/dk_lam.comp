@@ -1,0 +1,24 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D122: per quad of the strip: lam_k = lamMax sigmoid(c_k + u_k + wr_k Rc / 8), and the burst share (single.py burst_share: Rc blurred by 1.5 raw px,
+// smoothstep from 3 to 6 merged frames).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "dk.glsl"
+layout(binding = 0) uniform sampler2D U;                               // whole image
+layout(std430, binding = 1) readonly buffer R { float Rc[]; };         // raw rows of the strip
+layout(binding = 2, rgba16f) writeonly uniform image2D L;
+float rc(ivec2 q) { return Rc[2 * q.y * 2 * pc.QW + 2 * q.x]; }        // one value per quad (D116)
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (t.x >= pc.QW || t.y >= pc.qrows) return;
+    vec3 u = texelFetch(U, ivec2(t.x, t.y + pc.y0 / (2 * pc.s)), 0).xyz;
+    float s = 0.0, n = 0.0;
+    for (int dy = -2; dy <= 2; ++dy)
+        for (int dx = -2; dx <= 2; ++dx) {
+            float w = exp(-float(dx * dx + dy * dy) / 1.125);           // 1.5 raw px = 0.75 quads
+            s += w * rc(clamp(t + ivec2(dx, dy), ivec2(0), ivec2(pc.QW, pc.qrows) - 1)), n += w;
+        }
+    vec3 z = vec3(pc.c0, pc.c1, pc.c2) + u + vec3(pc.wr0, pc.wr1, pc.wr2) * (min(rc(t), 7.0) / 8.0);      // trained on 8 frames: more of them must not ask for more
+    imageStore(L, t, vec4(pc.lamMax / (1.0 + exp(-z)), smoothstep(3.0, 6.0, s / n)));
+}

@@ -1,0 +1,21 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D45: one axis of a Gaussian blur (radius r, taps[0] = centre), border mirrored (c b a | a b c). mode 0 = along y, 1 = along x.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "align.glsl"
+layout(std430, binding = 0) readonly buffer A { float src[]; };
+layout(std430, binding = 1) writeonly buffer B { float dst[]; };
+float at(ivec2 p) {
+    ivec2 N = ivec2(pc.W, pc.H);
+    p = mix(p, -1 - p, lessThan(p, ivec2(0)));
+    p = mix(p, 2 * N - 1 - p, greaterThanEqual(p, N));
+    return src[p.y * pc.W + p.x];
+}
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy), d = pc.mode == 0 ? ivec2(0, 1) : ivec2(1, 0);
+    if (p.x >= pc.W || p.y >= pc.H) return;
+    float s = 0.0;
+    for (int k = pc.r; k > 0; --k) s += pc.taps[k] * (at(p - k * d) + at(p + k * d));
+    dst[p.y * pc.W + p.x] = s + pc.taps[0] * at(p);
+}

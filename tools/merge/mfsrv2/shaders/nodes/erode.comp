@@ -1,0 +1,21 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// N14: one axis of the 5x5 minimum (Eq.21). Points outside the frame (-1) do not erode others and end at 0. mode 0 = x, 1 = y (final).
+#extension GL_GOOGLE_include_directive : require
+#include "node.glsl"
+layout(std430, binding = 0) readonly buffer A { float src[]; };
+layout(std430, binding = 1) readonly buffer B { float R[]; };
+layout(std430, binding = 2) writeonly buffer C { float dst[]; };
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy), N = ivec2(pc.W, pc.H);
+    if (p.x >= N.x || p.y >= N.y) return;
+    ivec2 d = pc.mode == 0 ? ivec2(1, 0) : ivec2(0, 1);
+    float m = 1.0;
+    for (int i = -2; i <= 2; ++i) {
+        ivec2 c = clamp(p + i * d, ivec2(0), N - 1);
+        float v = src[c.y * N.x + c.x];
+        m = min(m, v < 0.0 ? 1.0 : v);
+    }
+    int at = p.y * N.x + p.x;
+    dst[at] = pc.mode == 1 && R[at] < 0.0 ? 0.0 : m;
+}

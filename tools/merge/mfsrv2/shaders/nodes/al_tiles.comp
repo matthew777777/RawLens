@@ -1,0 +1,37 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// Per-tile sums, one workgroup per tile. out[6 t ..] = sum gx^2, gx gy, gy^2, noise variance, grey, 0.
+// mode 1: only the grey sum (exposure gain of a moving frame).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 64) in;
+#include "align.glsl"
+layout(std430, binding = 0) readonly buffer A { float G[]; };
+layout(std430, binding = 1) readonly buffer B { float nv[]; };
+layout(std430, binding = 2) writeonly buffer C { float o[]; };
+shared vec3 sh[64];
+shared vec2 sn[64];
+void main() {
+    ivec2 t = ivec2(gl_WorkGroupID.xy);
+    ivec4 q = tileRect(t);
+    int i = int(gl_LocalInvocationIndex), N = area(q), w = q.z - q.x;
+    vec3 h = vec3(0);
+    vec2 s = vec2(0);
+    for (int k = i; k < N; k += 64) {
+        ivec2 p = q.xy + ivec2(k % w, k / w);
+        int c = p.y * pc.W + p.x;
+        s.y += G[c];
+        if (pc.mode == 1) continue;
+        ivec2 a = max(p - 1, ivec2(0)), b = min(p + 1, ivec2(pc.W, pc.H) - 1);
+        float gx = (G[p.y * pc.W + b.x] - G[p.y * pc.W + a.x]) / float(b.x - a.x);
+        float gy = (G[b.y * pc.W + p.x] - G[a.y * pc.W + p.x]) / float(b.y - a.y);
+        h += vec3(gx * gx, gx * gy, gy * gy);
+        s.x += nv[c];
+    }
+    sh[i] = h;
+    sn[i] = s;
+    barrier();
+    if (i != 0) return;
+    for (int k = 1; k < 64; ++k) h += sh[k], s += sn[k];
+    int j = 6 * (t.y * pc.NX + t.x);
+    o[j] = h.x, o[j + 1] = h.y, o[j + 2] = h.z, o[j + 3] = s.x, o[j + 4] = s.y, o[j + 5] = 0.0;
+}

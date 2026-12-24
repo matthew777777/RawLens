@@ -1,0 +1,6 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// Units of VK_QCOM_image_processing block matching: SAD and SSD of one 16 x 16 block pair (offset (1, 1)) from the texture unit and
+// from texelFetch of the same images. Output: hwSAD, swSAD, hwSSD, swSSD (sw in the images' normalised units).
+#extension GL_GOOGLE_include_directive : require
+#include "fa_bmprobe.glsl"

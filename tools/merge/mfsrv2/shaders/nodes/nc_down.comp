@@ -1,0 +1,17 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D131: half size, 1 4 6 4 1; output pixel i sits on input pixel 2 i
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "nc.glsl"
+layout(binding = 0) uniform sampler2D i0;                                 // linear
+layout(binding = 1, rgba16f) writeonly uniform image2D o;
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (outside(t)) return;
+    vec2 n = 1.0 / vec2(textureSize(i0, 0)), lim = (vec2(pc.out0, pc.level) - 0.5) * n, c = (2.0 * vec2(t.x, t.y + pc.y0) + 0.5) * n;    // out0, level: filled part of the input
+    const float d[3] = float[](-1.2, 0.0, 1.2), g[3] = float[](5.0 / 16.0, 6.0 / 16.0, 5.0 / 16.0);                      // (1 at 2, 4 at 1) -> one linear fetch at 1.2
+    vec4 v = vec4(0);
+    for (int y = 0; y < 3; ++y) for (int x = 0; x < 3; ++x) v += g[x] * g[y] * textureLod(i0, min(c + vec2(d[x], d[y]) * n, lim), 0.0);
+    imageStore(o, ivec2(t.x, t.y + pc.f), v);                            // strips into a whole-image grid: y0 output rows of halo skipped, f = first output row
+}

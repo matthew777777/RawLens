@@ -1,0 +1,24 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D112 selector 8: the detail filter along x: a half-band low-pass (zero at the checker and zipper carriers) and a Gaussian of 1.5 px.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "sl.glsl"
+
+layout(binding = 0) uniform sampler2D D;
+layout(binding = 1, rgba16f) writeonly uniform image2D B;
+layout(binding = 2, rgba16f) writeonly uniform image2D S;
+vec3 at(int x, int y) { return texelFetch(D, ivec2(clamp(x, 0, pc.W - 1), y), 0).xyz; }
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (t.x >= pc.W || t.y >= pc.rows) return;
+    vec3 c = at(t.x, t.y), b = 0.5 * c, s = c;
+    float n = 1.0;
+    for (int k = 1; k <= 5; ++k) {
+        vec3 v = at(t.x - k, t.y) + at(t.x + k, t.y);
+        float w = gs(k, 1.5);
+        s += w * v, n += 2.0 * w;
+        if (k == 1) b += v * (9.0 / 32.0); else if (k == 3) b -= v / 32.0;
+    }
+    imageStore(B, t, vec4(b, 0)), imageStore(S, t, vec4(s / n, 0));
+}

@@ -1,0 +1,51 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D92b vertical pass on the even grid: carrier amplitudes c = G[s (merge - single)], s = (-1)^(x+y), (-1)^x, (-1)^y (C0..C2), and the 14
+// raw gate inputs (scene_gate.inputs_b, before normalisation) into Q0..Q3: robustness share (2 x 2 mean), log1p(contrast / noise),
+// log10 a, frames / 16, log1p(|c| / noise) for 3 carriers x RGB, luma difference energy.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "sg.glsl"
+layout(binding = 0) uniform sampler2D hA;
+layout(binding = 1) uniform sampler2D hB;
+layout(binding = 2) uniform sampler2D hC;
+layout(std430, binding = 3) readonly buffer S_ { float single1[]; };
+layout(std430, binding = 4) readonly buffer RC { float Rc[]; };
+layout(binding = 5, rgba32f) writeonly uniform image2D C0;
+layout(binding = 6, rgba32f) writeonly uniform image2D C1;
+layout(binding = 7, rgba32f) writeonly uniform image2D C2;
+layout(binding = 8, rgba32f) writeonly uniform image2D Q0;
+layout(binding = 9, rgba32f) writeonly uniform image2D Q1;
+layout(binding = 10, rgba32f) writeonly uniform image2D Q2;
+layout(binding = 11, rgba32f) writeonly uniform image2D Q3;
+void main() {
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (q.x >= QW() || q.y >= QR()) return;
+    int ty = 2 * q.y;                                            // strip row of this sample (y0 even)
+    vec3 cc = vec3(0), cx = vec3(0), cy = vec3(0);
+    for (int k = -SG_R; k <= SG_R; ++k) {
+        int r = rowOf(ty + k);
+        float w = gw(k), s = sgn(absRow(ty + k));
+        vec3 a = texelFetch(hA, ivec2(q.x, r), 0).xyz, b = texelFetch(hB, ivec2(q.x, r), 0).xyz;
+        cc += (w * s) * a, cx += w * a, cy += (w * s) * b;
+    }
+    float n = gnorm(), e7 = 0.0, s4 = 0.0, q4 = 0.0;
+    for (int k = -3; k <= 3; ++k) e7 += texelFetch(hA, ivec2(q.x, rowOf(ty + k)), 0).w;
+    for (int k = -2; k <= 1; ++k) s4 += texelFetch(hB, ivec2(q.x, rowOf(ty + k)), 0).w, q4 += texelFetch(hC, ivec2(q.x, rowOf(ty + k)), 0).x;
+    e7 /= 7.0, s4 /= 4.0, q4 /= 4.0;
+    cc /= n, cx /= n, cy /= n;
+    int x = 2 * q.x, i = ty * pc.W + x;
+    vec3 f = vec3(single1[3 * i], single1[3 * i + 1], single1[3 * i + 2]);
+    float var1 = max(pc.a * max(lum(f), 0.0) + pc.b, 1e-12) * 0.375;
+    float sd = sqrt(max(pc.a * max(s4, 0.0) + pc.b, 1e-12));
+    float sdo = sqrt(max(pc.a * max((f.r + f.g + f.b) / 3.0, 0.0) + pc.b, 1e-12));
+    float rc = 0.25 * (Rc[i] + Rc[i + 1] + Rc[i + pc.W] + Rc[i + pc.W + 1]) / float(max(pc.frames - 1, 1));
+    vec3 lc = log(1.0 + abs(cc) / sdo), lx = log(1.0 + abs(cx) / sdo), ly = log(1.0 + abs(cy) / sdo);
+    imageStore(C0, q, vec4(cc, 0.0));
+    imageStore(C1, q, vec4(cx, 0.0));
+    imageStore(C2, q, vec4(cy, 0.0));
+    imageStore(Q0, q, vec4(rc, log(1.0 + sqrt(max(q4 - s4 * s4, 0.0)) / sd), log(max(pc.a, 1e-6)) / log(10.0), float(pc.frames) / 16.0));
+    imageStore(Q1, q, vec4(lc, lx.x));
+    imageStore(Q2, q, vec4(lx.yz, ly.xy));
+    imageStore(Q3, q, vec4(ly.z, log(1.0 + e7 / var1), 0.0, 0.0));
+}

@@ -1,0 +1,25 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D131: broad colour: mean over places whose brightness and colour agree within the known noise of this grid, judged on the calmer copy (a place compared by its
+// own noise would only meet its like, and patches would survive); output = the change
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "nc.glsl"
+layout(binding = 0) uniform sampler2D z;                                  // brightness, colours
+layout(binding = 1) uniform sampler2D calm;                               // nc_soft of it: 0.3 of the noise power
+layout(binding = 2) uniform sampler2D i0;                                 // before the coarser correction
+layout(binding = 3, rgba16f) writeonly uniform image2D o;
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy), m = ivec2(pc.w, pc.h) - 1;
+    if (outside(t)) return;
+    vec3 c = texelFetch(calm, t, 0).xyz, s = vec3(texelFetch(z, t, 0).yz, 1.0);
+    float sl = 0.05 * c.x, kc = 1.0 / (1.2 * max(pc.n1, 1e-6)), kl = 1.0 / (1.68 * pc.n0 + sl * sl);
+    int r = pc.level;
+    for (int y = -r; y <= r; ++y) for (int x = -r; x <= r; ++x) {
+        if (x * x + y * y > r * r || (x | y) == 0) continue;
+        ivec2 q = clamp(t + ivec2(x, y), ivec2(0), m);
+        vec3 e = texelFetch(calm, q, 0).xyz - c;
+        s += vec3(texelFetch(z, q, 0).yz, 1.0) * exp(-2.0 * max(dot(e.yz, e.yz) * kc - 0.6, 0.0) - e.x * e.x * kl);
+    }
+    imageStore(o, t, vec4(s.xy / s.z - texelFetch(i0, t, 0).yz, 0.0, 0.0));
+}

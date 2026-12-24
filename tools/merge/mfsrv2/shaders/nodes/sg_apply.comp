@@ -1,0 +1,30 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D92b: gate (network grid) and amplitudes (even grid) up-sampled by scene_gate.up_even; out = merge - sum_s g_s s c_s + g_3 dY.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "sg.glsl"
+layout(std430, binding = 0) buffer M_ { float merged[]; };
+layout(std430, binding = 1) readonly buffer S_ { float single1[]; };
+layout(binding = 2) uniform sampler2D C0;
+layout(binding = 3) uniform sampler2D C1;
+layout(binding = 4) uniform sampler2D C2;
+layout(binding = 5) uniform sampler2D G;
+vec4 lerp4(sampler2D s, ivec2 a, ivec2 b, vec2 f) {
+    return mix(mix(texelFetch(s, a, 0), texelFetch(s, ivec2(b.x, a.y), 0), f.x), mix(texelFetch(s, ivec2(a.x, b.y), 0), texelFetch(s, b, 0), f.x), f.y);
+}
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (t.x >= pc.W || t.y >= pc.rows) return;
+    int y = t.y + pc.y0, f = 2 * pc.pool, x0, x1, y0, y1;
+    float fx, fy;
+    upEven(t.x, f, NW(), x0, x1, fx), upEven(y, f, NH(), y0, y1, fy);
+    vec4 g = lerp4(G, ivec2(x0, clamp(y0 - NY0(), 0, NR() - 1)), ivec2(x1, clamp(y1 - NY0(), 0, NR() - 1)), vec2(fx, fy));
+    upEven(t.x, 2, QW(), x0, x1, fx), upEven(y, 2, QH(), y0, y1, fy);
+    ivec2 a = ivec2(x0, clamp(y0 - pc.y0 / 2, 0, QR() - 1)), b = ivec2(x1, clamp(y1 - pc.y0 / 2, 0, QR() - 1));
+    vec3 cc = lerp4(C0, a, b, vec2(fx, fy)).xyz, cx = lerp4(C1, a, b, vec2(fx, fy)).xyz, cy = lerp4(C2, a, b, vec2(fx, fy)).xyz;
+    int i = t.y * pc.W + t.x;
+    vec3 o = vec3(merged[3 * i], merged[3 * i + 1], merged[3 * i + 2]), s1 = vec3(single1[3 * i], single1[3 * i + 1], single1[3 * i + 2]);
+    o += g.w * (lum(s1) - lum(o)) - g.x * sgn(t.x + y) * cc - g.y * sgn(t.x) * cx - g.z * sgn(y) * cy;
+    merged[3 * i] = o.r, merged[3 * i + 1] = o.g, merged[3 * i + 2] = o.b;
+}

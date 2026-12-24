@@ -1,0 +1,15 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// Stub for Robustness: tile-constant field lookup (shared-field contract), per-frame weight.
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(std430, binding = 0) readonly buffer In { float tmean[]; };
+layout(std430, binding = 1) writeonly buffer Out { float wgt[]; };
+layout(push_constant) uniform P { int W, H, T, TX, TY; float invSigma2; } pc;
+void main() {
+    ivec3 p = ivec3(gl_GlobalInvocationID);
+    if (p.x >= pc.W || p.y >= pc.H) return;
+    ivec2 t = min(p.xy / pc.T, ivec2(pc.TX - 1, pc.TY - 1));
+    float d = tmean[(p.z * pc.TY + t.y) * pc.TX + t.x] - tmean[t.y * pc.TX + t.x];
+    wgt[(p.z * pc.H + p.y) * pc.W + p.x] = p.z == 0 ? 1.0 : exp(-d * d * pc.invSigma2);
+}

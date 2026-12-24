@@ -1,0 +1,6 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D112 selector at 2x, 1: per quad the checker, zipper x, zipper y amplitudes of o - C (rgb), brightness difference and RAW mean / mean square.
+#extension GL_GOOGLE_include_directive : require
+#define S2
+#include "sl_quad.glsl"

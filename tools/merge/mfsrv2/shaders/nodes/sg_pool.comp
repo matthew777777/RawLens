@@ -1,0 +1,21 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D92b pool 2: network-grid inputs = 2 x 2 means of the even-grid inputs (scene_gate.inputs_b).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "sg.glsl"
+layout(binding = 0) uniform sampler2D Q0;
+layout(binding = 1) uniform sampler2D Q1;
+layout(binding = 2) uniform sampler2D Q2;
+layout(binding = 3) uniform sampler2D Q3;
+layout(binding = 4, rgba32f) writeonly uniform image2D P0;
+layout(binding = 5, rgba32f) writeonly uniform image2D P1;
+layout(binding = 6, rgba32f) writeonly uniform image2D P2;
+layout(binding = 7, rgba32f) writeonly uniform image2D P3;
+vec4 at(sampler2D s, ivec2 u) { return texelFetch(s, min(u, ivec2(QW(), QR()) - 1), 0); }      // edge repeated (scene_gate.inputs_b)
+vec4 m4(sampler2D s, ivec2 q) { return 0.25 * (at(s, 2 * q) + at(s, 2 * q + ivec2(1, 0)) + at(s, 2 * q + ivec2(0, 1)) + at(s, 2 * q + ivec2(1, 1))); }
+void main() {
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (q.x >= NW() || q.y >= NR()) return;
+    imageStore(P0, q, m4(Q0, q)), imageStore(P1, q, m4(Q1, q)), imageStore(P2, q, m4(Q2, q)), imageStore(P3, q, m4(Q3, q));
+}

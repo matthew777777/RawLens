@@ -1,0 +1,7 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// Strip merge: accumulate.comp for a batch of moving frames (array layers 0 .. pc.ry - 1) and two neighbouring output pixels per
+// thread, so that the sums are read and written once per batch. Sums stored in FP16 (added in FP32): their
+// rounding, 1 / 4000 of the value per batch, is a tenth of the noise left after the merge; half the memory and bandwidth.
+#extension GL_GOOGLE_include_directive : require
+#include "fm_accum.glsl"
