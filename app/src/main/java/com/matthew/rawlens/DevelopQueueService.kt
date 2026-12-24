@@ -20,7 +20,7 @@ class DevelopQueueService : Service() {
     override fun onCreate() {
         super.onCreate()
         getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL,"Develop queue",NotificationManager.IMPORTANCE_LOW))
+            NotificationChannel(CHANNEL,Localization.text("Develop queue"),NotificationManager.IMPORTANCE_LOW))
         promote("Preparing export…")
         wake=getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"$packageName:develop-queue")
             .apply { acquire(6*60*60*1000L) }
@@ -36,8 +36,8 @@ class DevelopQueueService : Service() {
         val pause=PendingIntent.getService(this,3,Intent(this,DevelopQueueService::class.java).setAction(PAUSE),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val note=Notification.Builder(this,CHANNEL).setSmallIcon(R.drawable.ic_tune)
-            .setContentTitle("Develop queue").setContentText(message).setContentIntent(open)
-            .setOngoing(true).setOnlyAlertOnce(true).addAction(Notification.Action.Builder(null,"Stop after current",pause).build()).build()
+            .setContentTitle(Localization.text("Develop queue")).setContentText(Localization.text(message)).setContentIntent(open)
+            .setOngoing(true).setOnlyAlertOnce(true).addAction(Notification.Action.Builder(null,Localization.text("Stop after current"),pause).build()).build()
         if(Build.VERSION.SDK_INT>=35) startForeground(ID,note,ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING)
         else if(Build.VERSION.SDK_INT>=34) startForeground(ID,note,ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(ID,note)
@@ -74,7 +74,9 @@ class DevelopQueueService : Service() {
                 val metadata = sourceMetadata.copy(exifOrientation = item.rotation.applyTo(sourceMetadata.exifOrientation))
                 val look = DevelopQueueLook.settings(this).copy(photoLut = PhotoLutSelection(applicationContext).current())
                 val queueExposure = DevelopQueueLook.exposureEv(this)
-                val settings=RawDevelopmentSettings(exposureEv=queueExposure+(image.tags[50730]?.first() ?: 0.0),
+                val baseline=image.tags[50730]?.first() ?: 0.0
+                val settings=RawDevelopmentSettings(exposureEv=queueExposure+if(image.pattern!=null) baseline else 0.0,
+                    baselineExposureEv=if(image.pattern==null) baseline else 0.0,
                     adaptiveExposureStrength=if(look.adaptiveExposureAuto) 1f else 0f,
                     adaptiveExposureTuning=AdaptiveExposureTuning.fromOutputSettings(look))
                 DevelopQueue.update(this,item.copy(state="Developing",detail="Developing ${image.width} × ${image.height}…"))

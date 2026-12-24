@@ -54,7 +54,7 @@ internal object DevelopQueueLook {
         if (!target.getBoolean(KEY_SEEDED, false)) copyFromCamera(context, target)
     }
 
-    /** The queue's JPEG output settings (no mono or portrait: those are camera capture modes). */
+    /** The queue's JPEG output settings (no mono: that is a camera capture mode). */
     fun settings(context: Context): JpegOutputSettings = MergeScreenSettings.jpeg(prefs(context))
 
     fun format(context: Context): DevelopedFormat =

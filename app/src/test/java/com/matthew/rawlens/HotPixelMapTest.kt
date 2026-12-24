@@ -30,6 +30,18 @@ class HotPixelMapTest {
         assertEquals(100, buf.getShort((5 * w + 6) * 2).toInt())
     }
 
+    @Test fun networkRgbDefectTakesTheRingAroundIt() {
+        fun word(r: Int, g: Int, b: Int) = r or (g shl 11) or (b shl 22)
+        val clean = word(300, 2047, 1023)   // top bits set: the word is a negative Int
+        val rgb = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder())
+        val words = rgb.asIntBuffer()
+        for (i in 0 until w * h) words.put(i, clean)
+        for ((x, y) in listOf(6 to 5, 0 to 0)) for (dy in -1..1) for (dx in -1..1)
+            if (x + dx >= 0 && y + dy >= 0) words.put((y + dy) * w + x + dx, word(2000, 100, 900))
+        HotPixelMap.patchNetworkRgb(rgb, w, h, entry(6 to 5, 0 to 0).indices)
+        for (i in 0 until w * h) assertEquals("pixel $i", clean, words.get(i))
+    }
+
     private fun packedRoundTrip(format: Int, bits: Int) {
         val rowStride = w * bits / 8
         val buf = ByteBuffer.allocate(rowStride * h)
@@ -41,6 +53,16 @@ class HotPixelMapTest {
                 val base = y * rowStride + (x shr 2) * 5; val s = (x and 3) * 2
                 buf.put(base + (x and 3), (v shr 2).toByte())
                 buf.put(base + 4, ((buf.get(base + 4).toInt() and (3 shl s).inv()) or ((v and 3) shl s)).toByte())
+            } else if (bits == 14) {
+                val base = y * rowStride + (x shr 2) * 7
+                buf.put(base + (x and 3), (v shr 6).toByte())
+                for (i in 0..5) {
+                    val bit = (x and 3) * 6 + i
+                    val at = base + 4 + bit / 8
+                    val mask = 1 shl (bit % 8)
+                    val old = buf.get(at).toInt()
+                    buf.put(at, (if ((v shr i) and 1 == 1) old or mask else old and mask.inv()).toByte())
+                }
             } else {
                 val base = y * rowStride + (x shr 1) * 3; val s = (x and 1) * 4
                 buf.put(base + (x and 1), (v shr 4).toByte())
@@ -53,13 +75,17 @@ class HotPixelMapTest {
         val after = ByteArray(buf.capacity()).also { buf.duplicate().get(it) }
         // Only the defect's bytes change, and it now sits at its neighbours' level.
         val changed = before.indices.count { before[it] != after[it] }
-        assert(changed in 1..2) { "changed $changed bytes" }
+        // A RAW14 tail can straddle two bytes.
+        assert(changed in 1..(if (bits == 14) 3 else 2)) { "changed $changed bytes" }
+        val reader = RawPackedUnpacker.PackedSampleReader(buf, w, h, rowStride, format = PackedRawFormat.ofInt(format)!!)
+        assert(reader.codeAt(7, 4) in 200..202) { "patched to ${reader.codeAt(7, 4)}" }
         undo.restore()
         assertArrayEquals(before, ByteArray(buf.capacity()).also { buf.duplicate().get(it) })
     }
 
     @Test fun raw10Patch() = packedRoundTrip(ImageFormat.RAW10, 10)
     @Test fun raw12Patch() = packedRoundTrip(ImageFormat.RAW12, 12)
+    @Test fun raw14Patch() = packedRoundTrip(IMAGE_FORMAT_RAW14, 14)
 
     @Test fun calibratorFindsRepeatingDefectsOnly() {
         val cw = 256; val ch = 192

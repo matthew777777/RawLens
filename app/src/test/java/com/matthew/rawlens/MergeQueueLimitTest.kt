@@ -4,6 +4,7 @@
 package com.matthew.rawlens
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MergeQueueLimitTest {
@@ -11,33 +12,59 @@ class MergeQueueLimitTest {
     private val mb = 1L shl 20
     private val px12 = 4080L * 3060 // 12.5 MP
 
+    /** [inUse] null = the running merge holds its whole working set. */
+    private fun limit(headroom: Long?, pending: Int, frames: Int, inUse: Long? = null, bits: Int = 16): Int {
+        val working = MergeMemoryBudget.mergeWorkingSetBytes(px12, frames)
+        return MergeMemoryBudget.mergeQueueLimit(headroom, pending, px12, frames,
+            inUse ?: if (pending > 0) working else 0L, working, bits)
+    }
+
     @Test fun eightGbPhoneTwelveMpEightFrames() {
-        // Working set 12.5M * 92 * 1.1 = 1.26 GB; copy 0.19 GiB each. With one
-        // merge in flight its working set is already allocated out of today's
-        // headroom and frees before a queued merge runs, so queued bursts cost
-        // only their copy: extra = headroom / copy.
-        assertEquals(14, MergeMemoryBudget.mergeQueueLimit(5L * gb / 2, 1, px12, 8))
-        assertEquals(9, MergeMemoryBudget.mergeQueueLimit(3L * gb / 2, 1, px12, 8))
+        // With the merge's memory taken, it frees before a queued merge runs,
+        // so queued bursts cost only their copy (0.19 GiB): extra = headroom / copy.
+        assertEquals(14, limit(5L * gb / 2, 1, 8))
+        assertEquals(9, limit(3L * gb / 2, 1, 8))
     }
 
     @Test fun lowHeadroomAdmitsQueuedCopiesThatFit() {
-        // 1 GiB free while one merge runs: five more staged copies (0.19 GiB
-        // each) fit in today's headroom, and their working sets are funded by
-        // the running merge's freed set plus what remains.
-        assertEquals(6, MergeMemoryBudget.mergeQueueLimit(gb, 1, px12, 8))
-        assertEquals(1, MergeMemoryBudget.mergeQueueLimit(0, 0, px12, 8))
-        assertEquals(1, MergeMemoryBudget.mergeQueueLimit(0, 1, px12, 8))
+        assertEquals(6, limit(gb, 1, 8))
+        assertEquals(1, limit(0, 0, 8))
+        assertEquals(1, limit(0, 1, 8))
     }
 
     @Test fun pressDuringRunningMergeQueuesInsteadOfRefusing() {
-        // Logcat 2026-12-14, 08:03:44: 16-frame press while a merge ran,
-        // headroom 1101 MB avail - 216 MB threshold = 885 MB. The old formula
-        // charged a second working set (1.41 GiB) against it and refused the
-        // press (limit 1, in flight 1); projected accounting admits it.
-        assertEquals(3, MergeMemoryBudget.mergeQueueLimit(885 * mb, 1, px12, 16))
+        // Logcat 2026-12-14, 08:03:44: 16-frame press while a merge ran, headroom 885 MB.
+        assertEquals(3, limit(885 * mb, 1, 16))
     }
 
     @Test fun unknownHeadroomKeepsOldLimit() {
-        assertEquals(3, MergeMemoryBudget.mergeQueueLimit(null, 1, px12, 8))
+        assertEquals(3, limit(null, 1, 8))
+    }
+
+    @Test fun memoryTheJobHasNotTakenStaysReserved() {
+        // Still writing the CRAW: the coming merge needs its working set out of today's headroom.
+        val working = MergeMemoryBudget.mergeWorkingSetBytes(px12, 8)
+        assertEquals(1, limit(working, 1, 8, inUse = 0L))
+        val copy = MergeMemoryBudget.stagedBurstBytes(px12, 8)
+        assertEquals(4, limit(working + 3 * copy, 1, 8, inUse = 0L))
+        // The same job later, with the working set taken: the same answer.
+        assertEquals(4, limit(3 * copy, 1, 8, inUse = working))
+    }
+
+    @Test fun packedCopiesQueueDeeper() {
+        assertEquals(px12 * 10 / 8 * 8, MergeMemoryBudget.stagedBurstBytes(px12, 8, 10))
+        assertTrue(limit(gb, 1, 8, bits = 10) > limit(gb, 1, 8))
+    }
+
+    @Test fun heldMemoryIgnoresCopiesStagedOrFreedMeanwhile() {
+        val base = 3000 * mb // 2800 free + 200 staged when the job started
+        assertEquals(0L, MergeMemoryInUse.held(base, 2800 * mb, 200 * mb, 1300 * mb))
+        // Another burst was staged: that memory does not come back with the job.
+        assertEquals(0L, MergeMemoryInUse.held(base, 2600 * mb, 400 * mb, 1300 * mb))
+        // The merge took 1000 and gave its own 200 of inputs back.
+        assertEquals(1000 * mb, MergeMemoryInUse.held(base, 2000 * mb, 0L, 1300 * mb))
+        assertEquals(1300 * mb, MergeMemoryInUse.held(base, 500 * mb, 200 * mb, 1300 * mb))
+        assertEquals(0L, MergeMemoryInUse.held(base, 3500 * mb, 200 * mb, 1300 * mb))
+        assertEquals(0L, MergeMemoryInUse.held(null, 500 * mb, 0L, 1300 * mb))
     }
 }

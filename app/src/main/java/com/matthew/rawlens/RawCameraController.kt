@@ -374,6 +374,8 @@ class RawCameraController(
     /** Frames whose RAW buffer was lost before their result arrived (C4). */
     private val lostRawBufferFrames = HashSet<Long>()
     private val captureInProgress = AtomicBoolean(false)
+    /** The running LK-R merge waits for this capture ([LkrMerge.beginShot]); 0 = none. */
+    private val mergePauseToken = java.util.concurrent.atomic.AtomicLong(0L)
     // True only while Camera2 is physically executing a still sequence. Unlike captureInProgress,
     // this becomes false before RAW/JPEG pairing/development completes and is the correct guard
     // for AF trigger safety.
@@ -3502,6 +3504,8 @@ class RawCameraController(
         val outputSnapshot = captureFormat
         val jpegSnapshot = jpegOutputSettings
         val denoiseSnapshot = denoiseSettings
+        val mergeDevelopment = mergedRgbDevelopment(captureExposureMode, jpegSnapshot, denoiseSnapshot)
+        val cropSnapshot = outputCropFactor()
         onCaptureEnabled(false)
         onState("200 MP CAPTURE • HOLD STILL")
         stop()
@@ -4399,7 +4403,7 @@ class RawCameraController(
         val engineLabel = burst.mfsr.label
         if (waiting > 0) report("$engineLabel QUEUED • $waiting AHEAD")
         // The serial writer, as ring merges: LK-R keeps its settings in native globals, so merges must not overlap.
-        val job = OwnedCaptureJob(owner) {
+        val job = mergeJob(owner) {
             report("$engineLabel MERGING ${burst.views.size} FULL-SIZE")
             try {
                 val stills = burst.views.map { it.load() }
@@ -4502,10 +4506,28 @@ class RawCameraController(
         }
         if (limit != lastMergeQueueLimit) {
             lastMergeQueueLimit = limit
-            Log.i(LOG_TAG, "merge queue limit $limit (in flight $pending, ${frames}x${px / 1_000_000}MP, " +
-                MergeMemoryBudget.describeSystem(context) + ")")
+            Log.i(LOG_TAG, "burst queue limit $limit (in flight $pending, ${frames}x${px / 1_000_000}MP $bits bit, " +
+                "running job holds ${MergeMemoryBudget.mb(inUse.toDouble())}MB, ${MergeMemoryBudget.describeSystem(context)})")
         }
         return limit
+    }
+
+    /** Free memory once the running merge has ended (it holds [workingSet] at most); null = unknown. */
+    private fun projectedHeadroomBytes(workingSet: Long): Long? = MergeMemoryBudget.systemHeadroomBytes(context)
+        ?.let { it + MergeMemoryInUse.bytes(it, workingSet) }
+
+    /** A merge job whose memory use is measured ([MergeMemoryInUse]) while it runs. */
+    private fun mergeJob(owner: AutoCloseable, work: () -> Unit) =
+        OwnedCaptureJob(owner) { MergeMemoryInUse.during(context, work) }
+
+    /** A burst's camera buffers are free again (any thread): reopen the shutter and refill the ring. */
+    private fun onCameraBuffersReturned(frames: Int) {
+        cameraHandler.post {
+            pendingFrameSaveCount.addAndGet(-frames)
+            closeRetiredRawReaders()
+            refreshCaptureAvailability()
+            resumeRawZslIfIdle()
+        }
     }
     @Volatile private var lastMergeQueueLimit = -1
 
@@ -4677,6 +4699,7 @@ class RawCameraController(
         // after consecutive zero-pair captures) keys off pairs produced by THIS
         // press, never a previous one.
         captureSequence.incrementAndGet()
+        mergePauseToken.set(LkrMerge.beginShot())
         onPhotoCaptureAccepted?.invoke()
         chainPairedAny = false
         onCaptureEnabled(false)
@@ -4967,7 +4990,7 @@ class RawCameraController(
         val releasedOwnership = AutoCloseable {
             releaseInputs()
         }
-        val job = OwnedCaptureJob(releasedOwnership) {
+        val job = mergeJob(releasedOwnership) {
             try {
                 val mergeFrames = inputs.frames()
                 if (archiveBurst) {
@@ -5063,21 +5086,11 @@ class RawCameraController(
      * DNGs from the live Images, so those bursts are not staged.
      */
     private fun mergeInputs(selected: List<BufferedRawFrame>, keepSourceBurst: Boolean, outputScale: Int = 1,
-                            keepOriginal: Boolean = false): MergeInputs {
+                            keepOriginal: Boolean = false, allowPacked: Boolean = false): MergeInputs {
         val stager = mergeInputStager.takeUnless { keepSourceBurst }
-        // Projected headroom for the staging gate: save*Merge have already
-        // counted this merge in pendingMergeCount, so another merge in flight
-        // means one working set frees before this one runs (see
-        // MergeMemoryBudget.mergeQueueLimit). Without the projection the gate
-        // saw only today's headroom — lowest exactly while a merge runs — and
-        // left queued bursts pinning camera buffers instead of staging copies.
-        val projectedHeadroom = if (stager == null || selected.isEmpty()) null
-            else MergeMemoryBudget.systemHeadroomBytes(context)?.let { headroom ->
-                if (pendingMergeCount.get() > 1) {
-                    val px = selected.first().image.width.toLong() * selected.first().image.height
-                    headroom + MergeMemoryBudget.mergeWorkingSetBytes(px, selected.size, outputScale)
-                } else headroom
-            }
+        val workingSet = selected.firstOrNull()?.image?.let {
+            MergeMemoryBudget.mergeWorkingSetBytes(it.width.toLong() * it.height, selected.size, outputScale)
+        } ?: 0L
         return MergeInputs(context, selected, stager, outputScale, photoBinner(keepOriginal),
             HotPixelBurst(
                 key = { v -> hotPixelKey(v.format, v.width, v.height) },
@@ -5085,14 +5098,10 @@ class RawCameraController(
                 // Hand shake moves the scene against the sensor; a tripod burst cannot tell a tiny light from a defect.
                 handheld = selected.map { it.motionRadiansPerSecond }.sorted()[selected.size / 2] > HANDHELD_RAD_PER_S,
             ),
-            projectedHeadroomBytes = projectedHeadroom) {
-            cameraHandler.post {
-                pendingFrameSaveCount.addAndGet(-selected.size)
-                closeRetiredRawReaders()
-                refreshCaptureAvailability()
-                resumeRawZslIfIdle()
-            }
-        }
+            // Counts what the running merge will free: today's headroom is lowest exactly while one runs, and
+            // without this queued bursts stayed in the camera buffers instead of being copied.
+            projectedHeadroomBytes = { projectedHeadroomBytes(workingSet) }, allowPacked = allowPacked,
+            allowSpool = pendingMergeCount.get() > 1) { onCameraBuffersReturned(selected.size) }
     }
 
     /**
@@ -5120,6 +5129,15 @@ class RawCameraController(
     private fun developMaxLiftEv(mode: CaptureExposureMode): Double =
         if (mode == CaptureExposureMode.SHUTTER_PRIORITY) log2(DigitalGain.MAX_FACTOR.toDouble())
         else SceneExposureModel.EV_MAX
+
+    /** Scene meter, compensation and focus point of the press, for merges that develop outside [ZslMergeSaveSettings]. */
+    private fun mergedRgbDevelopment(mode: CaptureExposureMode, jpeg: JpegOutputSettings, denoise: DenoiseSettings) =
+        RawDevelopmentSettings(
+            denoise = denoise,
+            adaptiveExposureStrength = adaptivePreviewStrength(mode, jpeg),
+            adaptiveExposureTuning = AdaptiveExposureTuning.fromOutputSettings(
+                jpeg, developFocusView, developBiasEv(mode), developMaxLiftEv(mode))
+        )
 
     private fun zslMergeSaveSettings(cameraId: String) = ZslMergeSaveSettings(
         dngBackend = dngWriterBackend(),
@@ -5168,7 +5186,7 @@ class RawCameraController(
         val releasedOwnership = AutoCloseable {
             releaseInputs()
         }
-        val job = OwnedCaptureJob(releasedOwnership) {
+        val job = mergeJob(releasedOwnership) {
             try {
                 val mergeFrames = inputs.frames()
                 MfsrZslSaveJob(context, zslMergeJobHost(saveGeneration, ::releaseInputs)).run(
@@ -10719,6 +10737,7 @@ class RawCameraController(
         lostRawBufferFrames.clear()
         activeBurstPipelined = false
         captureInProgress.getAndSet(false)
+        LkrMerge.endShot(mergePauseToken.getAndSet(0L))
         val restoreLongPreview = shortPreviewDuringStill
         shortPreviewDuringStill = false
         if ((restoreDcgPreview || restoreLongPreview) && running && session != null) updateRepeatingRequest()

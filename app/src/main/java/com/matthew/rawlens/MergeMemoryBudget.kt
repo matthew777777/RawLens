@@ -58,8 +58,8 @@ internal object MergeMemoryBudget {
     /**
      * Peak bytes of whichever merge runs a burst of [frames] at [px] pixels:
      * the larger of HDR+ HQ (20 fixed + 2 per frame + 56 scratch B/px, see
-     * HdrPlusMerge.memoryPlan) and the sharp merge (69 B/px native with Rexturation
-     * and green fit, see MfsrMerge.estimateNativeBytes), plus the estimate margin.
+     * HdrPlusMerge.memoryPlan) and the sharp merge
+     * ([Mfsrv2Merge.estimateBytes]), each with the estimate margin.
      *
      * LK-R Lite works per tile, so its peak follows the OUTPUT size, not the
      * frame count: 12 B/px float RGB out (lkrl_full rgb_out) + 12 B/px
@@ -68,36 +68,38 @@ internal object MergeMemoryBudget {
      * pixels (112 B per sensor pixel) and dominates.
      */
     fun mergeWorkingSetBytes(px: Long, frames: Int, outputScale: Int = 1): Long =
-        (px * maxOf(20.0 + 2.0 * frames + 56.0, 69.0,
-            LKR_BYTES_PER_OUTPUT_PX * outputScale * outputScale) * ESTIMATE_MARGIN).toLong()
+        maxOf((px * maxOf(20.0 + 2.0 * frames + 56.0, LKR_BYTES_PER_OUTPUT_PX * outputScale * outputScale) * ESTIMATE_MARGIN).toLong(),
+            Mfsrv2Merge.estimateBytes(px, minOf(frames, MfsrSettings.MAX_MERGE_FRAMES), outputScale, cfa = false))
 
     private const val LKR_BYTES_PER_OUTPUT_PX = 28.0
 
-    /** RAW16 copy of one burst held while it waits ([MergeInputStaging]). */
-    fun stagedBurstBytes(px: Long, frames: Int): Long = px * 2L * frames
+    /** Peak bytes of a CRAW-only save: up to four frames encode at once, each with an unpacked copy and a payload buffer. */
+    fun crawWorkingSetBytes(px: Long): Long = (px * 4 * (2 + 2) * ESTIMATE_MARGIN).toLong()
+
+    /** Copy of one burst held while it waits ([MergeInputStaging]): RAW16, or packed as a RAW10/RAW12 camera delivers it. */
+    fun stagedBurstBytes(px: Long, frames: Int, bitsPerSample: Int = 16): Long = px * bitsPerSample / 8 * frames
 
     /**
-     * How many merges may be in flight (running + queued), from measured
+     * How many jobs may be in flight (running + queued), from measured
      * headroom instead of a fixed count. Merges run one at a time on the
-     * serial writer, so at most one working set is live at any moment:
-     * when a merge is already in flight its working set is allocated out
-     * of today's headroom and frees before a queued merge runs, so it
-     * must not be charged twice. Projected headroom adds it back, and
-     * every queued burst then costs only its staged copy against it:
-     * limit = in flight now + (projected - working set) / copy, where
-     * projected = headroom + (working set if a merge is in flight).
+     * serial writer, so at most one working set is live at any moment, and
+     * what the running merge holds ([inUseBytes], [MergeMemoryInUse]) is free
+     * again before a queued one runs. Projected headroom adds exactly that
+     * back; one working set stays reserved for the next merge, and every
+     * queued burst costs its staged copy:
+     * limit = in flight now + (headroom + in use - working set) / copy.
      * (Charging today's headroom for a second working set refused every
-     * press taken while a merge ran — headroom is lowest exactly then;
-     * logcat 2026-12-14: limit 1 at 885 MB headroom with the running
-     * merge holding the rest.) At least 1, so an idle camera always
-     * admits a shot (the merge's own gate still decides); unknown
-     * headroom keeps the old fixed 3.
+     * press taken while a merge ran: logcat 2026-12-14, limit 1 at 885 MB
+     * headroom. Adding back a whole working set the job did not hold, while
+     * it wrote the CRAW or saved the JPEG, let the copies take the next
+     * merge's memory.) At least 1, so an idle camera always admits a shot
+     * (the merge's own gate still decides); unknown headroom keeps the old
+     * fixed 3.
      */
-    fun mergeQueueLimit(headroomBytes: Long?, pendingJobs: Int, px: Long, frames: Int, outputScale: Int = 1): Int {
+    fun mergeQueueLimit(headroomBytes: Long?, pendingJobs: Int, px: Long, frames: Int, inUseBytes: Long,
+                        workingSetBytes: Long, bitsPerSample: Int = 16): Int {
         if (headroomBytes == null || px <= 0 || frames <= 0) return FALLBACK_MERGE_QUEUE
-        val working = mergeWorkingSetBytes(px, frames, outputScale)
-        val projected = headroomBytes + if (pendingJobs > 0) working else 0
-        val extra = (projected - working) / stagedBurstBytes(px, frames)
+        val extra = (headroomBytes + inUseBytes - workingSetBytes) / stagedBurstBytes(px, frames, bitsPerSample)
         return maxOf(1, pendingJobs + extra.coerceIn(0, Int.MAX_VALUE.toLong()).toInt())
     }
 

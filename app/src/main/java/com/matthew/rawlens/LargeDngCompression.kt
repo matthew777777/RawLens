@@ -28,8 +28,8 @@ internal object LargeDngCompression {
         if (noticed.compareAndSet(false, true)) {
             val app = context.applicationContext
             Handler(Looper.getMainLooper()).post {
-                Toast.makeText(app, "Large DNG: lossless JPEG compression turned on automatically. " +
-                    "Turn off in Settings → General → \"Compress large DNGs automatically\".", Toast.LENGTH_LONG).show()
+                Toast.makeText(app, Localization.text("Large DNG: lossless JPEG compression turned on automatically. " +
+                    "Turn off in Settings → General → \"Compress large DNGs automatically\"."), Toast.LENGTH_LONG).show()
             }
         }
         return true

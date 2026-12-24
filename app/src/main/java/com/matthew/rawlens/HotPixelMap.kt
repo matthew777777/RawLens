@@ -127,7 +127,7 @@ object HotPixelMap {
     fun keyFor(timestampNanos: Long): String? = synchronized(routes) { routes[timestampNanos] }
 
     /** A patched native copy of a single-frame plane; [close] frees it. */
-    class CleanPlane internal constructor(val buffer: ByteBuffer, val patched: Int) : java.io.Closeable {
+    class CleanPlane internal constructor(val buffer: ByteBuffer, val patched: Int, val indices: IntArray) : java.io.Closeable {
         override fun close() = SrpBridge.nativeFreeDirect(buffer)
     }
 
@@ -153,7 +153,7 @@ object HotPixelMap {
         val copy = SrpBridge.nativeAllocDirect(src.remaining().toLong()) ?: return null
         return try {
             copy.order(plane.order()).put(src).rewind()
-            CleanPlane(copy, patch(copy, format, width, height, rowStride, pixelStride, entry))
+            CleanPlane(copy, patch(copy, format, width, height, rowStride, pixelStride, entry), indices)
         } catch (failure: Throwable) {
             SrpBridge.nativeFreeDirect(copy)
             Log.w(LOG_TAG, "single-frame hot-pixel copy failed", failure)
@@ -177,7 +177,38 @@ object HotPixelMap {
     @Volatile var mergeFix: Boolean = MERGE_DEFAULT
     private const val MAX_TRACKED = 96
 
-    /** In-place median patch of RAW16 (pixel stride 2) or MIPI RAW10/RAW12 planes. */
+    /**
+     * The same defects in the one-step network RGB (GpuRawAmazeInput.networkRgb), which was made before the map was
+     * applied: the network spread each one over its neighbours, so 3 x 3 pixels take the median of the ring around them.
+     */
+    fun patchNetworkRgb(rgb: ByteBuffer, width: Int, height: Int, indices: IntArray) {
+        val words = rgb.duplicate().order(ByteOrder.nativeOrder()).also { it.rewind() }.asIntBuffer()
+        val ring = IntArray(16)
+        val channel = IntArray(16)
+        for (index in indices) {
+            val x = index % width
+            val y = index / width
+            var n = 0
+            for (dy in -2..2) for (dx in -2..2) {
+                if (maxOf(kotlin.math.abs(dx), kotlin.math.abs(dy)) != 2) continue
+                if (x + dx in 0 until width && y + dy in 0 until height) ring[n++] = words[(y + dy) * width + x + dx]
+            }
+            if (n == 0) continue
+            var word = 0
+            for ((shift, mask) in RGB_FIELDS) {
+                for (i in 0 until n) channel[i] = (ring[i] ushr shift) and mask
+                channel.sort(0, n)
+                word = word or (channel[n / 2] shl shift)
+            }
+            for (dy in -1..1) for (dx in -1..1)
+                if (x + dx in 0 until width && y + dy in 0 until height) words.put((y + dy) * width + x + dx, word)
+        }
+    }
+
+    /** Bit fields of one network RGB word (cpp/hgfu/hgfu.h). */
+    private val RGB_FIELDS = listOf(0 to 2047, 11 to 2047, 22 to 1023)
+
+    /** In-place median patch of RAW16 (pixel stride 2) or packed RAW10/RAW12/RAW14 planes. */
     fun patch(
         buffer: ByteBuffer, format: Int, width: Int, height: Int, rowStride: Int, pixelStride: Int, entry: Entry
     ): Int {
@@ -247,6 +278,23 @@ object HotPixelMap {
                             b.put(base + (x and 1), (v shr 4).toByte())
                             val low = b.get(base + 2).toInt() and (15 shl s).inv()
                             b.put(base + 2, (low or ((v and 15) shl s)).toByte())
+                        }
+                    }
+                    format == IMAGE_FORMAT_RAW14 -> object : SampleAccess() {
+                        // 4 pixels in 7 bytes: 4 high bytes, then a little-endian 24-bit word of 6-bit tails.
+                        private fun tails(base: Int): Int = (b.get(base + 4).toInt() and 0xff) or
+                            ((b.get(base + 5).toInt() and 0xff) shl 8) or ((b.get(base + 6).toInt() and 0xff) shl 16)
+                        override fun get(x: Int, y: Int): Int {
+                            val base = o + y * rowStride + (x shr 2) * 7
+                            return ((b.get(base + (x and 3)).toInt() and 0xff) shl 6) or
+                                ((tails(base) shr ((x and 3) * 6)) and 63)
+                        }
+                        override fun set(x: Int, y: Int, v: Int) {
+                            val base = o + y * rowStride + (x shr 2) * 7
+                            val s = (x and 3) * 6
+                            b.put(base + (x and 3), (v shr 6).toByte())
+                            val low = (tails(base) and (63 shl s).inv()) or ((v and 63) shl s)
+                            for (i in 0..2) b.put(base + 4 + i, (low shr (8 * i)).toByte())
                         }
                     }
                     pixelStride == 2 -> object : SampleAccess() {
@@ -354,7 +402,6 @@ object HotPixelMap {
         val out = into?.takeIf { it.size == w * h } ?: ShortArray(w * h)
         val packed = PackedRawFormat.ofInt(view.format)
         if (packed != null) {
-            if (packed == PackedRawFormat.RAW14) return null
             val dest = ByteBuffer.allocateDirect(w * h * 2).order(ByteOrder.nativeOrder())
             RawPackedUnpacker.unpackNativeCodes(buffer.duplicate(), w, h, view.rowStride, packed, dest)
             dest.rewind(); dest.asShortBuffer().get(out)
