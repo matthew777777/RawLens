@@ -368,20 +368,6 @@ internal fun MainActivity.showLensSelection(lenses: List<DiscoveredLens>, firstR
         setTextColor(getColor(R.color.text_secondary))
         setPadding(0, dp(20), 0, dp(8))
     })
-    more.addView(LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        setPadding(0, 0, 0, dp(8))
-        addView(Button(context).apply {
-            text = "Export profiles ZIP"
-            styleQuickButton(this)
-            setOnClickListener { lensProfilesTransfer.export() }
-        }, LinearLayout.LayoutParams(0, wrapContent(), 1f))
-        addView(Button(context).apply {
-            text = "Import profiles ZIP"
-            styleQuickButton(this)
-            setOnClickListener { lensProfilesTransfer.import() }
-        }, LinearLayout.LayoutParams(0, wrapContent(), 1f))
-    })
     // Secondary action as a plain text link: a third full-width chip
     // made the preset block dominate the screen.
     val copyReport = TextView(this).apply {

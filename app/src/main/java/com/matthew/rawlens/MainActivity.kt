@@ -43,9 +43,6 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.ColorDrawable
 import android.text.InputType
-import android.text.SpannableString
-import android.text.Spanned
-import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
 import java.io.File
 import java.util.Locale
@@ -102,6 +99,8 @@ class MainActivity : Activity() {
     internal lateinit var rawExposureOverlay: RawExposureOverlayView
     internal var rawExposureSettings = RawExposureAssistSettings()
     internal lateinit var quickPanel: android.widget.ScrollView
+    /** Open or opening; false as soon as it starts to close. */
+    internal var quickPanelOpen = false
     internal var photoQuickTab = QuickTab.MERGE
 
     internal lateinit var gridQuick: TextView
@@ -440,7 +439,7 @@ class MainActivity : Activity() {
         histogramView = findViewById(R.id.histogramView)
         waveformView = findViewById(R.id.waveformView)
         quickPanel = findViewById(R.id.quickSettingsPanel)
-        wireQuickTabs()
+        wireQuickPanel()
         quickPanel.setOnScrollChangeListener { _, _, _, _, _ ->
             if (quickPanelOpen) armQuickAutoHide()
         }
@@ -1792,15 +1791,15 @@ class MainActivity : Activity() {
             marginEnd = dp(16)
             bottomMargin = panelHeight + dp(8)
         })
-        quickPanel.layoutParams = FrameLayout.LayoutParams(
+        setFrameLayoutIfChanged(quickPanel, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
-            wrapContent(), Gravity.END or Gravity.BOTTOM
+            wrapContent(), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
         ).apply {
             marginStart = dp(16)
             marginEnd = dp(16)
             bottomMargin = panelHeight + dp(8)
             topMargin = if (topBar.visibility == View.VISIBLE) topBar.height + dp(8) else dp(8)
-        }
+        })
         updateOverlayStack()
         guideOverlay.setContentInsets(top = 0, end = 0, bottom = 0)
         applyDeviceOrientation(deviceOrientationDegrees, animate = false)
@@ -1873,11 +1872,6 @@ class MainActivity : Activity() {
         }
         positionWholeRotatedPanels()
         placeTopInfoStack()
-    }
-
-    internal fun positionQuickPanel() {
-        if (!::quickPanel.isInitialized || quickPanel.width == 0) return
-        QuickPanelLayout.place(quickPanel, controlRotationDegrees)
     }
 
     /** Keep diagnostics and the scope clear of the top controls and capture panel. */
@@ -1975,17 +1969,17 @@ class MainActivity : Activity() {
             return
         }
         if (!::histogramView.isInitialized || !::waveformView.isInitialized ||
-            !::manualPanel.isInitialized || !::quickPanel.isInitialized) return
+            !::manualPanel.isInitialized) return
         val quarterTurn = deviceOrientationDegrees == 90 || deviceOrientationDegrees == 270
         val panelHeight = findViewById<View>(R.id.controlPanel).height.takeIf { it > 0 }
             ?: resources.getDimensionPixelSize(R.dimen.capture_panel_min_height)
         val floatingPanel = when {
             manualPanel.visibility == View.VISIBLE -> manualPanel
-            quickPanel.visibility == View.VISIBLE -> quickPanel
+            quickPanelOpen -> quickPanel
             else -> null
         }
         val floatingHeight = floatingPanel?.let {
-            it.height.takeIf { height -> height > 0 } ?: dp(if (it === manualPanel) 48 else 200)
+            it.height.takeIf { height -> height > 0 } ?: dp(if (it === manualPanel) 48 else 168)
         } ?: 0
         val floatingBottomMargin = (floatingPanel?.layoutParams as? FrameLayout.LayoutParams)?.bottomMargin
         val scopeAnchor = floatingBottomMargin?.plus(floatingHeight) ?: panelHeight
@@ -2219,6 +2213,10 @@ class MainActivity : Activity() {
         }
         setFrameLayoutIfChanged(findViewById(R.id.rawViewfinder), FrameLayout.LayoutParams(boxParams))
         findViewById<BguViewfinder>(R.id.bguViewfinder)?.let {
+            setFrameLayoutIfChanged(it, FrameLayout.LayoutParams(boxParams))
+        }
+        // The take monitor follows the box too: recording chrome can move it after the take starts.
+        findViewById<EncodedVideoPreviewView>(R.id.recordPreview)?.let {
             setFrameLayoutIfChanged(it, FrameLayout.LayoutParams(boxParams))
         }
         syncOverlaysToBox(viewfinder)
@@ -2988,13 +2986,7 @@ class MainActivity : Activity() {
      */
     private fun showRecordPreview() {
         val preview = findViewById<EncodedVideoPreviewView>(R.id.recordPreview) ?: return
-        val vf = findViewById<RawViewfinder>(R.id.rawViewfinder)
-        if (vf != null && vf.width > 0 && vf.height > 0) {
-            val params = FrameLayout.LayoutParams(vf.width, vf.height, Gravity.TOP or Gravity.START)
-            params.leftMargin = vf.left
-            params.topMargin = vf.top
-            preview.layoutParams = params
-        }
+        syncGuideOverlayToViewfinder(findViewById(R.id.viewfinder))
         preview.visibility = View.VISIBLE
     }
 
@@ -4849,6 +4841,8 @@ class MainActivity : Activity() {
         quickPanel.postDelayed(quickAutoHide, QUICK_AUTO_HIDE_MS)
     }
 
+    internal fun disarmQuickAutoHide() { quickPanel.removeCallbacks(quickAutoHide) }
+
     /**
      * Hit test in window coordinates ([MotionEvent.getX]/[MotionEvent.getY] as the activity
      * receives them), the same space as [View.getGlobalVisibleRect]. Screen coordinates
@@ -4916,13 +4910,13 @@ class MainActivity : Activity() {
             }
             return true
         }
-        if (ev.actionMasked == MotionEvent.ACTION_DOWN && ::quickPanel.isInitialized &&
-            quickPanel.visibility == View.VISIBLE
-        ) {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN && quickPanelOpen) {
             val x = ev.x
             val y = ev.y
             when {
                 quickPanel.containsWindowPoint(x, y) -> armQuickAutoHide()
+                // Starting or stopping a take never costs a second tap.
+                isVideoMode && findViewById<View>(R.id.shutter).containsWindowPoint(x, y) -> hideQuickControls()
                 findViewById<View>(R.id.quickButton).containsWindowPoint(x, y) ||
                     featureTags.containsWindowPoint(x, y) -> Unit
                 else -> {

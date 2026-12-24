@@ -225,9 +225,8 @@ internal fun MainActivity.refreshLensSwitcher() {
             tag = LensDiscLabel(zoom, routeId, option.selected)
             setLineSpacing(0f, 0.85f)
             setTextColor(getColor(if (option.selected) R.color.accent else R.color.text_secondary))
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, if (option.selected) 13f else 12f)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            letterSpacing = 0.02f
+            typeface = android.graphics.Typeface.create("sans-serif-condensed", android.graphics.Typeface.BOLD)
+            fitLensDiscText(this, zoom, option.selected, discSize)
             gravity = Gravity.CENTER
             includeFontPadding = false
             background = lensDisc(option.selected, discSize)
@@ -280,6 +279,7 @@ internal fun MainActivity.refreshLensSwitcher() {
                 .setInterpolator(android.view.animation.OvershootInterpolator(2f)).start()
         }
     }
+    applyLensCropLabel()
     // Keep the selected lens centered when the row scrolls.
     val scroll = findViewById<android.widget.HorizontalScrollView>(R.id.lensScroll)
     selectedButton?.let { selected ->
