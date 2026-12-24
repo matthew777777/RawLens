@@ -45,7 +45,7 @@ import kotlin.math.sqrt
  */
 class C13aMergeDiagTest {
 
-    private val dir = "/Users/monikamalinowska/Downloads/My/Photos/Photos/IMG_20260929_170823_957"
+    private val dir = System.getProperty("user.home") + "/Downloads/My/Photos/Photos/IMG_20260929_170823_957"
     private val stem = "IMG_20260929_170823_957"
     private val rawW = 4080
     private val rawH = 3060

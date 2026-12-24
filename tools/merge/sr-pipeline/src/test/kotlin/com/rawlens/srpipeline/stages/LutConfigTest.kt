@@ -25,7 +25,7 @@ class LutConfigTest {
     private val lutPath: String
         get() = System.getProperty(
             "srpipeline.lut",
-            "/Users/monikamalinowska/Handheld-Multi-Frame-Super-Resolution/data/IMG_20260927_134544_522_noise.npz")
+            System.getProperty("user.home") + "/Handheld-Multi-Frame-Super-Resolution/data/IMG_20260927_134544_522_noise.npz")
 
     private fun fixDir(): File = File(System.getProperty("srpipeline.fixtures", "parity/fixtures"))
 

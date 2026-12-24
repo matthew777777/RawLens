@@ -3,13 +3,13 @@
 """Per-stage CPU-vs-GPU reference dump on IDENTICAL fixture inputs.
 
 READ-ONLY with respect to both reference sources: this script only
-*imports* from /Users/monikamalinowska/Handheld-Multi-Frame-Super-Resolution
-(CPU) and /Users/monikamalinowska/Handheld-Multi-Frame-Super-Resolution-Vulkan
+*imports* from ~/Handheld-Multi-Frame-Super-Resolution
+(CPU) and ~/Handheld-Multi-Frame-Super-Resolution-Vulkan
 (GPU) and never writes outside this parity/gpu_reference/ directory.
 Bytecode writing is disabled so even __pycache__ is left untouched.
 
 Run (from this parity/ directory):
-    /Users/monikamalinowska/Handheld-Multi-Frame-Super-Resolution/.venv/bin/python gen_gpu_reference.py
+    ~/Handheld-Multi-Frame-Super-Resolution/.venv/bin/python gen_gpu_reference.py
 
 Inputs: parity/fixtures/<stage>_in*.npy (dumped by gen_fixtures.py).
 Outputs (all under parity/gpu_reference/):
@@ -22,11 +22,12 @@ Outputs (all under parity/gpu_reference/):
 Determinism: inputs are the fixed SEED=0 fixtures; no RNG here.
 """
 
+import os
 import sys
 
 sys.dont_write_bytecode = True
-sys.path.insert(0, "/Users/monikamalinowska/Handheld-Multi-Frame-Super-Resolution")
-sys.path.insert(0, "/Users/monikamalinowska/Handheld-Multi-Frame-Super-Resolution-Vulkan")
+sys.path.insert(0, os.path.expanduser("~/Handheld-Multi-Frame-Super-Resolution"))
+sys.path.insert(0, os.path.expanduser("~/Handheld-Multi-Frame-Super-Resolution-Vulkan"))
 sys.path.insert(0, ".")
 
 import json
@@ -44,8 +45,8 @@ HERE = Path(__file__).resolve().parent
 FIX = HERE / "fixtures"
 OUT = HERE / "gpu_reference"
 
-CPU_REPO = "/Users/monikamalinowska/Handheld-Multi-Frame-Super-Resolution"
-VK_REPO = "/Users/monikamalinowska/Handheld-Multi-Frame-Super-Resolution-Vulkan"
+CPU_REPO = os.path.expanduser("~/Handheld-Multi-Frame-Super-Resolution")
+VK_REPO = os.path.expanduser("~/Handheld-Multi-Frame-Super-Resolution-Vulkan")
 
 MANIFEST = {
     "seed": gf.SEED,
@@ -486,7 +487,7 @@ def _crop_parity_inputs():
     """Real-burst 512-crop inputs shared by the crop GPU stages (mirrors
     gen_fixtures.burst_crop + parity_config(512); read-only)."""
     import sys
-    sys.path.insert(0, "/Users/monikamalinowska/Handheld-Multi-Frame-Super-Resolution-Vulkan")
+    sys.path.insert(0, os.path.expanduser("~/Handheld-Multi-Frame-Super-Resolution-Vulkan"))
     from parity.parity_check import parity_config
     stack, ref_c, mov_c = gf.burst_crop(512)
     return parity_config(512), ref_c, mov_c

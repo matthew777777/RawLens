@@ -1,6 +1,6 @@
 {
   "_source": {
-    "report": "/Users/monikamalinowska/Handheld-Multi-Frame-Super-Resolution-Vulkan/parity/parity_gpu_report.json",
+    "report": "~/Handheld-Multi-Frame-Super-Resolution-Vulkan/parity/parity_gpu_report.json",
     "note": "All numeric bounds below are copied verbatim from the Vulkan parity report parity_gpu_report.json; per-stage envelope summaries are exact maxima over the copied rows."
   },
   "stages": {

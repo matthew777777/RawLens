@@ -9,9 +9,10 @@ the 5x5 minimum (applied here as dilate5 on the final R, which is identical).
   after  = sum_c var3x3(mean3x3(guide_c))  (variance of ref_local_means)
   rho    = after / before ; hf = rho < RHO and before > K * noise_var(sqrt domain)
 """
+import os
 import sys
 sys.dont_write_bytecode = True
-sys.path.insert(0, "/Users/monikamalinowska/Handheld-Multi-Frame-Super-Resolution")
+sys.path.insert(0, os.path.expanduser("~/Handheld-Multi-Frame-Super-Resolution"))
 import numpy as np
 from scipy.ndimage import uniform_filter, maximum_filter
 from handheld_super_resolution import super_resolution as sr

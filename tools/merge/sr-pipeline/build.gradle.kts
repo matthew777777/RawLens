@@ -56,6 +56,6 @@ tasks.withType<Test> {
     (findProperty("srpChunkGroups") as String?)?.let { systemProperty("srpipeline.chunkGroups", it) }
     systemProperty("srpipeline.fixtures", (findProperty("srpFixtures") as String?) ?: "parity/fixtures")
     systemProperty("srpipeline.gpuref", (findProperty("srpGpuRef") as String?) ?: "parity/gpu_reference")
-    systemProperty("srpipeline.burst", (findProperty("srpBurstDir") as String?) ?: "/Users/monikamalinowska/Downloads/Photos/Photos/IMG_20260927_134544_522")
-    systemProperty("srpipeline.lut", (findProperty("srpLut") as String?) ?: "/Users/monikamalinowska/Handheld-Multi-Frame-Super-Resolution/data/IMG_20260927_134544_522_noise.npz")
+    systemProperty("srpipeline.burst", (findProperty("srpBurstDir") as String?) ?: "${System.getProperty("user.home")}/Downloads/Photos/Photos/IMG_20260927_134544_522")
+    systemProperty("srpipeline.lut", (findProperty("srpLut") as String?) ?: "${System.getProperty("user.home")}/Handheld-Multi-Frame-Super-Resolution/data/IMG_20260927_134544_522_noise.npz")
 }

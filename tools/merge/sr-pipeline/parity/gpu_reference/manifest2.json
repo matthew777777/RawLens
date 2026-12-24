@@ -1,7 +1,7 @@
 {
   "seed": 0,
-  "cpu_repo": "/Users/monikamalinowska/Handheld-Multi-Frame-Super-Resolution",
-  "vk_repo": "/Users/monikamalinowska/Handheld-Multi-Frame-Super-Resolution-Vulkan",
+  "cpu_repo": "~/Handheld-Multi-Frame-Super-Resolution",
+  "vk_repo": "~/Handheld-Multi-Frame-Super-Resolution-Vulkan",
   "inputs_from": "parity/fixtures (gen_fixtures.py, SEED=0)",
   "stages": {
     "gat": {

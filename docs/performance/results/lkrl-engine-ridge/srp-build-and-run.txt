@@ -1,6 +1,6 @@
 -- Configuring done (0.1s)
 -- Generating done (0.1s)
--- Build files have been written to: /Users/monikamalinowska/AndroidStudioProjects/RawLens/tools/merge/sr-pipeline/build/host
+-- Build files have been written to: ~/AndroidStudioProjects/RawLens/tools/merge/sr-pipeline/build/host
 [ 62%] Built target srp_tinydng_host
 [100%] Built target srpipeline_jni
 [100%] Built target srp_merge_accumulate_spv
@@ -28,7 +28,7 @@
 > Task :tools:sr-pipeline:startScripts
 > Task :tools:sr-pipeline:installDist
 
-[Incubating] Problems report is available at: file:///Users/monikamalinowska/AndroidStudioProjects/RawLens/build/reports/problems/problems-report.html
+[Incubating] Problems report is available at: file://~/AndroidStudioProjects/RawLens/build/reports/problems/problems-report.html
 
 Deprecated Gradle features were used in this build, making it incompatible with Gradle 10.
 
@@ -40,7 +40,7 @@ BUILD SUCCESSFUL in 1s
 5 actionable tasks: 2 executed, 3 up-to-date
 Consider enabling configuration cache to speed up this build: https://docs.gradle.org/9.8.2/userguide/configuration_cache_enabling.html
 sr-pipeline plan:
-  in:      /Users/monikamalinowska/Downloads/My/Bursts/IMG_20260919_184641_979
+  in:      ~/Downloads/My/Bursts/IMG_20260919_184641_979
   out:     /tmp/lkrl-source-audit/srp-ridge-matched
   ref:     0
   crop:    1280,1014,512,512

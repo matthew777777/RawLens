@@ -1,7 +1,7 @@
 [
   {
     "burst": "0009_20160702_154921_383",
-    "path": "/Users/monikamalinowska/Downloads/hdrplus_subset/0009_20160702_154921_383/out/LKSR.dng",
+    "path": "~/Downloads/hdrplus_subset/0009_20160702_154921_383/out/LKSR.dng",
     "shape": [
       3036,
       4048,
@@ -12,7 +12,7 @@
   },
   {
     "burst": "0030_20151214_101221_477",
-    "path": "/Users/monikamalinowska/Downloads/hdrplus_subset/0030_20151214_101221_477/out/LKSR.dng",
+    "path": "~/Downloads/hdrplus_subset/0030_20151214_101221_477/out/LKSR.dng",
     "shape": [
       3024,
       4032,
@@ -23,7 +23,7 @@
   },
   {
     "burst": "0039_20141007_135645_851",
-    "path": "/Users/monikamalinowska/Downloads/hdrplus_subset/0039_20141007_135645_851/out/LKSR.dng",
+    "path": "~/Downloads/hdrplus_subset/0039_20141007_135645_851/out/LKSR.dng",
     "shape": [
       3120,
       4208,
@@ -34,7 +34,7 @@
   },
   {
     "burst": "0043_20160917_113940_016",
-    "path": "/Users/monikamalinowska/Downloads/hdrplus_subset/0043_20160917_113940_016/out/LKSR.dng",
+    "path": "~/Downloads/hdrplus_subset/0043_20160917_113940_016/out/LKSR.dng",
     "shape": [
       3036,
       4048,
@@ -45,7 +45,7 @@
   },
   {
     "burst": "0272_20160521_145117_858",
-    "path": "/Users/monikamalinowska/Downloads/hdrplus_subset/0272_20160521_145117_858/out/LKSR.dng",
+    "path": "~/Downloads/hdrplus_subset/0272_20160521_145117_858/out/LKSR.dng",
     "shape": [
       3024,
       4032,
@@ -56,7 +56,7 @@
   },
   {
     "burst": "0543_20150918_185854_904",
-    "path": "/Users/monikamalinowska/Downloads/hdrplus_subset/0543_20150918_185854_904/out/LKSR.dng",
+    "path": "~/Downloads/hdrplus_subset/0543_20150918_185854_904/out/LKSR.dng",
     "shape": [
       3024,
       4032,
@@ -67,7 +67,7 @@
   },
   {
     "burst": "4KK2_20150906_172222_214",
-    "path": "/Users/monikamalinowska/Downloads/hdrplus_subset/4KK2_20150906_172222_214/out/LKSR.dng",
+    "path": "~/Downloads/hdrplus_subset/4KK2_20150906_172222_214/out/LKSR.dng",
     "shape": [
       3120,
       4208,
@@ -78,7 +78,7 @@
   },
   {
     "burst": "5a9e_20150328_160520_398",
-    "path": "/Users/monikamalinowska/Downloads/hdrplus_subset/5a9e_20150328_160520_398/out/LKSR.dng",
+    "path": "~/Downloads/hdrplus_subset/5a9e_20150328_160520_398/out/LKSR.dng",
     "shape": [
       2464,
       3280,
