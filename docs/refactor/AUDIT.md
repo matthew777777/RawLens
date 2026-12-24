@@ -136,7 +136,7 @@ No frame failed or lost a buffer in these runs, so the new C3/C4 branches did no
 |---|---|---|
 | HDR+ | `HdrPlus*`, `HdrPools`, `cpp/hdrplus/`, `spirv/hdrplus/` | `cpp/hdrplus/PARITY.md`: ~80 dB vs Metal, bit-exact vs intermediate port |
 | MFSR / SR | `Mfsr*`, `BurstMerge*`, `BurstReferenceSelection`, `tools/merge/sr-pipeline` | `docs/sr-paper-parity-traceability.md` (only rows with a named passing test) |
-| AMaZE | `*Amaze*`, `RawTherapeeAmaze`, `Rt*`, `shaders/amaze/` | **Excluded at owner's request, but parity is NOT established**: `docs/amaze-rawtherapee-audit.md` says "RawTherapee-identical output is not established" |
+| AMaZE | `*Amaze*`, `RawTherapeeAmaze`, `Rt*`, `shaders/amaze/` | **Excluded at owner's request, but parity is NOT established**: `docs/audits/amaze-rawtherapee-audit.md` says "RawTherapee-identical output is not established" |
 | HL | `Hl*`, `RtHighlightMap` | excluded at owner's request |
 | Galosh | `Galosh*`, `cpp/galosh/`, `spirv/galosh/` | `docs/galosh-phase2-parity.md`: PASS ≥69 dB on Mali-G615 |
 | Wavelet | `Wavelet*`, `cpp/wavelet/`, `spirv/wavelet/` | `spirv/wavelet/UPSTREAM.md`: vendored bit-identical (rawr / darktable) |

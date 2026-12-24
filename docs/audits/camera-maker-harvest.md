@@ -1,6 +1,6 @@
 # Camera-maker harvest — everything we can take
 
-> Repository context: [current source state](CURRENT_STATE.md). This audit, plan or evidence records its original scope; historical defaults, results and pending work do not establish current app behavior.
+> Repository context: [current source state](../CURRENT_STATE.md). This audit, plan or evidence records its original scope; historical defaults, results and pending work do not establish current app behavior.
 
 > Status 2026-10-23: survey only, nothing implemented from this doc yet.
 > Adopted into `docs/refactor/release-2.0-checklist.md` on 2026-10-23:
@@ -8,7 +8,7 @@
 > section I, the shared/other-maker builds as section J.
 > Scope: Nikon, Canon, Sony, Pentax/Ricoh, Fujifilm, Olympus/OM System,
 > Panasonic Lumix, Leica/Hasselblad/Sigma (checked, mostly nothing).
-> Companion docs: `docs/upstream-harvest.md` (rawr scopes/wavelet),
+> Companion docs: `docs/audits/upstream-harvest.md` (rawr scopes/wavelet),
 > `references/README.md` (PhotonCamera).
 
 ## Rules
@@ -34,7 +34,7 @@ Evidence in `app/src/main/java/com/matthew/rawlens/`:
 - Magic Lantern Auto ETTR — already ported: `MagicLanternEttr.kt`, `EttrLoop.kt`, `RawEttr.kt`
 - Pre-capture buffers (= Nikon Pre-Release Capture, Olympus Pro Capture, Fuji Pre-Shot): `RawZslBuffer.kt`
 - Focus peaking: `FocusPeaking.kt`, `FocusPeakingOverlayView.kt`
-- Histogram / waveform / scopes (harvest in progress): `HistogramView.kt`, `RawWaveform.kt`, `LiveScopes.kt`, `docs/upstream-harvest.md`
+- Histogram / waveform / scopes (harvest in progress): `HistogramView.kt`, `RawWaveform.kt`, `LiveScopes.kt`, `docs/audits/upstream-harvest.md`
 - HDR bracketing + HDR+ merge: `HdrBracketConfig.kt`, `HdrPlusMerge.kt`
 - Burst merge / multi-frame SR (offline): `BurstMergeRunner.kt`, `MfsrMerge.kt`, `MergesActivity.kt`
 - Log video: `EncodedVideo*.kt`, `VfVideoGrade.kt`; RAW video: `CrsWriter.kt`

@@ -1,6 +1,6 @@
 # Capture metadata audit
 
-> Repository context: [current source state](CURRENT_STATE.md). This audit, plan or evidence records its original scope; historical defaults, results and pending work do not establish current app behavior.
+> Repository context: [current source state](../CURRENT_STATE.md). This audit, plan or evidence records its original scope; historical defaults, results and pending work do not establish current app behavior.
 
 Reference: [comparison workbook, Summary / OfInterest / Full](https://docs.google.com/spreadsheets/d/159e77LWv6eWM6HZgvuhk74pXCYthOlcaV8J7gK7rf0k/edit#gid=937712955), reviewed 2026-10-25. The Full tab contains 3,062 tag rows; many are proprietary maker notes or derived ExifTool values, rather than portable capture tags. The OfInterest tab narrows the comparison to 63 items. Presence in another camera's output does not establish a valid source for RawLens.
 
@@ -69,4 +69,4 @@ lens-shading and distortion conversions. The sync does not add a new distortion
 model. Missing JXL version tags become DNG 1.7.0.0; explicit older versions fail.
 `NativeJxlDngWriterTest` verifies the JNI JXL path with automatic versions and a
 GPS directory when host libjxl is available. See
-[TinyDNG integration](tinydng-integration.md) for build, limits and verification.
+[TinyDNG integration](../tinydng-integration.md) for build, limits and verification.

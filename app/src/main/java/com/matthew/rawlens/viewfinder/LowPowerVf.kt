@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.matthew.rawlens
 
-/** Which hardware makes the viewfinder pixels (docs/viewfinder-low-power-plan.md). */
+/** Which hardware makes the viewfinder pixels (docs/audits/viewfinder-low-power-plan.md). */
 enum class LowPowerVf(val label: String) {
     /** RawLens develops every RAW frame itself. */
     OFF("RAW"),

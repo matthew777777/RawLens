@@ -9,7 +9,7 @@ import kotlin.math.max
 
 /** Converts Camera2's focal-normalized Brown model to DNG's corner-normalized model.
  * No pixel resampling: correction remains an optional, post-demosaic OpcodeList3.
- * See docs/dng-lens-correction.md for coordinate conventions and compatibility limits.
+ * See docs/audits/dng-lens-correction.md for coordinate conventions and compatibility limits.
  */
 internal object DngLensCorrection {
     /** [active] is the retained rectangle in the original RAW buffer, before any writer crop. */

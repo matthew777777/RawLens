@@ -1,4 +1,4 @@
-# Handoff: LK-R guide confidence makes checkerboard in wind-moved foliage (2026-11-13)
+# LK-R guide confidence makes checkerboard in wind-moved foliage (2026-11-13)
 
 > Repository context: [current source state](../CURRENT_STATE.md). This audit, plan or evidence records its original scope; historical defaults, results and pending work do not establish current app behavior.
 
@@ -7,15 +7,14 @@
 - `982c6cc9` made the reference-guide confidence the default (`SolveParams::guide_confidence = 2`,
   `shaders/guide_stats.comp`, `shaders/weight_guide.comp`). `--guide 0` / `debug.lkr.guide 0` = old residual
   confidence. `--paper 1` disables it. Validation: `lkr-rejection-validation-2026-11-13.md`.
-- GitHub release **2.2.86 is a DRAFT** (not published) because of the problem below.
-- **Uncommitted in the tree:** `guide_residual` (`--gres a`, default 0 = byte-identical to the committed
+- **Experiment:** `guide_residual` (`--gres a`, default 0 = byte-identical to the committed
   default; `lkr_robust_check` passes). With a > 0, weight = min(guide, residual_weight^a): `weight.comp`
   residual weights are written to `wrawb` first, `weight_guide.comp` combines (binding 3 now read-write,
   `pc.f1` = a). Files: `lkr_solver.cpp/.h`, `weight_guide.comp`, `host/lkr_full_run.cpp`.
 
 ## Problem
 
-User burst `~/Downloads/IMG_20261112_153213_172` (16 frames, windy field with bushes, 2x via
+Burst `~/Downloads/IMG_20261112_153213_172` (16 frames, windy field with bushes, 2x via
 `lkr_full_run BURST out.dng --prior 0 --s 2`): checkerboard / single-pixel dot speckle (often coloured) in
 dark foliage, at 1x and 2x. Old default (guide off) is clean but soft.
 
@@ -45,7 +44,7 @@ Findings:
   with no prior, more (slightly inconsistent) frames leave an undamped HR-Nyquist mode.
 - DCT prior removes most of it while keeping support, but softens static detail (0.0719 < off 0.0734).
 
-## Proposed next step (not started)
+## Proposed next step (not started at the time)
 
 Targeted cleanup instead of rejection: keep the guide's frames, suppress only the finest-scale (2x2 checker /
 HR-Nyquist) component where the residual test says frames disagree (low residual weight = wind), leave

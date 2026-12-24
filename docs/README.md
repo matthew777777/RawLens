@@ -15,6 +15,10 @@
 - [Rendering](rendering/), [device profiles](device-profiles/) and
   [performance studies](performance/).
 
+## Audits
+
+[Dated audits](audits/README.md) check one area each: colour, metadata, video, viewfinder, licences.
+
 ## Historical research
 
 [Refactor studies](refactor/README.md) retain algorithm decisions, attribution,

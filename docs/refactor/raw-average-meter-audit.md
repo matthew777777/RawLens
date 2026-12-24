@@ -78,7 +78,7 @@ results, not universal sampling error bounds. The RAW/render device tests
 reported passes; the combined runner was interrupted during MainActivity UI
 testing by the ADB disconnect and is not counted as an overall pass.
 
-[Host results and interrupted device runner](results/f2-average-2026-10-26/).
+Host results and interrupted device runner (kept in Git history).
 
 ## Resume after reconnect
 
