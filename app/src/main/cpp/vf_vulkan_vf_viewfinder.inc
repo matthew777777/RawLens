@@ -146,12 +146,13 @@ Java_com_matthew_rawlens_VfVulkan_reinitNative(
     return r;
 }
 
-static bool recordHighPriorityForced() {
+// debug.rawlens.recprio = high | default | low: overrides the recorder's queue priority for A/B runs.
+static bool recordPriorityIs(const char* wanted, bool unset) {
     char value[PROP_VALUE_MAX] = {};
-    return __system_property_get("debug.rawlens.recprio", value) > 0 && !std::strcmp(value, "high");
+    return __system_property_get("debug.rawlens.recprio", value) > 0 ? !std::strcmp(value, wanted) : unset;
 }
 
-static int createContext(JNIEnv* env, jbyteArray spv, bool record, Context** out) {
+static int createContext(JNIEnv* env, jbyteArray spv, bool record, bool forGpuEncoder, Context** out) {
     if (!spv || env->GetArrayLength(spv) % 4 != 0) return VFVK_BAD_ARGUMENT;
     jsize bytes = env->GetArrayLength(spv);
     std::vector<uint32_t> code(bytes / 4);
@@ -309,12 +310,22 @@ static int createContext(JNIEnv* env, jbyteArray spv, bool record, Context** out
     }
     // HIGH global queue priority (no permission needed, unlike REALTIME) so VF frames are
     // scheduled ahead of LK-R / MFSR merge dispatches. Retried without it if the driver
-    // refuses. Never for the recorder's device (see parkedCtx); debug.rawlens.recprio=high
-    // restores the old behaviour for A/B runs.
-    const bool highPriority = !record || recordHighPriorityForced();
+    // refuses. Never for the recorder's device (see parkedCtx).
+    // For APV on Arm the recorder runs at LOW: the UI and our GPU encoder then go first
+    // instead of sharing every time slice with the demosaic. Mali-G615, APV 4K30, 10 s takes:
+    // 43-47 frames lost at the default, 23-36 at LOW, and shorter UI stalls. (HIGH for the
+    // encoder loses as few, but froze the UI for up to 3 s.) Hardware codecs have nothing to
+    // gain from LOW, so they keep the default, as do other GPUs until measured.
+    VkPhysicalDeviceProperties gpuProps{};
+    vkGetPhysicalDeviceProperties(ctx->gpu, &gpuProps);
+    constexpr uint32_t kVendorArm = 0x13B5;
+    ctx->arm = gpuProps.vendorID == kVendorArm;
+    ctx->forGpuEncoder = forGpuEncoder;
+    const bool highPriority = !record || recordPriorityIs("high", false);
+    const bool lowPriority = record && recordPriorityIs("low", ctx->arm && forGpuEncoder);
     LOGI("vf-vk: %s device, %s queue priority", record ? "record" : "viewfinder",
-         highPriority ? "high" : "default");
-    if (highPriority) {
+         highPriority ? "high" : lowPriority ? "low" : "default");
+    if (highPriority || lowPriority) {
         uint32_t extCount = 0;
         vkEnumerateDeviceExtensionProperties(ctx->gpu, nullptr, &extCount, nullptr);
         std::vector<VkExtensionProperties> exts(extCount);
@@ -327,7 +338,7 @@ static int createContext(JNIEnv* env, jbyteArray spv, bool record, Context** out
         if (prioExt != nullptr) {
             VkDeviceQueueGlobalPriorityCreateInfoEXT prio{};
             prio.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO_EXT;
-            prio.globalPriority = VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT;
+            prio.globalPriority = highPriority ? VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT : VK_QUEUE_GLOBAL_PRIORITY_LOW_EXT;
             const void* oldNext = queueInfo.pNext;
             prio.pNext = oldNext;
             queueInfo.pNext = &prio;
@@ -337,6 +348,7 @@ static int createContext(JNIEnv* env, jbyteArray spv, bool record, Context** out
             devInfo.ppEnabledExtensionNames = withPrio.data();
             if (vkCreateDevice(ctx->gpu, &devInfo, nullptr, &ctx->device) != VK_SUCCESS) {
                 ctx->device = VK_NULL_HANDLE;
+                LOGW("vf-vk: queue priority refused");
             }
             queueInfo.pNext = oldNext;
             devInfo.enabledExtensionCount = static_cast<uint32_t>(devExt.size());
@@ -426,7 +438,7 @@ static int createContext(JNIEnv* env, jbyteArray spv, bool record, Context** out
 }
 
 static int initContext(JNIEnv* env, jbyteArray spv) {
-    return createContext(env, spv, recordSessionActive, &g);
+    return createContext(env, spv, recordSessionActive, recordForGpuEncoder, &g);
 }
 
 static bool readSuperpixelParams(JNIEnv* env, jintArray iparams, jfloatArray fparams,
@@ -1407,7 +1419,7 @@ static void releaseSessionResources(Context* ctx) {
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_matthew_rawlens_VfVulkan_setRecordSessionNative(JNIEnv*, jobject, jboolean active, jboolean keepPipelines) {
+Java_com_matthew_rawlens_VfVulkan_setRecordSessionNative(JNIEnv*, jobject, jboolean active, jboolean bakeLut, jboolean forGpuEncoder) {
     std::unique_lock<std::mutex> vkGuard(vkMutex);
     const bool record = active == JNI_TRUE;
     if (record == recordSessionActive) return;
@@ -1422,45 +1434,10 @@ Java_com_matthew_rawlens_VfVulkan_setRecordSessionNative(JNIEnv*, jobject, jbool
     std::swap(g, parkedCtx);
     vkGeneration.fetch_add(1);
     recordSessionActive = record;
-    // Prewarmed pipelines are the plain ones; a take with a burned-in LUT builds its own.
-    if (record && keepPipelines != JNI_TRUE) releaseSessionResources(g);
-}
-
-// Builds the recorder's device and pipelines ahead of the first take, outside
-// vkMutex so the viewfinder keeps drawing. Compiled from nothing (first take
-// after an install or update) this takes seconds, which used to block the tap
-// on the record button. [spvs]: device, f16, grade, grade-yuv, fused, monitor.
-extern "C" JNIEXPORT jint JNICALL
-Java_com_matthew_rawlens_VfVulkan_prewarmRecordNative(JNIEnv* env, jobject, jobjectArray spvs) {
-    if (!spvs || env->GetArrayLength(spvs) != 6) return VFVK_BAD_ARGUMENT;
-    {
-        const std::lock_guard<std::mutex> vkGuard(vkMutex);
-        if (recordSessionActive || parkedCtx != nullptr) return VFVK_OK;
-    }
-    std::vector<uint32_t> code[6];
-    for (int i = 1; i < 6; ++i) {
-        auto spv = static_cast<jbyteArray>(env->GetObjectArrayElement(spvs, i));
-        const jsize bytes = spv ? env->GetArrayLength(spv) : 0;
-        if (bytes <= 0 || bytes % 4 != 0) return VFVK_BAD_ARGUMENT;
-        code[i].resize(bytes / 4);
-        env->GetByteArrayRegion(spv, 0, bytes, reinterpret_cast<jbyte*>(code[i].data()));
-        env->DeleteLocalRef(spv);
-        if (env->ExceptionCheck()) return VFVK_BAD_ARGUMENT;
-    }
-    Context* ctx = nullptr;
-    const int r = createContext(env, static_cast<jbyteArray>(env->GetObjectArrayElement(spvs, 0)), true, &ctx);
-    if (r != VFVK_OK) return r;
-    // Same order and fallbacks as the take's own init calls, which skip what exists.
-    bool ok = createLinkedPipeline(ctx, code[1].data(), code[1].size(), &ctx->f16Pipeline) &&
-        createGradePipeline(ctx, code[2].data(), code[2].size()) && ensureTwinResources(ctx) &&
-        createYuvPipeline(ctx, code[3].data(), code[3].size());
-    if (ok && !(createFusedPipeline(ctx, code[4].data(), code[4].size()) && createFusedParams(ctx)))
-        destroyFused(ctx);
-    ok = ok && createPreviewPipeline(ctx, code[5].data(), code[5].size());
-    const std::lock_guard<std::mutex> vkGuard(vkMutex);
-    if (!ok || recordSessionActive || parkedCtx != nullptr) {
-        destroyContext(ctx);
-        return ok ? VFVK_OK : VFVK_PIPELINE_FAILED;
+    if (record) {
+        recordForGpuEncoder = forGpuEncoder == JNI_TRUE;
+        // A queue's priority is fixed: after a codec change initNative makes the device again.
+        if (joined && g != nullptr && g->arm && g->forGpuEncoder != recordForGpuEncoder) teardownContext();
     }
     parkedCtx = ctx;
     LOGI("vf-vk: recorder pipelines ready ahead of the take");

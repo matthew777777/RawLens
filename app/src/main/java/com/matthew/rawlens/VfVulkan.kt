@@ -247,9 +247,10 @@ internal object VfVulkan {
 
     /**
      * Switch between the viewfinder's GPU device and the recorder's own one
-     * (default queue priority, so a take cannot starve the system UI). Every
-     * other call here works on the active one. [keepPipelines] = use what
-     * [prewarmRecordNative] built; false for a take with a burned-in LUT.
+     * (default queue priority, so a take cannot starve the system UI; low on Arm
+     * when [forGpuEncoder], the take's codec being our Vulkan APV encoder). Every
+     * other call here works on the active one. [bakeLut] = the take burns in a
+     * LUT; pipelines [prewarmRecordNative] built for the other kind are dropped.
      */
     external fun setRecordSessionNative(active: Boolean, keepPipelines: Boolean)
 

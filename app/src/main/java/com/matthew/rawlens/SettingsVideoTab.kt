@@ -536,6 +536,12 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
         })
         markActive(videoTab)
         polish()
+        // The page keeps what you set per shoot (resolution, frame rate, codec, sound,
+        // stabilisation); encoder tuning goes behind one row.
+        p.kit.collapseRows("Encoding quality", "Bitrate, bit depth, crop, profile, demosaic",
+            "Encoded Video crop:", "Output profile:", "HEVC bit depth:", "Video bitrate:", "APV quality:",
+            "Demosaic:", "DualGreen false-colour guard")
+        p.kit.dropEmptySections()
         p.kit.collapseSection("Monitoring & LUTs", "Monitoring & LUTs", "S-Log3 assist and LUT settings")
         p.kit.collapseSection("RAW Video", "RAW video", "CRAW compression, crop and capture options")
         p.kit.collapseSection("Locks on record", "Locks on record", "Exposure, white balance and focus")
