@@ -1,0 +1,29 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// Reference A/B: Lite-style fixed-point atomic scatter adjoint (one thread per LR sample).
+// acc[c][q taps] += round(R * tap / S^2 * fixscale); v2_fix2f converts to float.
+#include "v2_common.glsl"
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(std430, binding = 3) readonly buffer RB { float R[]; };
+layout(std430, binding = 4) buffer AB { int acc[]; };               // 3 x HH x WW fixed point
+void main() {
+  int j = int(gl_GlobalInvocationID.x), i = int(gl_GlobalInvocationID.y), k = int(gl_GlobalInvocationID.z);
+  if (j >= pc.w || i >= pc.h) return;
+  float r = R[(k * pc.h + i) * pc.w + j] * (pc.fixscale / float(S * S));
+  if (r == 0.0) return;
+  int plane = dataChannel(i, j) * HH * WW;
+  Geo geo = geoLoad(k);
+  for (int oy = 0; oy < S; ++oy)
+    for (int ox = 0; ox < S; ++ox) {
+      ivec2 x0; vec2 f;
+      taps(warpQ(geo, subPos(i, j, ox, oy)), x0, f);
+      x0 = clamp(x0, ivec2(0), ivec2(WW - 2, HH - 2));
+      int b = plane + x0.y * WW + x0.x;
+      atomicAdd(acc[b], int(round(r * (1.0 - f.x) * (1.0 - f.y))));
+      atomicAdd(acc[b + 1], int(round(r * f.x * (1.0 - f.y))));
+      atomicAdd(acc[b + WW], int(round(r * (1.0 - f.x) * f.y)));
+      atomicAdd(acc[b + WW + 1], int(round(r * f.x * f.y)));
+    }
+}

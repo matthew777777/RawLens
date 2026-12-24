@@ -1,0 +1,107 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// Frame consistency weights (2026-12-22, python prototype v2audit/irls.py). The old tests judged single samples against an early
+// merge: on 133623's static panels every one of 20 frames fits one common image within the noise, yet each kept 0.25 of its weight;
+// on the cyclist and on moving grass, frames 10-60 x off kept 0.1-0.5. Here a frame is judged by its residual ENERGY over 5 x 5
+// samples against the current solve, which the reference frame anchors (boost), in rounds with a falling limit:
+//   e = sum r^2 / (sum var + c^2 x contrast), f = clamp(2 - e / tau, 0, 1)^2, W *= f; reference: W *= boost.
+// Static aliased texture is explained by the solve (e ~ 1), a mover is not, whatever the sign of its residual.
+// Energy misses a faint even shift (a mover's soft shadow, 133623: 1 sigma on every sample). The window MEAN per colour finds it, against
+// the solve and against the reference-only image (resr, cannot be pulled by the merge). That image is itself aliased on detail finer than its grid (133623 panels), so its tolerance cr is wide
+// (contrast_milli >> 16) where the solve reproduces the reference's own samples (gmd, v2q_gate.comp) and narrow where it does not:
+//   m = sum over colours (sum r)^2 / (v sum var + (cr n sd)^2) / 3, v = 1 (solve) or 2 (reference image, itself noisy); same clamp with mean_limit_milli.
+// Runs after v2q_data VAR 1 with MODE_RES; writes R = g W (v - y) for the next Z step and G = g^2 W (brackets).
+// MODE_FINE (v2_fine.h, fine[] = 1): the reference shows a pattern as fine as its own pixels. The solve cannot hold it between its samples,
+// so both tests allow c = FINE_C x the contrast that the frame AND the reference image show (a plain mover in front of the panel gets none).
+// Known and kept (2026-12-23): in the mean test below `vec4 al` hides the array al[3], so there the tolerance is component c of this frame's
+// own contrast. With the array instead the 133623 panel keeps less of its holes (1x .70 -> .61, 2x 1.00 -> .92): the limits were tuned with it.
+// Parameters: FrameCheckParams below (cr = contrast_milli / 1000).
+layout(push_constant) uniform FrameCheckParams {   // same block in the C++ host: v2_params.h, generated from here (params.cmake)
+  int h;   // tile, sensor px
+  int w;
+  int K;   // frames
+  int k0;   // reference frame
+  int boost_milli;   // weight of the reference frame x 1000
+  int mean_limit_milli;   // limit of the window-mean test x 1000, 0 = off
+  int mode;   // MODE_* bits
+  int contrast_milli;   // aliasing tolerance x 1000 | the wide one << 16
+  float contrast2;   // c^2 of the energy test
+  float tau;   // limit of the energy test, 0 = first round
+  float noise_a;   // noise variance = noise_a x value + noise_b
+  float noise_b;
+  float level;   // v2q_conss.comp: noise_a x level of the data weights + noise_b
+} pc;
+#include "v2q_common.glsl"
+#define MODE_FINE 268435456
+#define FINE_C fine[pc.w * pc.h]
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 2) readonly buffer EB { LR1 res[]; };
+layout(std430, binding = 3) readonly buffer FB { LR1 fwd[]; };
+layout(std430, binding = 4) buffer WB { LR1 wsq[]; };
+layout(std430, binding = 5) writeonly buffer RO { LR1 R[]; };
+layout(std430, binding = 6) writeonly buffer GO { LR1 Gw[]; };
+layout(std430, binding = 7) readonly buffer AB { LR1 resr[]; };
+layout(std430, binding = 8) readonly buffer MD { float gmd[]; };
+layout(std430, binding = 9) readonly buffer FM { float fine[]; };   // v2_fine.h, on the reference's samples
+void main() {
+  int j0 = 2 * int(gl_GlobalInvocationID.x), i0 = 2 * int(gl_GlobalInvocationID.y), k = int(gl_GlobalInvocationID.z);
+  if (j0 >= pc.w || i0 >= pc.h) return;
+  vec4 f = vec4(1.0);
+  if (k == pc.k0) f = vec4(float(pc.boost_milli) * 1e-3);
+  else if (pc.tau > 0.0) {
+    vec4 e = vec4(0.0), nv = vec4(0.0), n[3], s1[3], s2[3], q1[3], q2[3], y1[3], y2[3], z1[3], z2[3];
+    for (int c = 0; c < 3; ++c) { n[c] = vec4(0.0); s1[c] = vec4(0.0); s2[c] = vec4(0.0); q1[c] = vec4(0.0); q2[c] = vec4(0.0); y1[c] = vec4(0.0); y2[c] = vec4(0.0); z1[c] = vec4(0.0); z2[c] = vec4(0.0); }
+    float A = 0.0;
+    ivec2 u = clamp(ivec2(floor(warp(cellLoad(k, cellId(vec2(j0, i0) + 0.5)), vec2(j0, i0) + 1.0) / float(S))), ivec2(0), ivec2(pc.w, pc.h) - 1);
+    if ((pc.mode & MODE_FINE) != 0) A = fine[u.y * pc.w + u.x];
+    [[dont_unroll]] for (int di = max(-2, -i0); di <= min(3, pc.h - 1 - i0); ++di)
+      [[dont_unroll]] for (int dj = max(-2, -j0); dj <= min(3, pc.w - 1 - j0); ++dj) {
+        int m = (k * pc.h + i0 + di) * pc.w + j0 + dj;
+        float r = float(res[m]) / RSC;
+        if (r == 0.0) continue;   // invalid or clipped-reference samples carry res 0
+        float v = float(fwd[m]);
+        if (v - r >= CLIP1 && r >= 0.0) continue;   // clipped sample, the solve is above the clip too: no evidence
+        vec4 t = vec4(vec2(di < 3), vec2(di > -2)) * vec2(dj < 3, dj > -2).xyxy;   // which of the quad's four windows hold it
+        int c = dataChannel(i0 + di, j0 + dj);
+        e += t * (r * r); nv += t * (pc.noise_a * max(v, 0.0) + pc.noise_b);
+        n[c] += t; s1[c] += t * v; s2[c] += t * (v * v); q1[c] += t * r; q2[c] += t * (float(resr[m]) / RSC);
+        if (A > 0.0) { float yo = v - r, zo = yo + float(resr[m]) / RSC; y1[c] += t * yo; y2[c] += t * (yo * yo); z1[c] += t * zo; z2[c] += t * (zo * zo); }
+      }
+    vec4 ct = vec4(0.0);
+    for (int c = 0; c < 3; ++c) ct += max(s2[c] - s1[c] * s1[c] / max(n[c], 1.0), 0.0);
+    vec4 al[3], sh = max(ct - nv, 0.0);
+    if (A > 0.0) {
+      vec4 bs = vec4(0.0);
+      for (int c = 0; c < 3; ++c) {
+        vec4 nn = max(n[c], 1.0), vs = pc.noise_a * max(s1[c], 0.0) + pc.noise_b * nn;
+        al[c] = max(min(y2[c] - y1[c] * y1[c] / nn, z2[c] - z1[c] * z1[c] / nn) - vs, 0.0); bs += al[c];
+      }
+      sh = pc.contrast2 * (1.0 - A) * sh + A * FINE_C * FINE_C * bs;
+    } else sh *= pc.contrast2;
+    e /= max(nv + sh, 1e-12);
+    f = clamp(2.0 - e / pc.tau, 0.0, 1.0);
+    f *= f;
+    if (pc.mean_limit_milli > 0) {
+      vec4 mz = vec4(0.0), mr = vec4(0.0);
+      float cr = float(pc.contrast_milli & 65535) * 1e-3;
+      float ca = mix(float(pc.contrast_milli >> 16) * 1e-3, cr, clamp(gmd[u.y * pc.w + u.x], 0.0, 1.0));
+      for (int c = 0; c < 3; ++c) {
+        vec4 nn = max(n[c], 1.0), vs = pc.noise_a * max(s1[c], 0.0) + pc.noise_b * nn + 1e-12, al = nn * max(s2[c] - s1[c] * s1[c] / nn - vs, 0.0), x = A > 0.0 ? A * FINE_C * FINE_C * nn * al[c] : vec4(0.0);
+        mz += q1[c] * q1[c] / (vs + cr * cr * al + x); mr += q2[c] * q2[c] / (2.0 * vs + ca * ca * al + x);
+      }
+      vec4 h = clamp(2.0 - max(mz, mr) / (3e-3 * float(pc.mean_limit_milli)), 0.0, 1.0);
+      f *= h * h;
+    }
+  }
+  float g = gainOf(k);
+  for (int s = 0; s < 4; ++s) {
+    int i = i0 + (s >> 1), j = j0 + (s & 1), q = lrIdx(k, i, j);
+    float w = float(wsq[q]) * f[s];
+    wsq[q] = LR1(w);
+    R[q] = LR1(g * w * float(res[(k * pc.h + i) * pc.w + j]) / RSC);
+    if ((pc.mode & MODE_GAIN) != 0) Gw[q] = LR1(g * g * w);
+  }
+}

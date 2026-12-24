@@ -1,0 +1,60 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// Reference self-check (2026-12-16): a merge without ghosts reproduces the reference frame's own raw samples through the
+// camera model (aliasing and moire included); a ghost cannot. Per LR sample of the reference frame LB: the mean residual of each
+// CFA colour over 5 x 5 samples against its noise + cg x the patch's contrast. gm = the largest value seen in this tile's solve
+// (latched, so a repaired ghost does not let its frames back in). Parameters at gm[h w ..]: kg, cg.
+// MODE_DILATE (second dispatch, for v2q_rboxq.comp): gmd = smoothstep(lo, hi, the strongest value of the 3 x 3 grid, step 2, around).
+layout(push_constant) uniform CheckParams {   // same block in the C++ host: v2_params.h, generated from here (params.cmake)
+  int h;   // tile, sensor px
+  int w;
+  int K;   // frames
+  int k0;   // reference frame
+  int sample_k_milli;   // per sample: Cauchy k x 1000
+  int sample_c_milli;   // per sample: contrast tolerance x 1000
+  int mode;   // MODE_* bits
+  int unused0;
+  float box_c;   // window mean: contrast tolerance
+  float box_k;   // window mean: Cauchy k
+  float noise_a;   // noise variance = noise_a x value + noise_b
+  float noise_b;
+} pc;
+#include "v2q_common.glsl"
+#define RB 2
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(std430, binding = 2) readonly buffer EB { LR1 res[]; };
+layout(std430, binding = 3) readonly buffer FB { LR1 fwd[]; };
+layout(std430, binding = 4) buffer MB { float gm[]; };
+layout(std430, binding = 5) writeonly buffer MD { float gmd[]; };
+#define MODE_DILATE 131072
+void main() {
+  int j = int(gl_GlobalInvocationID.x), i = int(gl_GlobalInvocationID.y), k = pc.k0;
+  if (j >= pc.w || i >= pc.h) return;
+  if ((pc.mode & MODE_DILATE) != 0) {
+    float g = 0.0; int o = pc.h * pc.w;
+    for (int dy = -2; dy <= 2; dy += 2)
+      for (int dx = -2; dx <= 2; dx += 2) g = max(g, gm[clamp(i + dy, 0, pc.h - 1) * pc.w + clamp(j + dx, 0, pc.w - 1)]);
+    gmd[i * pc.w + j] = smoothstep(gm[o + 2], gm[o + 3], g);
+    return;
+  }
+  vec3 sr = vec3(0.0), sv = vec3(0.0), n = vec3(0.0), sf = vec3(0.0), sf2 = vec3(0.0);
+  for (int ii = max(i - RB, 0); ii <= min(i + RB, pc.h - 1); ++ii)
+    for (int jj = max(j - RB, 0); jj <= min(j + RB, pc.w - 1); ++jj) {
+      int m = (k * pc.h + ii) * pc.w + jj, c = dataChannel(ii, jj);
+      float r = float(res[m]) / RSC, v = float(fwd[m]);
+      if (r == 0.0) continue;
+      sr[c] += r; sv[c] += pc.noise_a * max(v, 0.0) + pc.noise_b; sf[c] += v; sf2[c] += v * v; n[c] += 1.0;
+    }
+  int o = pc.h * pc.w;
+  float t2 = 0.0;
+  for (int c = 0; c < 3; ++c) {
+    if (n[c] < 2.0) continue;
+    float sd = sqrt(max(sf2[c] / n[c] - (sf[c] / n[c]) * (sf[c] / n[c]), 0.0));
+    float t = (sr[c] / n[c]) / (gm[o] * sqrt(sv[c]) / n[c] + gm[o + 1] * sd);
+    t2 = max(t2, t * t);
+  }
+  int q = i * pc.w + j;
+  gm[q] = max(gm[q], sqrt(t2));
+}

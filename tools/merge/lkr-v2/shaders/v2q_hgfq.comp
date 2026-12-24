@@ -1,0 +1,190 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_shader_16bit_storage : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// Half-float twin of v2q_hgf.comp for width 24 (2026-12-22): MODE 2 / 3 = a block's convolution / mix, several cells per invocation; else the rest.
+// Learned demosaic (tools/demosaic/hgf) for v2's start image on the GPU (2026-12-18): the same arithmetic as host/v2_hgf.h
+// (the CPU reference), weights from a buffer (any exported file runs, no generated code). One invocation = one 2 x 2 Bayer
+// cell of the padded cell grid (pad P cells, mirror on the mosaic; the convolutions zero-pad at the grid's edge, as the CPU).
+// Features: 4 channels per vec4, planes [group][Hp][Wp]. Weights: mat4 blocks (4 vec4 columns = inputs), packed by Graph::hgf:
+//   head  [W/4 groups][9 taps]           hg  [W/4] vec4
+//   block [W/4][9] (grouped conv)  mix [W/4 out][W/4 in]  gate [W/4] vec4      tail [2][W/4]   skip [2][9]
+// step 0: pack (sqrt mosaic)  1: head + gate  2: block (number = block) (ping-pong a/b)  3: tail + skip, square, measured samples copied, RGB out
+// Parameters: DemosaicParams below.
+layout(push_constant) uniform DemosaicParams {   // same block in the C++ host: v2_params.h, generated from here (params.cmake)
+  int h;   // padded cell grid
+  int w;
+  int width;   // channels
+  int block;   // block number, or the depth in step 3
+  int raw_h;   // mosaic
+  int raw_w;
+  int step;   // 0 pack, 1 head, 2 block, 3 tail
+  int pad;   // cells
+  float unused0;
+  float unused1;
+  float unused2;
+  float unused3;
+} pc;
+#if defined(MODE) && MODE == 4
+layout(local_size_x = 96) in;   // 6 groups x 16 blocks of 4 x 2 cells
+#else
+layout(local_size_x = 8, local_size_y = 8) in;
+#endif
+layout(std430, binding = 0) readonly buffer WB { f16vec4 wt[]; };
+layout(std430, binding = 1) readonly buffer VB { float view[]; };
+layout(std430, binding = 2) buffer IB { f16vec4 inp[]; };
+layout(std430, binding = 3) buffer XA { f16vec4 xa[]; };
+layout(std430, binding = 4) buffer XB { f16vec4 xb[]; };
+layout(std430, binding = 5) writeonly buffer OB { float rgb[]; };
+#if MODE >= 3
+layout(std430, binding = 0) readonly buffer WB2 { uvec4 wtp[]; };
+layout(std430, binding = 2) readonly buffer IB2 { uvec4 srcp[]; };
+layout(std430, binding = 3) readonly buffer XA2 { uvec4 xap[]; };
+layout(std430, binding = 4) writeonly buffer XB2 { uvec4 dstp[]; };
+mediump vec4 lo(uvec4 v) { return vec4(unpackHalf2x16(v.x), unpackHalf2x16(v.y)); }
+mediump vec4 hi(uvec4 v) { return vec4(unpackHalf2x16(v.z), unpackHalf2x16(v.w)); }
+#endif
+const int G = 6;   // width 24 (other widths: v2q_hgf.comp)
+#ifndef CX
+#define CX 4
+#define CY 2
+#endif
+// loop ends the driver cannot know (K = 24): it unrolls constant ones whatever the attribute says, lifts all loads and spills
+#define NG (pc.width / 4)
+#define NT (pc.width / 8 * 3)
+#define NC (CX * CY)
+#ifndef MODE
+#define MODE 0
+#endif
+
+int mir(int i, int m) { if (i < 0) i = -i; return i >= m ? 2 * (m - 1) - i : i; }
+mediump mat4 M(int i) { return mat4(vec4(wt[i]), vec4(wt[i + 1]), vec4(wt[i + 2]), vec4(wt[i + 3])); }
+mediump vec4 ld(int buf, int g, int Y, int X) {   // zero outside the padded grid
+  if (Y < 0 || X < 0 || Y >= pc.h || X >= pc.w) return vec4(0.0);
+  int q = (g * pc.h + Y) * pc.w + X;
+  return buf == 0 ? vec4(inp[q]) : (buf == 1 ? vec4(xa[q]) : vec4(xb[q]));
+}
+mediump vec4 gate(mediump vec4 a, mediump vec4 s) { return max(a, 0.0) + min(a, 0.0) * s; }
+
+#if MODE == 4
+// A whole block in one dispatch (2026-12-22): the convolution's result stays in shared memory. As two passes it went to memory and back
+// (17 of 28 MB a block; Mali-G615 6 ms). xap = source, dstp = result.
+#define TW (2 * CX)   // region 4 CX x 4 CY cells, in pairs
+shared uvec4 tg[6 * TW * 4 * CY];   // [group][rows][cell pairs]
+#define TG (TW * 4 * CY)
+uvec4 pk(mediump vec4 a, mediump vec4 b) { return uvec4(packHalf2x16(a.xy), packHalf2x16(a.zw), packHalf2x16(b.xy), packHalf2x16(b.zw)); }
+void main() {
+  int l = int(gl_LocalInvocationIndex), g = l / 16, bx = l % 4, by = (l / 4) % 4;
+  int X = CX * (4 * int(gl_WorkGroupID.x) + bx), Y = CY * (4 * int(gl_WorkGroupID.y) + by);
+  int oBlk = G * 36 + G, blkSz = G * 36 + G * G * 4 + G, o = oBlk + pc.block * blkSz, om = o + G * 36, og = om + G * G * 4;
+  mediump vec4 u[NC];
+  [[unroll]] for (int c = 0; c < NC; ++c) u[c] = vec4(0.0);
+  [[dont_unroll]] for (int k = 0; k < NT; ++k) {
+    int wo = (o + (g * 9 + k) * 4) >> 1;
+    uvec4 w0 = wtp[wo], w1 = wtp[wo + 1];
+    mediump mat4 m = mat4(lo(w0), hi(w0), lo(w1), hi(w1));
+    [[unroll]] for (int c = 0; c < NC; ++c) u[c] += m * ld(1, g, Y + c / CX + k / 3 - 1, X + c % CX + k % 3 - 1);
+  }
+  int t0 = CY * by * TW + CX / 2 * bx;
+  [[unroll]] for (int c = 0; c < NC; c += 2) tg[g * TG + t0 + (c / CX) * TW + (c % CX) / 2] = pk(u[c], u[c + 1]);
+  barrier();
+  if (X >= pc.w || Y >= pc.h) return;
+  int n0 = ((g * pc.h + Y) * pc.w + X) >> 1;
+  [[unroll]] for (int c = 0; c < NC; c += 2) { uvec4 v = xap[n0 + (c / CX) * (pc.w >> 1) + (c % CX) / 2]; u[c] = lo(v); u[c + 1] = hi(v); }
+  [[dont_unroll]] for (int gi = 0; gi < NG; ++gi) {
+    int wo = (om + (g * G + gi) * 4) >> 1;
+    uvec4 w0 = wtp[wo], w1 = wtp[wo + 1];
+    mediump mat4 m = mat4(lo(w0), hi(w0), lo(w1), hi(w1));
+    [[unroll]] for (int c = 0; c < NC; c += 2) { uvec4 v = tg[gi * TG + t0 + (c / CX) * TW + (c % CX) / 2]; u[c] += m * lo(v); u[c + 1] += m * hi(v); }
+  }
+  uvec4 gv = wtp[(og + g) >> 1];
+  mediump vec4 gt = ((og + g) & 1) == 0 ? lo(gv) : hi(gv);
+  [[unroll]] for (int c = 0; c < NC; c += 2)
+    if (X + c % CX < pc.w && Y + c / CX < pc.h) dstp[n0 + (c / CX) * (pc.w >> 1) + (c % CX) / 2] = pk(gate(u[c], gt), gate(u[c + 1], gt));
+}
+#else
+void main() {
+  int X = int(gl_GlobalInvocationID.x), Y = int(gl_GlobalInvocationID.y);
+#if MODE >= 2
+  X *= CX; Y *= CY;
+#endif
+  if (X >= pc.w || Y >= pc.h) return;
+  int n = pc.h * pc.w, q = Y * pc.w + X, P = pc.pad, h0 = pc.raw_h, w0 = pc.raw_w;
+  // offsets in vec4 units
+  int oHg = G * 9 * 4, oBlk = oHg + G, blkSz = G * 9 * 4 + G * G * 4 + G;
+  if (pc.step == 0) {
+    vec4 v;
+    for (int c = 0; c < 4; ++c) v[c] = view[mir(2 * (Y - P) + (c >> 1), h0) * w0 + mir(2 * (X - P) + (c & 1), w0)];
+    inp[q] = f16vec4(sign(v) * sqrt(abs(v)));
+    return;
+  }
+  if (pc.step == 1) {
+    vec4 t[9];
+    [[unroll]] for (int k = 0; k < 9; ++k) t[k] = ld(0, 0, Y + k / 3 - 1, X + k % 3 - 1);
+    for (int g = 0; g < G; ++g) {
+      vec4 a = vec4(0.0);
+      [[unroll]] for (int k = 0; k < 9; ++k) a += M((g * 9 + k) * 4) * t[k];
+      xa[g * n + q] = f16vec4(gate(a, vec4(wt[oHg + g])));
+    }
+    return;
+  }
+#if MODE >= 2
+  {   // one channel group (z), NC cells per invocation: the weight loads are shared by the cells. xa = source, xb = result.
+    int g = int(gl_GlobalInvocationID.z), o = oBlk + pc.block * blkSz;
+#if MODE == 2   // 3 x 3 convolution inside the group
+    mediump vec4 u[NC];
+    // loops kept: unrolled, the compiler lifts every load to the top and spills
+    [[unroll]] for (int c = 0; c < NC; ++c) u[c] = vec4(0.0);
+    [[dont_unroll]] for (int k = 0; k < NT; ++k) {
+      mediump mat4 m = M(o + (g * 9 + k) * 4);
+      [[unroll]] for (int c = 0; c < NC; ++c) u[c] += m * ld(1, g, Y + c / CX + k / 3 - 1, X + c % CX + k % 3 - 1);
+    }
+#else   // mix of all groups + the block's input + gate; two cells (or two weight columns) per load: a 16-byte load costs what an 8-byte one does
+    int om = o + G * 36, og = om + G * G * 4;
+    // all output groups in one invocation: dispatched per group, the six feature planes came from memory six times (5 ms a block on
+    // Mali-G615, the bandwidth limit)
+    [[dont_unroll]] for (g = 0; g < G; ++g) {
+    mediump vec4 u[NC];
+    [[unroll]] for (int c = 0; c < NC; c += 2) { uvec4 v = srcp[((g * pc.h + Y + c / CX) * pc.w + X + c % CX) >> 1]; u[c] = lo(v); u[c + 1] = hi(v); }
+    [[dont_unroll]] for (int gi = 0; gi < NG; ++gi) {
+      int wo = (om + (g * G + gi) * 4) >> 1;
+      uvec4 w0 = wtp[wo], w1 = wtp[wo + 1];
+      mediump mat4 m = mat4(lo(w0), hi(w0), lo(w1), hi(w1));
+      [[unroll]] for (int c = 0; c < NC; c += 2) {
+        uvec4 v = xap[((gi * pc.h + Y + c / CX) * pc.w + X + c % CX) >> 1];
+        u[c] += m * lo(v); u[c + 1] += m * hi(v);
+      }
+    }
+    uvec4 gv = wtp[(og + g) >> 1];
+    mediump vec4 gt = ((og + g) & 1) == 0 ? lo(gv) : hi(gv);
+    [[unroll]] for (int c = 0; c < NC; ++c) u[c] = gate(u[c], gt);
+    [[unroll]] for (int c = 0; c < NC; c += 2)
+      if (X + c % CX < pc.w && Y + c / CX < pc.h)
+        dstp[((g * pc.h + Y + c / CX) * pc.w + X + c % CX) >> 1] = uvec4(packHalf2x16(u[c].xy), packHalf2x16(u[c].zw), packHalf2x16(u[c + 1].xy), packHalf2x16(u[c + 1].zw));
+    }
+    return;
+#endif
+#if MODE == 2
+    [[unroll]] for (int c = 0; c < NC; ++c)
+      if (X + c % CX < pc.w && Y + c / CX < pc.h) xb[(g * pc.h + Y + c / CX) * pc.w + X + c % CX] = f16vec4(u[c]);
+    return;
+#endif
+  }
+#else
+  if (Y < P || X < P || Y >= P + h0 / 2 || X >= P + w0 / 2) return;
+  int src = 1, ot = oBlk + pc.block * blkSz, os = ot + 2 * G * 4;
+  vec4 a0 = vec4(0.0), a1 = vec4(0.0);
+  for (int g = 0; g < G; ++g) { vec4 x = ld(src, g, Y, X); a0 += M(ot + g * 4) * x; a1 += M(ot + (G + g) * 4) * x; }
+  [[unroll]] for (int k = 0; k < 9; ++k) { vec4 t = ld(0, 0, Y + k / 3 - 1, X + k % 3 - 1); a0 += M(os + k * 4) * t; a1 += M(os + (9 + k) * 4) * t; }
+  a0 = max(a0, 0.0); a1 = max(a1, 0.0); a0 *= a0; a1 *= a1;
+  int y0 = 2 * (Y - P), x0 = 2 * (X - P), m = h0 * w0;
+  int r00 = y0 * w0 + x0, r01 = r00 + 1, r10 = r00 + w0, r11 = r10 + 1;
+  // measured: p0 R, p1 G, p2 G, p3 B; missing order (0,G)(0,B)(1,R)(1,B)(2,R)(2,B)(3,R)(3,G)
+  rgb[r00] = view[r00];         rgb[m + r00] = a0.x;      rgb[2 * m + r00] = a0.y;
+  rgb[r01] = a0.z;              rgb[m + r01] = view[r01]; rgb[2 * m + r01] = a0.w;
+  rgb[r10] = a1.x;              rgb[m + r10] = view[r10]; rgb[2 * m + r10] = a1.y;
+  rgb[r11] = a1.z;              rgb[m + r11] = a1.w;      rgb[2 * m + r11] = view[r11];
+#endif
+}
+#endif

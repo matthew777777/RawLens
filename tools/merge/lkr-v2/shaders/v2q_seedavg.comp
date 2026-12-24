@@ -1,0 +1,37 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// Plan 0.8 P1 start image (lite_train.avg_seed; Lecouat 2022 4.2 align + exposure-normalised average): per-pixel least
+// squares of all unclipped samples, num = U^T(w g y), den = U^T(w g^2) (v2q_data VAR 2 + v2q_gather), with the reference
+// demosaic (in z) as fill where coverage is thin: z = (num + f rcd) / (den + f), f = kappa Dbar_c (rcd < 0.98 ? 1 : 1e-3),
+// Dbar_c = mean[c] (v2q_mean of den). kappa = fill. One thread per quad.
+layout(push_constant) uniform SeedAvgParams {   // same block in the C++ host: v2_params.h, generated from here (params.cmake)
+  int h;   // tile, sensor px
+  int w;
+  int K;   // frames
+  int unused0;
+  int unused1;
+  int unused2;
+  int mode;   // MODE_* bits
+  int unused3;
+  float unused4;
+  float fill;   // weight of the reference demosaic
+  float unused5;
+  float unused6;
+} pc;
+#include "v2q_common.glsl"
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(std430, binding = 2) readonly buffer NB { HR4 num[]; };
+layout(std430, binding = 3) readonly buffer DB { HR4 den[]; };
+layout(std430, binding = 4) buffer ZB { vec4 z[]; };                // in: reference demosaic, out: seed
+layout(std430, binding = 5) readonly buffer MB { float mean[]; };
+void main() {
+  int xp = int(gl_GlobalInvocationID.x), yp = int(gl_GlobalInvocationID.y), wp = WW / 2, hp = HH / 2;
+  if (xp >= wp || yp >= hp) return;
+  for (int c = 0; c < 3; ++c) {
+    int o = (c * hp + yp) * wp + xp;
+    vec4 r = z[o], f = pc.fill * mean[c] * mix(vec4(1e-3), vec4(1.0), lessThan(r, vec4(0.98)));
+    z[o] = (vec4(num[o]) + f * r) / max(vec4(den[o]) + f, vec4(1e-20));
+  }
+}

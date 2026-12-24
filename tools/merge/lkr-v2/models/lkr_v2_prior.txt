@@ -1,0 +1,29 @@
+schedule ZZM|ZZZZMP|ZZP
+s 2 levels 3 width 16 robust_k 2.0
+mu 8 0.0716222897 0.101180837 0.0619071834 0.101975575 0.169329062 0.197911561 0.409489155 0.542779326
+eta 8 0.318819046 0.319741428 0.474837929 0.449252129 0.513810813 0.63395083 0.915938556 0.666118979
+alpha 2 0.955590665 0.844488978
+gamma 2 1.49919605 1.19692421
+layers 16
+prior.head.weight 4 16 20 3 3 0 2880
+prior.enc.0.a.weight 4 16 16 3 3 2880 2304
+prior.enc.0.b.weight 4 16 16 3 3 5184 2304
+prior.enc.1.a.weight 4 16 16 3 3 7488 2304
+prior.enc.1.b.weight 4 16 16 3 3 9792 2304
+prior.down.0.weight 4 16 16 3 3 12096 2304
+prior.down.1.weight 4 16 16 3 3 14400 2304
+prior.body.a.weight 4 16 16 3 3 16704 2304
+prior.body.b.weight 4 16 16 3 3 19008 2304
+prior.up.0.weight 4 16 16 2 2 21312 1024
+prior.up.1.weight 4 16 16 2 2 22336 1024
+prior.dec.0.a.weight 4 16 16 3 3 23360 2304
+prior.dec.0.b.weight 4 16 16 3 3 25664 2304
+prior.dec.1.a.weight 4 16 16 3 3 27968 2304
+prior.dec.1.b.weight 4 16 16 3 3 30272 2304
+prior.tail.weight 4 12 16 3 3 32576 1728
+seed avg
+wlevel image
+censor 1
+hdr 1
+lk 3 3 0.0
+lowlock 8

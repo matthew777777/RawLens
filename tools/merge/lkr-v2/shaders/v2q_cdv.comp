@@ -1,0 +1,138 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// v2q_cdq.comp in half precision (2026-12-17): same maths. The window statistics are separable sums (per quad: along x for the two
+// pixel columns, then along y for the two rows) of the luma relative to the quad's mean, the edge weights and the weighted sums run
+// in fp16; only the luma difference and the final step are fp32. GSC keeps residuals (about the noise, 1e-3) away from fp16's floor.
+layout(push_constant) uniform SpreadParams {   // same block in the C++ host: v2_params.h, generated from here (params.cmake)
+  int h;   // tile, sensor px
+  int w;
+  int K;   // frames
+  int unused0;
+  int noise_a_bits;   // float bits
+  int noise_b_bits;   // float bits
+  int mode;   // green share x 4 | 4 << 8 with the reference pull | frames_end x 10 << 16
+  int level_bits;   // float bits
+  float spread_frames;   // T: how many frames the neighbours count for
+  float edge;   // edge tolerance
+  float eta;   // step size
+  float mu_or_pull;   // >= 0 pull to x; < 0 = -(pull to the reference), minus 1e4 more at the restart
+} pc;
+#include "v2q_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 2) readonly buffer GI { HR4 g[]; };
+layout(std430, binding = 3) buffer ZO { vec4 z[]; };
+layout(std430, binding = 4) readonly buffer XB { vec4 x[]; };
+layout(std430, binding = 5) readonly buffer DB { HR4 d[]; };
+layout(std430, binding = 6) readonly buffer D1B { HR4 d1[]; };   // coverage with all weights 1 (mode >> 8 != 0)
+layout(std430, binding = 7) readonly buffer MD { float gmd[]; };   // 1 = the solve does not reproduce the reference's own samples there (LR)
+#ifdef STATS   // v2q_cdst.comp made the first half for all steps that smooth along the same x
+layout(std430, binding = 8) readonly buffer SB { HR4 stat[]; };
+layout(std430, binding = 9) readonly buffer LB { vec4 lum[]; };
+#define LUM(j) lum[j]
+#else
+#define LUM(j) (0.25 * x[j] + 0.5 * x[P + j] + 0.25 * x[2 * P + j])
+#endif
+const float LSC = 8.0, GSC = 16.0;
+void main() {
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy), n = ivec2(WW >> 1, HH >> 1);
+  if (p.x >= n.x || p.y >= n.y) return;
+  int P = n.x * n.y, i = p.y * n.x + p.x;
+#ifdef STATS
+  vec4 xr = x[i], xg = x[P + i], xb = x[2 * P + i], y0 = lum[i];
+#else
+  vec4 xr = x[i], xg = x[P + i], xb = x[2 * P + i], y0 = 0.25 * xr + 0.5 * xg + 0.25 * xb;
+#endif
+  float ref = dot(y0, vec4(0.25));
+  mediump vec4 yr = (y0 - ref) * LSC;
+  ivec2 lo = max(ivec2(-1), -p), hi = min(ivec2(1), n - 1 - p);
+#ifdef STATS
+  mediump vec4 s1 = vec4(stat[4 * i]), inv = vec4(stat[4 * i + 1]), rr = vec4(stat[4 * i + 2]), rb = vec4(stat[4 * i + 3]);
+#else
+  mediump vec4 s1 = vec4(0.0), s2 = vec4(0.0), mr = vec4(0.0), mg = vec4(0.0), mb = vec4(0.0);
+  mediump vec2 swx = vec2(0.0), swy = vec2(0.0);
+  [[dont_unroll]] for (int b = lo.y; b <= hi.y; ++b) {
+    mediump vec2 ya = max(3.0 - abs(vec2(2 * b) - vec2(0.0, 1.0)), vec2(0.0)), yb = max(3.0 - abs(vec2(2 * b + 1) - vec2(0.0, 1.0)), vec2(0.0));
+    mediump vec4 h1 = vec4(0.0), h2 = vec4(0.0), hr = vec4(0.0), hg = vec4(0.0), hb = vec4(0.0);   // (row 0: col 0, col 1; row 1: col 0, col 1)
+    swx = vec2(0.0);
+    [[dont_unroll]] for (int a = lo.x; a <= hi.x; ++a) {
+      mediump vec2 xa = max(3.0 - abs(vec2(2 * a) - vec2(0.0, 1.0)), vec2(0.0)), xc = max(3.0 - abs(vec2(2 * a + 1) - vec2(0.0, 1.0)), vec2(0.0));
+      int j = i + b * n.x + a;
+      vec4 r0 = x[j], q0 = x[P + j], b0 = x[2 * P + j];
+      mediump vec4 l = (0.25 * r0 + 0.5 * q0 + 0.25 * b0 - ref) * LSC, l2 = l * l, r = r0, q = q0, bl = b0;
+      h1 += l.xxzz * xa.xyxy + l.yyww * xc.xyxy; h2 += l2.xxzz * xa.xyxy + l2.yyww * xc.xyxy;
+      hr += r.xxzz * xa.xyxy + r.yyww * xc.xyxy; hg += q.xxzz * xa.xyxy + q.yyww * xc.xyxy; hb += bl.xxzz * xa.xyxy + bl.yyww * xc.xyxy;
+      swx += xa + xc;
+    }
+    s1 += h1.xyxy * ya.xxyy + h1.zwzw * yb.xxyy; s2 += h2.xyxy * ya.xxyy + h2.zwzw * yb.xxyy;
+    mr += hr.xyxy * ya.xxyy + hr.zwzw * yb.xxyy; mg += hg.xyxy * ya.xxyy + hg.zwzw * yb.xxyy; mb += hb.xyxy * ya.xxyy + hb.zwzw * yb.xxyy;
+    swy += ya + yb;
+  }
+  mediump vec4 isw = 1.0 / (swx.xyxy * swy.xxyy);
+  s1 *= isw; s2 *= isw;
+#endif
+  float na = intBitsToFloat(pc.noise_a_bits), nb = intBitsToFloat(pc.noise_b_bits);
+  vec4 s1f = vec4(s1);
+#ifndef STATS
+  mediump vec4 inv = min(1.0 / (pc.edge * max(vec4(s2) - s1f * s1f, 0.0) + (LSC * LSC) * (na * max(y0, 0.0) + nb + 1e-12)), 3e4);   // below fp16's inf
+#endif
+  vec4 T = pc.spread_frames * intBitsToFloat(pc.level_bits) / (na * max(ref + s1f / LSC, 0.0) + nb) / float(S * S);
+  mediump vec4 gr = vec4(0.0), gg = vec4(0.0), gb = vec4(0.0), dr = vec4(0.0), dg = vec4(0.0), db = vec4(0.0), nw = vec4(0.0);
+  [[dont_unroll]] for (int b = lo.y; b <= hi.y; ++b) {
+    mediump vec2 ya = max(3.0 - abs(vec2(2 * b) - vec2(0.0, 1.0)), vec2(0.0)), yb = max(3.0 - abs(vec2(2 * b + 1) - vec2(0.0, 1.0)), vec2(0.0));
+    [[dont_unroll]] for (int a = lo.x; a <= hi.x; ++a) {
+      mediump vec2 xa = max(3.0 - abs(vec2(2 * a) - vec2(0.0, 1.0)), vec2(0.0)), xc = max(3.0 - abs(vec2(2 * a + 1) - vec2(0.0, 1.0)), vec2(0.0));
+      int j = i + b * n.x + a;
+      mediump vec4 l = (LUM(j) - ref) * LSC;
+      mediump vec4 a0 = vec4(g[j]) * GSC, a1 = vec4(g[P + j]) * GSC, a2 = vec4(g[2 * P + j]) * GSC, c0 = vec4(d[j]), c1 = vec4(d[P + j]), c2 = vec4(d[2 * P + j]);
+      for (int s = 0; s < 4; ++s) {
+        mediump vec4 t = l[s] - yr, w = ((s & 1) == 0 ? xa.xyxy : xc.xyxy) * ((s & 2) == 0 ? ya.xxyy : yb.xxyy) * (1.0 / 9.0);
+        w *= exp(-t * t * inv);
+        nw += w; gr += w * a0[s]; gg += w * a1[s]; gb += w * a2[s]; dr += w * c0[s]; dg += w * c1[s]; db += w * c2[s];
+      }
+    }
+  }
+  mediump vec4 fl = max(1e-3 * nw, 1e-4), ng = gg / max(dg, fl);
+#ifndef STATS
+  mediump vec4 ir = 1.0 / max(mg, vec4(1e-3)), rr = clamp(mr * ir, 0.05, 8.0), rb = clamp(mb * ir, 0.05, 8.0);
+#endif
+  mediump float q = float(pc.mode & 255) * 0.25;
+  vec4 nr = vec4(mix(gr / max(dr, fl), rr * ng, q)) / GSC, nbv = vec4(mix(gb / max(db, fl), rb * ng, q)) / GSC;
+  vec4 nG = vec4(ng) / GSC, zr = z[i], zg = z[P + i], zb = z[2 * P + i];
+  vec4 mu = vec4(max(pc.mu_or_pull, 0.0)), rs0 = vec4(0.0);
+  float pull = -pc.mu_or_pull;
+  bool restart = pull > 1e3;   // first step after the last weights: mu_or_pull = -(pull + 1e4)
+  if (restart) pull -= 1e4;
+  vec4 er = vec4(pc.eta), eg = er, eb = er;
+  if ((pc.mode >> 8) != 0) {   // agreement-scaled step: eta -> 1 where every frame still counts (D = D1), learned eta where frames were rejected
+    float ex = float((pc.mode >> 8) & 255) * 0.25, rs = (pc.mode >> 16) != 0 ? float(pc.mode >> 16) * 0.01 : 1.0;   // rs: D / D1 of a static pixel (robust weights of pure noise < 1)
+    vec4 cg = pow(clamp(vec4(d[P + i]) / max(rs * vec4(d1[P + i]), vec4(1e-6)), 0.0, 1.0), vec4(ex));
+    vec4 cr = pow(clamp(vec4(d[i]) / max(rs * vec4(d1[i]), vec4(1e-6)), 0.0, 1.0), vec4(ex)), cb = pow(clamp(vec4(d[2 * P + i]) / max(rs * vec4(d1[2 * P + i]), vec4(1e-6)), 0.0, 1.0), vec4(ex));
+    vec4 c = min(cg, min(cr, cb));
+    er = mix(er, vec4(1.0), c); eg = er; eb = er;
+    // mu_or_pull < 0 (LKRV2_REFPULL, 2026-12-22): x = the reference's demosaic; pull towards it by the rejected share. One Bayer frame alone
+    // leaves its own Nyquist checker undetermined, all frames together do not: -mu_or_pull = pull / K in units of one frame's coverage.
+    // D carries the noise weights lev / var, D1 does not: taken out here. min over the colours, 0 = only the reference counts.
+    if (pc.mu_or_pull < 0.0) {
+      vec4 vr = (na * max(y0, 0.0) + nb) / intBitsToFloat(pc.level_bits);
+      vec4 k3 = min(vec4(d[P + i]) / max(vec4(d1[P + i]), vec4(1e-6)), min(vec4(d[i]) / max(vec4(d1[i]), vec4(1e-6)), vec4(d[2 * P + i]) / max(vec4(d1[2 * P + i]), vec4(1e-6))));
+      float n0 = max(float(pc.mode >> 16) * 0.1, 1.1);
+      vec4 rj = clamp((n0 - float(pc.K) * k3 * vr) / (n0 - 1.0), 0.0, 1.0);   // frames left: 1 = full pull, n0 and more = none
+      // Only where the solve is really off the reference: few frames alone is no reason (184641 plate: characters 1.00 -> 0.66 of Lite).
+      if (restart) {
+        ivec2 q0 = min(p * 2 / S, ivec2(pc.w, pc.h) - 1), q1 = min((p * 2 + 1) / S, ivec2(pc.w, pc.h) - 1);
+ivec4 q = ivec4(q0.y * pc.w + q0.x, q0.y * pc.w + q1.x, q1.y * pc.w + q0.x, q1.y * pc.w + q1.x);
+        rs0 = rj * clamp(max(max(gmd[q.x], gmd[q.y]), max(gmd[q.z], gmd[q.w])), 0.0, 1.0);   // gmd: the last weight round's check (Graph::rest_now)
+      }
+      mu = pull * vec4(d1[P + i]) / max(vr, vec4(1e-3)) * rj * rj;
+      er = vec4(pc.eta); eg = er; eb = er;
+    }
+  }
+  // Restart: a step is sized for T = 24 frames, so where only the reference is left the content of frames thrown out since would fade by
+  // ~ 1 / 25 per step (155201: ghosts 2.9 -> 17 % with a weak pull). There z starts again from the reference image x.
+  z[i] = mix(zr - er * (vec4(g[i]) + T * nr + mu * (zr - xr)) / (vec4(d[i]) + T + mu), xr, rs0);
+  z[P + i] = mix(zg - eg * (vec4(g[P + i]) + T * nG + mu * (zg - xg)) / (vec4(d[P + i]) + T + mu), xg, rs0);
+  z[2 * P + i] = mix(zb - eb * (vec4(g[2 * P + i]) + T * nbv + mu * (zb - xb)) / (vec4(d[2 * P + i]) + T + mu), xb, rs0);
+}

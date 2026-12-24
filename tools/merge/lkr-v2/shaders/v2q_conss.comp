@@ -1,0 +1,136 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// v2q_consq.comp for half-float planes (2026-12-23), same tests. Memory traffic and register spills are the limits of these passes:
+//   - v2q_datav VAR 4 writes only the residuals: prediction = raw + residual (more exact than its stored half float), and the data weights
+//     are made here, where they are used.
+//   - half-float sums: the prediction enters as its difference to the block's own sample of that colour, x FSC. A variance does not care
+//     about the offset, and without it s2 - s1^2 / n cancels in half floats.
+// Sums as plain locals, not structs or function arguments: glslang's half-float hints do not survive those.
+layout(push_constant) uniform FrameCheckParams {   // same block in the C++ host: v2_params.h, generated from here (params.cmake)
+  int h;   // tile, sensor px
+  int w;
+  int K;   // frames
+  int k0;   // reference frame
+  int boost_milli;   // weight of the reference frame x 1000
+  int mean_limit_milli;   // limit of the window-mean test x 1000, 0 = off
+  int mode;   // MODE_* bits
+  int contrast_milli;   // aliasing tolerance x 1000 | the wide one << 16
+  float contrast2;   // c^2 of the energy test
+  float tau;   // limit of the energy test, 0 = first round
+  float noise_a;   // noise variance = noise_a x value + noise_b
+  float noise_b;
+  float level;   // v2q_conss.comp: noise_a x level of the data weights + noise_b
+} pc;
+#include "v2q_common.glsl"
+#define FSC 32.0
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 2) readonly buffer EB { LR4 res[]; };
+layout(std430, binding = 3) readonly buffer YB { LR4 y[]; };
+layout(std430, binding = 4) writeonly buffer WB { LR4 wsq[]; };
+layout(std430, binding = 5) writeonly buffer RO { LR4 R[]; };
+layout(std430, binding = 7) readonly buffer AB { LR4 resr[]; };
+layout(std430, binding = 8) readonly buffer MD { float gmd[]; };
+// Three columns of one parity -> (left window, right window): the even ones (EV) start outside the right window, the odd ones (OD) end
+// outside the left
+#define EV(a) (a.xx * vec2(1.0, 0.0) + (a.y + a.z))
+#define OD(a) (a.zz * vec2(0.0, 1.0) + (a.x + a.y))
+// Columns j - 2, j, j + 2 and j - 1, j + 1, j + 3 from the row's two vec4
+#define EC(A, B) (odd ? vec3(A.xz, B.x) : vec3(A.z, B.xz))
+#define OC(A, B) (odd ? vec3(A.yw, B.y) : vec3(A.w, B.yw))
+void main() {
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy), n2 = ivec2(pc.w, pc.h) >> 1;
+  if (p.x >= n2.x || p.y >= n2.y) return;
+  int k = int(gl_GlobalInvocationID.z), j = 2 * p.x, i = 2 * p.y, q = (k * n2.y + p.y) * n2.x + p.x, W4 = pc.w >> 2;
+  bool odd = (j & 2) != 0;
+  mediump vec4 rc, w0;   // the block's own samples (0,0) (0,1) (1,0) (1,1): residual x RSC, weight
+  vec3 ref;              // green, the even rows' other colour, the odd rows'
+  const bool g0 = ((CFA_DX + CFA_DY) & 1) != 0;   // green at (0, 0) and (1, 1)
+  {
+    int c0 = (k * pc.h + i) * W4 + (j >> 2);
+    vec4 a = vec4(res[c0]), b = vec4(res[c0 + W4]);
+    rc = odd ? vec4(a.zw, b.zw) : vec4(a.xy, b.xy);
+    a = vec4(y[c0]); b = vec4(y[c0 + W4]);
+    vec4 yc = odd ? vec4(a.zw, b.zw) : vec4(a.xy, b.xy), v = yc + vec4(rc) / RSC, act = vec4(lessThan(yc, vec4(1.0)));
+    if ((pc.mode & MODE_CENSOR) != 0) act = max(act, 1.0 / (1.0 + exp(-(1.0 - v) / sqrt(max(pc.noise_a + pc.noise_b, 1e-12)))));
+    w0 = mix(vec4(0.0), act * pc.level / (pc.noise_a * max(v, 0.0) + pc.noise_b), notEqual(rc, vec4(0.0)));
+    ref = g0 ? yc.xyz : yc.yxw;
+  }
+  if (k == pc.k0 || pc.tau <= 0.0) {
+    if (k == pc.k0) w0 *= float(pc.boost_milli) * 1e-3;
+    wsq[q] = LR4(w0);
+    R[q] = LR4(w0 * (rc * (1.0 / RSC)));
+    return;
+  }
+  if (all(lessThanEqual(w0, vec4(0.0)))) { wsq[q] = LR4(vec4(0.0)); R[q] = LR4(vec4(0.0)); return; }
+  int cx = (j - 2) >> 2, b0 = (k * pc.h + i) * W4 + cx;   // arithmetic shift: -1 left of the image
+  bool okA = cx >= 0, okB = cx + 1 < W4, means = pc.mean_limit_milli > 0;
+  float cr = float(pc.contrast_milli & 65535) * 1e-3, ca = cr;
+  if (means) {
+    ivec2 u = clamp(ivec2(floor(warp(cellLoad(k, cellId(vec2(j, i) + 0.5)), vec2(j, i) + 1.0) / float(S))), ivec2(0), ivec2(pc.w, pc.h) - 1);
+    ca = mix(float(pc.contrast_milli >> 16) * 1e-3, cr, clamp(gmd[u.y * pc.w + u.x], 0.0, 1.0));
+  }
+  const float rs = 1.0 / sqrt(pc.noise_a * 0.02 + max(pc.noise_b, 1e-8));   // residuals enter in units of the noise near black
+  const mediump float rk = rs / RSC;
+  vec4 e = vec4(0.0), ct = vec4(0.0), nv = vec4(0.0), mz = vec4(0.0), mr = vec4(0.0);
+  mediump vec4 gn = vec4(0.0), g1 = vec4(0.0), g2 = vec4(0.0), gq = vec4(0.0), ga = vec4(0.0);   // green: count, sum, squares, residual, reference's residual
+  // even rows, then odd rows, then green: only two colours are live at a time
+  [[dont_unroll]] for (int t = 0; t < 3; ++t) {
+    mediump vec4 cn = vec4(0.0), c1 = vec4(0.0), c2 = vec4(0.0), cq = vec4(0.0), cc = vec4(0.0);
+    if (t < 2) {
+      const bool ge = (t == 0) == g0;   // green sits on the even columns of these rows
+      vec2 rf = ge ? vec2(ref.x, ref[1 + t]) : vec2(ref[1 + t], ref.x);
+      [[dont_unroll]] for (int d = t - 2; d <= t + 2; d += 2) {
+        if (i + d < 0 || i + d >= pc.h) continue;
+        int b = b0 + d * W4;
+        mediump vec4 A = vec4(0.0), B = vec4(0.0);
+        if (okA) A = vec4(res[b]);
+        if (okB) B = vec4(res[b + 1]);
+        mediump vec3 re = EC(A, B), ro = OC(A, B);
+        A = vec4(0.0); B = vec4(0.0);
+        if (okA) A = vec4(y[b]);
+        if (okB) B = vec4(y[b + 1]);
+        mediump vec3 ye = EC(A, B), yo = OC(A, B);
+        // SEEN: res 0 = invalid; clipped sample with the solve above the clip too = no evidence
+        mediump vec3 oe = vec3(SEEN(re)) * (1.0 - vec3(greaterThanEqual(ye, vec3(CLIP1))) * vec3(greaterThanEqual(re, vec3(0.0))));
+        mediump vec3 oo = vec3(SEEN(ro)) * (1.0 - vec3(greaterThanEqual(yo, vec3(CLIP1))) * vec3(greaterThanEqual(ro, vec3(0.0))));
+        mediump vec3 fe = (ye - rf.x) * FSC + re * (FSC / RSC), fo = (yo - rf.y) * FSC + ro * (FSC / RSC);
+        re *= rk * oe; ro *= rk * oo; fe *= oe; fo *= oo;
+        mediump vec4 tb = vec4(vec2(d < 3 ? 1.0 : 0.0), vec2(d > -2 ? 1.0 : 0.0));   // the upper / lower samples' windows
+        mediump vec2 x, z, u, v;
+#define ADD(G, C, X, Z) x = X; z = Z; u = ge ? x : z; v = ge ? z : x; G += tb * u.xyxy; C += tb * v.xyxy;
+        ADD(gn, cn, EV(oe), OD(oo))
+        ADD(g1, c1, EV(fe), OD(fo))
+        ADD(gq, cq, EV(re), OD(ro))
+        fe *= fe; fo *= fo;
+        ADD(g2, c2, EV(fe), OD(fo))
+        vec3 he = re, ho = ro;
+        he *= he; ho *= ho;
+        e += vec4(tb) * (EV(he) + OD(ho)).xyxy;
+        if (means) {
+          A = vec4(0.0); B = vec4(0.0);
+          if (okA) A = vec4(resr[b]);
+          if (okB) B = vec4(resr[b + 1]);
+          re = EC(A, B) * (rk * oe); ro = OC(A, B) * (rk * oo);
+          ADD(ga, cc, EV(re), OD(ro))
+        }
+      }
+    } else { cn = gn; c1 = g1; c2 = g2; cq = gq; cc = ga; }
+    // one colour's part of the tests
+    vec4 n = vec4(cn), nn = max(n, 1.0), s1 = vec4(c1), vc = max(vec4(c2) - s1 * s1 / nn, 0.0) * (1.0 / (FSC * FSC));
+    vec4 pv = pc.noise_a * max(s1 / FSC + n * ref[t < 2 ? 1 + t : 0], 0.0), vs = pv + pc.noise_b * nn + 1e-12, al = nn * max(vc - vs, 0.0), q1 = vec4(cq), q2 = vec4(cc);
+    ct += vc; nv += pv + pc.noise_b * n;
+    mz += q1 * q1 / (vs + cr * cr * al); mr += q2 * q2 / (2.0 * vs + ca * ca * al);
+  }
+  mediump vec4 f = clamp(2.0 - e / (max(nv + pc.contrast2 * max(ct - nv, 0.0), 1e-12) * pc.tau * rs * rs), 0.0, 1.0);
+  f *= f;
+  if (means) {
+    mediump vec4 h = clamp(2.0 - max(mz, mr) / (3e-3 * float(pc.mean_limit_milli) * rs * rs), 0.0, 1.0);
+    f *= h * h;
+  }
+  w0 *= f;
+  wsq[q] = LR4(w0);
+  R[q] = LR4(w0 * (rc * (1.0 / RSC)));
+}

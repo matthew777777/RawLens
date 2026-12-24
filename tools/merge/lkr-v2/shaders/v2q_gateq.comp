@@ -1,0 +1,68 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// v2q_gate.comp's self-check, one thread per 2 x 2 samples (2026-12-17): same maths, the four 5 x 5 windows from 6 rows x 2 vec4 of
+// res and fwd (24 loads instead of 200). Reference frame pc.k0 only. Needs w % 4 == 0, h % 2 == 0.
+layout(push_constant) uniform CheckParams {   // same block in the C++ host: v2_params.h, generated from here (params.cmake)
+  int h;   // tile, sensor px
+  int w;
+  int K;   // frames
+  int k0;   // reference frame
+  int sample_k_milli;   // per sample: Cauchy k x 1000
+  int sample_c_milli;   // per sample: contrast tolerance x 1000
+  int mode;   // MODE_* bits
+  int unused0;
+  float box_c;   // window mean: contrast tolerance
+  float box_k;   // window mean: Cauchy k
+  float noise_a;   // noise variance = noise_a x value + noise_b
+  float noise_b;
+} pc;
+#include "v2q_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 2) readonly buffer EB { LR4 res[]; };
+layout(std430, binding = 3) readonly buffer FB { LR4 fwd[]; };
+layout(std430, binding = 4) buffer MB { float gm[]; };
+void main() {
+  int j = 2 * int(gl_GlobalInvocationID.x), i = 2 * int(gl_GlobalInvocationID.y);
+  if (j >= pc.w || i >= pc.h) return;
+  int W4 = pc.w >> 2, cx = (j - 2) >> 2, o = pc.h * pc.w;
+  bool odd = (j & 2) != 0, okA = cx >= 0, okB = cx + 1 < W4;
+  vec4 n[3], sr[3], sf[3], sf2[3], sv[3];
+  for (int c = 0; c < 3; ++c) { n[c] = vec4(0.0); sr[c] = vec4(0.0); sf[c] = vec4(0.0); sf2[c] = vec4(0.0); sv[c] = vec4(0.0); }
+  int lo = max(-2, -i), hi = min(3, pc.h - 1 - i);
+  [[dont_unroll]] for (int d = lo; d <= hi; ++d) {
+    int b = (pc.k0 * pc.h + i + d) * W4 + cx;
+    vec4 rA = vec4(0.0), fA = vec4(0.0), rB = vec4(0.0), fB = vec4(0.0);
+    if (okA) { rA = vec4(res[b]) / RSC; fA = vec4(fwd[b]); }
+    if (okB) { rB = vec4(res[b + 1]) / RSC; fB = vec4(fwd[b + 1]); }
+    vec4 rm = odd ? vec4(rA.yzw, rB.x) : vec4(rA.w, rB.xyz), fm = odd ? vec4(fA.yzw, fB.x) : vec4(fA.w, fB.xyz);   // columns j - 1 .. j + 2
+    vec2 re = odd ? vec2(rA.x, rB.y) : vec2(rA.z, rB.w), fe = odd ? vec2(fA.x, fB.y) : vec2(fA.z, fB.w);             // j - 2, j + 3
+    vec4 om = vec4(notEqual(rm, vec4(0.0))), vm = max(fm, 0.0);
+    vec2 oe = vec2(notEqual(re, vec2(0.0))), ve = max(fe, 0.0);
+    int ii = i + d + 2 * 4, jj = j + 8;   // + 8: never negative, same CFA phase (period 8 covers 2 x 2, 4 x 4 and 8 x 8 patterns)
+    ivec4 cm = ivec4(dataChannel(ii, jj - 1), dataChannel(ii, jj), dataChannel(ii, jj + 1), dataChannel(ii, jj + 2));
+    ivec2 ce = ivec2(dataChannel(ii, jj - 2), dataChannel(ii, jj + 3));
+    vec4 tb = vec4(vec2(d < 3 ? 1.0 : 0.0), vec2(d > -2 ? 1.0 : 0.0));
+    for (int c = 0; c < 3; ++c) {
+      vec4 a = om * vec4(equal(cm, ivec4(c)));
+      vec2 e = oe * vec2(equal(ce, ivec2(c)));
+      n[c] += tb * (dot(a, vec4(1.0)) + e).xyxy;
+      sr[c] += tb * (dot(rm, a) + re * e).xyxy;
+      sf[c] += tb * (dot(fm, a) + fe * e).xyxy;
+      sf2[c] += tb * (dot(fm * fm, a) + fe * fe * e).xyxy;
+      sv[c] += tb * (dot(vm, a) + ve * e).xyxy;
+    }
+  }
+  vec4 t2 = vec4(0.0);
+  for (int c = 0; c < 3; ++c) {
+    vec4 rn = 1.0 / max(n[c], 1.0), mn = sf[c] * rn, sd = sqrt(max(sf2[c] * rn - mn * mn, 0.0));
+    vec4 t = sr[c] * rn / (gm[o] * sqrt(pc.noise_a * sv[c] + pc.noise_b * n[c]) * rn + gm[o + 1] * sd);
+    t2 = max(t2, mix(vec4(0.0), t * t, greaterThanEqual(n[c], vec4(2.0))));
+  }
+  t2 = sqrt(t2);
+  int q = i * pc.w + j;
+  if ((pc.mode & 262144) == 0) t2 = max(t2, vec4(gm[q], gm[q + 1], gm[q + pc.w], gm[q + pc.w + 1]));   // latched; MODE_FRESH = this round alone
+  gm[q] = t2.x; gm[q + 1] = t2.y; gm[q + pc.w] = t2.z; gm[q + pc.w + 1] = t2.w;
+}

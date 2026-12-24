@@ -111,19 +111,19 @@ Keep the camera steady while frames are being collected. More frames can reduce 
 
 MFSR (SABRE 2.0) means Multi-Frame Super-Resolution and uses kernel-based burst reconstruction. **Learned merge kernels** (KernelNet) is on by default; turn it off for Wronski's kernels. **Zipper artefact correction** and **Rexturation detail at 1×** refine edges and detail; **Green fit at 1×** is on by default; **Green fit at 2×** adds detail at 2× for some extra time. **S.3 artefact rejection** rejects inconsistent high-frequency detail, and **Learned noise model** controls the noise model used by the engine. When memory is low, optional stages are skipped instead of refusing the merge.
 
-### LK-R
+### LK-R Lite v2
 
 LK-R uses Lucas–Kanade alignment and reconstruction. Its viewfinder zoom control cycles **1×, 1.5× and 2×**. The separate resolution button selects sensor-size or 2× reconstruction output and displays the resulting megapixel count. Zoom controls framing; resolution controls output dimensions.
 
-The LK-R section provides:
+The LK-R Lite v2 section provides:
 
 - **Rebuild blown highlights:** rebuilds a clipped colour channel from the ones that still hold detail.
 - **Quad sensor: merge original samples:** on Quad and 4×4 sensors, merges the original samples instead of the phone's remosaic.
 - **Exposure bracketing (HDR):** Auto, On or Off (default Off). Adds short frames to keep bright lights.
 - **Burst around shutter press:** on by default; collects around the shutter press and picks a reference near the middle.
-- **Show expert tuning (LK-R Lab):** advanced settings for later live and offline merges. **Reset LK-R Lab to defaults** removes overrides.
+- **Show LK-R Lite v2 Lab:** advanced settings for later live and offline merges: motion tolerance, fine contrast, noise removal, grain and tiles. **Reset LK-R Lite v2 Lab to defaults** removes overrides.
 
-The app and desktop launcher share the LK-R Lite engine under `tools/merge/lkr-lite`.
+The app and the desktop CLI share the LK-R Lite v2 engine (`tools/merge/lkr-v2`, front end in `tools/merge/lkr-lite`).
 
 ### HDR+
 
@@ -157,7 +157,7 @@ Open **Settings → Noise & detail**.
 
 **RAW denoise** cleans the RAW before demosaicing in JPEG and JPEG XL photos. **Denoiser** picks Classic or Classic v1 (keeps a film grain). Strength is automatic, from the noise measured in each photo. **Remove** picks luma and chroma, luma only (fastest, leaves colour noise in) or chroma only (keeps the grain). The Luma and Chroma sliders scale each part, and Texture sets how much fine grain and detail stays. Merged photos and DNGs are not changed.
 
-LK-R denoise strength and RAW Video DCT have separate controls. Changing photo RAW denoise settings does not enable them.
+LK-R v2 noise removal (in its Lab) and RAW Video DCT have separate controls. Changing photo RAW denoise settings does not enable them.
 
 ## 10. Video recording
 
@@ -248,7 +248,7 @@ Photos normally appear under `DCIM/RawLens`. Burst sidecars use the granted phot
 | Exposure seems held | Check MANUAL, PROGRAM axis locks, ETTR and video record locks. |
 | Preview is black | Wake a sleeping recording preview; otherwise check exposure, light and camera status. |
 | RAW and developed previews look different | Check preview mode, white balance, tone mapper / adaptive exposure and whether ISP preview is active. |
-| Merge ghosts or loses detail | Try less subject motion, fewer frames, or reset LK-R Lab overrides. |
+| Merge ghosts or loses detail | Try less subject motion, fewer frames, or reset LK-R Lite v2 Lab overrides. |
 | Recording drops frames | Reduce resolution/frame rate or processing load, check free space and the destination, and let an overheated device cool. |
 | No audio | Check Video sound, microphone permission and microphone availability. |
 | Missing burst motion files | Restore the photo-folder grant and keep sidecars with the DNGs. |

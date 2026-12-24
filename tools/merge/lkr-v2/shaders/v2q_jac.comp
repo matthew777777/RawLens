@@ -1,0 +1,96 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// Gauss-Newton normal equations of the 6 affine parameters (Lecouat'21 Eq.7), residual r = fwd - y computed here from the same
+// taps (no separate residual pass). J = (sx ux, sx uy, sx, sy ux, sy uy, sy) summed over the sub-samples, weight W.
+// Per workgroup 27 sums (21 of J^T W J upper triangle, 6 of J^T W r): part[(k * groups + wg) * 27 + m], added on the host in double.
+// Each lane takes JPL rows of its column before one reduction.
+layout(push_constant) uniform JacParams {   // same block in the C++ host: v2_params.h, generated from here (params.cmake)
+  int h;   // tile, sensor px
+  int w;
+  int K;   // frames
+  int unused0;
+  int unused1;
+  int unused2;
+  int mode;   // MODE_* bits
+  int groups;   // workgroups per frame
+  float unused3;
+  float unused4;
+  float unused5;
+  float unused6;
+} pc;
+#include "v2q_common.glsl"
+layout(local_size_x = 16, local_size_y = 16) in;
+#ifdef TEXZ
+layout(binding = 2) uniform highp sampler2D zt;
+#define ZTEX zt
+#else
+layout(std430, binding = 2) readonly buffer ZB { vec4 z[]; };
+#endif
+layout(std430, binding = 3) readonly buffer YB { LR1 y[]; };
+layout(std430, binding = 4) readonly buffer WB { LR1 wsq[]; };
+layout(std430, binding = 5) writeonly buffer PO { float part[]; };
+shared float sh[27][64];   // up to 64 subgroups (subgroup size >= 4)
+#ifndef JPL
+#define JPL 32
+#endif
+#include "v2q_fwd.glsl"
+#ifndef TEXZ
+#include "v2q_tapgrad.glsl"
+#endif
+void main() {
+  int j = int(gl_GlobalInvocationID.x), k = int(gl_GlobalInvocationID.z);
+  int i0 = int(gl_WorkGroupID.y) * 16 * JPL + int(gl_LocalInvocationID.y);
+  float v[27];
+  [[unroll]] for (int q = 0; q < 27; ++q) v[q] = 0.0;
+  float gk = gainOf(k);
+  for (int rep = 0; rep < JPL; ++rep) {
+    int i = i0 + 16 * rep;
+    if (j >= pc.w || i >= pc.h) continue;
+    Cell cl = cellLoad(k, cellId(vec2(j, i) + 0.5));
+#ifdef TEXZ   // 2x: value and slope of the sample's mean at its centre (the four parts' own places, +-1/4 sensor px, make no difference).
+    // One lane per 4 x 2 samples (6 loads per 8 samples instead of 32) was tried: slower on Mali-G615, it spills.
+    ivec2 p; vec2 fr;
+    if (!meanAt(warp(cl, vec2(j, i) + 0.5), p, fr)) continue;
+    vec3 vm = bilGrad(tapsAt(dataChannel(i, j), p), fr);
+    vec2 uc = vec2(j, i) + 0.5;
+    float J[6] = float[6](vm.y * uc.x, vm.y * uc.y, vm.y, vm.z * uc.x, vm.z * uc.y, vm.z), f = vm.x, g = gk, gs = gk * float(S);
+#else
+    vec3 vg[S * S];
+    if (!tapGrad(cl, i, j, vg)) continue;
+    float J[6] = float[6](0.0, 0.0, 0.0, 0.0, 0.0, 0.0), f = 0.0;
+    [[unroll]] for (int o = 0; o < S * S; ++o) {
+      vec2 u = subPos(i, j, o % S, o / S);
+      float sx = vg[o].y, sy = vg[o].z;
+      J[0] += sx * u.x; J[1] += sx * u.y; J[2] += sx;
+      J[3] += sy * u.x; J[4] += sy * u.y; J[5] += sy;
+      f += vg[o].x;
+    }
+    float g = gk / float(S * S), gs = g * float(S);
+#endif
+    [[unroll]] for (int m = 0; m < 6; ++m) J[m] *= gs;
+    float r = g * f - float(y[(k * pc.h + i) * pc.w + j]), wt = float(wsq[lrIdx(k, i, j)]);
+    int m = 0;
+    [[unroll]] for (int a = 0; a < 6; ++a) {
+      float wj = wt * J[a];
+      [[unroll]] for (int b = a; b < 6; ++b) v[m++] += wj * J[b];
+      v[21 + a] += wj * r;
+    }
+  }
+  uint sg = gl_SubgroupID, nsg = gl_NumSubgroups;
+  [[unroll]] for (int q = 0; q < 27; ++q) {
+    float s = subgroupAdd(v[q]);
+    if (subgroupElect()) sh[q][sg] = s;
+  }
+  barrier();
+  uint lid = gl_LocalInvocationIndex;
+  if (lid < 27u) {
+    float s = 0.0;
+    for (uint t = 0u; t < nsg; ++t) s += sh[lid][t];
+    int wg = int(gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x);
+    part[(k * pc.groups + wg) * 27 + int(lid)] = s;
+  }
+}

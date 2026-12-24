@@ -1,0 +1,40 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// Quad-packed image -> a linear R32F texture for textureGather in v2q_fwd.glsl, the colours one below the other (same 32-bit values), written
+// as the buffer it shares its memory with (Gpu::linearTexture): 4 texels per store. One thread per 4 x 2 pixels.
+// 2x (2026-12-24): the texel is the mean of the 2 x 2 pixels from it to the right and down. An LR sample is the mean of four bilinear reads
+// +-1/2 px round its centre, which is one bilinear read of these means: 1 gather per sample instead of 4 loads. The last row and column
+// are never read.
+layout(push_constant) uniform ToImageParams {   // same block in the C++ host: v2_params.h, generated from here (params.cmake)
+  int h;   // tile, sensor px
+  int w;
+  int K;   // frames
+  int mode;   // MODE_* bits
+  int pitch;   // vec4 per row of the texture
+} pc;
+#include "v2q_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 2) readonly buffer ZB { vec4 z[]; };
+layout(std430, binding = 3) writeonly buffer TB { vec4 tex[]; };
+void main() {
+  ivec2 p = ivec2(4, 2) * ivec2(gl_GlobalInvocationID.xy);
+  if (p.x >= WW || p.y >= HH) return;
+  int W2 = WW >> 1, n = (p.y >> 1) * W2 + (p.x >> 1), P = W2 * (HH >> 1), o = p.y * pc.pitch + (p.x >> 2);
+#if S == 2
+  int r = p.x + 4 < WW ? 2 : 1, dn = p.y + 2 < HH ? W2 : 0;
+#endif
+  [[unroll]] for (int c = 0; c < 3; ++c, n += P, o += HH * pc.pitch) {
+    vec4 a = z[n], b = z[n + 1], up = vec4(a.xy, b.xy), lo = vec4(a.zw, b.zw);
+#if S == 2
+    vec2 e = z[n + r].xz;
+    up += vec4(a.y, b.xy, e.x); lo += vec4(a.w, b.zw, e.y);   // sums of two along x
+    a = z[n + dn]; b = z[n + dn + 1];
+    up = 0.25 * (up + lo);
+    lo = 0.25 * (lo + vec4(a.xy, b.xy) + vec4(a.y, b.xy, z[n + dn + r].x));
+#endif
+    tex[o] = up; tex[o + pc.pitch] = lo;
+  }
+}

@@ -1,0 +1,54 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// Once per tile, after the last weights (2026-12-22, 2x): where few frames are left, the raw-Nyquist part of z comes from the reference's
+// demosaic. One Bayer frame samples each colour at half the raw rate: a pattern that flips every raw pixel (checker, vertical or
+// horizontal comb) looks flat to it, so whatever the thrown-out frames left there stays for good (checker on moving water). Everything
+// else in z is kept, so fine print whose frames only missed the last strict limit keeps its shape.
+// Per output quad (= one raw pixel) e = mean(z - xref); its three Nyquist parts from a 3 x 3 window [1 2 1] with flipping signs.
+// Parameters: RestartParams below.
+layout(push_constant) uniform RestartParams {   // same block in the C++ host: v2_params.h, generated from here (params.cmake)
+  int h;   // tile, sensor px
+  int w;
+  int K;   // frames
+  int parts;   // 1 checker, 2 combs too
+  int unused0;
+  int unused1;
+  int mode;   // MODE_* bits
+  int unused2;
+  float level;   // noise_a x level of the data weights + noise_b
+  float frames_end;   // frames left at which it ends
+  float noise_a;   // noise variance = noise_a x value + noise_b
+  float noise_b;
+} pc;
+#include "v2q_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 2) readonly buffer ZB { vec4 z[]; };
+layout(std430, binding = 3) readonly buffer XB { vec4 x[]; };
+layout(std430, binding = 4) readonly buffer DB { HR4 d[]; };
+layout(std430, binding = 5) readonly buffer D1B { HR4 d1[]; };
+layout(std430, binding = 6) writeonly buffer OB { vec4 o[]; };
+void main() {
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy), n = ivec2(WW >> 1, HH >> 1);
+  if (p.x >= n.x || p.y >= n.y) return;
+  int P = n.x * n.y, i = p.y * n.x + p.x;
+  vec4 y0 = 0.25 * x[i] + 0.5 * x[P + i] + 0.25 * x[2 * P + i], vr = (pc.noise_a * max(y0, 0.0) + pc.noise_b) / pc.level;
+  vec4 k3 = min(vec4(d[P + i]) / max(vec4(d1[P + i]), vec4(1e-6)), min(vec4(d[i]) / max(vec4(d1[i]), vec4(1e-6)), vec4(d[2 * P + i]) / max(vec4(d1[2 * P + i]), vec4(1e-6))));
+  vec4 rj = clamp((pc.frames_end - float(pc.K) * k3 * vr) / (pc.frames_end - 1.0), 0.0, 1.0);
+  float w = max(max(rj.x, rj.y), max(rj.z, rj.w));
+  [[unroll]] for (int c = 0; c < 3; ++c) {
+    float e = 0.0;
+    if (w > 0.0) {
+      [[dont_unroll]] for (int b = -1; b <= 1; ++b)
+        [[dont_unroll]] for (int a = -1; a <= 1; ++a) {
+          ivec2 q = clamp(p + ivec2(a, b), ivec2(0), n - 1);
+          int j = c * P + q.y * n.x + q.x;
+          float m = dot(z[j] - x[j], vec4(0.25)), wx = a == 0 ? 0.5 : 0.25, wy = b == 0 ? 0.5 : 0.25, sx = a == 0 ? 1.0 : -1.0, sy = b == 0 ? 1.0 : -1.0;
+          e += m * wx * wy * (sx * sy + (pc.parts > 1 ? sx + sy : 0.0));
+        }
+    }
+    o[c * P + i] = z[c * P + i] - rj * e;
+  }
+}

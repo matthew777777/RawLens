@@ -1,0 +1,21 @@
+LK-R v2: super-resolution from bursts of RAW photos (Vulkan and Python)
+Copyright 2026 RawLens contributors
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Copied from the RawLens camera app: its LK-R v2 merge, the Apache-2.0 parts of LK-R Lite that load, align and blend for it, and its DNG
+reader and writer.
+
+Method: Lecouat, Ponce, Mairal, "Lucas-Kanade Reloaded: End-to-End Super-Resolution from Raw Image Bursts" (ICCV 2021), and Lecouat,
+Eboli, Ponce, Mairal, "High Dynamic Range and Super-Resolution from Raw Image Bursts" (SIGGRAPH 2022). Independent implementation; none
+of the authors' code is used.
+
+Third-party code
+- vulkan/deps/tinydng: TinyDNG and miniz, MIT licence (licence files in that folder).
+- vulkan/srp/shaders/align.comp: block alignment after "Handheld Multi-Frame Super-Resolution" by Jamy Lafenetre, MIT licence
+  (notice in the file).
+- vulkan/lite/lkrl_capture_gate.h: from RawLUX (github.com/koboltzz/RawLUX), Apache-2.0.
+
+Trained files (models/)
+- lkr_v2.hgf.bin, lkr_v2_1x.hgf.bin (the same file twice): the demosaic network of the start image, trained on Open Images photos
+  (listed as CC BY 2.0).
+- lkr_v2.txt, lkr_v2_1x.txt: step sizes for exposure brackets, trained on Open Images photos as well.

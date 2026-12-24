@@ -1,0 +1,141 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// v2q_gatherv.comp with one thread per 4 x 2 output pixels and no per-sample loop (2026-12-22, Bayer only). Measured on Mali-G615: that
+// pass spends 80 % of its time in per-sample arithmetic and colour branches, not in loads. Here the four samples of an LR quad (one load
+// of v2q_pos.comp QUADPOS = the quad's centre in HR px + its Jacobian, one of R) go through as one vector: their four sub-samples' tents
+// add up to one trapezoid per axis (exact without rotation / stretch: sub-samples sit +-1/2 HR px off), sums are kept per sample position
+// and turned into colours once at the end. DUAL: U^T R and U^T R2 from the same weights.
+// TALL (2026-12-24, one plane): 4 x 4 pixels per thread, so one motion search and nearly the same samples serve twice the pixels: ~40 %
+// fewer loads. With two planes the sums no longer fit the registers.
+layout(push_constant) uniform GatherParams {   // same block in the C++ host: v2_params.h, generated from here (params.cmake)
+  int h;   // tile, sensor px
+  int w;
+  int K;   // frames
+  int unused0;
+  int unused1;
+  int unused2;
+  int mode;   // MODE_* bits
+  int unused3;
+  float unused4;
+  float unused5;
+  float eta;   // step size (ZUPD)
+  float mu;   // pull to x (ZUPD)
+} pc;
+#include "v2q_common.glsl"
+#define MARG 0.1
+#define EMAX 2.5
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 2) readonly buffer RB { LR4 R[]; };
+layout(std430, binding = 3) writeonly buffer GO { HR4 gout[]; };
+#ifdef DUAL
+layout(std430, binding = 4) readonly buffer RB2 { LR4 R2[]; };
+layout(std430, binding = 5) writeonly buffer GO2 { HR4 gout2[]; };
+#endif
+layout(std430, binding = 6) readonly buffer LB_ { uint land[]; };   // Graph::buildLanding
+layout(std430, binding = 7) readonly buffer PB { uvec4 posq[]; };
+vec2 unwarpStep(Cell c, vec2 u, vec2 r) {
+  vec2 v = u - c.org, e = r - (c.c0 + c.cx * v.x + c.cy * v.y + c.cxy * (v.x * v.y));
+  vec2 jx = c.cx + c.cxy * v.y, jy = c.cy + c.cxy * v.x;
+  return u + vec2(jy.y * e.x - jy.x * e.y, jx.x * e.y - jx.y * e.x) / (jx.x * jy.y - jy.x * jx.y);
+}
+void main() {
+#ifdef TALL
+#define ROWS 4
+#else
+#define ROWS 2
+#endif
+  int X0 = 4 * int(gl_GlobalInvocationID.x), Y0 = ROWS * int(gl_GlobalInvocationID.y);
+  if (X0 >= WW || Y0 >= HH) return;
+  // [output pixel], components = sample position in the LR quad
+  mediump vec4 a0 = vec4(0.0), a1 = a0, a2 = a0, a3 = a0, b0 = a0, b1 = a0, b2 = a0, b3 = a0;
+#if defined(DUAL) || defined(TALL)   // the second plane, or rows 2 and 3
+  mediump vec4 c0 = a0, c1 = a0, c2 = a0, c3 = a0, d0 = a0, d1 = a0, d2 = a0, d3 = a0;
+#endif
+  const vec2 ctr = vec2(X0 + 2, Y0 + ROWS / 2), rstar = ctr / float(S);
+  ivec2 idr = cellId(rstar);
+  ivec2 cn = cellN();
+  int lb = cn.x * cn.y * 4, hb = (Y0 >> 3) * cn.x * 2 + (X0 >> 3);   // 8 x 8 output blocks
+  [[dont_unroll]] for (int k = 0; k < pc.K; ++k) {
+    uint head = land[k * lb + hb];
+    int nc = int(head >> 1) & 127, nit = (head & 1u) == 0u ? 1 : nc;
+    [[dont_unroll]] for (int t = 0; t < nit; ++t) {
+      ivec2 id, cmin = ivec2(0), cmax = ivec2(WW, HH) - 1;
+      Cell cl;
+      vec2 u;
+      if ((head & 1u) == 0u) {
+        id = idr; cl = cellLoad(k, id);
+        u = unwarpStep(cl, rstar, rstar);
+        ivec2 id1 = cellId(u);
+        if (id1 != id) { id = id1; cl = cellLoad(k, id); }
+        u = unwarpStep(cl, u, rstar);
+      } else {   // one listed cell: solve inside it, only its own samples
+        int ci = int(land[pc.K * lb + int(head >> 8) + t]);
+        id = ivec2(ci % cn.x, ci / cn.x); cl = cellLoad(k, id);
+        u = unwarpStep(cl, cl.org, rstar);
+        u = unwarpStep(cl, clamp(u, cl.org - 5.0, cl.org + 5.0), rstar);
+        cmin = id * 2 * CELL; cmax = cmin + 2 * CELL - 1;
+      }
+      vec2 gc = u * float(S), w2 = (head & 1u) == 0u ? u : clamp(u, cl.org - 4.0, cl.org + 4.0);
+      vec2 jcx = cl.cx + cl.cxy * (w2.y - cl.org.y), jcy = cl.cy + cl.cxy * (w2.x - cl.org.x), ax = abs(jcx), ay = abs(jcy);
+      float det = jcx.x * jcy.y - jcy.x * jcx.y;
+      vec2 e = min(vec2(2.5 * ay.y + (0.5 + 0.5 * float(ROWS)) * ay.x, (0.5 + 0.5 * float(ROWS)) * ax.x + 2.5 * ax.y) / max(det, 0.25), vec2(EMAX + 1.0, EMAX + 0.5 * float(ROWS - 2))) + MARG;
+      if ((head & 1u) != 0u && (det < 0.5 || any(greaterThan(abs(cl.cxy), vec2(0.02))))) e = vec2(64.0);   // folded: all of the cell
+      ivec2 lo = max(ivec2(ceil(clamp(gc - 0.5 - e, -1e4, 1e4))), cmin), hi = min(ivec2(floor(clamp(gc - 0.5 + e, -1e4, 1e4))), cmax);
+      if (hi.x < lo.x || hi.y < lo.y) continue;
+      ivec2 q0 = lo >> 2, q1 = hi >> 2;   // LR quads (S = 2)
+      [[dont_unroll]] for (int qi = q0.y; qi <= q1.y; ++qi)
+        [[dont_unroll]] for (int qj = q0.x; qj <= q1.x; ++qj) {
+          int qd = lrQuad(k, 2 * qi, 2 * qj);
+          uvec4 pp = posq[qd];
+          mediump vec4 rq = vec4(R[qd]);
+#ifdef DUAL
+          mediump vec4 rq2 = vec4(R2[qd]);
+#endif
+          mediump vec2 d = uintBitsToFloat(pp.xy) - ctr, jx = unpackHalf2x16(pp.z), jy = unpackHalf2x16(pp.w);
+          mediump vec2 sp = jx + jy, sm = jx - jy;
+          mediump vec4 cx = d.x + vec4(-sp.x, sm.x, -sm.x, sp.x), cy = d.y + vec4(-sp.y, sm.y, -sm.y, sp.y);
+#ifdef TALL
+          mediump vec4 y0 = clamp(1.5 - abs(cy + 1.5), 0.0, 1.0), y1 = clamp(1.5 - abs(cy + 0.5), 0.0, 1.0);
+          mediump vec4 y2 = clamp(1.5 - abs(cy - 0.5), 0.0, 1.0), y3 = clamp(1.5 - abs(cy - 1.5), 0.0, 1.0);
+#else
+          mediump vec4 y0 = clamp(1.5 - abs(cy + 0.5), 0.0, 1.0), y1 = clamp(1.5 - abs(cy - 0.5), 0.0, 1.0);
+#endif
+          mediump vec4 x0 = clamp(1.5 - abs(cx + 1.5), 0.0, 1.0), x1 = clamp(1.5 - abs(cx + 0.5), 0.0, 1.0);
+          mediump vec4 x2 = clamp(1.5 - abs(cx - 0.5), 0.0, 1.0), x3 = clamp(1.5 - abs(cx - 1.5), 0.0, 1.0);
+          mediump vec4 r0 = rq * y0, r1 = rq * y1;
+          a0 += r0 * x0; a1 += r0 * x1; a2 += r1 * x0; a3 += r1 * x1;
+          b0 += r0 * x2; b1 += r0 * x3; b2 += r1 * x2; b3 += r1 * x3;
+#if defined(DUAL) || defined(TALL)
+#ifdef TALL
+          r0 = rq * y2; r1 = rq * y3;
+#else
+          r0 = rq2 * y0; r1 = rq2 * y1;
+#endif
+          c0 += r0 * x0; c1 += r0 * x1; c2 += r1 * x0; c3 += r1 * x1;
+          d0 += r0 * x2; d1 += r0 * x3; d2 += r1 * x2; d3 += r1 * x3;
+#endif
+        }
+    }
+  }
+  const float sc = 1.0 / float(S * S);
+  int n = hrQuad(0, Y0, X0), P = (HH >> 1) * (WW >> 1);
+  const ivec4 ch = ivec4(dataChannel(0, 0), dataChannel(0, 1), dataChannel(1, 0), dataChannel(1, 1));   // Bayer: known when the pipeline is built
+  [[unroll]] for (int c = 0; c < 3; ++c) {
+    vec4 s = sc * vec4(equal(ch, ivec4(c)));
+    gout[n + c * P] = HR4(vec4(dot(vec4(a0), s), dot(vec4(a1), s), dot(vec4(a2), s), dot(vec4(a3), s)));
+    gout[n + 1 + c * P] = HR4(vec4(dot(vec4(b0), s), dot(vec4(b1), s), dot(vec4(b2), s), dot(vec4(b3), s)));
+#ifdef TALL
+#define gout2 gout
+#define SECOND (WW >> 1)   // the next row of quads
+#else
+#define SECOND 0
+#endif
+#if defined(DUAL) || defined(TALL)
+    gout2[SECOND + n + c * P] = HR4(vec4(dot(vec4(c0), s), dot(vec4(c1), s), dot(vec4(c2), s), dot(vec4(c3), s)));
+    gout2[SECOND + n + 1 + c * P] = HR4(vec4(dot(vec4(d0), s), dot(vec4(d1), s), dot(vec4(d2), s), dot(vec4(d3), s)));
+#endif
+  }
+}

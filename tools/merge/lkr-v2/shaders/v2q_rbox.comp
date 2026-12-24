@@ -1,0 +1,147 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// Local-mean rejection (research, 2026-12-16; Wronski et al. 2019 robustness idea on the residual): after v2q_data VAR 1
+// (MODE_RES), every non-reference sample's weight is multiplied by a Cauchy factor of the MEAN residual over its
+// (2 RB + 1)^2 LR neighbourhood (valid samples of the same frame), against the noise of that mean. Aliasing on a static
+// texture is a sign-alternating residual and averages out (frame kept, super-resolution kept); a mover leaves a residual of
+// one sign over the patch (frame rejected). Moire is low frequency and does not average out, so the tolerance also grows
+// with the patch's own contrast (Wronski's local std term): t = mean r / (k sd(mean noise) + c sd(fwd)); a mover's
+// residual is about its full contrast, model error / aliasing a fraction of it. k = box_k, c = box_c,
+// k0 = reference frame (kept as is). sample_k_milli > 0 (research): also the per-sample Cauchy here, with the same contrast
+// tolerance, t_s = r / (ks sqrt(var) + cs sd), ks = sample_k_milli / 1000, cs = sample_c_milli / 1000 (the model's robust_k then 0 in v2q_data).
+layout(push_constant) uniform CheckParams {   // same block in the C++ host: v2_params.h, generated from here (params.cmake)
+  int h;   // tile, sensor px
+  int w;
+  int K;   // frames
+  int k0;   // reference frame
+  int sample_k_milli;   // per sample: Cauchy k x 1000
+  int sample_c_milli;   // per sample: contrast tolerance x 1000
+  int mode;   // MODE_* bits
+  int unused0;
+  float box_c;   // window mean: contrast tolerance
+  float box_k;   // window mean: Cauchy k
+  float noise_a;   // noise variance = noise_a x value + noise_b
+  float noise_b;
+} pc;
+#include "v2q_common.glsl"
+#define RB 2
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(std430, binding = 2) readonly buffer EB { float res[]; };
+layout(std430, binding = 3) readonly buffer FB { float fwd[]; };
+layout(std430, binding = 4) buffer WB { float wsq[]; };
+layout(std430, binding = 5) buffer GO { float Gw[]; };
+// Reference self-check (MODE_ANCHOR): resr = residual against the reference-only image, gm = v2q_gate.comp's failed areas
+layout(std430, binding = 6) readonly buffer RR { float resr[]; };
+layout(std430, binding = 7) readonly buffer MB { float gm[]; };
+layout(std430, binding = 8) readonly buffer NB { float wn[]; };   // MODE_WNET: Lite's learned weight per sample
+layout(std430, binding = 9) buffer FFB { float ff[]; };   // MODE_SPREAD: this pass's factor per sample
+#define MODE_SPREAD 8192
+// MODE_TEMP (2026-12-17, needs MODE_ANCHOR's resr): Lite's temporal test (lkr/weight_th / weight_t / weight_tdet, same constants:
+// k = temporal_k 3, tau = temporal_tau 0.6, detail = temporal_detail 4) on the residual against the reference-only image: the 5 x 5
+// MEAN and ENERGY. A mean alone misses moved fine structure (moving grass: residuals of both signs cancel). The energy test tolerates
+// the start image's interpolation error through the smaller same-colour Laplacian energy of the frame and of its prediction.
+#define MODE_TEMP 16384
+// MODE_LATCH (2026-12-17): the factor can only fall during a tile's solve, f = min(f, ff) (ff = the last pass's factor): the prior and
+// the spread step smooth moved grass toward the other frames, and the next weight pass let those frames back in (154921).
+#define MODE_LATCH 32768
+const float TK = 3.0, TTAU = 0.6, TDET = 4.0;
+float yObs(int m) { return fwd[m] - res[m]; }   // res = fwd - y
+float lapDet(int k, int ii, int jj) {   // 0.5 min(|lap y|^2, |lap (y + r_ref)|^2), same colour (+-2)
+  int row = (k * pc.h + ii) * pc.w, t = row + jj;
+  int cl = row + max(jj - 2, 0), cr = row + min(jj + 2, pc.w - 1);
+  int cu = (k * pc.h + max(ii - 2, 0)) * pc.w + jj, cd = (k * pc.h + min(ii + 2, pc.h - 1)) * pc.w + jj;
+  float lh = yObs(t) - 0.5 * (yObs(cl) + yObs(cr)), lv = yObs(t) - 0.5 * (yObs(cu) + yObs(cd));
+  float rh = resr[t] - 0.5 * (resr[cl] + resr[cr]), rv = resr[t] - 0.5 * (resr[cu] + resr[cd]);
+  return 0.5 * min(lh * lh + lv * lv, (lh + rh) * (lh + rh) + (lv + rv) * (lv + rv));
+}
+#define MODE_ANCHOR 2048
+#define MODE_WNET 4096
+float gateAt(int k, int i, int j) {   // the strongest failure around this sample's place in the reference frame
+  ivec2 u = ivec2(floor(warp(cellLoad(k, cellId(vec2(j, i) + 0.5)), vec2(j, i) + 0.5) / float(S)));
+  float g = 0.0, gs = 0.0;
+  for (int dy = -2; dy <= 2; dy += 2)
+    for (int dx = -2; dx <= 2; dx += 2) {
+      ivec2 p = clamp(u + ivec2(dx, dy), ivec2(0), ivec2(pc.w, pc.h) - 1);
+      g = max(g, gm[p.y * pc.w + p.x]); gs += gm[p.y * pc.w + p.x];
+    }
+  // MODE_GAVG: a lone alarm (aliased gravel) counts less than a connected area (a mover): between the mean and the strongest
+  if ((pc.mode & 65536) != 0) g = mix(gs / 9.0, g, float((pc.mode >> 17) & 3) * 0.25);
+  int o = pc.h * pc.w;
+  return smoothstep(gm[o + 2], gm[o + 3], g);
+}
+void main() {
+  int j = int(gl_GlobalInvocationID.x), i = int(gl_GlobalInvocationID.y), k = int(gl_GlobalInvocationID.z);
+  if (j >= pc.w || i >= pc.h) return;
+  if (k == pc.k0) {   // the reference gains weight where the merge failed its self-check (gm[..5] = boost, 1 = off)
+    int o = pc.h * pc.w;
+    if ((pc.mode & MODE_ANCHOR) != 0 && gm[o + 5] > 1.0) {
+      float b = mix(1.0, gm[o + 5], smoothstep(gm[o + 2], gm[o + 3], gm[i * pc.w + j]));
+      wsq[lrIdx(k, i, j)] *= b;
+      if ((pc.mode & MODE_GAIN) != 0) Gw[lrIdx(k, i, j)] *= b;
+    }
+    return;
+  }
+  int q = lrIdx(k, i, j);
+  float w0 = wsq[q];
+  if (w0 <= 0.0) return;
+  float sr = 0.0, sv = 0.0, n = 0.0, sf = 0.0, sf2 = 0.0, sa = 0.0;
+  bool anchor = (pc.mode & MODE_ANCHOR) != 0;
+  bool temp = anchor && (pc.mode & MODE_TEMP) != 0;
+  float ty = 0.0, tr2 = 0.0, tdt = 0.0;
+  for (int di = -RB; di <= RB; ++di) {
+    int ii = i + di;
+    if (ii < 0 || ii >= pc.h) continue;
+    for (int dj = -RB; dj <= RB; ++dj) {
+      int jj = j + dj;
+      if (jj < 0 || jj >= pc.w) continue;
+      int m = (k * pc.h + ii) * pc.w + jj;
+      float r = res[m];
+      if (r == 0.0) continue;   // invalid samples carry res 0
+      float v = fwd[m];
+      sr += r; sv += pc.noise_a * max(v, 0.0) + pc.noise_b; sf += v; sf2 += v * v; n += 1.0;
+      if (anchor) sa += resr[m];
+      if (temp) { float q = resr[m]; ty += pc.noise_a * max(yObs(m), 0.0) + pc.noise_b; tr2 += q * q; tdt += lapDet(k, ii, jj); }
+    }
+  }
+  if (n < 1.0) return;
+  float sd = sqrt(max(sf2 / n - (sf / n) * (sf / n) - sv / n, 0.0));   // contrast above the noise
+  float t = (sr / n) / (pc.box_k * sqrt(sv / (n * n)) + pc.box_c * sd);
+  float f = 1.0 / (1.0 + t * t);
+  if ((pc.mode & MODE_WNET) != 0) {   // learned weight instead of the per-sample Cauchy, with wnet_floor.comp's floor (0.15)
+    int m0 = (k * pc.h + i) * pc.w + j;
+    float z0 = max(fwd[m0], 0.0), sg = sqrt(max(pc.noise_a * z0 + pc.noise_b, 1e-12));
+    float fl = 0.15 * clamp(2.0 * max(abs(res[m0]) - 3.0 * sg, 0.0) / max(z0, sg) - 1.0, 0.0, 1.0);
+    f *= max(wn[m0] - fl, 0.0) / (1.0 - fl);
+  } else if (pc.sample_k_milli > 0) {
+    int m0 = (k * pc.h + i) * pc.w + j;
+    float v0 = fwd[m0], ts = res[m0] / (float(pc.sample_k_milli) * 1e-3 * sqrt(pc.noise_a * max(v0, 0.0) + pc.noise_b) + float(pc.sample_c_milli) * 1e-3 * sd);
+    f /= 1.0 + ts * ts;
+  }
+  if (anchor) {
+    float g = gateAt(k, i, j);
+    if (g > 0.0) {   // here the frame must agree with the reference itself; squared Cauchy: many small weights add up to a ghost
+      int m0 = (k * pc.h + i) * pc.w + j, o = pc.h * pc.w;
+      float cr = gm[o + 4], vn = 2.0 * (pc.noise_a * max(fwd[m0], 0.0) + pc.noise_b);   // both images carry noise
+      float tm = (sa / n) / (2.0 * sqrt(2.0 * sv / (n * n)) + cr * sd), tp = resr[m0] / (2.0 * sqrt(vn) + cr * sd);
+      float fr = 1.0 / (1.0 + tm * tm + tp * tp);
+      f *= mix(1.0, fr * fr, g);
+    }
+  }
+  if (temp) {   // weight_t.comp windowWeight
+    int m0 = (k * pc.h + i) * pc.w + j;
+    int jl = (k * pc.h + i) * pc.w + clamp(j - 2, 0, pc.w - 1), jr = (k * pc.h + i) * pc.w + clamp(j + 2, 0, pc.w - 1);
+    int iu = (k * pc.h + clamp(i - 2, 0, pc.h - 1)) * pc.w + j, id = (k * pc.h + clamp(i + 2, 0, pc.h - 1)) * pc.w + j;
+    float gx = (yObs(jr) - yObs(jl)) * 0.25, gy = (yObs(id) - yObs(iu)) * 0.25, g2 = gx * gx + gy * gy;
+    float mm = sa / n, var = max(2.0 * ty / (n * n) + TTAU * TTAU * g2, 1e-12), k2 = TK * TK;
+    float wm = 1.0 / (1.0 + max(mm * mm / var - k2, 0.0) / k2);
+    float ev = max(2.0 * ty / n + TTAU * TTAU * g2 + TDET * tdt / n, 1e-12);
+    float sup = clamp(2.0 - (tr2 / n / ev) / (1.0 + TK * sqrt(2.0 / n)), 0.0, 1.0);
+    f *= min(wm, sup * sup);
+  }
+  if ((pc.mode & MODE_LATCH) != 0) f = min(f, ff[q]);
+  wsq[q] = w0 * f;
+  if ((pc.mode & (MODE_SPREAD | MODE_LATCH)) != 0) ff[q] = f;
+  if ((pc.mode & MODE_GAIN) != 0) Gw[q] *= f;
+}

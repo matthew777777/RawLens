@@ -1,0 +1,70 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// Atomic-free adjoint, one thread per 2 x 2 HR block (X0..X0+1, Y0..Y0+1): candidates whose 2 x 2 taps
+// can touch the block, i.e. q in [X0 - 0.5, X0 + 2.5), share their warp / R load between 4 pixels
+// (v2_adj_gather does one pixel per thread). Same exact-transpose rule as v2_adj_gather.
+#include "v2_common.glsl"
+#ifndef MARG
+#define MARG 0.1
+#endif
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 3) readonly buffer RB { float R[]; };
+#ifdef ZUPD
+// Fused z-step (lite_model Z token): z <- z - eta (g + mu (z - x)) / (D + mu), push p1 = eta, p2 = mu.
+layout(std430, binding = 4) buffer ZO { float zz[]; };
+layout(std430, binding = 5) readonly buffer XB { float xx[]; };
+layout(std430, binding = 6) readonly buffer DB { float dd[]; };
+void put(int o, float g) { zz[o] -= pc.p1 * (g + pc.p2 * (zz[o] - xx[o])) / (dd[o] + pc.p2); }
+#else
+layout(std430, binding = 4) writeonly buffer GO { float gout[]; };
+void put(int o, float g) { gout[o] = g; }
+#endif
+void main() {
+  int X0 = 2 * int(gl_GlobalInvocationID.x), Y0 = 2 * int(gl_GlobalInvocationID.y);
+  if (X0 >= WW || Y0 >= HH) return;
+  vec3 a00 = vec3(0.0), a01 = vec3(0.0), a10 = vec3(0.0), a11 = vec3(0.0);
+  vec2 rstar = vec2(X0 + 1, Y0 + 1) / float(S);
+  for (int k = 0; k < pc.K; ++k) {
+    Geo geo = geoLoad(k);
+    mat2 Ai = inverse(mat2(geo.r0.x, geo.r1.x, geo.r0.y, geo.r1.y));
+    vec2 u = Ai * (rstar - geo.t);
+    if ((pc.mode & MODE_FIELD) != 0) u = Ai * (rstar - geo.t - blockOffset(geo, u));
+    vec2 gc = u * float(S);
+    ivec2 lo = max(ivec2(ceil(gc - 2.0 - MARG)), ivec2(0));
+    ivec2 hi = min(ivec2(floor(gc + 1.0 + MARG)), ivec2(S * pc.w - 1, S * pc.h - 1));
+    for (int gy = lo.y; gy <= hi.y; ++gy) {
+      int i = gy / S, oy = gy - i * S;
+      for (int gx = lo.x; gx <= hi.x; ++gx) {
+        int j = gx / S, ox = gx - j * S;
+        float r = R[(k * pc.h + i) * pc.w + j];
+        if (r == 0.0) continue;
+        ivec2 x0; vec2 f;
+        taps(warpQ(geo, subPos(i, j, ox, oy)), x0, f);
+        x0 = clamp(x0, ivec2(0), ivec2(WW - 2, HH - 2));
+        ivec2 d = x0 - ivec2(X0, Y0);                 // tap block origin relative to ours: -1, 0 or 1
+        if (d.x < -1 || d.x > 1 || d.y < -1 || d.y > 1) continue;
+        // weights of our columns X0, X0+1 and rows Y0, Y0+1
+        float wx0 = d.x == 0 ? 1.0 - f.x : (d.x == -1 ? f.x : 0.0);
+        float wx1 = d.x == 0 ? f.x : (d.x == 1 ? 1.0 - f.x : 0.0);
+        float wy0 = d.y == 0 ? 1.0 - f.y : (d.y == -1 ? f.y : 0.0);
+        float wy1 = d.y == 0 ? f.y : (d.y == 1 ? 1.0 - f.y : 0.0);
+        int c = dataChannel(i, j);
+        vec3 e = vec3(c == 0 ? r : 0.0, c == 1 ? r : 0.0, c == 2 ? r : 0.0);
+        a00 += e * (wx0 * wy0); a01 += e * (wx1 * wy0);
+        a10 += e * (wx0 * wy1); a11 += e * (wx1 * wy1);
+      }
+    }
+  }
+  float sc = 1.0 / float(S * S);
+  int P = HH * WW;
+  int n = Y0 * WW + X0;
+  bool xr = X0 + 1 < WW, yr = Y0 + 1 < HH;
+  for (int c = 0; c < 3; ++c) {
+    put(c * P + n, a00[c] * sc);
+    if (xr) put(c * P + n + 1, a01[c] * sc);
+    if (yr) put(c * P + n + WW, a10[c] * sc);
+    if (xr && yr) put(c * P + n + WW + 1, a11[c] * sc);
+  }
+}

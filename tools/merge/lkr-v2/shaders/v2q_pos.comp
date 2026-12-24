@@ -1,0 +1,41 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// Sample positions for v2q_gatherv.comp at 2x (2026-12-21): per LR pixel of every frame, its HR centre (fp32) and the half
+// sub-sample spans of its quad's Jacobian (fp16), computed once per motion update instead of in every gather.
+layout(push_constant) uniform PosParams {   // same block in the C++ host: v2_params.h, generated from here (params.cmake)
+  int h;   // tile, sensor px
+  int w;
+  int K;   // frames
+  int unused0;
+  int unused1;
+  int unused2;
+  int mode;   // MODE_* bits
+  int unused3;
+  float unused4;
+  float unused5;
+  float unused6;
+  float unused7;
+} pc;
+#include "v2q_common.glsl"
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(std430, binding = 2) writeonly buffer PB { uvec4 posb[]; };
+void main() {
+  int j = int(gl_GlobalInvocationID.x), i = int(gl_GlobalInvocationID.y), k = int(gl_GlobalInvocationID.z);
+#ifdef QUADPOS   // v2q_gatherw.comp: one entry per LR quad = its centre in HR px, its Jacobian columns (cross term dropped); dispatched over quads
+  j *= 2; i *= 2;
+#endif
+  if (j >= pc.w || i >= pc.h) return;
+  vec2 uc = vec2(j | 1, i | 1);   // quad centre
+  Cell cl = cellLoad(k, cellId(uc));
+  vec2 v = uc - cl.org;
+  vec2 jx = cl.cx + cl.cxy * v.y, jy = cl.cy + cl.cxy * v.x, cr = 0.5 * cl.cxy;   // S x 1/2 LR px = 1 x the column
+#ifdef QUADPOS
+  posb[lrQuad(k, i, j)] = uvec4(floatBitsToUint(warp(cl, uc)), packHalf2x16(jx), packHalf2x16(jy));
+#else
+  float a = (j & 1) != 0 ? 1.0 : -1.0, b = (i & 1) != 0 ? 1.0 : -1.0;
+  precise vec2 c = warp(cl, uc) + a * jx + b * jy + (a * b) * cr;
+  posb[lrIdx(k, i, j)] = uvec4(floatBitsToUint(c), packHalf2x16(0.5 * (jx + jy)), packHalf2x16(0.5 * (jx - jy)));
+#endif
+}

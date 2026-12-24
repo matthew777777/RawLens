@@ -1,0 +1,66 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// v2q_fin.comp modes 0 and 1 with one thread per 4 x 2 output pixels (2026-12-24), same sums in the same order: the windows of the pixels
+// left and right of (above and below) the block move one pixel per step, so order 32 takes 18 (rows) or 34 (columns) loads per 8 pixels
+// instead of 33 per pixel. Needs an output width of whole vec4.
+layout(push_constant) uniform GridFilterParams {   // same block in the C++ host: v2_params.h, generated from here (params.cmake)
+  int h;   // tile, sensor px
+  int w;
+  int K;   // frames
+  int unused0;
+  int order;   // notch order, 1 = the fixed 9 taps, 0 = copy
+  int unused1;
+  int mode;   // 0 rows, 1 columns
+  int unused2;
+  float unused3;
+  float unused4;
+  float unused5;
+  float unused6;
+} pc;
+#include "v2q_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 2) readonly buffer AI { vec4 ai[]; };
+layout(std430, binding = 3) writeonly buffer AO { vec4 ao[]; };
+void main() {
+  int X = 4 * int(gl_GlobalInvocationID.x), Y = 2 * int(gl_GlobalInvocationID.y), c = int(gl_GlobalInvocationID.z);
+  if (X >= WW || Y >= HH) return;
+  const int W2 = WW >> 1, W4 = WW >> 2, row = (c * (HH >> 1) + (Y >> 1)) * W2, col = c * HH * W4 + (X >> 2), o = (c * HH + Y) * W4 + (X >> 2);
+  vec4 v0, v1;   // the block's two rows
+  if (pc.mode == 0) {
+    vec4 a = ai[row + (X >> 1)], b = ai[row + (X >> 1) + 1];
+    v0 = vec4(a.xy, b.xy); v1 = vec4(a.zw, b.zw);
+  } else { v0 = ai[col + Y * W4]; v1 = ai[col + (Y + 1) * W4]; }
+  if (pc.order == 0) { ao[o] = v0; ao[o + W4] = v1; return; }
+  int n = pc.order, h = n == 1 ? 4 : n >> 1;
+  float cw = 1.0, scale = 1.0;   // as v2q_fin.comp
+  if (n > 1) {
+    float c0 = 1.0;
+    [[dont_unroll]] for (int k = 0; k < h; ++k) c0 *= float(n - k) / float(k + 1);
+    scale = c0 * exp2(-float(n));
+  }
+  vec4 s0 = n == 1 ? 186.0 * v0 : v0, s1 = n == 1 ? 186.0 * v1 : v1;
+  vec4 l0 = v0, l1 = v1, r0 = v0, r1 = v1, ql = vec4(0.0), qr = vec4(0.0);   // the pixels t before and after the block's
+  [[dont_unroll]] for (int t = 1; t <= h; ++t) {
+    if (pc.mode == 0) {
+      if ((t & 1) == 1) {   // two new columns on each side
+        int q = (X - t - 1) >> 1, p = (X + t + 3) >> 1;
+        ql = ai[row + max(q, 0)]; qr = ai[row + min(p, W2 - 1)];
+        if (q < 0) ql = ql.xxzz;
+        if (p >= W2) qr = qr.yyww;
+        l0 = vec4(ql.y, l0.xyz); l1 = vec4(ql.w, l1.xyz); r0 = vec4(r0.yzw, qr.x); r1 = vec4(r1.yzw, qr.z);
+      } else { l0 = vec4(ql.x, l0.xyz); l1 = vec4(ql.z, l1.xyz); r0 = vec4(r0.yzw, qr.y); r1 = vec4(r1.yzw, qr.w); }
+    } else {
+      l1 = l0; l0 = ai[col + max(Y - t, 0) * W4];
+      r0 = r1; r1 = ai[col + min(Y + 1 + t, HH - 1) * W4];
+    }
+    float k;
+    if (n == 1) k = t == 1 ? 56.0 : t == 2 ? -28.0 : t == 3 ? 8.0 : -1.0;
+    else { cw *= float(h - t + 1) / float(h + t); k = (t & 1) == 1 ? -cw : cw; }
+    s0 += k * (l0 + r0); s1 += k * (l1 + r1);
+  }
+  ao[o] = n == 1 ? s0 * (1.0 / 256.0) : v0 - scale * s0;
+  ao[o + W4] = n == 1 ? s1 * (1.0 / 256.0) : v1 - scale * s1;
+}

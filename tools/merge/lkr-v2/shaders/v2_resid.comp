@@ -1,0 +1,71 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-FileCopyrightText: 2026 RawLens contributors
+// SPDX-License-Identifier: Apache-2.0
+// Fused forward + residual, one thread per LR sample (gl z = frame):
+//   fwd = valid * gain * mean_o bilinear(z_c, warpQ(u_o))
+//   R   = valid * gain * wsq * (fwd - y)        (the adjoint's input; Eq.9 w^2 and A_k^T's gain)
+//   R   = valid * gain * y                      (MODE_GIVEN: adjoint of a supplied residual)
+// res = valid * (fwd - y): the Gauss-Newton residual (unweighted; motion weighting is the jac pass's).
+// MODE_WEIGHTS: R = W = valid clip (a m + b) / var [/ (1 + (r / (k sqrt var))^2)], var = a max(fwd, 0) + b,
+//   clip = y < 1 (white-normalised data); push fixscale = a m + b, p1 = a, p2 = b, p0 = robust k (0 = off).
+#include "v2_common.glsl"
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(std430, binding = 3) readonly buffer ZB { float z[]; };      // 3 x HH x WW
+layout(std430, binding = 4) readonly buffer YB { float y[]; };      // K x h x w
+layout(std430, binding = 5) readonly buffer WB { float wsq[]; };    // K x h x w (pc.p0 > 0: use)
+layout(std430, binding = 6) writeonly buffer RB { float R[]; };     // K x h x w
+layout(std430, binding = 7) writeonly buffer FO { float fwd[]; };   // K x h x w
+layout(std430, binding = 8) writeonly buffer EO { float res[]; };   // K x h x w
+void main() {
+  int j = int(gl_GlobalInvocationID.x), i = int(gl_GlobalInvocationID.y), k = int(gl_GlobalInvocationID.z);
+  if (j >= pc.w || i >= pc.h) return;
+  Geo geo = geoLoad(k);
+  int c = dataChannel(i, j);
+  int plane = c * HH * WW;
+  bool ok = true;
+  float v = 0.0;
+  for (int oy = 0; oy < S; ++oy)
+    for (int ox = 0; ox < S; ++ox) {
+      ivec2 x0; vec2 f;
+      ok = taps(warpQ(geo, subPos(i, j, ox, oy)), x0, f) && ok;
+      x0 = clamp(x0, ivec2(0), ivec2(WW - 2, HH - 2));
+      int b = plane + x0.y * WW + x0.x;
+      float s = (1.0 - f.x) * (1.0 - f.y) * z[b] + f.x * (1.0 - f.y) * z[b + 1]
+              + (1.0 - f.x) * f.y * z[b + WW] + f.x * f.y * z[b + WW + 1];
+      v += s;
+    }
+  float g = gainOf(k);
+  v = ok ? g * (v / float(S * S)) : 0.0;
+  int n = (k * pc.h + i) * pc.w + j;
+  float yy = y[n];
+  fwd[n] = v;
+  res[n] = ok ? v - yy : 0.0;
+  if ((pc.mode & MODE_SEEDW) != 0) {
+    float var = pc.p1 * max(v, 0.0) + pc.p2;
+    float r = v - yy;
+    if (v >= 0.97 * g) r = max(r, 0.0);
+    float t = r / (pc.p0 * sqrt(var));
+    R[n] = (ok && yy < 1.0) ? 1.0 / (1.0 + t * t) : 0.0;
+    return;
+  }
+  if ((pc.mode & MODE_SEED) != 0) {
+    float sv = (ok && yy < 1.0) ? ((pc.mode & MODE_WGAIN) != 0 ? g * g : g * yy) : 0.0;
+    if ((pc.mode & MODE_SEEDROB) != 0) sv *= wsq[n];
+    R[n] = sv;
+    return;
+  }
+  if ((pc.mode & MODE_WEIGHTS) != 0) {
+    float var = pc.p1 * max(v, 0.0) + pc.p2;
+    float act = yy < 1.0 ? 1.0 : 0.0;   // clipped samples: 0, or with MODE_CENSOR active while fwd < 1 (soft, tau = sigma at white)
+    if (yy >= 1.0 && (pc.mode & MODE_CENSOR) != 0) act = 1.0 / (1.0 + exp(-(1.0 - v) / sqrt(max(pc.p1 + pc.p2, 1e-12))));
+    float wv = ok ? act * pc.fixscale / var : 0.0;
+    if (pc.p0 > 0.0) { float t = (v - yy) / (pc.p0 * sqrt(var)); wv /= 1.0 + t * t; }
+    R[n] = (pc.mode & MODE_WGAIN) != 0 ? g * g * wv : wv;
+    return;
+  }
+  float rr;
+  if ((pc.mode & MODE_GIVEN) != 0) rr = yy;
+  else rr = (v - yy) * (pc.p0 > 0.0 ? wsq[n] : 1.0);
+  R[n] = ok ? g * rr : 0.0;
+}
