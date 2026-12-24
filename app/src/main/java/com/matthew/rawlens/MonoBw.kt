@@ -378,6 +378,7 @@ object MonoDngWriter {
         try {
             resolver.openOutputStream(uri, "w")?.use { write(it, frame, metadata, captureTimeMillis, gps, provenance) }
                 ?: throw IOException("Could not open B&W DNG output stream")
+            DngCaptureMetadata.applyCrop(context, uri, OutputCrop.factor(metadata))
             values.clear(); values.put(MediaStore.Images.Media.IS_PENDING, 0)
             if (resolver.update(uri, values, null, null) != 1) throw IOException("Could not publish B&W DNG")
             return name

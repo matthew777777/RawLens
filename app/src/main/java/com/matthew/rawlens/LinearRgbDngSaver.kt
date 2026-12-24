@@ -67,14 +67,33 @@ class LinearRgbDngSaver(private val context: Context) {
         }
     }
 
+    /** Linear RGB DNG read band by band through [fill] (panorama canvas); lossless JPEG as for other merges. */
+    fun saveBands(
+        width: Int,
+        height: Int,
+        metadata: RawFrameMetadata,
+        provenance: MergeProvenance,
+        displayName: String,
+        captureId: Long,
+        gps: GpsLocation? = null,
+        fill: (startY: Int, rows: Int, rgb: FloatArray) -> Unit
+    ): String {
+        val losslessJpeg = context.getSharedPreferences(SettingsBackup.STORE_MAIN, Context.MODE_PRIVATE)
+            .getBoolean(KEY_LOSSLESS_JPEG, false) || LargeDngCompression.applies(context, width.toLong() * height, false)
+        return publish(captureId, metadata.exifOrientation, seekable = losslessJpeg, displayName = displayName) { out ->
+            LinearRgbDngWriter.writeStriped(out, width, height, metadata, provenance, gps,
+                captureTimeMillis = captureId, losslessJpeg = losslessJpeg, fillRgbStrip = fill)
+        }
+    }
+
     private fun publish(
         captureId: Long,
         exifOrientation: Int,
         seekable: Boolean = false,
         preview: Triple<Int, Int, ByteArray>? = null,
+        displayName: String = CaptureFileNames.linearRgbDng(captureId),
         writeTo: (java.io.OutputStream) -> Unit
     ): String {
-        val displayName = CaptureFileNames.linearRgbDng(captureId)
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, displayName)

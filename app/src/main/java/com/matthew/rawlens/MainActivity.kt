@@ -1030,16 +1030,7 @@ class MainActivity : Activity() {
         ettrQuick.setOnClickListener { toggleEttr() }
         hdrQuick.setOnClickListener { toggleHdrEnabled() }
         timerQuick.setOnClickListener { cycleTimer() }
-        releaseQuick.setOnLongClickListener {
-            if (isVideoMode && encodedVideoEnabled) { cycleVideoCrop(); true } else false
-        }
-        releaseQuick.setOnClickListener {
-            if (isVideoMode) {
-                // Tap selects the output profile; hold selects the crop. The tile switches
-                // the output profile instead, like CROP on the CRAW path.
-                if (encodedVideoEnabled) cycleEncodedVideoProfile() else cycleVideoCrop()
-            } else toggleReleaseMode()
-        }
+        releaseQuick.setOnClickListener { toggleReleaseMode() }
         findViewById<View>(R.id.resetTargetsQuick).setOnClickListener {
             // Releases the AE/AF hold (timed or indefinite padlock) and clears
             // the reticle immediately; the controller re-asserts unlocked AE/AF
@@ -5235,22 +5226,6 @@ class MainActivity : Activity() {
         updateVideoQuickControls()
         layoutQuickControlRows()
         refreshFeatureTags(ettrEnabled)
-        // Video crop lives on the RELEASE tile in VIDEO mode only; the mode
-        // button itself stays photo-only (video is a separate red button).
-        // PROFILE tile shows the output profile; hold changes the recording crop.
-        release.contentDescription = null // else the profile text lingers after mode switches
-        if (isVideoMode) {
-            if (encodedVideoEnabled) {
-                val profile = encodedVideoProfile()
-                release.text = "PROFILE\n${profile.hudLabel}"
-                release.contentDescription =
-                    "Encoded Video output profile ${profile.hudLabel}. Tap to switch; hold to change crop."
-                setQuickTileState(release, profile != EncodedVideoProfile.BT709)
-            } else {
-                release.text = "CROP\n${videoCropShort()}"
-                setQuickTileState(release, videoCrop != VideoCrop.OPEN_GATE)
-            }
-        }
         modeButton.showMode(captureExposureMode, isVideoMode)
     }
 
@@ -5430,8 +5405,8 @@ internal fun MainActivity.cycleOutputCrop() {
         setStatus("CROP • NOT ON THIS LENS")
         return
     }
-    val all = listOf(0) + choices
-    val next = all[(all.indexOf(c.outputCropMm()) + 1) % all.size]
+    // Next preset up; a pinched in-between value (e.g. 31 mm) goes to the next stop, past the last back to off.
+    val next = choices.firstOrNull { it > c.outputCropMm() } ?: 0
     c.setOutputCropMm(next)
     setStatus(if (next > 0) "CROP ${next}mm" else "CROP OFF")
     updateQuickControls()

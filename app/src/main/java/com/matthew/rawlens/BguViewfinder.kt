@@ -628,8 +628,15 @@ class BguViewfinder @JvmOverloads constructor(
         if (plane.rowStride <= 0 || (packed == null && plane.pixelStride <= 0)) return
         val rowStride = if (packed == null) plane.rowStride else image.width * 2
         val pixelStride = if (packed == null) plane.pixelStride else 2
-        val buf = if (packed == null) plane.buffer else try {
-            packedPreview.unpack(plane.buffer, image.width, image.height, plane.rowStride, packed)
+        // Packed RAW: the per-frame samplers read the camera's rows in place. Only the slow meters
+        // (exposure and noise, about 1 Hz each; missing white balance) get a RAW16 copy, made when one asks.
+        // A Quad crop lens rearranges the whole frame first, so it keeps the copy on every frame.
+        val direct = packed?.takeIf { QuadCrop.activeOrder < 0 }
+        val copied = lazy(LazyThreadSafetyMode.NONE) {
+            packedPreview.unpack(plane.buffer, image.width, image.height, plane.rowStride, packed!!)
+        }
+        val buf = if (packed == null || direct != null) plane.buffer else try {
+            copied.value
         } catch (_: IllegalArgumentException) {
             return
         }

@@ -54,6 +54,7 @@ object TinyDngImageWriter {
         stream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
         tmp.setReadable(true, true)
         tmp.setExecutable(true, true)
+        tmp.setWritable(false, false)   // Android 17 safer native loading: read-only libraries only
         System.load(tmp.absolutePath)
         loaded = true
     }

@@ -70,11 +70,13 @@ internal object RawPreviewGeometry {
      * Quad grid covering [crop] (or the full frame) at roughly [longEdge] px:
      * the step is the smallest even integer holding the budget (2 minimum),
      * so output extents stay at or under the budget on every sensor size.
+     * Steps in whole groups of 4 start on one too: the GPU then averages two quads
+     * (samplesPairs), and must not switch that on and off while a zoom moves the crop.
      */
     fun quadGeometry(imageWidth: Int, imageHeight: Int, crop: Rect?, longEdge: Int): VfQuadGeometry {
-        val left = ((crop?.left ?: 0).coerceIn(0, imageWidth - 2) / 2) * 2
+        val evenLeft = ((crop?.left ?: 0).coerceIn(0, imageWidth - 2) / 2) * 2
         val top = ((crop?.top ?: 0).coerceIn(0, imageHeight - 2) / 2) * 2
-        val right = (crop?.right ?: imageWidth).coerceIn(left + 2, imageWidth)
+        val right = (crop?.right ?: imageWidth).coerceIn(evenLeft + 2, imageWidth)
         val bottom = (crop?.bottom ?: imageHeight).coerceIn(top + 2, imageHeight)
         val step = max(2, ((max(right - left, bottom - top) + longEdge - 1) / longEdge + 1) / 2 * 2)
         // Even output extents: odd widths (e.g. 409x307 at 480p on 12 MP) leave a
@@ -1082,8 +1084,14 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             }
             val packed = PackedRawFormat.ofInt(image.format)
             if (packed == null && (plane.rowStride <= 0 || plane.pixelStride <= 0)) return
-            val buffer = if (packed == null) plane.buffer else
-                packedPreview.unpack(plane.buffer, image.width, image.height, plane.rowStride, packed)
+            // Packed RAW: the picture is sampled from the camera's rows in place. The meters below run
+            // a few times a second at most and get a RAW16 copy, made when the first of them asks.
+            // A Quad crop lens rearranges the whole frame first, so it always needs the copy.
+            val direct = packed?.takeIf { QuadCrop.activeOrder < 0 }
+            val copied = lazy(LazyThreadSafetyMode.NONE) {
+                if (packed == null) plane.buffer else
+                    packedPreview.unpack(plane.buffer, image.width, image.height, plane.rowStride, packed)
+            }
             val rowStride = if (packed == null) plane.rowStride else image.width * 2
             val pixelStride = if (packed == null) plane.pixelStride else 2
             val active = c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)

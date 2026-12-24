@@ -45,6 +45,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.ColorDrawable
 import android.text.InputType
+import android.util.Log
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
@@ -258,17 +259,22 @@ internal fun MainActivity.showLensSelection(lenses: List<DiscoveredLens>, firstR
         textSize = 12f
         setPadding(0, dp(4), 0, dp(8))
     })
-    // A profile made for this phone outranks manual route picking: offer it first, in the
-    // same card style as the lens rows below, instead of a text link buried in "More".
+    // Profiles sit first on every phone: a built-in profile for this phone outranks manual
+    // route picking, and the ZIP import/export used to hide in "More" where nobody found it.
     val matchingProfiles = DeviceLensProfiles.matching()
-    if (matchingProfiles.isNotEmpty()) {
-        val profileCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundResource(R.drawable.control_chip)
-            setPadding(dp(12), dp(10), dp(12), dp(12))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(8) }
+    val profileCard = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setBackgroundResource(R.drawable.control_chip)
+        setPadding(dp(12), dp(10), dp(12), dp(12))
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(8) }
+    }
+    profileCard.addView(TextView(this).apply {
+        text = when (matchingProfiles.size) {
+            0 -> "Lens profiles"
+            1 -> "Recommended for this phone: ${matchingProfiles[0].name}"
+            else -> "Device profiles for this phone"
         }
         setTextColor(getColor(R.color.text_primary))
         textSize = 14f
@@ -293,8 +299,26 @@ internal fun MainActivity.showLensSelection(lenses: List<DiscoveredLens>, firstR
             RawLensUi.styleButton(this, true)
             setOnClickListener { pickDeviceLensProfile { closeSelectionLater() } }
         })
-        top.addView(profileCard)
     }
+    profileCard.addView(LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        if (matchingProfiles.isNotEmpty()) setPadding(0, dp(8), 0, 0)
+        addView(Button(context).apply {
+            text = "Import profiles ZIP"
+            RawLensUi.styleButton(this, matchingProfiles.isEmpty())
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setOnClickListener { lensProfilesTransfer.import() }
+        }, LinearLayout.LayoutParams(0, wrapContent(), 1f).apply { marginEnd = dp(8) })
+        addView(Button(context).apply {
+            text = "Export profiles ZIP"
+            RawLensUi.styleButton(this)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setOnClickListener { lensProfilesTransfer.export() }
+        }, LinearLayout.LayoutParams(0, wrapContent(), 1f))
+    })
+    top.addView(profileCard)
     // Switcher label style: zoom factors (0.6×, 1×, 3×) or 35 mm-equivalent focal lengths.
     val zoomTitles = mutableListOf<Pair<TextView, DiscoveredLens>>()
     top.addView(SettingsSwitch(this).apply {

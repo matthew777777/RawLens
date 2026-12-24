@@ -10,8 +10,11 @@ import java.nio.ByteBuffer
 class OutputCropTest {
     @Test
     fun choicesAreLongerThanTheLens() {
-        assertEquals(listOf(28, 35, 40, 50, 75), OutputCrop.choices(23f))
-        assertEquals(listOf(35, 40, 50, 75), OutputCrop.choices(26f))
+        assertEquals(listOf(28, 35, 40, 50, 75, 90), OutputCrop.choices(23f))
+        assertEquals(listOf(35, 40, 50, 75, 90), OutputCrop.choices(26f))
+        // In-sensor crop lenses (Redmi 48 / 95 mm) get their own longer stops, up to 4x the lens.
+        assertEquals(listOf(75, 90, 105, 135), OutputCrop.choices(48f))
+        assertEquals(listOf(105, 135, 200, 300), OutputCrop.choices(95f))
         assertEquals(emptyList<Int>(), OutputCrop.choices(Float.NaN))
         assertEquals(35f / 23f, OutputCrop.factorFor(35, 23f), 1e-6f)
         assertEquals(1f, OutputCrop.factorFor(0, 23f), 0f)

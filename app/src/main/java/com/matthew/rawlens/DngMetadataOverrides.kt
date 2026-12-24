@@ -34,7 +34,13 @@ data class DngMetadataOverrides(
 
     fun validate() {
         require(blackLevels == null || blackLevels.size == 4) { "Black levels require RGGB (4 values)" }
-        require(whiteLevel == null || whiteLevel > 0.0) { "White level must be positive" }
+        require(whiteLevel == null || whiteLevel in MIN_WHITE_LEVEL..MAX_WHITE_LEVEL) {
+            "White level must be between ${MIN_WHITE_LEVEL.toInt()} and ${MAX_WHITE_LEVEL.toInt()}"
+        }
+        require(blackLevels == null || blackLevels.all { it >= 0.0 }) { "Black levels must not be negative" }
+        require(whiteLevel == null || blackLevels == null || blackLevels.all { whiteLevel - it >= MIN_LEVEL_RANGE }) {
+            "White level must exceed every black level by at least ${MIN_LEVEL_RANGE.toInt()}"
+        }
         listOf(colorMatrix1, colorMatrix2, cameraCalibration1, cameraCalibration2, forwardMatrix1, forwardMatrix2)
             .forEach { require(it == null || it.size == 9) { "Color matrices require 9 values" } }
         require(noiseProfile == null || noiseProfile.size in listOf(6, 8)) {
@@ -58,17 +64,28 @@ data class DngMetadataOverrides(
     }
 
     companion object {
+        /** Lowest white accepted: an 8-bit sensor. Stops a typo such as "1" turning every capture 1-bit. */
+        const val MIN_WHITE_LEVEL = 255.0
+        const val MAX_WHITE_LEVEL = 65535.0
+        const val MIN_LEVEL_RANGE = 64.0
+
         fun fromJson(json: String?): DngMetadataOverrides {
             if (json.isNullOrBlank()) return DngMetadataOverrides()
             val objectJson = JSONObject(json)
-            return DngMetadataOverrides(
+            return dropInvalidLevels(DngMetadataOverrides(
                 array(objectJson, "blackLevels"), objectJson.optDoubleOrNull("whiteLevel"),
                 array(objectJson, "colorMatrix1"), array(objectJson, "colorMatrix2"),
                 array(objectJson, "cameraCalibration1"), array(objectJson, "cameraCalibration2"),
                 array(objectJson, "forwardMatrix1"), array(objectJson, "forwardMatrix2"),
                 array(objectJson, "noiseProfile")
-            ).also(DngMetadataOverrides::validate)
+            )).also(DngMetadataOverrides::validate)
         }
+
+        /** Levels saved before validation existed (e.g. white = 1) fall back to the camera's own levels. */
+        private fun dropInvalidLevels(overrides: DngMetadataOverrides): DngMetadataOverrides =
+            if (runCatching { overrides.copy(colorMatrix1 = null, colorMatrix2 = null, cameraCalibration1 = null,
+                    cameraCalibration2 = null, forwardMatrix1 = null, forwardMatrix2 = null, noiseProfile = null).validate() }.isSuccess) overrides
+            else overrides.copy(blackLevels = null, whiteLevel = null)
 
         private fun array(source: JSONObject, key: String): List<Double>? = source.optJSONArray(key)?.let { values ->
             List(values.length()) { values.getDouble(it) }
