@@ -354,23 +354,6 @@ internal fun MainActivity.showGeneralSettings(p: SettingsPage) {
         })
         content.addView(sectionDesc("Saves battery by closing the camera while Settings is open. Active recordings continue."))
 
-        content.addView(sectionTitle("Settings backup"))
-        content.addView(sectionDesc("One JSON file with every setting: camera, JPEG, video, exposure, burst, denoise, lenses, DNG calibration, and PROGRAM profiles. Importing replaces all settings and asks for a restart."))
-        content.addView(Button(this).apply {
-            text = "Export settings to JSON"
-            setOnClickListener { settingsTransfer.export() }
-        })
-        content.addView(Button(this).apply {
-            text = "Import settings from JSON"
-            setOnClickListener {
-                RawLensDialogBuilder(this@showGeneralSettings)
-                    .setTitle("Import settings?")
-                    .setMessage("This replaces ALL current settings with the file contents. Export first to keep a backup.")
-                    .setPositiveButton("Choose file") { _, _ -> settingsTransfer.import() }
-                    .setNegativeButton("Cancel", null)
-                    .show()
-            }
-        })
         markActive(generalTab)
         polish()
         p.kit.collapseSection("RAW capture", "RAW capture", "OIS mode, per-lens settings")

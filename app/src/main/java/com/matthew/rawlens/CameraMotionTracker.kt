@@ -37,6 +37,9 @@ internal class CameraMotionTracker(context: Context) : SensorEventListener {
     @Volatile private var filteredMotion = 0f
     /** PhotonCamera Gyro.getShakiness: sum of |rate| per axis in mrad/s, filter fk = 0.8. */
     @Volatile private var shakiness = -1f
+    /** The same rate averaged over about [STEADY_NANOS]: for live limits, where one tremor must not count. */
+    @Volatile private var steadyShake = -1f
+    private var steadyTimestamp = 0L
 
     fun start(handler: Handler) {
         if (running || gyroscope == null) return
@@ -50,6 +53,8 @@ internal class CameraMotionTracker(context: Context) : SensorEventListener {
         synchronized(samples) { samples.clear() }
         filteredMotion = 0f
         shakiness = -1f
+        steadyShake = -1f
+        steadyTimestamp = 0L
     }
 
     fun motionForFrame(
@@ -81,6 +86,9 @@ internal class CameraMotionTracker(context: Context) : SensorEventListener {
 
     /** PhotonCamera "filtered shakiness" (mrad/s, L1 over axes); -1 before the first sample. */
     fun filteredShakiness(): Float = shakiness
+
+    /** [filteredShakiness] over about a second (that one spans ~5 samples); -1 before the first sample. */
+    fun steadyShakiness(): Float = steadyShake
 
     /** Mean gyro rate (rad/s) of samples in [fromNanos, toNanos] (boot time), or null. */
     fun meanMotion(fromNanos: Long, toNanos: Long): Float? {
@@ -178,6 +186,10 @@ internal class CameraMotionTracker(context: Context) : SensorEventListener {
         filteredMotion += MOTION_SMOOTHING * (magnitude - filteredMotion)
         val l1 = (kotlin.math.abs(x) + kotlin.math.abs(y) + kotlin.math.abs(z)) * 1000f
         shakiness = if (shakiness < 0f) l1 else l1 * (1f - SHAKINESS_FK) + shakiness * SHAKINESS_FK
+        val dt = (event.timestamp - steadyTimestamp).coerceIn(0L, STEADY_NANOS)
+        steadyShake = if (steadyShake < 0f) l1
+            else steadyShake + (l1 - steadyShake) * (1.0 - kotlin.math.exp(-dt.toDouble() / STEADY_NANOS)).toFloat()
+        steadyTimestamp = event.timestamp
         synchronized(samples) {
             samples.addLast(Sample(event.timestamp, magnitude, x, y, z))
             val oldestAllowed = event.timestamp - HISTORY_NANOS
@@ -195,6 +207,7 @@ internal class CameraMotionTracker(context: Context) : SensorEventListener {
     private companion object {
         const val MOTION_SMOOTHING = 0.18f
         const val SHAKINESS_FK = 0.8f
+        const val STEADY_NANOS = 1_000_000_000L
         const val HISTORY_NANOS = 3_000_000_000L
     }
 }

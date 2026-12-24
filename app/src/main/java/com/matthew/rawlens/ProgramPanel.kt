@@ -97,6 +97,7 @@ internal fun MainActivity.showProgramAxisSlider(isIso: Boolean) {
     findViewById<android.view.View>(R.id.wbTintRow)?.visibility = android.view.View.GONE
     findViewById<android.view.View>(R.id.wbTintSlider)?.visibility = android.view.View.GONE
     findViewById<android.view.View>(R.id.wbPresetRow)?.visibility = android.view.View.GONE
+    findViewById<android.view.View>(R.id.shutterAngleRow)?.visibility = android.view.View.GONE
     // LIMITS opens the full PROGRAM editor.
     manualLimits.visibility = if (shutterPriority) View.GONE else View.VISIBLE
     manualLimits.contentDescription = if (isIso) {
@@ -210,16 +211,17 @@ internal fun MainActivity.programLockText(mode: ProgramLockMode): String = when 
 /**
  * Seeds a freshly engaged lock from the live sensor values so it holds a real
  * exposure instead of 0 (which would make the "locked" axis follow the scene).
+ * Settings closes the camera: the last metered values stand in there.
  */
 internal fun MainActivity.seedLockedValuesFor(profile: ProgramAeProfile): ProgramAeProfile {
     var seeded = profile
     if (profile.lockMode == ProgramLockMode.ISO_LOCK && profile.lockedIso <= 0) {
         val range = controller.manualControlRange(ManualControl.ISO)
-        seeded = seeded.copy(lockedIso = (range?.current?.toInt() ?: 0))
+        seeded = seeded.copy(lockedIso = (range?.current?.toInt() ?: controller.lastMeteredExposure().first))
     }
     if (profile.lockMode == ProgramLockMode.SHUTTER_LOCK && profile.lockedShutterNanos <= 0L) {
         val range = controller.manualControlRange(ManualControl.SHUTTER)
-        seeded = seeded.copy(lockedShutterNanos = range?.current ?: 0L)
+        seeded = seeded.copy(lockedShutterNanos = range?.current ?: controller.lastMeteredExposure().second)
     }
     return seeded
 }
@@ -523,6 +525,22 @@ internal fun MainActivity.showProgramPanel() {
         setTextColor(getColor(R.color.text_secondary))
         textSize = 11f
     })
+    val smartButton = Button(this)
+    fun refreshSmart() {
+        smartButton.text = "Smart exposure: ${if (profile.smartExposure) "On" else "Off"} • tap to switch"
+        styleDialogButton(smartButton, active = profile.smartExposure)
+    }
+    refreshSmart()
+    smartButton.setOnClickListener {
+        profile = profile.copy(smartExposure = !profile.smartExposure)
+        refreshSmart(); apply()
+    }
+    container.addView(smartButton)
+    container.addView(TextView(this).apply {
+        text = "Picks shutter and ISO from measured noise, movement and merged frames, and keeps bright areas when it can. Experimental."
+        setTextColor(getColor(R.color.text_secondary))
+        textSize = 11f
+    })
     container.addView(Button(this).also { styleDialogButton(it) }.apply {
         text = "Reset per-lens defaults"
         setOnClickListener {
@@ -531,7 +549,7 @@ internal fun MainActivity.showProgramPanel() {
             biasSlider.progress = ((profile.evBias - ProgramAeProfile.MIN_EV_BIAS) * 20f).toInt().coerceIn(0, 60)
             balanceLabel.text = programBalanceText(profile.balance)
             biasLabel.text = programEvBiasText(profile.evBias)
-            refreshLock(); refreshLockedButtons(); refreshBounds(); refreshMetering(); refreshBrightness(); apply()
+            refreshLock(); refreshLockedButtons(); refreshBounds(); refreshMetering(); refreshBrightness(); refreshSmart(); apply()
         }
     })
     RawLensDialogBuilder(this)

@@ -2958,11 +2958,15 @@ class EncodedVideoRecorder internal constructor(
                 return 0f
             }
             state.onReading(ts, reading, ev100)
-            if (brightnessLogs++ % 20 == 0) Log.i(TAG, "auto brightness reading=${"%.2f".format(reading)}EV " +
-                "iso=${result.get(CaptureResult.SENSOR_SENSITIVITY)} exposureNs=${result.get(CaptureResult.SENSOR_EXPOSURE_TIME)} " +
-                "applied=${"%.2f".format(frameExposureEv)}EV")
+            if (brightnessLogs++ % 20 == 0) logReading = reading
         }
-        return state.step(ts, ev100, active, SceneExposureModel.EV_MIN + bias, VideoAutoBrightness.MAX_LIFT_EV + bias)
+        val lift = state.step(ts, ev100, active, SceneExposureModel.EV_MIN + bias, VideoAutoBrightness.MAX_LIFT_EV + bias)
+        // Logged after step: "lift" is THIS frame's lift (the old "applied" printed the previous
+        // frame's value, which read 0.00 EV on every take's first reading).
+        if (!logReading.isNaN()) Log.i(TAG, "auto brightness reading=${"%.2f".format(logReading)}EV " +
+            "iso=${result.get(CaptureResult.SENSOR_SENSITIVITY)} exposureNs=${result.get(CaptureResult.SENSOR_EXPOSURE_TIME)} " +
+            "lift=${"%.2f".format(lift)}EV")
+        return lift
     }
 
     /** Per-frame inputs [processFrame] hands to its demosaic branch. */

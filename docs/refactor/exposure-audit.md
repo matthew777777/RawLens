@@ -74,6 +74,27 @@ shutter curve, profile balance/locks, metering zones. SPOT/CENTER samples
 now carry a 16k-sample full-frame histogram for the constraints.
 Device verification pending (phone disconnected at commit time).
 
+Changed 2026-12-23 (owner: brightness flickers in P, S and Night):
+filterExposure, its startup frames and the x0.4 desaturate step are replaced
+by `ProgramExposureGlide` (critically damped in EV, hold band at rest).
+Constants are ours, not tuned on a phone yet.
+
+Added 2026-12-23 (owner: "next gen", not built or phone-tested yet):
+- Subject metering: tapped point, else tracked face. SPOT follows it, CENTER and
+  AVERAGE give it half the say in EV, HIGHLIGHT ignores it. P, S and Night.
+- `ExposureQuality` ("Smart exposure" in the PROGRAM panel, per lens, default on):
+  shutter / ISO in P, and up to 1 EV highlight headroom in P and S, from our noise
+  fit, the night motion meter and the merge length. Night keeps its own schedule.
+- PROGRAM reads every 100 ms while the light changes, 250 ms at rest.
+Ours, no reference: the information score, CLIPPED_TAIL_EV 2, NOISE_KNEE_ISO 400,
+SWITCH_GAIN 0.05. Checked only in a Python closed-loop simulation.
+- Flash fix, same day (Redmi DCG14 logs 19:03 / 19:08: sensor lines 3345 -> 2243 -> 2677 on
+  consecutive frames): the smart shutter and the HAL's 60 Hz reading swapped shutter for ISO in one
+  frame, several times a second. Now a shutter cap needs 0.5 EV and 2 (shorter) / 5 (longer) agreeing
+  readings, a lamp period 6, and the shutter moves at most 0.06 EV per frame with ISO making up the
+  rest. That one part arrives a frame before the other is assumed, not proven; `VF flash:` in the log
+  lists the frames of any flash that is left.
+
 ## Done: ETTR on Magic Lantern auto ETTR (A2, owner 2026-10-22)
 `MagicLanternEttr` ports auto_ettr_get_correction (single-ISO path):
 99.9 % percentile of per-pixel max(RGB) (new Bayer-quad sampler, 1/64 EV
@@ -86,3 +107,28 @@ limits with DR = -1/2 log2(O) from the Camera2 noise profile (ML uses the
 DxO DR table). Closes E1 and E2. Kept, RawLens-specific: shutter-first /
 ISO split, gyro handheld ceiling, converged tolerance (cadence only).
 Device verification pending (phone disconnected at commit time).
+
+## Hand shake moved the brightness (2026-12-24)
+
+Log 2026-12-24 02:17, PROGRAM, dark room: the shutter swung 66.7 <-> 14.0 ms several times in 5 s. 14.0 ms is
+1/15 s x 2^-2.25, the floor of PhotonCamera's hand-shake factor. Three faults together:
+
+- `CameraMotionTracker.filteredShakiness` spans about five gyro samples, and went straight into
+  `ExposureBalanceLimits.shutterMaxNanos`. Live limits now use `steadyShakiness` (1 s) through
+  `PhotonExposureRules.FactorHold` (follows changes of 0.5 EV or more).
+- The largest total exposure was ISO max x that shutter, so in the dark each tremor changed the brightness by up
+  to 2.25 EV. It is now counted with `darkShutterNanos`, the limit without shake. Shake and motion shorten the
+  shutter only while ISO can make up for it, never into digital gain: develop meters the plain RAW and adds the
+  gain on top, so that would brighten the picture. The price: more motion blur in the dark, most of all in
+  DCG14, where the ISO runs out early.
+- `ProgramAeLoop.slew` ended by clamping to the shaking limit, and `retune` skipped it. Both now keep the
+  0.06 EV per frame, except where the light itself needs a longer shutter at once.
+
+The viewfinder also drew an image with the previous frame's ISO and shutter when its own result was not in yet
+(one dark, then one bright frame). It now takes the matching result, else the exposure the frame was started with
+(`onCaptureStarted`), as long as the camera reports what it was asked for. DCG14 sets exposure outside the request,
+so there it still uses the newest result.
+
+Python simulation, 20 runs of 60 s with random tremor: brightness swing 2.25 EV before, 0.00 after; largest shutter
+step 2.25 EV per frame before, 0.06 after. A model, not the Kotlin code; the unit tests have not been run and no
+phone has seen it.

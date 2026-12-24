@@ -13,7 +13,13 @@ internal data class ExposureBalanceLimits(
     val shutterMinNanos: Long,
     val shutterMaxNanos: Long,
     /** PhotonCamera Photo mode begins its low-light extension at 1/30 s, then ramps to the cap. */
-    val shutterStartNanos: Long = shutterMaxNanos
+    val shutterStartNanos: Long = shutterMaxNanos,
+    /**
+     * Shutter the darkest scenes may always use, whatever the hand does: the largest total exposure is
+     * counted with it. [shutterMaxNanos] follows hand shake, so counting with that one made the picture
+     * pump by up to 2.25 EV with every tremor.
+     */
+    val darkShutterNanos: Long = shutterMaxNanos
 )
 
 internal data class ExposureBalanceResult(

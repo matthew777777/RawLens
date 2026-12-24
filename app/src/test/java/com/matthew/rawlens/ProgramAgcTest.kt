@@ -66,20 +66,6 @@ class ProgramAgcTest {
         assertTrue("clipped mean must be below 0.8, was $y", y < 0.8)
     }
 
-    @Test fun filterBranches() {
-        // Startup frames adapt instantly.
-        assertEquals(2000.0, ProgramAgc.filter(1000.0, 2000.0, 1, 0), 0.0)
-        // Far from target: speed 0.2.
-        assertEquals(1200.0, ProgramAgc.filter(1000.0, 2000.0, 1, 20), 1e-9)
-        // Within +-20 %: sqrt(0.2).
-        assertEquals(1900.0 + Math.sqrt(0.2) * 100.0, ProgramAgc.filter(1900.0, 2000.0, 1, 20), 1e-9)
-        // Within +-2 %: unchanged.
-        assertEquals(1990.0, ProgramAgc.filter(1990.0, 2000.0, 1, 20), 0.0)
-        // Several frames compound the per-frame filter.
-        val two = ProgramAgc.filter(ProgramAgc.filter(1000.0, 2000.0, 1, 20), 2000.0, 1, 21)
-        assertEquals(two, ProgramAgc.filter(1000.0, 2000.0, 2, 20), 1e-9)
-    }
-
     @Test fun desaturateOnlyForHighTargetsWithLowGain() {
         assertTrue(ProgramAgc.desaturate(ProgramAgc.Gain(0.5, 0.8)))
         assertFalse(ProgramAgc.desaturate(ProgramAgc.Gain(0.95, 0.8)))

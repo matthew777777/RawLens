@@ -33,6 +33,18 @@ class PhotonExposureRulesTest {
         assertEquals(sec / 120, shaky.first)
     }
 
+    @Test fun theHeldFactorIgnoresSmallChanges() {
+        val hold = PhotonExposureRules.FactorHold()
+        assertEquals(1.0, hold.update("0", 1.0), 0.0)
+        assertEquals(1.0, hold.update("0", Math.pow(2.0, -0.25)), 0.0)
+        assertEquals(1.0, hold.update("0", Math.pow(2.0, 0.25)), 0.0)
+        val shaky = Math.pow(2.0, -0.5)
+        assertEquals(shaky, hold.update("0", shaky), 0.0)
+        assertEquals(shaky, hold.update("0", Math.pow(2.0, -0.25)), 0.0)
+        // Another lens takes its own value at once.
+        assertEquals(Math.pow(2.0, -0.25), hold.update("2", Math.pow(2.0, -0.25)), 0.0)
+    }
+
     @Test fun rampSlidesOverFourStops() {
         val start = sec / 30; val end = sec / 15
         val atStart = start.toDouble() * 100

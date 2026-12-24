@@ -70,7 +70,9 @@ data class ProgramAeProfile(
     val normalTarget: Double = 0.16,
     val brightTarget: Double = 0.18,
     /** Digital gain allowed past the highest real ISO and shutter (EV, rawr default +2). */
-    val digitalGainEv: Float = 0f
+    val digitalGainEv: Float = 0f,
+    /** Shutter, ISO and highlight headroom from measured noise, motion and merge length ([ExposureQuality]). */
+    val smartExposure: Boolean = true
 ) {
     internal fun forShutterPriority(shutterNanos: Long): ProgramAeProfile = copy(
         shutterMinNanos = shutterNanos,
@@ -114,6 +116,7 @@ data class ProgramAeProfile(
         append(",\"normalTarget\":").append(normalTarget)
         append(",\"brightTarget\":").append(brightTarget)
         append(",\"digitalGainEv\":").append(digitalGainEv)
+        append(",\"smartExposure\":").append(smartExposure)
         append("}")
     }
 
@@ -166,7 +169,8 @@ data class ProgramAeProfile(
                     dimTarget = number("dimTarget")?.toDoubleOrNull() ?: 0.10,
                     normalTarget = number("normalTarget")?.toDoubleOrNull() ?: 0.16,
                     brightTarget = number("brightTarget")?.toDoubleOrNull() ?: 0.18,
-                    digitalGainEv = number("digitalGainEv")?.toFloatOrNull() ?: 0f
+                    digitalGainEv = number("digitalGainEv")?.toFloatOrNull() ?: 0f,
+                    smartExposure = flag("smartExposure", true)
                 ).validated()
             }.getOrNull() ?: ProgramAeProfile()
         }

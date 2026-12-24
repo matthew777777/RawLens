@@ -19,6 +19,16 @@ class AdaptivePreviewStrengthTest {
         assertEquals(0f, adaptivePreviewStrength(CaptureExposureMode.PROGRAM, off), 0f)
         assertEquals(0f, adaptivePreviewStrength(CaptureExposureMode.SHUTTER_PRIORITY, off), 0f)
         assertEquals(0f, adaptivePreviewStrength(CaptureExposureMode.MANUAL, auto), 0f)
+        // A profile with its own share (Find X9 Ultra) changes P and S only.
+        for (mode in CaptureExposureMode.entries) {
+            val expected = when (mode) {
+                CaptureExposureMode.PROGRAM, CaptureExposureMode.SHUTTER_PRIORITY -> 0.5f
+                CaptureExposureMode.MANUAL -> 0f
+                else -> 1f
+            }
+            assertEquals(mode.name, expected, adaptivePreviewStrength(mode, auto, 0.5f), 0f)
+            assertEquals(mode.name, 0f, adaptivePreviewStrength(mode, off, 0.5f), 0f)
+        }
         assertEquals(1f, adaptivePreviewStrength(CaptureExposureMode.NIGHT, auto), 0f)
         assertEquals(0f, adaptivePreviewStrength(CaptureExposureMode.NIGHT, off), 0f)
     }

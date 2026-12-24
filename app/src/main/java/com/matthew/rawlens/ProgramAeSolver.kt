@@ -32,6 +32,8 @@ internal object ProgramAeSolver {
         shutterUpper: Long,
         /** Start of the auto-safe ramp (PhotonCamera scales it with the end); null = 1/30 s. */
         autoSafeStartNanos: (() -> Long)? = null,
+        /** The handheld ceiling without hand shake ([ExposureBalanceLimits.darkShutterNanos]); null = the ceiling itself. */
+        autoSafeDarkNanos: (() -> Long)? = null,
         autoSafeShutterNanos: () -> Long,
     ): ExposureBalanceLimits? {
         val isoMinEff = (profile.isoMin.takeIf { it > 0 } ?: isoLower)
@@ -48,13 +50,16 @@ internal object ProgramAeSolver {
         }.coerceIn(shutterLower, shutterUpper)
         if (shutterMinEff > shutterMaxEff) return null
         val autoStart = if (profile.shutterMaxNanos <= 0L && profile.useAutoSafeShutter) autoSafeStartNanos?.invoke() else null
+        val darkEff = (if (profile.shutterMaxNanos <= 0L && profile.useAutoSafeShutter) autoSafeDarkNanos?.invoke() else null)
+            ?.coerceIn(shutterMinEff, shutterUpper) ?: shutterMaxEff
         val startEff = minOf(autoStart ?: SHUTTER_START_NANOS, shutterMaxEff).coerceIn(shutterMinEff, shutterMaxEff)
         return ExposureBalanceLimits(
             isoMin = isoMinEff,
             isoMax = isoMaxEff,
             shutterMinNanos = shutterMinEff,
             shutterMaxNanos = shutterMaxEff,
-            shutterStartNanos = startEff
+            shutterStartNanos = startEff,
+            darkShutterNanos = darkEff
         )
     }
 
