@@ -662,6 +662,8 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     private var recoveryAttempts = 0
     private var recoverySinceMs = SystemClock.elapsedRealtime()
     @Volatile private var lastDisplayed = 0L
+    /** First camera image of this session: a slow camera start is not a viewfinder failure. 0 = none yet. */
+    @Volatile private var firstOfferMs = 0L
     @Volatile private var expectedIntervalMs = 33L
     @Volatile private var retryAfterMs = 0L
     // Debug-overlay stats: written on camera + GL threads, read on camera handler.
@@ -936,7 +938,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                     worker.post(clear)
                 }
                 if (lastDisplayed != 0L) statStarved = true
-                if (now - recoverySinceMs > limit && recoveryAttempts < 4) {
+                if (VfStarvation.gaveUp(now, recoverySinceMs, firstOfferMs, limit) && recoveryAttempts < 4) {
                     recoverySinceMs = now
                     recoveryAttempts++
                     onStarvation?.invoke()
@@ -979,6 +981,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             gpuPending = null
             lastSample = 0
             lastDisplayed = 0
+            firstOfferMs = 0
             frameIntervalCount = 0
             lastRenderedTimestamp = 0L
             copyAccumMs = 0f
@@ -1257,6 +1260,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             offeredResult
         } else lastPairedResult.takeIf { lastPairedChars === c }
         val now = SystemClock.elapsedRealtime()
+        if (firstOfferMs == 0L) firstOfferMs = now
         if (!hasSurface || now < retryAfterMs) return
         synchronized(lock) {
             if (now - lastSample < sampleIntervalMs) return
