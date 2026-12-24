@@ -27,6 +27,13 @@ class BurstCrawStoreTest {
         assertTrue(name, name.endsWith("_BURST.craw"))
     }
 
+    /** CrawMetadata.frame throws without these; an empty base once failed every burst save. */
+    @Test fun frameBaseCarriesTimestampAndSize() {
+        val json = BurstCrawStore.frameBase(4080, 3060, 74_187_368_762_000L, ",\"lshd_ref\":1")
+        for (member in listOf("\"timestamp\":74187368762000", "\"width\":4080", "\"height\":3060", "\"lshd_ref\":1}"))
+            assertTrue(json, json.contains(member))
+    }
+
     @Test fun recognizesOnlyBurstCraw() {
         val dir = stageDir()
         val burst = closedFile(dir, "IMG_20260926_010000_000_BURST.craw")

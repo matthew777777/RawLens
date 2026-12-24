@@ -86,6 +86,9 @@ and "rawr Hexadeca" sections below. In addition:
 - Quad Resolution RAW route (`QualcommQuadRes.kt`) follows PhotonCamera's Quad Res path at `dev`
   commit `b2eff82` (`capture/CaptureController.java` size lookup and session type,
   `api/VendorTagUtils.java` tunable keys); the OnePlus 13 values come from a user's settings.
+- Burst CRAW fields follow PhotonCamera `dev` commit `4f7685a9`: gyroscope and accelerometer samples
+  around the shot (`BurstMotionLog.kt`, after its `CrawImuRecorder`), the camera's hot-pixel list and
+  the frame layers (`PhotonBurstFields.kt`, `BurstCrawStore.kt`).
 - The FlowNet-v2/NCNN bracket alignment that was once vendored from PhotonCamera has been removed.
 
 ## RawTherapee

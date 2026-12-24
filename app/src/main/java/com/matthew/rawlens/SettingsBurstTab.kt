@@ -93,8 +93,8 @@ internal fun MainActivity.showBurstSettings(p: SettingsPage) {
             "CRAW + photo saves the merged photo (HDR+/MFSR v2/LK-R v2 bursts) and keeps its " +
                 "exact frames as one IMG_<ts>_BURST.craw for a later offline merge. " +
                 "CRAW only saves that burst and skips the photo: the whole ring in ZSL, " +
-                "a fresh burst of the selected frame count in other modes. Single frames " +
-                "and brackets are not archived. Takes publish to the granted photo folder " +
+                "a fresh burst of the selected frame count in other modes. The file also holds the " +
+                "gyro and accelerometer data and the known bad pixels. Single frames are not archived. Takes publish to the granted photo folder " +
                 "(DCIM/RawLens/Bursts) or Download/RawLens/Bursts."
         ))
         content.addView(sectionTitle("Zero shutter lag"))

@@ -29,14 +29,15 @@ internal object CrawMetadata {
                 value.getElement(it % 3, it / 3).toDouble()
             }))
         }
-        matrix("colorMatrix1", chars.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1))
-        matrix("colorMatrix2", chars.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM2))
-        matrix("forwardMatrix1", chars.get(CameraCharacteristics.SENSOR_FORWARD_MATRIX1))
-        matrix("forwardMatrix2", chars.get(CameraCharacteristics.SENSOR_FORWARD_MATRIX2))
-        matrix("calibrationMatrix1", chars.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM1))
-        matrix("calibrationMatrix2", chars.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM2))
-        json.put("referenceIlluminant1", chars.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1))
-        json.put("referenceIlluminant2", chars.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2))
+        val color = CameraColorRepair.transforms(chars)
+        matrix("colorMatrix1", color.colorMatrix1)
+        matrix("colorMatrix2", color.colorMatrix2)
+        matrix("forwardMatrix1", color.forwardMatrix1)
+        matrix("forwardMatrix2", color.forwardMatrix2)
+        matrix("calibrationMatrix1", color.calibration1)
+        matrix("calibrationMatrix2", color.calibration2)
+        json.put("referenceIlluminant1", color.illuminant1)
+        json.put("referenceIlluminant2", color.illuminant2)
         json.put("sensorOrientation", orientation)
         json.put("zoomRatioIsDigital", chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
             ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA) != true)
@@ -69,7 +70,7 @@ internal object CrawMetadata {
         extra.put("mediaLayout", "embedded")
         json.put("extraData", extra)
         val white = requireNotNull(LapisRootSession.storageWhite(chars))
-        fun rationals(key: CameraCharacteristics.Key<ColorSpaceTransform>) = chars.get(key)?.let { m ->
+        fun rationals(transform: ColorSpaceTransform?) = transform?.let { m ->
             List(9) { m.getElement(it % 3, it / 3).let { r -> listOf(r.numerator, r.denominator) } }
         }
         CrawSpecFields.writeTo(json, CrawSpecFields.container(
@@ -79,14 +80,14 @@ internal object CrawMetadata {
                 storedWidth, storedHeight, CrawWriter.bitDepthFor(white), cfa,
                 List(4) { LapisRootSession.storageBlack(chars, it) }, white,
                 mapOf(
-                    "color_matrix1" to rationals(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1),
-                    "color_matrix2" to rationals(CameraCharacteristics.SENSOR_COLOR_TRANSFORM2),
-                    "forward_matrix1" to rationals(CameraCharacteristics.SENSOR_FORWARD_MATRIX1),
-                    "forward_matrix2" to rationals(CameraCharacteristics.SENSOR_FORWARD_MATRIX2),
-                    "calibration1" to rationals(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM1),
-                    "calibration2" to rationals(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM2)),
-                chars.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1)?.toInt(),
-                chars.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2)?.toInt(), realtime),
+                    "color_matrix1" to rationals(color.colorMatrix1),
+                    "color_matrix2" to rationals(color.colorMatrix2),
+                    "forward_matrix1" to rationals(color.forwardMatrix1),
+                    "forward_matrix2" to rationals(color.forwardMatrix2),
+                    "calibration1" to rationals(color.calibration1),
+                    "calibration2" to rationals(color.calibration2)),
+                color.illuminant1,
+                color.illuminant2, realtime),
             facing = when (chars.get(CameraCharacteristics.LENS_FACING)) {
                 CameraCharacteristics.LENS_FACING_FRONT -> "FRONT"
                 CameraCharacteristics.LENS_FACING_EXTERNAL -> "EXTERNAL"
@@ -107,6 +108,7 @@ internal object CrawMetadata {
      * timestamps; only the serialized strings are rebased.
      */
     fun frame(base: String, result: CaptureResult, originNs: Long,
+              characteristics: android.hardware.camera2.CameraCharacteristics? = null,
               estimateNeutral: () -> DoubleArray? = { null }): String {
         val gains = result.get(CaptureResult.COLOR_CORRECTION_GAINS)?.let {
             floatArrayOf(it.red, it.greenEven, it.greenOdd, it.blue)
@@ -116,7 +118,7 @@ internal object CrawMetadata {
             result.get(CaptureResult.SENSOR_NEUTRAL_COLOR_POINT)?.map { it?.toDouble() ?: Double.NaN }?.toDoubleArray(),
             gains, mapOf(
                 "exposureTime" to result.get(CaptureResult.SENSOR_EXPOSURE_TIME),
-                "iso" to result.get(CaptureResult.SENSOR_SENSITIVITY),
+                "iso" to LapisRootSession.realIso(characteristics, result.get(CaptureResult.SENSOR_SENSITIVITY)),
                 "aperture" to result.get(CaptureResult.LENS_APERTURE),
                 "focalLengthMm" to result.get(CaptureResult.LENS_FOCAL_LENGTH),
                 "focusDistanceDiopters" to result.get(CaptureResult.LENS_FOCUS_DISTANCE),
