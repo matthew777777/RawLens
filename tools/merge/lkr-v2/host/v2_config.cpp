@@ -78,6 +78,7 @@ Config Read() {
   c.textures = !Is("LKRV2_TEX", '0');
   c.plane_textures = !Is("LKRV2_PLANETEX", '0');
   c.split = !Is("LKRV2_SPLIT", '0');
+  c.check_first = !Is("LKRV2_FIRST", '0');
   c.first_round = Int("LKRV2_CONSFROM", 0);
   c.restart_limit = Num("LKRV2_RESTTH", 1.0f);
   if (const char* e = Env("LKRV2_UNALIAS")) std::sscanf(e, "%f,%d", &c.unalias_frames, &c.unalias_parts);
