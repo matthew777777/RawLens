@@ -165,13 +165,18 @@ internal object Mfsrv2Merge {
         val neutral = MfsrMerge.wbGains(metadata.neutralColorPoint?.toDoubleArray())
         val ow = w * scale
         val oh = h * scale
+        val wb = floatArrayOf(neutral[0], 1f, neutral[1])
+        val rebuilt = HighlightNet.load(context) && HighlightNet.rgb(out, ow, oh, wb, MfsrMerge.HIGHLIGHT_CLIP) != null
         RawPreDemosaicPipeline.lensShadingModel(metadata)?.let {
             val geo = MfsrMerge.shadingGeometry(metadata, w, h)
             MfsrMerge.applyShadingMapped(out.asFloatBuffer(), ow, oh, it, geo[0].toInt(), geo[1].toInt(),
-                geo[2] / scale, geo[2] / scale, highlightWb = floatArrayOf(neutral[0], 1f, neutral[1]))
+                geo[2] / scale, geo[2] / scale, highlightWb = wb.takeUnless { rebuilt })
         }
         out.rewind()
-        return MfsrMerge.MfsrResult(out, ow, oh, frames.size, mergeMs, metadata, result, mergeDetails = labText(lab))
+        // Rebuilt and shaded highlights lie above 1: the DNG scales to this level instead of cutting them.
+        val white = if (rebuilt) HighlightNet.whiteOf(out.asFloatBuffer(), ow * oh * 3) else 1f
+        return MfsrMerge.MfsrResult(out, ow, oh, frames.size, mergeMs, metadata, result, mergeDetails = labText(lab),
+            hdrWhite = white, highlightsRebuilt = rebuilt)
     }
 
     private val warming = java.util.concurrent.atomic.AtomicBoolean(false)

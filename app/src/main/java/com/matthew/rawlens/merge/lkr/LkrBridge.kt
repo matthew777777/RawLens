@@ -133,6 +133,8 @@ internal object LkrBridge {
 
     /** Local-colour highlight recovery for the NEXT merge on this thread (true = default). */
     @JvmStatic external fun nativeSetHighlightRecovery(enabled: Boolean)
+    /** The next merge leaves clipped pixels as measured; the caller rebuilds them on the whole picture ([HighlightNet]). */
+    @JvmStatic external fun nativeSetHighlightLater(later: Boolean)
     /** AI denoiser strength (in-loop UNet), 0.1-3; default 0.6. */
     @JvmStatic external fun nativeSetDenoiseStrength(strength: Float)
 

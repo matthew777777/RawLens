@@ -574,6 +574,8 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     @Volatile private var agxGamut = 0f
     @Volatile private var shadowLift = CameraToneBalance.DEFAULT_SHADOW_LIFT
     @Volatile private var highlightRecovery = 0f
+    /** Clipped highlights look roughly like the photo will ([VfGpuImport]); follows the photo setting. */
+    @Volatile private var rebuildHighlights = true
     @Volatile private var highlightShoulder = 1f
     @Volatile private var toneLook: FloatArray = ToneLook.DEFAULT
     @Volatile private var previewMiddleGreyTarget = 0.18
@@ -774,6 +776,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     private var gpuAgxGamutLoc = -1
     private var gpuHighlightShoulderLoc = -1
     private var gpuExposureEvLoc = -1
+    private var gpuHighlightsLoc = -1
     private var gpuBayerLoc = -1
     private var gpuQuadBaseLoc = -1
     private var gpuFrameSizeLoc = -1
@@ -812,6 +815,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     private var gpuCameraToneLoc = -1
     private var highlightShoulderLoc = -1
     private var exposureEvLoc = -1
+    private var highlightsLoc = -1
     private var lensLoc = -1
     private var lensSizeLoc = -1
     private var lensActiveLoc = -1
@@ -1197,6 +1201,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         toneLutGl.request(VfToneLutGl.toneOnly(resolved))
         shadowLift = resolved.shadowLift
         highlightRecovery = resolved.highlightRecovery
+        rebuildHighlights = resolved.hlReconstruction
         // Single source of truth with the save-path meter: the broad guard is
         // re-solved under these AgX settings and the shoulder is carried over,
         // so the preview EV matches the saved JPEG EV.
@@ -2404,6 +2409,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         glUniform1i(jpegLoc, if (jpegBound) 1 else 0)
         state.video?.bind(jpegLoc, videoLoc, videoToneLoc)
         glUniform1f(exposureEvLoc, state.exposureEv)
+        glUniform1f(highlightsLoc, if (rebuildHighlights) 1f else 0f)
         glUniform1i(basicToneLoc, state.basicTone)
         aces2.bind(program, state.basicTone, state.toneLook)
         android.opengl.GLES20.glUniform2f(cameraToneLoc, state.shadowLift, state.highlightRecovery)
@@ -3041,6 +3047,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         glUniform1f(gpuAgxGamutLoc, frame.agxGamut)
         glUniform1f(gpuHighlightShoulderLoc, frame.highlightShoulder)
         glUniform1f(gpuExposureEvLoc, frame.exposureEv)
+        glUniform1f(gpuHighlightsLoc, if (rebuildHighlights) 1f else 0f)
         bindGpuLens(frame)
         bindQuadAttribs(gpuPositionLoc, gpuUvLoc, frame.rotation, frame.mirrored)
         return GL_NO_ERROR
@@ -3573,6 +3580,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         cameraToneLoc = glGetUniformLocation(program, "u_camera_tone")
         highlightShoulderLoc = glGetUniformLocation(program, "u_highlightShoulder")
         exposureEvLoc = glGetUniformLocation(program, "u_exposureEv")
+        highlightsLoc = glGetUniformLocation(program, "u_hl")
         lensLoc = glGetUniformLocation(program, "u_lens")
         lensSizeLoc = glGetUniformLocation(program, "u_lensSize")
         lensActiveLoc = glGetUniformLocation(program, "u_lensActive")
@@ -3714,6 +3722,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             gpuCameraToneLoc = glGetUniformLocation(id, "u_camera_tone")
             gpuHighlightShoulderLoc = glGetUniformLocation(id, "u_highlightShoulder")
             gpuExposureEvLoc = glGetUniformLocation(id, "u_exposureEv")
+            gpuHighlightsLoc = glGetUniformLocation(id, "u_hl")
             gpuBayerLoc = glGetUniformLocation(id, "u_bayer")
             gpuPitchLoc = glGetUniformLocation(id, "u_pitch")
             gpuRaw10Loc = glGetUniformLocation(id, "u_raw10")
@@ -3826,6 +3835,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         gpuCameraToneLoc = -1
         highlightShoulderLoc = -1
         exposureEvLoc = -1
+        highlightsLoc = -1
         lensLoc = -1; lensSizeLoc = -1; lensActiveLoc = -1; applyLensLoc = -1; lensGreenRowLoc = -1
         quadBaseLoc = -1; frameSizeLoc = -1; stepLoc = -1
         lensTexture = 0; lensTexCols = 0; lensTexRows = 0
@@ -3838,6 +3848,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         gpuAgxHueLoc = -1; gpuAgxShadowEvLoc = -1; gpuAgxHighlightEvLoc = -1; gpuAgxGamutLoc = -1
         gpuHighlightShoulderLoc = -1
         gpuExposureEvLoc = -1
+        gpuHighlightsLoc = -1
         gpuBayerLoc = -1; gpuQuadBaseLoc = -1; gpuFrameSizeLoc = -1; gpuStepLoc = -1
         gpuChansLoc = -1; gpuBlackQLoc = -1; gpuDenQLoc = -1
         gpuLensLoc = -1; gpuLensSizeLoc = -1; gpuLensActiveLoc = -1; gpuApplyLensLoc = -1; gpuLensGreenRowLoc = -1

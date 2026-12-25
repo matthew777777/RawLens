@@ -39,6 +39,8 @@ internal object MfsrMerge {
         val lkrFallback: Boolean = false,
         /** LK-R HDR bracket: level of the sensor clip in [rgb] (reference units, > 1); 1 = normal merge. */
         val hdrWhite: Float = 1f,
+        /** [HighlightNet] rebuilt the clipped channels: the develop must not fade bright pixels to white again. */
+        val highlightsRebuilt: Boolean = false,
         /** Merged from an exposure bracket (LK-R HDR On / Auto that triggered): the DNG is 32-bit float. */
         val hdrBracket: Boolean = false,
         /** MFSRv2 CFA RAW: the merged Bayer frame; [rgb] is empty then. */
@@ -213,7 +215,7 @@ internal object MfsrMerge {
     }
 
     /** Merge's raw clip level (lkrl SolveParams::clip): its highlight neutralise starts at 0.85 of it. */
-    private const val HIGHLIGHT_CLIP = 0.98f
+    internal const val HIGHLIGHT_CLIP = 0.98f
 
     /**
      * Shading gains for one interleaved pixel. With [wb] (LK-R), blown highlights stay white: the merge

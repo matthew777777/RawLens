@@ -18,6 +18,7 @@ Draft: [release notes](docs/releases/2.4.69-draft.md).
 - Fixes: OPPO / OnePlus DNGs, DNG noise profile and preview, vignetting maps scaled below 1.
 - Burst archives: **Save burst as** Off / CRAW + photo / CRAW only (PhotonCamera-style), and export fixed on Xiaomi phones whose media store rejected the custom .craw MIME — takes publish via the photo-folder grant (pending-then-rename) or to Download/RawLens/Bursts.
 - Night stills follow PhotonCamera's night exposure curve (dynamic-factor shutter caps, 4-stop ramp, ReduceIso) instead of the old lux/motion hybrid that traded several times too much shutter for gain; the motion meter can now shorten the cap only down to PhotonCamera's cap start, never below.
+- Highlight recovery: a small network now repairs blown highlights in normal photos, MFSRv2 and LK-R merges, so skies and clouds keep their colour and shape instead of turning pink, beige or flat white; the RAW viewfinder shows a cheap version of it.
 - Merge queue: a shutter press taken while a merge runs is now actually queued (projected headroom instead of charging the running merge's working set twice), instead of being refused whenever free memory dipped during the merge.
 
 ## [2.4.67] - 2026-12-06

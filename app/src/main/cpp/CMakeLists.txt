@@ -283,6 +283,12 @@ add_library(rawLensNoise SHARED noise/noise_jni.cpp)
 set_target_properties(rawLensNoise PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_link_options(rawLensNoise PRIVATE "-Wl,-z,max-page-size=16384")
 
+# Highlight recovery with a small network (CPU only, portable; training and export in tools/models/highlight).
+add_library(rawLensHighlight SHARED highlight/highlight_net.cpp highlight/highlight_jni.cpp)
+target_compile_options(rawLensHighlight PRIVATE -O3 -Wall -Wextra)
+set_target_properties(rawLensHighlight PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+target_link_options(rawLensHighlight PRIVATE "-Wl,-z,max-page-size=16384")
+
 # Panorama stitcher (CPU only, portable; desktop check in tools/merge/pano).
 add_library(rawLensPano SHARED pano/pano.cpp pano/pano_jni.cpp)
 target_compile_options(rawLensPano PRIVATE -O3 -Wall -Wextra)

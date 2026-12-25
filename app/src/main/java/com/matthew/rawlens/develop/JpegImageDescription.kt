@@ -71,7 +71,7 @@ internal fun jpegImageDescription(
     append("- Scene meter: ${if (settings.sceneMeterNetwork) "learned" else "average"}; sky protection ${number(settings.highlightSoftHeadroom)}; night look ${number(settings.sceneMeterNightLook)}\n")
     append("- Meter center weight: ${number(settings.centerWeight)}\n")
     append("- Active D-Lighting: ${settings.activeDLighting.label}\n")
-    append("- Bayer highlight reconstruction requested: ${settings.hlReconstruction} (inpaint opposed)\n")
+    append("- Bayer highlight reconstruction requested: ${settings.hlReconstruction} (network, or inpaint opposed without it)\n")
     append("- False-color suppression: ${settings.chromaCleanup.falseColorSuppression}\n")
     append("- Purple defringe strength: ${number(settings.chromaCleanup.defringeStrength)}\n")
     encodeMs?.let { append("\nTIMINGS\n- JPEG encode: $it ms\n") }

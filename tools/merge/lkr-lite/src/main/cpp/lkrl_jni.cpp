@@ -102,6 +102,7 @@ thread_local bool g_npu_denoise = false;
 thread_local bool g_no_prior = false;
 // Local-colour highlight recovery (Settings -> Merge -> LK-R). Default on; debug.lkr.hlrec=0 still forces it off.
 thread_local bool g_highlight_rec = true;
+thread_local bool g_highlight_later = false;   // leave clipped pixels as measured: the app rebuilds them on the whole picture
 // The phone's Battery Saver is on (nativeSetBatterySaver): see FullParams::battery_saver.
 thread_local bool g_battery_saver = false;
 // Block-CFA add-on for the NEXT merge on this thread (nativeSetCfaBlock): the sensor's own Quad (2) /
@@ -120,6 +121,7 @@ jobject Merge(JNIEnv* env, jobjectArray frames, jint w, jint h, jint row_stride_
   const bool npu_denoise = std::exchange(g_npu_denoise, false);
   const bool no_prior = std::exchange(g_no_prior, false);
   const bool highlight_rec = std::exchange(g_highlight_rec, true);
+  const bool highlight_later = std::exchange(g_highlight_later, false);
   const int cfa_block = std::exchange(g_cfa_block, 1);
   const auto originals = std::exchange(g_originals, {});
   const jsize K = env->GetArrayLength(frames);
@@ -163,7 +165,8 @@ jobject Merge(JNIEnv* env, jobjectArray frames, jint w, jint h, jint row_stride_
   lkrl::FullParams prm = lkrl::AppDefaults();
   prm.solve.npu_denoise = npu_denoise;
   prm.solve.no_prior = no_prior;
-  prm.solve.highlight_recovery = highlight_rec;
+  prm.solve.highlight_recovery = highlight_rec && !highlight_later;
+  if (highlight_later) prm.solve.highlight_desat = false;
   // x2 buffers are large and a third worker gains about 3 % on Mali (measured); debug.lkr.workers still overrides.
   if (s >= 2) {
     prm.workers = std::min(prm.workers, 2);
@@ -492,6 +495,11 @@ extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_LkrBridge_nativeSetBa
 extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_LkrBridge_nativeSetHighlightRecovery(
     JNIEnv*, jclass, jboolean enabled) {
   g_highlight_rec = enabled == JNI_TRUE;
+}
+
+extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_LkrBridge_nativeSetHighlightLater(
+    JNIEnv*, jclass, jboolean later) {
+  g_highlight_later = later == JNI_TRUE;
 }
 
 // Block-CFA add-on for the next merge on the calling thread: block 2 (Quad) / 4 (4x4) and one direct
