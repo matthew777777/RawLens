@@ -42,7 +42,12 @@ import kotlin.math.max
 class BguViewfinder @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null
-) : SurfaceView(context, attrs), SurfaceHolder.Callback, VfEngine, IspVfHost {
+) : SurfaceView(context, attrs), SurfaceHolder.Callback, VfEngine, IspVfHost, PeakingSurface {
+    @Volatile override var peaking: PeakingRequest? = null
+    @Volatile override var drawsPeaking = true
+        private set
+    private val surfacePeaking = SurfacePeaking()
+
 
     // ------------------------------------------------------------------ seam
 
@@ -1964,6 +1969,11 @@ class BguViewfinder @JvmOverloads constructor(
                 eglImage, cpuBuf, job.geo,
                 job.rotation, job.mirrored, surfW, surfH, drawFit, photoLut
             )
+            // On the finished picture, right before it is shown.
+            peaking?.takeIf { drew && !MergeGpuQuiet.active && !MergeGpuQuiet.light }?.let {
+                surfacePeaking.draw(it, surfW, surfH)
+                if (surfacePeaking.failed) drawsPeaking = false
+            }
             val t1 = SystemClock.elapsedRealtimeNanos()
             val drawMs = (t1 - t0) / 1e6f
             statDrawMs = if (statDrawMs == 0f) drawMs else statDrawMs * 0.9f + drawMs * 0.1f
@@ -2085,6 +2095,7 @@ class BguViewfinder @JvmOverloads constructor(
         }
         val core = egl
         egl = null
+        runCatching { if (core != null) surfacePeaking.release() else surfacePeaking.forget() }
         if (core != null) {
             try {
                 core.destroy()

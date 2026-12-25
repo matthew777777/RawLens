@@ -129,7 +129,7 @@ data class RawVfStats(
  * rect (syncGuideOverlayToViewfinder), so guide/metering overlays keep their alignment.
  */
 class RawViewfinder @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) :
-    SurfaceView(context, attrs), SurfaceHolder.Callback, VfEngine {
+    SurfaceView(context, attrs), SurfaceHolder.Callback, VfEngine, PeakingSurface {
     /**
      * Per-frame WYSIWYG snapshot shared by the NEON CPU and GPU paths: same WB gains,
      * same CCM, same calibrated camera-to-ACEScg JPEG color, same JPEG flag + 7 AgX
@@ -323,6 +323,10 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         private set
     /** Main thread: a picture with another zoom is on screen, so the overlays must be placed again. */
     var onShownZoom: (() -> Unit)? = null
+    @Volatile override var peaking: PeakingRequest? = null
+    @Volatile override var drawsPeaking = true
+        private set
+    private val surfacePeaking = SurfacePeaking()
     private val zoomLoad = VfZoomLoad()
     /** Camera thread only, as [offeredView]. */
     private val steadyView = SteadyView()
@@ -2841,6 +2845,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                 bindQuadAttribs(positionLoc, uvLoc, frame.rotation, frame.mirrored, view = frame.view)
             }
             drawQuad()
+            drawPeaking()
             checkPresent()
             insertFrameFence()
             synchronized(lock) { if (frame.epoch == epoch) lastDisplayed = frame.timestamp }
@@ -3131,6 +3136,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                 // dispatch must not overwrite pixels still sampled by this GL draw.
                 // So this waits for the GPU, but hands the picture over first: the display has its own fence.
                 val toneMs = SystemClock.elapsedRealtime() - toneStarted
+                drawPeaking()
                 checkPresent()
                 insertFrameFence()
                 awaitFrame()
@@ -3179,6 +3185,14 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                 // Best effort: the gralloc reference is already accounted.
             }
         }
+    }
+
+    /** Focus peaking on the finished picture, whichever way it was drawn. GL worker, right before it is shown. */
+    private fun drawPeaking() {
+        val request = peaking ?: return
+        if (MergeGpuQuiet.active || MergeGpuQuiet.light) return
+        if (glEs3) surfacePeaking.draw(request, viewportWidth, viewportHeight)
+        if (!glEs3 || surfacePeaking.failed) drawsPeaking = false
     }
 
     private fun noteShown(state: FrameState) {
@@ -4005,6 +4019,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     }
 
     private fun releaseGl() {
+        runCatching { surfacePeaking.release() }
         aces2.close()
         toneLutGl.close()
         runCatching { ltm?.close(); releaseLtmTarget() }
