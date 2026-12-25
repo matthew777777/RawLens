@@ -37,6 +37,11 @@ import kotlin.math.sin
  *    budget the night mode uses. Limited by read noise alone the best shutter
  *    is then exactly Night Sight's t = B / v (Liba 2019, Eq. 6); limited by
  *    shot noise it is 0.74 of that.
+ *  - hand shake is part of the measured motion, so the longest shutter is the lens's own
+ *    limit ([ExposureBalanceLimits.darkShutterNanos]), not the one shake already shortened:
+ *    counting shake twice cost up to 1.5 EV of light per frame (log 2026-12-25).
+ *  - under a 50 / 60 Hz lamp only whole lamp periods are compared. Rounding afterwards turned
+ *    a 19 ms answer into 10 ms at twice the ISO.
  *  - [VISIBLE_SNR]: past ISO 12232's "excellent" ratio more light stops
  *    helping. That is what lets a burst (or bright light) buy a faster shutter.
  *
@@ -162,8 +167,9 @@ internal object ExposureQuality {
             !(conditions.noise.a + conditions.noise.b > 0.0) || !(conditions.blurBudget > 0.0)) return null
         val whole = condense(frame) ?: return null
         val part = condense(subject) ?: whole
-        // Something that rests now may still move: allow the blur budget over the longest shutter.
-        val speed = conditions.radPerSec?.let { max(it, conditions.blurBudget / (limits.shutterMaxNanos / 1e9)) }
+        val speed = conditions.radPerSec
+        // Measured motion already holds the hand shake; without it the shake limit is all we have.
+        val ceiling = if (speed == null) limits.shutterMaxNanos else maxOf(limits.shutterMaxNanos, limits.darkShutterNanos)
         var best = Double.NEGATIVE_INFINITY
         var bestOffset = 0.0
         var bestShutter: Long? = null
@@ -176,7 +182,7 @@ internal object ExposureQuality {
             val scale = total / frameTotal
             // Longest shutter this light allows: ISO at its minimum, or the handheld limit.
             val longest = if (fixedShutterNanos > 0L) fixedShutterNanos.toDouble()
-                else (total / limits.isoMin).coerceIn(limits.shutterMinNanos.toDouble(), limits.shutterMaxNanos.toDouble())
+                else (total / limits.isoMin).coerceIn(limits.shutterMinNanos.toDouble(), ceiling.toDouble())
             val shortest = if (fixedShutterNanos > 0L || speed == null) longest
                 else maxOf(limits.shutterMinNanos.toDouble(), total / limits.isoMax,
                     conditions.flickerPeriodNanos.toDouble()).coerceAtMost(longest)
@@ -184,8 +190,12 @@ internal object ExposureQuality {
             var stepScore = Double.NEGATIVE_INFINITY
             var stepShutter: Long? = null
             while (true) {
-                val iso = (total / shutter).coerceAtLeast(limits.isoMin.toDouble())
-                val contrast = if (speed == null) 1.0 else blurContrast(speed, shutter / 1e9, conditions.blurBudget)
+                // The split rounds the same way, so the score is that of the pair the sensor really gets.
+                val lit = if (fixedShutterNanos > 0L) shutter else
+                    ProgramAgc.roundForFlicker(shutter.toLong(), conditions.flickerPeriodNanos).first.toDouble()
+                        .takeIf { total / it <= limits.isoMax } ?: shutter
+                val iso = (total / lit).coerceAtLeast(limits.isoMin.toDouble())
+                val contrast = if (speed == null) 1.0 else blurContrast(speed, lit / 1e9, conditions.blurBudget)
                 val score = 0.5 * information(whole, scale, offset, iso, contrast, conditions) +
                     0.5 * information(part, scale, offset, iso, contrast, conditions)
                 // Ties go to more light and the longer shutter, which are tried first.
@@ -193,8 +203,8 @@ internal object ExposureQuality {
                     stepScore = score
                     stepShutter = when {
                         fixedShutterNanos > 0L || speed == null -> null
-                        shutter == longest -> limits.shutterMaxNanos
-                        else -> shutter.toLong()
+                        shutter == longest -> ceiling
+                        else -> lit.toLong()
                     }
                 }
                 if (shutter <= shortest) break

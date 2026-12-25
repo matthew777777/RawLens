@@ -129,3 +129,17 @@ so there it still uses the newest result.
 Python simulation, 20 runs of 60 s with random tremor: brightness swing 2.25 EV before, 0.00 after; largest shutter
 step 2.25 EV per frame before, 0.06 after. A model, not the Kotlin code; the unit tests have not been run and no
 phone has seen it.
+
+## ISO too high in PROGRAM (2026-12-25)
+
+Redmi log 18:19-18:27, Smart exposure on: 1/100 s at ISO 4500-6500 for seconds, at the right brightness. Two faults
+in the split, both in `ExposureQuality`:
+
+- Hand shake counted twice: it lowered `shutterMaxNanos`, and that lower limit was then also read as motion. Measured
+  motion (picture flow and gyroscope) now decides alone, up to `darkShutterNanos` (the lens limit, at most 1/15 s).
+  A scene measured as still gets that limit in full. Without a motion reading the shake limit still applies.
+- The lamp rounding came after the choice, so 19 ms became 10 ms at twice the ISO. Only whole lamp periods are
+  compared now.
+
+Shake is halved for OIS only when the stabiliser really runs: with OIS on "Auto" this phone reports it off.
+`PROGRAM split` in the log gives motion, limits and lamp period every 2 s. Checked with unit tests, not on a phone.

@@ -76,7 +76,7 @@ internal class ProgramAeLoop {
     val shutterShortened: Boolean
         get() {
             val cap = shutterCapNanos ?: return false
-            return cap < (targetLimits?.shutterMaxNanos ?: return false)
+            return cap < (targetLimits?.darkShutterNanos ?: return false)
         }
     /** Settings changed: the next sample moves even for a small difference. */
     private var retuned = false
@@ -394,7 +394,8 @@ internal class ProgramAeLoop {
         val least = Math.ceil(needed(total, limits)).toLong()
         val longest = maxOf(limits.shutterMaxNanos, least)
         val cap = shutterCapNanos.takeIf { lockMode == ProgramLockMode.NONE }?.let {
-            maxOf(it, least).coerceIn(limits.shutterMinNanos, longest)
+            // It comes from measured motion, hand shake included: the shake limit must not cut it again.
+            maxOf(it, least).coerceIn(limits.shutterMinNanos, maxOf(longest, limits.darkShutterNanos))
         }
         val curve = when {
             lockMode != ProgramLockMode.NONE -> limits

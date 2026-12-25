@@ -61,6 +61,28 @@ class ExposureQualityTest {
         assertTrue(plan(room, conditions(5.0, flicker = 10_000_000L)).shutterNanos!! >= 10_000_000L)
     }
 
+    @Test fun handShakeIsNotCountedTwice() {
+        // The shake limit is down to 23 ms; what was measured decides, up to the lens limit.
+        val shaking = limits.copy(shutterMaxNanos = 23_000_000L, shutterStartNanos = 11_000_000L, darkShutterNanos = 66_666_666L)
+        fun shutter(l: ExposureBalanceLimits, speed: Double) =
+            ExposureQuality.plan(room, room, indoor, indoor, l, conditions(speed))!!.shutterNanos!!
+        for (speed in listOf(0.0, 0.05, 0.1, 0.2, 0.6)) assertEquals("$speed", shutter(limits, speed), shutter(shaking, speed))
+        assertEquals(66_666_666L, shutter(shaking, 0.0))
+        // Without a motion reading the shake limit stays in charge.
+        assertNull(ExposureQuality.plan(room, room, indoor, indoor, shaking, conditions(null))!!.shutterNanos)
+    }
+
+    @Test fun underALampOnlyWholePeriodsAreChosen() {
+        val period = 10_000_000L
+        for (i in 1..12) {
+            val speed = i * 0.05
+            val lamp = plan(room, conditions(speed, flicker = period)).shutterNanos!!
+            assertTrue("$speed $lamp", lamp == limits.shutterMaxNanos || lamp % period == 0L)
+        }
+        // About 19 ms without a lamp: must become 20, not 10 ms.
+        assertEquals(20_000_000L, plan(room, conditions(0.23, flicker = period)).shutterNanos)
+    }
+
     @Test fun aSkyThatStaysWhiteDoesNotMakeTheChoiceHunt() {
         var held: Double? = null
         var offset = 0.0
