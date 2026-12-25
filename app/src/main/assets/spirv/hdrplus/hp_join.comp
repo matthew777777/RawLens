@@ -114,7 +114,7 @@ void main() {
     imageStore(powers, g, vec4(e * share));
 #else
     vec4 d = vec4(0.0), e = vec4(0.0), s = vec4(0.0);
-    for (int i = 0; i < COUNT; ++i) {
+    [[dont_unroll]] for (int i = 0; i < COUNT; ++i) {
         uvec4 z = sV[lane * COUNT + i];
         v = vec4(unpackHalf2x16(z.x), unpackHalf2x16(z.y));
         d += abs(v);

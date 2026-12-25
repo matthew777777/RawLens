@@ -41,15 +41,34 @@ layout(push_constant) uniform P {
 } p;
 const float RIDGE = 1000.0;
 const float STORED = 1.0 / 32.0;  // of a 16-bit code: sixteen full-range samples still fit a half
+#ifdef PAIRS  // without 16-bit registers: every lane transforms two channels, or a lane's registers double
+shared uvec2 sZ[128];  // [channel pair][n * 8 + m]: re, im of two channels as halves
+#else
 shared uvec4 sZ[64];  // [n * 8 + m]: re, im of four channels as halves
+#endif
 shared vec4 sN[16];    // normal equations of the shift: xx, xy, yy, x
 shared float sNy[16]; //                                y
+#ifdef PAIRS
+#define CHANNELS vec2
+#define PART(v) (id < 8 ? (v).xy : (v).zw)
+#else
 #define CHANNELS mediump vec4
+#define PART(v) (v)
+#endif
 #include "hp_fft8.glsl"
 
+#ifdef PAIRS
+uvec2 pack(vec2 re, vec2 im) { return uvec2(packHalf2x16(re), packHalf2x16(im)); }
+uvec4 stored(int at) {
+    uvec2 a = sZ[at], b = sZ[64 + at];
+    return uvec4(a.x, b.x, a.y, b.y);
+}
+#else
+uvec4 stored(int at) { return sZ[at]; }
 uvec4 pack(mediump vec4 re, mediump vec4 im) {
     return uvec4(packHalf2x16(re.xy), packHalf2x16(re.zw), packHalf2x16(im.xy), packHalf2x16(im.zw));
 }
+#endif
 mediump vec4 unpack(uvec2 v) { return vec4(unpackHalf2x16(v.x), unpackHalf2x16(v.y)); }
 // The k-th bin of a lane: 24 of columns 1..3, then rows 0..4 of columns 0 and 4. x < 0: none left.
 ivec2 binOf(int j) {
@@ -59,7 +78,7 @@ ivec2 binOf(int j) {
 }
 // The spectra of the reference and the companion at bin k. Still halves and times STORED; the callers scale.
 void load(ivec2 k, out mediump vec4 aRe, out mediump vec4 aIm, out mediump vec4 bRe, out mediump vec4 bIm) {
-    uvec4 z = sZ[k.y * 8 + k.x], m = sZ[((8 - k.y) & 7) * 8 + ((8 - k.x) & 7)];
+    uvec4 z = stored(k.y * 8 + k.x), m = stored(((8 - k.y) & 7) * 8 + ((8 - k.x) & 7));
     mediump vec4 re = unpack(z.xy), im = unpack(z.zw), mr = unpack(m.xy), mi = unpack(m.zw);
     aRe = 0.5 * re + 0.5 * mr;
     aIm = 0.5 * im - 0.5 * mi;
@@ -77,8 +96,15 @@ void main() {
     int all_ = p.tiles.x * p.tiles.y, ti = pass * all_ + t.y * p.tiles.x + t.x;
     vec4 rms4 = rms.v[ti], mean4 = 4.0 * p.scale * rms4;  // off every frame: halves then hold what differs
     int line = id & 7;
-    if (id < 8) {
-        mediump vec4 r[8], i[8];
+#ifdef PAIRS
+    int first = (id >> 3) * 64;
+    const bool busy = true;
+#else
+    const int first = 0;
+    bool busy = id < 8;
+#endif
+    if (busy) {
+        CHANNELS r[8], i[8];
         float wy = WINDOW[line] * STORED;
         [[unroll]] for (int x = 0; x < 8; ++x) {
             ivec2 c = t * 8 + ivec2(x, line) + offset;
@@ -87,22 +113,28 @@ void main() {
                 a = vec4(texelFetch(ref, c, 0));
                 b = vec4(texelFetch(aligned, c, 0));
             }
-            r[x] = (wy * WINDOW[x]) * (a - mean4);
-            i[x] = (wy * WINDOW[x]) * (b - mean4);
+            r[x] = (wy * WINDOW[x]) * PART(a - mean4);
+            i[x] = (wy * WINDOW[x]) * PART(b - mean4);
         }
         fft8(r, i);
-        [[unroll]] for (int m = 0; m < 8; ++m) sZ[line * 8 + m] = pack(r[m], i[m]);
+        [[unroll]] for (int m = 0; m < 8; ++m) sZ[first + line * 8 + m] = pack(r[m], i[m]);
     }
     barrier();
-    if (id < 8) {
-        mediump vec4 r[8], i[8];
+    if (busy) {
+        CHANNELS r[8], i[8];
         [[unroll]] for (int n = 0; n < 8; ++n) {
+#ifdef PAIRS
+            uvec2 z = sZ[first + n * 8 + line];
+            r[n] = unpackHalf2x16(z.x);
+            i[n] = unpackHalf2x16(z.y);
+#else
             uvec4 z = sZ[n * 8 + line];
             r[n] = unpack(z.xy);
             i[n] = unpack(z.zw);
+#endif
         }
         fft8(r, i);
-        [[unroll]] for (int n = 0; n < 8; ++n) sZ[n * 8 + line] = pack(r[n], i[n]);
+        [[unroll]] for (int n = 0; n < 8; ++n) sZ[first + n * 8 + line] = pack(r[n], i[n]);
     }
     barrier();
     const float back = 1.0 / (STORED * p.scale);
