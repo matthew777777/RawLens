@@ -755,7 +755,10 @@ class MainActivity : Activity() {
             },
             bguViewfinder = findViewById(R.id.bguViewfinder),
             onRawExposureAssist = { frame -> runOnUiThread {
-                if (!videoRecording) rawExposureOverlay.update(frame)
+                if (!videoRecording) {
+                    rawExposureOverlay.contentTransform = shownPictureRect(viewfinder)
+                    rawExposureOverlay.update(frame)
+                }
             } },
             initialFacePriorityEnabled = lensPreferences().getBoolean(KEY_FACE_PRIORITY, false),
             initialContinuousAfPoint = lensPreferences().getBoolean(KEY_AFC_POINT, false),
@@ -767,9 +770,9 @@ class MainActivity : Activity() {
                     // cropped axis), so map through it.
                     val bw = viewfinder.width
                     val bh = viewfinder.height
-                    val cover = vfContentRectFor(bw, bh)
-                    val sx = if (bw > 0) cover.width().toFloat() / bw else 1f
-                    val sy = if (bh > 0) cover.height().toFloat() / bh else 1f
+                    val cover = shownPictureRect(viewfinder)
+                    val sx = if (bw > 0) cover.width() / bw else 1f
+                    val sy = if (bh > 0) cover.height() / bh else 1f
                     meteringOverlay.setFaces(
                         boxes.map {
                             RectF(
@@ -1068,6 +1071,7 @@ class MainActivity : Activity() {
 
     /** onCreate stage: Tap-to-focus/meter and the manual slider row. */
     private fun wireTouchAndManualControls(viewfinder: AutoFitSurfaceView) {
+        findViewById<RawViewfinder>(R.id.rawViewfinder)?.onShownZoom = { syncOverlaysToBox(viewfinder) }
         // Single tap (or joint drag) installs AF + AE together: one repeating
         // update + one AF START, retargeting instantly even while locked.
         // Dragging one square moves only that subsystem (AF rescans, AE re-meters).
@@ -2130,6 +2134,19 @@ class MainActivity : Activity() {
         return Rect(0, 0, boxW.coerceAtLeast(0), boxH.coerceAtLeast(0))
     }
 
+    /**
+     * Where the whole picture lies on the [box], as the viewfinder shows it now: LK-R zoom and crop mode
+     * make it larger than the box and can shift it.
+     */
+    private fun shownPictureRect(box: View): RectF {
+        val cover = vfContentRectFor(box.width, box.height)
+        val raw = findViewById<RawViewfinder>(R.id.rawViewfinder)?.takeIf { it.visibility == View.VISIBLE && it.alpha > 0f }
+        val shown = raw?.shown ?: floatArrayOf(box.scaleX, 0f, 0f)
+        val r = VfView.onScreen(floatArrayOf(cover.left.toFloat(), cover.top.toFloat(), cover.right.toFloat(), cover.bottom.toFloat()),
+            shown[0], shown[1], shown[2])
+        return RectF(r[0], r[1], r[2], r[3])
+    }
+
     private fun setFrameLayoutIfChanged(view: View, params: FrameLayout.LayoutParams) {
         val old = view.layoutParams as? FrameLayout.LayoutParams
         if (old != null && old.width == params.width && old.height == params.height &&
@@ -2176,7 +2193,7 @@ class MainActivity : Activity() {
      * edge to edge. The cover rect feeds the tap/face/peaking mappings,
      * which account for the cropped overflow.
      */
-    private fun syncOverlaysToBox(box: View) {
+    internal fun syncOverlaysToBox(box: View) {
         if (box.width <= 0 || box.height <= 0) return
         val full = Rect(0, 0, box.width, box.height)
         if (::guideOverlay.isInitialized) {
@@ -2188,16 +2205,11 @@ class MainActivity : Activity() {
         if (::focusPeakingOverlay.isInitialized) {
             placeOverlayInContent(focusPeakingOverlay, box, full)
             focusPeakingOverlay.clipBounds = null
-            val cover = vfContentRectFor(box.width, box.height)
-            focusPeakingOverlay.contentTransform = RectF(
-                cover.left.toFloat(), cover.top.toFloat(),
-                cover.right.toFloat(), cover.bottom.toFloat()
-            )
+            focusPeakingOverlay.contentTransform = shownPictureRect(box)
         }
         if (::rawExposureOverlay.isInitialized) {
             placeOverlayInContent(rawExposureOverlay, box, full)
-            val cover = vfContentRectFor(box.width, box.height)
-            rawExposureOverlay.contentTransform = RectF(cover.left.toFloat(), cover.top.toFloat(), cover.right.toFloat(), cover.bottom.toFloat())
+            rawExposureOverlay.contentTransform = shownPictureRect(box)
         }
         if (::levelOverlay.isInitialized) placeOverlayInContent(levelOverlay, box, full)
         findViewById<PanoramaOverlay>(R.id.panoramaOverlay)?.let { placeOverlayInContent(it, box, full) }
@@ -2227,16 +2239,9 @@ class MainActivity : Activity() {
     }
 
     private fun warpTapToBox(tapX: Float, tapY: Float, box: View): Pair<Float, Float> {
-        // LK-R zoom / crop mode centre-scale the VF surfaces: undo it so the tap meters what is under the finger.
-        val s = box.scaleX.takeIf { it > 1.001f } ?: 1f
-        val x = box.width / 2f + (tapX - box.width / 2f) / s
-        val y = box.height / 2f + (tapY - box.height / 2f) / s
-        val cover = vfContentRectFor(box.width, box.height)
-        if (cover.width() <= 0 || cover.height() <= 0 || box.width <= 0 || box.height <= 0) {
-            return x to y
-        }
-        return (((x - cover.left) * box.width / cover.width()) to
-            ((y - cover.top) * box.height / cover.height()))
+        val cover = shownPictureRect(box)
+        if (cover.width() <= 0 || cover.height() <= 0 || box.width <= 0 || box.height <= 0) return tapX to tapY
+        return (tapX - cover.left) * box.width / cover.width() to (tapY - cover.top) * box.height / cover.height()
     }
 
 

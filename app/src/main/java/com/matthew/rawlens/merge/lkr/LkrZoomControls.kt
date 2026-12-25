@@ -16,9 +16,10 @@ internal fun MainActivity.redmiRootMode(): LapisRootProfile.Mode =
  * LK-R zoom chip (viewfinder bottom-right corner, opposite the scope;
  * independent of the lens count) and matching preview zoom. The chip shows only
  * while LK-R is the active sharp merge in photo mode; tapping cycles
- * 1x -> 1.5x -> 2x -> 1x. The preview is a centre scale of the viewfinder views
- * (no capture change: every frame is still full sensor), so what you frame
- * is the crop the merge solves at x2.
+ * 1x -> 1.5x -> 2x -> 1x. The RAW viewfinder samples only the shown part of each
+ * frame, with more detail; the others are scaled around their centre. The capture
+ * does not change (every frame is still full sensor), and what you frame is the
+ * crop the merge solves at x2.
  *
  * Between the shutter and the exposure mode dial, the round resolution button toggles, independently of zoom,
  * the sensor-size output and the kept x2 solve, labelled in MP like the lens switcher.
@@ -109,9 +110,10 @@ internal fun MainActivity.updateLkrZoomChip() {
     updateCropChip(crop)
 }
 
-/** Centre-scales every viewfinder surface (the parent frame clips to the screen). */
+/** The RAW viewfinder zooms into the sensor data; the other surfaces are centre-scaled (the parent frame clips to the screen). */
 private fun MainActivity.applyLkrPreviewZoom(factor: Float) {
-    for (id in intArrayOf(R.id.viewfinder, R.id.rawViewfinder, R.id.bguViewfinder)) {
+    findViewById<RawViewfinder>(R.id.rawViewfinder)?.zoom = factor
+    for (id in intArrayOf(R.id.viewfinder, R.id.bguViewfinder)) {
         findViewById<View>(id)?.let { v ->
             if (v.scaleX != factor || v.scaleY != factor) {
                 v.scaleX = factor
@@ -119,4 +121,5 @@ private fun MainActivity.applyLkrPreviewZoom(factor: Float) {
             }
         }
     }
+    findViewById<View>(R.id.viewfinder)?.let(::syncOverlaysToBox)
 }
