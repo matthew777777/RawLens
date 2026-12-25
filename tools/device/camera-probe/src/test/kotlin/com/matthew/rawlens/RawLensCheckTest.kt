@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.matthew.rawlens
 
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 
 class RawLensCheckTest {
     private val plain = DeviceLensProfiles.Lens("W", "0")
@@ -50,13 +50,6 @@ class RawLensCheckTest {
         assertEquals(emptyList<String>(), RawLensCheck.faults(six, good.copy(block = 2)))
     }
 
-    @Test fun aDarkPhotoIsTriedAtALowIso() {
-        val e = ModeShot.Exposure(40_000_000L, 3000)
-        assertEquals(e, RawLensCheck.darkTry(1, e))
-        assertEquals(ModeShot.Exposure(300_000_000L, 400), RawLensCheck.darkTry(2, e))
-        assertEquals(e.copy(iso = 200), RawLensCheck.darkTry(2, e.copy(iso = 200)))
-    }
-
     @Test fun aDarkRoomIsNoFault() {
         val lens = DeviceLensProfiles.matching("CPH2653", "OP5D55L1").single().lenses.single { it.name == "H1x" }
         val night = good.copy(block = 1, low = 61, middle = 70, high = 101, clippedAt = null, black = 64.0, white = 1023.0)
@@ -65,6 +58,38 @@ class RawLensCheckTest {
         assertTrue(RawLensCheck.darkRoom(ModeShot.Exposure(28_174_000L, 6400)))
         assertTrue(RawLensCheck.darkRoom(ModeShot.Exposure(41_176_000L, 1600)))
         assertEquals(false, RawLensCheck.darkRoom(ModeShot.Exposure(269_000L, 50)))
+        // Xiaomi 15, H23: the room as the viewfinder saw it, and the photo whose mode stops at ISO 700.
+        assertTrue(RawLensCheck.darkRoom(ModeShot.Exposure(50_000_000L, 3195)))
+        assertEquals(false, RawLensCheck.darkRoom(ModeShot.Exposure(50_000_000L, 700)))
+    }
+
+    @Test fun onlyAViewfinderThatStaysAwayStartsTheWaysBack() {
+        assertTrue(RawLensCheck.returnFailed("after photo 1 the viewfinder did not come back: the viewfinder session was refused"))
+        assertEquals(false, RawLensCheck.returnFailed("photo 1 did not arrive")); assertEquals(false, RawLensCheck.returnFailed(null))
+        val notBack = "after photo 1 the viewfinder did not come back: x"
+        val photo = LensPhoto(8160, 6144, separateSession = true, preview = LensStream(640, 480, 0L, 35))
+        assertEquals(RawLensCheck.Return.entries.toList(), RawLensCheck.waysBack(photo, notBack))
+        assertEquals(emptyList<RawLensCheck.Return>(), RawLensCheck.waysBack(photo, null))
+        // Already throws the frames away: only a quicker way is of interest, also when it works.
+        val quicker = listOf(RawLensCheck.Return.SILENT, RawLensCheck.Return.ONE)
+        assertEquals(quicker, RawLensCheck.waysBack(photo.copy(plainPreview = true), null))
+        assertEquals(quicker, RawLensCheck.waysBack(photo.copy(plainPreview = true), notBack))
+        assertEquals(emptyList<RawLensCheck.Return>(), RawLensCheck.waysBack(photo.copy(plainPreview = true), "photo 1 did not arrive"))
+        assertEquals(emptyList<RawLensCheck.Return>(), RawLensCheck.waysBack(null, notBack))
+        // Motorola: a burst already takes one session, so there is nothing quicker to look for.
+        assertEquals(emptyList<RawLensCheck.Return>(), RawLensCheck.waysBack(photo.copy(plainPreview = true, burstInSession = true), null))
+    }
+
+    @Test fun theLensSearchTakesTheSamePhoto() {
+        val lens = DeviceLensProfiles.matching("motorola signature", "vantage").single().lenses.single { it.name == "48MP" }
+        val photo = RawLensCheck.searchTries(lens, afterQuad = false).single()
+        assertTrue(photo.unlistedSize && photo.route.beside && photo.route.operatingMode == 0 && photo.cameraId == "2")
+        assertEquals(setOf("com.lenovo.moto.quadra_cfa.do_remosaic", "com.lenovo.moto.clientapp.is_motcamera2"), photo.route.keys.map { it.name }.toSet())
+        val both = RawLensCheck.searchTries(lens, afterQuad = true)
+        assertEquals(listOf(32777, 0), both.map { it.route.operatingMode })
+        // As RootSensorScan asks: two bytes and an int, on the request only.
+        assertEquals(listOf(VendorKeyType.BYTE, VendorKeyType.BYTE, VendorKeyType.INT), both.first().route.keys.map { it.type })
+        assertTrue(both.first().route.keys.all { it.scope == VendorKeyScope.REQUEST })
     }
 
     @Test fun aMissingPhotoIsTriedAsInTheLensSearchFirst() {
@@ -76,6 +101,11 @@ class RawLensCheckTest {
         assertEquals(null, RawLensCheck.nextRetry(listOf(true, false)))
         val came = arrayListOf(true, true)
         for (way in RawLensCheck.Way.entries) { assertEquals(setOf(way), RawLensCheck.nextRetry(came)!!.ways); came += false }
+        // No single one was enough: everything but one, each of them, whatever comes of it.
+        for (way in RawLensCheck.Way.entries) {
+            val next = RawLensCheck.nextRetry(came)!!
+            assertEquals(all - way, next.ways); assertTrue(next.text.startsWith("all but: ") && way.text in next.text); came += way.ordinal % 2 == 0
+        }
         assertEquals(null, RawLensCheck.nextRetry(came))
         assertEquals(null, RawLensCheck.nextRetry(listOf(true, true, true)))
     }

@@ -255,6 +255,9 @@ class DeviceLensProfilesTest {
     /** Probe 1.70, 2026-12-25: cameras 2, 3 and 4 refused every session with RAW alone. */
     @Test fun xiaomi15RunsASmallStreamBesideRaw() {
         val lenses = DeviceLensProfiles.matching("24129PN74G", "dada").single().lenses
+        // Fixed focus: with the photo's keys on the preview these two photos never came.
+        assertEquals(setOf("H14", "H32"), lenses.filter { it.photo?.plainPreview == true }.map { it.name }.toSet())
+        lenses.mapNotNull { it.photo }.filter { it.preview != null }.forEach { assertEquals(it.plainPreview, it.previewProfile().entries.isEmpty()) }
         assertEquals(setOf("14mm", "H14", "23mm", "H23", "H59"), lenses.filter { it.companion != null }.map { it.name }.toSet())
         assertTrue(lenses.filter { it.cameraId in setOf("2", "3", "4") }.all { it.companion != null })
         assertTrue(lenses.mapNotNull { it.photo }.all { it.separateSession })
@@ -556,6 +559,8 @@ class DeviceLensProfilesTest {
         for (photo in listOf(full, tele)) {
             assertEquals(plain, photo.levelsOf(plain))
             assertTrue(photo.rootMode == null && photo.preview != null && photo.sessionMode == 0)
+            // The preview as in the probe's lens search, the only way that always gave the full size.
+            assertTrue(photo.plainPreview && photo.previewProfile().entries.isEmpty())
             assertTrue(photo.stillEntries.any { it.name.endsWith("do_remosaic") && it.scope == VendorKeyScope.REQUEST })
             assertTrue(photo.stillEntries.none { it.name == VendorSensorModePolicy.CURRENT_MODE })
         }

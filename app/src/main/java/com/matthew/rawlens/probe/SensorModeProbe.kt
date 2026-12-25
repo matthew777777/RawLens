@@ -1100,6 +1100,8 @@ internal object SensorModeProbe {
             cpuUsage = !a.unlistedSize || route.live || route.maxRes, vendorUsage = a.unlistedSize && !route.raw10 && !route.maxRes, onLogicalRequest = true,
             // The rate belongs to the way that worked; without it the lens would not work in RawLens (Xiaomi 15 ultra-wide).
             minFrameNs = if (route.slowFps > 0 && !route.rawBeside) 1_000_000_000L / route.slowFps else 0L,
+            // The preview as it ran when the photo came.
+            plainPreview = (route.beside || route.video) && !route.previewKeys,
             levels = photoLevels(o.levels, o.told)))
     }
 
