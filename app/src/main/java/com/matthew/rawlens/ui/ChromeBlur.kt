@@ -24,7 +24,7 @@ import android.view.SurfaceView
 import android.view.View
 
 /**
- * Optional live blur behind the top bar, the capture controls and the quick panel
+ * Optional live blur behind the top bar, the capture controls, the quick panel and the look panel
  * (Settings, General, Viewfinder). One small copy of whichever preview surface is showing is
  * blurred on a worker and shared by every bar, so it works the same with the ISP, RAW GPU
  * and BGU viewfinders and adds nothing to their render passes.
