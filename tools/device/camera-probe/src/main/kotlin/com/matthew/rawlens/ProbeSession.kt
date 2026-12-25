@@ -36,6 +36,7 @@ internal object ProbeSession {
     private const val CAMERAS = "probe_cameras"
     /** In [CAMERAS]: the numbers left out, and the one being read right now. */
     private const val LEFT_OUT = "left_out"
+    private const val NAMES_OFF = "names_off"
     private const val READING = "reading"
     /** Left out because reading it ended the app, not by choice. */
     private const val UNREADABLE = "unreadable"
@@ -114,6 +115,22 @@ internal object ProbeSession {
         store.edit().putStringSet(LEFT_OUT, off).putStringSet(UNREADABLE, store.getStringSet(UNREADABLE, null).orEmpty() - on).commit()
         val crashes = context.getSharedPreferences(CRASHERS, Context.MODE_PRIVATE); val key = version(context)
         crashes.edit().putStringSet(key, crashes.getStringSet(key, null).orEmpty().filterNot { CAMERA_STEP.matchEntire(it)?.groupValues?.get(2) in on }.toSet()).commit()
+    }
+
+    private fun namesOff(context: Context): Set<String> =
+        context.getSharedPreferences(CAMERAS, Context.MODE_PRIVATE).getStringSet(NAMES_OFF, null).orEmpty().toSet()
+
+    /** Every app name a run would open the cameras under, and whether it is used. Reads files: slow. */
+    fun nameChoices(context: Context): List<Choice> {
+        val own = ownCameraApps(context); val listed = trustedApps(null); val off = namesOff(context)
+        return CallerNames.plan(Build.MANUFACTURER, own, listed, context.packageName).map { name ->
+            Choice(name, if (name in own) "this phone's camera app" else if (name in listed) "on this phone's own list" else "helped on other phones", name !in off)
+        }
+    }
+
+    /** Only names that were shown change; one that is missing now keeps its setting. */
+    fun chooseNames(context: Context, on: Set<String>, off: Set<String>) {
+        context.getSharedPreferences(CAMERAS, Context.MODE_PRIVATE).edit().putStringSet(NAMES_OFF, namesOff(context) - on + off).commit()
     }
 
     private val CAMERA_STEP = Regex("(reading|opening) camera (\\S+)")
@@ -1223,16 +1240,20 @@ internal object ProbeSession {
     }
 
     /** Apps the phone trusts with more cameras, read from the phone itself: system properties and camera config files. */
-    private fun trustedApps(job: File): List<String> {
+    private fun trustedApps(job: File?): List<String> {
         val props = runCatching { ProcessBuilder("getprop").redirectErrorStream(true).start().let { p ->
             p.inputStream.bufferedReader().readText().also { p.waitFor() } } }.getOrDefault("")
         val files = listOf("/odm/etc/camera", "/vendor/etc/camera", "/product/etc/camera", "/system_ext/etc/camera", "/my_product/etc/camera").flatMap { dir ->
             File(dir).walkTopDown().maxDepth(4).filter { it.isFile && it.extension in setOf("json", "xml", "txt", "cfg", "conf") && it.length() < 262_144 }.toList() }
         // As root the same files were packed, readable or not. A tar holds them as they are.
-        val packed = File(job, "camera-config.tar").takeIf { it.isFile && it.length() < 48_000_000 }
+        val packed = job?.let { File(it, "camera-config.tar") }?.takeIf { it.isFile && it.length() < 48_000_000 }
         return (CallerNames.inProperties(props) + (files + listOfNotNull(packed)).flatMap { f ->
             runCatching { CallerNames.inConfig(f.readText(Charsets.ISO_8859_1)) }.getOrDefault(emptyList()) }).distinct()
     }
+
+    private fun ownCameraApps(context: Context): List<String> =
+        context.packageManager.queryIntentActivities(android.content.Intent("android.media.action.IMAGE_CAPTURE"), 0)
+            .filter { it.activityInfo.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0 }.map { it.activityInfo.packageName }
 
     /**
      * Opens the cameras under the names of apps the phone trusts ([CallerNames]): cameras that appear or open only then, and
@@ -1245,8 +1266,12 @@ internal object ProbeSession {
         say("app names: opening the cameras as an app this phone trusts", Tone.HEAD)
         val listed = trustedApps(job)
         say("app names: on this phone's own lists: ${listed.take(20).joinToString().ifEmpty { "none found" }}" + if (listed.size > 20) " and ${listed.size - 20} more" else "")
-        val own = context.packageManager.queryIntentActivities(android.content.Intent("android.media.action.IMAGE_CAPTURE"), 0)
-            .filter { it.activityInfo.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0 }.map { it.activityInfo.packageName }
+        val own = ownCameraApps(context)
+        val off = namesOff(context)
+        val names = CallerNames.plan(Build.MANUFACTURER, own, listed, context.packageName, off = off)
+        (CallerNames.plan(Build.MANUFACTURER, own, listed, context.packageName) - names.toSet()).takeIf { it.isNotEmpty() }
+            ?.let { say("app names: switched off in \"App names\", not tried: ${it.joinToString()}") }
+        if (names.isEmpty()) return emptyList()
         val real = context.getSystemService(android.hardware.camera2.CameraManager::class.java)
         val known = cameras.map { it.id }.toMutableSet()
         val publicBefore = cameras.filter { it.isPublic }.map { it.id }.toSet()
@@ -1255,7 +1280,7 @@ internal object ProbeSession {
         val found = ArrayList<SensorModeProbe.Outcome>()
         val until = SystemClock.elapsedRealtime() + CALLER_MS - restedMs
         try {
-            for ((n, name) in CallerNames.plan(android.os.Build.MANUFACTURER, own, listed, context.packageName).withIndex()) {
+            for ((n, name) in names.withIndex()) {
                 if (cancelled) break
                 if (SystemClock.elapsedRealtime() - restedMs > until) { say("app names: out of time, the rest is left out"); break }
                 val manager = PackageSpoof.cameraManager(context, real, name)

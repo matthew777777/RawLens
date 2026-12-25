@@ -383,6 +383,23 @@ second way asks for the full-size sensor modes other than 0 inside that session 
 sensor files those modes exist on the main camera (47, 52, 53), the 3.2x (8, 10) and the 5x (12, 14), but not on the ultra-wide. The 3.2x has
 no in-sensor zoom mode; the main camera (6, 8) and the 5x (3, 16) have one.
 
+## Sharp AQUOS R8 pro at full size (1.77)
+
+Run 1.76 got a full 7936x5952 frame, but called it "no lens": one photo counted as a stream that stops. It is now a photo lens, can be
+photographed from "Lenses", and "RawLens check" tries it on this phone. Some app names were refused only because their length did not fit the
+message to the camera service; that is corrected.
+
+## Choosing app names (1.76)
+
+A run also opens the cameras under the names of apps the phone may trust. "App names" lists them with tick boxes, all ticked at first. An
+unticked name is not used in a run, and the log names it. With none ticked that part is left out. "RawLens check" is not affected: it uses
+the name its lens profile needs.
+
+## Full size beside a preview (1.75)
+
+Phones that list a full-size RAW the official Android way (Sharp AQUOS R8 pro) were asked for the photo right after opening, before the
+exposure had settled. The probe now runs a small preview first and then takes the photo with the full-size stream alone.
+
 ## Quad photos saved as Bayer (1.72)
 
 Some sensor modes, such as the 2x zoom of the Motorola Signature, give 2x2 pixels of one colour next to each other. Photo programs do not

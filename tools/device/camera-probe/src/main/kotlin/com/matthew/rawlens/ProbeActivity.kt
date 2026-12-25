@@ -40,6 +40,7 @@ class ProbeActivity : AppCompatActivity() {
     private var video: MaterialButton? = null
     private var rawLens: MaterialButton? = null
     private lateinit var choose: MaterialButton
+    private lateinit var names: MaterialButton
     private lateinit var lenses: MaterialButton
     private lateinit var progress: LinearProgressIndicator
     private var startForced = false
@@ -74,6 +75,7 @@ class ProbeActivity : AppCompatActivity() {
         if (ForcedMode.offered()) video = button("Video test") { confirmVideo() }
         if (RawLensCheck.offered()) rawLens = button("RawLens check") { confirmRawLens() }
         choose = button("Cameras") { chooseCameras() }
+        names = button("App names") { chooseNames() }
         lenses = button("Lenses") { chooseLenses() }
         shareProfile = button("Share lens profile") { share(ProbeSession.profileZip) }
         val list = ListView(this).apply {
@@ -113,7 +115,7 @@ class ProbeActivity : AppCompatActivity() {
             addView(title)
             addView(list, LinearLayout.LayoutParams(match, 0, 1f))
             addView(progress, LinearLayout.LayoutParams(match, wrap).apply { topMargin = dp(8) })
-            addView(row(choose, lenses), LinearLayout.LayoutParams(match, wrap).apply { topMargin = dp(8) })
+            addView(row(choose, names, lenses), LinearLayout.LayoutParams(match, wrap).apply { topMargin = dp(8) })
             if (forced != null || video != null || rawLens != null) addView(row(forced, video, rawLens))
             addView(row(shareLogs, shareProfile))
             addView(run, LinearLayout.LayoutParams(match, dp(64)))
@@ -167,6 +169,32 @@ class ProbeActivity : AppCompatActivity() {
                     .show()
             }
         }, "camera-list").start()
+    }
+
+    /** The app names a run opens the cameras under; none ticked = that part of the run is left out. */
+    private fun chooseNames() {
+        listing = true; refresh()
+        Thread({
+            val found = runCatching { ProbeSession.nameChoices(applicationContext) }
+            runOnUiThread {
+                listing = false
+                if (isDestroyed) return@runOnUiThread
+                refresh()
+                val all = found.getOrNull().orEmpty()
+                if (all.isEmpty()) { message("No app name found"); return@runOnUiThread }
+                val on = BooleanArray(all.size) { all[it].on }
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("App names to test")
+                    .setMultiChoiceItems(all.map { "${it.id}\n${it.text}" }.toTypedArray(), on) { _, n, checked -> on[n] = checked }
+                    .setPositiveButton("Save") { _, _ ->
+                        val (yes, no) = all.indices.partition { on[it] }
+                        ProbeSession.chooseNames(applicationContext, yes.map { all[it].id }.toSet(), no.map { all[it].id }.toSet())
+                        if (yes.isEmpty()) message("Saved: a run will not use other app names")
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        }, "name-list").start()
     }
 
     private val unticked = HashSet<ProbeSession.Found>()
@@ -271,6 +299,7 @@ class ProbeActivity : AppCompatActivity() {
         video?.isEnabled = !running
         rawLens?.isEnabled = !running
         choose.isEnabled = !running && !listing
+        names.isEnabled = !running && !listing
         lenses.isEnabled = !running && ProbeSession.lenses.isNotEmpty()
         shareLogs.isEnabled = !running && ProbeSession.logsZip != null
         shareProfile.isEnabled = !running && ProbeSession.profileZip != null
