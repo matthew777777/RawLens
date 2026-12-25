@@ -202,8 +202,8 @@ internal object DeviceLensProfiles {
     private val DADA_PREVIEW = PrivateStream(640, 480, 0L, android.graphics.ImageFormat.YUV_420_888)
 
     /** Xiaomi 15 full size as the probe got it from cameras 1, 2 and 4: a session of its own beside a small preview, Bayer. */
-    private fun dadaPhoto(width: Int, height: Int) = Photo(width, height, separateSession = true, buffers = 2, vivoStill = false,
-        binnedGuard = true, useCase = XIAOMI_FULL_RES_RAW_USE_CASE, preview = DADA_PREVIEW, settleMs = 1200L, holdFocus = true, vendorUsage = true,
+    private fun dadaPhoto(width: Int, height: Int, plainPreview: Boolean = false) = Photo(width, height, separateSession = true, buffers = 2, vivoStill = false,
+        binnedGuard = true, useCase = XIAOMI_FULL_RES_RAW_USE_CASE, preview = DADA_PREVIEW, settleMs = 1200L, holdFocus = true, vendorUsage = true, plainPreview = plainPreview,
         stillEntries = listOf(
             VendorKeyEntry(VendorSensorModePolicy.CURRENT_MODE, VendorKeyType.INT_ARRAY, VendorKeyScope.REQUEST, "0"),
             VendorKeyEntry(XIAOMI_REMOSAIC, VendorKeyType.BYTE, VendorKeyScope.REQUEST, "1"), XIAOMI_CLIENT))
@@ -214,7 +214,7 @@ internal object DeviceLensProfiles {
      */
     private fun dadaWidePhoto() = Photo(8160, 6144, separateSession = true, buffers = 2, block = 2, vivoStill = false,
         preview = PrivateStream(640, 480, 0L, android.graphics.ImageFormat.YUV_420_888), settleMs = 1200L, holdFocus = true,
-        minFrameNs = 100_000_000L, vendorUsage = true,
+        minFrameNs = 100_000_000L, vendorUsage = true, plainPreview = true,
         stillEntries = listOf(VendorKeyEntry(VendorSensorModePolicy.CURRENT_MODE, VendorKeyType.INT_ARRAY, VendorKeyScope.REQUEST, "0")))
 
     /**
@@ -307,10 +307,11 @@ internal object DeviceLensProfiles {
     /**
      * Full sensor, 4:3 (sensor mode 0), 48 MP on the main and 50 MP on the tele: Motorola's own remosaic key on the photo beside
      * a small preview, no root (RawLens Probe 1.59 on an unrooted phone, 2026-12-25). Plain Bayer in the normal levels, buffer
-     * full. The probe took one photo per session; more in one session (merges) are not proven.
+     * full, three photos in one session. OPEN: the lens search got the full size in both its runs, the request built here in 1 of 5
+     * checks, else a quarter of it, in good light too and with or without the photo's keys on the preview (2026-12-26). Cause unknown.
      */
     private fun motoFullPhoto(width: Int, height: Int) = Photo(width, height, separateSession = true, buffers = 2, vivoStill = false,
-        binnedGuard = true, holdFocus = true, vendorUsage = true, settleMs = 1200L, onLogicalRequest = true, burstInSession = true,
+        binnedGuard = true, holdFocus = true, vendorUsage = true, settleMs = 1200L, onLogicalRequest = true, burstInSession = true, plainPreview = true,
         preview = PrivateStream(640, 480, 0L, android.graphics.ImageFormat.YUV_420_888), stillEntries = listOf(
             VendorKeyEntry("com.lenovo.moto.quadra_cfa.do_remosaic", VendorKeyType.INT, VendorKeyScope.REQUEST, "1"),
             VendorKeyEntry("com.lenovo.moto.clientapp.is_motcamera2", VendorKeyType.INT, VendorKeyScope.SESSION, "1"),
@@ -603,8 +604,8 @@ internal object DeviceLensProfiles {
                 Lens("SELF", "1", rawSize = "4096x3072"),
             ),
         ),
-        // RawLens Probe 1.43 on a CPH2653 (Android 16), 2026-12-25. The rear cameras saw almost no light: which full-size modes are
-        // Bayer or Quad there is the driver's mode names and the probe's guess, not a seen picture. The front was bright.
+        // RawLens Probe 1.43 on a CPH2653 (Android 16), 2026-12-25. "RawLens check" 1.82 in good light: all 14 lenses give photos and
+        // bursts, and the pictures show the colour layouts named here (H3x Quad, the others Bayer).
         Profile(
             id = "oneplus_13",
             name = "OnePlus 13",
@@ -1142,7 +1143,7 @@ internal object DeviceLensProfiles {
                 Lens("59mm", "0/4", "RAW10", "4096x3072"),
                 Lens("H59", "4", rawSize = "4096x3072", photo = dadaPhoto(8192, 6144), companion = DADA_PREVIEW),
                 Lens("SELF", "1", "RAW10", "3264x2448"),
-                Lens("H32", "1", rawSize = "3264x2448", photo = dadaPhoto(6528, 4896)),
+                Lens("H32", "1", rawSize = "3264x2448", photo = dadaPhoto(6528, 4896, plainPreview = true)),
                 Lens("D23", "0", rawSize = "4096x3072", photo = dadaDcgPhoto()),
                 Lens("118IZ", "0/4", rawSize = "4096x3072", entries = auroraMode(2)),
             ),

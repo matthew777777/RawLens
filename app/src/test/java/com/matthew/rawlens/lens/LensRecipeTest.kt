@@ -117,6 +117,8 @@ class LensRecipeTest {
         assertEquals(4, own.dropFrames)
         val vivo = outcome(RootSensorScan.Route("v", beside = true, vivoGate = true), 8192, 6144)
         assertTrue(SensorModeProbe.recipeOf(vivo)!!.photo!!.vivoIds && !SensorModeProbe.recipeOf(live)!!.photo!!.vivoIds)
+        assertTrue(photo.plainPreview && SensorModeProbe.recipeOf(vivo)!!.photo!!.plainPreview && !SensorModeProbe.recipeOf(live)!!.photo!!.plainPreview)
+        assertFalse(SensorModeProbe.recipeOf(outcome(RootSensorScan.Route("k", beside = true, previewKeys = true), 8192, 6144))!!.photo!!.plainPreview)
         for (o in listOf(video, quad, live, vivo)) { val one = mapOf("k" to SensorModeProbe.recipeOf(o)!!)
             assertEquals(one, LensRecipe.parse(LensRecipe.toJson(one), strict = true)) }
     }

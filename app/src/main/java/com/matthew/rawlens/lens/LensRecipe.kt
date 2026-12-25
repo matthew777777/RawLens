@@ -100,6 +100,12 @@ internal data class LensPhoto(
      * photo say so, the preview beside it must not.
      */
     val maxResolution: Boolean = false,
+    /**
+     * Separate session only: the preview beside the photo runs without the photo's keys. On the Xiaomi 15's fixed-focus cameras
+     * (14 mm and front) the photo never arrived with them (2026-12-25). That preview hangs there, and the viewfinder comes back
+     * only when its waiting frames are thrown away after the photo (RawLens Probe 1.84: 3 of 3 photos on both, 5 s each).
+     */
+    val plainPreview: Boolean = false,
 ) {
     /**
      * Frame rate a separate photo session must name for itself, on the session, its preview and the still: the Xiaomi 15
@@ -112,6 +118,8 @@ internal data class LensPhoto(
     /** Session and request entries of the live session. */
     fun liveProfile(): VendorKeyProfile = profile()
         .mergedWith(scoped(VendorKeyScope.SESSION)).mergedWith(scoped(VendorKeyScope.REQUEST))
+    /** Keys of the preview beside the photo. */
+    fun previewProfile(): VendorKeyProfile = if (plainPreview) VendorKeyProfile() else scoped(VendorKeyScope.REQUEST)
     /** Frames thrown away before the photo. */
     val dropFrames: Int get() = maxOf(leadFrames, if (leadFrame) 1 else 0)
     val cpuReadable: Boolean get() = format == android.graphics.ImageFormat.RAW10 || cpuUsage
@@ -235,7 +243,8 @@ internal data class LensRecipe(
             "leadFrame" to flag(p.leadFrame), "leadFrames" to number(p.leadFrames.toLong()),
             "idleStream" to p.idleStream?.let(::streamJson), "onLogicalRequest" to flag(p.onLogicalRequest),
             "packedHalf" to flag(p.packedHalf), "cornerHalf" to flag(p.cornerHalf), "rows" to number(p.rows.toLong()), "blackLevel" to p.levels?.first?.toString(), "whiteLevel" to p.levels?.second?.toString(),
-            "rootMode" to p.rootMode?.toString(), "burstInSession" to flag(p.burstInSession), "maxResolution" to flag(p.maxResolution)))
+            "rootMode" to p.rootMode?.toString(), "burstInSession" to flag(p.burstInSession), "maxResolution" to flag(p.maxResolution),
+            "plainPreview" to flag(p.plainPreview)))
 
         private fun photoOf(f: Fields) = LensPhoto(
             width = f.size("width"), height = f.size("height"), separateSession = f.flag("separateSession"),
@@ -255,7 +264,7 @@ internal data class LensRecipe(
             levels = (f.int("blackLevel", 0, 0..65535) to f.int("whiteLevel", 0, 0..65535)).takeIf { it != 0 to 0 }
                 ?.also { require(it.first < it.second) { "Bad photo levels" } },
             rootMode = f.int("rootMode", -1, 0..31).takeIf { it >= 0 },
-            burstInSession = f.flag("burstInSession"), maxResolution = f.flag("maxResolution"),
+            burstInSession = f.flag("burstInSession"), maxResolution = f.flag("maxResolution"), plainPreview = f.flag("plainPreview"),
         ).also {
             require(it.width.toLong() * it.height <= MAX_PIXELS) { "Photo too large" }
             require(it.rows <= it.height && it.rows % 2 == 0) { "Bad photo rows" }

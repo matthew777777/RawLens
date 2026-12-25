@@ -383,6 +383,44 @@ second way asks for the full-size sensor modes other than 0 inside that session 
 sensor files those modes exist on the main camera (47, 52, 53), the 3.2x (8, 10) and the 5x (12, 14), but not on the ultra-wide. The 3.2x has
 no in-sensor zoom mode; the main camera (6, 8) and the 5x (3, 16) have one.
 
+## The lens search takes the photo itself (1.88)
+
+The copy failed too, so on the Motorola Signature the request is probably not the reason. When no way brings the full size, the check now lets the code
+of "Run" take the photo: once alone, and once after a try that came shortly before each of its successes (session type 32777). The report names the
+battery temperature, and on a Motorola the camera's own light and heat values.
+
+## An exact copy of the lens search (1.87)
+
+1.86 did not bring the full size on the Motorola Signature, and its "as in the lens search" was not an exact copy: it still set the focus, the
+shot type and the frame time, and waited longer before the photo. Now it is the same request at the same moment. When that works, the check
+tries one difference at a time, and if none is enough, everything but one. On a Motorola the photo's line also names the camera's light index.
+
+## Motorola Signature: full size (1.86)
+
+48MP and H3x came out a quarter filled in "RawLens check", also in good light, while "Run" got the whole picture with the same keys minutes
+earlier. The small preview beside the photo now runs without the photo's keys, as in "Run". When a full-size photo is still only partly filled,
+the check takes it the way "Run" does and then tries one difference at a time ("another way N"). This replaces the two "dark tries". For
+lenses that take a burst in one session the check now also wants the viewfinder back afterwards.
+
+## A quicker way back to the viewfinder (1.85)
+
+The check with 1.84 showed what helps on the Xiaomi 15: throwing the waiting frames away after the photo (3 of 3 photos on both lenses). RawLens
+and the check do that now, but it takes 5 seconds. So on these lenses "RawLens check" also tries two quicker ways, even when the lens works:
+the small preview is never started, or all photos of a burst are taken in one session. The report lists them as "way back 1" and "way back 2".
+
+A full-size photo that is almost black because its mode stops at a low ISO in a dark room no longer counts as a fault.
+
+## Back to the viewfinder after a photo (1.84)
+
+With 1.83 both photos arrived on the Xiaomi 15, but then the camera waited for preview frames that never came and refused the viewfinder. When
+that happens, the check tries three ways back, each with three photos: stop the preview before the photo, throw its waiting frames away after
+it, or both. The report lists them as "way back" with the time each took. The verdict of the lens stays "FAILED".
+
+## Xiaomi 15: 14 mm 50 MP and front 32 MP (1.83)
+
+The tries of 1.81 found the reason: the small preview beside the photo must not carry the photo's keys on these two fixed-focus cameras. Their
+lenses in RawLens's profile say so now, and lens ZIPs from "Run" carry the same setting. Make a ZIP with such photos again with 1.83.
+
 ## "RawLens check" at 60 fps and in the dark (1.82)
 
 The check asked the 60 fps lenses for a photo without naming their frame rate, and the OnePlus 13's camera service stopped each time. RawLens

@@ -649,6 +649,7 @@ internal object ProbeSession {
                 } }
                 val profile = RawLensCheck.profiles(with).first { it.id == base.id }
                 note("${profile.name}: ${profile.lenses.size} lenses, a photo and a short burst with each. Keep the phone still", Tone.HEAD)
+                note("${CoolDown.read(context)}")
                 for (lens in profile.lenses) {
                     if (cancelled) break
                     rest(context)

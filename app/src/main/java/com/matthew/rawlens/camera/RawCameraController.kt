@@ -1683,9 +1683,11 @@ class RawCameraController(
     private val profilePreviewIntent by lazy { DeviceLensProfiles.previewIntent() }
     private val profileTemplateOis by lazy { DeviceLensProfiles.templateOis() }
 
-    private fun closeSessionQuietly(target: CameraCaptureSession) {
+    /** [flush]: also throws away frames that wait inside the camera, see [LensPhoto.plainPreview]. */
+    private fun closeSessionQuietly(target: CameraCaptureSession, flush: Boolean = false) {
         watchedClose {
-            try { target.stopRepeating() } catch (failure: Exception) { Log.w(LOG_TAG, "session stopRepeating on close: $failure") }
+            try { if (flush) target.abortCaptures() else target.stopRepeating() }
+            catch (failure: Exception) { Log.w(LOG_TAG, "session ${if (flush) "abortCaptures" else "stopRepeating"} on close: $failure") }
             try { target.close() } catch (failure: Exception) { Log.w(LOG_TAG, "session close: $failure") }
         }
     }
@@ -13596,7 +13598,7 @@ class RawCameraController(
                                 (afRegion ?: heldAfRegion)?.let { set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it)) }
                             }
                             slowPhotoRange(vendorKeys(selectedCameraId), photo)?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
-                            applyFullSizeKeys(this, photo.scoped(VendorKeyScope.REQUEST), "photo preview")
+                            applyFullSizeKeys(this, photo.previewProfile(), "photo preview")
                         }
                         val sessionAfMode = request.get(CaptureRequest.CONTROL_AF_MODE)
                         val oneShotStart = sessionAfMode == CaptureRequest.CONTROL_AF_MODE_AUTO ||
@@ -13683,7 +13685,7 @@ class RawCameraController(
             cameraHandler.post { if (isCurrent(generation)) updateRepeatingRequest() }
             return
         }
-        session?.let(::closeSessionQuietly)
+        session?.let { closeSessionQuietly(it, flush = photoStream?.plainPreview == true) }
         session = null
         cameraHandler.post {
             val device = camera

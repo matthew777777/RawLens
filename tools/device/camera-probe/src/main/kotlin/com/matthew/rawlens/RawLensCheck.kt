@@ -62,29 +62,43 @@ internal object RawLensCheck {
     private const val REFUSED = "the viewfinder session was refused"
     private const val NO_ZOOM = "the in-sensor zoom did not start"
     private const val NOT_FULL = "not a full photo"
-
-    /**
-     * Pure: exposure of the photo in try [n] for a phone that gave a quarter of a full-size photo in poor light (Motorola
-     * Signature: whole at ISO 400 - 1000, a quarter at 3000 - 6400). 1 = same photo, only the preview before it runs at the
-     * lowest ISO, which is how vivo's camera is brought to full size; 2 = the photo itself at a low ISO too, with more time.
-     */
-    fun darkTry(n: Int, e: ModeShot.Exposure): ModeShot.Exposure =
-        if (n < 2 || e.iso <= DARK_ISO) e else ModeShot.Exposure(minOf(e.ns * e.iso / DARK_ISO, 500_000_000L).coerceAtLeast(e.ns), DARK_ISO)
-    private const val DARK_ISO = 400
+    private const val NOT_BACK = "the viewfinder did not come back"
 
     /** What the lens search does otherwise than RawLens in a photo session of its own. */
     enum class Way(val text: String) {
-        BARE("no photo keys on the preview"), NO_FOCUS("no focus distance"), THREE("3 preview buffers instead of 4"), AUTO("the phone's own exposure")
+        BARE("no photo keys on the preview"), NO_FOCUS("no focus distance"), THREE("3 preview buffers instead of 4"), AUTO("the phone's own exposure"),
+        SPARE("no focus mode, focus trigger, shot type or frame time on the photo"), QUICK("the photo as soon as the exposure is ready")
     }
+    /** How the camera may come back from a photo session whose preview frames hang. */
+    enum class Return(val text: String, val flush: Boolean) {
+        SILENT("the preview beside the photo never started", false), ONE("all photos in one session", true),
+        FLUSH("waiting frames thrown away after the photo", true)
+    }
+
+    /**
+     * Pure: which ways back are worth a try. A lens with a plain preview already throws the waiting frames away, which works but
+     * takes 5 s on the Xiaomi 15, so there only a quicker way is of interest, also when the lens works.
+     */
+    fun waysBack(photo: LensPhoto?, problem: String?): List<Return> = when {
+        photo?.separateSession != true || photo.preview == null -> emptyList()
+        photo.plainPreview && !photo.burstInSession && (problem == null || returnFailed(problem)) -> listOf(Return.SILENT, Return.ONE)
+        returnFailed(problem) -> Return.entries
+        else -> emptyList()
+    }
+
+    /** Pure: the photo came, but the viewfinder after it did not (Xiaomi 15, 14 mm and front, 2026-12-25). */
+    fun returnFailed(problem: String?): Boolean = problem != null && NOT_BACK in problem
+
     class Retry(val ways: Set<Way>, /** No viewfinder before the photo. */ val alone: Boolean) {
-        val text: String get() = if (ways.size == Way.entries.size) "all as in the lens search" + if (alone) ", no viewfinder before it" else ", after the viewfinder"
+        val text: String get() = if (ways.size == Way.entries.size - 1) "all but: " + (Way.entries - ways).joinToString { it.text }
+            else if (ways.size == Way.entries.size) "all as in the lens search" + if (alone) ", no viewfinder before it" else ", after the viewfinder"
             else "only " + ways.joinToString { it.text }
     }
 
     /**
      * Pure: the next try for a full-size photo that never came, from which earlier ones brought a photo; null = nothing more to learn.
      * A Xiaomi 15 gave its 14 mm and front photos in the lens search and not here (2026-12-25): first everything as there, then one
-     * difference at a time until one is enough.
+     * difference at a time until one is enough. When none is, everything but one at a time: a try that fails names a needed one.
      */
     fun nextRetry(came: List<Boolean>): Retry? {
         val all = Way.entries.toSet()
@@ -92,8 +106,9 @@ internal object RawLensCheck {
             came.isEmpty() -> Retry(all, true)
             !came[0] -> null
             came.size == 1 -> Retry(all, false)
-            !came[1] || came.drop(2).any { it } -> null
-            else -> Way.entries.getOrNull(came.size - 2)?.let { Retry(setOf(it), false) }
+            !came[1] || came.drop(2).take(all.size).any { it } -> null
+            came.size < 2 + all.size -> Retry(setOf(Way.entries[came.size - 2]), false)
+            else -> Way.entries.getOrNull(came.size - 2 - all.size)?.let { Retry(all - it, false) }
         }
     }
     private val AE_RESULTS = setOf(CaptureResult.CONTROL_AE_STATE_CONVERGED, CaptureResult.CONTROL_AE_STATE_LOCKED,
@@ -201,8 +216,12 @@ internal object RawLensCheck {
             problem = run?.lost?.get() ?: e.message ?: e.javaClass.simpleName
         } finally {
             run?.let { photos = it.photos; asked = it.asked; it.close() }
-            if (problem != null && photos == 0 && run?.photoMissing == true && !stopped())
-                runCatching { retries(context, lens, notes, save, stopped, run!!) }.onFailure { Log.w(TAG, "retries", it) }
+            if (problem != null && (photos == 0 || NOT_FULL in problem) && run?.photoMissing == true && !stopped())
+                runCatching {
+                    if (!retries(context, lens, notes, save, stopped, run!!) && NOT_FULL in problem) bySearch(context, lens, notes, stopped)
+                }.onFailure { Log.w(TAG, "retries", it) }
+            val back = waysBack(lens.photo, problem)
+            if (back.isNotEmpty() && !stopped()) runCatching { returns(back, context, lens, notes, save, stopped) }.onFailure { Log.w(TAG, "returns", it) }
             if (held) gate!!.release()
         }
         val up = SensorModeProbe.awaitCameras(manager, lens.cameraId.substringBefore('/'))
@@ -210,8 +229,8 @@ internal object RawLensCheck {
         return Outcome(lens, notes, problem, photos, asked, !up)
     }
 
-    /** The verdict stays as it is; this only finds out what would bring the photo. */
-    private fun retries(context: Context, lens: DeviceLensProfiles.Lens, notes: MutableList<String>, save: Save, stopped: () -> Boolean, failed: Run) {
+    /** The verdict stays as it is; this only finds out what would bring the photo. False: no way did. */
+    private fun retries(context: Context, lens: DeviceLensProfiles.Lens, notes: MutableList<String>, save: Save, stopped: () -> Boolean, failed: Run): Boolean {
         val manager = context.getSystemService(CameraManager::class.java)
         val came = ArrayList<Boolean>()
         while (!stopped()) {
@@ -219,12 +238,57 @@ internal object RawLensCheck {
             if (!SensorModeProbe.awaitCameras(manager, lens.cameraId.substringBefore('/'))) { notes += "the camera did not come back for another try"; break }
             val said = ArrayList<String>()
             var got = false
-            val why = try { Run(context, lens, said, save, stopped).use { r -> r.retry(next, failed, save = true !in came).also { got = r.photos > 0 } } }
+            val why = try { Run(context, lens, said, save, stopped).use { r -> r.retry(next, failed, save = true !in came).also { got = r.photos > 0 && it?.contains(NOT_FULL) != true } } }
                 catch (e: Exception) { Log.w(TAG, "retry", e); e.message ?: e.javaClass.simpleName }
             if (stopped() && !got) break
             came += got
             notes += "another way ${came.size} (${next.text}): " + if (!got) why ?: "no photo" else "a photo came" + (why?.let { ", but $it" } ?: "")
             said.firstOrNull { it.startsWith("photo: ") }?.let { notes += "other way's $it" }
+        }
+        return true in came
+    }
+
+    /**
+     * Pure: [lens]'s photo as tries of the lens search itself. On the Motorola Signature the search got the whole picture shortly after
+     * [QUAD_SESSION] in all four cases (on camera 2 another try crashed the
+     * camera service in between), and the same request taken here did not: is it that try, or the moment (2026-12-26)?
+     */
+    fun searchTries(lens: DeviceLensProfiles.Lens, afterQuad: Boolean): List<SensorModeProbe.Attempt> {
+        val p = lens.photo ?: return emptyList()
+        val size = MtkImgsensorElf.Size(p.width, p.height)
+        fun quadKey(name: String, type: VendorKeyType) = VendorKeyEntry("org.codeaurora.qcamera3.sessionParameters.$name", type, VendorKeyScope.REQUEST, "1")
+        // The same keys as RootSensorScan's OnePlus Quad Res route.
+        val quad = RootSensorScan.Route(QUAD_SESSION, listOf(quadKey("EnableIdealRAW", VendorKeyType.BYTE),
+            quadKey("EnableXCFAOptimization", VendorKeyType.BYTE), quadKey("RawCbSourceType", VendorKeyType.INT)), operatingMode = 32777)
+        val photo = RootSensorScan.Route("photo", p.scoped(VendorKeyScope.SESSION).entries + p.scoped(VendorKeyScope.REQUEST).entries,
+            operatingMode = p.sessionMode, useCase = p.useCase, beside = true)
+        val routes = if (afterQuad) listOf(quad, photo) else listOf(photo)
+        val c = RootSensorScan.Candidate("RawLens check", 0, "$size", "", routes, emptyList(), listOf(lens.cameraId), size, 0, sizeOffered = false)
+        return routes.map { SensorModeProbe.Attempt(c, it, lens.cameraId, size, unlistedSize = true) }
+    }
+
+    /** The verdict stays as it is; the lens search's own code takes the photo, alone and then after the try that came before its successes. */
+    private fun bySearch(context: Context, lens: DeviceLensProfiles.Lens, notes: MutableList<String>, stopped: () -> Boolean) {
+        for (afterQuad in listOf(false, true)) {
+            if (stopped()) return
+            val tries = SensorModeProbe.run(context, searchTries(lens, afterQuad)) {}
+            tries.forEach { notes += "taken by the lens search itself, ${it.attempt.route.text}: ${it.verdict}, ${it.note}" }
+            if (tries.lastOrNull()?.verdict == SensorModeProbe.Verdict.WORKS) return
+        }
+    }
+    private const val QUAD_SESSION = "a try with session type 32777"
+
+    /** The verdict stays as it is; every way back is tried with a whole burst, so the quickest one that holds can be chosen. */
+    private fun returns(ways: List<Return>, context: Context, lens: DeviceLensProfiles.Lens, notes: MutableList<String>, save: Save, stopped: () -> Boolean) {
+        val manager = context.getSystemService(CameraManager::class.java)
+        for ((n, way) in ways.withIndex()) {
+            if (stopped()) return
+            if (!SensorModeProbe.awaitCameras(manager, lens.cameraId.substringBefore('/'))) { notes += "the camera did not come back for another try"; return }
+            var photos = 0; var times = emptyList<Long>()
+            val why = try { Run(context, lens, ArrayList(), save, stopped).use { r ->
+                try { r.andBack(way) } finally { photos = r.photos; times = r.backMs } } }
+                catch (e: Exception) { Log.w(TAG, "return", e); e.message ?: e.javaClass.simpleName }
+            notes += "way back ${n + 1} (${way.text}): $photos of $FULL_BURST photos, back in ${times.joinToString("/").ifEmpty { "-" }} ms" + (why?.let { ", then $it" } ?: ", WORKS")
         }
     }
 
@@ -269,6 +333,11 @@ internal object RawLensCheck {
         private var saved = false
         private var company = false
         private var ways = emptySet<Way>()
+        private var wayBack: Return? = null
+        /** How long each change from the photo session to the viewfinder took. */
+        val backMs = ArrayList<Long>()
+        /** The running session is the photo's own. */
+        private var photoOpen = false
         /** The photo's own session ran and nothing came out of it. */
         var photoMissing = false; private set
         /** Exposure measured from the RAW, on a phone whose own exposure does not run here. */
@@ -332,8 +401,11 @@ internal object RawLensCheck {
 
         /** Closes the running session first, as RawLens does. Null: refused. */
         private fun open(outputs: List<OutputConfiguration>, mode: Int, parameters: CaptureRequest?): CameraCaptureSession? {
-            session?.let { old -> runCatching { old.stopRepeating() }; runCatching { old.close() } }
-            session = null
+            session?.let { old ->
+                if (photoOpen && (wayBack?.flush ?: (photo?.plainPreview == true))) runCatching { old.abortCaptures() }.onFailure { log("abort: $it") } else runCatching { old.stopRepeating() }
+                runCatching { old.close() }
+            }
+            session = null; photoOpen = false
             val got = AtomicReference<CameraCaptureSession>(); val ready = CountDownLatch(1)
             val config = SessionConfiguration(mode, outputs, { handler.post(it) }, object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(s: CameraCaptureSession) { got.set(s); ready.countDown() }
@@ -358,8 +430,8 @@ internal object RawLensCheck {
         private fun mapSizes(format: Int) = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(format).orEmpty()
 
         /** RAW-only viewfinder as RawLens runs it; beside a small preview when the phone gives nothing alone. Returns what went wrong. */
-        fun viewfinder(first: Boolean): String? {
-            var why = runViewfinder(first)
+        fun viewfinder(first: Boolean, onOpen: () -> Unit = {}): String? {
+            var why = runViewfinder(first, onOpen)
             if ((why == NO_FRAME || why == REFUSED) && !live && !company && lens.companion == null) {
                 company = true
                 why = runViewfinder(first)
@@ -368,7 +440,7 @@ internal object RawLensCheck {
             return why
         }
 
-        private fun runViewfinder(first: Boolean): String? {
+        private fun runViewfinder(first: Boolean, onOpen: () -> Unit = {}): String? {
             val keys = keys
             val format = if (lens.rawFormat == "RAW10") ImageFormat.RAW10 else ImageFormat.RAW_SENSOR
             val (w, h) = lens.rawSize?.split('x')?.map(String::toInt)
@@ -410,6 +482,7 @@ internal object RawLensCheck {
             val opened = VendorSessionAttempt.sequence(wanted, parameters != null).filter { it.parameters || must.isEmpty() }.firstOrNull { a ->
                 open(outputs, a.operatingMode, parameters.takeIf { a.parameters }) != null }
                 ?: return REFUSED
+            onOpen()
             if (opened.operatingMode != wanted) note("viewfinder: session type $wanted refused, runs as an ordinary session")
             if (parameters != null && !opened.parameters) note("viewfinder: the session keys were refused")
             val watch = Watch(); viewfinder = watch
@@ -500,6 +573,11 @@ internal object RawLensCheck {
         private fun modeOf(r: TotalCaptureResult?): String = r?.let { result ->
             SensorModeProbe.keysOf(result, chars).firstOrNull { it.name == MODE }?.let { SensorModeProbe.valueText(result, it) } }?.let { "sensor mode $it" } ?: "sensor mode not said"
 
+        /** What the camera says about light and heat; Motorola may choose the sensor mode by it. */
+        private fun light(r: TotalCaptureResult?): String = r?.let { result -> SensorModeProbe.keysOf(result, chars).filter { it.name.startsWith(MOTO_INFO) && it.name.removePrefix(MOTO_INFO) in MOTO_VALUES }
+            .mapNotNull { k -> val v = runCatching { result.get(k) }.getOrNull() ?: return@mapNotNull null
+                "${k.name.removePrefix(MOTO_INFO)} ${(v as? FloatArray)?.joinToString() ?: SensorModeProbe.valueText(result, k) ?: v}" } }?.takeIf { it.isNotEmpty() }?.joinToString(prefix = ", ").orEmpty()
+
         private fun continuousAf(): Int = (chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: IntArray(0)).let { modes ->
             listOf(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE, CaptureRequest.CONTROL_AF_MODE_AUTO).firstOrNull { it in modes } ?: CaptureRequest.CONTROL_AF_MODE_OFF }
 
@@ -523,13 +601,13 @@ internal object RawLensCheck {
             viewfinder(true)?.let { return it }
             if (stopped()) return "stopped"
             if (photo == null) return plain()
-            if (photo.burstInSession) return full(FULL_BURST).also { if (it?.contains(NOT_FULL) == true) inTheDark() }
+            if (photo.burstInSession) return full(FULL_BURST) ?: (if (stopped() || !photo.separateSession || live) null else viewfinder(false)?.let { "after the photos $NOT_BACK: $it" })
             // One photo per session, the viewfinder back in between.
-            var why = full(1).also { if (it?.contains(NOT_FULL) == true) inTheDark() }
+            var why = full(1)
             var n = 1
             while (why == null && n < FULL_BURST && !stopped()) {
-                if (photo.separateSession && !live) viewfinder(false)?.let { return "after photo $n the viewfinder did not come back: $it" }
-                else runCatching { session?.let { viewfinder(false) } }.getOrNull()?.let { return "after photo $n the viewfinder did not come back: $it" }
+                if (photo.separateSession && !live) viewfinder(false)?.let { return "after photo $n $NOT_BACK: $it" }
+                else runCatching { session?.let { viewfinder(false) } }.getOrNull()?.let { return "after photo $n $NOT_BACK: $it" }
                 why = full(1)?.let { "photo ${n + 1} of the burst: $it" }
                 n++
             }
@@ -545,20 +623,18 @@ internal object RawLensCheck {
             return if (stopped()) "stopped" else full(1)
         }
 
-        private var darkTry = 0
-
-        /** The verdict stays as it is; this only finds out what would bring the full size in this light. */
-        private fun inTheDark() {
-            if (photo?.separateSession != true || photo.preview == null) return
-            val metered = exposure
-            for (n in 1..2) {
-                if (stopped()) break
-                darkTry = n; saved = false; exposure = darkTry(n, metered)
-                val why = runCatching { full(1) }.getOrElse { "stopped with ${it.message}" }
-                note("dark try $n (${if (n == 1) "preview at the lowest ISO" else "photo at ISO ${exposure.iso} too"}): ${why ?: "a FULL photo"}")
-                if (why == null) break
+        /** A burst of single photos, the viewfinder back after each one. */
+        fun andBack(way: Return): String? {
+            wayBack = way; saved = true
+            viewfinder(true)?.let { return it }
+            val each = if (way == Return.ONE) FULL_BURST else 1
+            for (n in each..FULL_BURST step each) {
+                if (stopped()) return "stopped"
+                full(each)?.let { return if (each > 1) it else "photo $n: $it" }
+                val start = SystemClock.elapsedRealtime()
+                viewfinder(false, onOpen = { backMs += SystemClock.elapsedRealtime() - start })?.let { return "after photo $n $NOT_BACK: $it" }
             }
-            darkTry = 0; exposure = metered; saved = true
+            return null
         }
 
         /** An ordinary lens: one still, then a burst, while the viewfinder runs. */
@@ -682,11 +758,15 @@ internal object RawLensCheck {
                 if (wanted == 0 || open(outputs, 0, parameters) == null) return "the photo session was refused"
                 note("photo: session type $wanted refused, taken in an ordinary session")
             }
-            if (p.preview == null) { if (p.settleMs > 0) waitFor(p.settleMs) { false }; return null }
+            photoOpen = true
+            if (p.preview == null || wayBack == Return.SILENT) { if (p.settleMs > 0) waitFor(p.settleMs) { false }; return null }
             val watch = Watch(); val resting = AtomicInteger(); val ready = CountDownLatch(1)
             watch.each = { r ->
                 val state = r.get(CaptureResult.CONTROL_AF_STATE)
-                if (held != null) {
+                if (Way.QUICK in ways && r.get(CaptureResult.CONTROL_AE_STATE).let { it == CaptureResult.CONTROL_AE_STATE_CONVERGED ||
+                        it == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED }) ready.countDown()
+                if (Way.QUICK in ways) Unit
+                else if (held != null) {
                     if (r.get(CaptureResult.LENS_STATE) == CaptureResult.LENS_STATE_STATIONARY) { if (resting.incrementAndGet() >= RESTING_FRAMES) ready.countDown() }
                     else resting.set(0)
                 } else {
@@ -697,15 +777,9 @@ internal object RawLensCheck {
             session!!.setRepeatingRequest(device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                 addTarget(beside!!.surface)
                 if (held != null) { set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF); set(CaptureRequest.LENS_FOCUS_DISTANCE, held) }
-                else { set(CaptureRequest.CONTROL_AF_MODE, continuousAf()); set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE) }
+                else if (Way.SPARE !in ways) { set(CaptureRequest.CONTROL_AF_MODE, continuousAf()); set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE) }
                 slowRange(p)?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
-                if (darkTry > 0) {
-                    set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
-                    set(CaptureRequest.SENSOR_EXPOSURE_TIME, minOf(exposure.ns, 33_333_333L))
-                    set(CaptureRequest.SENSOR_SENSITIVITY, chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.lower ?: 100)
-                    set(CaptureRequest.SENSOR_FRAME_DURATION, 33_333_333L)
-                }
-                if (Way.BARE !in ways) photoKeys(this, p.scoped(VendorKeyScope.REQUEST))
+                if (Way.BARE !in ways) photoKeys(this, p.previewProfile())
             }.build(), watch, handler)
             waitFor(p.settleMs) { ready.count == 0L }
             return null
@@ -727,13 +801,18 @@ internal object RawLensCheck {
                 if (!p.separateSession && p.vivoStill) raw?.let { addTarget(it.surface) }
                 if (p.preview?.videoEncode == true) photoPreview?.let { addTarget(it.surface) }
                 if (p.maxResolution && Build.VERSION.SDK_INT >= 31) set(CaptureRequest.SENSOR_PIXEL_MODE, CaptureRequest.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION)
+                val spare = Way.SPARE in ways
                 val shortest = if (p.separateSession && p.width.toLong() * p.height > 100_000_000L) 142_857_143L else maxOf(33_333_333L, p.minFrameNs)
-                set(CaptureRequest.CONTROL_CAPTURE_INTENT, if (asPreview) CaptureRequest.CONTROL_CAPTURE_INTENT_PREVIEW else CaptureRequest.CONTROL_CAPTURE_INTENT_STILL_CAPTURE)
-                set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
-                set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure.ns); set(CaptureRequest.SENSOR_SENSITIVITY, exposure.iso)
-                set(CaptureRequest.SENSOR_FRAME_DURATION, maxOf(exposure.ns, shortest))
+                if (!spare) set(CaptureRequest.CONTROL_CAPTURE_INTENT, if (asPreview) CaptureRequest.CONTROL_CAPTURE_INTENT_PREVIEW else CaptureRequest.CONTROL_CAPTURE_INTENT_STILL_CAPTURE)
+                val own = Way.AUTO in ways && p.slowFps == 0
+                if (!own) {
+                    set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+                    set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure.ns); set(CaptureRequest.SENSOR_SENSITIVITY, exposure.iso)
+                }
+                if (!spare) set(CaptureRequest.SENSOR_FRAME_DURATION, maxOf(exposure.ns, shortest))
                 val distance = (sessionFocus ?: focus).takeIf { Way.NO_FOCUS !in ways }
                 when {
+                    spare -> Unit
                     live -> {
                         chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.firstOrNull { it == Range(30, 30) }
                             ?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
@@ -754,10 +833,7 @@ internal object RawLensCheck {
                     set(CaptureRequest.SENSOR_FRAME_DURATION, maxOf(exposure.ns, shortest, 1_000_000_000L / it.upper))
                 }
                 // The lens search names an exposure only in a slow session: the one it starts from when its preview says nothing.
-                if (Way.AUTO in ways) {
-                    if (p.slowFps == 0) set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
-                    else { set(CaptureRequest.SENSOR_EXPOSURE_TIME, 33_333_333L); set(CaptureRequest.SENSOR_SENSITIVITY, 400) }
-                }
+                if (Way.AUTO in ways && p.slowFps > 0) { set(CaptureRequest.SENSOR_EXPOSURE_TIME, 33_333_333L); set(CaptureRequest.SENSOR_SENSITIVITY, 400) }
                 val all = keys.mergedWith(p.scoped(VendorKeyScope.REQUEST))
                 photoKeys(this, if (!p.vivoIds && (p.separateSession || !p.vivoStill)) all else all.mergedWith(VivoCameraGate.stillKeys(System.currentTimeMillis())))
             }.build()
@@ -803,12 +879,13 @@ internal object RawLensCheck {
                 stats.cell.maxOf { it.high }, tops[0].takeIf { it == tops[1] && it > 1000 }, black, white, seenView?.let { v -> shape?.first?.cropOf(v) } ?: 0)
             photos++
             val e = result?.let { of(it, CaptureResult.SENSOR_EXPOSURE_TIME)?.let { ns -> ModeShot.Exposure(ns, of(it, CaptureResult.SENSOR_SENSITIVITY) ?: exposure.iso) } } ?: exposure
-            val dark = darkRoom(e)
+            // A full-size mode may stop at a low ISO: the room is as dark as the viewfinder measured it (Xiaomi 15, H23).
+            val dark = darkRoom(exposure)
             if (dark && almostBlack(seen)) note("too dark here to judge the picture itself, try again in better light")
             if (!saved) {
                 saved = true
                 note("photo: ${p.width}x${p.height}, ${modeOf(result)}, ${seen.fill}, colour blocks ${seen.block}, codes ${seen.low}..${seen.high} (middle ${seen.middle}) in steps of ${stats.step}, " +
-                    "black %.0f, white %.0f, ${e.ns / 1000} us, ISO ${e.iso}".format(java.util.Locale.US, black, white) + if (result == null) ", no data came with it" else "")
+                    "black %.0f, white %.0f, ${e.ns / 1000} us, ISO ${e.iso}".format(java.util.Locale.US, black, white) + (if (result == null) ", no data came with it" else "") + light(result))
                 val matrix = chars.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1)
                 val cfa = when (photo?.colourOrder ?: chars.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)) {
                     1 -> listOf(1, 0, 2, 1); 2 -> listOf(1, 2, 0, 1); 3 -> listOf(2, 1, 1, 0); else -> listOf(0, 1, 1, 2) }
@@ -832,4 +909,6 @@ internal object RawLensCheck {
     }
 
     private const val NO_FRAME = "the viewfinder shows nothing"
+    private const val MOTO_INFO = "com.lenovo.moto.envinfo."
+    private val MOTO_VALUES = setOf("lux_idx", "lux_level", "analog_gain", "thermal_level")
 }
