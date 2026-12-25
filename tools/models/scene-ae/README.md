@@ -1,8 +1,9 @@
 # scene-ae: learned scene-referred auto exposure
 
-This tool trains `SceneExposureModel` (app) on synthetic, physically scaled
-scenes. For the design, research and oracle, see
-`docs/refactor/scene-ae-v2.md`.
+Trains the network that decides how bright a finished photo should be. It learns
+from computer-made scenes with realistic light levels. In the app it is called
+`SceneExposureModel`. [The design](../../../docs/refactor/scene-ae-v2.md) explains
+how it was made and checked.
 
 Python: `mfsr-refs/venv` (numpy, torch, tifffile, rawpy). Run everything
 with `nice -n 15` and 4 workers so the Mac stays usable.

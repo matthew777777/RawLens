@@ -1,5 +1,7 @@
 # GPU offline shader analysis
 
+Estimates how much work a shader is for phone GPUs from Arm and Qualcomm, without a phone. It uses the free offline compilers of both makers.
+
 Run from the repository root (Python 3, no pip dependencies):
 
 ```sh
@@ -21,7 +23,7 @@ Any compilation failure makes the command fail. Vendors run concurrently with
 
 ## Adreno on Apple Silicon
 
-The user-supplied Linux x86-64 AOC 7.1.0 archive is extracted under the ignored
+The Linux x86-64 AOC 7.1.0 archive is extracted under the ignored
 `.local/adreno-offline-compiler/7.1.0/` directory. Its bundled
 `OfflineCompiler.html` documents the command options and GPU support.
 The licensed compiler stays outside Git and outside the container image.

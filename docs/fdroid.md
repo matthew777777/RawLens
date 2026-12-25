@@ -1,21 +1,19 @@
-# F-Droid submission guide
+# RawLens on F-Droid
 
-RawLens is prepared for inclusion in the official F-Droid catalog
-(`f-droid.org`). This file is the checklist, the build recipe, and the
-step-by-step submission process.
+F-Droid is an app store for free software. It builds every app itself from the
+source code. This page explains how our F-Droid edition differs from the one on
+GitHub, how to prepare a release for it, and how to submit it.
 
-## What the F-Droid build is
+## What is different
 
 The F-Droid build is the `fdroid` product flavor (dimension `distribution`;
 `github` is the default flavor). `./gradlew :app:assembleFdroidRelease`
 produces a **source-only** build:
 
 - The Halide `.a` archives and other prebuilt native code are not used
-  (`-DRAWLENS_PREBUILT_NATIVE=OFF`, set by the flavor). ncnn is no longer part
-  of RawLens.
-- Neither flavor contains LiteRT or an NPU runtime (removed 2026-12-23).
+  (`-DRAWLENS_PREBUILT_NATIVE=OFF`, set by the flavor).
 - JPEG XL is built from the `third_party/libjxl` git submodule (libjxl
-  v0.12.0, BSD-3-Clause), so the recipe needs `submodules: true`; no
+  v0.13.0, BSD-3-Clause), so the recipe needs `submodules: true`; no
   configure-time download is involved.
 - The Halide AOT `.a` filters are ignored. `rawLensBgu` is built from the
   portable C++ BGU filters instead (`bgu_cpu.cpp`, Halide parity checked by
@@ -40,7 +38,7 @@ denoise, RAW and Encoded Video) is the same as the GitHub build. The only
 build-time downloads are Maven Central / Google Maven artifacts and the
 pinned libjpeg-turbo source tarball (SHA-256 verified in CMake).
 
-## Pre-submission checklist
+## Before a release
 
 1. Commit everything, including `app/version.properties` (F-Droid reads the
    version from it) and the `third_party/libjxl` submodule pointer.
@@ -56,7 +54,8 @@ pinned libjpeg-turbo source tarball (SHA-256 verified in CMake).
    them on the listing page). Also add a per-release changelog file
    `fastlane/metadata/android/en-US/changelogs/<VERSION_CODE>.txt` — the
    filename must equal the tagged `VERSION_CODE`.
-## fdroiddata recipe
+
+## The recipe
 
 File: `metadata/com.matthew.rawlens.yml` in a fork of
 `https://gitlab.com/fdroid/fdroiddata`. `commit` is the full hash the
@@ -132,9 +131,9 @@ Notes for reviewers (also useful in the merge-request description):
 - The GitHub updater exists only in the `github` flavor; the `fdroid` APK
   has no `INTERNET` permission, so no network Anti-Feature applies.
 
-## Submission steps
+## How to submit
 
-The actual submission needs a GitLab account, so it is a manual step:
+You need a GitLab account:
 
 1. Create an account at `https://gitlab.com` if needed.
 2. **Fast path (recommended):** fork `fdroid/fdroiddata`, add the file above
@@ -153,7 +152,7 @@ After merge, each new version tag with a bumped `VERSION_CODE` in
 Version`). Keep `fastlane/.../changelogs/<VERSION_CODE>.txt` current so the
 listing shows release notes.
 
-## Local verification
+## Try the build yourself
 
 ```bash
 git clone --recurse-submodules https://github.com/matthew777777/RawLens.git /tmp/rawlens-fdroid
@@ -166,10 +165,10 @@ git submodule update --init --recursive
 Expected: exactly one APK, `app/build/outputs/apk/fdroid/release/RawLens-2.4.69-release.apk`,
 with `versionCode` equal to the tagged `VERSION_CODE`, no `INTERNET` /
 `REQUEST_INSTALL_PACKAGES` permission, `librawLensBgu.so` present (C++ filters),
-no `rawLensHdrMeter` / `rawLensScopeMeter` `.so` files and no LiteRT libraries.
+no `rawLensHdrMeter` / `rawLensScopeMeter` `.so` files.
 `aapt2 dump badging` on the APK confirms the versions and permissions.
 
-## Reproducible build (Binaries: / AllowedAPKSigningKeys:)
+## Letting F-Droid publish our signed APK
 
 The recipe can list our signed APK so F-Droid publishes it with our
 signature (`AllowedAPKSigningKeys: cf7fbdb8…a769`). F-Droid then rebuilds

@@ -1,6 +1,6 @@
 # Preserved RawLens RCD baseline
 
-Do not replace or overwrite this baseline during replacement experiments.
+This is the RCD shader as it was on 26 October 2026, kept unchanged so that newer versions can be compared with it. Please don't overwrite it.
 
 Measured on Xiaomi 25080RABDG / Mali-G615 MC2 at 4080×2294: 200.7 ms total for split RCD stages (55.1 / 41.9 / 53.2 / 50.4 ms). This is a **four-stage demosaic benchmark**, not a 200 ms complete recording/encode guarantee. GPU-to-CPU reference error: mean 0.00010791645, maximum 0.0056773424, identical to the original fixture result.
 

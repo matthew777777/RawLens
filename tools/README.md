@@ -1,15 +1,20 @@
-# tools/
+# Tools
 
-Build inputs, desktop launchers, oracles and device checks, grouped by area.
-Device probes and Android benchmarks need a connected phone; host tools state
-their own dependencies. Write reports, compiler output, media and temporary
-models under ignored `build/` or `output/` folders, and keep findings in `docs/`.
+Everything here runs on a computer, not on the phone. You find command-line versions of the burst merges, programs that check the app's results against other software, training code for the small neural networks, and scripts for the build and for releases.
 
-**Build inputs** (marked ★) are read by Gradle or CMake. Move them only together
-with `app/build.gradle.kts`, `app/src/main/cpp/CMakeLists.txt` and
-`settings.gradle.kts`, and update the F-Droid recipe (`docs/fdroid.md`).
+**If you just want to try a merge on your computer,** put the DNG files of one burst in a folder and run:
 
-## merge/ — multi-frame merges
+```bash
+tools/merge/mfsrv2/run.sh --in "/path/to/burst" --out "$PWD/output/my-burst"
+```
+
+The [MFSR v2 page](merge/mfsrv2/README.md) explains the options.
+
+**Before you move or rename anything:** folders marked ★ are used when the app is built. If you move one, also change `app/build.gradle.kts`, `app/src/main/cpp/CMakeLists.txt`, `settings.gradle.kts` and the [F-Droid recipe](../docs/fdroid.md).
+
+**Results** belong in `build/` or `output/`, which Git ignores. Write what you learned in [`docs/`](../docs/README.md). Some checks need a connected phone; each tool says what it needs.
+
+## merge/: combining bursts
 
 | Path | What |
 |---|---|
@@ -22,11 +27,6 @@ with `app/build.gradle.kts`, `app/src/main/cpp/CMakeLists.txt` and
 | `hdrplus-oracle/` | Burst Photo's own code, headless, as the reference for the HDR+ port. |
 | `hdrplus-auto/` | Opt-in HDR+ local burst fixture (`HdrPlusLocalBurstTest`). |
 | `jamy_parity_oracle.py` | NumPy transcription of the Jamy-L SR core; writes golden files. |
-
-```bash
-./gradlew :tools:sr-pipeline:installDist :tools:sr-pipeline:test
-tools/merge/sr-pipeline/run.sh --in BURST_DIR --out OUTPUT_DIR
-```
 
 ## demosaic/
 
@@ -55,7 +55,7 @@ tools/merge/sr-pipeline/run.sh --in BURST_DIR --out OUTPUT_DIR
 | `noise-model-validation/` | Noise model / estimate checks. |
 | `capture-sharpening-parity/` | RawTherapee capture sharpening parity. |
 
-## models/ — trained parts
+## models/: neural networks
 
 | Path | What |
 |---|---|
@@ -116,6 +116,3 @@ tools/merge/sr-pipeline/run.sh --in BURST_DIR --out OUTPUT_DIR
 | `fdroid/` | F-Droid reference signing (`sign-reference.sh`). |
 | `vendor_release_smoke.py` | Black-box checks of the release APK on a device. |
 | `render_user_guide.py` | Printable user guide. |
-
-Removed on 2026-12-16 (in Git history): `amaze-direct-fetch`, `chroma-cleanup-bench`,
-`parallel-jpeg`, `rt-fringe` (never enabled), empty `vflevels`.

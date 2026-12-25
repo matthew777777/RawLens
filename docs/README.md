@@ -23,6 +23,6 @@ These are working notes. They are dated, they can be long and technical, and the
 
 - [Audits](audits/README.md): one area checked at a time, such as colour, metadata or licences.
 - [Studies](refactor/README.md): how a method was chosen, what was compared, what was measured.
-- [Speed and quality tests](performance/), mostly of the burst merges.
-- [Tone mapping and rendering](rendering/).
-- [Notes on single phones](device-profiles/).
+- [Speed and quality tests](performance/README.md), mostly of the burst merges.
+- [Tone mapping and rendering](rendering/README.md).
+- [Notes on single phones](device-profiles/README.md).

@@ -1,5 +1,7 @@
 # Learned noise-model validation
 
+Checks the part of the app that learns how noisy a sensor is, using test data where the right answer is known.
+
 Run from the repository root (C++17 Clang, Python 3 and JDK; no Python packages):
 
 ```sh

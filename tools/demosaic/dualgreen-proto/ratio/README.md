@@ -1,5 +1,7 @@
 # DualGreen ratio colour (2026-12-08)
 
+DualGreen used to draw coloured fringes around bright highlights. These scripts led to the fix.
+
 Tester report: DualGreen "ruins highlights". Cause: v3 colour = bilinear colour
 DIFFERENCES in the app's pre-WB domain; differences jump across every bright
 edge (clipped G next to unclipped R/B) and spreading them paints fringes/dots.

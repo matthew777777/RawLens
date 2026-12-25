@@ -1,5 +1,7 @@
 # DualGreen v4 (shipped in vf_dualgreen.comp + vf_mhcyuv.comp)
 
+The experiments behind the version of DualGreen that the app uses, including its guard against false colours.
+
 Research scripts, kept as they were used (they expect the author's test photos).
 
 - Green: `gH(..., **KH['y1'])` in `ge2.py`. Colour: `wgeo` (`gm.py`) / `fcol` (`fin.py`).

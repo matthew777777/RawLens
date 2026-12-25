@@ -1,5 +1,7 @@
 # DualGreen video demosaic prototype (numpy)
 
+DualGreen turns raw frames into colour video. This folder holds the Python version that the shader was developed from.
+
 Reference maths for `app/src/main/assets/shaders/vf/vf_dualgreen.comp` and the
 DG_DELTA path in `vf_mhcyuv.comp`, plus the colour-moire guard prototype.
 

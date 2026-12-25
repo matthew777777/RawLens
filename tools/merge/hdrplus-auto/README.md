@@ -1,5 +1,7 @@
 # Local HDR+ automatic-selector validation
 
+HDR+ chooses its own strength for each burst. This test checks that choice on your own photos.
+
 The opt-in JUnit test executes production Kotlin code on decoded RAW frames.
 The desktop runner executes the app's C++/Vulkan merge through MoltenVK.
 Source DNGs remain untouched. Outputs need several GB for six full-size bursts.

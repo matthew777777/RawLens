@@ -1,5 +1,7 @@
 # apv-vk: APV 422-10 encoder in Vulkan compute (Mac prototype)
 
+APV is a video format made for editing. This is our encoder for it, which runs on the GPU. The app uses the same code, and this folder also lets you test it on a Mac.
+
 Intra-only APV encoder ([RFC 9924](https://www.rfc-editor.org/rfc/rfc9924)),
 profile 422-10, fixed QP. Written from the RFC; no FFmpeg or OpenAPV code.
 

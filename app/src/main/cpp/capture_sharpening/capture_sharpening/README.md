@@ -1,5 +1,7 @@
 # Capture sharpening
 
+Lenses and pixels blur a photo a little. This code measures that blur and reverses it.
+
 GPU port of RawTherapee's Capture Sharpening (`rtengine/capturesharpening.cc`,
 `rt_algo.cc`, `boxblur.cc`, `gauss.cc` at RT `b2ee504`): Richardson-Lucy
 deconvolution of luminance with a Gaussian PSF, gated by a contrast/clip blend

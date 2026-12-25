@@ -1,8 +1,9 @@
-# Public-source photo RCD baseline tools
+# Tools for the photo RCD demosaic
 
-Host-only GPL-3.0-or-later tooling. No production integration or Android device
-tests. Mathematical source: pinned RawTherapee RCD; original LuisSR files are
-provenance evidence only. See upstream/manifest.json and the accompanying license
+These scripts generate the RCD shaders and check them against RawTherapee, the
+source of the maths. They run on a computer and are licensed under
+GPL-3.0-or-later. The original LuisSR files are included only to document where
+the method comes from. See upstream/manifest.json and the accompanying license
 texts. See ../../../docs/refactor/rcd-replacement for contracts, failures and results.
 
 Requirements: Python 3 stdlib, clang++; GPU tests additionally need glslangValidator,

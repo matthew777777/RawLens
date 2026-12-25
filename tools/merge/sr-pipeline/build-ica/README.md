@@ -1,5 +1,7 @@
 # Pinned-ICA build (FINAL-14)
 
+Different graphics drivers round numbers slightly differently, which made one alignment shader give different results on a Mac and on a phone. This recipe builds a version of the shader that rounds the same way everywhere.
+
 Reproducible SPIR-V-level pinning of the ICA refine shader for
 desktop/Mali eval convergence. Shader math is untouched: the recipe only
 serializes *how* fused multiply-adds evaluate (explicit `FMA`

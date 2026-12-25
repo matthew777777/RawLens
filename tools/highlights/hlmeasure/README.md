@@ -1,5 +1,7 @@
 # hlmeasure: on-device measurement for the hlrecon plan
 
+Runs the highlight reconstruction shader on a computer, measures its speed and checks the result against the Kotlin version.
+
 Executes the exact `HlVulkanRecon` dispatch plan through the shipped
 `spirv/hlrecon.spv` on a local Vulkan compute device and diffs the outputs
 against the JVM twin within a ULP envelope.

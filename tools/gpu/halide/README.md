@@ -1,12 +1,14 @@
 # Halide AOT filters for the BGU viewfinder rewrite
 
+BGU is a fast way to draw the viewfinder: the look is worked out on a small picture and applied to the full one. The filters for it are written in Halide. This folder contains their source and the script that builds them.
+
 Generators live in `generators/`; `build_aot.sh` compiles the host generator
 binary, smoke-checks it, and emits one static archive per Android ABI into
 `app/src/main/cpp/halide/filters/<abi>/` plus a shared header. The `.a` files
-are checked in (same precedent as `app/src/main/cpp/ncnn/`); this directory is
-the audit/regen path.
+are checked in, so a normal build does not need Halide. Use this folder to read
+the source or to build them again.
 
-## Pinned host toolchain (step-1 spike verdict)
+## What you need
 
 - Halide **21.0.0** (Homebrew, arm64 macOS): headers + `libHalide.dylib` +
   `libHalide_GenGen.a`. Override with `HALIDE_PREFIX`.

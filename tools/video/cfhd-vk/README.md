@@ -1,5 +1,7 @@
 # cfhd-vk: CineForm (CFHD) encoder, CPU reference + Vulkan compute
 
+CineForm is another video format made for editing. This folder has our encoder in two versions: a simple one for the CPU, to check against, and a fast one for the GPU.
+
 Design and status: DESIGN.md. Format sources: GoPro CineForm SDK
 (https://github.com/gopro/cineform-sdk, Apache-2.0 OR MIT); cfhd_tables.h is
 generated from it.
