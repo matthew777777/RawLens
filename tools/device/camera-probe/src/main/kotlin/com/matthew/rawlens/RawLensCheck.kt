@@ -109,8 +109,15 @@ internal object RawLensCheck {
         val black: Double, val white: Double, /** 1 = same view as the viewfinder, 2 / 4 = only its centre, 0 = unknown. */ val crop: Int,
     )
 
-    /** Pure: what is wrong with a photo RawLens would save as [lens]'s; empty = nothing. */
-    fun faults(lens: DeviceLensProfiles.Lens, s: Seen): List<String> = buildList {
+    /** Pure: an exposure this long and sensitive is the room's darkness, not a camera stuck at a short one (Sharp: 269 us, ISO 50). */
+    fun darkRoom(e: ModeShot.Exposure): Boolean = e.ns.toDouble() * e.iso >= 25_000_000.0 * 1600
+
+    /** Pure: nothing but noise around black. */
+    fun almostBlack(s: Seen): Boolean =
+        s.high > s.black * 0.9 && s.middle - s.black < (s.white - s.black) * 0.01 && s.high - s.black < (s.white - s.black) * 0.05
+
+    /** Pure: what is wrong with a photo RawLens would save as [lens]'s; empty = nothing. [dark]: see [darkRoom]. */
+    fun faults(lens: DeviceLensProfiles.Lens, s: Seen, dark: Boolean = false): List<String> = buildList {
         val photo = lens.photo
         if (s.high == 0) { add("the photo is empty, every pixel is 0"); return@buildList }
         if (s.fill != "buffer full") add("$NOT_FULL: ${s.fill}")
@@ -121,7 +128,7 @@ internal object RawLensCheck {
         if (s.high > s.white * 1.02) add("codes up to ${s.high}, but the white level is ${"%.0f".format(java.util.Locale.US, s.white)}: bright parts would be cut off")
         else if (s.clippedAt != null && s.clippedAt > s.white * 1.02) add("bright parts end at ${s.clippedAt}, but the white level is ${"%.0f".format(java.util.Locale.US, s.white)}: they would be cut off")
         if (s.clippedAt != null && s.clippedAt < s.white * 0.5) add("bright parts end at ${s.clippedAt}, but the white level is ${"%.0f".format(java.util.Locale.US, s.white)}: the photo would come out dark")
-        if (s.high > s.black * 0.9 && s.middle - s.black < (s.white - s.black) * 0.01 && s.high - s.black < (s.white - s.black) * 0.05)
+        if (almostBlack(s) && !dark)
             add("the photo is almost black (codes ${s.low}..${s.high}, black is ${"%.0f".format(java.util.Locale.US, s.black)})")
         if (photo != null && s.crop > 1) add("the photo shows only the centre of the viewfinder, ${s.crop}x")
     }
@@ -306,6 +313,10 @@ internal object RawLensCheck {
             s.videoEncode -> HardwareBuffer.USAGE_VIDEO_ENCODE
             else -> HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE }, drained = true)
 
+        /** The frame rate that belongs to the lens's sensor mode. */
+        private fun ownRate(): Range<Int>? = if (lens.rawPreviewFps <= 0) null else chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            ?.filter { it.upper == lens.rawPreviewFps }?.maxByOrNull { it.lower }
+
         private fun photoReader(p: LensPhoto) = reader(p.width, p.height, p.format, p.buffers, when {
             p.vendorUsage -> RawSizePreferenceStore.VENDOR_READER_USAGE or (if (p.cpuUsage) HardwareBuffer.USAGE_CPU_READ_OFTEN else 0L)
             p.cpuReadable -> HardwareBuffer.USAGE_CPU_READ_OFTEN
@@ -416,8 +427,7 @@ internal object RawLensCheck {
                     targets.forEach(::addTarget)
                     if (!started) startOnly?.let(::addTarget)
                     set(CaptureRequest.CONTROL_AF_MODE, continuousAf())
-                    if (lens.rawPreviewFps > 0) chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
-                        ?.filter { it.upper == lens.rawPreviewFps }?.maxByOrNull { it.lower }?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+                    ownRate()?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
                     fixed?.let {
                         set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
                         set(CaptureRequest.SENSOR_EXPOSURE_TIME, it.ns); set(CaptureRequest.SENSOR_SENSITIVITY, it.iso)
@@ -563,6 +573,9 @@ internal object RawLensCheck {
                     set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
                     set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure.ns); set(CaptureRequest.SENSOR_SENSITIVITY, exposure.iso)
                     set(CaptureRequest.SENSOR_FRAME_DURATION, exposure.ns)
+                    // RawLens names the lens's own rate on every request: a 60 fps mode asked for a photo at the ordinary
+                    // rate took the OnePlus 13's camera service down.
+                    ownRate()?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
                     VendorKeyApply.applyRequestKeys(this, keys, chars, physical, ::log)
                 }.build() }
                 if (count == 1) session!!.capture(stills[0], watch, handler) else session!!.captureBurst(stills, watch, handler)
@@ -789,9 +802,11 @@ internal object RawLensCheck {
             val seen = Seen(SensorModeProbe.filled(p.data, p.stride, p.width, p.height), shape?.second ?: 0, stats.cell.minOf { it.low }, stats.cell.maxOf { it.middle },
                 stats.cell.maxOf { it.high }, tops[0].takeIf { it == tops[1] && it > 1000 }, black, white, seenView?.let { v -> shape?.first?.cropOf(v) } ?: 0)
             photos++
+            val e = result?.let { of(it, CaptureResult.SENSOR_EXPOSURE_TIME)?.let { ns -> ModeShot.Exposure(ns, of(it, CaptureResult.SENSOR_SENSITIVITY) ?: exposure.iso) } } ?: exposure
+            val dark = darkRoom(e)
+            if (dark && almostBlack(seen)) note("too dark here to judge the picture itself, try again in better light")
             if (!saved) {
                 saved = true
-                val e = result?.let { of(it, CaptureResult.SENSOR_EXPOSURE_TIME)?.let { ns -> ModeShot.Exposure(ns, of(it, CaptureResult.SENSOR_SENSITIVITY) ?: exposure.iso) } } ?: exposure
                 note("photo: ${p.width}x${p.height}, ${modeOf(result)}, ${seen.fill}, colour blocks ${seen.block}, codes ${seen.low}..${seen.high} (middle ${seen.middle}) in steps of ${stats.step}, " +
                     "black %.0f, white %.0f, ${e.ns / 1000} us, ISO ${e.iso}".format(java.util.Locale.US, black, white) + if (result == null) ", no data came with it" else "")
                 val matrix = chars.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1)
@@ -805,7 +820,7 @@ internal object RawLensCheck {
                     when (chars.get(CameraCharacteristics.SENSOR_ORIENTATION)) { 90 -> 6; 180 -> 3; 270 -> 8; else -> 1 }, seen.block)) }
                     .onFailure { note("the photo could not be saved: ${it.message}"); Log.w(TAG, "save", it) }
             }
-            return faults(lens, seen).takeIf { it.isNotEmpty() }?.joinToString("; ")
+            return faults(lens, seen, dark).takeIf { it.isNotEmpty() }?.joinToString("; ")
         }
 
         override fun close() {

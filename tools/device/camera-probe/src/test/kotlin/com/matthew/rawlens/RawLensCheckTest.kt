@@ -57,6 +57,16 @@ class RawLensCheckTest {
         assertEquals(e.copy(iso = 200), RawLensCheck.darkTry(2, e.copy(iso = 200)))
     }
 
+    @Test fun aDarkRoomIsNoFault() {
+        val lens = DeviceLensProfiles.matching("CPH2653", "OP5D55L1").single().lenses.single { it.name == "H1x" }
+        val night = good.copy(block = 1, low = 61, middle = 70, high = 101, clippedAt = null, black = 64.0, white = 1023.0)
+        assertTrue("almost black" in RawLensCheck.faults(lens, night).single())
+        assertEquals(emptyList<String>(), RawLensCheck.faults(lens, night, dark = true))
+        assertTrue(RawLensCheck.darkRoom(ModeShot.Exposure(28_174_000L, 6400)))
+        assertTrue(RawLensCheck.darkRoom(ModeShot.Exposure(41_176_000L, 1600)))
+        assertEquals(false, RawLensCheck.darkRoom(ModeShot.Exposure(269_000L, 50)))
+    }
+
     @Test fun aMissingPhotoIsTriedAsInTheLensSearchFirst() {
         val all = RawLensCheck.Way.entries.toSet()
         RawLensCheck.nextRetry(emptyList())!!.let { assertEquals(all, it.ways); assertTrue(it.alone) }

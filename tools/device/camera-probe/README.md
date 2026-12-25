@@ -383,6 +383,12 @@ second way asks for the full-size sensor modes other than 0 inside that session 
 sensor files those modes exist on the main camera (47, 52, 53), the 3.2x (8, 10) and the 5x (12, 14), but not on the ultra-wide. The 3.2x has
 no in-sensor zoom mode; the main camera (6, 8) and the 5x (3, 16) have one.
 
+## "RawLens check" at 60 fps and in the dark (1.82)
+
+The check asked the 60 fps lenses for a photo without naming their frame rate, and the OnePlus 13's camera service stopped each time. RawLens
+names the rate on every request; the check does too now. A photo that is almost black at a long, sensitive exposure is no longer a failure:
+the room is dark, and the report says so.
+
 ## "RawLens check" looks for the reason itself (1.81)
 
 On a Xiaomi 15 the 14 mm 50 MP photo and the 32 MP front photo came in "Run", but not in "RawLens check". Both cameras have a fixed focus. When
