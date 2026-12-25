@@ -18,6 +18,7 @@ Draft: [release notes](docs/releases/2.4.69-draft.md).
 - Pixel 5: the camera works again.
 - When a merge fails, one frame of the burst is saved as a photo. Not tried on a phone yet.
 - LK-R Lite v2 at 1x: a light that flashes in only some frames no longer leaves a dark green ring, and there are fewer false colour spots. Costs about 0.3 s per photo on a Mali-G615; 2x is unchanged. Not yet checked on Snapdragon.
+- HDR+ merges are faster with practically the same picture: 8 frames of 12.5 MP take 0.55 s instead of 0.74 s in High quality and 0.30 s instead of 0.36 s in Fast on a Mali-G615. Tested with a command line program on the phone and 32 real bursts on a Mac, not yet in the app or on Snapdragon.
 - LK-R Lite v2 merges are a little faster at 1x (about 0.6 s of 9 s for 16 frames on a Mali-G615), with the same picture. Tested with a command line program, not yet in the app.
 - From RawLUX R2.0: LK-R merges keep more of every frame when the hand shook a lot (cleaner tile borders in poor light); the exposure meters switch back on after a shot, and a reading from before the shot no longer changes the exposure; the viewfinder comes back when Android takes its surface away for a moment. Not tried on a phone yet.
 - Also from RawLUX R2.0: a search field on the Settings list; focus peaking shows far fewer false dots in a noisy picture; a camera that does not answer for 7 s is opened again, at most twice. Not tried on a phone yet.

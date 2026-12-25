@@ -15,9 +15,13 @@ one hp_level0 hp_level0 -DLEVEL_FORMAT=r32f;  one hp_level0 hp_level0_h -DLEVEL_
 one hp_down hp_down -DLEVEL_FORMAT=r32f;      one hp_down hp_down_h -DLEVEL_FORMAT=r16f
 one hp_align hp_align;    one hp_align hp_align_ev -DBRACKET;  one hp_align hp_align_quick -DQUICK;  one hp_align hp_align_finest -DQUICK -DFINEST
 one hp_level0 hp_level0_raw -DRAW -DLEVEL_FORMAT=r32f;  one hp_level0 hp_level0_raw_h -DRAW -DLEVEL_FORMAT=r16f
-one hp_warp hp_warp;      one hp_warp hp_warp_diff -DDIFF;  one hp_warp hp_warp_raw -DRAW
-one hp_warp hp_warp_change -DCHANGE;  one hp_warp hp_warp_change_raw -DCHANGE -DRAW
-one hp_rms hp_rms;  one hp_blocks hp_blocks;  one hp_moved hp_moved;  one hp_wiener hp_wiener;  one hp_wiener hp_wiener_s -DSUBGROUP;  one hp_inverse hp_inverse
+one hp_warp hp_warp;      one hp_warp hp_warp_diff -DDIFF;  one hp_join hp_join;  one hp_join hp_join_raw -DRAW
+one hp_join hp_join_change -DCHANGE;  one hp_join hp_join_change_raw -DCHANGE -DRAW
+one hp_rms hp_rms;  one hp_moved hp_moved;  one hp_wiener hp_wiener;  one hp_wiener hp_wiener_s -DSUBGROUP;  one hp_inverse hp_inverse
+# The same without 16-bit arithmetic, for Qualcomm.
+F=-Dmediump=highp
+one hp_align hp_align_quick_f -DQUICK $F;  one hp_align hp_align_finest_f -DQUICK -DFINEST $F
+one hp_wiener hp_wiener_f $F;  one hp_wiener hp_wiener_s_f -DSUBGROUP $F;  one hp_inverse hp_inverse_f $F
 one hp_mismatch hp_mismatch;  one hp_mean hp_mean;  one hp_ref hp_ref
 one hp_merge hp_merge;    one hp_merge hp_merge_ev -DBRACKET
 one hp_finish hp_finish

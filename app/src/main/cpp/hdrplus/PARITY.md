@@ -43,10 +43,10 @@ that alone was worth 25-45 dB.
 
 | | before the direct port | exact port | by measured noise (what the app runs) |
 |---|---|---|---|
-| Fast | 1.48 s, 479 MB | 0.47-0.61 s, 222 MB | 0.25-0.27 s, 160 MB |
-| HQ | 3.20 s (one alignment pass), 601 MB | 1.9-2.3 s (four passes), 239 MB | 0.62-0.65 s, 217 MB |
+| Fast | 1.48 s, 479 MB | 0.47-0.61 s, 222 MB | 0.23 s, 169 MB |
+| HQ | 3.20 s (one alignment pass), 601 MB | 1.9-2.3 s (four passes), 239 MB | 0.46-0.47 s, 217 MB |
 
-The whole call takes about 0.1 s longer (hot-pixel search, first upload, copying the result out).
+The whole call takes about 0.08 s longer (first upload, copying the result out): 0.55 s HQ, 0.30 s Fast.
 
 Phone numbers vary with heat. How it got there: frames are read from the camera buffers and uploaded through two
 mapped slots that also receive the output; one companion is on the GPU at a time, as packed Bayer quads; a tile's
@@ -71,6 +71,38 @@ Only this path changed; the exact port above keeps its shaders and its numbers.
   the warp clamps; without that one 14-bit burst of the fifty came out with dark tiles.
 - `hp_wiener_s` sums over a subgroup where one holds the workgroup; other GPUs get `hp_wiener`.
 
+### Second speed round (2026-12-25)
+
+Profiled with the Streamline command line tool and malioc, on the same phone and burst. Alternating runs, median of the
+whole call: HQ 741 -> 546 ms, Fast 355 -> 303 ms. GPU time only: HQ 646 -> 467 ms, Fast 252 -> 230 ms. Fast needs 9 MB
+more. Again only the measured-noise path; the exact port gives the same bits as before.
+
+| step | before | after | what changed |
+|---|---|---|---|
+| HQ merge (`hp_wiener`) | 362 ms | 226 ms | each shared-memory access moves four channels; eight lanes transform, all sixteen do the bins; the four shifted passes of a tile run next to each other |
+| HQ way back (`hp_inverse`) | 76 ms | 42 ms | two passes per workgroup, 1 KB of shared memory; the tile-border step moved to `hp_output -DDELTA`, which has that pixel anyway |
+| HQ warp + block sums | 83 ms | 60 ms | one pass (`hp_join`) instead of two |
+| Fast warp + soft part | 104 ms | 74 ms | `hp_join -DCHANGE` leaves means of 2x2 quads, so `hp_soft` reads 9 values instead of 36 |
+| alignment, both | 77 ms | 64 ms | differences in 16 bits |
+| outside the GPU, both | about 100 ms | about 80 ms | the hot-pixel search runs beside the image allocations; copies use four threads |
+
+`hp_join` follows an idea seen in PhotonCamera (`dev`): do a frame's test and its accumulation while it is being read.
+
+What did not work, so nobody has to try again:
+
+- Subgroup shuffles instead of shared memory: 2 to 4 times slower.
+- Three companions per round: 1.1 times slower than one with a shader built for one, and 51 MB more.
+- One lane per block in `hp_join`, without shared memory: 70 % slower.
+- Always reading a clamped position in `hp_wiener`: malioc likes it (no spilled registers), the phone took 1.8 times as long.
+- malioc's `stack_spill_bytes` was the best warning sign: hundreds of bytes made a shader several times slower.
+
+Qualcomm GPUs get the same shaders without 16-bit arithmetic (`_f`): their 600 and 700 series drivers got it wrong in
+MFSRv2. **Not measured on any Adreno yet**, so neither the speed nor the picture there is confirmed.
+
+Checked old against new: 32 real bursts in HQ and Fast, each also with two frames only (worst case 85 dB, one burst in
+Fast; all others above 105 dB), synthetic bursts with known truth (same error to two decimals), and the exact port
+(identical bits on all 32).
+
 ## Motion gate instead of strength (HQ, 2026-12-23)
 
 After rawr (`merge_hdrplus`, commit `882e1132`): the app's HQ merge ignores the strength and weighs frames by the noise
@@ -81,7 +113,7 @@ what the parity numbers above use.
 - A tile where a frame moved (block mean or energy difference beyond the noise): each frequency still merges while its
   difference stays within 2 x its noise power, so the area is denoised without ghosts.
 - Different from rawr: the statistic is computed once per 4x4 block and shared by all tiles over it in all four passes
-  (`hp_blocks`, `hp_moved`), the sub-pixel shift is a least-squares slope of the phase difference and also runs in moved
+  (`hp_join`, `hp_moved`), the sub-pixel shift is a least-squares slope of the phase difference and also runs in moved
   tiles, and exposure drift counts in the noise.
 - `hp_inverse` takes a little off bins at the level of the noise that is left (`SHRINK` 0.15). More gives less noise but
   costs detail in night bursts: 0.4 took the detail measure of one from 0.43 to 0.38.

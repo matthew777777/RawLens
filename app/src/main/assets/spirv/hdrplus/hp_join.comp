@@ -1,0 +1,134 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : enable
+// SPDX-License-Identifier: GPL-3.0-only
+// Merge by measured noise: Burst Photo's warp_texture_bayer (hp_warp) and, in the same pass, what the merge needs to know
+// about each block of quads, so that neither the warped frame nor the reference is read a second time. One lane per quad
+// leaves its difference (halves, 16 bytes at most) in shared memory, the first lanes sum up a block each. One lane per
+// block without shared memory was 70 % slower: its neighbours then touch quads that lie apart.
+// HQ, blocks of 4x4 quads: warped frame, and how much it differs from the reference; the four half-tile shifted passes
+// all sum these blocks (hp_moved).
+// The displacement is rawr's (native/multiframe/merge_hdrplus/shaders/hdrq_mismatch.comp, commit 882e1132,
+// GPL-3.0-only): |mean difference| over the noise of that mean, raised by the difference energy so that moved fine
+// patterns count too. Noise alone reads ~1 at any brightness.
+// -DCHANGE, Fast, blocks of 2x2 quads: warped frame - reference in raw codes, its mean and mean power for hp_soft.
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "hp_raw.glsl"
+#ifndef RAW
+layout(set = 0, binding = 0) uniform highp usampler2D comp;
+#endif
+#ifdef CHANGE
+#define SIDE 2
+layout(set = 0, binding = 1, rgba16f) writeonly uniform highp image2D aligned;
+layout(set = 0, binding = 4, rgba16f) writeonly uniform highp image2D means;
+layout(set = 0, binding = 5, r32f) writeonly uniform highp image2D powers;
+#else
+#define SIDE 4
+layout(set = 0, binding = 1, rgba16ui) writeonly uniform highp uimage2D aligned;
+layout(std430, set = 0, binding = 4) writeonly buffer Blocks { vec4 v[]; } blocks;
+layout(std430, set = 0, binding = 5) writeonly buffer Displacement { float v[]; } displacement;
+#endif
+layout(std430, set = 0, binding = 2) readonly buffer Align { ivec2 v[]; } align;
+layout(set = 0, binding = 3) uniform highp usampler2D ref;
+layout(push_constant) uniform P {
+    vec4 pivot, shift;  // black per phase, reference black - this frame's (-DRAW)
+    ivec2 blocks;       // grid
+    ivec2 offset;       // frame cell of block 0
+    ivec2 pad;          // padding of the tile grid in cells
+    ivec2 cells;        // frame cells
+    ivec2 tiles;
+    int halfTile;       // raw pixels
+    float scale;
+    float slope, offsetNoise;  // variance of a raw sample = slope * (code - black) + offset
+    float black;
+    float gain;                // of the companion, to the reference's exposure
+} p;
+
+vec4 frameQuad(ivec2 c) {
+    if (any(lessThan(c, ivec2(0))) || any(greaterThanEqual(c, p.cells))) return vec4(0.0);
+#ifdef RAW
+    return quadAt(c, p.cells, p.pivot, p.shift, p.gain, p.scale);
+#else
+    return vec4(texelFetch(comp, c, 0));
+#endif
+}
+
+#ifdef CHANGE
+shared uvec2 sV[64];
+#else
+shared uvec4 sV[64];  // difference and reference, both in raw codes
+#endif
+const int GROUP = 8 / SIDE, COUNT = SIDE * SIDE;
+
+void main() {
+    ivec2 l = ivec2(gl_LocalInvocationID.xy), c = ivec2(gl_GlobalInvocationID.xy) + p.offset;
+    int lane = int(gl_LocalInvocationIndex);
+    vec4 v = vec4(0.0), r = vec4(0.0);
+    if (all(greaterThanEqual(c, ivec2(0))) && all(lessThan(c, p.cells))) {
+        ivec2 at = 2 * (c + p.pad), cell = at / p.halfTile;  // padded raw coordinate, its tile
+        ivec2 lo = max(cell - 1, ivec2(0)), hi = min(cell, p.tiles - 1);
+        ivec2 a0 = align.v[lo.y * p.tiles.x + lo.x], a1 = align.v[lo.y * p.tiles.x + hi.x];
+        ivec2 a2 = align.v[hi.y * p.tiles.x + lo.x], a3 = align.v[hi.y * p.tiles.x + hi.x];
+        v = frameQuad(c + a0);
+        if (a0 != a1 || a0 != a2 || a0 != a3) {
+            vec2 f = vec2(at - cell * p.halfTile) + 0.5;
+            float k = 0.5 / float(p.halfTile);
+            vec4 wx = k * vec4(f.x, f.x + 1.0, f.x, f.x + 1.0), wy = k * vec4(f.y, f.y, f.y + 1.0, f.y + 1.0);
+            v = (1.0 - wy) * ((1.0 - wx) * v + wx * frameQuad(c + a1)) + wy * ((1.0 - wx) * frameQuad(c + a2) + wx * frameQuad(c + a3));
+        }
+        r = vec4(texelFetch(ref, c, 0));
+#ifdef CHANGE
+        v = clamp((v - r) / p.scale, -65504.0, 65504.0);  // what a half holds
+        imageStore(aligned, c, v);
+#else
+        uvec4 o = uvec4(v + 0.5);
+        imageStore(aligned, c, o);
+        v = (r - vec4(o)) / p.scale;
+        r /= p.scale;
+#endif
+    }
+    // Quads of a block lie together, SIDE * SIDE each.
+    ivec2 b = l / SIDE, in_ = l % SIDE;
+    int slot = (b.y * GROUP + b.x) * COUNT + in_.y * SIDE + in_.x;
+#ifdef CHANGE
+    sV[slot] = uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw));
+#else
+    sV[slot] = uvec4(packHalf2x16(v.xy), packHalf2x16(v.zw), packHalf2x16(clamp(r.xy, 0.0, 65504.0)), packHalf2x16(clamp(r.zw, 0.0, 65504.0)));
+#endif
+    barrier();
+    if (lane >= GROUP * GROUP) return;
+    ivec2 g = ivec2(gl_WorkGroupID.xy) * GROUP + ivec2(lane % GROUP, lane / GROUP);
+    if (any(greaterThanEqual(g, p.blocks))) return;
+    vec4 m = vec4(0.0);
+#ifdef CHANGE
+    float e = 0.0;
+    [[unroll]] for (int i = 0; i < COUNT; ++i) {
+        uvec2 z = sV[lane * COUNT + i];
+        v = vec4(unpackHalf2x16(z.x), unpackHalf2x16(z.y));
+        m += v;
+        e += dot(v, v);
+    }
+    ivec2 n = min(p.cells - 2 * g, ivec2(2));  // quads inside the frame
+    float share = 1.0 / float(n.x * n.y);
+    imageStore(means, g, m * share);
+    imageStore(powers, g, vec4(e * share));
+#else
+    vec4 d = vec4(0.0), e = vec4(0.0), s = vec4(0.0);
+    for (int i = 0; i < COUNT; ++i) {
+        uvec4 z = sV[lane * COUNT + i];
+        v = vec4(unpackHalf2x16(z.x), unpackHalf2x16(z.y));
+        d += abs(v);
+        m += v;
+        e += v * v;
+        s += vec4(unpackHalf2x16(z.z), unpackHalf2x16(z.w));
+    }
+    vec4 level = max(s / 16.0 - p.black, vec4(0.0));
+    vec4 var2 = max((1.0 + p.gain) * p.slope * level + (1.0 + p.gain * p.gain) * p.offsetNoise, vec4(1e-6));
+    float z = dot(abs(m) / sqrt(16.0 * var2), vec4(0.25)) / 0.7979;
+    float excess = dot(e / (16.0 * var2), vec4(0.25)) - 2.0;  // 1 = noise, and as much again ignored
+    if (excess > 0.0) z = max(z, 1.0 + 2.0 * excess);
+    int at = g.y * p.blocks.x + g.x;
+    blocks.v[at] = d;
+    displacement.v[at] = z;
+#endif
+}

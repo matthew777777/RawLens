@@ -21,7 +21,7 @@ add_executable(hdrplus_burst
     "${CMAKE_CURRENT_SOURCE_DIR}/burst.cpp"
     "${HDRPLUS_DIR}/hdrplus_host.cpp"
     "${HDRPLUS_DIR}/hdrplus_run.cpp"
-    "${HDRPLUS_DIR}/../vulkan_pipeline_cache.cpp"
+    "${HDRPLUS_DIR}/../common/vulkan_pipeline_cache.cpp"
     "${TINYDNG_DIR}/tinydng_api.c"
     "${TINYDNG_DIR}/tinydng_io.c"
     "${TINYDNG_DIR}/tinydng_tiff.c"

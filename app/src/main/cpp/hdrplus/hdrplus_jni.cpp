@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "hdrplus_host.h"
+#include "hdrplus_parallel.h"
 
 #define HDRPLUS_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "hdrplus", __VA_ARGS__)
 #define HDRPLUS_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "hdrplus", __VA_ARGS__)
@@ -164,8 +165,11 @@ int write_to_array(void* user, const float* src, size_t first, size_t count) {
         if (sink->array == nullptr) return -1;  // OutOfMemoryError pending
     }
     if (first + count > sink->floats) return -1;
-    env->SetFloatArrayRegion(sink->array, static_cast<jsize>(first), static_cast<jsize>(count), src);
-    return env->ExceptionCheck() ? -1 : 0;
+    auto* to = static_cast<float*>(env->GetPrimitiveArrayCritical(sink->array, nullptr));
+    if (to == nullptr) return -1;
+    hdrplus_copy(to + first, src, count * sizeof(float));
+    env->ReleasePrimitiveArrayCritical(sink->array, to, 0);
+    return 0;
 }
 
 // Shared body: [output] direct buffer of W*H floats, or null with [sink] (result in sink->array).

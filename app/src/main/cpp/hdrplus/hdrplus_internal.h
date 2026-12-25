@@ -43,7 +43,6 @@ enum class Shader : std::uint32_t {
     Accum,
     Output,
     Rms,
-    Blocks,
     Moved,
     Wiener,
     Inverse,
@@ -55,16 +54,17 @@ enum class Shader : std::uint32_t {
     AlignQuick,
     AlignFinest,
     Level0Raw,
-    WarpRaw,
-    WarpChange,
-    WarpChangeRaw,
+    Join,
+    JoinRaw,
+    JoinChange,
+    JoinChangeRaw,
     Count
 };
 
 constexpr std::uint32_t kShaderCount = static_cast<std::uint32_t>(Shader::Count);
 
-// Asset file stem under spirv/hdrplus/ (".spv" appended at load). halfLevels: the r16f pyramid build.
-const char* shader_asset_name(Shader s, bool halfLevels = false, bool subgroups = false);
+// Asset file stem under spirv/hdrplus/ (".spv" appended at load). halfLevels: the r16f pyramid build. fullPrecision: no 16-bit arithmetic.
+const char* shader_asset_name(Shader s, bool halfLevels = false, bool subgroups = false, bool fullPrecision = false);
 
 // Descriptor bindings declared by each shader.
 struct BindingInfo {
@@ -136,7 +136,8 @@ class RunArena {
 
     // Storage image in GENERAL layout (transition recorded by caller via
     // transition_all_to_general), usable as STORAGE + transfer src/dst.
-    GpuImage* image(VkFormat format, std::uint32_t w, std::uint32_t h, std::string& err);
+    // layers > 0: an array image of that many.
+    GpuImage* image(VkFormat format, std::uint32_t w, std::uint32_t h, std::string& err, std::uint32_t layers = 0);
     // Device-local storage buffer (transfer src/dst capable).
     GpuBuffer* buffer(VkDeviceSize bytes, std::string& err);
     // Host-visible storage buffer, persistently mapped (CPU-cached memory when the device has it).
@@ -196,6 +197,7 @@ struct HdrPlusContext {
     rawlens::hdrplus::Program programs[rawlens::hdrplus::kShaderCount];
     std::uint32_t loaded_shaders = 0;
     bool subgroups = false;    // subgroup sums, 16 lanes or more
+    bool full_precision = false;  // builds without 16-bit arithmetic (Qualcomm)
     bool half_levels = false;  // r16f storage images available (pyramid levels at 2 B instead of 4)
     VkDeviceSize storage_range = 0;  // maxStorageBufferRange
     double last_gpu_ms = 0.0;

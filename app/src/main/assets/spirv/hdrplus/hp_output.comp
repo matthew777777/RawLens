@@ -11,15 +11,23 @@ layout(set = 0, binding = 4) uniform highp sampler2D weights;  // half the size,
 #elif defined(DELTA)
 // -DDELTA: reference + what the four passes of hp_inverse change.
 layout(set = 0, binding = 0) uniform highp usampler2D ref;
-layout(set = 0, binding = 2) uniform highp sampler2D d0;
-layout(set = 0, binding = 3) uniform highp sampler2D d1;
-layout(set = 0, binding = 4) uniform highp sampler2D d2;
-layout(set = 0, binding = 5) uniform highp sampler2D d3;
+layout(set = 0, binding = 2) uniform highp sampler2DArray delta;
 #else
 layout(set = 0, binding = 0, rgba32f) readonly uniform highp image2D accum;
 #endif
 layout(std430, set = 0, binding = 1) writeonly buffer Out { float v[]; } cfa;
 layout(push_constant) uniform P { vec4 black; vec4 inv; ivec2 cells; ivec2 offset; int y0; int y1; float scale; } p;  // offset: frame cell of the shifted passes' cell 0
+
+#ifdef DELTA
+const float WINDOW[8] = float[8](0.038060234, 0.30865828, 0.69134172, 0.96193977, 0.96193977, 0.69134172, 0.30865828, 0.038060234);
+// One pass' change at its cell q, with Burst Photo's reduce_artifacts_tile_border: not far below black, half at the border.
+vec4 change(ivec2 q, int pass, vec4 r) {
+    ivec2 l = q & 7;
+    float w = WINDOW[l.x] * WINDOW[l.y];
+    vec4 low = w * (trunc(p.black) - 1.0 - r);  // where black - 1 is, seen from the windowed reference
+    return (any(equal(l, ivec2(0))) || any(equal(l, ivec2(7))) ? 0.5 : 1.0) * max(texelFetch(delta, ivec3(q, pass), 0), low);
+}
+#endif
 
 void main() {
     ivec2 q = ivec2(gl_GlobalInvocationID.xy);
@@ -31,8 +39,8 @@ void main() {
 #elif defined(DELTA)
     // Passes 0..3 are shifted by half a tile to the left for odd ones, up for the first two.
     ivec2 a = c - p.offset, b = a - 4;
-    vec4 t = vec4(texelFetch(ref, c, 0)) / p.scale + texelFetch(d0, ivec2(b.x, a.y), 0) + texelFetch(d1, a, 0) +
-             texelFetch(d2, b, 0) + texelFetch(d3, ivec2(a.x, b.y), 0);
+    vec4 r = vec4(texelFetch(ref, c, 0)) / p.scale;
+    vec4 t = r + change(ivec2(b.x, a.y), 0, r) + change(a, 1, r) + change(b, 2, r) + change(ivec2(a.x, b.y), 3, r);
 #else
     vec4 t = imageLoad(accum, c);
 #endif
