@@ -159,7 +159,7 @@ internal object RootSensorScan {
     private const val XIAOMI_SUPER_REMOSAIC = "com.xiaomi.control.qcfa.isSuperRemosaic"
     private const val MOTO_QUAD = "com.lenovo.moto.quadra_cfa"
     private const val HUAWEI = "com.huawei.capture.metadata"
-    private val FULL_KEY = Regex("remosaic|quad_?cfa|quadra|qcfa|full_?(size|res)|high_?(res|pixel)|ultra_?(high|res)|super_?hd|raw_?mode|save_?raw|pro_?raw|ideal_?raw", RegexOption.IGNORE_CASE)
+    private val FULL_KEY = Regex("remosaic|quad_?cfa|quadra|qcfa|full_?(size|res)|high_?(res|pixel|pict)|ultra_?(high|res)|super_?hd|raw_?mode|save_?raw|pro_?raw|ideal_?raw", RegexOption.IGNORE_CASE)
     private val FACT_KEY = Regex("support|avail|detect|status|state|result|info|list|table|sizes?$|dimension|range|type|threshold|index|config|factor|capab|" +
         "region|crop|disable|bypass|skip|preview|is_?qcfa|bokeh|isz|quadrawremosaic|video|time|optimi", RegexOption.IGNORE_CASE)
     private val ZOOM_KEY = Regex("in_?sensor_?(zoom|crop)|isz(?!oom)", RegexOption.IGNORE_CASE)
@@ -204,6 +204,10 @@ internal object RootSensorScan {
         "$HUAWEI.professionalMode", "$HUAWEI.hwCamera2Flag", "$HUAWEI.cameraSaveRawMode",
         OPLUS_MODE, "com.oplus.is.sdk.camera.package", "com.oplus.is.from.extension",
         "com.xiaomi.sessionparams.clientName") + VIVO_HIGH_RES
+
+    /** Full-size switches known by name only, asked for like [ROUTE_TAGS]; [unknownFullKeys] then makes the tries. */
+    val FULL_TAGS = listOf("com.oplus.ultra.resolution.mode", "com.oplus.ultra.high.resolution.enable", "com.oplus.rear.remosaic.enable",
+        "com.oplus.highpicture.professional.enable")
 
     private const val TIMEOUT_S = 120L
     private const val EXPORT_DIR = "Download/RawLens/root-scan/"
@@ -426,20 +430,22 @@ internal object RootSensorScan {
         val maxRes = i.dump?.devices.orEmpty().filter { it.sensorModes.isNotEmpty() && it.maxResRawSizes.isNotEmpty() }.flatMap { d ->
             sizeCandidates(i, d).filter { c -> c.size in d.maxResRawSizes } }
         return mtk + qcom + maxRes + i.dump?.devices.orEmpty().filter { it.id !in known && it.sensorModes.isEmpty() }.flatMap { d ->
-            sizeCandidates(i, d).ifEmpty { guessedSizes(i, d) }
+            val listed = sizeCandidates(i, d)
+            if (listed.any { c -> c.size?.let { it.width.toLong() * it.height > 20_000_000L } == true }) listed else listed + guessedSizes(i, d, namedOnly = listed.isNotEmpty())
         }
     }
 
-    /** No list on the phone names a full size: try the known ones that are 2, 3 or 4 times the normal RAW. */
-    private fun guessedSizes(i: Inputs, d: CameraDumpParser.Device): List<Candidate> {
+    /** No list on the phone offers a full RAW size: try those another list names, then the known ones, if 2, 3 or 4 times the normal RAW. */
+    private fun guessedSizes(i: Inputs, d: CameraDumpParser.Device, namedOnly: Boolean): List<Candidate> {
         val normal = d.rawSizes.maxByOrNull { it.width.toLong() * it.height } ?: return emptyList()
         if (i.drivers.isNotEmpty()) return emptyList()
         fun fits(full: Int, part: Int, k: Int) = kotlin.math.abs(full - part * k) <= full / 100
         return listOf(2, 3, 4).flatMap { k ->
-            FULL_SIZES.filter { fits(it.width, normal.width, k) && fits(it.height, normal.height, k) }
+            (d.namedSizes.keys + if (namedOnly) emptyList() else FULL_SIZES).filter { fits(it.width, normal.width, k) && fits(it.height, normal.height, k) }
                 // The exact multiple first: a camera opened under another app's name gets only a few tries.
-                .sortedBy { kotlin.math.abs(it.width - normal.width * k) + kotlin.math.abs(it.height - normal.height * k) }.map { size ->
-                Candidate("HAL id ${d.id}", NO_MODE, "$size", "size guessed: ${k}x the normal one",
+                .sortedWith(compareBy({ it !in d.namedSizes }, { kotlin.math.abs(it.width - normal.width * k) + kotlin.math.abs(it.height - normal.height * k) })).map { size ->
+                Candidate("HAL id ${d.id}", NO_MODE, "$size",
+                    d.namedSizes[size]?.let { "size named by $it, not as RAW: ${k}x the normal one" } ?: "size guessed: ${k}x the normal one",
                     noRootRoutes(i, null, size, Offer.NONE, null, full = true, mtk = mediatek(i)) + mtkFullRoutes(i, d), emptyList(), listOf(d.id), size,
                     sizeOffered = false, group = "full${k}x")
             }
@@ -629,10 +635,16 @@ internal object RootSensorScan {
         }.mapIndexed { n, f -> n to f }
     }.sortedBy { it.first }.map { it.second }.take(16)
 
-    /** Pure: switches for the full size by their name alone, without the ones other routes use and without mere facts about the camera. */
-    internal fun unknownFullKeys(tags: Set<String>): List<String> = tags.filter { name ->
-        val end = name.split('.').takeLast(2).joinToString(".")
-        name !in ROUTE_TAGS && FULL_KEY.containsMatchIn(end) && !FACT_KEY.containsMatchIn(end) }.sorted().take(12)
+    /**
+     * Pure: switches for the full size by their name alone, without the ones other routes use and without mere facts about the camera.
+     * First those named so in their last two parts, then those that say it across the whole name (com.oplus.ultra.resolution.mode).
+     */
+    internal fun unknownFullKeys(tags: Set<String>): List<String> {
+        fun switches(part: (String) -> String) = tags.filter { name ->
+            name !in ROUTE_TAGS && part(name).let { FULL_KEY.containsMatchIn(it) && !FACT_KEY.containsMatchIn(it) } }.sorted()
+        // The first two parts are only the maker: com.oplus, org.codeaurora.
+        return (switches { it.split('.').takeLast(2).joinToString(".") } + switches { it.split('.').drop(2).joinToString("_") }).distinct().take(12)
+    }
 
     /** Older MediaTek phones (Helio G99) have the remosaic keys but no forceSensorMode. */
     private fun mediatek(i: Inputs) = i.dump?.vendorTags.orEmpty().any { it.startsWith("com.mediatek.") }

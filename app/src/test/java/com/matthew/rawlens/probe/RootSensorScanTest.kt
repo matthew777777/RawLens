@@ -215,8 +215,43 @@ class RootSensorScanTest {
         val known = setOf("com.maker.capture.fullSizeEnable", "com.maker.highpixel.mode", "com.maker.highres.supported", "com.maker.remosaic.type",
             "xiaomi.remosaic.enabled", "com.lenovo.moto.quadra_cfa.high_resolution_sizes", "com.maker.beauty.level")
         assertEquals(listOf("com.maker.capture.fullSizeEnable", "com.maker.highpixel.mode"), RootSensorScan.unknownFullKeys(known))
+        // The whole name counts, but what the last two parts say comes first. A maker's name alone says nothing.
+        assertEquals(listOf("com.maker.highpixel.mode", "com.oplus.highpicture.professional.enable", "com.oplus.ultra.high.resolution.enable", "com.oplus.ultra.resolution.mode"),
+            RootSensorScan.unknownFullKeys(setOf("com.oplus.ultra.resolution.mode", "com.oplus.ultra.high.resolution.enable", "com.maker.highpixel.mode",
+                "com.oplus.highpicture.professional.enable", "com.oplus.highpicture.professional.exposureTime", "com.oplus.high.picturesize",
+                "com.maker.video.ultra.resolution.mode", "com.remosaic.beauty.level")))
+        assertTrue(routes("com.oplus.ultra.resolution.mode").any { r -> r.beside && r.keys.any { it.name == "com.oplus.ultra.resolution.mode" && it.value == "1" } })
         assertTrue(routes("com.maker.highpixel.mode").any { r -> r.beside && r.keys.any { it.name == "com.maker.highpixel.mode" && it.value == "1" } })
         assertTrue(routes("com.maker.beauty.level").none { it.keys.isNotEmpty() })
+    }
+
+    @Test fun sizesNamedByAnyMakerListAreTriedAsRaw() {
+        val normal = "android.scaler.availableStreamConfigurations" to listOf("32", "4096", "3072", "OUTPUT")
+        fun found(vararg keys: Pair<String, List<String>>): List<RootSensorScan.Candidate> {
+            val d = CameraDumpParser.device("0", mapOf(normal, *keys))
+            return RootSensorScan.candidates(RootSensorScan.Inputs(emptyList(), emptyMap(), CameraDumpParser.Dump(listOf(d), 0, emptyList(), emptySet()),
+                setOf("0"), emptyList(), emptyList(), emptyList(), "", emptyList()))
+        }
+        // A size no other phone has, in the three shapes makers use: width and height, a stream list for YUV, and text.
+        for (list in listOf("com.huawei.device.capabilities.HighPixelCallbackStreamSize" to listOf("4096", "3072", "8224", "6176"),
+            "com.vivo.scaler.availableStreamConfigurations" to listOf("35", "8224", "6176", "0", "35", "4096", "3072", "0"),
+            "vivo.control.image_sizes" to listOf("8224x6176"))) {
+            val first = found(list).first()
+            assertEquals(MtkImgsensorElf.Size(8224, 6176), first.size)
+            assertTrue(first.why, "named by ${list.first}" in first.why)
+        }
+        // Not a multiple of the normal RAW, or a key that is no size: only the known guesses stay.
+        val guesses = found().map { it.size }
+        assertTrue(guesses.isNotEmpty())
+        assertEquals(guesses, found("com.maker.picture.size" to listOf("9000", "5000")).map { it.size })
+        assertEquals(guesses, found("com.maker.tuning.level" to listOf("8224", "6176")).map { it.size })
+        // Listed as RAW: the list itself is used, nothing is guessed.
+        val raw = found("com.huawei.device.capabilities.hwCaptureRawStreamConfigurations" to listOf("32", "8224", "6176", "0"))
+        assertEquals(listOf(MtkImgsensorElf.Size(8224, 6176)), raw.map { it.size })
+        assertTrue("vendor key" in raw.single().why)
+        // A small RAW list beside a big photo list: both.
+        assertEquals(listOf(MtkImgsensorElf.Size(4096, 2304), MtkImgsensorElf.Size(8224, 6176)), found(
+            "com.maker.availableRawStreamConfigurations" to listOf("32", "4096", "2304", "0"), "com.maker.photo_sizes" to listOf("8224", "6176")).map { it.size })
     }
 
     @Test fun modeNumbersAreTriedBlindlyOnlyWithoutATable() {

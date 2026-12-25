@@ -27,7 +27,13 @@ internal object CameraApiScan {
         "org.codeaurora.qcamera3.quadra_cfa.is_qcfa_sensor", "org.codeaurora.qcamera3.quadra_cfa.qcfa_dimension", "com.xiaomi.qcfa.supported",
         "com.xiaomi.qcfa.customSizes", "com.lenovo.moto.quadra_cfa.is_qcfa_sensor", "com.lenovo.moto.quadra_cfa.qcfa_dimension",
         "com.lenovo.moto.quadra_cfa.high_resolution_sizes", "org.quic.camera.customsensormode.CustomizedSensorModeInfo",
-        "com.oplus.sensor.mode.list", "com.oplus.QCFARemosaicType", "com.oplus.sensor.qcfafactor", "com.huawei.capture.metadata.rawStreamSize")
+        "com.oplus.sensor.mode.list", "com.oplus.QCFARemosaicType", "com.oplus.sensor.qcfafactor", "com.huawei.capture.metadata.rawStreamSize",
+        // Not Samsung's: its lists are found by number, and a name in that place would switch its own routes off.
+        "com.huawei.device.capabilities.HighPixelCallbackStreamSize", "com.huawei.device.capabilities.hwCaptureRawStreamConfigurations",
+        "com.huawei.device.capabilities.hwStreamConfigurations", "vivo.control.image_sizes", "vivo.scaler.availableStreamConfigurations",
+        "com.vivo.scaler.availableStreamConfigurations", "com.oplus.high.picturesize", "com.oplus.custom.jpeg.size",
+        "com.oplus.scaler.availableStreamConfigurations", "com.oplus.scaler.availablePictureStreamConfigurations",
+        "xiaomi.scaler.availableLimitStreamConfigurations")
     private val TYPES = listOf(IntArray::class.java, ByteArray::class.java, FloatArray::class.java, LongArray::class.java,
         DoubleArray::class.java, Array<android.util.Rational>::class.java)
     private val RAW_FORMATS = listOf(32, 36, 37, 38)
@@ -93,7 +99,7 @@ internal object CameraApiScan {
     fun dump(cameras: List<Camera>): CameraDumpParser.Dump {
         val tags = cameras.flatMap { names(it.chars) + registered(it.chars) + it.values.keys }.filterNot { it.startsWith("android.") }.toMutableSet()
         // A tag can be defined and usable without being advertised by any camera.
-        tags += RootSensorScan.ROUTE_TAGS.filter { name ->
+        tags += (RootSensorScan.ROUTE_TAGS + RootSensorScan.FULL_TAGS).filter { name ->
             cameras.any { defined(it.chars, name) }
         }
         return CameraDumpParser.Dump(cameras.map { it.device }, tags.size, tags.map { it.substringBeforeLast('.') }.distinct(), tags)
@@ -124,7 +130,7 @@ internal object CameraApiScan {
 
     /** Tag number to name for everything the phone lets us name. */
     fun tagNames(c: CameraCharacteristics, extra: Collection<String> = emptyList()): Map<Int, String> =
-        (names(c) + registered(c) + extra + RootSensorScan.ROUTE_TAGS + STATIC_TAGS).distinct().filterNot { it.startsWith("android.") }.mapNotNull { n ->
+        (names(c) + registered(c) + extra + RootSensorScan.ROUTE_TAGS + RootSensorScan.FULL_TAGS + STATIC_TAGS).distinct().filterNot { it.startsWith("android.") }.mapNotNull { n ->
             runCatching { VendorKeyAndroid.tagOf(CaptureRequest.Key(n, Int::class.java)) }.getOrNull()?.let { it to n }
         }.toMap()
 

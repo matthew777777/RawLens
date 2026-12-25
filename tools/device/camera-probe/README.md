@@ -383,6 +383,15 @@ second way asks for the full-size sensor modes other than 0 inside that session 
 sensor files those modes exist on the main camera (47, 52, 53), the 3.2x (8, 10) and the 5x (12, 14), but not on the ultra-wide. The 3.2x has
 no in-sensor zoom mode; the main camera (6, 8) and the 5x (3, 16) have one.
 
+## More key names and size lists (1.89)
+
+Two gaps found by reading public camera projects (Fasticamera, PhotonCamera, FreeDcam). Neither is proven to open a new phone yet.
+
+- **Key names:** a full-size switch was only found when the last two parts of its name said so. Now the whole name counts, so
+  `com.oplus.ultra.resolution.mode` is tried too. Keys found the old way still come first, and there are at most 12.
+- **Size lists:** Huawei, vivo and OPPO have lists of their own, which are now read. When a phone names a big size only for photos or YUV, or
+  as a plain width and height, the probe tries it as RAW, if it is 2, 3 or 4 times the normal RAW size. The report says "size named by ...".
+
 ## The lens search takes the photo itself (1.88)
 
 The copy failed too, so on the Motorola Signature the request is probably not the reason. When no way brings the full size, the check now lets the code
