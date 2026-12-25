@@ -141,6 +141,7 @@ internal object Mfsrv2Merge {
         val noise = if (rememberNoise) Mfsrv2Noise.Entry.of(context, metadata, black, norm.whiteLevel) else null
         val known = noise?.known()?.let { "MFSRV2_KNOWN_NOISE=$it" }
         val t0 = SystemClock.elapsedRealtime()
+        hurryPrewarm()
         val out = Mfsrv2Bridge.nativeMerge(frames.toTypedArray(), w, h, stridePx, flipX, flipY,
             black, norm.whiteLevel, scale, settings.mfsrv2Output.code,
             work.absolutePath, weights.absolutePath, context.codeCacheDir.absolutePath, (listOfNotNull(kernels, known) + lab).toTypedArray())   // the lab comes last and wins
@@ -181,6 +182,15 @@ internal object Mfsrv2Merge {
 
     private val warming = java.util.concurrent.atomic.AtomicBoolean(false)
 
+    /** Thread that compiles the shaders, 0 when none does. */
+    @Volatile private var warmThread = 0
+
+    /** A photo waits for the shaders now: finish them at normal speed. */
+    private fun hurryPrewarm() {
+        val id = warmThread
+        if (id != 0) runCatching { android.os.Process.setThreadPriority(id, android.os.Process.THREAD_PRIORITY_DEFAULT) }
+    }
+
     /** Names the shaders a merge of [settings] needs; a system update (new GPU driver) or an app update makes them stale. */
     internal fun warmKey(settings: MfsrSettings, lab: List<String>): String {
         val cfa = settings.mfsrv2Output == Mfsrv2Output.CFA_RAW
@@ -199,6 +209,7 @@ internal object Mfsrv2Merge {
         Thread({
             try {
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                warmThread = android.os.Process.myTid()
                 val lab = Mfsrv2Tuning.switches(app)
                 val key = warmKey(settings, lab) + " " + android.os.Build.FINGERPRINT
                 val done = File(app.codeCacheDir, "mfsrv2_warm")        // emptied with every app update, like the shader cache itself
@@ -217,6 +228,7 @@ internal object Mfsrv2Merge {
             } catch (failure: Throwable) {
                 Log.w(LOG_TAG, "mfsrv2 prewarm failed; the first merge compiles its shaders", failure)
             } finally {
+                warmThread = 0
                 warming.set(false)
             }
         }, "mfsrv2-prewarm").apply { isDaemon = true; start() }

@@ -21,6 +21,9 @@ internal object LkrMerge {
     private const val LOG_TAG = "RawLensCamera"
     private val prewarmed = java.util.concurrent.atomic.AtomicBoolean(false)
 
+    /** Thread that prepares the pipelines, 0 when none does. */
+    @Volatile private var warmThread = 0
+
     /**
      * Compiles LK-R's Vulkan pipelines into the persistent cache on a low-priority daemon thread,
      * once per process, so the first merge does not pay pipeline creation (4.8 s cold on Mali for
@@ -31,6 +34,7 @@ internal object LkrMerge {
         val dir = context.codeCacheDir.absolutePath
         Thread({
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            warmThread = android.os.Process.myTid()
             // Versions up to 2.4.x downloaded Qualcomm's NPU runtime here (~43 MB); nothing uses it any more.
             java.io.File(context.filesDir, "qnn").deleteRecursively()
             try {
@@ -41,6 +45,8 @@ internal object LkrMerge {
             } catch (failure: Throwable) {
                 prewarmed.set(false)
                 Log.w(LOG_TAG, "LK-R prewarm failed; the first merge builds its pipelines", failure)
+            } finally {
+                warmThread = 0
             }
         }, "lkr-prewarm").apply { isDaemon = true; start() }
     }
@@ -358,6 +364,8 @@ internal object LkrMerge {
         val wb = if (neutral != null && neutral.size == 3 && neutral[0] > 0 && neutral[2] > 0)
             floatArrayOf((neutral[1] / neutral[0]).toFloat(), 1f, (neutral[1] / neutral[2]).toFloat())
         else floatArrayOf(1f, 1f, 1f)
+        // a photo waits now: a prewarm still running goes on at normal speed
+        warmThread.let { if (it != 0) runCatching { android.os.Process.setThreadPriority(it, android.os.Process.THREAD_PRIORITY_DEFAULT) } }
         LkrBridge.nativeSetCacheDir(context.codeCacheDir.absolutePath)
         configureV2(context)
         // Learned per-device noise model as prior for the burst's own fit (as HDR+);
