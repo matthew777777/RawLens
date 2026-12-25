@@ -40,8 +40,8 @@ android {
         applicationId = if (samsungName) "com.samsung.rawlens.probe" else "com.matthew.rawlens.probe"
         minSdk = 29
         targetSdk = 37
-        versionCode = 89
-        versionName = "1.88"
+        versionCode = 90
+        versionName = "1.89"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         externalNativeBuild { cmake { arguments("-DCMAKE_BUILD_TYPE=Release") } }

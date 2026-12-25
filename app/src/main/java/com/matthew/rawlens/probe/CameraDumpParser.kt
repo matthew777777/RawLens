@@ -20,7 +20,9 @@ internal object CameraDumpParser {
         /** 35 mm equivalent focal length, 0 = unknown. */
         val focalMm: Int = 0,
         /** The camera lists no RAW at all: [rawSizes] is the size worth a try ([SamsungRawCompatibility]). */
-        val rawHidden: Boolean = false) {
+        val rawHidden: Boolean = false,
+        /** Big sizes a vendor key names without offering them as RAW (a photo or YUV list, a plain width and height), with that key. */
+        val namedSizes: Map<MtkImgsensorElf.Size, String> = emptyMap()) {
         /** Two camera ids with the same key show the same lens. */
         val lensKey: String get() = if (focalMm == 0) "id $id" else "$facing $focalMm mm $pixelArray"
     }
@@ -33,6 +35,8 @@ internal object CameraDumpParser {
     private val RAW_FORMATS = setOf(32, 36, 37, 38)
     val HINT = Regex("hdr|dcg|remosaic|cell|quad|insensorzoom|seamless|sensormode|sensorscenario|fullsize|" +
         "highres|stagger|binning|bitdepth|rawbit|14bit|12bit|superres|ultrares|maxres", RegexOption.IGNORE_CASE)
+
+    private val SIZE_KEY = Regex("sizes?$|dimension|StreamConfigurations", RegexOption.IGNORE_CASE)
 
     private val DEVICE = Regex("""^== Camera HAL device (\S+) \(.*\) static information: ==""")
     private val KEY = Regex("""^ {6}([A-Za-z][\w.]*) \(([0-9a-f]+)\): (\w+)\[(\d+)]""")
@@ -87,6 +91,12 @@ internal object CameraDumpParser {
         return Dump(devices, tagCount, sections.toList(), tags)
     }
 
+    /** Every width and height of more than 20 MP that stand next to each other: makers build these lists in many ways. */
+    internal fun namedSizes(values: List<String>): Set<MtkImgsensorElf.Size> =
+        values.flatMap { it.split('x') }.map { it.toIntOrNull() ?: 0 }.zipWithNext()
+            .filter { (w, h) -> w in 4000..40_000 && h in 3000..w && w.toLong() * h > 20_000_000L }
+            .map { (w, h) -> MtkImgsensorElf.Size(w, h) }.toSet()
+
     /** [keys] = printed values per characteristics key; also built from Camera2 when there is no root. */
     internal fun device(name: String, keys: Map<String, List<String>>): Device {
         fun sizes(key: String): Set<MtkImgsensorElf.Size> {
@@ -115,6 +125,7 @@ internal object CameraDumpParser {
                 .flatMap { k -> sizes(k).map { it to k } }.toMap(),
             modeTable(keys[QCOM_MODE_TABLE].orEmpty().mapNotNull(String::toIntOrNull)),
             OPTION_KEYS.mapNotNull { k -> keys[k]?.mapNotNull(String::toIntOrNull)?.takeIf { it.isNotEmpty() }?.let { k to it } }.toMap(),
-            if (focal == null || sensor.size != 2) 0 else Math.round(focal * 43.27f / Math.hypot(sensor[0].toDouble(), sensor[1].toDouble()).toFloat()))
+            if (focal == null || sensor.size != 2) 0 else Math.round(focal * 43.27f / Math.hypot(sensor[0].toDouble(), sensor[1].toDouble()).toFloat()),
+            namedSizes = vendor.filter { SIZE_KEY.containsMatchIn(it) }.flatMap { k -> namedSizes(keys[k].orEmpty()).map { it to k } }.toMap())
     }
 }
