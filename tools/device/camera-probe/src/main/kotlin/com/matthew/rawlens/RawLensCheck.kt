@@ -536,7 +536,9 @@ internal object RawLensCheck {
         private fun photoSession(p: LensPhoto): String? {
             val held = if (p.holdFocus) focus else null
             sessionFocus = held
-            val outputs = mutableListOf(bound(photoReader!!.surface, p.useCase))
+            val outputs = mutableListOf(bound(photoReader!!.surface, p.useCase).also {
+                if (p.maxResolution && Build.VERSION.SDK_INT >= 31) it.addSensorPixelModeUsed(CaptureRequest.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION)
+            })
             val spec = p.preview ?: p.idleStream
             val beside = spec?.let { photoPreview ?: drained(it).also { r -> photoPreview = r } }
             beside?.let { outputs += bound(it.surface, spec.useCase) }
@@ -593,6 +595,7 @@ internal object RawLensCheck {
                 addTarget(photoReader!!.surface)
                 if (!p.separateSession && p.vivoStill) raw?.let { addTarget(it.surface) }
                 if (p.preview?.videoEncode == true) photoPreview?.let { addTarget(it.surface) }
+                if (p.maxResolution && Build.VERSION.SDK_INT >= 31) set(CaptureRequest.SENSOR_PIXEL_MODE, CaptureRequest.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION)
                 val shortest = if (p.separateSession && p.width.toLong() * p.height > 100_000_000L) 142_857_143L else maxOf(33_333_333L, p.minFrameNs)
                 set(CaptureRequest.CONTROL_CAPTURE_INTENT, if (asPreview) CaptureRequest.CONTROL_CAPTURE_INTENT_PREVIEW else CaptureRequest.CONTROL_CAPTURE_INTENT_STILL_CAPTURE)
                 set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)

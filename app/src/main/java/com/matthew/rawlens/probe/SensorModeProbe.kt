@@ -743,7 +743,8 @@ internal object SensorModeProbe {
                 if (route.slowFps == 0) profile else profile.copy(rawPreviewFps = route.slowFps), keyChars, { Log.d(TAG, it) }, template)
             val builder = cam.createCaptureRequest(template)
             builder.addTarget(reader.surface)
-            if (route.video || side != null && !route.beside && !route.live) builder.addTarget(side!!.surface)
+            // Android refuses a maximum-resolution photo that also goes to an ordinary stream.
+            if (!route.maxRes && (route.video || side != null && !route.beside && !route.live)) builder.addTarget(side!!.surface)
             if (route.shared) builder.addTarget(side!!.surface)
             if (route.jpegShot) builder.addTarget(jpeg!!.surface)
             // Samsung takes its JPEG and thumbnail in one photo.
@@ -1022,11 +1023,11 @@ internal object SensorModeProbe {
     internal fun likelyZoom(o: Outcome): Boolean = o.crop == 0 && o.block > 1 && !o.attempt.unlistedSize && !isPhoto(o.attempt)
 
     /** Taken as a photo of its own: too big for a live view, or beside another stream. */
-    internal fun isPhoto(a: Attempt): Boolean = !a.route.maxRes &&
+    internal fun isPhoto(a: Attempt): Boolean = (!a.route.maxRes || a.route.beside || a.route.video) &&
         (a.route.beside || a.route.video || a.size.width.toLong() * a.size.height >= STILL_ONLY_PIXELS)
 
-    /** RawLens can use this route: a stream use case only on photos so far, Samsung's marks not at all yet. */
-    internal fun usable(a: Attempt): Boolean = a.route.size == null && !a.route.marks && !a.route.previewKeys && !a.route.shared && if (isPhoto(a)) !onlyFaster(a) else a.route.useCase == 0L && !a.route.vivoGate
+    /** RawLens can use this route: a stream use case only on photos so far, Samsung's marks and maximum resolution beside a video not at all yet. */
+    internal fun usable(a: Attempt): Boolean = a.route.size == null && !(a.route.maxRes && a.route.video) && !a.route.marks && !a.route.previewKeys && !a.route.shared && if (isPhoto(a)) !onlyFaster(a) else a.route.useCase == 0L && !a.route.vivoGate
 
     /** A 60 fps mode beside a video stream: as a photo it is only a smaller picture. */
     private fun onlyFaster(a: Attempt) = a.route.video && a.candidate.fps >= 48 && a.size.width.toLong() * a.size.height < STILL_ONLY_PIXELS
@@ -1056,7 +1057,9 @@ internal object SensorModeProbe {
         // the 14 Ultra's main camera packs its rows differently there.
         val own = route.rawBeside && route.operatingMode != 0
         return LensRecipe(photo = LensPhoto(a.size.width, a.size.height, separateSession = own || !route.rawBeside, buffers = 2, block = maxOf(1, o.block),
-            format = if (route.raw10) ImageFormat.RAW10 else ImageFormat.RAW_SENSOR, vivoStill = false, vivoIds = route.vivoGate, stillEntries = profile.entries,
+            format = if (route.raw10) ImageFormat.RAW10 else ImageFormat.RAW_SENSOR, vivoStill = false, vivoIds = route.vivoGate,
+            // The preview gets these keys too and must stay in the normal pixel mode.
+            stillEntries = profile.entries.filterNot { route.maxRes && it.name == "android.sensor.pixelMode" }, maxResolution = route.maxRes,
             useCase = route.useCase, sessionMode = route.operatingMode, binnedGuard = o.block <= 1, holdFocus = true,
             preview = when {
                 route.video -> LensStream(1920, 1080, 0L, videoEncode = true)
@@ -1067,7 +1070,7 @@ internal object SensorModeProbe {
             }, settleMs = if (route.rawBeside && !own) 0L else if (route.video || route.beside) SETTLE_MS else if (route.live) 500L else 0L,
             leadFrame = !route.video && !route.beside && !route.live, leadFrames = if (route.live) 4 else 0,
             idleStream = if (route.live) LensStream(1440, 1080, 0L, ImageFormat.YUV_420_888) else null,
-            cpuUsage = !a.unlistedSize || route.live, vendorUsage = a.unlistedSize && !route.raw10, onLogicalRequest = true,
+            cpuUsage = !a.unlistedSize || route.live || route.maxRes, vendorUsage = a.unlistedSize && !route.raw10 && !route.maxRes, onLogicalRequest = true,
             // The rate belongs to the way that worked; without it the lens would not work in RawLens (Xiaomi 15 ultra-wide).
             minFrameNs = if (route.slowFps > 0 && !route.rawBeside) 1_000_000_000L / route.slowFps else 0L,
             levels = photoLevels(o.levels, o.told)))

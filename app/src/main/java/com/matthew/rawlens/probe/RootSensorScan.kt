@@ -648,20 +648,21 @@ internal object RootSensorScan {
             val maxRes = size in d.maxResRawSizes
             val pixelMode = VendorKeyEntry("android.sensor.pixelMode", VendorKeyType.INT, VendorKeyScope.REQUEST, "1")
             val tags = i.dump?.vendorTags.orEmpty()
-            // Android's way alone filled a quarter of the buffer on a Sharp SH-51D: the sensor stayed in its normal mode.
+            // Android's way alone filled a quarter of the buffer on a Sharp SH-51D: the sensor stayed in its normal mode, and the photo
+            // went out before the exposure had settled. Beside a preview the brightness is measured first.
             val sensorMode = d.sensorModes.firstOrNull { it.size == size }?.index
             val pushed = if (!maxRes) emptyList() else buildList {
-                if ("$QCOM_SESSION.EnableIdealRAW" in tags) add(Route("session type 32777 + EnableIdealRAW + android.sensor.pixelMode 1", listOf(pixelMode,
-                    VendorKeyEntry("$QCOM_SESSION.EnableIdealRAW", VendorKeyType.BYTE, VendorKeyScope.REQUEST, "1")), operatingMode = 32777, maxRes = true))
-                if (sensorMode != null && "$QCOM_CURRENT_MODE.current_mode" in tags) add(Route("current_mode [$sensorMode] + android.sensor.pixelMode 1",
-                    listOf(VendorKeyScope.SESSION, VendorKeyScope.REQUEST).map { VendorKeyEntry("$QCOM_CURRENT_MODE.current_mode", VendorKeyType.INT, it, "$sensorMode") } + pixelMode, maxRes = true))
+                if ("$QCOM_SESSION.EnableIdealRAW" in tags) add(Route("session type 32777 + EnableIdealRAW + android.sensor.pixelMode 1 beside a preview", listOf(pixelMode,
+                    VendorKeyEntry("$QCOM_SESSION.EnableIdealRAW", VendorKeyType.BYTE, VendorKeyScope.REQUEST, "1")), operatingMode = 32777, beside = true, maxRes = true))
+                if (sensorMode != null && "$QCOM_CURRENT_MODE.current_mode" in tags) add(Route("current_mode [$sensorMode] + android.sensor.pixelMode 1 beside a preview",
+                    listOf(VendorKeyScope.SESSION, VendorKeyScope.REQUEST).map { VendorKeyEntry("$QCOM_CURRENT_MODE.current_mode", VendorKeyType.INT, it, "$sensorMode") } + pixelMode, beside = true, maxRes = true))
                 if (sensorMode != null && sensorMode < 15) add(Route("session type 0x%x beside a video stream + android.sensor.pixelMode 1".format((sensorMode + 1) shl 16),
                     listOf(pixelMode), operatingMode = (sensorMode + 1) shl 16, video = true, maxRes = true))
             }
             Candidate("HAL id ${d.id}", NO_MODE, "$size",
                 if (maxRes) "size only in the maximum-resolution map" else "size only in vendor key ${vendorKey?.substringAfterLast('.')}",
-                (if (maxRes) listOf(Route("RAW $size + android.sensor.pixelMode 1 (maximum resolution)",
-                    listOf(pixelMode), maxRes = true)) else emptyList()) + pushed +
+                (if (maxRes) listOf(Route("RAW $size + android.sensor.pixelMode 1 beside a preview (maximum resolution)", listOf(pixelMode), beside = true, maxRes = true),
+                    Route("RAW $size + android.sensor.pixelMode 1 (maximum resolution)", listOf(pixelMode), maxRes = true)) else emptyList()) + pushed +
                     noRootRoutes(i, null, size, if (vendorKey != null) Offer.VENDOR else null, vendorKey,
                         pixels == largest && largest > 20_000_000L, mtk = mediatek(i)) +
                     (if (pixels == largest && largest > 20_000_000L) mtkFullRoutes(i, d) else emptyList()),

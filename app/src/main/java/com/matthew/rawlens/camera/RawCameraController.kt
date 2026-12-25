@@ -13443,6 +13443,11 @@ class RawCameraController(
             (afRegion ?: heldAfRegion)?.let { set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it)) }
             manualFocus?.let { set(CaptureRequest.LENS_FOCUS_DISTANCE, it) }
         }
+        if (photo.maxResolution && Build.VERSION.SDK_INT >= 31) {
+            set(CaptureRequest.SENSOR_PIXEL_MODE, CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION)
+            // Measured on the normal pixel grid; this photo counts on the large one.
+            set(CaptureRequest.CONTROL_AF_REGIONS, null)
+        }
         val own = vendorKeys(selectedCameraId)
         slowPhotoRange(own, photo)?.let { range ->
             set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range)
@@ -13488,7 +13493,9 @@ class RawCameraController(
         val held = if (photo.holdFocus) viewfinderFocusDistance() else null
         photoSessionFocusDistance = held
         var restingFrames = 0
-        val outputs = mutableListOf(boundOutput(checkNotNull(photoReader).surface, photo.useCase))
+        val outputs = mutableListOf(boundOutput(checkNotNull(photoReader).surface, photo.useCase).also {
+            if (photo.maxResolution && Build.VERSION.SDK_INT >= 31) it.addSensorPixelModeUsed(CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION)
+        })
         val preview = photo.preview?.let { spec ->
             (photoPreviewReader ?: drainedReader(spec).also { photoPreviewReader = it }).surface.also {
                 outputs += boundOutput(it, spec.useCase)

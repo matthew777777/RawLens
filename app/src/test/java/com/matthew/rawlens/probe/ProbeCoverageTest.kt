@@ -14,7 +14,9 @@ import java.io.File
  */
 class ProbeCoverageTest {
     private data class Recipe(val phone: String, val lens: String, val camera: String, val normal: MtkImgsensorElf.Size,
-                              val size: MtkImgsensorElf.Size, val keys: Set<Pair<String, String>>, val mode: Int, val useCase: Long, val raw10: Boolean)
+                              val size: MtkImgsensorElf.Size, val keys: Set<Pair<String, String>>, val mode: Int, val useCase: Long, val raw10: Boolean,
+                              /** Android's own full-size way: only on a phone that lists the size for it. */
+                              val maxResolution: Boolean = false)
 
     /** Not what selects the sensor mode: lens position, stabilisation, preview hints. */
     private val ignored = Regex("zoomRatio|opticalStabilization|rawcbinfo|pixelMode|streamType")
@@ -26,7 +28,8 @@ class ProbeCoverageTest {
         lenses.filterNot { r ->
             // Session type (n + 1) << 16 means sensor mode n: only asked of a phone that lists its modes, as that phone does.
             val modes = if (r.mode > 0xffff) listOf(CameraDumpParser.SensorMode((r.mode shr 16) - 1, r.size, 30)) else emptyList()
-            val d = CameraDumpParser.Device(r.camera, "p", "BACK", r.normal, setOf(r.normal), emptySet(), emptyList(), emptyList(), 0, sensorModes = modes)
+            val d = CameraDumpParser.Device(r.camera, "p", "BACK", r.normal, setOf(r.normal),
+                if (r.maxResolution) setOf(r.size) else emptySet(), emptyList(), emptyList(), 0, sensorModes = modes)
             val inputs = RootSensorScan.Inputs(emptyList(), emptyMap(), CameraDumpParser.Dump(listOf(d), 0, emptyList(), tags),
                 setOf(r.camera), emptyList(), emptyList(), emptyList(), "", emptyList())
             val plan = SensorModeProbe.plan(RootSensorScan.candidates(inputs) + RootSensorScan.featureCandidates(inputs) +
@@ -34,6 +37,7 @@ class ProbeCoverageTest {
             most = maxOf(most, plan.size)
             r.keys.isEmpty() && r.size == r.normal || plan.any { a ->
                 a.size == r.size && a.route.useCase == r.useCase && a.route.operatingMode == r.mode && (!r.raw10 || a.route.raw10) &&
+                    (!r.maxResolution || a.route.maxRes && a.route.beside && SensorModeProbe.usable(a)) &&
                     a.route.keys.map { it.name to it.value }.toSet().containsAll(r.keys)
             }
         }.also { println("$phone: at most $most tries per camera") }.map { "${it.phone} / ${it.lens}: ${it.size} ${it.keys.joinToString { k -> "${k.first.substringAfterLast('.')}=${k.second}" }} type 0x${it.mode.toString(16)} use 0x${it.useCase.toString(16)}" }
@@ -54,7 +58,8 @@ class ProbeCoverageTest {
             Recipe(p.name, l.name, l.cameraId, normal, photo?.let { MtkImgsensorElf.Size(it.width, it.height) } ?: normal,
                 keys.filterNot { ignored.containsMatchIn(it.first) }.toMap().toList().toSet(),
                 photo?.sessionMode?.takeIf { it != 0 } ?: if (photo != null && l.companion == null) 0 else l.operatingMode,
-                photo?.useCase ?: 0L, photo?.format == android.graphics.ImageFormat.RAW10)
+                photo?.useCase ?: 0L, photo?.format == android.graphics.ImageFormat.RAW10,
+                photo?.maxResolution == true)
         } }
         check(recipes, 60)
     }
