@@ -128,6 +128,7 @@ internal class BurstMergeRunner(private val appContext: Context) {
             }
             listener.onProgress(Progress(Stage.MERGE, 0, 1,
                 SystemClock.elapsedRealtime() - t0, null, inBytes, null))
+            OfflineHotPixels.repair(containerJson, frames)
             // Live merge order (reference first) when every chosen frame has one.
             val liveOrder = frames.all { it.mergeIndex >= 0 } &&
                 frames.map { it.mergeIndex }.distinct().size == frames.size
@@ -173,7 +174,7 @@ internal class BurstMergeRunner(private val appContext: Context) {
                 val metadata = OfflineBurstMetadata.synthesize(container, meta, i)
                 OfflineBurstFrame(buf, w, h, w * 2, ts, metadata.exposureTimeNanos ?: 0L, metadata.sensitivityIso ?: 0,
                     metadata, OfflineBurstMetadata.normalizationFor(metadata))
-            })
+            }.also { OfflineHotPixels.repair(container, it) })
         } finally {
             buffers.forEach { runCatching { HdrPlusVulkan.freeBuffer(it) } }
             runCatching { CrawReader.closeReader(handle) }

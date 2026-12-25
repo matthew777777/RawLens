@@ -9,6 +9,9 @@ Notable changes to RawLens are documented here. The project follows [Semantic Ve
 Draft: [release notes](docs/releases/2.4.69-draft.md).
 
 - MFSRv2 merge: faster on Mali and Adreno; on older Snapdragon phones (Adreno 600 and 700 series) it no longer hangs, gives a broken picture or uses a wrong 1x kernel. Tested with a test program on those phones, not yet in the app.
+- MFSR v2 asks the graphics chip first whether it can run the merge. If not, the photo is merged with LK-R v2 instead of failing or coming out broken. No phone is known yet that needs this.
+- Offline merge repairs hot pixels as the live merge does: it uses the list saved in the burst, and also searches the burst itself. Not tried on a phone yet.
+- Merges run at normal processor priority, no longer at a low one. Speed not measured on a phone yet.
 - LK-R merges are no longer pink on phones with an Adreno 650 (Galaxy Note20 Ultra), at 1x and 2x; the older Lite solver is fixed too. Checked with a made-up colour burst on a Note20 Ultra and a Pixel 8.
 - LK-R: the same photos now always give the same picture. Before, a tile with very fine patterns could come out slightly wrong, by chance.
 - Pixel phones up to the 7 series: colours are no longer faded. These phones report plain sRGB as their colour matrix; RawLens now takes the real one from each frame, for the viewfinder, photos and DNGs, and repairs such DNGs when you open them. Checked on a Pixel 5 and a Pixel 6. RAW Video, saved bursts and Offline merge do the same, older recordings included; not tried on a phone yet.
