@@ -40,6 +40,7 @@ struct Config {
   bool textures = true;          // LKRV2_TEX=0: the passes that read the image through the texture unit use plain buffers instead (same values)
   bool plane_textures = true;    // LKRV2_PLANETEX=0: learned demosaic and seed weights (1x) with their old reads
   bool split = true;             // LKRV2_SPLIT=0: one submission per stage instead of one per image step
+  bool check_first = true;       // LKRV2_FIRST=0: no test at all in the first round (1x)
   int first_round = 0;           // LKRV2_CONSFROM: first weight round (1 = no round with all frames)
   float restart_limit = 1.0f;    // LKRV2_RESTTH: limits of the last round's check x this
   float unalias_frames = 2;      // LKRV2_UNALIAS "frames,parts" (v2q_unalias.comp), <= 1 = off

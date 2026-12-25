@@ -36,6 +36,7 @@ layout(std430, binding = 9) readonly buffer LB { vec4 lum[]; };
 #define LUM(j) (0.25 * x[j] + 0.5 * x[P + j] + 0.25 * x[2 * P + j])
 #endif
 const float LSC = 8.0, GSC = 16.0;
+const float KEPT = 0.65;   // plain step up to this share of the frames, the full one from 0.2 more
 void main() {
   ivec2 p = ivec2(gl_GlobalInvocationID.xy), n = ivec2(WW >> 1, HH >> 1);
   if (p.x >= n.x || p.y >= n.y) return;
@@ -105,7 +106,15 @@ void main() {
   float pull = -pc.mu_or_pull;
   bool restart = pull > 1e3;   // first step after the last weights: mu_or_pull = -(pull + 1e4)
   if (restart) pull -= 1e4;
+#if S == 1
+  // Over-relaxed only where most frames count: with few left, the colour ratios of the image feed back into the step and it ran away
+  // (2026-12-25: blue blobs in 193344's black border). kept: frames in the window (T = spread_frames of them).
+  vec4 kept = 4.0 * pc.spread_frames * vec4(min(0.5 * dg, min(dr, db)) / max(nw, 1e-3)) / T;
+  vec4 er = mix(vec4(min(pc.eta, 1.0)), vec4(pc.eta), clamp((kept / float(pc.K) - KEPT) * 5.0, 0.0, 1.0)), eg = er, eb = er;
+#else
   vec4 er = vec4(pc.eta), eg = er, eb = er;
+#endif
+  const vec4 e0 = er;
   if ((pc.mode >> 8) != 0) {   // agreement-scaled step: eta -> 1 where every frame still counts (D = D1), learned eta where frames were rejected
     float ex = float((pc.mode >> 8) & 255) * 0.25, rs = (pc.mode >> 16) != 0 ? float(pc.mode >> 16) * 0.01 : 1.0;   // rs: D / D1 of a static pixel (robust weights of pure noise < 1)
     vec4 cg = pow(clamp(vec4(d[P + i]) / max(rs * vec4(d1[P + i]), vec4(1e-6)), 0.0, 1.0), vec4(ex));
@@ -127,7 +136,7 @@ ivec4 q = ivec4(q0.y * pc.w + q0.x, q0.y * pc.w + q1.x, q1.y * pc.w + q0.x, q1.y
         rs0 = rj * clamp(max(max(gmd[q.x], gmd[q.y]), max(gmd[q.z], gmd[q.w])), 0.0, 1.0);   // gmd: the last weight round's check (Graph::rest_now)
       }
       mu = pull * vec4(d1[P + i]) / max(vr, vec4(1e-3)) * rj * rj;
-      er = vec4(pc.eta); eg = er; eb = er;
+      er = e0; eg = er; eb = er;
     }
   }
   // Restart: a step is sized for T = 24 frames, so where only the reference is left the content of frames thrown out since would fade by

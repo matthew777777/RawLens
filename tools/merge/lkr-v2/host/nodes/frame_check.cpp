@@ -47,12 +47,17 @@ bool FrameCheck::Run(TileState& t) {
   // (2026-12-22, 184641 plate: unreadable, colour spots 6.1 against Lite's 3.0; 3.9 without a restart).
   if (mean_test && t.pull > 0 && round_ == nt) reference_.RunLast(t);
   auto c = t.Params<FrameCheckParams>();
-  c.tau = i > 0 ? t.cons[size_t(2 + i)] : 0.0f; c.noise_a = t.noise_a; c.noise_b = t.noise_b; c.k0 = t.k0; c.contrast2 = t.cons[0] * t.cons[0];
+
+  // The first round keeps every frame that is not grossly different: the first limit, without the mean test. With no test at all (until
+  // 2026-12-25) a light that flashed in some frames went into the image, and the over-relaxed step after its frames were thrown out took it
+  // out 1.5 times: a dark green ring (033221). 1x only: at 2x the ghost is weak, and the plain steps this needs (v2q_cdv.comp) cost
+  // sharpness there (plate 0.91 -> 0.84 of Lite).
+  c.tau = i > 0 ? t.cons[size_t(2 + i)] : t.s == 1 && t.cfg.check_first && nt > 0 ? t.cons[3] : 0.0f; c.noise_a = t.noise_a; c.noise_b = t.noise_b; c.k0 = t.k0; c.contrast2 = t.cons[0] * t.cons[0];
   c.boost_milli = int(1000 * (round_ >= nt ? t.cons[2] : t.cons[1] > 0 ? t.cons[1] : std::max(1.0f, 0.5f * float(t.K))) + 0.5f);
   // the mean test tightens with the energy limit: strict against the still blurry first solves it threw out every good frame of fine
   // static detail, and the solve then stayed at the reference alone
   const float ease = i > 0 ? t.cons[size_t(2 + i)] / t.cons.back() : 1.0f;
-  c.mean_limit_milli = mean_test ? int(1000 * t.mean_limit * ease + 0.5f) : 0;
+  c.mean_limit_milli = mean_test && i > 0 ? int(1000 * t.mean_limit * ease + 0.5f) : 0;
   c.contrast_milli = int(1000 * std::min(t.opt.mean_cr * ease, 30.0f) + 0.5f) | int(1000 * std::min(std::max(t.opt.mean_wide, t.opt.mean_cr * ease), 30.0f) + 0.5f) << 16;
   c.mode |= t.model.censor ? kModeCensor : 0; c.level = t.WeightLevel();   // slim form
   if (fine) c.mode |= kModeFine;   // plain form only: few tiles hold such a pattern
