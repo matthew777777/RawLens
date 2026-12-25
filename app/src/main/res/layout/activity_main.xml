@@ -205,11 +205,8 @@
             android:layout_height="wrap_content"
             android:minHeight="48dp"
             android:minWidth="96dp"
-            android:clickable="true"
             android:clipChildren="true"
             android:clipToPadding="true"
-            android:focusable="true"
-            android:foreground="?android:attr/selectableItemBackground"
             android:gravity="end|center_vertical"
             android:orientation="vertical"
             android:paddingStart="12dp"
@@ -345,7 +342,7 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Photo: format, size and special mode in the top bar, turning in place (placeTopInfo). -->
+    <!-- Photo: format and merge buttons in the top bar, turning in place (placeTopInfo). -->
     <com.matthew.rawlens.TopInfoView
         android:id="@+id/topInfo"
         android:layout_width="0dp"
@@ -377,6 +374,14 @@
         android:layout_gravity="top|start"
         android:gravity="center_horizontal"
         android:orientation="vertical">
+        <!-- Choices of the format or merge button in the top bar. -->
+        <com.matthew.rawlens.HudOptionStrip
+            android:id="@+id/photoStrip"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="8dp"
+            android:layout_marginBottom="6dp" />
         <TextView
             android:id="@+id/infoPill"
             android:layout_width="wrap_content"

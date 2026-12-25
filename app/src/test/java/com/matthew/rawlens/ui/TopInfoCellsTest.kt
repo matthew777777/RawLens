@@ -8,31 +8,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TopInfoCellsTest {
-    @Test fun sensorModeAndDepthAreLeftOut() =
-        assertEquals(TopInfoCells("JPEG", "12 MP", null), TopInfoCells.of("JPEG · DCG14", "4080×3060", ""))
-
-    @Test fun everyBadgeGivesFormatAndSize() {
-        fun of(badge: String) = TopInfoCells.of(badge, "4080×3060", "").let { it.format to it.size }
-        assertEquals("JPEG+DNG" to "12 MP", of("JPEG + DNG"))
-        assertEquals("JXL" to "12 MP", of("DCG14 16:9 • AUTO AE • JXL"))
-        assertEquals("DNG" to "50 MP", of("DNG · 200 → 50 MP"))
-        assertEquals("JXL+DNG" to "9.4 MP", of("9.4 MP • RAW10 • JXL + DNG"))
-        assertEquals("RAW" to "200 MP", of("2× · 200 MP"))
+    @Test fun everyBadgeGivesTheFormatOnly() {
+        fun of(badge: String) = TopInfoCells.of(badge, "")
+        assertEquals(TopInfoCells("JPEG", null), of("JPEG · DCG14"))
+        assertEquals("JPEG+DNG", of("JPEG + DNG").format)
+        assertEquals("JXL", of("DCG14 16:9 • AUTO AE • JXL").format)
+        assertEquals("DNG", of("DNG · 200 → 50 MP").format)
+        assertEquals("JXL+DNG", of("9.4 MP • RAW10 • JXL + DNG").format)
+        assertEquals("RAW", of("2× · 200 MP").format)
     }
 
-    @Test fun sizeWaitsForTheSensor() = assertEquals(null, TopInfoCells.of("DNG", "", "").size)
-
     @Test fun oneGoldCellCountsTheRest() {
-        fun feature(tags: String) = TopInfoCells.of("JPEG", "", tags).feature
+        fun feature(tags: String) = TopInfoCells.of("JPEG", tags).feature
         assertEquals("HDR+", feature("HDR+"))
         assertEquals("LK-R +1", feature("LK-R · ETTR"))
         assertEquals("HDR+", feature("HDR+ · 3S"))
         assertEquals(null, feature("10S"))
-    }
-
-    @Test fun specialModeTakesThePlaceOfTheSize() {
-        assertEquals("12 MP", TopInfoCells.of("JPEG", "4080×3060", "").second)
-        assertEquals("LK-R", TopInfoCells.of("JPEG", "4080×3060", "LK-R").second)
+        assertEquals(null, feature(""))
     }
 
     @Test fun longCaptionsShareTheRoom() {

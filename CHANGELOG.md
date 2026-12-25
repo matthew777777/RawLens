@@ -25,6 +25,7 @@ Draft: [release notes](docs/releases/2.4.69-draft.md).
 - New switch "Steady viewfinder on long lenses" (off by default): holds the preview still at 55 mm or longer while you frame a photo. Photos do not change. Not tried on a phone yet.
 - New "Hold steady" hint on long lenses when your hand shakes too much for the shutter time; it can be turned off in Settings. Not tried on a phone yet.
 - The look panel (Tone, Style, LUTs, Frame) has the same blurred background as the other bars. Not tried on a phone yet.
+- Photo top bar: the format and the merge are two buttons now. Each opens a row of choices, as in video: JPEG, JPEG+DNG, JXL, JXL+DNG or DNG, and Off, HDR+, MFSR v2 or LK-R v2. The size is no longer shown there; the lens button names it. Not tried on a phone yet.
 - A settings import that fails halfway puts the old settings back.
 - Focus peaking and the focus loupe are now drawn by the GPU as part of the viewfinder picture, so they no longer trail behind when you move. This works in the RAW and BGU viewfinders; the plain ISP preview and the Encoded Video monitor still use the separate layer. Compared with the old lines on a Mac; not tried on a phone yet.
 - LK-R: fewer coloured dots in very dark parts of exposure brackets, and impossible pixel values are replaced from the reference frame.
