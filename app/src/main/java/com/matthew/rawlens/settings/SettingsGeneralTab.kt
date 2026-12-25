@@ -147,6 +147,15 @@ internal fun MainActivity.showGeneralSettings(p: SettingsPage) {
             setOnCheckedChangeListener { _, enabled -> setChromeBlur(enabled) }
         })
         content.addView(sectionDesc("Shows a soft live blur of the picture behind the top bar, the bottom controls and the quick controls. Uses a little more battery. The bars turn solid while recording video."))
+        content.addView(SettingsSwitch(this).apply {
+            text = "Steady viewfinder on long lenses"
+            isChecked = lensPreferences().getBoolean(SteadyView.PREF, false)
+            setOnCheckedChangeListener { _, enabled ->
+                lensPreferences().edit().putBoolean(SteadyView.PREF, enabled).apply()
+                updateLkrZoomChip()
+            }
+        })
+        content.addView(sectionDesc("Holds the picture still while you frame a photo at 55 mm or longer, digital zoom included. Photos do not change; the viewfinder shows 5% less than the photo. Uses more battery. Works with the RAW viewfinder."))
         content.addView(Button(this).apply {
             fun refresh() { text = "RAW camera streams: ${controller.rawStreamMode().label}" }
             refresh()

@@ -112,7 +112,10 @@ internal fun MainActivity.updateLkrZoomChip() {
 
 /** The RAW viewfinder zooms into the sensor data; the other surfaces are centre-scaled (the parent frame clips to the screen). */
 private fun MainActivity.applyLkrPreviewZoom(factor: Float) {
-    findViewById<RawViewfinder>(R.id.rawViewfinder)?.zoom = factor
+    findViewById<RawViewfinder>(R.id.rawViewfinder)?.let {
+        it.zoom = factor
+        it.steady = !isVideoMode && !panoramaMode && lensPreferences().getBoolean(SteadyView.PREF, false)
+    }
     for (id in intArrayOf(R.id.viewfinder, R.id.bguViewfinder)) {
         findViewById<View>(id)?.let { v ->
             if (v.scaleX != factor || v.scaleY != factor) {

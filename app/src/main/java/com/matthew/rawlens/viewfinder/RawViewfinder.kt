@@ -316,13 +316,18 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     /** Digital zoom of the preview: the shown part is sampled from the RAW frame, not enlarged afterwards. Any thread. */
     @Volatile var zoom = 1f
         set(value) { field = if (value.isFinite()) value.coerceIn(1f, VfView.MAX_ZOOM) else 1f }
+    /** Hold the picture still on long lenses ([SteadyView]). Any thread. */
+    @Volatile var steady = false
     /** Zoom and shift (in screen directions) of the picture on screen: zoom, x, y. For taps and overlays. */
     @Volatile internal var shown = floatArrayOf(1f, 0f, 0f)
         private set
     /** Main thread: a picture with another zoom is on screen, so the overlays must be placed again. */
     var onShownZoom: (() -> Unit)? = null
     private val zoomLoad = VfZoomLoad()
-    /** Camera thread only. */
+    /** Camera thread only, as [offeredView]. */
+    private val steadyView = SteadyView()
+    private var focalFor: CameraCharacteristics? = null
+    private var focalMm = 0f
     private var offeredView = VfView.FULL
 
     private val lock = Any()
@@ -1408,7 +1413,9 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                 }
             }
             val lensSnap = snapshotLens(c, result, image.width, image.height)
-            fun view(geo: VfQuadGeometry) = VfView.of(meterGeo, geo, viewZoom)
+            val steadyNow = followScene({ plane }, layout, packed, c, meterGeo, viewZoom, channels, levels, white, now)
+            fun view(geo: VfQuadGeometry) = VfView.of(meterGeo, geo, if (steadyNow) viewZoom * SteadyView.ZOOM else viewZoom,
+                if (steadyNow) steadyView.dx / viewZoom else 0f, if (steadyNow) steadyView.dy / viewZoom else 0f)
             offeredView = view(gpuGeo)
             vfInputSignal = if (probing) inputSignalFromSample(inputSample, levels, white) else null
             if (!vfDiagLogged) {
@@ -1478,7 +1485,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                     val whole = RawPreviewGeometry.quadGeometry(
                         image.width, image.height, crop, minOf(longEdge, VfResolution.CPU_MAX))
                     val geo = zoomed(whole, minOf(longEdge, VfResolution.CPU_MAX))
-                    offeredView = if (geo == whole) VfView.FULL else view(geo)
+                    offeredView = if (geo == whole && !steadyNow) VfView.FULL else view(geo)
                     statVfWidth = geo.width
                     statVfHeight = geo.height
                     offerCpu(if (direct != null) plane.buffer else copied.value, if (direct != null) plane.rowStride else rowStride,
@@ -1501,7 +1508,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                     val whole = RawPreviewGeometry.quadGeometry(
                         image.width, image.height, crop, minOf(longEdge, VfResolution.CPU_MAX))
                     val geo = zoomed(whole, minOf(longEdge, VfResolution.CPU_MAX))
-                    offeredView = if (geo == whole) VfView.FULL else view(geo)
+                    offeredView = if (geo == whole && !steadyNow) VfView.FULL else view(geo)
                     statVfWidth = geo.width
                     statVfHeight = geo.height
                     offerCpu(if (direct != null) plane.buffer else copied.value, if (direct != null) plane.rowStride else rowStride,
@@ -1782,6 +1789,46 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         quadLeft = left
         quadTop = top
         quadStep = step
+    }
+
+    /** Feeds [steadyView] on a long lens; false when the viewfinder is not to be held still. Camera thread. */
+    private fun followScene(
+        plane: () -> Image.Plane, layout: VfCpuRows.Layout, packed: PackedRawFormat?, c: CameraCharacteristics,
+        full: VfQuadGeometry, zoom: Float, channels: IntArray, levels: FloatArray, white: Float, now: Long
+    ): Boolean {
+        if (!steady || recordMode || videoLook != null || QuadCrop.activeOrder >= 0 ||
+            packed == null && layout.pixelStride != 2) return false.also { steadyView.reset() }
+        if (focalFor !== c) {
+            focalFor = c
+            focalMm = if (c.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT) 0f
+                else VfLensFocal.of(c) ?: 0f
+        }
+        if (focalMm * zoom < SteadyView.MIN_FOCAL_MM) return false.also { steadyView.reset() }
+        // The rows are read where they lie, a few thousand places of them.
+        val rows = plane()
+        val source = rows.buffer.duplicate().order(ByteOrder.nativeOrder())
+        val base = source.position()
+        val stride = rows.rowStride
+        val ax = channels[1] % 2
+        val ay = channels[1] / 2
+        val bx = channels[2] % 2
+        val by = channels[2] / 2
+        val black = levels[1] + levels[2]
+        val gain = 1f / (2f * white - black).coerceAtLeast(1f)
+        val greens = if (packed == null) SteadyView.Greens { x, y ->
+            val a = source.getShort(base + (y + ay) * stride + (x + ax) * 2).toInt() and 0xffff
+            val b = source.getShort(base + (y + by) * stride + (x + bx) * 2).toInt() and 0xffff
+            (a + b - black) * gain
+        } else SteadyView.Greens { x, y ->
+            (RawPackedUnpacker.pointCode(source, base + (y + ay) * stride, x + ax, packed) +
+                RawPackedUnpacker.pointCode(source, base + (y + by) * stride, x + bx, packed) - black) * gain
+        }
+        val w = full.width * full.step
+        val h = full.height * full.step
+        val vw = (w / zoom).toInt()
+        val vh = (h / zoom).toInt()
+        steadyView.next(full.left + (w - vw) / 2, full.top + (h - vh) / 2, vw, vh, now, listOf(c, full, zoom, packed), greens)
+        return true
     }
 
     private fun offerGpu(

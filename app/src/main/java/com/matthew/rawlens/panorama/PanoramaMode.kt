@@ -55,6 +55,7 @@ internal fun MainActivity.enterPanoramaMode() {
     closeFloatingPanels()
     showPanorama()
     refreshModeSwitcher()
+    updateLkrZoomChip()   // the steady viewfinder is for single photos
     setStatus("PANORAMA")
     // Only here, never at app start: a picture the app was closed on is finished when the mode is used again.
     PanoramaJobs.resumePending(this)
@@ -67,6 +68,7 @@ internal fun MainActivity.exitPanoramaMode() {
     panoramaMode = false
     showPanorama()
     refreshModeSwitcher()
+    updateLkrZoomChip()   // the steady viewfinder is for single photos
 }
 
 /** Also at start: the app may have been closed in panorama mode. */

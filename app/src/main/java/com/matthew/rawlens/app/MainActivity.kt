@@ -2135,8 +2135,8 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Where the whole picture lies on the [box], as the viewfinder shows it now: LK-R zoom and crop mode
-     * make it larger than the box and can shift it.
+     * Where the whole picture lies on the [box], as the viewfinder shows it now: LK-R zoom, crop mode and the steady
+     * viewfinder make it larger than the box and can shift it.
      */
     private fun shownPictureRect(box: View): RectF {
         val cover = vfContentRectFor(box.width, box.height)
