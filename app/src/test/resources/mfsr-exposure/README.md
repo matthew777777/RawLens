@@ -1,4 +1,6 @@
-Four 32x32 camera-linear RGB samples from the owner's local DNGs under
+# Test data for the exposure of merged photos
+
+Four 32x32 camera-linear RGB samples from the maintainer's local DNGs under
 `~/Downloads/Photos Linear 2`, filenames preserved. Little-endian float32 RGB,
 row-major. Sites are selected using 32 evenly spaced integer x/y coordinates
 including both image boundaries. Values are (code - BlackLevel)/(WhiteLevel -

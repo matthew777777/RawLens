@@ -1,5 +1,7 @@
 # Experimental lapis Hexadeca → 50 MP Bayer
 
+The 200 MP sensor of the Redmi Note 15 Pro 5G groups its pixels in blocks of 4×4 of one colour. This tool rearranges such a frame into an ordinary 50 MP raw photo.
+
 Headless prototype; not yet connected to the app's lens switcher or merge pipeline.
 Input is a **16320×12240 RAW10-unpacked** frame from the verified sensor-11 CAMSV
 pure-RAW route. It is little-endian, tightly packed uint16, with 4×4 colour

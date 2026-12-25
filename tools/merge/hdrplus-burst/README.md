@@ -1,10 +1,8 @@
 # HDR+ burst runner (desktop Vulkan)
 
-Merges a real DNG burst through the exact merge the app ships
-(`app/src/main/cpp/hdrplus/`, minus JNI) on desktop Vulkan
-(KosmicKrisp on macOS) — the burst-merge workflow: point it at burst
-frames, get a merged DNG back. DNG I/O uses the same vendored
-tinydng the app uses natively.
+Merges a burst of DNG files into one DNG on your computer, with the same HDR+ code
+as the app (`app/src/main/cpp/hdrplus/`). It needs a Vulkan driver, such as
+KosmicKrisp on a Mac.
 
 ## Build and run
 

@@ -1,28 +1,14 @@
-# MFSR / sr-pipeline
+# MFSR, the earlier version
 
-Desktop JVM CLI for the MFSR engine (multi-frame super-resolution after
-Wronski et al. 2019 / the IPOL reference) that the app runs for ZSL and
-offline merges: DNG burst directory in, one `merged.dng` out.
+This program merges a burst of DNG photos into one DNG with more detail and less noise. It follows Wronski and others (2019) and the reference code published in IPOL.
 
-- Pure JVM command-line module, no Android dependencies. `minSdk`/`compileSdk`
-  do not apply here; it targets Java 21 like the app.
-- Package root: `com.rawlens.srpipeline`.
-- Entry point: `com.rawlens.srpipeline.cli.MainKt`
-  (`src/main/kotlin/com/rawlens/srpipeline/cli/Main.kt`).
-- Toolchain (matches repo conventions): Gradle 9.8.2, Kotlin-JVM 2.4.21
-  (pinned once in the root `build.gradle.kts`), `jvmTarget 21`,
-  JUnit 4.13.2 for tests. Repositories are locked at the root
-  (`FAIL_ON_PROJECT_REPOS`, `google()` + `mavenCentral()`).
-- Wired into the build via `include(":tools:sr-pipeline")` in
-  `settings.gradle.kts`.
+The app used this engine until December 2026. It now uses [MFSR v2](../mfsrv2/README.md), which is also the better choice for new work on a computer. This version stays for comparisons, and because the app still shares some of its code.
 
-## Current reconstruction
-
-The Android MFSR path uses noise-adaptive Wronski kernels with continuous motion and soft rejection, colour-difference reconstruction, and optional two-band reconstruction. The desktop CLI supports CPU and Vulkan backends; KernelNet is no longer accepted by the CLI. The default reconstruction is `legacy`; experimental alternatives are `organic`, `organic-tiled`, `mobile`, `two-band` and `two-band-gpu`. These are not all equivalent to the Android path.
+It is a command-line program for macOS and Linux and needs no phone. The code is in `src/main/kotlin/com/rawlens/srpipeline`; start reading at `cli/Main.kt`.
 
 ## Run
 
-### Terminal launcher (macOS / Linux)
+### With the launcher
 
 The launcher builds the JVM CLI, native JNI library and all Vulkan shaders,
 then passes the correct absolute paths to the CLI. Run it from any directory.
@@ -117,15 +103,9 @@ Run the tests:
 ./gradlew :tools:sr-pipeline:test
 ```
 
-## Non-goals (explicit)
+## What it does not promise
 
-- No bit-exactness claim: JVM/Vulkan outputs are NOT promised pixel-identical
-  to the Python CPU source or to each other. Numerical parity is judged by the
-  error envelopes in [PARITY.md](PARITY.md), never by exact equality.
-- No Android app code and no on-device behavior: this module never touches
-  `minSdk`/`compileSdk`, camera, or UI code.
-- No new repositories or version catalogs: dependencies stay inline literals
-  per current repo convention; repo-wide repos stay locked.
+Results are not identical, bit for bit, to the Python reference, and the CPU and Vulkan versions differ slightly from each other. [PARITY.md](PARITY.md) lists how large the differences may be.
 
 ## Experimental organic reconstruction (CPU study)
 
@@ -134,8 +114,8 @@ pooled local polynomial reconstruction. Green fits a regularized quadratic
 surface to the accepted burst samples; white-balanced colour differences fit
 local planes with luminance and colour range gates. It targets sample-density
 bias and texture smoothing in ordinary kernel averaging. Low temporal support
-retains the conventional merge. This is a CPU prototype, not a validated Vulkan
-upgrade or an assurance that painting/bleeding artefacts are eliminated.
+retains the conventional merge. This is a prototype for the CPU. It has not been
+shown to remove smeared detail or colour bleeding in every case.
 Use 512-pixel sensor crops first; the extra moment buffers are expensive at full
 resolution. Existing parity/default reconstruction remains `legacy`.
 
@@ -150,6 +130,7 @@ tools/merge/sr-pipeline/run.sh \
 Repeated `--tune` flags compose; later duplicate keys win. `--tune app` resets
 the earlier overrides. For example, `--tune kStretch=2.5 --tune kShrink=2`
 is equivalent to `--tune kStretch=2.5,kShrink=2`.
+
 ### Tiled green residual experiment
 
 Set `SRP_GREEN_RESIDUAL=1` when running the Vulkan Wronski CLI at 1× or 2×
@@ -176,5 +157,4 @@ frame and output buffers and uses three momentum-accelerated updates. The least
 reliable frame at each guide cell limits the final correction in motion
 regions. The fit filters the correction layer and restores a bounded amount
 of fine detail where frame agreement is high and the correction shows little
-two-pixel alternation. The Android MFSR app uses the packed gather by default
-at 1× with colour differences enabled and two-band reconstruction off.
+two-pixel alternation.

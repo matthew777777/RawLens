@@ -1,28 +1,21 @@
-# burst-ref: PyTorch-portable numpy reference for RawLens burst reconstruction.
+# burst-ref
 
-#
-# SPDX-License-Identifier: GPL-3.0-or-later
-#
-# What this is:
-#   A dependency-light (numpy-only) reference for the data pipeline and loss
-#   formulations behind DBSR / BIPNet / FBAnet / KBNet / QMambaBSR / BurstMamba.
-#   It generates synthetic RAW bursts and evaluates fusion/upsampling ablations
-#   with the same math the torch trainer will use, so Kotlin port fixtures and
-#   Python experiments share one deterministic spec.
-#
-# What this is NOT:
-#   Not a trainer (no torch here by design; the lab machine has numpy only).
-#   Not a port of any paper's weights. Benchmark gains are never transferred;
-#   every formula below cites its source paper section.
-#
-# Layout:
-#   synth.py   - sRGB -> RAW burst synthesis (inverse ISP-lite, motion warp,
-#                downsample, Poisson-Gaussian noise, Bayer mosaic, NEBI sweep)
-#   losses.py  - aligned-L1 (PWC-warp + 3x3 color + validity mask, DBSR Sec 5.2),
-#                CoBi-lite (FBAnet RAW), gradient-weighted L1 (FBAnet RGB)
-#   loaders.py - BurstSR / SyntheticBurst / RealBSR directory conventions
-#
-# Determinism: every stochastic routine takes an explicit seed (int64) and uses
-#   numpy.random.default_rng(seed) with a fixed call order. No globals.
-#
-# Self-test: python3 synth.py && python3 losses.py && python3 loaders.py
+A small reference in plain NumPy for burst reconstruction. It makes artificial raw bursts and calculates the losses described in the papers DBSR, BIPNet, FBAnet, KBNet, QMambaBSR and BurstMamba. The Kotlin tests and the Python experiments use it so that both work from the same numbers.
+
+It doesn't train anything and contains no weights from those papers. Every formula in the code names the paper section it comes from.
+
+| File | What it does |
+|---|---|
+| `synth.py` | Turns an ordinary picture into a raw burst: undoes the processing, shifts the frames, lowers the resolution, adds noise and the Bayer pattern |
+| `losses.py` | Aligned L1 (DBSR, section 5.2), CoBi-lite and gradient-weighted L1 (FBAnet) |
+| `loaders.py` | Reads the folder layouts of BurstSR, SyntheticBurst and RealBSR |
+
+The same seed always gives the same result: every random step takes its seed as an argument.
+
+Check that it works:
+
+```bash
+python3 synth.py && python3 losses.py && python3 loaders.py
+```
+
+Licence: GPL-3.0-or-later.

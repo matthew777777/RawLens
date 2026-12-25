@@ -1,5 +1,7 @@
 # awb-net: learned white balance for frames without camera AWB
 
+Some lenses report no white balance, so photos would come out green or orange. This small network guesses the colour of the light instead.
+
 Own implementation of the time-aware AWB idea (Afifi et al., ICCV 2025): a
 ~10k-parameter network on log-chroma histograms (cells + gray-edge) plus
 capture metadata (EV100, local hour, day of year, flash, the camera's AWB when
@@ -11,11 +13,11 @@ posterior stays as the backup and behind Settings > Learned white balance.
 
 Python: `mfsr-refs/venv` (numpy, torch, rawpy, tifffile). darktable-cli for labels.
 
-## Labels (the user's darktable white balance, measured by darktable)
+## Labels (the maintainer's darktable white balance, measured by darktable)
 darktable's colour-calibration illuminant xy does not follow the DNG-matrix
 convention, so it is not converted. `dt_wb_labels.py` renders every edited DNG
-twice (the user's sidecar, and the same sidecar with the illuminant set to
-"as shot"); the per-channel ratio is the user's change to the camera AWB.
+twice (the maintainer's sidecar, and the same sidecar with the illuminant set to
+"as shot"); the per-channel ratio is the maintainer's change to the camera AWB.
 iPhone 11 DNGs are excluded: darktable's "as shot" fails there (absurd ratios).
 
     P=../../../mfsr-refs/venv/bin/python; W=/tmp/awb
@@ -40,5 +42,5 @@ iPhone 11 DNGs are excluded: darktable's "as shot" fails there (absurd ratios).
 | all | 1.91 mean / 0.59 med | 7.72 / 5.77 | 3.67 / 2.51 |
 | user-corrected (242) | 3.65 / 1.38 | 8.32 / 6.67 | 4.24 / 2.96 |
 | night EV100<6 (30) | 0.84 / 0.00 | 15.39 / 15.94 | 5.64 / 4.61 |
-The camera's own AWB already matches the user's edits best, so it is kept
+The camera's own AWB already matches the maintainer's edits best, so it is kept
 whenever present; the net replaces only the posterior. Night data is thin (30).

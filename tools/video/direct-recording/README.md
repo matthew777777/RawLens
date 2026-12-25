@@ -1,5 +1,7 @@
 # Direct recording checks
 
+RawLens writes a video straight to its final place, so nothing has to be copied when you stop. This folder checks that.
+
 RAW video and Encoded Video create their final file before camera start. The
 recorders receive an open descriptor; stopping only closes/finalizes/publishes
 that file. `MainActivity.videoStageDir` is retained solely to rescue recordings

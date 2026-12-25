@@ -1,11 +1,10 @@
 # LK-R Lite
 
-> The app merges with **LK-R Lite v2** (`../lkr-v2`) since 2026-12-21. It uses this folder's front end; the LK-R Lite
-> solver described here stays as the desktop reference (`LKRV2_MODEL=lite`) and the fallback.
+This is the first version of LK-R. The app has used [LK-R Lite v2](../lkr-v2/README.md) since 21 December 2026. The new version still uses this folder to read files, measure noise, line up the frames and join the tiles. The older solver described here serves for comparison on a computer (`LKRV2_MODEL=lite`) and as a fallback.
 
 Standalone Vulkan RAW burst reconstruction at 1× and 2×, with affine/local motion refinement, robust iterative fitting and configurable denoising. See the [interactive results](https://matthew777777.github.io/RawLens/).
 
-The dated experiments below are historical records, not current defaults.
+The dated sections below explain how it developed. They do not describe current defaults.
 
 ### Foliage / wall correction (2026-11-15)
 

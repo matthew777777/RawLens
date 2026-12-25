@@ -1,5 +1,7 @@
 # C9 reference-parity harness (checklist §M C9, docs/refactor/mfsr-c9-reference-parity.md)
 
+These scripts compare the earlier MFSR step by step with the Python reference, to find where the results start to differ.
+
 Python side, run with the CPU reference's venv (matthew777777/Handheld-Multi-Frame-Super-Resolution):
 
     python c9_export.py <reference repo> <burst dir> <out dir> <x> <y> <size>   # burst.f32, cfg.json, out_ref.f32, flows/rob/cov

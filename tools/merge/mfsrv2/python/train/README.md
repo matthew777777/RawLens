@@ -1,5 +1,7 @@
 # Training of the MFSRv2 kernel and deblur network
 
+Trains the small networks that MFSRv2 can use to shape its merge and to sharpen the result.
+
     python train/pkn.py run --work DIR --stills DIR [DIR ...] --bursts DIR [DIR ...]    # all stages, resumable
     python train/pkn.py status --work DIR
 

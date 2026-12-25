@@ -1,6 +1,10 @@
-# HGF (working name): homogeneous gated filters for Bayer demosaicing
+# HGF: homogeneous gated filters for Bayer demosaicing
 
-Apache-2.0. Not wired into the app. Written without AMaZE, PhotonCamera or Mimizan code; AMaZE is only run as an
+A small neural network that turns the red, green and blue pattern of a sensor into a full-colour picture. The app uses its
+successor, HGF-U, by default for single photos. HGF-U also handles Quad Bayer sensors; its scripts end in `_u`. The numbers
+below are for the first version, HGF.
+
+Licence: Apache-2.0. Written without AMaZE, PhotonCamera or Mimizan code; AMaZE is only run as an
 external program for comparison.
 
 **Idea.** Take the square root of the mosaic and pass it through a small network with no additive constants. Such a

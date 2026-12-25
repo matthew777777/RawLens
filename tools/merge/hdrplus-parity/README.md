@@ -1,5 +1,7 @@
 # HDR+ merge parity runner (desktop Vulkan)
 
+Checks that the HDR+ merge is correct, using made-up bursts where the right result is known.
+
 Runs the exact host + recorder sources the app ships
 (`app/src/main/cpp/hdrplus/`, minus JNI) on desktop Vulkan
 (KosmicKrisp on macOS) and checks both merge paths on synthetic bursts:

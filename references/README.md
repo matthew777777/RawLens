@@ -1,6 +1,6 @@
-# Algorithm reference checkouts
+# Projects we learn from
 
-This directory is for isolated upstream source checkouts used to study camera algorithms and implementation patterns. They are not RawLens build dependencies and are excluded from RawLens release artifacts.
+RawLens builds on ideas from other open-source projects. This page lists the ones we study, with the exact version, so that anyone can check where an idea came from. You can download them into this folder to read them. They are not needed to build RawLens and are not part of a release.
 
 ## PhotonCamera
 
@@ -15,9 +15,9 @@ The historical SkyKing Bayer-direct merge reference uses the research-only check
 git clone --branch dev --single-branch https://github.com/eszdman/PhotonCamera.git references/PhotonCamera
 ```
 
-Use it as an encyclopedia for topics such as Camera2 request/session behavior, exposure selection, burst planning, RAW metadata, alignment, frame merging, denoising, demosaicing, tone mapping, color processing, sharpening, and device quirks.
+It is useful for reading about Camera2 request/session behavior, exposure selection, burst planning, RAW metadata, alignment, frame merging, denoising, demosaicing, tone mapping, color processing, sharpening, and device quirks.
 
-Before applying an idea to RawLens:
+Before you bring an idea into RawLens:
 
 1. Identify the upstream file and commit that informed the work.
 2. Verify the algorithm against Android documentation and the target device's reported capabilities.
@@ -85,7 +85,7 @@ git -C references/PhotonCamera rev-parse HEAD
 
 Never add the PhotonCamera checkout to RawLens's Gradle settings or copy upstream code without recording its origin and license treatment.
 
-## Burst-reconstruction rewrite references (`upstream/`, research-only)
+## Burst merging (`upstream/`, for study only)
 
 Local-only checkouts once used for the retired desktop rewrite.
 They are git-ignored (`/references/upstream/`), never build dependencies, never
