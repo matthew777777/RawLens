@@ -116,6 +116,7 @@ private fun MainActivity.applyLkrPreviewZoom(factor: Float) {
         it.zoom = factor
         it.steady = !isVideoMode && !panoramaMode && lensPreferences().getBoolean(SteadyView.PREF, false)
     }
+    controllerIfReady?.digitalZoom = factor
     for (id in intArrayOf(R.id.viewfinder, R.id.bguViewfinder)) {
         findViewById<View>(id)?.let { v ->
             if (v.scaleX != factor || v.scaleY != factor) {

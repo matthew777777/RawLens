@@ -8737,6 +8737,24 @@ class RawCameraController(
     }
 
     /** rawr: an OIS lens holds 1/15 s (and night 1/3 s) handheld at any focal length. */
+    /** "Hold steady" on long lenses; set by the activity, as is the digital zoom of the viewfinder. */
+    @Volatile var shakeHintEnabled = true
+    @Volatile var digitalZoom = 1f
+    private val shakeHint = ShakeHint()
+
+    /** Camera thread, with every preview frame. [exposureNanos] is the shutter time on screen. */
+    private fun tickShakeHint(exposureNanos: Long) {
+        val now = SystemClock.elapsedRealtime()
+        if (!shakeHint.due(now)) return
+        // Night mode has its own hold-still countdown; a running photo needs no new message.
+        if (!shakeHintEnabled || photoControlsBeforeVideo != null || captureInProgress.get() ||
+            captureExposureMode == CaptureExposureMode.NIGHT || !motionTracker.isRunning()) return shakeHint.reset()
+        val focal = characteristics?.let { VfLensFocal.of(it) } ?: return
+        val risk = ShakeHint.risk(focal * digitalZoom, exposureNanos,
+            motionTracker.jitter(SystemClock.elapsedRealtimeNanos()), isOisEnabled())
+        if (shakeHint.show(now, risk)) onState("HOLD STEADY")
+    }
+
     private fun lensHasOis(): Boolean =
         characteristics?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
             ?.any { it == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON } == true
@@ -9422,6 +9440,7 @@ class RawCameraController(
                 if (fpsProbeArmed) fpsProbeSlowestNs = maxOf(fpsProbeSlowestNs,
                     result.get(CaptureResult.SENSOR_FRAME_DURATION) ?: 0L, result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L)
                 tickRawDuty()
+                tickShakeHint(shutter)
                 if (postStillFocusHold != null && !photoBusy && --postStillHoldFrames <= 0) {
                     postStillFocusHold = null
                     Log.i(LOG_TAG, "Post-still focus hold released")

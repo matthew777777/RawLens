@@ -833,6 +833,7 @@ class MainActivity : Activity() {
         LensShadingAuto.init(this)
         LensShadingStrength.setPercent(lensPreferences().getInt(LensShadingStrength.PREFERENCE_KEY, LensShadingStrength.DEFAULT_PCT))
         HotPixelMap.mergeFix = lensPreferences().getBoolean(HotPixelMap.MERGE_PREFERENCE_KEY, HotPixelMap.MERGE_DEFAULT)
+        controller.shakeHintEnabled = lensPreferences().getBoolean(ShakeHint.PREF, true)
         controller.setRawExposureAssist(rawExposureSettings)
         controller.setJxlOutputSettings(jxlOutputSettings())
         controller.setDevelopedFormat(developedFormat)
