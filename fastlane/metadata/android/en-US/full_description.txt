@@ -1,40 +1,28 @@
-RawLens is a photography-first, open-source Android camera built around a
-scene-referred RAW pipeline. It captures full-resolution Camera2 sensor data
-as DNG files, develops calibrated RAW JPEG, JPEG XL and Ultra HDR output, and
-records lossless RAW video and Direct Log video, with direct exposure controls
-and a minimal portrait-oriented viewfinder. No cloud sync, accounts, ads, or
-analytics.
+RawLens is a free camera app for people who want to decide how their photos look. It takes the data straight from the camera sensor, before the phone has sharpened, smoothed and brightened it. Save a raw file to edit later, a finished photo, or both.
 
-Features:
-- Full-resolution RAW_SENSOR stills saved as DNG, JPEG, JPEG+DNG or JPEG XL;
-  optional lossless JPEG XL DNG
-- AUTO, PROGRAM, ZSL and MANUAL modes; single-frame and six-frame bursts
-- PROGRAM auto exposure ported from libcamera's Raspberry Pi AGC; ETTR after
-  Magic Lantern; Active D-Lighting
-- RAW zebras, false colour and a RAW spot meter; focus peaking
-- RAW zero-shutter-lag capture from a bounded pre-shutter buffer
-- MFSR handheld multi-frame super-resolution, HDR+ burst merge, HDR brackets,
-  and offline merges of saved bursts
-- darktable inpaint-opposed highlight reconstruction
-- RAW development with AMaZE or RCD and AgX Base, Golden and Punchy looks
-- RAW video in the lossless .craw (Cinematic RAW Studio) container with
-  32-bit float audio, gyro/accelerometer tracks and optional RGB binning
-- Direct Log video (Rec.709, S-Gamut3.Cine/S-Log3, HLG, ACES) with real-time
-  RCD demosaic and user .cube LUTs for monitoring or baking
-- RAW denoise with separate luma and chroma
-- Tap/drag focus and metering targets, face-priority AF/AE
-- Per-camera DNG calibration overrides and per-lens vendor keys
-- Live histogram/waveform, grid, level guide, timer, torch, OIS toggle
-- Optional GPS geotagging embedded in saved photos (off by default)
+No ads, no accounts, no tracking. Your photos stay on your phone.
 
-Requirements: Android 11 or newer, and a rear camera that advertises the
-Camera2 RAW capability. RAW support is device- and lens-dependent.
+Photos
+- DNG, JPEG, JPEG XL and Ultra HDR
+- Automatic, program, shutter priority and manual modes, plus night mode and panorama
+- Zero shutter lag: the photo shows the moment you pressed
+- Merge a burst into one cleaner, more detailed photo, right away or later
+- Four tone mappers, your own LUTs, black and white, frames
+- Develop DNG files you already have
 
-F-Droid build note: this build compiles from source only. The optional
-Halide-accelerated viewfinder rung falls back to another engine and the
-HDR/scope meters use their Kotlin fallbacks; the neural features (FlowNet alignment, KernelNet MFSR kernel) run on CPU instead of GPU. Capture,
-DNG/JPEG/JPEG XL output, HDR+, MFSR, RAW denoise and video are fully
-available. In-app update checks are disabled; updates come through F-Droid.
+Tools for getting it right
+- Histogram, waveform, zebras and false colour from the raw sensor data
+- Focus peaking, magnifier, grids and level
+- Settings saved for each lens
 
-Source code and issue tracker: https://github.com/matthew777777/RawLens
-License: GNU General Public License v3 or later.
+Video
+- HEVC, H.264, APV and CineForm, with stabilization
+- Rec.709, S-Log3, HLG and an ACES look
+- Raw video in the open .craw format, with sound and motion data
+
+You need Android 10 or newer and a phone that lets apps read raw data from the camera. Many phones allow this only for some lenses. Encoded video needs Android 13.
+
+This F-Droid version is built only from source code and has no internet permission. Updates come through F-Droid.
+
+Source code and help: https://github.com/matthew777777/RawLens
+Licence: GNU General Public License, version 3 or later

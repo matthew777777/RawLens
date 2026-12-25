@@ -1,261 +1,417 @@
 # RawLens user guide
 
-RawLens captures and develops RAW photos, combines bursts, and records RAW or encoded video. This guide covers the current app controls. Available lenses, sensor modes and recording options depend on your phone.
+RawLens is a camera app for people who want to decide how their photos look. It works from the raw data of the sensor, before the phone sharpens, smooths and brightens it. You can save that data for editing, let RawLens turn it into a finished JPEG, or do both with one press.
 
-For a printable copy, open [the HTML guide](user-guide.html) in a browser and choose Print → Save as PDF.
+You don't need to read this from start to end. Read sections 1 to 3 to begin taking photos, and come back for the rest when you need it.
 
-## 1. First setup
+What you see depends on your phone. Every phone gives apps different lenses, sizes and frame rates, so some buttons described here may be missing or greyed out on yours.
 
-1. Allow camera access when asked.
-2. Open **Settings → Lenses** and choose **Recommended**, or select the RAW-capable lenses you want. Save the selection. If a route fails, try another route for that lens.
-3. Choose a photo format. **JPEG** gives a developed image ready to share; **JPEG+DNG** also keeps a RAW master; **DNG** saves RAW for later editing. The developed format can be changed to JPEG XL in Photo settings.
-4. Start in **AUTO**, select a lens, tap your subject to focus, and press the photo shutter.
-5. Open the gallery thumbnail to check the result.
+To print this guide, open [the HTML version](user-guide.html) in a browser and choose Print, then Save as PDF.
 
-Microphone permission is requested for video sound. Denying it allows silent recording. Location is optional. The photo-folder grant lets burst motion sidecars sit next to your DNGs; choose `DCIM/RawLens` when asked.
+## 1. Your first photo
 
-## 2. Viewfinder and quick controls
+1. Open RawLens and allow camera access. That is the only permission it needs to start.
+2. Tap the thing you want in focus.
+3. Press the shutter.
+4. Tap the small thumbnail to see the photo.
 
-Use the Photo / Video / Night switcher to pick what you shoot, and the mode wheel to select AUTO, PROGRAM, S, ZSL or MANUAL. The crop button frames the lens as 28, 35, 40, 50 or 75 mm; JPEG and JPEG XL are cropped, DNGs keep the whole sensor. Lens buttons switch cameras; only selected lenses appear. The capture-format control chooses which files to save. The preview control chooses how the screen displays the image. Changing the preview does not change the saved file format.
+You start in **AUTO**, where the phone picks the exposure, just like in any camera app. Photos are saved in `DCIM/RawLens` and show up in your gallery.
 
-Tap the ISO, shutter, white-balance or focus chip to open its controls. The quick panel has three tabs: Merge (multi-frame and HDR), Capture and Monitor. Tap the format label or FORMAT tile to change what is saved; hold it to switch between JPEG and JXL. Some controls are unavailable during a save, a recording or on cameras without the required hardware capability.
+RawLens asks for other things only when you first need them:
 
-Tap the subject to focus. Move the exposure target to meter another part of the scene. Face-priority AF/AE can follow a face when enabled; an explicit tap target takes priority. Fixed-focus lenses do not offer a focus-distance slider.
+- **Location**, after your first photo. If you say yes, photos remember where they were taken. It is off unless you turn it on.
+- **Microphone**, when you first record a video. Without it, videos have no sound.
+- **Photo folder**, when you first save a burst with zero shutter lag. Pick `DCIM/RawLens`, so motion data can sit next to your photos.
+- **Update checks**, after a few launches, in the version from GitHub. The F-Droid version never asks, because F-Droid does the updating.
 
-Use the histogram or waveform to judge brightness. The SCOPE quick control toggles scopes; hold it to change the graph. RAW zebras and false colour are enabled under **General**. The RAW exposure meter is always on in photo manual mode (M), in the METER cell, and off in other modes. These measure sensor data before the display look. They can differ from the brightness of the developed image, and sparse measurements may miss tiny clipped highlights.
+### Which file type should I pick?
 
-Grid, level, timer, torch and OIS controls help with framing and capture. Tap GRID to turn the guide on or off, and hold it to choose another one, such as a 4×4 grid, which crosses in the exact middle. Focus peaking highlights detail during manual or tap focus; use it as an aid alongside the preview.
+Tap the format label on the camera screen to change what is saved.
 
-## 3. Exposure modes
+- **JPEG** is a finished photo. Share it right away. Start here.
+- **DNG** is the raw file, a digital negative. It looks flat until you edit it in an app such as Lightroom, darktable or RawTherapee, but it gives you the most room to change brightness and colour later.
+- **JPEG+DNG** saves both. Choose this if you are not sure; it only costs storage.
 
-| Mode | What it does | Typical use |
-|---|---|---|
-| AUTO | The camera chooses exposure. EV adjusts exposure compensation. | Everyday photos and a starting point on an unfamiliar lens. |
-| PROGRAM | RawLens meters RAW and balances shutter speed against ISO using a per-lens profile. | Control over motion blur, noise and highlights without setting both axes manually. |
-| S | Shutter priority: you set the shutter, RawLens picks ISO. | Freezing or blurring motion. |
-| ZSL | Keeps recent RAW frames ready before the shutter press. | Catching a moment or feeding a burst merge. |
-| MANUAL | You set ISO and shutter speed. | Consistent exposure, tripod work or deliberate motion rendering. |
-| Night | Measures motion and picks the longest shutter that stays sharp, then merges the burst. | Low light without a tripod. |
+Hold the format label to switch between JPEG and **JPEG XL** (JXL). JPEG XL gives better quality at the same size, but many apps can't open it yet.
 
-### PROGRAM controls
+### Choosing your lenses
 
-Tap ISO or shutter to adjust that axis. Hold a chip to lock its value while the other remains automatic. Release locks with Auto. Holding the second axis when one is already locked enters MANUAL.
+Open **Settings → Lenses** to pick which lenses appear above the shutter. Phones often list the same lens several times under different camera numbers, and not all of them work. RawLens groups them and marks the ones it recommends. If a lens won't open, come back here and try another entry for it.
 
-The PROGRAM editor is available through **Settings → Exposure → PROGRAM custom AE**. It includes shutter/ISO priority, axis locks, sensor bounds, an automatic handheld shutter limit, metering and brightness bias. Profiles are saved per lens. Use a faster shutter limit for moving subjects; allowing a slower shutter can reduce ISO but increases blur risk.
+You can also change the order of the lens buttons and give each lens a short name.
 
-Scene-brightness controls choose Natural, Fixed or Protect highlights behavior. Experimental curves expose brightness targets for different scene levels. Reset the targets if you want to return to the supplied curve.
+## 2. The camera screen
 
-Cameras without manual sensor control use Android AE and cannot apply the full PROGRAM profile.
+**Modes.** Switch between Photo, Video, Night and Panorama. In Photo, tap the exposure mode to step through the modes described in section 3.
 
-### ETTR and Active D-Lighting
+**Lenses.** Tap a number to change lens. Tap the lens you are already using to crop it to a longer view, hold it to see all the crops, or pinch the picture to zoom. A crop trims JPEG and JPEG XL photos. DNG files keep the whole picture, so you can undo the crop later.
 
-**ETTR single exposure** under Exposure measures RAW highlights and tries to raise exposure while retaining the chosen headroom. It respects its exposure/noise limits; once converged it can hold exposure. If PROGRAM appears held, check ETTR and axis locks. Movement or changing light can make a simpler automatic exposure more useful.
+**Chips.** ISO, shutter, white balance, focus and EV each have a chip. Tap one and a ruler appears. Move the ruler to set the value yourself, tap **Auto** to give control back to the phone. Hold a white balance, focus or EV chip to do the same without opening the ruler. In PROGRAM, hold the ISO or shutter chip to lock its current value.
 
-**Active D-Lighting** under Photo protects highlights through PROGRAM/ETTR and lifts developed shadows and midtones. It can change capture exposure as well as the developed look. EV is unavailable in MANUAL.
+**Shutter.** Press for one photo. Hold it for a quick series of separate photos. In video, the same button starts and stops recording.
 
-### White balance and focus
+**Swipes.** A long, quick swipe down opens Settings. A swipe up opens the quick controls. A swipe up on the bottom controls opens the look panel, where you change tone, colour, LUTs and the photo frame.
 
-Tap WB for the current control. Hold WB to switch between Kelvin and the camera's advertised presets. Kelvin adjustment requires usable camera calibration; automatic Kelvin readouts are estimates, particularly under mixed or strongly coloured light. White balance also applies to video and can be changed during a take.
+### Quick controls
 
-Manual focus uses the focus slider. For video, save A/B marks and pull between them as described in the video section.
+The quick panel has three tabs.
 
-## 4. Photo settings
+- **Merge** turns on MFSR v2, LK-R v2 or HDR+, which combine several shots into one better photo (section 6). Exposure brackets and D-Lighting are here too.
+- **Capture** holds the format, timer, light, burst release, ETTR, black and white and frame. **ALL AUTO** puts ISO, shutter, white balance, focus and EV back to automatic.
+- **Monitor** holds the things that help you frame and judge a shot: grid, scope, level, exposure overlay, crop and metering.
 
-Open **Settings → Photo** for output format and the shared RAW development look.
+Many tiles do something more when you hold them. Hold **GRID** to pick another guide, such as a 4×4 grid or the golden spiral. Hold **SCOPE** to change between a histogram and a waveform.
 
-| Setting | Purpose |
+### Focus
+
+Tap your subject to focus on it. The camera then keeps following focus at that spot. Press and hold to lock focus, so it stays put even when you move the phone. If you prefer one tap to focus once and stop, change it in **Settings → Exposure → Focus point**.
+
+With face priority on, RawLens focuses and exposes for the largest face. Your own tap always wins.
+
+For manual focus, tap the focus chip and move the ruler. **Focus peaking** draws thin coloured lines along sharp edges, and the **focus magnifier** shows a 4× close-up. Both are in **Settings → General**. Lenses with fixed focus have no focus ruler.
+
+### Is my photo too bright or too dark?
+
+The screen can fool you, especially in sunlight. These tools don't:
+
+- **Histogram and waveform** show how much of the picture is dark and bright.
+- **RAW zebras** draw stripes on areas that are losing detail because they are too bright. **False colour** paints each brightness level in its own colour. Set them in **Settings → General → Exposure overlay**.
+- **RAW meter** shows a reading for one spot or for the whole picture while you are in M.
+
+They all read the raw sensor data, so they may not match the finished JPEG exactly. A very small bright spot, such as a distant lamp, can slip through.
+
+## 3. Choosing an exposure mode
+
+| Mode | You decide | RawLens decides | Good for |
+|---|---|---|---|
+| AUTO | Brighter or darker (EV) | Everything else | Everyday photos, trying a new lens |
+| PROGRAM (P) | Priorities and limits | Shutter and ISO, from the raw data | Most photos, once you want more control |
+| S | Shutter speed | ISO | Sports, children, flowing water |
+| ZSL | Brighter or darker (EV) | Everything else | Moments you can't predict |
+| MANUAL (M) | ISO and shutter | Nothing | Tripod, series that must match |
+
+ZSL means zero shutter lag. The camera keeps the last frames in memory, so the photo shows the moment you pressed, not a moment later.
+
+**Night** has its own place on the mode switcher. It measures how still you hold the phone, picks the longest shutter time that should stay sharp, takes several photos and merges them. Hold the phone steady until it finishes. On a tripod it notices the stillness and uses longer times.
+
+### Getting more out of PROGRAM
+
+Move the ISO or shutter ruler to lock that value; RawLens adjusts the other one. If you set both, you are in MANUAL.
+
+To open the full editor, go to **Settings → Exposure**. You can:
+
+- lean towards a **faster shutter** (less motion blur, more noise) or **lower ISO** (cleaner, more risk of blur),
+- set the lowest and highest ISO and shutter time it may use,
+- choose which part of the picture it measures: centre, average, spot or highlights,
+- make every photo a little brighter or darker.
+
+These choices are saved for each lens separately. Some cameras don't let apps control the sensor. On those, PROGRAM falls back to Android's own exposure and the limits are not available.
+
+### Protecting bright skies
+
+**ETTR** ("expose to the right") makes the photo as bright as it can without losing highlights. You get cleaner shadows when you edit the DNG. The camera may hold its exposure once it has found the right value, so if the brightness seems stuck, check whether ETTR is on.
+
+**D-Lighting** is the easier choice for JPEG. It exposes for the bright parts and lifts the shadows afterwards. Pick a strength from Low to Extra high.
+
+### White balance
+
+Tap the WB chip. Pick a preset (Tungsten, Fluorescent, Daylight, Cloudy or Shade), or move the ruler to set the colour temperature in kelvin and correct a green or magenta tint. Hold the chip to go back to automatic.
+
+If automatic colours always look a bit too cold or too warm to you, set your own taste once in **Settings → Exposure → White balance**. **Keep warm light** leaves some of the glow of indoor lamps in the picture instead of turning it neutral.
+
+## 4. How your JPEG looks
+
+A raw file has no fixed look. RawLens has to choose one when it makes a JPEG or JPEG XL, and you can change that choice. None of the settings in this section change your DNG files.
+
+The quickest way is the **look panel**: swipe up on the bottom controls. You see the effect live. Everything else is in **Settings → Photo**.
+
+### Tone mapper
+
+The tone mapper decides how the wide range of brightness in the raw file fits into a normal photo.
+
+- **Sigmoid** is the default. It is neutral and predictable, and works like the one in darktable.
+- **AgX** handles strong, bright colours gently. It comes in a Base and a Punchy version.
+- **ACES 2.0** gives a film industry look.
+- **OpenDRT** has many presets and the most sliders.
+
+If you get lost, use the reset button under the tone mapper's name. Double-tap a slider to reset only that one.
+
+### Other settings worth knowing
+
+| Setting | What it does |
 |---|---|
-| Developed format | Choose JPEG or JPEG XL for developed output. The capture-format control separately decides whether to save DNG, developed output or both. |
-| JPEG quality and chroma subsampling | Balance file size and compression quality. Ultra HDR uses the platform encoder, which controls its chroma subsampling. |
-| JPEG XL options | Set quality, effort, decoding speed, bit depth and pixel type. Higher effort can take longer to save. |
-| HDR transfer | JPEG XL can use SDR or HDR PQ. PQ needs compatible HDR viewing software and a suitable display. |
-| Ultra HDR JPEG | Adds an HDR gain map on supported Android versions. An editor or viewer may display only the SDR base or discard the gain map. |
-| Display P3 | Writes wider-gamut developed output; use colour-managed software when viewing or editing it. |
-| Demosaic | AMaZE or RCD for still development. Quad-Bayer follows its supported AMaZE path. |
-| Highlight reconstruction | Attempts to reconstruct clipped colour before demosaic; it cannot recover every fully clipped highlight. |
-| False-color suppression | Reduces colour speckles and moiré using colour-difference cleanup. |
-| Purple defringe | Reduces purple/magenta fringes at high-contrast edges. |
-| Tone mapper and look | Sigmoid (default), AgX (Base / Punchy), ACES 2.0 or OpenDRT, with contrast, saturation, highlight and shadow controls. |
-| Frames and info cards | Optional border or info card with the capture details on JPEG and JPEG XL. |
-| Adaptive development exposure | Adjusts development brightness from scene statistics. Separate PROGRAM strength controls how much adaptation it receives. |
+| Local tone mapping | Holds back bright skies and lifts dark areas in the same photo. |
+| Clipping protection | Darkens small lamps and bright spots a little, so they keep their shape. Saving takes longer. |
+| Adaptive development exposure | Picks the brightness of the finished photo from its content. |
+| Demosaic | Turns the sensor's colour pattern into a full picture. **HGF-U** is the default and gives the cleanest detail. **AMaZE** is the classic choice and takes over when your phone can't run HGF-U. |
+| Highlight reconstruction | Guesses lost colour in areas that are a little too bright. It can't bring back a completely white sky. |
+| False-color suppression | Removes coloured specks from fine patterns such as fabric. |
+| Purple defringe | Removes purple edges around dark things against a bright sky. |
+| JPEG quality | Higher means larger files. |
+| Ultra HDR | Makes bright parts glow on phones with an HDR screen. Needs Android 14. On other screens the photo looks normal. |
+| Display P3 | Saves more vivid colours for screens that can show them. |
+| Photo LUT | Applies a colour look from a `.cube` file. |
 
-Headroom, sky protection and shoulder controls shape how bright areas enter the tone mapping.
+### Black and white
 
-Photo look adjustments affect developed files. DNG compression and calibration are separate controls under General.
+Turn on **B&W** in the quick controls. RawLens then builds the picture directly from the brightness each pixel recorded, which is sharper than removing colour afterwards. **Clean** has half the width and height and less noise. **Detail** keeps the full size. You can also keep a colour DNG of the same shot.
 
-### Remosaic
+### Frames and info cards
 
-Open **Settings → Remosaic** for everything about Quad Bayer, 50 MP and 200 MP photos: developing them with HGF-U in one step (test version), saving Quad Bayer DNGs, half-resolution binning, and the full-size RAW modes the phone supports.
+The **FRAME** tile adds a border, or a strip with the camera settings, to saved JPEG and JPEG XL photos. Choose the size, date and location in the look panel under Frame. DNG files never get a frame.
 
-### Device-specific sensor modes
+### Noise and sharpness
 
-On supported Redmi Note 15 Pro 5G hardware, Photo may show **Redmi sensor modes**. This requires root access granted to RawLens and compatible firmware. The lens switcher then exposes the supported resolution/crop and DCG14 routes. DCG14 photos support M, S, P and Night with sensor ISO 50–400 (2× DSG and 16:9 up to 800, 4× DSG up to 200) and shutter up to 0.4 s; video in DCG14 uses automatic exposure, and flash is unavailable. Use the capability notes shown in the app, rather than assuming another phone supports these routes.
+**Settings → Noise & detail** has two switches for single photos.
 
-## 5. ZSL and burst capture
+- **RAW denoise** removes noise before the photo is developed. The strength is set for you from the noise measured in that photo, and you can turn it down. Remove only colour noise if you like a film-like grain.
+- **Capture sharpening** brings back detail lost in the lens. Pick a strength from Low to Sharpest.
 
-Open **Settings → Burst & ZSL** to enable **RAW zero shutter lag** and set the shared burst/merge frame count. The default is **16**; the selectable range is 1–59. Device buffer capacity, RAW resolution and the chosen capture method can reduce the usable count. Larger buffers consume more memory, and very long exposures slow the available history.
+Merged photos have their own noise removal and are not affected.
 
-ZSL buffers full-resolution RAW with matching capture metadata. Wait for an active/ready status before relying on pre-shutter frames. A warming status means the buffer is filling; unavailable/fallback means ordinary capture is being used. The camera can also fall back when a stream configuration is refused.
+## 5. DNG files and high resolution
 
-**Top-up: complete a thin ring with fresh frames** allows new frames to fill a short buffer. It can increase the delay after pressing the shutter. Developed unmerged ZSL output has tighter memory limits than DNG-only output. The separate six-frame burst gesture produces individual captures rather than a single merged photo.
+### DNG options
 
-### Save now, merge later
+You find these in **Settings → DNG files**.
 
-**Save burst as** (Settings → Burst) controls whether the shutter also keeps its frames as one `IMG_<timestamp>_BURST.craw` take for the Merges screen. **CRAW + photo** saves the merged photo (HDR+, MFSR and LK-R bursts) and archives its exact frames beside it; **CRAW only** saves the buffered take (the whole ZSL ring, or a fresh burst in other modes) instead of merging it now. Single frames and brackets are not archived. Takes publish to the granted photo folder (`DCIM/RawLens/Bursts`) when one is set, otherwise to `Download/RawLens/Bursts`.
+- **Compression** makes files smaller without losing anything. **Lossless JPEG** opens in most editors. **JXL** makes files about half the size, but darktable and many other programs can't open those yet.
+- **Embed JPEG preview** adds a small picture, so your gallery shows the photo instead of a black square.
+- **Writer** lets you change how the file is written. Leave it alone unless an editor has trouble with your files.
 
-**Burst gyro sidecars** stores motion information alongside a DNG burst. Use **Save sidecars next to DNGs (choose photo folder)** to grant or restore the folder permission. Keep `burst.json` and the `gyro/` directory with the DNGs when copying a burst to a desktop tool.
+### Developing DNG files again
 
-## 6. Merge settings
+RawLens can also develop DNG files you already have. Open **Settings → Photo → Develop queue**, import the files, choose a look and export them. The results go to `DCIM/RawLens/Developed`. Your original files are not changed, and the queue is kept if you leave the app.
 
-Use the **MFSR**, **LK-R v2** or **HDR+** quick control to choose a merge, then configure it under **Settings → Multi-frame**. AUTO, PROGRAM and MANUAL capture fresh frames after the shutter; ZSL uses buffered frames, with top-up/reference behavior where enabled. Flash capture uses its supported single-frame path.
+### 50 MP and 200 MP photos
 
-Keep the camera steady while frames are being collected. More frames can reduce noise but extend processing and do not guarantee more detail when the subject is moving.
+Many sensors have 50 or 200 million tiny pixels, but normally combine them into 12.5 MP photos. Some phones allow the full size. When RawLens knows how to reach it, an extra lens appears in the lens switcher. Everything else about these photos is in **Settings → Remosaic**.
 
-### MFSR
+Full size helps in good light. In the dark, the normal size is cleaner. Files are large, and saving takes longer.
 
-MFSR (SABRE 2.0) means Multi-Frame Super-Resolution and uses kernel-based burst reconstruction. **Learned merge kernels** (KernelNet) is on by default; turn it off for Wronski's kernels. **Zipper artefact correction** and **Rexturation detail at 1×** refine edges and detail; **Green fit at 1×** is on by default; **Green fit at 2×** adds detail at 2× for some extra time. **S.3 artefact rejection** rejects inconsistent high-frequency detail, and **Learned noise model** controls the noise model used by the engine. When memory is low, optional stages are skipped instead of refusing the merge.
+If you prefer less noise to more pixels, **Binning** does the opposite: it halves the width and height of every photo.
 
-### LK-R Lite v2
+## 6. Merging several shots into one
 
-LK-R uses Lucas–Kanade alignment and reconstruction. Its viewfinder zoom control cycles **1×, 1.5× and 2×**. The separate resolution button selects sensor-size or 2× reconstruction output and displays the resulting megapixel count. Zoom controls framing; resolution controls output dimensions.
+A phone sensor is small, so a single photo has noise. RawLens can take a burst and merge it into one photo with less noise and more detail. Choose a method in the **Merge** tab of the quick controls.
 
-The LK-R Lite v2 section provides:
+| Method | Strength | Time |
+|---|---|---|
+| **HDR+** | Cleaner shadows, safest with moving people | Shortest |
+| **MFSR v2** | More real detail, from the small shake of your hand | Longer |
+| **LK-R v2** | Most control, best for bright lamps and 50 MP lenses | Longest |
 
-- **Rebuild blown highlights:** rebuilds a clipped colour channel from the ones that still hold detail.
-- **Quad sensor: merge original samples:** on Quad and 4×4 sensors, merges the original samples instead of the phone's remosaic.
-- **Exposure bracketing (HDR):** Auto, On or Off (default Off). Adds short frames to keep bright lights.
-- **Burst around shutter press:** on by default; collects around the shutter press and picks a reference near the middle.
-- **Show LK-R Lite v2 Lab:** advanced settings for later live and offline merges: motion tolerance, fine contrast, noise removal, grain and tiles. **Reset LK-R Lite v2 Lab to defaults** removes overrides.
+Start with HDR+. Try MFSR v2 when the scene is still and you want the finest detail.
 
-The app and the desktop CLI share the LK-R Lite v2 engine (`tools/merge/lkr-v2`, front end in `tools/merge/lkr-lite`).
+A few tips:
+
+- Keep the phone steady, but don't worry about tiny movements. MFSR v2 and LK-R v2 need them.
+- More frames mean less noise, but also a longer wait. The default is 16.
+- Things that move are left out of the merge, so they can look a bit noisier than the rest.
+- You can go on shooting while a merge runs. The gold ring shows roughly how far it is.
+
+The number of frames is set in **Settings → Burst & ZSL**, and the options for each method in **Settings → Multi-frame**.
 
 ### HDR+
 
-HDR+ combines aligned RAW frames to reduce noise. There is no strength to set. Both Fast and Higher quality measure the noise in each burst and merge every small area only as far as the frames agree, so moving subjects are left out where they do not match.
+There is no strength to set. RawLens measures noise and movement in every burst and decides for itself.
 
-HDR+ burst merging and HDR exposure bracketing are separate features.
+### MFSR v2
 
-## 7. Offline Merges
+The round MP button switches between normal size and **2×**, which doubles the width and height. A 12.5 MP sensor then gives 50 MP.
 
-1. Open **Settings → Burst & ZSL → Open merges**.
-2. Select a staged burst. Ordinary RAW Video recordings are excluded from this list.
-3. Choose **MFSR**, **LK-R v2** or **HDR+**, then the available zoom and source-frame options.
-4. Choose DNG, developed output, or both. JPEG is the initial output choice; choose JPEG or JXL as the developed format and set its quality.
-5. Use **Fine-tune method** if needed, then start the merge and watch the progress/status display.
+The output setting is best left on **Auto**. It keeps full detail and switches to a safer method where a fine pattern, such as a fence or roof tiles, would turn into a false one. If your phone can't run MFSR v2 for a photo, LK-R v2 takes over.
 
-**Process all** queues the listed bursts. During batch processing, the stop action finishes the current job before stopping the queue. Burst sharing lets you transfer staged source data for later processing. Keep source bursts until you have checked the result. Staged orientation is retained when the take is loaded.
+### LK-R v2
 
-The Merges screen always lists takes it can see in `DCIM/RawLens/Bursts` (including bursts saved by earlier installs), the granted photo folder, and indexed media. Tap **Import** to add bursts from elsewhere: pick one or more `_BURST.craw` files, or pick a folder (for example a previous install's `DCIM/RawLens/Bursts`) — folder imports are remembered and rescanned on later visits, and imported files are copied to the on-device stage so they merge like staged takes.
+Zoom and size are separate here. Zoom (1×, 1.5× or 2×) decides how much of the scene you see. The MP button decides how many pixels you get.
 
-## 8. HDR brackets
+- **Rebuild blown highlights** gives lamps and bright sky their colour back.
+- **Exposure bracketing (HDR)** adds darker frames to the burst when the scene has very bright spots. Set it to Auto for city lights at night. It is off by default.
+- **Quad sensor: merge original samples** gives cleaner detail on high-resolution sensors. Leave it on.
 
-Under **Settings → Exposure**, HDR bracketing offers ±2 EV or ±4 EV sequences. Save a merged DNG or choose to keep all three brackets separately. Sequential trio uses 0 / −2 / 0 EV to combine repeated base exposures with a highlight-protecting frame.
+Both MFSR v2 and LK-R v2 have a **Lab** with more sliders. You never need it for good results, and a reset button brings back the defaults.
 
-**Experimental two-exposure RAW HDR** is a separate, camera-0-only option. Sequential captures can show motion differences; use a steady scene. **Advanced → Save debug HDR frames** retains extra source/output files for investigation and uses additional storage.
+### Merge later
 
-## 9. Denoise and capture sharpening
+Merging takes time and battery. You can save the burst now and merge it when you are home.
 
-Open **Settings → Noise & detail**.
+1. In **Settings → Burst & ZSL**, set **Save burst as** to **CRAW + photo**, or to **CRAW only** if you don't want a photo straight away.
+2. Take your photos.
+3. Later, open **Settings → Burst & ZSL → Merges**.
+4. Tap a burst, choose a method and a file type, and start the merge.
 
-**Capture sharpening** restores detail in developed photos. Choose its strength preset here; it does not sharpen the saved sensor DNG.
+You can merge the same burst again with other settings, pick the exact frames to use, or tap **Process all** to work through the whole list. Use **Import** to add bursts from another folder. Keep the burst file until you are happy with the result.
 
-**RAW denoise** cleans the RAW before demosaicing in JPEG and JPEG XL photos. **Denoiser** picks Classic or Classic v1 (keeps a film grain). Strength is automatic, from the noise measured in each photo. **Remove** picks luma and chroma, luma only (fastest, leaves colour noise in) or chroma only (keeps the grain). The Luma and Chroma sliders scale each part, and Texture sets how much fine grain and detail stays. Merged photos and DNGs are not changed.
+## 7. Zero shutter lag
 
-LK-R v2 noise removal (in its Lab) and RAW Video DCT have separate controls. Changing photo RAW denoise settings does not enable them.
+Choose ZSL as your mode, or turn on **RAW zero shutter lag** in **Settings → Burst & ZSL**. The camera now keeps the last raw frames in memory. When you press the shutter, it uses frames from that moment, or merges them if a merge is on.
 
-## 10. Video recording
+Wait for the ZSL label to stop showing that it is warming up. If it says `ZSL N/A`, your phone can't do it with this lens or size, and RawLens takes a normal photo instead.
 
-Switch to video mode and choose **Encoded Video** or RAW Video under **Settings → Video**. Entering video starts with automatic exposure; manual video ISO/shutter controls remain available. Photo PROGRAM, ZSL, ETTR and burst processing are suspended, and the previous photo mode is restored when you leave video.
+Three settings help:
 
-Choose your recording folder and format before starting. Changes marked for the next take require stopping and starting a new recording. Watch the health display for frame drops, heat, low space or stalled output. Recording performance depends on sensor readout, exposure, resolution and processing load.
+- **Frames** goes from 1 to 59. More frames need more memory, and your phone may use fewer than you ask for.
+- **Top up with fresh frames** adds new frames after the press when there are too few in memory.
+- **Reaction latency compensation** picks frames from slightly before you pressed, to make up for the time your finger needed.
 
-### Encoded Video
+## 8. Panorama
 
-Encoded Video writes MP4 as **HEVC** (8- or 10-bit; Master doubles the bitrate) or **H.264**, or **APV 4:2:2 10-bit** (Android 16+ also offers the Android APV encoder). Choose output profile, frame rate, resolution, crop and demosaic:
+Choose **Panorama** on the mode switcher. It needs the back camera, a gyroscope, a 64-bit phone and about 4 GB of free storage. Turn the flash off.
 
-- **Rec.709:** conventional developed video.
-- **ACES fitted:** a baked filmic approximation in Rec.709, suitable for normal viewing; it is not ACES scene data.
-- **S-Log3:** S-Gamut3.Cine / S-Log3 for grading. Interpret the recording as video/limited range.
-- **HLG:** HDR output for a compatible editing and display workflow.
+1. Press the shutter for the first shot. Exposure and focus are now locked.
+2. Dots appear around you. Aim at any of them and hold still. The photo is taken for you.
+3. Turn the phone, not your arms. The closer the lens stays to one point, the better the parts fit together.
+4. Tap **Undo** if a shot went wrong, and **Done** when you have enough. You need at least two.
 
-**DualGreen** is the default demosaic: edge-aware, with an optional colour-moiré guard. **MHC** is the previous one; **Super pixel** reduces processing and detail by combining each Bayer quad. Digital gain brightens the encoded image without changing sensor exposure. Rec.709, ACES and HLG takes also follow the automatic brightness you see in the viewfinder; S-Log3 and takes with manual ISO or shutter are recorded as shot, and **Lock exposure** holds the brightness from the start of the take. Brilliance, saturation and vibrance adjust the grade; these grading controls can change during a take.
+RawLens joins the shots in the background and saves the result. In **Settings → Multi-frame → Panorama** you can choose how each shot is merged first: HDR+ is faster, MFSR v2 is slower.
 
-### LUT monitoring and baking
+## 9. Exposure brackets
 
-Import extracted `.cube` files through **Import LUT (.cube)**, select a LUT and adjust its intensity. The library accepts up to 16 imports. Use a LUT intended for S-Gamut3.Cine/S-Log3.
+Brackets are three photos of the same scene: one normal, one darker and one brighter. You merge them on a computer. Turn on the **HDR** tile in the Merge tab of the quick controls, and choose ±2 or ±4 steps in **Settings → Exposure → HDR & ETTR**. Each photo is saved as its own DNG.
 
-With baking off, the take monitor uses the selected assist/LUT while the recording retains S-Log3. Enable **Bake selected LUT into S-Log3 recordings** to save the imported look as SDR Rec.709 in a `_LUT709` file. The built-in assist is monitor-only; other output profiles ignore the baking option.
+**Two-exposure capture** on the same page is a test feature. It joins a normal and a short exposure into one DNG, to save bright areas. It does not correct movement, so use a tripod.
+
+## 10. Video
+
+Switch to Video and choose between two kinds.
+
+- **Encoded Video** makes a normal MP4 file you can share. Start here.
+- **RAW Video** saves the raw data of every frame as a `.craw` file. The files are very large, and you need desktop software to develop them.
+
+Tap the values on the video screen to change frame rate, resolution, codec, shutter and ISO. Exposure starts automatic, even if you used manual settings for photos.
+
+While you record, watch for messages such as `HOT`, `LOW SPACE` or `FRAME DROPS`. If frames are lost, lower the resolution or frame rate, or let the phone cool down.
+
+### Codecs for Encoded Video
+
+| Codec | Use it for |
+|---|---|
+| **HEVC** | The default. Small files that play almost everywhere. 10-bit leaves more room for colour changes. |
+| **H.264** | Old devices and websites that refuse HEVC. |
+| **APV** | Editing. Large files that cut smoothly. |
+| **CineForm** | Editing. Large `.mov` files, for programs that support it. |
+
+### Picture profiles
+
+- **Rec.709** looks finished straight from the camera.
+- **ACES** looks finished too, with softer highlights, like film.
+- **S-Log3** looks flat and grey on purpose. Choose it only if you will grade the video. In your editor, set the clip to S-Gamut3.Cine and S-Log3.
+- **HLG** is for HDR screens.
+
+If you record S-Log3, import a `.cube` LUT in the look panel to see a normal picture while you film. The file itself stays S-Log3, unless you turn on **Bake LUT into S-Log3 recordings**.
 
 ### RAW Video
 
-RAW Video writes `.craw` files. **CRAW Live** is the fastest codec. **CRAW Dense** makes smaller files and needs about twice the CPU; check the health display for frame drops. **CRAW Auto**, the default, measures how fast this phone encodes and picks the smallest files it can record in time for your frame size and frame rate. Low-end phones always record CRAW Live. If another phone falls behind during a take, it uses CRAW Live until it has caught up. These keep the input samples exactly. **CRAW Live VL** is visually lossless instead: it measures the sensor noise about once a second and rounds away part of it, so files shrink most at high ISO. In scenes without flat areas it uses a low noise value for the ISO. For all codecs, file size and speed vary with the scene.
+Leave compression on **CRAW Auto**. It finds the smallest files your phone can still write in time.
 
-Select the advertised RAW frame-rate range, crop and optional half-resolution binning. **RGB** binning saves demosaiced colour; **CFA** saves a smaller half-resolution mosaic for later demosaic.
+- **CRAW Live** is the fastest and **CRAW Dense** the smallest. Both keep every value from the sensor.
+- **CRAW Live VL** makes files smaller by rounding away part of the noise. You can't see the difference, but the data is no longer exact.
 
-**DCT denoise (RAW Video)** applies temporal/spatial denoise before writing the file. It is off by default, is baked into the saved samples, and applies to the next take. Turn it off when you want an untouched sensor-sample recording. Motion metadata is stored for later stabilization.
+**Binning** records at half the width and height, for smaller files. **DCT denoise** cleans the video before saving, and this can't be undone, so it is off by default.
 
-### Audio, locks and focus pulls
+### Sound
 
-**Video sound** enables microphone capture during recording. Current capture uses PCM16 audio; microphone availability and permission determine whether sound is present. The on-screen meters show recording levels.
+Turn sound on or off before you record. Encoded Video uses AAC, which works everywhere. Choose uncompressed sound (PCM) if you edit on a computer. Some websites drop PCM sound when you upload.
 
-**Lock exposure**, **Lock white balance** and **Lock focus on record** freeze the automatic values at recording start. Leave them off for continuous automatic adjustment. Manual controls remain available during a take.
+### Exposure and focus while filming
 
-For an A/B focus pull, set a manual focus distance and tap an empty mark to store it. Tap a stored mark to pull to it; hold a mark to replace it. Cycle the duration through 0.5, 1.2, 2.5 and 5 seconds; hold the duration control to clear the marks. Lens changes clear marks. Actual lens response depends on the camera.
+Under **Locks on record** you can freeze exposure, white balance or focus at the moment you press record. This stops the picture from changing brightness in the middle of a shot.
 
-### Preview sleep
+To move focus smoothly from one subject to another:
 
-During a take, **Preview** in quick controls pauses monitoring. Tap the black preview or Wake to resume. Hold Preview, or use Video settings, to set an idle timeout of Never, 5, 10, 30 or 60 seconds. Video and audio keep recording while monitoring and assist analysis sleep.
+1. Focus manually on the first subject and tap **Set A**.
+2. Focus on the second and tap **Set B**.
+3. While recording, tap a mark to move to it. The move takes 0.5, 1.2, 2.5 or 5 seconds, as you choose.
+
+Hold a mark to replace it. Changing lens clears both marks.
 
 ### Stabilization
 
-**Stabilization** selects **Off**, **Live** or one of two choices that work after the take. **Live** stabilizes while you record: there is one file, it is finished when you stop, and it works with every Encoded Video codec. The picture is cropped 8 % on each side to make room for the correction, and the preview shows that crop. Live uses the gyro together with motion measured in the picture and looks up to a second ahead, so it needs free memory; if there is not enough, the take is recorded without stabilization and the status line says so. The preview itself is not steadied. **After the take, stabilized only** and **After the take, both files** write a `_STAB.mp4` copy once recording has stopped. If that processing fails, the original is retained.
+Encoded Video can be steadied in two ways.
 
-### Recording folder
+- **Live** works while you record. You get one finished file. The picture is cropped by 8 % on each side, and the preview shows that crop. It needs some free memory; if there isn't enough, the video is recorded without it and a message tells you.
+- **After the take** makes a second, steadied file (`_STAB.mp4`) once you stop. You can keep the original as well.
 
-Use **Choose recording folder** to record directly to a permitted phone folder or attached USB drive. Without a selected folder, the destination is `Downloads/RawLens`. Reconnect an unavailable drive before recording. **Recover older RAW recordings** is available for recordings from the older storage workflow.
+For RAW Video, RawLens writes a `.gcsv` file with the movement of the phone, which the free program Gyroflow can use.
 
-## 11. General settings
+### Saving battery and avoiding interruptions
 
-| Control | What to know |
+Tap **PREVIEW SLEEP** to turn the picture off during a long recording. The video and sound carry on. Tap the black screen to wake it.
+
+Turn on **Do Not Disturb while recording** so messages don't pop up over your video. Calls and alarms still come through.
+
+### Where videos go
+
+Videos are saved in `Downloads/RawLens`. In **Settings → Video → Recording folder** you can choose another folder or a USB drive. If you unplug the drive, plug it back in before you record.
+
+## 11. Battery and the viewfinder
+
+RawLens draws the camera picture itself from raw data. That shows you what you will get, but it uses more battery than a normal camera app. If your phone gets warm, look at **Settings → General**:
+
+- **Low power: ISP with the RAW look** lets the phone's own image processor do most of the work and copies your look on top.
+- **Lowest power: ISP direct** saves the most, but colours won't match your saved photo.
+- **Rest the camera while nothing moves** slows the picture down after five seconds without touch or movement.
+- **Pause camera while in Settings** closes the camera while you are changing settings.
+- A lower **preview resolution** also helps.
+
+These settings change only what you see on screen, not the photos you save.
+
+## 12. Backing up and moving your settings
+
+There are two kinds of backup, because lens settings belong to one phone model and the rest doesn't.
+
+- **All settings:** go to **Settings → Advanced → Backup & reset** and export a file. Importing it replaces your current settings and restarts the app.
+- **Lens profiles:** go to **Settings → Lenses** and choose **Export profiles ZIP**. It holds everything about your lenses: which ones you use, their names and sizes, calibration, exposure limits and special modes. Share it with someone who has the same phone. Importing one replaces all your lens profiles, so export your own first.
+
+### Settings for one lens
+
+Open a lens from **Settings → Lenses** to change its RAW size and format, exposure limits, black and white levels or vignetting correction. If a plain wall looks darker in the middle than in the corners, lower the vignetting correction for that lens.
+
+**Vendor keys** are hidden switches made by the phone maker. They can unlock better modes, and they can also stop a lens from working. Write down what you change. If a lens stops opening, turn the last key off again.
+
+## 13. When something goes wrong
+
+| Problem | What to try |
 |---|---|
-| DNG sensor calibration | Per-camera black/white levels, noise and colour metadata overrides. Reset restores the device declarations. Use measured values when overriding calibration. |
-| Vendor keys | Per-lens request/session options exposed by the manufacturer. Availability and accepted values depend on firmware. |
-| DNG writer backend | TinyDNG v3 is the default. Android DngCreator and automatic fallback are available. |
-| DNG compression | Optional lossless JPEG XL mosaic compression on supported output paths; older RAW editors may lack DNG 1.7 support. |
-| Embed JPEG preview in DNGs | Adds a small JPEG to new DNGs for phone galleries. On by default. When off, apps develop the RAW themselves; some galleries may show black or fail to open the file. RAW data is unaffected. |
-| Pause camera while in Settings | Saves power by closing the camera behind Settings. Active recordings continue. |
-| Always use ISP viewfinder | Uses the camera preview instead of RAW viewfinder rendering, including for full-resolution capture. Requires a compatible RAW + preview stream; its appearance can differ from saved RAW development. |
-| Preview resolution and mode | Adjust monitoring cost and choose RAW, developed or format-following preview. |
-| Exposure overlay and RAW meter | Choose zebras/false colour and spot/average RAW readings. These aids do not change exposure. |
-| Focus peaking | Enable it and choose its overlay colour. |
-| Save GPS location | Adds a fresh location to supported photos and MP4 recordings after permission is granted. |
-| Settings backup | Export a JSON backup. Import replaces settings and asks for a restart. |
+| A lens won't open | Pick the recommended entry in Settings → Lenses, set RAW size to Auto, and turn off vendor keys you added. |
+| The picture is black | If you are recording, tap the screen; the preview may be asleep. In Photo mode, check that you didn't leave M on with a very short shutter time. |
+| Brightness doesn't change | Look for M, a locked ISO or shutter, ETTR, or an exposure lock. |
+| ZSL never gets ready | Use fewer frames or a smaller RAW size. |
+| The saved photo looks different from the screen | Check whether a low-power viewfinder is on. Local tone mapping and denoise can also change the saved photo a little. |
+| My gallery shows a black DNG | Turn on Embed JPEG preview in DNGs. It works for new photos only. |
+| My editor can't open the DNG | Turn DNG compression off, or use Lossless JPEG instead of JXL. |
+| A merged photo has ghosts or odd patterns | Use HDR+, or fewer frames. Reset the Lab if you changed it. |
+| Merging fails or is skipped | Close other apps to free memory, or use fewer frames or 1×. |
+| Video loses frames | Lower the resolution or frame rate, free some storage and let the phone cool down. |
+| Video has no sound | Turn on video sound and allow the microphone in Android's settings. |
+| JPEG XL is missing | Your version of the app was built without it. Use JPEG. |
 
-## 12. Lenses, Debug and About
+### Asking for help
 
-**Lenses** groups routes that reach the same lens and recommends a route using capabilities and previous use. Rear and front camera routes are grouped separately. A lens can advertise RAW but refuse a particular stream combination. Try another route or RAW size if needed. RAW size/format choices are per lens; unsupported choices can fall back. **Copy lens report** provides route and capability information for support.
+You can ask in the [Telegram group](https://t.me/RawLensDev) or open an issue on [GitHub](https://github.com/matthew777777/RawLens/issues). Please tell us:
 
-Use **Export profiles ZIP** in **Settings → Lenses** to save lens profiles, including all vendor keys and saved vendor presets, DNG calibration overrides, PROGRAM exposure profiles, virtual lenses, RAW size/format choices and the saved lens selection. **Import profiles ZIP** reads a RawLens lens-profile ZIP and asks before replacing all current lens profiles, including profiles absent from the ZIP. Confirm **Replace and reload** to apply them. Camera IDs must match the destination device. The ZIP also carries what special lenses need, such as full-size photo sessions and Quad in-sensor zoom, so they work on a phone without a built-in profile. An older RawLens leaves those lenses out; a ZIP from a newer RawLens with unknown parts is refused with a request to update.
+- your phone model and Android version,
+- which lens and mode you used,
+- what you did, what you expected, and what happened instead.
 
-**Debug** contains HDR source-frame saving, Camera2/RAW viewfinder overlays and app logging. Enable only the diagnostics you need, reproduce the issue, then use **Share latest log**. Check logs before sharing, since device and capture details can be included.
+A log helps a lot. Make the problem happen again, then open **Settings → Advanced** and tap **Share latest log**. If there is no log, check that **Save app logs** is on. Logs contain details about your phone and photos, so have a look before you post one in public.
 
-**About** provides installed build information, licences and notices. GitHub builds also offer a manual update check and an optional startup check. F-Droid builds disable the updater.
+## 14. Extra modes on the Redmi Note 15 Pro 5G
 
-## 13. Files and common problems
+This phone can do more when it is rooted. Turn on **Redmi sensor modes** in **Settings → Photo → Device-specific RAW** and give RawLens root access. The lens switcher then offers more resolutions, in-sensor zoom and a 14-bit mode with more dynamic range. Your camera settings go back to normal when you leave.
 
-Photos normally appear under `DCIM/RawLens`. Burst sidecars use the granted photo folder, with a Download fallback when the grant is unavailable. Video uses the recording destination selected in Video settings. Changing preview mode does not select DNG output; use the capture-format control.
+In the 14-bit mode, flash doesn't work and video uses automatic exposure. These modes depend on the exact system version of the phone, and don't work on other models.
 
-| Problem | Try |
-|---|---|
-| A lens will not open | Select its recommended route, try another RAW size, or return vendor keys to known working values. |
-| ZSL is warming or falls back | Wait for fresh frames; reduce buffer depth or RAW resolution if the device cannot sustain the stream. |
-| Exposure seems held | Check MANUAL, PROGRAM axis locks, ETTR and video record locks. |
-| Preview is black | Wake a sleeping recording preview; otherwise check exposure, light and camera status. |
-| RAW and developed previews look different | Check preview mode, white balance, tone mapper / adaptive exposure and whether ISP preview is active. |
-| Merge ghosts or loses detail | Try less subject motion, fewer frames, or reset LK-R Lite v2 Lab overrides. |
-| Recording drops frames | Reduce resolution/frame rate or processing load, check free space and the destination, and let an overheated device cool. |
-| No audio | Check Video sound, microphone permission and microphone availability. |
-| Missing burst motion files | Restore the photo-folder grant and keep sidecars with the DNGs. |
-| JXL or AI output is unavailable | Check whether this build includes the required encoder or model assets. |
+## Words used in this guide
 
-For a device report, include the phone model, Android version, affected lens/Camera2 ID, selected mode and steps to reproduce. See [Contributing](../../CONTRIBUTING.md). For engineering details, see [current repository state](../CURRENT_STATE.md).
+- **Bit depth:** how many brightness steps a file can hold. 10-bit has four times as many as 8-bit, so skies stay smooth when you edit.
+- **Burst:** several photos taken one right after the other.
+- **DNG:** a raw photo file that most photo editors can open.
+- **Dynamic range:** the distance between the darkest and brightest detail a camera can record in one photo.
+- **EV:** a step of brightness. +1 EV is twice as bright.
+- **ISO:** how strongly the sensor signal is amplified. High ISO makes dark scenes visible, but adds noise.
+- **ISP:** the part of the phone that turns sensor data into a normal picture.
+- **LUT:** a file that changes colours in a fixed way, often to give a film look.
+- **RAW:** the data from the sensor before anything is done to it.
+- **Shutter time:** how long the sensor collects light. Long times brighten the photo but blur movement.

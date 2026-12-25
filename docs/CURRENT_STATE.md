@@ -1,84 +1,53 @@
-# Current repository state
+# How the app is put together
 
-This overview describes the source on `main` reviewed against the code on 2026-12-11
-(version 2.4.69 in progress). The generated app version belongs in `app/version.properties`, release metadata
-and tags. It is intentionally not repeated in the README.
+This page gives you the big picture before you read the code. It says which parts do the work and what is used by default. For building and testing, see the [development guide](DEVELOPMENT.md).
 
-## App behavior
+## From sensor to photo
 
-- Camera2 RAW capture from Android 10 (minSdk 29). The mode wheel offers AUTO,
-  PROGRAM, shutter priority (S), ZSL and MANUAL (`CaptureExposureMode`); the
-  Photo / Video / Night switcher adds **Night**, which meters with its own
-  profile and splits stills on a Night Sight style schedule (`NightExposure`).
-- Exposure brightness comes from a small learned model (`SceneExposureModel`);
-  `AwbNet` replaces the white-balance fallback when a lens reports no AWB, and an
-  auto white balance taste (warmth, tint, keep warm light) applies on top.
-- Photo output: DNG, JPEG, JPEG XL and Ultra HDR. Tone mappers are Sigmoid
-  (default), AgX (Base / Punchy), ACES 2.0 and OpenDRT (`PhotoToneMapper`);
-  still demosaic is AMaZE (default) or RCD. B&W offers Off, Clean and Detail.
-  Crop mode frames a lens as 28–75 mm (`OutputCrop`); JPEG / JXL are cropped,
-  DNGs keep the full sensor with DefaultCrop. Frames and info cards are optional.
-- **MFSR** (SABRE 2.0, `MfsrMerge`) uses learned KernelNet merge kernels by
-  default, with zipper correction, Rexturation and green fit at 1×, optional green fit at
-  2×, S.3 rejection and a learned noise model; buffers are half precision and
-  optional stages are dropped when memory is low. AlignNet is built in but off.
-- **LK-R** (`LkrMerge`, `tools/merge/lkr-v2` on the front end of `tools/merge/lkr-lite`)
-  runs on Vulkan from a learned demosaic start image (no NPU), with highlight rebuild,
-  Quad / 4×4 original-sample merges, optional exposure bracketing (HDR, Off by
-  default) and full-size 50 MP merges that queue to storage and run in the
-  background. HDR+ remains a separate option; it weighs frames by the noise measured in the burst.
-- The default ZSL buffer is 16 frames (`MainActivity.DEFAULT_RAW_ZSL_FRAME_COUNT`).
-- Settings is a page list (`SettingsDialog`): Photo, Video, Exposure, Multi-frame,
-  Noise & detail, Burst & ZSL, Lenses, General, Advanced and About. RAW denoise
-  offers Classic and Classic v1 (film grain) GPU engines with automatic strength.
-- Vignetting (lens shading) has a 0–150 % strength, per-lens pre-shaded
-  detection, and maps scaled below 1 are rescaled instead of dropped.
-- RAW Video uses `.craw`: CRAW Auto (default) picks Dense (codec 5) or Live
-  (codec 3) per take from the measured encode speed; low-end phones (fewer than four
-  fast cores, or a listed chip such as Exynos 1380) always record Live; CRAW Live VL (codec 6) rounds by noise measured during the
-  take (`CrawNoiseTracker`). Encoded Video records HEVC 8/10-bit, H.264 or APV
-  4:2:2 10-bit on its own Vulkan device, with DualGreen demosaic by default (MHC
-  and Super pixel remain) and Rec.709, S-Log3, HLG and ACES profiles.
-- Gyro stabilization v2 implements L1 camera-path smoothing and self-calibration;
-  `.craw` takes also get a Gyroflow `.gcsv`.
+1. **Camera.** `RawCameraController` opens the camera and asks for raw frames. Phones often refuse a combination of streams, so `SessionLadder` tries simpler ones until one works.
+2. **Viewfinder.** Raw frames are drawn on the GPU with the same white balance and tone settings as the saved photo. If the phone can't do that, RawLens uses a simpler path or the phone's own preview.
+3. **Shutter.** Each frame is matched with its exact ISO, shutter time and white balance. With zero shutter lag, the frames were already waiting in memory.
+4. **Merge, if one is on.** HDR+, MFSR v2 or LK-R v2 turn the burst into one frame.
+5. **Development.** `RawDevelopmentCoordinator` repairs highlights, builds the full colours, sets the brightness and applies the look.
+6. **Saving.** The DNG, JPEG or JPEG XL writer adds the capture details, and Android's media store publishes the file.
 
-## Desktop and research tools
+Settings are copied at the moment you press the shutter. Changing one afterwards doesn't affect photos that are still being saved.
 
-| Component | Current role |
+## What is used by default
+
+| Step | Default | Alternatives |
+|---|---|---|
+| Demosaic, photos | HGF-U; AMaZE if the GPU can't run it | AMaZE, RCD |
+| Demosaic, Encoded Video | DualGreen | MHC, Super pixel |
+| Tone mapper | Sigmoid | AgX, ACES 2.0, OpenDRT |
+| DNG writer | TinyDNG | Android's writer, automatic fallback |
+| Burst length | 16 frames | 1 to 59 |
+| MFSR v2 output | Auto | RGB, CFA RAW |
+| RAW Video | CRAW Auto | Live, Dense, Live VL |
+| Encoded Video | HEVC | H.264, APV, CineForm |
+
+Phones with few fast processor cores always record RAW Video with CRAW Live.
+
+## Neural networks
+
+RawLens uses a few small networks. All of them run on the phone.
+
+| Network | Job |
 |---|---|
-| [sr-pipeline](../tools/merge/sr-pipeline/README.md) | JVM MFSR CLI, CPU and Vulkan; `run.sh` builds the required components. DNGs without NoiseProfile use a scene-noise estimate. |
-| [lkr-lite](../tools/merge/lkr-lite/README.md) | LK-R engine (LK-R Lite), host CLI and app native integration (liblkrpipeline.so). |
-| [Tools index](../tools/README.md) | Shader builders, format checks, numerical oracles and device validation utilities. |
+| HGF-U | Builds full colour from the sensor's pattern, including Quad Bayer and 200 MP sensors |
+| LK-R v2 start image | Gives the merge its first picture |
+| MFSR v2 guard | Spots fine patterns that would turn into a false checkerboard |
+| Scene meter | Chooses the brightness of automatic exposures |
+| White balance | Steps in when the camera reports none |
 
-Mobile MFSR optimizations, guide-based LK-R rejection and foliage experiments
-are recorded under [performance](performance/). Timings and image-quality numbers
-apply to the stated hardware, datasets and flags. The unused experimental `rawdn`
-denoiser and GALOSH comparison prototypes were removed; the
-[archive guide](refactor/README.md) identifies their Git revision.
+Training code is in [`tools/`](../tools/README.md).
 
-## Build and validation
+## Two editions
 
-The pinned Gradle daemon uses JDK 27 (`gradle/gradle-daemon-jvm.properties`);
-compilation targets Java 21. The repository pins Gradle 9.9.4, AGP 9.5.3,
-Kotlin 2.5.0, compile SDK 37, target SDK 37, NDK 30.0.16248370 and CMake 4.4.5.
-Initialize submodules before building. GitHub and F-Droid are separate distribution
-flavors; the latter disables the updater. See [build instructions](DEVELOPMENT.md#build-from-source)
-and [F-Droid documentation](fdroid.md).
+The `github` edition can check for updates and includes prebuilt Halide filters. The `fdroid` edition is built only from source, has no internet permission and uses portable versions of those filters.
 
-Use `-PfreezeVersion` when a verification build must not advance the generated
-version. Relevant checks include `:app:testGithubDebugUnitTest` and
-`:tools:sr-pipeline:test`; camera, GPU and stabilization changes also need the
-corresponding physical-device checks. This documentation refresh does not claim
-new APK, device, numerical-parity or performance test results.
+## Phones that need special care
 
-## Reading the documentation
+`DeviceLensProfiles` knows the hidden lenses and modes of particular phones. A user can add the same information with a lens profile ZIP, so a new phone doesn't always need a new version of the app. The Redmi Note 15 Pro 5G has extra sensor modes that need root; that code is in `lapis/`, after the phone's code name.
 
-The README, contribution guide, tools index and this overview describe current
-entry points. Dated audits, research plans, benchmark summaries and release notes
-preserve evidence from their original revision. Raw logs, media and obsolete session
-handoffs are available through the [archive guide](refactor/README.md).
-Their old defaults, pending tasks and version numbers are historical; consult
-this overview and the relevant implementation before treating them as current.
-Upstream README files, licenses, notices and provenance records retain their
-original attribution and scope. Standalone export templates describe the package
-they generate rather than this Android checkout.
+The separate app [RawLens Probe](../tools/device/camera-probe/README.md) searches a phone for such modes.
