@@ -8,7 +8,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.Button
@@ -23,7 +22,7 @@ import android.widget.TextView
  * the keep-up-to-date ask after a few launches (see [FirstUseAsks]).
  *
  * Returning users, or anyone who already granted the camera, never see
- * this screen. The requirements line shows only when the phone fails it.
+ * this screen.
  */
 class WelcomeActivity : Activity() {
 
@@ -50,12 +49,6 @@ class WelcomeActivity : Activity() {
         status = findViewById(R.id.welcomeStatus)
         button = findViewById(R.id.openCameraButton)
 
-        unsupportedReason()?.let { reason ->
-            status?.text = reason
-            button?.isEnabled = false
-            button?.alpha = 0.5f
-            return
-        }
         button?.setOnClickListener {
             if (deniedForGood) openAppSettings()
             else requestPermissions(arrayOf(Manifest.permission.CAMERA), CAMERA_PERMISSION)
@@ -93,14 +86,6 @@ class WelcomeActivity : Activity() {
             "RawLens needs the camera to shoot. Nothing leaves your phone."
         }
         button?.text = if (deniedForGood) "Open settings" else "Allow camera"
-    }
-
-    /** Null when the phone can run RawLens; otherwise the one line explaining why not. */
-    private fun unsupportedReason(): String? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            return "RawLens needs Android 11 or newer."
-        }
-        return null // Lens discovery checks RAW routes after camera permission is granted.
     }
 
     private fun openAppSettings() {
