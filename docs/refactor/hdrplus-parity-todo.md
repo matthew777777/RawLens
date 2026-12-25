@@ -3,8 +3,6 @@
 > **Done 2026-12-23**: items 1-3, 5 and 6 are ported (6 only behind a switch, off by default); 4 is left to the app.
 > Current numbers: `app/src/main/cpp/hdrplus/PARITY.md`.
 
-> Repository context: [current source state](../CURRENT_STATE.md). This audit, plan or evidence records its original scope; historical defaults, results and pending work do not establish current app behavior.
-
 Oracle: headless runner built from Burst Photo's own Swift + Metal sources
 (hdr-plus-swift @ 69cb057, Metal compiled at runtime, only DNG I/O replaced),
 compared with tools/merge/hdrplus-burst on the same 1024^2 crops.

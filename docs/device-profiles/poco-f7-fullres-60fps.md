@@ -1,9 +1,5 @@
 # POCO F7 (onyx) full-resolution and 60 fps modes
 
-> Repository context: [current source state](../CURRENT_STATE.md). Unverified on hardware at
-> the time of writing: every claim below about the HAL accepting these routes needs an
-> on-device capture before it counts as proven.
-
 Input: `f7_cam0_values.txt`, a cam0 `CameraCharacteristics` dump from a POCO F7.
 
 Sources read for the unlock recipe: MiCode `vendor_qcom_opensource_camera-kernel`

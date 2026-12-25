@@ -1,7 +1,5 @@
 # LK-R with the reference guide on: repair experiments, 2026-11-13
 
-> Repository context: [current source state](../CURRENT_STATE.md). This note records its original scope; it does not describe current app behavior.
-
 Goal: keep the reference-guide confidence on, remove the foliage checkerboard and coloured dots,
 keep static detail and add no motion ghosts. None of the candidates below reached it. Paths under
 `/tmp` name the original runs and are not kept.

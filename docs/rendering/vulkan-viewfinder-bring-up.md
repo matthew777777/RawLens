@@ -1,7 +1,5 @@
 # Zero-copy Vulkan viewfinder: bring-up notes, 2026-09-20
 
-> Repository context: [current source state](../CURRENT_STATE.md). This note records its original scope; it does not describe current app behavior.
-
 The first viewfinder copied RAW rows on the CPU (3.0 FPS, 149.5 ms). These notes record how the
 zero-copy GPU path was found on a Mali-G615 phone and what failed on the way.
 

@@ -33,8 +33,6 @@ Research environment overrides can still explicitly change these settings.
 luma invariance, active colour cleanup, active on-path luma shrinkage, finite
 output, and green/grey colour-boundary preservation at both filter radii.
 
-> See [current repository state](../../../docs/CURRENT_STATE.md) for app integration, current merge names, build requirements and the scope of historical evidence.
-
 A cheaper LK-Reloaded for mobile GPUs (Mali, Adreno; Vulkan compute). Same
 forward model as `tools/lkr-pipeline` (affine + 16-px local motion, box blur
 over the LR pixel, Bayer decimation), far fewer passes over the frames.

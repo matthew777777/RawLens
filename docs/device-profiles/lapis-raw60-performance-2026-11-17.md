@@ -1,7 +1,5 @@
 # RAW60 recording on lapis, 2026-11-17
 
-> Repository context: [current source state](../CURRENT_STATE.md). This note records its original scope; it does not describe current app behavior.
-
 Goal: a real 60 fps RAW recording at 4080x2304 (9.4 MP, RAW10, nominal 60.007 fps) on the
 MT6878 phone, without changing the CRAW encoder or format. **Not reached.**
 
