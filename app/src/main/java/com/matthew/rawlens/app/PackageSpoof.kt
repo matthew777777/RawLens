@@ -201,6 +201,14 @@ object PackageSpoof {
     }
 
     /**
+     * Pure: where the size of the object around the string at [start] until [end] stands, or -1. Newer Android versions send the
+     * name inside such an object (AttributionSourceState: size, then at most a few numbers, then the name). With a name of
+     * another length and the old size the call was refused: "Parcel data not fully consumed" (Sharp SH-51D, Android 16).
+     */
+    internal fun sizeField(start: Int, end: Int, total: Int, word: (Int) -> Int): Int =
+        (start - 4 downTo maxOf(0, start - 20) step 4).firstOrNull { at -> word(at).let { it % 4 == 0 && it >= end - at && it <= total - at } } ?: -1
+
+    /**
      * Wraps the real ICameraService IBinder (equivalent to ChickenHook's FakeBinder) and rewrites
      * the app's own package string to [target] in each outgoing transaction Parcel. Everything else
      * — callbacks, death recipients, transaction codes — is delegated untouched.
@@ -266,16 +274,29 @@ object PackageSpoof {
                 source.setDataPosition(origin)
             }
             if (matches.isEmpty()) return null
+            val headers = matches.map { (start, end) -> sizeField(start, end, size) { at -> source.setDataPosition(at); source.readInt() } }
+            source.setDataPosition(origin)
+            val grown = IntArray(matches.size)
             val result = Parcel.obtain()
             var cursor = 0
             try {
-                for (match in matches) {
+                for ((n, match) in matches.withIndex()) {
                     val (start, end) = match
                     if (start > cursor) result.appendFrom(source, cursor, start - cursor)
+                    val from = result.dataPosition()
                     result.writeString(to)
+                    grown[n] = result.dataPosition() - from - (end - start)
                     cursor = end
                 }
                 if (cursor < size) result.appendFrom(source, cursor, size - cursor)
+                headers.forEachIndexed { n, header ->
+                    if (header < 0 || grown[n] == 0) return@forEachIndexed
+                    val at = header + matches.indices.sumOf { if (matches[it][1] <= header) grown[it] else 0 }
+                    result.setDataPosition(at)
+                    val old = result.readInt()
+                    result.setDataPosition(at)
+                    result.writeInt(old + grown[n])
+                }
                 result.setDataPosition(0)
                 return result
             } catch (error: Throwable) {
