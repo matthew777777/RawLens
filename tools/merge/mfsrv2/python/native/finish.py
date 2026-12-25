@@ -7,6 +7,7 @@ import numpy as np
 import tifffile
 from scipy.ndimage import binary_dilation
 
+import pixel_colour
 from mfsrv2 import cfa, imageio, opcodes, rawio, single
 
 BLACK = 4096                     # F58: like a real RAW, black above zero so that noise below it is not cut off (black specks)
@@ -46,7 +47,7 @@ class Finisher:
     """rgb: (H s, W s, 3) merge, may be a memory map. src: the reference DNG. shading: gain grid undone before the merge (D63) or None."""
 
     def __init__(self, rgb, s, src, shading=None, reference=None, highlights=True):
-        self.rgb, self.s, self.tags, self.sh = rgb, s, source_tags(src), shading
+        self.rgb, self.s, self.tags, self.sh = rgb, s, pixel_colour.repair(source_tags(src)), shading
         H, W = rgb.shape[:2]
         fr = rawio.read_raw(src)
         off = cfa.to_rggb(fr.raw, fr.pattern)[1]
