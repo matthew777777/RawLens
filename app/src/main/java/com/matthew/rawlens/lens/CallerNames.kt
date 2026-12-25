@@ -34,11 +34,14 @@ internal object CallerNames {
         PACKAGE.findAll(part).map { it.groupValues[1] }.filter { n -> n.split('.').none { it.first().isUpperCase() } }
     }.distinct().toList()
 
-    /** Pure: what to try, best first. [own] = the phone's own camera apps, [listed] = found on the phone. */
-    fun plan(maker: String, own: List<String>, listed: List<String>, self: String, most: Int = 6): List<String> {
+    /**
+     * Pure: what to try, best first. [own] = the phone's own camera apps, [listed] = found on the phone, [off] = switched off by
+     * the person; no other name takes its place.
+     */
+    fun plan(maker: String, own: List<String>, listed: List<String>, self: String, most: Int = 6, off: Set<String> = emptySet()): List<String> {
         val known = known(maker)
         // A list can be long and mostly about chat apps: known names on it first, then two others.
         return (own + known.filter { it in listed } + known.take(2) + listed.filter { it !in known }.take(2) + known)
-            .filter { it != self }.distinct().take(most)
+            .filter { it != self }.distinct().take(most).filter { it !in off }
     }
 }

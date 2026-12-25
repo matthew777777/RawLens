@@ -445,6 +445,8 @@ class SensorModeProbeTest {
         assertEquals(listOf("com.xiaomi.camera.mivi", "com.ss.android.ugc.aweme", "com.zhihu.android"), listed)
         val plan = CallerNames.plan("Xiaomi", listOf("com.android.camera"), listed, "me.x")
         assertEquals(listOf("com.android.camera", "com.ss.android.ugc.aweme", "com.xiaomi.scanner", "com.xiaomi.camera.mivi", "com.zhihu.android"), plan)
+        // A switched-off name is left out and nothing new comes in for it.
+        assertEquals(plan - "com.xiaomi.scanner", CallerNames.plan("Xiaomi", listOf("com.android.camera"), listed, "me.x", off = setOf("com.xiaomi.scanner")))
         assertTrue(CallerNames.plan("nubia", listOf("me.x"), emptyList(), "me.x").let { "me.x" !in it && it.size == 3 })
         assertTrue(CallerNames.inConfig("").isEmpty())
     }
