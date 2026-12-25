@@ -55,6 +55,7 @@ internal object OfflineBurstMetadata {
         }
         val timestamp = frame.getString("timestamp").toLong()
         val shadingMap = lensShadingSnapshot(frame, pattern)
+        val color = staticColor(container, frame)
         return RawFrameMetadata(
             cameraId = cameraId,
             timestampNanos = timestamp,
@@ -98,14 +99,14 @@ internal object OfflineBurstMetadata {
             wbGains = null,
             neutralColorPoint = neutral?.let(::ImmutableDoubleValues),
             colorCorrectionTransform = null,
-            colorMatrix1 = matrix("colorMatrix1", container),
-            colorMatrix2 = matrix("colorMatrix2", container),
-            cameraCalibration1 = matrix("calibrationMatrix1", container),
-            cameraCalibration2 = matrix("calibrationMatrix2", container),
-            forwardMatrix1 = matrix("forwardMatrix1", container),
-            forwardMatrix2 = matrix("forwardMatrix2", container),
-            referenceIlluminant1 = container.optInt("referenceIlluminant1", 0).takeIf { it > 0 },
-            referenceIlluminant2 = container.optInt("referenceIlluminant2", 0).takeIf { it > 0 },
+            colorMatrix1 = color.colorMatrix1,
+            colorMatrix2 = color.colorMatrix2,
+            cameraCalibration1 = color.calibration1,
+            cameraCalibration2 = color.calibration2,
+            forwardMatrix1 = color.forwardMatrix1,
+            forwardMatrix2 = color.forwardMatrix2,
+            referenceIlluminant1 = color.illuminant1,
+            referenceIlluminant2 = color.illuminant2,
             // Per-frame Camera2 profile when the take recorded it (CrawMetadata.frame);
             // older takes have none and the merge logs its constant fallback.
             noiseProfile = frame.optJSONArray("noiseProfile")?.let { array ->
@@ -208,6 +209,20 @@ internal object OfflineBurstMetadata {
     fun normalizationFor(metadata: RawFrameMetadata): RawNormalization =
         metadata.normalizationOrNull()
             ?: throw IllegalStateException("Offline frame has no black/white levels")
+
+    /** The take's colours; older takes of Pixels up to the 7 series hold plain sRGB, repaired like an opened DNG. */
+    private fun staticColor(container: JSONObject, frame: JSONObject): CameraColorRepair.StaticColor {
+        val model = container.optJSONObject("camera")?.optString("model").orEmpty().ifBlank {
+            container.optString("UniqueCameraModel").let { it.substring(it.indexOf("Pixel").coerceAtLeast(0)) } }
+        val focal = frame.optDouble("focalLengthMm", Double.NaN).takeIf { it.isFinite() && it > 0 }
+            ?: container.optJSONObject("lens")?.optJSONArray("focal_lengths")?.optDouble(0)?.takeIf { it.isFinite() && it > 0 }
+        return CameraColorRepair.ofDng(CameraColorRepair.StaticColor(
+            matrix("colorMatrix1", container), matrix("colorMatrix2", container),
+            matrix("calibrationMatrix1", container), matrix("calibrationMatrix2", container),
+            matrix("forwardMatrix1", container), matrix("forwardMatrix2", container),
+            container.optInt("referenceIlluminant1", 0).takeIf { it > 0 },
+            container.optInt("referenceIlluminant2", 0).takeIf { it > 0 }), model.trim(), focal?.toFloat())
+    }
 
     private fun matrix(name: String, container: JSONObject): ImmutableDoubleValues? =
         if (!container.has(name)) null else container.getJSONArray(name).let { array ->

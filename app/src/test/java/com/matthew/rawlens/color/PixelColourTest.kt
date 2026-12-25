@@ -77,4 +77,24 @@ class PixelColourTest {
     }
 
     private fun assertNotNullValue(value: PixelColour.Matrices?): PixelColour.Matrices { assertNotNull(value); return value!! }
+
+    @Test fun `an old recording of a Pixel 4a gets the same colours as its photo`() {
+        fun rows(v: ImmutableDoubleValues?) = checkNotNull(v).toRowMajorList().joinToString(",", "[", "]")
+        fun take(color: CameraColorRepair.StaticColor, model: String) = OfflineBurstMetadata.synthesize(
+            """{"UniqueCameraModel":"Google $model","sensorArrangment":"rggb","blackLevel":[64,64,64,64],"whiteLevel":1023,
+            "colorMatrix1":${rows(color.colorMatrix1)},"colorMatrix2":${rows(color.colorMatrix2)},
+            "calibrationMatrix1":${rows(color.calibration1)},"calibrationMatrix2":${rows(color.calibration2)},
+            "forwardMatrix1":${rows(color.forwardMatrix1)},"forwardMatrix2":${rows(color.forwardMatrix2)},
+            "referenceIlluminant1":21,"referenceIlluminant2":17}""",
+            """{"width":8,"height":8,"timestamp":"1","focalLengthMm":4.38,"asShotNeutral":[0.5,1.0,0.6]}""", 0)
+        val real = CameraColorRepair.ofDng(pixel4a, "Pixel 4a", 4.38f)
+        val old = take(pixel4a, "Pixel 4a")
+        assertEquals(real.colorMatrix1!!.toRowMajorList(), old.colorMatrix1!!.toRowMajorList())
+        assertEquals(real.forwardMatrix2!!.toRowMajorList(), old.forwardMatrix2!!.toRowMajorList())
+        assertEquals(real.calibration1!!.toRowMajorList(), old.cameraCalibration1!!.toRowMajorList())
+        // A new take already holds real matrices, which stay.
+        val new = take(real, "Pixel 4a")
+        assertEquals(real.colorMatrix1!!.toRowMajorList(), new.colorMatrix1!!.toRowMajorList())
+        assertEquals(real.forwardMatrix1!!.toRowMajorList(), new.forwardMatrix1!!.toRowMajorList())
+    }
 }

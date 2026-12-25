@@ -207,7 +207,8 @@ internal object BurstCrawStore {
             baseJson, characteristics, realtimeTimestamps,
             audioRate = 0, audioChannels = 0, motion = motion != null,
             orientation = orientation, recordingType = RECORDING_TYPE_BURST,
-            storedWidth = width, storedHeight = height, cameraId = boundPhysicalId
+            storedWidth = width, storedHeight = height, cameraId = boundPhysicalId,
+            colorTransform = anchor.result.get(CaptureResult.COLOR_CORRECTION_TRANSFORM)?.toImmutableDoubles()?.toDoubleArray()
         ), frameCount = ordered.size, captureMillis = captureTimeMillis, anchor = PhotonBurstFields.exposure(anchor)).let { json ->
             runCatching {
                 PhotonBurstFields.photonSensor(json, characteristics, anchor, width, height, cfa,

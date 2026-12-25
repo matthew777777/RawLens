@@ -255,9 +255,9 @@ internal object CrawWriter {
 
     /** XYZ-to-sensor matrix of the illuminant that is not tungsten (A = 17, tungsten 3, studio 24). */
     private fun daylightMatrix(chars: android.hardware.camera2.CameraCharacteristics) =
-        chars.get(android.hardware.camera2.CameraCharacteristics.SENSOR_COLOR_TRANSFORM2)?.takeIf {
-            chars.get(android.hardware.camera2.CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1) in listOf(3, 17, 24)
-        } ?: chars.get(android.hardware.camera2.CameraCharacteristics.SENSOR_COLOR_TRANSFORM1)
+        CameraColorRepair.transforms(chars, CameraColorRepair.recentTransform(chars)).let { color ->
+            color.colorMatrix2?.takeIf { color.illuminant1 in listOf(3, 17, 24) } ?: color.colorMatrix1
+        }
 
     /** Store [pictures] as the take's previews (THMB). Committer thread, before the first frame; failure is only logged. */
     fun writeThumbnails(handle: Long, timestampNs: Long, pictures: Array<ByteArray>) {

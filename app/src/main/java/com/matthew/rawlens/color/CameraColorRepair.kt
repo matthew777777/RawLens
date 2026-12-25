@@ -97,9 +97,19 @@ internal object CameraColorRepair {
         val illuminant2: Int?,
     )
 
-    /** Cameras without a placeholder get exactly what the HAL reports, fractions included. */
-    fun transforms(c: CameraCharacteristics): Transforms {
-        val s = runCatching { if (raw(c).hasPlaceholder) of(c) else null }.getOrNull()
+    /**
+     * The correction the camera sent with its latest frame, when that frame needed it ([of] with a transform); for
+     * writers that start before they have a frame of their own.
+     */
+    fun recentTransform(chars: CameraCharacteristics): DoubleArray? =
+        synchronized(cache) { lastFrame?.takeIf { it.chars === chars }?.transform?.copyOf() }
+
+    /**
+     * Cameras without a placeholder get exactly what the HAL reports, fractions included. [transform] is the
+     * correction of one frame, as in [of].
+     */
+    fun transforms(c: CameraCharacteristics, transform: DoubleArray? = null): Transforms {
+        val s = runCatching { if (raw(c).hasPlaceholder) of(c, transform) else null }.getOrNull()
             ?: return Transforms(
                 c.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1),
                 c.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM2),
