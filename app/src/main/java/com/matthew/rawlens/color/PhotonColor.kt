@@ -53,17 +53,21 @@ internal object PhotonColor {
     /** `intermediate_to_srgb`: ProPhoto -> sRGB (PhotonCamera's default CCT, no custom profile). */
     fun proPhotoToSrgb(): FloatArray = multiply(XYZ_TO_SRGB, PROPHOTO_TO_XYZ)
 
-    /** `sensor_to_intermediate` at [neutral], or null when the camera has no usable matrices. */
-    fun sensorToProPhoto(c: CameraCharacteristics, neutral: FloatArray): FloatArray? {
-        val cm1 = rowMajor(c.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1)) ?: return null
-        val cm2 = rowMajor(c.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM2)) ?: cm1
-        val fm1 = rowMajor(c.get(CameraCharacteristics.SENSOR_FORWARD_MATRIX1))?.takeIf(::rowsNonZero) ?: IDENTITY.copyOf()
-        val fm2 = rowMajor(c.get(CameraCharacteristics.SENSOR_FORWARD_MATRIX2))?.takeIf(::rowsNonZero) ?: fm1.copyOf()
-        val cal1 = rowMajor(c.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM1)) ?: IDENTITY.copyOf()
-        val cal2 = rowMajor(c.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM2)) ?: cal1.copyOf()
-        val ref1 = c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1)
+    /**
+     * `sensor_to_intermediate` at [neutral], or null when the camera has no usable matrices. Plain sRGB matrices are
+     * repaired first ([CameraColorRepair]), with the correction [transform] of the frame when there is one.
+     */
+    fun sensorToProPhoto(c: CameraCharacteristics, neutral: FloatArray, transform: DoubleArray? = null): FloatArray? {
+        val color = CameraColorRepair.transforms(c, transform)
+        val cm1 = rowMajor(color.colorMatrix1) ?: return null
+        val cm2 = rowMajor(color.colorMatrix2) ?: cm1
+        val fm1 = rowMajor(color.forwardMatrix1)?.takeIf(::rowsNonZero) ?: IDENTITY.copyOf()
+        val fm2 = rowMajor(color.forwardMatrix2)?.takeIf(::rowsNonZero) ?: fm1.copyOf()
+        val cal1 = rowMajor(color.calibration1) ?: IDENTITY.copyOf()
+        val cal2 = rowMajor(color.calibration2) ?: cal1.copyOf()
+        val ref1 = color.illuminant1
             ?: CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_STANDARD_A
-        val ref2 = c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2)?.toInt()
+        val ref2 = color.illuminant2
             ?: CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_D65
         normalizeFm(fm1); normalizeFm(fm2); normalizeFm(cm1); normalizeFm(cm2)
         if (neutral.size != 3 || neutral.any { !it.isFinite() || it <= 0f }) return null

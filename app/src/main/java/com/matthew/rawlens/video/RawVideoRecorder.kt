@@ -664,7 +664,8 @@ internal class RawVideoRecorder(
                 audioFloat = audio?.isFloat == true,
                 storedWidth = if (binActive) frameSize.width / 2 else frameSize.width,
                 storedHeight = if (binActive) stored.height / 2 else stored.height,
-                cameraId = videoRoute.physicalCameraId ?: videoRoute.openCameraId, fps = fps
+                cameraId = videoRoute.physicalCameraId ?: videoRoute.openCameraId, fps = fps,
+                colorTransform = CameraColorRepair.recentTransform(chars)
             )
             directOutput?.let { CrawWriter.openFd(it.descriptor.fd, meta) }
                 ?: CrawWriter.open(requireNotNull(output).absolutePath, meta)

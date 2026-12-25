@@ -15,7 +15,8 @@ internal object CrawMetadata {
     fun container(base: String, chars: CameraCharacteristics, realtime: Boolean,
                   audioRate: Int, audioChannels: Int, motion: Boolean, orientation: Int,
                   recordingType: String = "VIDEO", audioFloat: Boolean = false,
-                  storedWidth: Int, storedHeight: Int, cameraId: String? = null, fps: Int? = null): String {
+                  storedWidth: Int, storedHeight: Int, cameraId: String? = null, fps: Int? = null,
+                  colorTransform: DoubleArray? = null): String {
         val json = JSONObject(base)
         val cfa = chars.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
         require(cfa != null && cfa in 0..3) { "CRAW requires a Bayer sensor" }
@@ -29,7 +30,7 @@ internal object CrawMetadata {
                 value.getElement(it % 3, it / 3).toDouble()
             }))
         }
-        val color = CameraColorRepair.transforms(chars)
+        val color = CameraColorRepair.transforms(chars, colorTransform)
         matrix("colorMatrix1", color.colorMatrix1)
         matrix("colorMatrix2", color.colorMatrix2)
         matrix("forwardMatrix1", color.forwardMatrix1)

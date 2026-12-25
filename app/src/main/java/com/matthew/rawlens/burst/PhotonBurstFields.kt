@@ -41,7 +41,8 @@ internal object PhotonBurstFields {
         val r = anchor.result
         val neutral = r.get(CaptureResult.SENSOR_NEUTRAL_COLOR_POINT)?.map { it.toFloat() }?.toFloatArray()
             ?: return json
-        val toProPhoto = PhotonColor.sensorToProPhoto(c, neutral) ?: return json
+        val toProPhoto = PhotonColor.sensorToProPhoto(c, neutral,
+            r.get(CaptureResult.COLOR_CORRECTION_TRANSFORM)?.toImmutableDoubles()?.toDoubleArray()) ?: return json
         val black = r.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)?.takeIf { it.size == 4 }
             ?: c.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)?.let { p ->
                 floatArrayOf(p.getOffsetForIndex(0, 0).toFloat(), p.getOffsetForIndex(1, 0).toFloat(),
