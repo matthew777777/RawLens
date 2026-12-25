@@ -25,7 +25,9 @@ class FrameCheck : public Node {
   FinePattern& fine_;
   Pass data1_, data3_, datav3_, cons_, consq_;
   std::unique_ptr<Pass> slim_data_, slim_check_;   // the same without `predicted` and with the weights made in the check
-  std::unique_ptr<Pass> datav3t_;   // datav3 on images (CameraModel::Textured)
+  // datav3 and datav4 (slim) on images (CameraModel::Textured). Two passes: tiles with a fine pattern need `predicted`, which datav4t
+  // leaves out, and one worker solves both kinds of tile.
+  std::unique_ptr<Pass> datav3t_, datav4t_;
   int round_ = 0;
 };
 }  // namespace lkrv2

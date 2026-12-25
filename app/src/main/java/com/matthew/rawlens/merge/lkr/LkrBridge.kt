@@ -24,6 +24,9 @@ internal object LkrBridge {
     @JvmStatic external fun nativeBeginShot(): Long
     @JvmStatic external fun nativeEndShot(token: Long)
 
+    /** true: the running merge fails at its next tile; false before each merge. */
+    @JvmStatic external fun nativeStopMerge(stop: Boolean)
+
     /** Finished tiles of the running merge in percent, -1 when no tile is being solved. */
     @JvmStatic external fun nativeTilePercent(): Int
 

@@ -76,6 +76,7 @@ Config Read() {
   c.own_eta = Set("LKRV2_ETA");
   c.half = !Is("LKRV2_HF", '0');
   c.textures = !Is("LKRV2_TEX", '0');
+  c.plane_textures = !Is("LKRV2_PLANETEX", '0');
   c.split = !Is("LKRV2_SPLIT", '0');
   c.first_round = Int("LKRV2_CONSFROM", 0);
   c.restart_limit = Num("LKRV2_RESTTH", 1.0f);

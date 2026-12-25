@@ -98,6 +98,8 @@ internal object LkrMerge {
         /** The frames are an LK-R HDR capture (0 EV reference first, then short / long frames). */
         val hdrBracket: Boolean = false,
         val npuDenoise: Boolean = false,
+        /** The merge fails: hand back the reference frame alone, so the shot is not lost ([MfsrMerge.MfsrResult.cfa]). */
+        val keepReference: Boolean = false,
         val noPrior: Boolean = false,
         /** Rebuild clipped highlights from the unclipped neighbours' local colour (Settings -> Merge). */
         val highlightRecovery: Boolean = true,
@@ -291,8 +293,29 @@ internal object LkrMerge {
         return null
     }
 
+    /** One frame as [mergeBuffers] gets it, black at 0 and white at 1; [packedBits] 0 = 16-bit rows (lkrl_pack.h has the packed form). */
+    internal fun referenceCfa(frame: java.nio.ByteBuffer, w: Int, h: Int, rowStrideBytes: Int, packedBits: Int, norm: RawNormalization): UnpackedRawCfa {
+        val raw = frame.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+        val values = FloatArray(w * h)
+        val rowBytes = if (packedBits > 0) (w * packedBits + 7) / 8 else rowStrideBytes
+        val mask = (1 shl packedBits) - 1
+        java.util.stream.IntStream.range(0, h).parallel().forEach { y ->
+            val row = y * rowBytes
+            for (x in 0 until w) {
+                val sample = if (packedBits > 0) {
+                    val bit = x * packedBits
+                    raw.getInt(row + (bit shr 3)) ushr (bit and 7) and mask
+                } else raw.getShort(row + x * 2).toInt() and 0xffff
+                val black = norm.blackAt(x, y)
+                values[y * w + x] = (sample - black) / (norm.whiteLevel - black)
+            }
+        }
+        return UnpackedRawCfa(w, h, norm.sensorPattern, values, RawCrop(0, 0, w, h))
+    }
+
     /** A native merge is running, so a new capture has something to pause ([LkrBridge.nativeBeginShot]). */
     @Volatile private var tilesRunning = false
+    @Volatile internal var failForTest = false
 
     /** Pauses the running merge for a photo capture; 0 = nothing to pause. */
     fun beginShot(): Long = if (tilesRunning) LkrBridge.nativeBeginShot() else 0L
@@ -364,8 +387,10 @@ internal object LkrMerge {
         // packedBits >= 0: frames from LkrBridge.nativeStage (tight rows, packed when > 0).
         val diagnostics = LkrMergeDiagnostics(context)
         val rgb = try {
+            LkrBridge.nativeStopMerge(false)
             tilesRunning = true
-            if (packedBits >= 0) LkrBridge.nativeMergeStaged(
+            MergeCancel.check()   // after the line above: a cancel before it is seen here, a later one by the tiles
+            if (failForTest) null else if (packedBits >= 0) LkrBridge.nativeMergeStaged(
                 buffers.toTypedArray(), w, h, packedBits, cfa, norm.blackLevels.toFloatArray(),
                 norm.whiteLevel, wb, settings.scale, settings.tile, settings.overlap, settings.crop,
                 settings.dctPrior,
@@ -386,7 +411,15 @@ internal object LkrMerge {
             LkrBridge.nativeLastProfile().lineSequence().filter { it.isNotBlank() }.forEach {
                 Log.i(LOG_TAG, "LK-R native: $it")
             }
-        } ?: return null
+        } ?: run {
+            MergeCancel.check()
+            if (!requested.keepReference) return null
+            Log.e(LOG_TAG, "LK-R merge failed; saving the reference frame alone")
+            val alone = try { referenceCfa(buffers[0], w, h, rowStrideBytes, maxOf(packedBits, 0), norm) }
+                catch (_: OutOfMemoryError) { return null }
+            return MfsrMerge.MfsrResult(java.nio.ByteBuffer.allocateDirect(0), w, h, 1, SystemClock.elapsedRealtime() - t0, metadata, result,
+                mergeDetails = "- The merge failed on this phone: this is the reference frame alone\n", cfa = alone)
+        }
         val mergeMs = SystemClock.elapsedRealtime() - t0
         // All of the merge's GPU devices are gone here: graphics memory still above the start is held by the driver
         // (Pixel 8 Pro 2026-12-17: 77 -> 618 MB, first visible only after the develop).

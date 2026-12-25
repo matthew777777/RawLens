@@ -18,6 +18,10 @@ import java.nio.ByteOrder
  * method. Every method validates its arguments before crossing JNI.
  */
 object SrpBridge {
+    // Any call may be the first one: an HDR+ photo right after a start only frees a buffer here (Galaxy S24 Ultra
+    // crash, 2026-12-24). The desktop host has no such library and uses [loadPath].
+    init { runCatching { loadLibrary() } }
+
     /** Load by library name (Android: packaged `libsrpipeline.so`). */
     @JvmStatic fun loadLibrary(name: String = "srpipeline") = System.loadLibrary(name)
 

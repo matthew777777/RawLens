@@ -677,6 +677,9 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_matthew_rawlens_LkrBridge_nativeBegi
 extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_LkrBridge_nativeEndShot(JNIEnv*, jclass, jlong token) {
   lkrl::capture_gate().finish(int64_t(token));
 }
+extern "C" JNIEXPORT void JNICALL Java_com_matthew_rawlens_LkrBridge_nativeStopMerge(JNIEnv*, jclass, jboolean stop) {
+  lkrl::merge_stop().store(stop == JNI_TRUE);
+}
 // Finished tiles of the running merge in percent, -1 when none runs.
 extern "C" JNIEXPORT jint JNICALL Java_com_matthew_rawlens_LkrBridge_nativeTilePercent(JNIEnv*, jclass) {
   return jint(lkrl::tile_progress().load(std::memory_order_relaxed));

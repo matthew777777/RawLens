@@ -214,6 +214,7 @@ Buffer Gpu::alloc(size_t bytes, bool host_read) {
   stats_.live_bytes += bytes;
   stats_.peak_bytes = std::max(stats_.peak_bytes, stats_.live_bytes);
   const VkMemoryPropertyFlags got = memprops_.memoryTypes[type].propertyFlags;
+  b.type = type;
   b.cached = (got & CA) != 0;
   b.coherent = (got & HC) != 0;
   if (!b.coherent) noncoherent_.push_back(b);
@@ -376,6 +377,46 @@ Buffer Gpu::linearTexture(uint32_t w, uint32_t h, VkFormat format, size_t* row_p
   return b;
 }
 
+Buffer Gpu::textureOf(const Buffer& of, uint32_t w, uint32_t h, VkFormat format, size_t texel_bytes) {
+  Buffer b;
+  VkFormatProperties f;
+  vkGetPhysicalDeviceFormatProperties(phys_, format, &f);
+  VkImageFormatProperties fp;
+  if (!of.buf || !(f.linearTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) ||
+      vkGetPhysicalDeviceImageFormatProperties(phys_, format, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_LINEAR, VK_IMAGE_USAGE_SAMPLED_BIT, 0, &fp) != VK_SUCCESS ||
+      w > fp.maxExtent.width || h > fp.maxExtent.height) return b;
+  VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+  ii.imageType = VK_IMAGE_TYPE_2D;
+  ii.format = format;
+  ii.extent = {w, h, 1};
+  ii.mipLevels = ii.arrayLayers = 1;
+  ii.samples = VK_SAMPLE_COUNT_1_BIT;
+  ii.tiling = VK_IMAGE_TILING_LINEAR;
+  ii.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
+  ii.initialLayout = VK_IMAGE_LAYOUT_PREINITIALIZED;   // the memory already holds the plane
+  if (vkCreateImage(dev_, &ii, nullptr, &b.img) != VK_SUCCESS) return Buffer{};
+  const VkImageSubresource sub{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0};
+  VkSubresourceLayout at;
+  vkGetImageSubresourceLayout(dev_, b.img, &sub, &at);
+  VkMemoryRequirements ri, rb;
+  vkGetImageMemoryRequirements(dev_, b.img, &ri);
+  vkGetBufferMemoryRequirements(dev_, of.buf, &rb);
+  VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+  vi.image = b.img;
+  vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+  vi.format = format;
+  vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  if (at.offset != 0 || at.rowPitch != w * texel_bytes || ri.size > rb.size || !(ri.memoryTypeBits >> of.type & 1) ||
+      vkBindImageMemory(dev_, b.img, of.mem, 0) != VK_SUCCESS || vkCreateImageView(dev_, &vi, nullptr, &b.view) != VK_SUCCESS) {
+    vkDestroyImage(dev_, b.img, nullptr);
+    return Buffer{};
+  }
+  live_images_[b.img] = b;
+  kept_images_.push_back(b.img);
+  if (recording_) layoutNewImages();
+  return b;
+}
+
 void Gpu::layoutNewImages() {
   std::vector<VkImageMemoryBarrier> ib;
   for (VkImage i : new_images_) {
@@ -389,6 +430,17 @@ void Gpu::layoutNewImages() {
     ib.push_back(m);
   }
   new_images_.clear();
+  for (VkImage i : kept_images_) {   // textureOf: contents stay
+    VkImageMemoryBarrier m{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    m.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    m.oldLayout = VK_IMAGE_LAYOUT_PREINITIALIZED;
+    m.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    m.srcQueueFamilyIndex = m.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    m.image = i;
+    m.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    ib.push_back(m);
+  }
+  kept_images_.clear();
   if (!ib.empty())
     vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, uint32_t(ib.size()), ib.data());
 }
@@ -399,6 +451,7 @@ void Gpu::free(Buffer& b) {
       stats_.live_bytes -= b.bytes;
       live_images_.erase(b.img);
       new_images_.erase(std::remove(new_images_.begin(), new_images_.end(), b.img), new_images_.end());
+      kept_images_.erase(std::remove(kept_images_.begin(), kept_images_.end(), b.img), kept_images_.end());
       vkDestroyImageView(dev_, b.view, nullptr);
       vkDestroyImage(dev_, b.img, nullptr);
       if (b.buf) vkDestroyBuffer(dev_, b.buf, nullptr);   // linearTexture
@@ -462,8 +515,11 @@ bool Gpu::compile(const Pipeline& p) {
   ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
               VK_SHADER_STAGE_COMPUTE_BIT, p.mod, "main", block ? &spec : nullptr};
   ci.layout = p.layout;
-  if (vkCreateComputePipelines(dev_, pcache_, 1, &ci, nullptr, &p.pipe) != VK_SUCCESS)
+  if (vkCreateComputePipelines(dev_, pcache_, 1, &ci, nullptr, &p.pipe) != VK_SUCCESS || !p.pipe) {
+    p.pipe = VK_NULL_HANDLE;
+    ++failed_pipelines;
     std::fprintf(stderr, "lkr: pipeline creation failed\n");
+  }
   if (p.pipe) live_pipes_[p.pipe] = p;
   return p.pipe != VK_NULL_HANDLE;
 }

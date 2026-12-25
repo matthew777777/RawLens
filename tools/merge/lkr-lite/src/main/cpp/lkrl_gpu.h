@@ -32,6 +32,7 @@ struct Buffer {
   VkDeviceMemory mem = VK_NULL_HANDLE;
   void* map = nullptr;
   size_t bytes = 0;
+  uint32_t type = 0;        // memory type (Gpu::alloc)
   bool cached = false;      // host-cached memory (CPU reads fast); may be non-coherent
   bool coherent = true;
   // Gpu::image: a 2D array image in place of the buffer (buf and map stay null), read through a sampler or written as a storage image
@@ -93,6 +94,10 @@ class Gpu {
   // storage images take one store per texel. Row pitch in bytes. Vulkan "Memory Aliasing": a linear image in the GENERAL layout and a
   // buffer read the same bytes the same way. Empty where the device cannot sample linear images of this format.
   Buffer linearTexture(uint32_t w, uint32_t h, VkFormat format, size_t* row_pitch);
+  // An existing buffer's memory read as a linear 2D texture, rows packed: nothing is copied, and the buffer stays as it is (written by
+  // shaders or the host). Free it like a buffer; the memory stays with its owner. Empty where the device needs another row pitch, a larger
+  // allocation or another memory type.
+  Buffer textureOf(const Buffer& b, uint32_t w, uint32_t h, VkFormat format, size_t texel_bytes);
   // Runs f when this Gpu goes away, while the device still works: for objects that outlive a merge but hold this
   // Gpu's buffers (LK-R v2's tile graphs). Whatever is still allocated after that is freed and reported by ~Gpu:
   // memory left to vkDestroyDevice stays with the process on Mali.
@@ -103,6 +108,7 @@ class Gpu {
   // On: pipeline() leaves the shader compile to the first dispatch (a graph with ~100 shaders uses ~30 of them per schedule).
   bool lazyPipelines = false;
   bool bad_pipe_ = false;   // a shader failed to compile at its first dispatch
+  int failed_pipelines = 0; // shaders this driver refused so far
   bool compile(const Pipeline& p);
   void destroy(Pipeline& p);
   // One descriptor set per (pipeline, buffer tuple); lives until resetSets().
@@ -156,6 +162,7 @@ class Gpu {
   std::unordered_map<VkPipeline, Pipeline> live_pipes_;
   std::unordered_map<VkImage, Buffer> live_images_;
   std::vector<VkImage> new_images_;   // not yet in the GENERAL layout
+  std::vector<VkImage> kept_images_;   // textureOf
   VkSampler nearest_ = VK_NULL_HANDLE;
   void layoutNewImages();
   std::vector<Buffer> noncoherent_;   // flushed before / invalidated after each submit

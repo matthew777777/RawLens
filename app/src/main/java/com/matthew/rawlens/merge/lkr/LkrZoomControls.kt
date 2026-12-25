@@ -103,7 +103,9 @@ internal fun MainActivity.updateLkrZoomChip() {
     // Crop mode (per lens) scales the view on top of the LK-R zoom, as the saved photo is cropped on top of it.
     val crop = if (isVideoMode) 1f else controllerIfReady?.outputCropFactor() ?: 1f
     // Frame lines keep the whole view (the crop is drawn over it); Fill zooms the view to the photo.
-    applyLkrPreviewZoom(zoom.factor * if (OutputCrop.frameLines(this)) 1f else crop)
+    // A crop from 200 MP is a lens of its own (48 / 96 mm), so its view is zoomed in either style.
+    val lensZoom = if (isVideoMode) 1f else controllerIfReady?.previewOnlyZoom() ?: 1f
+    applyLkrPreviewZoom(lensZoom * zoom.factor * if (OutputCrop.frameLines(this)) 1f else crop)
     updateCropChip(crop)
 }
 

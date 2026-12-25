@@ -58,8 +58,9 @@ bool StartImage::Learned(TileState& t, const float* mosaic, float* rgb) {
   const Hgf& net = Net(model_base_);
   const std::vector<float>& weights = GpuWeights(net);
   const int P = 10, Hp = t.h / 2 + 2 * P, Wp = t.w / 2 + 2 * P, wd = net.w, dp = net.d;
-  const size_t n = size_t(Hp) * Wp, m = size_t(t.h) * t.w;
   const bool quad = t.half && wd == 24 && (Wp & 1) == 0;   // half-float twin (v2q_hgfq.comp): shared weight loads
+  const int row = quad ? (Wp + 7) / 8 * 8 : Wp;            // whole 64 byte rows: the planes are textures too
+  const size_t n = size_t(Hp) * row, m = size_t(t.h) * t.w;
   if (!weights_.ready()) {
     const size_t f = quad ? 2 : 4;
     weights_.Alloc(t.gpu, weights.size() * f, true);
@@ -67,11 +68,13 @@ bool StartImage::Learned(TileState& t, const float* mosaic, float* rgb) {
     else std::memcpy(weights_.map, weights.data(), weights.size() * 4);
     view_.Alloc(t.gpu, m * 4, true); input_.Alloc(t.gpu, 4 * n * f); a_.Alloc(t.gpu, size_t(wd) * n * f); b_.Alloc(t.gpu, size_t(wd) * n * f);   // vec4 per 4 channels
     out_.Alloc(t.gpu, 3 * m * 4, true);
+    if (quad && t.cfg.plane_textures && a_tex_.View(t.gpu, a_, row, wd / 4 * Hp) && b_tex_.View(t.gpu, b_, row, wd / 4 * Hp))
+      quad_block_tex_ = std::make_unique<Pass>(t, name, "hgfq4x", 6, 48, 1, 1u << 2);
   }
   std::memcpy(view_.map, mosaic, m * 4);
   t.gpu.begin();   // called between tiles (no recording open)
   DemosaicParams p;
-  p.h = Hp; p.w = Wp; p.width = wd; p.raw_h = t.h; p.raw_w = t.w; p.pad = P;
+  p.h = Hp; p.w = Wp; p.width = wd; p.raw_h = t.h; p.raw_w = t.w; p.pad = P; p.row = row;
   const int gx = (Wp + 7) / 8, gy = (Hp + 7) / 8;
   const Pass& ends = quad ? quad_ : plain_;
   p.step = 0; ends({&weights_, &view_, &input_, &a_, &b_, &out_}, p, gx, gy);
@@ -79,7 +82,8 @@ bool StartImage::Learned(TileState& t, const float* mosaic, float* rgb) {
   for (int k = 0; k < dp; ++k) {
     p.step = 2; p.block = k;
     GpuBuffer &src = k & 1 ? b_ : a_, &dst = k & 1 ? a_ : b_;
-    if (quad) quad_block_({&weights_, &view_, &src, &src, &dst, &out_}, p, (Wp + 15) / 16, (Hp + 7) / 8);
+    if (quad_block_tex_) (*quad_block_tex_)({&weights_, &view_, k & 1 ? &b_tex_ : &a_tex_, &src, &dst, &out_}, p, (Wp + 15) / 16, (Hp + 7) / 8);
+    else if (quad) quad_block_({&weights_, &view_, &src, &src, &dst, &out_}, p, (Wp + 15) / 16, (Hp + 7) / 8);
     else plain_({&weights_, &view_, &input_, &a_, &b_, &out_}, p, gx, gy);
   }
   p.step = 3; p.block = dp;

@@ -24,12 +24,12 @@ set(V2_GLSL_INCLUDES "${V2_DIR}/shaders/v2q_common.glsl" "${V2_DIR}/shaders/v2q_
 set(_sources "")
 foreach(v
     # start image (learned demosaic), seed average
-    "hgf|v2q_hgf|PLAIN|1|-" "hgfq0|v2q_hgfq|MODE=0|1|-" "hgfq4|v2q_hgfq|MODE=4|1|-"
+    "hgf|v2q_hgf|PLAIN|1|-" "hgfq0|v2q_hgfq|MODE=0|1|-" "hgfq4|v2q_hgfq|MODE=4|1|-" "hgfq4x|v2q_hgfq|MODE=5|1|-"
     "seedavg|v2q_seedavg|PLAIN|1,2|half" "mean|v2q_mean|PLAIN|1,2|-" "meand|v2q_mean|COV|1,2|half"
     # camera model: residual and weights per sample, sums back to the image, sample positions
     "data0|v2q_data|VAR=0|1,2|half" "data1|v2q_data|VAR=1|1,2|half" "data2|v2q_data|VAR=2|1,2|half" "data3|v2q_data|VAR=3|1,2|half"
     "datav0|v2q_datav|VAR=0|1,2|half" "datav3|v2q_datav|VAR=3|1,2|half"
-    "toimg|v2q_toimg|PLAIN|1,2|-" "datav0t|v2q_datav|VAR=10|1,2|half" "datav3t|v2q_datav|VAR=13|1,2|half" "datav4|v2q_datav|VAR=4|1,2|half" "datav4t|v2q_datav|VAR=14|1,2|half"
+    "toimg|v2q_toimg|PLAIN|1,2|-" "datav0t|v2q_datav|VAR=10|1,2|half" "datav2t|v2q_datav|VAR=12|1|half" "datav3t|v2q_datav|VAR=13|1,2|half" "datav4|v2q_datav|VAR=4|1,2|half" "datav4t|v2q_datav|VAR=14|1,2|half"
     "gather|v2q_gather|PLAIN|1,2|half" "gather2|v2q_gather|DUAL|1,2|half" "gatherz|v2q_gather|ZUPD|1,2|half"
     "gather1|v2q_gather1|PLAIN|1|half" "gather1d|v2q_gather1|DUAL|1|half"
     "gatherv|v2q_gatherv|PLAIN|1,2|half" "gatherv2|v2q_gatherv|DUAL|1,2|half" "gatherw|v2q_gatherw|PLAIN|1,2|half" "gatherwt|v2q_gatherw|TALL|2|half" "gatherw2|v2q_gatherw|DUAL|1,2|half"
@@ -58,7 +58,13 @@ foreach(v
   string(REPLACE "," ";" _scales "${_scales}")
   list(APPEND _sources "${V2_DIR}/shaders/${_src}.comp")
   foreach(sc ${_scales})
-    v2_compile(v2q_${_n}_s${sc} "${V2_DIR}/shaders/${_src}.comp" -DS=${sc} -D${_def} -I "${V2_DIR}/shaders")
+    # Full floats where a half-float twin exists: this one also serves drivers that refuse half floats, and the Adreno 650 (Note20 Ultra)
+    # computes `mediump` wrong (cdvs: no blue left at 2x). So no mediump in it.
+    set(_full "")
+    if(_half STREQUAL "half")
+      set(_full "-Dmediump=")
+    endif()
+    v2_compile(v2q_${_n}_s${sc} "${V2_DIR}/shaders/${_src}.comp" ${_full} -DS=${sc} -D${_def} -I "${V2_DIR}/shaders")
     v2_table(${_n} ${sc} false v2q_${_n}_s${sc})
     if(_half STREQUAL "half")
       v2_compile(v2q_${_n}h_s${sc} "${V2_DIR}/shaders/${_src}.comp" -DS=${sc} -D${_def} -DHF -I "${V2_DIR}/shaders")

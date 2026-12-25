@@ -33,7 +33,7 @@ LITE_SRC = ['lkrl_gpu', 'lkrl_host', 'lkrl_mhc', 'lkrl_image', 'lkrl_finish', 'l
             'lkrl_gpulk', 'lkrl_phase']
 LITE_SHADERS = ['lkfit', 'phase_fft', 'phase_cross', 'unet_conv', 'le_tensor', 'le_blur', 'le_apply', 'dln_apply', 'axn_apply', 'gcf_apply',
                 'finelk']
-SRP_FILES = ['srp_dng.cpp', 'srp_dng.h', 'srp_context.cpp', 'srp_context.h', 'srp_pipeline.h', 'srp_dispatch.h']
+SRP_FILES = ['srp_dng.cpp', 'srp_dng.h', 'srp_pixel_colour.h', 'srp_context.cpp', 'srp_context.h', 'srp_pipeline.h', 'srp_dispatch.h']
 PY_FILES = ['burst.py', 'preview.py', 'ops_v2.py', 'hqs_v2.py', 'steps_v2.py', 'steps_parity.py']   # the method; training and research stay in RawLens
 TEMPLATE = HERE / 'repo'
 OWN = ['vulkan', 'python', 'models', 'assets', 'README.md', 'LICENSE', 'NOTICE', 'run.sh', '.gitignore']   # what an export writes

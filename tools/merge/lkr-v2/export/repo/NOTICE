@@ -14,6 +14,9 @@ Third-party code
 - vulkan/srp/shaders/align.comp: block alignment after "Handheld Multi-Frame Super-Resolution" by Jamy Lafenetre, MIT licence
   (notice in the file).
 - vulkan/lite/lkrl_capture_gate.h: from RawLUX (github.com/koboltzz/RawLUX), Apache-2.0.
+- From RawLUX R2.0 (commit e25fe9a, tools/lkr-lite, Apache-2.0), modified: vulkan/lite/lkrl_tile_window.h (tiles that follow each frame's
+  shift, from lux_window.h), lkrl_range_check.h (check for impossible values, from lux_sanity.h), the limits on slope and change in
+  lkrl_lfc.cpp and the calls of these in lkrl_full.cpp (from the files of the same names).
 
 Trained files (models/)
 - lkr_v2.hgf.bin, lkr_v2_1x.hgf.bin (the same file twice): the demosaic network of the start image, trained on Open Images photos

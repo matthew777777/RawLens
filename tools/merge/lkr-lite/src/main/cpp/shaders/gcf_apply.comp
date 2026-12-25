@@ -10,19 +10,22 @@
 // output px). Luma Y = (R + 2 G + B) / 4 is kept exactly; colour follows the luma edges like a
 // demosaicer's. Isoluminant colour detail finer than the window is softened, luma detail never.
 // pc.LB = r, pc.clip = k, pc.a / pc.b = noise at output px.
-// mode 0: fp16 RGB copy (P); mode 1: per-window a, b for U and V (AB); mode 2: box of a, b, write.
+// mode 0: fp16 copy of Y, U, V (P), not of R, G, B: with the colours split inside mode 1's loops the Adreno 650
+// (Note20 Ultra, Android 13) computed them wrong and the whole picture turned pink (2026-12-25);
+// mode 1: per-window a, b for U and V (AB); mode 2: box of a, b, write.
 #include "lite_common.glsl"
 layout(local_size_x = 16, local_size_y = 16) in;
 layout(std430, binding = 0) buffer Z { float z[]; };
 layout(std430, binding = 1) buffer P { uvec2 pk[]; };
 layout(std430, binding = 2) buffer AB { vec4 ab[]; };
-vec3 P3(int k) { uvec2 v = pk[k]; return vec3(unpackHalf2x16(v.x), unpackHalf2x16(v.y).x); }
+vec3 P3(int k) { uvec2 v = pk[k]; return vec3(unpackHalf2x16(v.x), unpackHalf2x16(v.y).x); }   // Y, U, V
 void main() {
   int X = int(gl_GlobalInvocationID.x), Y = int(gl_GlobalInvocationID.y);
   if (X >= pc.W || Y >= pc.H) return;
   int i = Y * pc.W + X, HW = pc.H * pc.W;
   if (pc.mode == 0) {
-    pk[i] = uvec2(packHalf2x16(vec2(z[i], z[HW + i])), packHalf2x16(vec2(z[2 * HW + i], 0.0)));
+    float y = 0.25 * z[i] + 0.5 * z[HW + i] + 0.25 * z[2 * HW + i];
+    pk[i] = uvec2(packHalf2x16(vec2(y, z[i] - y)), packHalf2x16(vec2(z[2 * HW + i] - y, 0.0)));
     return;
   }
   int r = pc.LB;
@@ -33,7 +36,7 @@ void main() {
       int row = clamp(Y + dy, 0, pc.H - 1) * pc.W;
       [[dont_unroll]] for (int dx = -r; dx <= r; ++dx) {
         vec3 c = P3(row + clamp(X + dx, 0, pc.W - 1));
-        float l = 0.25 * c.x + 0.5 * c.y + 0.25 * c.z, u = c.x - l, v = c.z - l;
+        float l = c.x, u = c.y, v = c.z;
         sy += l; syy += l * l; su += u; sv += v; syu += l * u; syv += l * v;
       }
     }

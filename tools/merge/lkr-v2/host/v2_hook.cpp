@@ -43,6 +43,13 @@ std::vector<Slot*> g_slots;
 std::map<const void*, std::string> g_prof;   // LKRV2_PROF, per worker
 std::atomic<int> g_done{0}, g_declined{0};
 
+// Some drivers offer half floats in buffers and then refuse the shaders that write them (Adreno 650, driver of 2025: "Unknown floating
+// point rounding mode"). From the first refusal on, every tile of this process uses the full-float shaders.
+std::atomic<bool> g_no_half{false};
+void StopHalf() {
+  if (!g_no_half.exchange(true)) V2LOG("lkr-v2: this driver refuses the half-float shaders, full floats from now on\n");
+}
+
 // Lite makes new Gpu objects for every merge. In the app the process lives on, so slots kept past their Gpu would leak the whole
 // pipeline each time and could match a later Gpu at the same address (2026-12-17, from the Pixel 8 Pro memory log).
 void DropSlots(const lkrl::Gpu* gpu) {
@@ -55,8 +62,14 @@ void DropSlots(const lkrl::Gpu* gpu) {
   for (Slot* s : gone) delete s;
 }
 
-Pipeline& PipelineFor(const lkrl::TileSolveArgs& a, const Installed& m) {
-  const bool half = Pipeline::WantsHalf(m.model, a);
+void DropSlot(const Pipeline* p) {
+  std::unique_ptr<Slot> gone;
+  std::lock_guard<std::mutex> lk(g_mu);
+  for (size_t i = 0; i < g_slots.size(); ++i)
+    if (g_slots[i]->pipeline.get() == p) { gone.reset(g_slots[i]); g_slots.erase(g_slots.begin() + long(i)); return; }
+}
+
+Pipeline& PipelineFor(const lkrl::TileSolveArgs& a, const Installed& m, bool half) {
   std::lock_guard<std::mutex> lk(g_mu);
   bool known = false;
   for (Slot* s : g_slots) {
@@ -88,10 +101,24 @@ bool Hook(const lkrl::TileSolveArgs& a, std::vector<float>* out, std::vector<flo
     return false;
   }
   StageClock clock;
-  Pipeline& p = PipelineFor(a, *m);
-  clock(kStageSlot);
-  if (!p.Run(a, out, weights, err)) return false;
-  if (GetConfig().prof) { std::lock_guard<std::mutex> lk(g_mu); g_prof[a.gpu] = p.state.Profile(); }
+  bool half = !g_no_half && Pipeline::WantsHalf(m->model, a);
+  for (;;) {
+    const int refused = a.gpu->failed_pipelines;
+    Pipeline& p = PipelineFor(a, *m, half);
+    clock(kStageSlot);
+    const bool ok = p.Run(a, out, weights, err);
+    if (half && a.gpu->failed_pipelines > refused && a.gpu->ok()) {   // the same tile again in full floats
+      StopHalf();
+      DropSlot(&p);
+      a.gpu->bad_pipe_ = false;
+      if (err) err->clear();
+      half = false;
+      continue;
+    }
+    if (!ok) return false;
+    if (GetConfig().prof) { std::lock_guard<std::mutex> lk(g_mu); g_prof[a.gpu] = p.state.Profile(); }
+    break;
+  }
   ++g_done;
   return true;
 }
@@ -144,7 +171,11 @@ void Prewarm(lkrl::Gpu* gpu) {
     if (!m.loaded) continue;
     try {
       { Pipeline p(*gpu, m.model, m.base, 64, 64, 2, 0, 1e-3f, 1e-5f, false); }
-      if (gpu->storage16()) Pipeline p(*gpu, m.model, m.base, 64, 64, 2, 0, 1e-3f, 1e-5f, true);   // the half-float variants
+      if (gpu->storage16() && !g_no_half) {   // the half-float variants
+        const int refused = gpu->failed_pipelines;
+        { Pipeline p(*gpu, m.model, m.base, 64, 64, 2, 0, 1e-3f, 1e-5f, true); }
+        if (gpu->failed_pipelines > refused) StopHalf();
+      }
     } catch (...) {
     }
   }
