@@ -55,7 +55,6 @@ float* merge(const Job& j) {
     Context::Options opt;
     // Default queue priority: the viewfinder's own queue is high. Low cost 4-8 s of 19 with the viewfinder on (Mali-G615, 2026-12-23).
     opt.pipelineCachePath = j.cache;
-    if (j.warm) opt.priority = -1;
     Gpu gpu(opt, "");
     struct Release { Fixture& f; ~Release() { f.aligner.reset(), f.net.reset(), f.track.reset(); if (f.meanRaw.valid()) f.meanRaw.wait(); } } release{f};   // images go before the GPU does, after a failure too
     say("%s\n", gpu.ctx.describe().c_str());
@@ -103,8 +102,8 @@ float* guarded(JNIEnv* env, const Job& j, jobjectArray lab) {
     }
     float* out = nullptr;
     try {
-        // a thread of its own: its lower CPU priority reaches the merge's helpers and ends with it
-        out = std::async(std::launch::async, [&] { setpriority(PRIO_PROCESS, 0, 10); return merge(j); }).get();
+        // At the caller's own priority: someone waits for the photo, and the viewfinder's threads stand above it anyway.
+        out = merge(j);
     } catch (const std::exception& e) {
         lastError = e.what();
         say("failed: %s\n", e.what());
