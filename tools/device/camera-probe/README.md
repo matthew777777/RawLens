@@ -383,6 +383,14 @@ second way asks for the full-size sensor modes other than 0 inside that session 
 sensor files those modes exist on the main camera (47, 52, 53), the 3.2x (8, 10) and the 5x (12, 14), but not on the ultra-wide. The 3.2x has
 no in-sensor zoom mode; the main camera (6, 8) and the 5x (3, 16) have one.
 
+## "RawLens check" measures the light (1.78)
+
+On the Sharp AQUOS R8 pro the check said "WORKS", but its photos were almost black: exposure stood at 269 us, ISO 50. The check now writes
+down whether the phone's own exposure runs beside the RAW. If it does not, the check measures the light from the RAW, as RawLens does. An
+almost black photo is no longer a pass.
+
+Since 1.79 the check also notices a white level that is too low when only a few bright spots show it (Xiaomi 17 Ultra, 0.6D).
+
 ## Sharp AQUOS R8 pro at full size (1.77)
 
 Run 1.76 got a full 7936x5952 frame, but called it "no lens": one photo counted as a stream that stops. It is now a photo lens, can be
