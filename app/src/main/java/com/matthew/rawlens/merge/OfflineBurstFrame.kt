@@ -28,6 +28,36 @@ internal data class OfflineBurstFrame(
     val mergeIndex: Int = -1
 )
 
+/** Hot pixels of a saved burst, repaired as in the live merge ([MergeInputs]). */
+internal object OfflineHotPixels {
+    /** The container's `sensor.hot_pixels` ([PhotonBurstFields.sensorHotPixels]) that lie inside the frame; null when there are none. */
+    fun saved(containerJson: String, width: Int, height: Int): HotPixelMap.Entry? {
+        val list = runCatching { JSONObject(containerJson).optJSONObject("sensor")?.optJSONArray("hot_pixels") }.getOrNull() ?: return null
+        val indices = (0 until list.length()).mapNotNull { i ->
+            val point = list.optJSONArray(i)?.takeIf { it.length() >= 2 } ?: return@mapNotNull null
+            val x = point.optInt(0, -1)
+            val y = point.optInt(1, -1)
+            if (x in 0 until width && y in 0 until height) y * width + x else null
+        }.distinct().sorted().toIntArray()
+        return if (indices.isEmpty()) null else HotPixelMap.Entry(width, height, 2, indices)
+    }
+
+    /**
+     * Repairs the decoded frames in place: first the saved list, then what this burst shows itself (older bursts have no
+     * list). Never adds to the phone's own map: the burst may come from another phone.
+     */
+    fun repair(containerJson: String, frames: List<OfflineBurstFrame>) {
+        if (!HotPixelMap.mergeFix || frames.isEmpty()) return
+        val views = frames.map {
+            RawImageView(it.width, it.height, android.graphics.ImageFormat.RAW_SENSOR, it.timestampNanos, null, it.pixels, it.rowStride, 2, 1)
+        }
+        val known = saved(containerJson, views[0].width, views[0].height)
+        if (known != null) views.forEach { HotPixelMap.patch(it, known) }
+        runCatching { HotPixelMap.learnFromBurst(views, "offline", known?.period ?: 2, handheld = false) }
+            .onFailure { android.util.Log.w("RawLensHotPixels", "offline burst: search skipped", it) }
+    }
+}
+
 internal object OfflineBurstMetadata {
     /**
      * Builds the merge-time metadata for one decoded frame. Throws

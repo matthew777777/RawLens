@@ -43,6 +43,8 @@ struct DeviceCaps {
     uint32_t maxSharedBytes = 0;
     uint32_t maxWgInvocations = 0;
     uint32_t maxStorageBufferRange = 0;
+    uint32_t maxStorageImages = 0, maxStorageBuffers = 0;   // per shader
+    bool extendedFormats = false;               // shaderStorageImageExtendedFormats: r16f, rg16f, r16, rgba16 images
     uint64_t deviceLocalHostVisibleHeap = 0;  // 0 = discrete-style memory
     bool rgba16fStorageImage = false;
     // VK_QCOM_image_processing block matching (Adreno 740+): R16_UNORM textures matched in the texture unit (fa_match_qcom)
@@ -50,6 +52,17 @@ struct DeviceCaps {
     bool blockMatch8 = false;                    // R8_UNORM only (the formats the spec lists): fa_match_qcom on 8-bit copies
     uint32_t blockMatchW = 0, blockMatchH = 0;   // maxBlockMatchRegion
 };
+
+// What the merge's shaders need beyond the Vulkan minimum (4 storage images, 4 storage buffers, no extra formats); test_device_needs.py
+// counts it in the shaders.
+constexpr uint32_t kNeedStorageImages = 7, kNeedStorageBuffers = 8;
+// Why the merge cannot run on such a device, or nullptr. Without this check a driver may crash or give a broken picture.
+inline const char* missingFor(const DeviceCaps& c) {
+    if (c.maxStorageImages < kNeedStorageImages) return "too few storage images per shader";
+    if (c.maxStorageBuffers < kNeedStorageBuffers) return "too few storage buffers per shader";
+    if (!c.extendedFormats) return "no extended storage image formats";
+    return nullptr;
+}
 
 class Context {
 public:

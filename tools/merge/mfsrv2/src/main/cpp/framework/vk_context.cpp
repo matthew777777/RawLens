@@ -128,6 +128,10 @@ Context::Context(const Options& opt) : opt_(opt) {
     qfam_ = (uint32_t)computeFamily(phys_);
     vkGetPhysicalDeviceMemoryProperties(phys_, &memProps_);
     probe();
+    if (const char* why = missingFor(caps_)) {
+        vkDestroyInstance(instance_, nullptr);      // fatal may throw, and then no destructor runs
+        fatal(3, "%s: %s (images %u, buffers %u)", caps_.deviceName.c_str(), why, caps_.maxStorageImages, caps_.maxStorageBuffers);
+    }
 
     auto dexts = deviceExts(phys_);
     std::vector<const char*> en;
@@ -183,9 +187,7 @@ Context::Context(const Options& opt) : opt_(opt) {
         f2.pNext = &f16;
     }
     f2.features.shaderInt16 = caps_.shaderInt16 && fp16Enabled_ ? VK_TRUE : VK_FALSE;
-    VkPhysicalDeviceFeatures have;
-    vkGetPhysicalDeviceFeatures(phys_, &have);
-    f2.features.shaderStorageImageExtendedFormats = have.shaderStorageImageExtendedFormats;  // r16f, rg16f images
+    f2.features.shaderStorageImageExtendedFormats = caps_.extendedFormats;  // r16f, rg16f images
     if (caps_.blockMatchR16 || caps_.blockMatch8) { ipf.pNext = f2.pNext; f2.pNext = &ipf; }
 
     float prio = 1.0f;
@@ -275,6 +277,11 @@ void Context::probe() {
     caps_.maxSharedBytes = pr.limits.maxComputeSharedMemorySize;
     caps_.maxWgInvocations = pr.limits.maxComputeWorkGroupInvocations;
     caps_.maxStorageBufferRange = pr.limits.maxStorageBufferRange;
+    caps_.maxStorageImages = std::min(pr.limits.maxPerStageDescriptorStorageImages, pr.limits.maxDescriptorSetStorageImages);
+    caps_.maxStorageBuffers = std::min(pr.limits.maxPerStageDescriptorStorageBuffers, pr.limits.maxDescriptorSetStorageBuffers);
+    VkPhysicalDeviceFeatures have;
+    vkGetPhysicalDeviceFeatures(phys_, &have);
+    caps_.extendedFormats = have.shaderStorageImageExtendedFormats;
 
     auto dexts = deviceExts(phys_);
     caps_.portabilitySubset = hasExt(dexts, "VK_KHR_portability_subset");
@@ -370,6 +377,7 @@ std::string Context::describe() const {
       << " ssbo_range=" << c.maxStorageBufferRange
       << " ts_period_ns=" << c.timestampPeriodNs << " ts_compute=" << c.timestampsCompute
       << " unified_heap=" << (c.deviceLocalHostVisibleHeap >> 20) << "MiB"
+      << " images=" << c.maxStorageImages << " buffers=" << c.maxStorageBuffers << " ext_formats=" << c.extendedFormats
       << " rgba16f_storage_img=" << c.rgba16fStorageImage;
     return s.str();
 }
