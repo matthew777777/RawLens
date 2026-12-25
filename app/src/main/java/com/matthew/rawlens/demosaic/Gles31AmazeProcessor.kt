@@ -1255,6 +1255,10 @@ class Gles31AmazeProcessor(
         val gainmapOutput = if (fusedSettings?.ultraHdr == true) {
             texture(ceilDiv(input.width, GAINMAP_DOWNSCALE), ceilDiv(input.height, GAINMAP_DOWNSCALE), GLES30.GL_RGBA8)
         } else null
+        /** Fills the gain-map slot the shader declares: Samsung's Xclipse driver crashes when it is empty (Galaxy A56). */
+        private val unusedGainmap = if (fusedSettings != null && gainmapOutput == null) {
+            texture(1, 1, GLES30.GL_RGBA8)
+        } else null
         val fusedOutput: Boolean get() = encodedOutput != null
         val output: GlTexture get() = encodedOutput ?: requireNotNull(rawOutput)
         // Scratch by lifetime, not by name: a slot is rewritten once its last reader ran. R/B-only
@@ -1701,7 +1705,7 @@ class Gles31AmazeProcessor(
                 finalProgram.integer("u_multi_channel", if (resolvedFused.multiChannelMap) 1 else 0)
                 finalProgram.integer("u_write_gainmap", if (gainmapOutput != null) 1 else 0)
                 finalProgram.image(0, requireNotNull(encodedOutput), GLES30.GL_RGBA8)
-                gainmapOutput?.let { finalProgram.image(1, it, GLES30.GL_RGBA8) }
+                (gainmapOutput ?: unusedGainmap)?.let { finalProgram.image(1, it, GLES30.GL_RGBA8) }
             }
             timed(finalAsset) { finalProgram.dispatch(tileWidth, tileHeight) }
         }

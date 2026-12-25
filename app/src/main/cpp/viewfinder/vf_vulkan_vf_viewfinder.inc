@@ -289,9 +289,19 @@ static int createContext(JNIEnv* env, jbyteArray spv, bool record, bool forGpuEn
         wantF16 = f16Features.shaderFloat16 == VK_TRUE;
     }
     if (wantF16) devExt.push_back(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME);
+    if (!record && hasDeviceExtension(ctx->gpu, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME)) {
+        devExt.push_back(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
+        ctx->hasMemoryFd = true;
+        if (hasDeviceExtension(ctx->gpu, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME)) {
+            devExt.push_back(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
+            ctx->hasDmaBuf = true;
+        }
+    }
     // Recorder RAW staging tier 1 (import the Image plane's CPU mapping).
-    // Requested on the record device only; the viewfinder never stages.
-    const bool wantHostMem = record && hasHostMem;
+    // The viewfinder uses it on Adreno, for RAW10 buffers the driver refuses (importInputFile).
+    VkPhysicalDeviceProperties vendor{};
+    vkGetPhysicalDeviceProperties(ctx->gpu, &vendor);
+    const bool wantHostMem = hasHostMem && (record || vendor.vendorID == 0x5143);
     if (wantHostMem) devExt.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
     VkPhysicalDeviceFeatures supportedCore{};
     vkGetPhysicalDeviceFeatures(ctx->gpu, &supportedCore);
@@ -1170,6 +1180,13 @@ static bool raw10Fits(const SuperpixelParams& p, uint64_t bytes) {
     return rowBytes <= (uint64_t)p.pitch && ((lastY * p.pitch + rowBytes + 3) & ~(uint64_t)3) <= bytes;
 }
 
+// How computeRaw10Native opens camera buffers: as Android hardware buffers, or by their memory file.
+extern "C" JNIEXPORT void JNICALL
+Java_com_matthew_rawlens_VfVulkan_raw10ByFileNative(JNIEnv*, jobject, jboolean byFile) {
+    const std::lock_guard<std::mutex> vkGuard(vkMutex);
+    raw10ByFile = byFile == JNI_TRUE;
+}
+
 // computeNative for camera-packed RAW10: iparams' pitch is the row stride in bytes. No copy, no
 // other tier: anything but OK leaves the frame to the CPU sampler.
 extern "C" JNIEXPORT jint JNICALL
@@ -1192,7 +1209,8 @@ Java_com_matthew_rawlens_VfVulkan_computeRaw10Native(
     auto it = g->inputs.find(buf);
     if (it == g->inputs.end()) {
         ImportedBuffer imported;
-        if (importInputBuffer(g, buf, &imported) != VFVK_OK) return VFVK_INPUT_IMPORT_FAILED;
+        if ((raw10ByFile ? importInputFile(g, buf, &imported) : importInputBuffer(g, buf, &imported)) != VFVK_OK)
+            return VFVK_INPUT_IMPORT_FAILED;
         if (g->inputOrder.size() >= INPUT_CACHE_CAP) evictOldestInput(g);
         AHardwareBuffer_acquire(buf);
         g->inputs[buf] = imported;
@@ -1201,7 +1219,7 @@ Java_com_matthew_rawlens_VfVulkan_computeRaw10Native(
     }
     VkMemoryRequirements req{};
     vkGetBufferMemoryRequirements(g->device, it->second.buffer, &req);
-    if (!raw10Fits(params, req.size)) return VFVK_BAD_ARGUMENT;
+    if (!raw10Fits(params, it->second.bytes ? it->second.bytes : req.size)) return VFVK_BAD_ARGUMENT;
     return dispatchSuperpixel(vkGuard, params, it->second.buffer, true,
                               samplesPairs(params, true) ? g->raw10PairPipeline : g->raw10Pipeline);
 }

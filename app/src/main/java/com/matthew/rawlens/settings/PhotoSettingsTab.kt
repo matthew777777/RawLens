@@ -3,7 +3,6 @@
 
 package com.matthew.rawlens
 
-import android.app.AlertDialog
 import android.content.SharedPreferences
 import android.os.Build
 import android.text.InputType
@@ -54,7 +53,7 @@ internal class PhotoSettingsTab(
                 val current = PackageSpoof.packageName(activity)
                 val labels = presets.map { it.second } + "Custom..."
                 val checked = presets.indexOfFirst { it.first == current }.let { if (it < 0) presets.size else it }
-                AlertDialog.Builder(activity).setTitle("Open camera as")
+                RawLensDialogBuilder(activity).setTitle("Open camera as")
                     .setSingleChoiceItems(labels.toTypedArray(), checked) { dialog, which ->
                         dialog.dismiss()
                         if (which < presets.size) {
@@ -62,7 +61,7 @@ internal class PhotoSettingsTab(
                             host.reshow()
                         } else {
                             val input = android.widget.EditText(activity).apply { setText(current); hint = "com.example.camera" }
-                            AlertDialog.Builder(activity).setTitle("Package name").setView(input)
+                            RawLensDialogBuilder(activity).setTitle("Package name").setView(input)
                                 .setPositiveButton("OK") { _, _ ->
                                     host.controller.setPackageSpoof(input.text.toString())
                                     host.reshow()
@@ -77,7 +76,7 @@ internal class PhotoSettingsTab(
         kit.content.addView(kit.settingsButton("RAW ImageReader usage: ${RawReaderUsage.mode(activity).label}").apply {
             setOnClickListener {
                 val modes = RawReaderUsage.Mode.entries
-                AlertDialog.Builder(activity).setTitle("RAW ImageReader usage")
+                RawLensDialogBuilder(activity).setTitle("RAW ImageReader usage")
                     .setSingleChoiceItems(modes.map { it.label }.toTypedArray(),
                         RawReaderUsage.mode(activity).ordinal) { dialog, which ->
                         host.controller.setRawReaderUsage(modes[which])
@@ -104,7 +103,7 @@ internal class PhotoSettingsTab(
                 kit.content.addView(kit.navRow("Lenses shown in switcher", null) {
                     val lenses = host.controller.lensOptions(includeHidden = true)
                     val checked = lenses.map { LapisRootProfile.lensVisible(activity, it) }.toBooleanArray()
-                    android.app.AlertDialog.Builder(activity)
+                    RawLensDialogBuilder(activity)
                         .setTitle("Lenses shown in switcher")
                         .setMultiChoiceItems(lenses.map { it.label }.toTypedArray(), checked) { dialog, index, visible ->
                             checked[index] = visible
@@ -145,7 +144,7 @@ internal class PhotoSettingsTab(
         }
         refreshCalibrate()
         calibrate.setOnClickListener {
-            android.app.AlertDialog.Builder(activity)
+            RawLensDialogBuilder(activity)
                 .setTitle("Calibrate hot pixels")
                 .setMessage("Cover this lens completely (finger, then a dark cloth) and keep it covered for about 20 seconds. Repeat on each lens and RAW mode you use.")
                 .setPositiveButton("Start") { _, _ ->

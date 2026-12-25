@@ -28,6 +28,22 @@ internal object LensZoom {
         return if (nearest != null && nearest * 36f in MAIN_RANGE_MM) nearest else MAIN_METRIC
     }
 
+    /** The main camera among rear lenses (id to metric), or null when none looks like one. */
+    fun mainLens(rear: List<Pair<String, Float>>): String? = rear.filter { (_, m) -> isKnown(m) && m * 36f in MAIN_RANGE_MM }
+        .minByOrNull { (_, m) -> abs(m - MAIN_METRIC) }?.first
+
+    /** One listed camera: what tells its optics and sensor apart from the others, and whether it steers several sensors. */
+    data class Listed(val id: String, val optics: Any?, val logical: Boolean)
+
+    /**
+     * Cameras that are only a second door to the sensor a logical camera already runs. The OnePlus 10T lists its main
+     * sensor as 0 and as 2; opened as 2 it has no focus or white balance, and closing it hangs the camera (2026-12-25).
+     */
+    fun copies(cameras: List<Listed>): Set<String> {
+        val led = cameras.filter { it.logical && it.optics != null }.mapTo(HashSet()) { it.optics }
+        return cameras.filter { !it.logical && it.optics in led }.mapTo(LinkedHashSet()) { it.id }
+    }
+
     /** Main-preferences key: switcher shows 35 mm-equivalent focal lengths instead of zoom. */
     const val KEY_FOCAL_LABELS = "lens_labels_focal_mm"
 

@@ -101,12 +101,13 @@ class CfhdVideoEncoder private constructor(
             require(width % 16 == 0 && height % 8 == 0 && width >= 48 && height >= 48) {
                 "CineForm needs width % 16 == 0 and height % 8 == 0 (got ${width}x$height)"
             }
-            val h = nativeCreate(context.assets, width, height, chroma422)
+            val h = nativeCreate(context.assets, width, height, chroma422,
+                VulkanPipelineCache.pathFor(context.cacheDir, VulkanPipelineCache.HOST_CFHD))
             check(h != 0L) { "CineForm encoder init failed" }
             return CfhdVideoEncoder(h, width, height)
         }
 
-        @JvmStatic private external fun nativeCreate(assets: android.content.res.AssetManager, width: Int, height: Int, chroma422: Boolean): Long
+        @JvmStatic private external fun nativeCreate(assets: android.content.res.AssetManager, width: Int, height: Int, chroma422: Boolean, cachePath: String): Long
         @JvmStatic private external fun nativeEncode(h: Long, frame: HardwareBuffer, yStrideB: Int, uvStrideB: Int, quality: Int, out: ByteBuffer,
                                                      inputDone: java.util.concurrent.CountDownLatch?): Int
         @JvmStatic private external fun nativeTimes(h: Long): FloatArray

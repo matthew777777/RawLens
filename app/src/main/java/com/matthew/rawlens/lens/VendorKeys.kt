@@ -262,7 +262,7 @@ data class VendorKeyProfile(
     }
 
     fun validate() {
-        require(rawPreviewFps in setOf(0, 24, 30, 48, 50, 60)) { "Invalid RAW preview FPS" }
+        require(rawPreviewFps in RAW_FPS) { "Invalid RAW preview FPS" }
         entries.forEach(VendorKeyEntry::validate)
         val names = entries.map { it.identity() }
         require(names.size == names.toSet().size) { "Duplicate vendor key name" }
@@ -282,6 +282,9 @@ data class VendorKeyProfile(
     companion object {
         const val FORMAT_VERSION = 1
         const val MAX_ENTRIES = 32
+
+        /** 0 = normal. 10 and 15: 50 MP modes that run no faster (Xiaomi 15 ultra-wide). */
+        val RAW_FPS = setOf(0, 10, 15, 24, 30, 48, 50, 60)
 
         const val MAX_JSON_CHARS = 262144
 
@@ -316,7 +319,7 @@ data class VendorKeyProfile(
             val mode = storedMode?.takeIf { it in 0..Int.MAX_VALUE.toLong() }
                 ?.toInt()?.takeIf(VendorSessionAttempt::validMode)
             require(!strict || !root.containsKey("op") || mode != null) { "Invalid operating mode" }
-            val fps = (root["rawFps"] as? Long)?.takeIf { it in listOf(0L, 24L, 30L, 48L, 50L, 60L) }?.toInt()
+            val fps = (root["rawFps"] as? Long)?.takeIf { fps -> RAW_FPS.any { it.toLong() == fps } }?.toInt()
             require(!strict || !root.containsKey("rawFps") || fps != null) { "Invalid RAW preview FPS" }
             return VendorKeyProfile(kept.values.toList(), mode ?: 0, fps ?: 0)
         }

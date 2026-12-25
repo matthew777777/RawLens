@@ -1,0 +1,4 @@
+<!-- Material 3 text button: only the touch ripple has a shape. -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="#29DDC08D">
+    <item android:id="@android:id/mask"><shape><solid android:color="#FFFFFFFF" /><corners android:radius="24dp" /></shape></item>
+</ripple>

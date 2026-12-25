@@ -46,8 +46,8 @@ object PackageSpoof {
     fun label(context: Context): String = packageName(context).ifEmpty { "Off" }
 
     /**
-     * JNI hidden-API exemption (hidden_api_jni.cpp): a call through JNI escapes the caller-based
-     * hidden-API check, so VMRuntime.setHiddenApiExemptions(["L"]) opens every hidden member to
+     * JNI hidden-API exemption (hidden_api_jni.cpp): a call from a native thread has no Java caller
+     * for the hidden-API check to refuse, so VMRuntime.setHiddenApiExemptions(["L"]) opens every hidden member to
      * reflection. Needed so the CameraManager(Context) constructor and the OPPO vendor manager
      * are reachable on Android 9+. Best-effort; failure just leaves those hidden.
      */
@@ -60,6 +60,9 @@ object PackageSpoof {
             false
         }
     }
+
+    /** Hidden Android members readable by reflection from here on? */
+    fun unlock(): Boolean = exempted
 
     @JvmStatic private external fun nativeExemptHiddenApi(): Boolean
 
@@ -77,6 +80,7 @@ object PackageSpoof {
             runCatching {
                 cls.getDeclaredMethod("setPackageName").apply { isAccessible = true }.invoke(manager)
             }
+            oplusName = name
             Log.i(TAG, "OplusCameraManager package: $name")
         } catch (_: ClassNotFoundException) {
             // Not an OPPO/OnePlus device.
@@ -110,9 +114,9 @@ object PackageSpoof {
             remoteField.isAccessible = true
             val remote = remoteField.get(service) as? IBinder ?: return
             if (remote is CameraBinder) {
-                remote.target = name; return
+                remote.target = name; hook = remote; return
             }
-            remoteField.set(service, CameraBinder(remote, ownName, name))
+            hook = CameraBinder(remote, ownName, name).also { remoteField.set(service, it) }
             Log.i(TAG, "ICameraService Binder hook installed: $name")
         } catch (failure: Throwable) {
             Log.w(TAG, "ICameraService Binder hook failed", failure)
@@ -151,16 +155,30 @@ object PackageSpoof {
      * spoof unlocks (OnePlus Nord 2 ultra-wide) stays missing until the next reopen re-lists.
      */
     fun primeForDiscovery(context: Context) {
-        val name = packageName(context)
+        // A lens from a lens profile can need a name of its own.
+        val name = packageName(context).ifEmpty { LensRecipe.stored.values.firstNotNullOfOrNull { it.callerPackage }.orEmpty() }
         if (name.isEmpty() || name == context.packageName) return
         exempted
         applyOplus(name)
     }
 
-    /** The manager to open cameras with: spoofed when set and buildable, else [fallback]. */
-    fun cameraManager(context: Context, fallback: CameraManager): CameraManager {
-        val name = packageName(context)
-        if (name.isEmpty() || name == context.packageName) return fallback
+    @Volatile private var hook: CameraBinder? = null
+    @Volatile private var oplusName: String? = null
+    @Volatile private var managerName: String? = null
+
+    /** Did any layer take [name]? When Android blocks them all, cameras still open, but under the app's own name. */
+    fun active(name: String): Boolean = managerName == name || hook?.target == name || oplusName == name
+
+    /** Back to the app's own name: both layers below outlive the manager they were set for. */
+    fun restore(context: Context) {
+        hook?.target = context.packageName
+        managerName = null
+        if (oplusName.let { it != null && it != context.packageName }) applyOplus(context.packageName)
+    }
+
+    /** The manager to open cameras with: spoofed when [name] is set and buildable, else [fallback]. */
+    fun cameraManager(context: Context, fallback: CameraManager, name: String = packageName(context)): CameraManager {
+        if (name.isEmpty() || name == context.packageName) { restore(context); return fallback }
         exempted
         applyOplus(name)
         installBinderHook(context.packageName, name)
@@ -172,9 +190,11 @@ object PackageSpoof {
             val ctor = CameraManager::class.java.getDeclaredConstructor(Context::class.java)
             ctor.isAccessible = true
             (ctor.newInstance(wrapped) as CameraManager).also {
+                managerName = name
                 Log.i(TAG, "Opening cameras as $name")
             }
         } catch (failure: Throwable) {
+            managerName = null
             Log.w(TAG, "Spoofed CameraManager unavailable; opening as ${context.packageName}", failure)
             fallback
         }

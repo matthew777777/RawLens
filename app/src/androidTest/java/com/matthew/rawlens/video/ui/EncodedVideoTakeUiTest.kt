@@ -26,7 +26,7 @@ import org.junit.runner.RunWith
  * `-e banners true` posts a heads-up notification every 8 s of the take (-e dnd true: with
  * Do Not Disturb while recording; grant it first with `cmd notification allow_dnd <pkg>`).
  * `adb shell setprop debug.rawlens.rec_pressure 0` is the take without monitor back-pressure.
- * `-e codec APV [-e demosaic DUALGREEN]` picks the codec; `-e apvPrio high` runs the APV
+ * `-e codec APV [-e demosaic DUALGREEN]` picks the codec, `-e codec HEVC,APV` alternates per take; `-e apvPrio high` runs the APV
  * encoder at high GPU priority for an A/B run.
  * `adb shell setprop debug.rawlens.recprio high|default|low` overrides the recorder's GPU
  * priority for an A/B run (set it to "" afterwards).
@@ -38,6 +38,7 @@ class EncodedVideoTakeUiTest {
         assumeTrue("Pass -e rawlensEncodedUi true", args.getString("rawlensEncodedUi") == "true")
         val takes = args.getString("takes")?.toInt() ?: 2
         val seconds = args.getString("seconds")?.toLong() ?: 10L
+        val codecs = args.getString("codec")?.split(',')
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         context.getSharedPreferences("rawlens_settings", android.content.Context.MODE_PRIVATE).edit()
@@ -49,7 +50,7 @@ class EncodedVideoTakeUiTest {
                 args.getString("fps")?.let { putInt(MainActivity.KEY_ENCODED_VIDEO_FPS, it.toInt()) }
             }
             .apply {
-                args.getString("codec")?.let { putString(MainActivity.KEY_VIDEO_CODEC, it) }
+                codecs?.let { putString(MainActivity.KEY_VIDEO_CODEC, it.first()) }
                 args.getString("demosaic")?.let { putString(MainActivity.KEY_VIDEO_DEMOSAIC, it) }
             }
             .putBoolean(RecordingQuiet.KEY, args.getString("dnd") == "true")
@@ -78,6 +79,10 @@ class EncodedVideoTakeUiTest {
         SystemClock.sleep(3_000)
 
         repeat(takes) { take ->
+            codecs?.let {
+                context.getSharedPreferences("rawlens_settings", android.content.Context.MODE_PRIVATE).edit()
+                    .putString(MainActivity.KEY_VIDEO_CODEC, it[take % it.size]).commit()
+            }
             val rolling = AtomicBoolean(true)
             val worstUiMs = AtomicLong(0)
             val main = Handler(Looper.getMainLooper())

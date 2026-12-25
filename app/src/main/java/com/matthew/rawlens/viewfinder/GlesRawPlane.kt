@@ -39,6 +39,8 @@ internal class GlesRawPlane {
     private var targetHeight = 0
     private var checksLeft = CHECKS
     private var checkIn = 0
+    /** The picture is still compared with the CPU's rows. */
+    val checking get() = checksLeft > 0
 
     /** The texture with [input]'s picture, or 0. [rows]: the same buffer as the CPU sees it. */
     fun draw(buffer: android.hardware.HardwareBuffer, bytes: Long, input: Input, rows: ByteBuffer?): Int {
@@ -79,7 +81,7 @@ internal class GlesRawPlane {
         }
     }
 
-    private fun refuse(why: String): Int {
+    fun refuse(why: String): Int {
         refused = true
         Log.w(TAG, "VF RAW through GLES not possible here ($why)")
         return 0

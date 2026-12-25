@@ -1,3 +1,9 @@
+<!-- Material 3 filled button, also the chosen option in a row of tonal ones. -->
 <ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="#33241B0C">
-    <item android:drawable="@drawable/control_chip_active" />
+    <item>
+        <selector>
+            <item android:state_enabled="false"><shape><solid android:color="#14F7F8F4" /><corners android:radius="24dp" /></shape></item>
+            <item><shape><solid android:color="@color/accent" /><corners android:radius="24dp" /></shape></item>
+        </selector>
+    </item>
 </ripple>

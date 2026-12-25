@@ -43,12 +43,28 @@ class PhoneStressDeviceTest {
 
     private fun wait(limitMs: Long, check: () -> Boolean): Boolean {
         val end = SystemClock.elapsedRealtime() + limitMs
-        while (SystemClock.elapsedRealtime() < end) { if (check()) return true; SystemClock.sleep(50) }
+        while (SystemClock.elapsedRealtime() < end) { follow(); if (check()) return true; SystemClock.sleep(50) }
         return check()
+    }
+
+    /** Android replaces the screen when a system setting changes or WebView updates (Edge 40 Neo): use the new one. */
+    private fun follow() {
+        if (!::activity.isInitialized || !activity.isDestroyed) return
+        var now: MainActivity? = null
+        ins.runOnMainSync {
+            now = androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance()
+                .getActivitiesInStage(androidx.test.runner.lifecycle.Stage.RESUMED).filterIsInstance<MainActivity>().firstOrNull()
+        }
+        now?.let {
+            Log.i(TAG, "SCREEN replaced by Android")
+            activity = it
+            controller = get(it, "controller") as RawCameraController
+        }
     }
 
     private fun step(name: String, limitMs: Long, action: () -> Unit = {}, check: () -> Boolean = ::live) {
         val start = SystemClock.elapsedRealtime()
+        follow()
         val ok = runCatching { action(); wait(limitMs, check) }.getOrElse { Log.w(TAG, name, it); false }
         if (!ok) failed += name
         Log.i(TAG, "STEP $name ${if (ok) "ok" else "FAILED"} ${SystemClock.elapsedRealtime() - start}ms fps=${fps()} " +
@@ -78,12 +94,19 @@ class PhoneStressDeviceTest {
         for (p in listOf("CAMERA", "RECORD_AUDIO"))
             ins.uiAutomation.executeShellCommand("pm grant ${context.packageName} android.permission.$p").close()
         SystemClock.sleep(1000)
-        context.getSharedPreferences("rawlens_settings", Context.MODE_PRIVATE).edit().putBoolean("lens_setup_complete", true).commit()
+        context.getSharedPreferences("rawlens_settings", Context.MODE_PRIVATE).edit().putBoolean("lens_setup_complete", true)
+            .remove(MainActivity.KEY_VF_ENGINE_MODE).commit()   // Auto: a forced engine never falls back
         Log.i(TAG, "PHONE ${android.os.Build.MODEL} api=${android.os.Build.VERSION.SDK_INT} ${android.os.Build.HARDWARE}")
         open()
         // Phones without any RAW camera are not supported; say so instead of failing every step.
         if (!wait(15_000) { controller.switcherCameraIds().isNotEmpty() }) {
             Log.i(TAG, "RESULT no RAW camera on this phone")
+            ins.runOnMainSync { activity.finish() }
+            return false
+        }
+        // Listed no RAW and refused it on every lens: the app has to say so and stay calm.
+        if (wait(20_000) { live() || controller.switcherCameraIds().isEmpty() } && controller.switcherCameraIds().isEmpty()) {
+            Log.i(TAG, "RESULT no lens gives RAW on this phone")
             ins.runOnMainSync { activity.finish() }
             return false
         }
@@ -118,15 +141,105 @@ class PhoneStressDeviceTest {
             Log.i(TAG, "LENSES $lenses")
             val home = get(controller, "selectedCameraId") as String
             for (id in lenses.filter { it != home }.take(4) + home)
-                step("lens $id", 12_000, { controller.selectLens(id); SystemClock.sleep(300) }) { get(controller, "selectedCameraId") == id && live() }
+                // The Note20 Ultra's camera service needs some 10 s to come back after its fourth lens.
+                step("lens $id", 25_000, { controller.selectLens(id); SystemClock.sleep(300) }) {
+                    // A lens without RAW must leave the row, with another lens running.
+                    (get(controller, "selectedCameraId") == id || id !in controller.switcherCameraIds()) && live()
+                }
+            focus()
             for (mode in listOf(CaptureExposureMode.PROGRAM, CaptureExposureMode.ZSL, CaptureExposureMode.NIGHT, CaptureExposureMode.AUTO))
                 step("mode $mode", 12_000, { ins.runOnMainSync { activity.applyCaptureExposureMode(mode) }; SystemClock.sleep(1000) })
             if (lenses.size > 1) step("hasty lens switches", 15_000, {
-                for (id in lenses.take(3) + home) { controller.selectLens(id); SystemClock.sleep(250) }
+                for (id in lenses.filter { it in controller.switcherCameraIds() }.take(3) + home) { controller.selectLens(id); SystemClock.sleep(250) }
             }) { get(controller, "selectedCameraId") == home && live() }
+            packedRaw()
             step("restart", 15_000, { ins.runOnMainSync { activity.finish() }; SystemClock.sleep(1500); open() })
         } finally { end() }
         assertTrue("failed steps: $failed", failed.isEmpty())
+    }
+
+    private fun distance(): Float? = controller.snapshotVideoMeteredFocus()
+
+    /**
+     * Focus on the main lens: continuous focus runs, a tap ends with an answer and then lets go, a photo works while
+     * the tap holds, manual focus moves the lens and automatic focus comes back. The lab is dark and flat, so "not
+     * sharp" is a fair answer to a tap; no answer, a lens that stays put, or a focus that never lets go is not.
+     */
+    private fun focus() {
+        val lens = get(controller, "characteristics") as? android.hardware.camera2.CameraCharacteristics ?: return
+        val nearest = lens.get(android.hardware.camera2.CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+        val modes = lens.get(android.hardware.camera2.CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)?.toList().orEmpty()
+        Log.i(TAG, "FOCUS lens=${get(controller, "selectedCameraId")} nearest=$nearest modes=$modes " +
+            "regions=${lens.get(android.hardware.camera2.CameraCharacteristics.CONTROL_MAX_REGIONS_AF)} now=${distance()}")
+        if (nearest <= 0f || modes.none { it != 0 }) { Log.i(TAG, "FOCUS fixed lens, nothing to test"); return }
+        val af = get(controller, "touchFocus") as PhotoAutoFocus
+        val size = get(controller, "viewfinder") as View
+        val taps = (lens.get(android.hardware.camera2.CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) > 0
+        if (taps) for ((name, x, y) in listOf(Triple("centre", 0.5f, 0.5f), Triple("side", 0.25f, 0.3f))) {
+            step("focus tap $name", 12_000, {
+                controller.setFocusAndMeteringPoint(size.width * x, size.height * y)
+                // Not the answer of the tap before.
+                wait(2_000) { af.active && !af.completed }
+            }) { af.active && af.completed }
+            Log.i(TAG, "FOCUS tap $name sharp=${get(af, "focusLocked")} at=${distance()}")
+        }
+        val before = files()
+        step("focus photo while held", 25_000, {
+            wait(5_000) { activity.findViewById<View>(R.id.shutter).isEnabled }
+            ins.runOnMainSync { controller.capture() }
+        }) { files() > before && saved() }
+        step("focus lets go", 16_000) { !af.active && live() }
+        if (0 in modes) for ((name, target) in listOf("near" to nearest * 0.8f, "far" to nearest * 0.1f)) {
+            step("focus manual $name", 5_000, {
+                controller.setManualControl(ManualControl.FOCUS_DISTANCE,
+                    (target * 1000f).toLong())
+                SystemClock.sleep(400)
+            }) { reported()?.let { kotlin.math.abs(it - target) <= nearest * 0.15f } == true }
+            Log.i(TAG, "FOCUS manual $name asked=$target reported=${reported()}")
+        }
+        step("focus automatic again", 8_000, {
+            controller.setManualControl(ManualControl.FOCUS_DISTANCE, null)
+            SystemClock.sleep(500)
+        }) { result(android.hardware.camera2.CaptureResult.CONTROL_AF_MODE).let { it != null && it != 0 } && live() }
+        Log.i(TAG, "FOCUS automatic state=${result(android.hardware.camera2.CaptureResult.CONTROL_AF_STATE)} at=${reported()}")
+    }
+
+    /** From the camera's newest result, not from what the app asked for. */
+    private fun <T> result(key: android.hardware.camera2.CaptureResult.Key<T>): T? = runCatching {
+        @Suppress("UNCHECKED_CAST")
+        controller.javaClass.getDeclaredMethod("latestSensorValue", android.hardware.camera2.CaptureResult.Key::class.java)
+            .apply { isAccessible = true }.invoke(controller, key) as T?
+    }.getOrNull()
+
+    private fun reported(): Float? = result(android.hardware.camera2.CaptureResult.LENS_FOCUS_DISTANCE)
+
+    /** Where the open lens lists RAW10: picture, pace and photo with it, next to the unpacked times above. */
+    private fun packedRaw() {
+        val lens = get(controller, "characteristics") as? android.hardware.camera2.CameraCharacteristics ?: return
+        val map = lens.get(android.hardware.camera2.CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return
+        val sizes = map.getOutputSizes(android.graphics.ImageFormat.RAW10).orEmpty()
+        Log.i(TAG, "PACKED raw10=${sizes.joinToString()} white=${lens.get(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL)}")
+        val key = controller.activeSettingsKey()
+        if (sizes.isEmpty() || key == null) return
+        val store = RawFormatPreferenceStore(context)
+        val before = store.get(key)
+        fun reopen() { ins.runOnMainSync { activity.finish() }; SystemClock.sleep(1500); open() }
+        try {
+            step("RAW10 start", 15_000, { store.set(key, "RAW10"); reopen() })
+            Log.i(TAG, "PACKED streams format=${get(controller, "lastSessionRawFormat")} (RAW10 is 37) stored=${store.get(key)}")
+            SystemClock.sleep(2000)
+            val count = files()
+            step("RAW10 photo", 25_000, {
+                wait(5_000) { activity.findViewById<View>(R.id.shutter).isEnabled }
+                ins.runOnMainSync { controller.capture() }
+            }) { files() > count && saved() }
+            SystemClock.sleep(3000)   // The first pictures are still compared or copied.
+            step("RAW10 viewfinder", 8_000)
+            get(controller, "rawViewfinder")?.let { vf ->
+                Log.i(TAG, "PACKED copies=${get(vf, "raw10Copies")} file=${get(vf, "raw10File")} checksLeft=${get(vf, "raw10ChecksLeft")} " +
+                    "gles=${get(get(vf, "glesPlane")!!, "draws")}")
+            }
+        } finally { store.set(key, before) }
     }
 
     private fun shutter() = ins.runOnMainSync { activity.findViewById<View>(R.id.shutter).performClick() }
@@ -153,6 +266,24 @@ class PhoneStressDeviceTest {
         }
         false
     } ?: false
+
+    /** Zero-copy routes made to draw black, as a bad driver would: the app must notice and end on a route that works. */
+    @Test fun blackPictureIsReplaced() {
+        OnePassCheck.judgeAnything = true   // the lab is dark
+        VfScreenCheck.breakRoutes = setOf("vulkan-raw10", "vulkan-image", "vulkan-zero", "vulkan-bridge", "vulkan-plane", "vulkan-copy", "gles-plane", "one-pass buffer", "egl")
+        try {
+            assumeTrue("no RAW camera", begin())
+            step("black routes given up", 25_000) {
+                val vf = get(controller, "rawViewfinder")!!
+                get(vf, "gpuDisabledForSession") == true && live()
+            }
+        } finally {
+            VfScreenCheck.breakRoutes = emptySet()
+            OnePassCheck.judgeAnything = false
+            if (::activity.isInitialized) end()
+        }
+        assertTrue("failed steps: $failed", failed.isEmpty())
+    }
 
     @Test fun mergesAndVideo() {
         assumeTrue("no RAW camera", begin())

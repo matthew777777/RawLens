@@ -82,7 +82,31 @@ internal object RootSensorScan {
                      /** Asked while vivo's own-camera permission is held, see [VivoCameraGate]. */
                      val vivoGate: Boolean = false,
                      /** RAW size to ask for when it is not the mode's own: the rows the mode does not fill stay empty. */
-                     val size: MtkImgsensorElf.Size? = null)
+                     val size: MtkImgsensorElf.Size? = null,
+                     /** Opened under this app's name, see [PackageSpoof]. */
+                     val callerPackage: String? = null,
+                     /** The preview beside a photo is a real 4:3 one for the screen, not a small readable one. */
+                     val screen: Boolean = false,
+                     /** A JPEG of the same size is configured too, as the phone's own camera app does. Nothing is taken with it. */
+                     val jpeg: Boolean = false,
+                     /** The outputs carry Samsung's own preview / picture marks, see [SamsungOutput]. */
+                     val marks: Boolean = false,
+                     /** The preview's requests carry the keys too, not only the session and the photo. */
+                     val previewKeys: Boolean = false,
+                     /** The configured JPEG is taken together with the RAW. */
+                     val jpegShot: Boolean = false,
+                     /** Seconds to wait for the photo, 0 = as usual. */
+                     val patience: Int = 0,
+                     /** More outputs, as Samsung's camera has in its 64 MP mode: 1 = a readable preview, 2 = also a thumbnail, 3 = also a full-size JPEG and YUV. */
+                     val company: Int = 0,
+                     /** With [beside]: the camera's normal RAW runs beside the photo, not a small preview (rawr on a Xiaomi 15). */
+                     val rawBeside: Boolean = false,
+                     /** With [live]: the running stream fills a small preview too (Unspektrawesome on a Xiaomi 15). */
+                     val shared: Boolean = false,
+                     /** Sent without the maker's own app name, which every other Xiaomi route carries. */
+                     val nameless: Boolean = false,
+                     /** Frame rate asked for from the start, 0 = the phone's own: some full-size modes run at 10. */
+                     val slowFps: Int = 0)
     /**
      * [source] = MTK driver name or "HAL id N" (Qualcomm); [index] = force-mode value.
      * [noRoot] / [root] = switches found on this phone that may reach the mode; empty = none known.
@@ -112,15 +136,43 @@ internal object RootSensorScan {
     private val VIVO_FULL_MODES = listOf(0, 1, 4, 13)
     private val XIAOMI_FULL_MODES = listOf(0, 1, 2, 11)
     /** Full RAW sizes of phones we have profiles or logs for. */
-    private val FULL_SIZES = listOf(8192 to 6144, 8160 to 6144, 8160 to 6128, 8160 to 6120, 8000 to 6000, 6528 to 4896, 12000 to 9000,
+    private val FULL_SIZES = listOf(8192 to 6144, 8160 to 6144, 8160 to 6128, 8160 to 6120, 8000 to 6000, 6528 to 4896, 6560 to 4928, 12000 to 9000,
+        // 64 MP sensors, 16 MP when binned (Galaxy S20 / S21 class, Redmi K30 Pro, POCO F4). No RAW of this size was seen from a phone without root yet.
+        9248 to 6936, 9248 to 6944, 9216 to 6912,
         16384 to 12288, 16320 to 12288, 16320 to 12256).map { MtkImgsensorElf.Size(it.first, it.second) }
+    internal val MTK_FULL_MODES = 1..15
+    /** 3 first: the full-cell one on lapis, see [mtkFullRoutes]. */
+    private val MTK_FULL_SCENARIOS = listOf(3, 2, 1, 4, 5)
     private const val XIAOMI_FULL_USE_CASE = 0x80103L
+    private const val XIAOMI_BESIDE_SESSION = 0x80F3
     /** 37379: the main camera's DCG modes of a Xiaomi 15 give frames only in this session type; without it they crash. */
     private const val XIAOMI_DCG_SESSION = 0x9203
+    /** 32817: Xiaomi's other mode behind the same HDR/DCG check (CamX opcode table), tried when 0x9203 gives nothing. */
+    private const val XIAOMI_DCG_SESSION_ALT = 0x8031
+    internal val XIAOMI_DCG_SESSIONS = setOf(XIAOMI_DCG_SESSION, XIAOMI_DCG_SESSION_ALT)
     private const val SAMSUNG_FULL_USE_CASE = 0x20000L
+    /** Probably the shooting modes Samsung's camera knows: a list of camera 50 on the Galaxy S21+. 39, which gives 50 MP on newer ones, is missing. */
+    private val SAMSUNG_MODES = listOf(0, 1, 6, 18, 7, 8, 11, 27, 30, 202, 21, 33, 46, 23, 22, 41, 17, 42, 72, 71, 101, 47, 24, 63, 61, 49, 60)
     const val CROPPED_RAW_USE_CASE = 6L
     private const val SAMSUNG_SHOOTING = "samsung.android.control.shootingMode"
     private const val SAMSUNG_ADAPTIVE = "samsung.android.control.adaptivePixelMode"
+    private const val XIAOMI_SUPER_REMOSAIC = "com.xiaomi.control.qcfa.isSuperRemosaic"
+    private const val MOTO_QUAD = "com.lenovo.moto.quadra_cfa"
+    private const val HUAWEI = "com.huawei.capture.metadata"
+    private val FULL_KEY = Regex("remosaic|quad_?cfa|quadra|qcfa|full_?(size|res)|high_?(res|pixel)|ultra_?(high|res)|super_?hd|raw_?mode|save_?raw|pro_?raw|ideal_?raw", RegexOption.IGNORE_CASE)
+    private val FACT_KEY = Regex("support|avail|detect|status|state|result|info|list|table|sizes?$|dimension|range|type|threshold|index|config|factor|capab|" +
+        "region|crop|disable|bypass|skip|preview|is_?qcfa|bokeh|isz|quadrawremosaic|video|time|optimi", RegexOption.IGNORE_CASE)
+    private val ZOOM_KEY = Regex("in_?sensor_?(zoom|crop)|isz(?!oom)", RegexOption.IGNORE_CASE)
+    /** First match wins. */
+    private val FEATURE_KEYS = listOf("ISZ 2x" to ZOOM_KEY,
+        "DCG" to Regex("dcg|dual_?(conversion_?)?gain|conversion_?gain", RegexOption.IGNORE_CASE), "LOFIC" to Regex("lofic", RegexOption.IGNORE_CASE),
+        "HDR" to Regex("hdr|stagger|exposure_?(num|count)|num(ber)?_?(of)?_?exp", RegexOption.IGNORE_CASE),
+        "low noise" to Regex("ln2|low_?noise", RegexOption.IGNORE_CASE), "RAW bits" to Regex("bit_?depth|raw_?(bits?|bpp)$|raw\\.bpp$", RegexOption.IGNORE_CASE),
+        "mode" to Regex("sensor_?mode|sensor_?scenario|seamless_?mode", RegexOption.IGNORE_CASE))
+    /** Finished pictures, screens, video and notes about a scene, not the sensor; factory tests; and one key that takes a block of 260 bytes. */
+    private val NO_FEATURE = Regex("hdr_?10|hlg|dolby|ultra_?hdr|jpeg|display|ratio|curve|tone|lux|stats|asd|score|trigger|zsl|checker|debug|dump|(?<!con)version|cache|mask|" +
+        "metadata|motion|movie|auto_?hdr|hdr\\.auto|sport|offline|label|request|frame|flow|group|content|cap\\.|switched|modes$|map$|brightness|face|torch|scene|_ev_|sof$|" +
+        "ready|slow|speed|stream|traversal|modefs|data$|isp_?gain|shift$|splits$|sessionParameters\\.ForceSensorMode", RegexOption.IGNORE_CASE)
     private const val MOTO_CROP = "com.lenovo.moto.in_sensor_crop.enable"
     private const val QCOM_DCG_STATS = "com.qti.stats_control.DCGMode"
     private val VIVO_HIGH_RES = listOf("vivo.control.ai_highresolution", "vivo.control.ultra_highresolution", "vivo.control.is_ProRaw_on",
@@ -138,7 +190,7 @@ internal object RootSensorScan {
 
     /** Every tag [noRootRoutes] looks for: Camera2 lists only advertised tags, so a scan without root asks for these by name. */
     val ROUTE_TAGS = listOf("$MTK_SEAMLESS.forceSensorMode", "$MTK_CAPTURE.seamless.remosaicenable", "$MTK_CAPTURE.inSensorZoom.mode", TRANSSION_MODE,
-        "com.mediatek.control.capture.remosaicenable",
+        "com.mediatek.control.capture.remosaicenable", "$MTK_CAPTURE.processRaw.enable",
         "$QCOM_CURRENT_MODE.current_mode", "$QCOM_SESSION.EnableIdealRAW", "$QCOM_SESSION.EnableHDRDCGMode", "$QCOM_SESSION.numHDRexposure",
         "$QCOM_SESSION.EnableInsensorZoom", QCOM_ISZ_STATE, "com.xiaomi.sessionparams.enableLofic", "xiaomi.app.module",
         "vcf.parameter.seamlessMode", "vivo.control.enableln2", "$MTK_SEAMLESS.sensorScenario", "$MTK_SEAMLESS.configSensorScenarios",
@@ -148,6 +200,8 @@ internal object RootSensorScan {
         "xiaomi.streaming.sensormode", "xiaomi.remosaic.enabled", "xiaomi.quadcfa.enabled", "vivo.control.forceSensorMode",
         "samsung.android.sensor.pixelMode", "samsung.android.sensor.streamType",
         SAMSUNG_SHOOTING, SAMSUNG_ADAPTIVE, MOTO_CROP, QCOM_DCG_STATS,
+        XIAOMI_SUPER_REMOSAIC, "$MOTO_QUAD.do_remosaic", "com.lenovo.moto.control.session_mode", "com.lenovo.moto.clientapp.is_motcamera2",
+        "$HUAWEI.professionalMode", "$HUAWEI.hwCamera2Flag", "$HUAWEI.cameraSaveRawMode",
         OPLUS_MODE, "com.oplus.is.sdk.camera.package", "com.oplus.is.from.extension",
         "com.xiaomi.sessionparams.clientName") + VIVO_HIGH_RES
 
@@ -350,7 +404,9 @@ internal object RootSensorScan {
                 }
                 if (twin != null && r.isEmpty()) r += "same size and speed as mode ${twin.index}: maybe DCG, DSG, zoom crop or low noise"
                 if (r.isEmpty()) return@mapNotNull null
-                val full = m.size.width.toLong() * m.size.height == largest && largest > 20_000_000L
+                val pixels = m.size.width.toLong() * m.size.height
+                // A 200 MP sensor also has a real 50 MP mode, the one RawLens uses on a Galaxy S24 Ultra: it needs the photo routes too.
+                val full = largest > 20_000_000L && pixels == largest || largest > 100_000_000L && pixels * 4 == largest
                 Candidate("HAL id ${d.id}", m.index, "${m.size}@${m.fps}", r.joinToString(", "),
                     noRootRoutes(i, m.index, m.size, o, d.vendorRawSizes[m.size], full, mtk = false,
                         dcg = if (s != null) s.bits >= 12 || s.exposures > 1 else twin != null,
@@ -366,7 +422,10 @@ internal object RootSensorScan {
         }
         // Phones whose mode tables cannot be read: MediaTek without root, Exynos, Tensor.
         val known = (mtk + qcom).flatMap { it.cameraIds }.toSet()
-        return mtk + qcom + i.dump?.devices.orEmpty().filter { it.id !in known && it.sensorModes.isEmpty() }.flatMap { d ->
+        // A size of the maximum-resolution map counts as offered in the mode table, so no mode asks for it (Sharp SH-51D, 7936x5952).
+        val maxRes = i.dump?.devices.orEmpty().filter { it.sensorModes.isNotEmpty() && it.maxResRawSizes.isNotEmpty() }.flatMap { d ->
+            sizeCandidates(i, d).filter { c -> c.size in d.maxResRawSizes } }
+        return mtk + qcom + maxRes + i.dump?.devices.orEmpty().filter { it.id !in known && it.sensorModes.isEmpty() }.flatMap { d ->
             sizeCandidates(i, d).ifEmpty { guessedSizes(i, d) }
         }
     }
@@ -377,9 +436,11 @@ internal object RootSensorScan {
         if (i.drivers.isNotEmpty()) return emptyList()
         fun fits(full: Int, part: Int, k: Int) = kotlin.math.abs(full - part * k) <= full / 100
         return listOf(2, 3, 4).flatMap { k ->
-            FULL_SIZES.filter { fits(it.width, normal.width, k) && fits(it.height, normal.height, k) }.map { size ->
+            FULL_SIZES.filter { fits(it.width, normal.width, k) && fits(it.height, normal.height, k) }
+                // The exact multiple first: a camera opened under another app's name gets only a few tries.
+                .sortedBy { kotlin.math.abs(it.width - normal.width * k) + kotlin.math.abs(it.height - normal.height * k) }.map { size ->
                 Candidate("HAL id ${d.id}", NO_MODE, "$size", "size guessed: ${k}x the normal one",
-                    noRootRoutes(i, null, size, Offer.NONE, null, full = true, mtk = mediatek(i)), emptyList(), listOf(d.id), size,
+                    noRootRoutes(i, null, size, Offer.NONE, null, full = true, mtk = mediatek(i)) + mtkFullRoutes(i, d), emptyList(), listOf(d.id), size,
                     sizeOffered = false, group = "full${k}x")
             }
         }
@@ -398,7 +459,9 @@ internal object RootSensorScan {
             val size = d.rawSizes.maxByOrNull { it.width.toLong() * it.height } ?: return@flatMap emptyList()
             BLIND_MODES.mapNotNull { n ->
                 // The second route is Xiaomi's DCG form of the same number; it is skipped when the plain one works.
-                val routes = noRootRoutes(i, n, size, Offer.PUBLIC, null, full = false, mtk = mtk, dcg = true).filter { it.probe && !it.video }.take(2)
+                val routes = noRootRoutes(i, n, size, Offer.PUBLIC, null, full = false, mtk = mtk, dcg = true).filter { it.probe && !it.video }
+                    // A Xiaomi with HDR keys too (15 Ultra) has another form in between; its DCG session must not drop out.
+                    .let { all -> (all.take(2) + all.filter { it.operatingMode == XIAOMI_DCG_SESSION }.take(1)).distinct() }
                 if (routes.isEmpty()) return@mapNotNull null
                 Candidate("HAL id ${d.id}", n, "number tried blindly", BLIND_WHY, routes, emptyList(), listOf(d.id), size)
             }
@@ -470,8 +533,106 @@ internal object RootSensorScan {
 
         // No vendor key at all: some HALs switch the sensor on an ordinary zoom, and Android 14 has an official way.
         add("ISZ 2x", Route("plain zoom 2x", zoom = 2f), Route("Android CROPPED_RAW stream, zoom 2x", zoom = 2f, useCase = CROPPED_RAW_USE_CASE))
+        // The camera names no DCG or scenario numbers of its own: the lowest ones, for lack of better.
+        if (has(dcg) && option(CameraDumpParser.QCOM_DCG_MODES).isEmpty()) for (n in 1..2)
+            add("DCG", Route("EnableHDRDCGMode $n (value guessed)", ints(dcg, n)))
+        for (k in namedFeatures(tags)) add(k.feature, Route("${k.name} ${k.value} (found by its name)" + if (k.zoom > 0f) ", zoom 2x" else "", ints(k.name, k.value), zoom = k.zoom))
         out
     }
+
+    /**
+     * MediaTek: the full size and the sensor mode asked for together. A Unihertz Titan 2 (2026-12-25) took 8192x6144 but filled only a
+     * corner, and its mode numbers had been tried at the normal size only. On the Redmi lapis, same MT6878 chip, a mode changed once the
+     * session named a scenario and the full cell, and each photo the scenario again; that phone needed root on top. The scenario is
+     * MediaTek's own number (3 = full cell on lapis), not the sensor driver's. Lists start with the sensor number.
+     */
+    private fun mtkFullRoutes(i: Inputs, d: CameraDumpParser.Device): List<Route> {
+        val tags = i.dump?.vendorTags.orEmpty()
+        if (!mediatek(i)) return emptyList()
+        val sensor = d.id.toIntOrNull()?.takeIf { it < 10 } ?: 0
+        fun keys(name: String, value: String, vararg scopes: VendorKeyScope) =
+            if (name in tags) scopes.map { VendorKeyEntry(name, VendorKeyType.INT_ARRAY, it, value) } else emptyList()
+        val session = VendorKeyScope.SESSION; val request = VendorKeyScope.REQUEST
+        val remosaic = keys("$MTK_CAPTURE.remosaicenable", "1", request)
+        val cell = keys("$MTK_SEAMLESS.configCellFullSensorIds", "$sensor", session, request)
+        val plain = keys("$MTK_CAPTURE.processRaw.enable", "0", request)
+        return buildList {
+            if (remosaic.isNotEmpty()) add(Route("photo: remosaicenable [1] + full-size JPEG taken with it", remosaic,
+                beside = true, jpeg = true, jpegShot = true))
+            if (cell.isNotEmpty()) {
+                add(Route("configCellFullSensorIds [$sensor] + remosaicenable [1]", cell + remosaic))
+                add(Route("photo: configCellFullSensorIds [$sensor] + remosaicenable [1]", cell + remosaic, beside = true))
+            }
+            if ("$MTK_SEAMLESS.forceSensorMode" in tags) for (n in MTK_FULL_MODES)
+                add(Route("full size + forceSensorMode [$sensor,$n]" + (if (cell.isNotEmpty()) " + full cell" else "") + " + remosaicenable [1]",
+                    keys("$MTK_SEAMLESS.forceSensorMode", "$sensor,$n", session, request) + cell + remosaic))
+            // Last: a scenario the phone does not know can stop its camera service.
+            if ("$MTK_SEAMLESS.configSensorScenarios" in tags && "$MTK_SEAMLESS.sensorScenario" in tags) for (s in MTK_FULL_SCENARIOS) {
+                val scenario = keys("$MTK_SEAMLESS.configSensorScenarios", "$sensor,1,$s", session, request) +
+                    keys("$MTK_SEAMLESS.sensorScenario", "$sensor,$s", request) + cell
+                add(Route("scenario $s for session and photo + full cell + remosaicenable [1]", scenario + remosaic))
+                if (plain.isNotEmpty()) add(Route("scenario $s for session and photo + full cell + processRaw [0]", scenario + plain))
+            }
+        }
+    }
+
+    /**
+     * Full-size keys of the makers that public projects name (2026-12-25), then every key of this phone whose name says the same:
+     * nobody knows them all, but each phone lists its own. Sources: README of the probe.
+     */
+    private fun makerRoutes(tags: Set<String>, size: MtkImgsensorElf.Size): List<Route> {
+        // INT also fills a byte tag, see the OPLUS keys.
+        fun key(name: String, value: Int, scope: VendorKeyScope) = VendorKeyEntry(name, VendorKeyType.INT, scope, "$value").takeIf { name in tags }
+        fun request(name: String, value: Int) = listOfNotNull(key(name, value, VendorKeyScope.REQUEST))
+        fun both(name: String, value: Int) = listOfNotNull(key(name, value, VendorKeyScope.SESSION)) + request(name, value)
+        return buildList {
+            val remosaic = request("xiaomi.remosaic.enabled", 1)
+            if (remosaic.isNotEmpty()) {
+                add(Route("photo: session type 0x900e + use case 0x80103 + remosaic (Xiaomi manual RAW)", remosaic,
+                    operatingMode = 0x900E, useCase = XIAOMI_FULL_USE_CASE, beside = true))
+                add(Route("photo: RAW10 + session type 0x9007 + use case 0x80103 + remosaic (Xiaomi manual full size)", remosaic,
+                    operatingMode = 0x9007, useCase = XIAOMI_FULL_USE_CASE, beside = true, raw10 = true))
+                if (size.width > 12000) for (type in listOf(0x9004, 0x9007)) add(Route(
+                    "photo: RAW10 + session type 0x%x + use case 0x80106 + remosaic (Xiaomi 200 MP)".format(type),
+                    remosaic + both(XIAOMI_SUPER_REMOSAIC, 1), operatingMode = type, useCase = 0x80106L, beside = true, raw10 = true))
+            }
+            val moto = request("$MOTO_QUAD.do_remosaic", 1)
+            if (moto.isNotEmpty()) {
+                val app = both("com.lenovo.moto.clientapp.is_motcamera2", 1)
+                val session = both("com.lenovo.moto.control.session_mode", 2)
+                if (session.isNotEmpty()) add(Route("photo: Motorola do_remosaic 1 + session_mode 2", moto + app + session, beside = true))
+                add(Route("photo: Motorola do_remosaic 1", moto + app, beside = true))
+            }
+            // A Mate 50 has the last two only.
+            val huawei = listOf("professionalMode", "cameraSaveRawMode").filter { "$HUAWEI.$it" in tags }
+            if (huawei.isNotEmpty()) add(Route("photo: Huawei ${huawei.joinToString(" + ")} 1", (huawei + "hwCamera2Flag").flatMap { both("$HUAWEI.$it", 1) }, beside = true))
+            unknownFullKeys(tags).forEach { add(Route("photo: $it 1 (found by its name)", both(it, 1), beside = true)) }
+        }
+    }
+
+    internal data class NamedFeature(val feature: String, val name: String, val value: Int, val zoom: Float = 0f)
+
+    /**
+     * Pure: DCG, LOFIC, HDR, low noise, bit depth, sensor zoom and mode number keys of any maker, by their name alone. The size stays
+     * the normal one, so the picture has to prove them. Every key gets its first value before any gets a second; each takes seconds.
+     */
+    internal fun namedFeatures(tags: Set<String>): List<NamedFeature> = tags.filter { it !in ROUTE_TAGS }.sorted().flatMap { name ->
+        val end = name.split('.').takeLast(2).joinToString(".")
+        val kind = FEATURE_KEYS.firstOrNull { it.second.containsMatchIn(end) }?.first
+        when {
+            kind == null || FACT_KEY.containsMatchIn(end.replace(ZOOM_KEY, "zoom")) || NO_FEATURE.containsMatchIn(name) -> emptyList()
+            kind == "ISZ 2x" -> listOf(NamedFeature(kind, name, 1, 2f))
+            kind == "mode" -> (1..3).map { NamedFeature("mode $it", name, it) }
+            kind == "RAW bits" -> listOf(14, 12).map { NamedFeature("$it-bit", name, it) }
+            // A name ending in mode takes a number, anything else is on or off.
+            else -> (if (name.endsWith("mode", ignoreCase = true)) 1..2 else 1..1).map { NamedFeature(kind, name, it) }
+        }.mapIndexed { n, f -> n to f }
+    }.sortedBy { it.first }.map { it.second }.take(16)
+
+    /** Pure: switches for the full size by their name alone, without the ones other routes use and without mere facts about the camera. */
+    internal fun unknownFullKeys(tags: Set<String>): List<String> = tags.filter { name ->
+        val end = name.split('.').takeLast(2).joinToString(".")
+        name !in ROUTE_TAGS && FULL_KEY.containsMatchIn(end) && !FACT_KEY.containsMatchIn(end) }.sorted().take(12)
 
     /** Older MediaTek phones (Helio G99) have the remosaic keys but no forceSensorMode. */
     private fun mediatek(i: Inputs) = i.dump?.vendorTags.orEmpty().any { it.startsWith("com.mediatek.") }
@@ -485,12 +646,25 @@ internal object RootSensorScan {
             val pixels = size.width.toLong() * size.height
             val vendorKey = d.vendorRawSizes[size]
             val maxRes = size in d.maxResRawSizes
+            val pixelMode = VendorKeyEntry("android.sensor.pixelMode", VendorKeyType.INT, VendorKeyScope.REQUEST, "1")
+            val tags = i.dump?.vendorTags.orEmpty()
+            // Android's way alone filled a quarter of the buffer on a Sharp SH-51D: the sensor stayed in its normal mode.
+            val sensorMode = d.sensorModes.firstOrNull { it.size == size }?.index
+            val pushed = if (!maxRes) emptyList() else buildList {
+                if ("$QCOM_SESSION.EnableIdealRAW" in tags) add(Route("session type 32777 + EnableIdealRAW + android.sensor.pixelMode 1", listOf(pixelMode,
+                    VendorKeyEntry("$QCOM_SESSION.EnableIdealRAW", VendorKeyType.BYTE, VendorKeyScope.REQUEST, "1")), operatingMode = 32777, maxRes = true))
+                if (sensorMode != null && "$QCOM_CURRENT_MODE.current_mode" in tags) add(Route("current_mode [$sensorMode] + android.sensor.pixelMode 1",
+                    listOf(VendorKeyScope.SESSION, VendorKeyScope.REQUEST).map { VendorKeyEntry("$QCOM_CURRENT_MODE.current_mode", VendorKeyType.INT, it, "$sensorMode") } + pixelMode, maxRes = true))
+                if (sensorMode != null && sensorMode < 15) add(Route("session type 0x%x beside a video stream + android.sensor.pixelMode 1".format((sensorMode + 1) shl 16),
+                    listOf(pixelMode), operatingMode = (sensorMode + 1) shl 16, video = true, maxRes = true))
+            }
             Candidate("HAL id ${d.id}", NO_MODE, "$size",
                 if (maxRes) "size only in the maximum-resolution map" else "size only in vendor key ${vendorKey?.substringAfterLast('.')}",
                 (if (maxRes) listOf(Route("RAW $size + android.sensor.pixelMode 1 (maximum resolution)",
-                    listOf(VendorKeyEntry("android.sensor.pixelMode", VendorKeyType.INT, VendorKeyScope.REQUEST, "1")), maxRes = true)) else emptyList()) +
+                    listOf(pixelMode), maxRes = true)) else emptyList()) + pushed +
                     noRootRoutes(i, null, size, if (vendorKey != null) Offer.VENDOR else null, vendorKey,
-                        pixels == largest && largest > 20_000_000L, mtk = mediatek(i)),
+                        pixels == largest && largest > 20_000_000L, mtk = mediatek(i)) +
+                    (if (pixels == largest && largest > 20_000_000L) mtkFullRoutes(i, d) else emptyList()),
                 emptyList(), listOf(d.id), size, 0, sizeOffered = false)
         }
     }
@@ -504,6 +678,8 @@ internal object RootSensorScan {
                              /** Session types this mode ran in before, see [seenSessions]. */ seen: List<Int> = emptyList(),
                              normal: MtkImgsensorElf.Size? = null): List<Route> {
         val t = i.dump?.vendorTags.orEmpty()
+        /** Found by [NativeTags]: the key is a number, not a name. */
+        val samsungList = vendorKey != null && '.' !in vendorKey
         fun has(tag: String) = tag in t
         fun key(name: String, type: VendorKeyType, value: String, scope: VendorKeyScope = VendorKeyScope.REQUEST) =
             VendorKeyEntry(name, type, scope, value)
@@ -547,8 +723,10 @@ internal object RootSensorScan {
                 if (dcg && mode.isNotEmpty() && has("$hdr.HDRFeatureMode") && has("$hdr.NumberOfExpFrames"))
                     add(Route("request HDRFeatureMode 1 + NumberOfExpFrames 2 + current_mode [$n] (Xiaomi 15 Ultra DCG)",
                         listOf(key("$hdr.HDRFeatureMode", VendorKeyType.INT, "1"), key("$hdr.NumberOfExpFrames", VendorKeyType.INT, "2")) + mode))
-                if (dcg && mode.isNotEmpty() && XIAOMI_DCG_SESSION !in seen && t.any { it.startsWith("xiaomi.") || it.startsWith("com.xiaomi.") })
-                    inSession(XIAOMI_DCG_SESSION, "Xiaomi 15 DCG")
+                if (dcg && mode.isNotEmpty() && t.any { it.startsWith("xiaomi.") || it.startsWith("com.xiaomi.") }) {
+                    if (XIAOMI_DCG_SESSION !in seen) inSession(XIAOMI_DCG_SESSION, "Xiaomi 15 DCG")
+                    if (XIAOMI_DCG_SESSION_ALT !in seen) inSession(XIAOMI_DCG_SESSION_ALT, "Xiaomi DCG alternate")
+                }
                 if (full && has("$ideal.EnableIdealRAW")) add(Route(
                     "session type 32777 + sessionParameters EnableIdealRAW/EnableXCFAOptimization 1, RawCbSourceType 1 (OnePlus Quad Res)",
                     listOf(key("$ideal.EnableIdealRAW", VendorKeyType.BYTE, "1"), key("$ideal.EnableXCFAOptimization", VendorKeyType.BYTE, "1"),
@@ -566,8 +744,24 @@ internal object RootSensorScan {
             if (full && has("xiaomi.remosaic.enabled")) add(Route(
                 "live: session type 0x9007 + use case 0x10004 + xiaomi.remosaic.enabled 1 (Xiaomi 14 Ultra 5x)",
                 both("xiaomi.remosaic.enabled", VendorKeyType.BYTE, "1"), operatingMode = 0x9007, useCase = 0x10004L, live = true))
+            // One session for the normal RAW with working focus and the full-size photo (rawr X14U on 0.5x, 1x and 3.2x).
+            if (full && has("xiaomi.remosaic.enabled")) add(Route(
+                "photo: session type 0x80f3 beside the normal RAW + remosaic (rawr X14U)",
+                listOf(key("xiaomi.remosaic.enabled", VendorKeyType.BYTE, "1")), operatingMode = XIAOMI_BESIDE_SESSION, beside = true, rawBeside = true, nameless = true))
             // rawr's Xiaomi photo lenses: the maker's stream use case, and mode + remosaic on the photo alone.
             val xiaomi = t.any { it.startsWith("xiaomi.") || it.startsWith("com.xiaomi.") }
+            // The 14 Ultra's sensor files list full-size modes without the sensor's own remosaic beside mode 0. Asked for outside
+            // these two sessions they stopped the camera service each time.
+            if (full && xiaomi && n != null && n > 0 && has("xiaomi.remosaic.enabled") && has("$QCOM_CURRENT_MODE.current_mode")) {
+                add(Route("live: session type 0x9007 + use case 0x10004 + current_mode [$n], remosaic off (raw pixels)",
+                    both("$QCOM_CURRENT_MODE.current_mode", VendorKeyType.INT, "$n") + both("xiaomi.remosaic.enabled", VendorKeyType.BYTE, "0"),
+                    operatingMode = 0x9007, useCase = 0x10004L, live = true))
+                add(Route("photo: session type 0x80f3 beside the normal RAW + current_mode [$n] (raw pixels)",
+                    listOf(key("$QCOM_CURRENT_MODE.current_mode", VendorKeyType.INT, "$n")), operatingMode = XIAOMI_BESIDE_SESSION, beside = true, rawBeside = true))
+                // A 14 Ultra tester saw a zoomed but broken picture on the 3.2x in Rawr, whose sensor file has no zoom mode.
+                if (normal != null && normal.width < size.width) add(Route("current_mode [$n] in the normal size RAW $normal (zoomed picture?)",
+                    both("$QCOM_CURRENT_MODE.current_mode", VendorKeyType.INT, "$n"), size = normal))
+            }
             if (full && xiaomi && has("$QCOM_CURRENT_MODE.current_mode")) for (m in n?.let(::listOf) ?: XIAOMI_FULL_MODES) {
                 val mode = key("$QCOM_CURRENT_MODE.current_mode", VendorKeyType.INT, "$m")
                 val remosaic = key("xiaomi.remosaic.enabled", VendorKeyType.BYTE, "1").takeIf { has(it.name) }
@@ -575,9 +769,21 @@ internal object RootSensorScan {
                     useCase = XIAOMI_FULL_USE_CASE, beside = true))
                 add(Route("photo: use case 0x80103 + current_mode [$m] (Xiaomi 15/17 Ultra)", listOf(mode), useCase = XIAOMI_FULL_USE_CASE, beside = true))
                 add(Route("photo: current_mode [$m] (Xiaomi 15)", listOf(mode), beside = true))
+                // Xiaomi 15 ultra-wide: the ways above lose the picture, two other apps get it like this (tester's exports and
+                // both apps' public sources, 2026-12-25). Neither sends Xiaomi's app name. Both
+                // set the frame rate for the whole session and the exposure by hand ([slowFps]).
+                val all = listOfNotNull(mode, remosaic)
+                add(Route("live: current_mode [$m]${if (remosaic != null) " + remosaic" else ""} for session and stream, with preview and JPEG, 15 fps, no app name (Unspektrawesome)",
+                    all.map { it.copy(scope = VendorKeyScope.SESSION) } + all, live = true, jpeg = true, shared = true, slowFps = 15, nameless = true))
+                add(Route("photo: current_mode [$m] after the normal RAW at 10 fps, no app name (rawr, Xiaomi 15 ultra-wide)", listOf(mode),
+                    beside = true, rawBeside = true, slowFps = 10, nameless = true))
+                if (n != null) add(Route("photo: current_mode [$m], at 10 fps, no app name", listOf(mode), beside = true, slowFps = 10, nameless = true))
                 if (size.width > 12000) add(Route("photo: RAW10 + session type 0x9004 + use case 0x80103 + current_mode [$m] (Xiaomi 15 Ultra 200 MP)",
                     listOf(mode), operatingMode = 0x9004, useCase = XIAOMI_FULL_USE_CASE, beside = true, raw10 = true))
             }
+            // The same without Xiaomi's stream use case: a nubia fills only a quarter of the plain 50 MP. vivo has its own key.
+            if (full && !xiaomi && n != null && has("$QCOM_CURRENT_MODE.current_mode") && !has("vivo.control.forceSensorMode"))
+                add(Route("photo: current_mode [$n] on the photo only", listOf(key("$QCOM_CURRENT_MODE.current_mode", VendorKeyType.INT, "$n")), beside = true))
             if (full && xiaomi && size.width > 12000) for (on in listOf(true, false)) add(Route(
                 "photo: RAW10 + session type 0x9004 + use case 0x80103" + (if (on) " + remosaic (Xiaomi 200 MP)" else " (Xiaomi 200 MP, raw pixels)"),
                 if (on && has("xiaomi.remosaic.enabled")) listOf(key("xiaomi.remosaic.enabled", VendorKeyType.BYTE, "1")) else emptyList(),
@@ -585,6 +791,41 @@ internal object RootSensorScan {
             if (full && has(SAMSUNG_SHOOTING)) add(Route("photo: shootingMode 39 + adaptivePixelMode 0 + use case 0x20000 (Galaxy 50 MP)",
                 both(SAMSUNG_SHOOTING, VendorKeyType.INT, "39") + both(SAMSUNG_ADAPTIVE, VendorKeyType.INT, "0"),
                 useCase = SAMSUNG_FULL_USE_CASE, beside = true))
+            // The size is on Samsung's own list, so the camera takes it in some session: refusals are quick, so many are asked.
+            if (full && samsungList && has(SAMSUNG_SHOOTING)) {
+                val cost = both("$QCOM_SESSION.overrideResourceCostValidation", VendorKeyType.INT, "1")
+                val marked = "photo: Samsung's picture mark"
+                fun mark(text: String, keys: List<VendorKeyEntry> = emptyList(), type: Int = 0, use: Long = 0L, jpeg: Boolean = false) =
+                    add(Route(marked + text, keys, operatingMode = type, useCase = use, beside = true, screen = true, jpeg = jpeg, marks = true))
+                for ((name, keys) in listOf("" to emptyList(), " + no cost check" to cost)) for (use in listOf(0L, SAMSUNG_FULL_USE_CASE)) for (jpeg in listOf(false, true))
+                    mark(name + (if (use != 0L) " + use case 0x20000" else "") + if (jpeg) " + full-size JPEG" else "", keys, use = use, jpeg = jpeg)
+                for (n in 0..31) mark(", session type 0x%x".format(0x8000 + n), type = 0x8000 + n)
+                for (m in SAMSUNG_MODES) mark(", shootingMode $m", both(SAMSUNG_SHOOTING, VendorKeyType.INT, "$m"))
+                // On Samsung's own list of session keys (S21+); what the numbers mean is unknown.
+                fun client(n: Int) = both("samsung.android.control.cameraClient", VendorKeyType.INT, "$n")
+                // 4 is the only one that opened the 64 MP session there, but no photo came: what is still missing?
+                val four = ", cameraClient 4"
+                fun open(text: String, live: Boolean = false, raw10: Boolean = false) =
+                    add(Route(marked + four + " also on the preview" + text, client(4), beside = !live, live = live, screen = true, raw10 = raw10, marks = true, previewKeys = true))
+                open(" + repeated RAW", live = true)
+                open(" + RAW10", raw10 = true)
+                for (company in listOf(3, 2, 1)) for (keys in listOf(emptyList(), client(4)))
+                    add(Route("photo: outputs like Samsung's 64 MP mode ($company)" + if (keys.isEmpty()) "" else four, keys, beside = true, screen = true,
+                        marks = true, previewKeys = true, patience = 12, company = company))
+                for (n in 0..16) mark(", cameraClient $n", client(n))
+                mark(", operationVerification 1", both("samsung.android.unihal.operationVerification", VendorKeyType.INT, "1"))
+                for ((name, keys) in listOf("" to emptyList(), " + no cost check" to cost)) for (use in listOf(0L, SAMSUNG_FULL_USE_CASE)) for (jpeg in listOf(false, true))
+                    add(Route("photo: from Samsung's list beside a screen preview" + name + (if (use != 0L) " + use case 0x20000" else "") + if (jpeg) " + full-size JPEG" else "",
+                        keys, useCase = use, beside = true, screen = true, jpeg = jpeg))
+                // The kind of session is a number of the maker's own from 0x8000 on.
+                for (n in 0..31) add(Route("photo: from Samsung's list, session type 0x%x".format(0x8000 + n), operatingMode = 0x8000 + n, beside = true, screen = true))
+                for (m in SAMSUNG_MODES) add(Route("photo: from Samsung's list, shootingMode $m + no cost check + use case 0x20000",
+                    both(SAMSUNG_SHOOTING, VendorKeyType.INT, "$m") + cost, useCase = SAMSUNG_FULL_USE_CASE, beside = true, screen = true))
+            }
+            // Galaxy S24 Ultra, 200 MP: the 16-bit photo arrives with 8 of every 16 columns empty.
+            if (size.width > 12000 && full && has(SAMSUNG_SHOOTING)) add(Route("photo: RAW10 + shootingMode 39 + adaptivePixelMode 0 + use case 0x20000 (Galaxy 200 MP)",
+                both(SAMSUNG_SHOOTING, VendorKeyType.INT, "39") + both(SAMSUNG_ADAPTIVE, VendorKeyType.INT, "0"),
+                useCase = SAMSUNG_FULL_USE_CASE, beside = true, raw10 = true))
             if (full && has("vivo.control.forceSensorMode")) for (m in n?.let(::listOf) ?: VIVO_FULL_MODES)
                 add(Route("photo: vivo.control.forceSensorMode [$m] (X200 Ultra, S50)",
                     (if (has("vivo.control.portrait_high_resolution")) both("vivo.control.portrait_high_resolution", VendorKeyType.BYTE, "1") else emptyList()) +
@@ -620,14 +861,15 @@ internal object RootSensorScan {
                 }
             }
         }
+        .let { if (full) it + makerRoutes(t, size) else it }
         // vivo ignores the session type and current_mode (X100 Ultra), and one of each took its camera service down: the key goes first.
         .let { all -> if (has("vivo.control.forceSensorMode")) all.sortedBy { r -> r.video || r.keys.any { it.name.endsWith(".current_mode") } } else all }
         .sortedByDescending { it.operatingMode != 0 && it.operatingMode in seen }
         // Xiaomi HALs unlock some streams only for the stock camera's client name (PhotonCamera does the same).
         if (routes.isEmpty() || !has("com.xiaomi.sessionparams.clientName")) return routes
         val client = key("com.xiaomi.sessionparams.clientName", VendorKeyType.STRING, "com.android.camera", VendorKeyScope.SESSION)
-        return routes.map { it.copy(keys = it.keys + client) } +
-            Route("with com.xiaomi.sessionparams.clientName \"com.android.camera\" (added to every route)", probe = false)
+        return routes.map { if (it.nameless) it else it.copy(keys = it.keys + client) } +
+            Route("with com.xiaomi.sessionparams.clientName \"com.android.camera\" (added to every route that does not say no app name)", probe = false)
     }
 
     /** Offsets where [size] appears as little-endian u32 or u16 width followed by height ("u16@" prefix). */

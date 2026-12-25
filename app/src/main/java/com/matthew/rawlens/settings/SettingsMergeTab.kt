@@ -129,9 +129,9 @@ internal fun MainActivity.showMergeSettings(p: SettingsPage) {
             }
         })
         content.addView(sectionDesc(
-            "Auto: when the moment you press shows blown highlights, the last frames of the burst are " +
-                "taken 2 EV darker (and one 1.5 EV brighter when the shadows need it) and merged with " +
-                "the ZSL frames: highlights keep detail, the JPEG / Ultra HDR is tone-mapped. On: always. " +
+            "Auto: when the moment you press shows blown highlights, two frames of the burst are " +
+                "taken 3 and 6 EV darker (with ZSL also one 1.5 EV brighter when the shadows need it) and " +
+                "merged with the others. Without ZSL, Auto works in P mode, where the light meter runs. Highlights keep detail, the JPEG / Ultra HDR is tone-mapped. On: always. " +
                 "Off: a normal burst. Same frame count, same merge time."
         ))
         content.addView(settingsCheck("Burst around shutter press", mfsrSettings.lkrMiddleReference).apply {

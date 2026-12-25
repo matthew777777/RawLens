@@ -9,6 +9,9 @@
 #include <string>
 #include <vector>
 
+// Not forward-declared: VkPipelineCache is a pointer on 64-bit but a uint64_t on 32-bit.
+#include <vulkan/vulkan_core.h>
+
 struct AHardwareBuffer;
 
 namespace cfhd {
@@ -29,6 +32,9 @@ struct EncoderConfig {
     size_t initialCapBytes = 0;
     const uint32_t* spv[kShaderCount] = {};
     size_t spvBytes[kShaderCount] = {};
+    // Optional pipeline cache, used only inside create(): load may return null; save runs after the compile.
+    std::function<VkPipelineCache(VkPhysicalDevice, VkDevice)> loadCache;
+    std::function<void(VkDevice, VkPipelineCache)> saveCache;
 };
 
 struct EncodeTimes {
@@ -58,6 +64,7 @@ public:
                             std::string* err) = 0;
     virtual size_t maxSampleBytes() const = 0;  // current capacity (grows on overflow)
     virtual int grows() const = 0;              // times the output buffer grew
+    virtual double pipelineMs() const = 0;      // time create() spent compiling
     virtual const char* deviceName() const = 0;
     // Called inside encode / encodeInto once the GPU has read the input (wavelet
     // level 1 done): from then on the caller may reuse the input buffer.

@@ -8,13 +8,17 @@ import kotlin.math.abs
  * In screen coordinates: the panel always slides over the edge where those controls sit.
  */
 internal object LookPanelSwipe {
-    const val DISTANCE_DP = 40
-    const val MAX_DURATION_MS = 450L
+    const val DISTANCE_DP = 32
+    /** From here on the touch is a pull, not a press: the button under the finger is let go. */
+    const val CLAIM_DP = 16
+    const val MAX_DURATION_MS = 700L
+    /** A thumb pulls in an arc; sideways scrolling of the lens strip is far flatter than this. */
+    private const val MIN_STEEPNESS = 1.5f
 
-    /** [dy] is positive downwards. True once the finger has clearly flicked [up] (or down). */
+    /** [dy] is positive downwards. True once the finger has clearly moved [distance] [up] (or down). */
     fun matches(dx: Float, dy: Float, distance: Float, durationMs: Long, up: Boolean): Boolean {
         val travel = if (up) -dy else dy
-        return durationMs <= MAX_DURATION_MS && travel >= distance && travel >= abs(dx) * 2f
+        return durationMs <= MAX_DURATION_MS && travel >= distance && travel >= abs(dx) * MIN_STEEPNESS
     }
 }
 

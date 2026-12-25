@@ -48,7 +48,10 @@ internal object VfEglImport {
      */
     external fun bindRawBuffer(buffer: HardwareBuffer, bytes: Long): Boolean
 
-    /** Drop every import of [bindRawBuffer] made in the current context. */
+    /** The `EGLImageKHR` of a camera [buffer], made once and kept until [releaseRawBuffers]; 0 on failure. Never destroy it. */
+    external fun rawImage(buffer: HardwareBuffer): Long
+
+    /** Drop every import of [bindRawBuffer] and [rawImage] made in the current context. */
     external fun releaseRawBuffers()
 
     /**
@@ -96,6 +99,9 @@ internal object VfEglImport {
     external fun blitFloatsToBlob(dst: HardwareBuffer, src: FloatArray): Int
 
     external fun blitBytesToBlob(dst: HardwareBuffer, src: ByteBuffer, byteCount: Int): Int
+
+    /** [blitBytesToBlob] of only the rows a viewfinder reads: [pairs] times two rows, [step] rows apart, from [top]. */
+    external fun blitRowsToBlob(dst: HardwareBuffer, src: ByteBuffer, byteCount: Int, pitch: Int, top: Int, step: Int, pairs: Int): Int
 
     /**
      * Phase-A fence sync (EGL_KHR_fence_sync; the Java bindings only

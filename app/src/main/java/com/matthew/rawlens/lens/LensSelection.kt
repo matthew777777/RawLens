@@ -113,15 +113,44 @@ internal fun MainActivity.showLensDiscovery(firstRun: Boolean, retestAf: Boolean
     }
 }
 
+/** This phone's built-in profiles, with only the routes it lists to the app; the card's own text keeps the full profile. */
+private fun MainActivity.phoneLensProfiles(): List<DeviceLensProfiles.Profile> = DeviceLensProfiles.matching().map { profile ->
+    DeviceLensProfiles.resolve(profile) { DeviceLensProfiles.routeListed(this, it) }.also { resolved ->
+        Log.i("RawLensDiscovery", "Device profile ${profile.id}: " +
+            resolved.lenses.joinToString { "${it.name}=${it.cameraId}" })
+    }
+}
+
+private fun MainActivity.loadLensProfile(profile: DeviceLensProfiles.Profile) {
+    DeviceLensProfiles.apply(this, profile)
+    controller.reloadLenses()
+    setStatus("${profile.name.uppercase()} LENSES LOADED")
+}
+
+/** First start: a phone with a built-in profile gets it with one tap; every other phone the lens page. */
+internal fun MainActivity.startLensSetup() {
+    val profile = if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+        phoneLensProfiles().firstOrNull() else null
+    if (profile == null) { showLensDiscovery(firstRun = true); return }
+    val experimental = profile.lenses.filter(ExperimentalLenses::special).joinToString(", ") { it.name }
+    RawLensDialogBuilder(this)
+        .setTitle("RawLens knows this phone")
+        .setMessage("${profile.name}\n\nLenses: ${profile.lenses.joinToString(", ") { it.name }}" +
+            (if (experimental.isEmpty()) "" else "\n\nExperimental: $experimental\n\nExperimental lenses have a dashed ring until they " +
+                "worked once on this phone. If one fails, RawLens goes back to the normal lens.") +
+            "\n\nYou can change this later in Settings, Lenses.")
+        .setPositiveButton("Use these lenses") { _, _ ->
+            loadLensProfile(profile)
+            updateFlow.showPendingConsent()
+        }
+        .setNegativeButton("Choose lenses myself") { _, _ -> showLensDiscovery(firstRun = true) }
+        .setCancelable(false)
+        .show()
+}
+
 /** Settings → Lenses → Load device profile: pick, confirm, apply, reopen the camera. */
 internal fun MainActivity.pickDeviceLensProfile(onApplied: () -> Unit) {
-    // Only the routes this phone lists to the app; the card's own text keeps the full profile.
-    val profiles = DeviceLensProfiles.matching().map { profile ->
-        DeviceLensProfiles.resolve(profile) { DeviceLensProfiles.routeListed(this, it) }.also { resolved ->
-            Log.i("RawLensDiscovery", "Device profile ${profile.id}: " +
-                resolved.lenses.joinToString { "${it.name}=${it.cameraId}" })
-        }
-    }
+    val profiles = phoneLensProfiles()
     if (profiles.isEmpty()) return
     fun confirm(profile: DeviceLensProfiles.Profile) {
         RawLensDialogBuilder(this)
@@ -134,9 +163,7 @@ internal fun MainActivity.pickDeviceLensProfile(onApplied: () -> Unit) {
                     " Sets their P mode exposure where you have not changed it." else "") +
                 " Other settings stay.")
             .setPositiveButton("Load") { _, _ ->
-                DeviceLensProfiles.apply(this, profile)
-                controller.reloadLenses()
-                setStatus("${profile.name.uppercase()} LENSES LOADED")
+                loadLensProfile(profile)
                 onApplied()
                 if (profile.probeNativeQuad) probeNativeQuadLens(profile)
             }
@@ -267,7 +294,7 @@ internal fun MainActivity.showLensSelection(lenses: List<DiscoveredLens>, firstR
     val matchingProfiles = DeviceLensProfiles.matching()
     val profileCard = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setBackgroundResource(R.drawable.control_chip)
+        setBackgroundResource(R.drawable.surface_card)
         setPadding(dp(12), dp(10), dp(12), dp(12))
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -458,7 +485,7 @@ internal fun MainActivity.showLensSelection(lenses: List<DiscoveredLens>, firstR
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundResource(R.drawable.control_chip)
+            setBackgroundResource(R.drawable.surface_card)
             setPadding(dp(8), dp(10), dp(12), dp(10))
             val cardParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -655,16 +682,7 @@ internal fun MainActivity.showLensSelection(lenses: List<DiscoveredLens>, firstR
         updateFlow.showPendingConsent()
     }
     closeSelection = { dialog.dismiss() }
-    val backButton = TextView(this).apply {
-        text = "←"
-        textSize = 22f
-        gravity = Gravity.CENTER
-        setTextColor(getColor(R.color.text_primary))
-        contentDescription = "Back"
-        isClickable = true
-        isFocusable = true
-        setOnClickListener { dialog.dismiss() }
-    }
+    val backButton = RawLensUi.iconButton(this, R.drawable.ic_arrow_back, "Back") { dialog.dismiss() }
     val header = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL

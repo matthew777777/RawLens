@@ -1,3 +1,9 @@
-<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="@color/accent_soft">
-    <item android:drawable="@drawable/control_chip" />
+<!-- Material 3 tonal button: a full pill at the normal 48 dp height, no outline. -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="#29F7F8F4">
+    <item>
+        <selector>
+            <item android:state_enabled="false"><shape><solid android:color="#14F7F8F4" /><corners android:radius="24dp" /></shape></item>
+            <item><shape><solid android:color="@color/secondary_container" /><corners android:radius="24dp" /></shape></item>
+        </selector>
+    </item>
 </ripple>

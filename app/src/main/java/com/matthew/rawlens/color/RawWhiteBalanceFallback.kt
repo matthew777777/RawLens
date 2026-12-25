@@ -85,12 +85,31 @@ internal object RawWhiteBalanceFallback {
      * the fully empty shape triggers the fallback.
      */
     fun halAwbMissing(neutral: DoubleArray?, gains: FloatArray?): Boolean {
-        val neutralOk = neutral != null && neutral.size == 3 &&
-            neutral.all { it.isFinite() && it > 1e-6 }
-        if (neutralOk) return false
+        if (usableNeutral(neutral) != null) return false
         return gains == null || gains.size != 4 ||
             gains.any { !it.isFinite() || it <= 0f } ||
             gains.all { abs(it - 1f) < 1e-3f }
+    }
+
+    /** The HAL's [neutral], or null when it is no colour at all (NaN on Samsung RAW-only sessions). */
+    fun usableNeutral(neutral: DoubleArray?): DoubleArray? =
+        neutral?.takeIf { n -> n.size == 3 && n.all { it.isFinite() && it > 1e-6 } }
+
+    private var unpacked = java.lang.ref.SoftReference<ByteBuffer>(null)
+
+    /** [estimate] for a photo in any camera layout: packed RAW10/12/14 rows are unpacked first. */
+    @Synchronized
+    fun estimatePhoto(
+        buffer: ByteBuffer, format: Int, rowStride: Int, pixelStride: Int, width: Int, height: Int,
+        cfa: Int, black: FloatArray, white: Float, locus: Locus? = null, ev100: Double? = null
+    ): DoubleArray? {
+        val packed = PackedRawFormat.ofInt(format)
+            ?: return estimate(buffer, rowStride, pixelStride, width, height, cfa, black, white, locus, ev100)
+        val bytes = Math.multiplyExact(Math.multiplyExact(width, height), 2)
+        val codes = unpacked.get()?.takeIf { it.capacity() >= bytes }
+            ?: ByteBuffer.allocateDirect(bytes).also { unpacked = java.lang.ref.SoftReference(it) }
+        RawPackedUnpacker.unpackNativeCodes(buffer, width, height, rowStride, packed, codes)
+        return estimate(codes, width * 2, 2, width, height, cfa, black, white, locus, ev100)
     }
 
     /**

@@ -95,6 +95,36 @@ class RootSensorScanTest {
     }
 
     /** Full report from a folder collected on a phone: ROOTSCAN_DIR=<dir with ko/, dumpsys.txt, sensors.txt>. */
+    /** Galaxy S24 Ultra, 2026-12-24: 1.38 tried the photo way only on its 200 MP mode, never on the 50 MP one beside it. */
+    @Test fun a200MpSensorAlsoGetsItsFiftyMegapixelPhotos() {
+        fun s(w: Int, h: Int) = MtkImgsensorElf.Size(w, h)
+        val normal = s(4080, 3060)
+        val modes = listOf(s(16320, 12240), s(8160, 6120), s(8000, 4500), s(4000, 3000)).mapIndexed { n, z -> CameraDumpParser.SensorMode(n, z, 30) }
+        val d = CameraDumpParser.Device("0", "p", "BACK", normal, setOf(normal), emptySet(), emptyList(), emptyList(), 0, sensorModes = modes)
+        val found = RootSensorScan.candidates(RootSensorScan.Inputs(emptyList(), emptyMap(), CameraDumpParser.Dump(listOf(d), 0, emptyList(),
+            setOf("samsung.android.control.shootingMode", "samsung.android.control.adaptivePixelMode")),
+            setOf("0"), emptyList(), emptyList(), emptyList(), "", emptyList()))
+        fun photos(index: Int) = found.first { it.index == index }.noRoot.filter { "Galaxy" in it.text }.map { it.raw10 }
+        assertEquals(listOf(false, true), photos(0))
+        assertEquals(listOf(false), photos(1))
+        assertEquals(emptyList<Boolean>(), photos(2))
+    }
+
+    /** Sharp SH-51D, 2026-12-24: 7936x5952 is in the mode table and in the maximum-resolution map, and 1.38 never asked for it. */
+    @Test fun aMaximumResolutionSizeIsAskedForBesideAModeTable() {
+        val normal = MtkImgsensorElf.Size(3968, 2976); val big = MtkImgsensorElf.Size(7936, 5952)
+        val modes = listOf(big, normal).mapIndexed { n, z -> CameraDumpParser.SensorMode(n, z, 30) }
+        fun plan(maxRes: Set<MtkImgsensorElf.Size>) = CameraDumpParser.Device("0", "p", "BACK", normal, setOf(normal), maxRes, emptyList(), emptyList(), 0,
+            sensorModes = modes).let { d -> SensorModeProbe.plan(RootSensorScan.candidates(RootSensorScan.Inputs(emptyList(), emptyMap(),
+                CameraDumpParser.Dump(listOf(d), 0, emptyList(), emptySet()), setOf("0"), emptyList(), emptyList(), emptyList(), "", emptyList())), setOf("0")) }
+        val asked = plan(setOf(big)).filter { it.route.maxRes }
+        // Android's own way, and the same with the session type that picks mode 0.
+        assertEquals(listOf(big, big), asked.map { it.size })
+        assertEquals(setOf(0, 0x10000), asked.map { it.route.operatingMode }.toSet())
+        assertEquals("0", SensorModeProbe.Reach("2/0", null, null).idFor(asked.first()))
+        assertTrue(plan(emptySet()).none { it.route.maxRes })
+    }
+
     @Test fun reportFromCollectedFolder() {
         val dir = System.getenv("ROOTSCAN_DIR")?.let(::File)
         assumeTrue(dir != null && dir.isDirectory)
@@ -129,6 +159,54 @@ class RootSensorScanTest {
         assertTrue(full.noRoot.any { r -> r.beside && r.keys.any { it.name == "vivo.control.forceSensorMode" } })
         val plan = SensorModeProbe.plan(c.values.toList(), setOf("0"))
         assertTrue(plan.isNotEmpty() && plan.all { it.unlistedSize && "-1" !in it.label })
+    }
+
+    /** Unihertz Titan 2, 2026-12-25: 8192x6144 came back with the 12 MP picture in a corner. */
+    @Test fun mediatekFullSizeIsAskedTogetherWithTheSensorMode() {
+        val d = CameraDumpParser.device("0", mapOf("android.scaler.availableStreamConfigurations" to listOf("32", "4096", "3072", "OUTPUT")))
+        fun routes(tags: Set<String>): List<RootSensorScan.Route> {
+            val inputs = RootSensorScan.Inputs(emptyList(), emptyMap(), CameraDumpParser.Dump(listOf(d), 0, emptyList(), tags),
+                setOf("0"), emptyList(), emptyList(), emptyList(), "", emptyList())
+            val plan = SensorModeProbe.plan(RootSensorScan.candidates(inputs), setOf("0"))
+            // Told apart by the session, or a refused one would hide the next.
+            assertTrue(plan.all { it.unlistedSize })
+            return plan.filter { it.size == MtkImgsensorElf.Size(8192, 6144) }.map { it.route }
+        }
+        val seamless = "com.mediatek.seamlessfeature"; val capture = "com.mediatek.control.capture"
+        val all = routes(setOf("$seamless.forceSensorMode", "$seamless.configCellFullSensorIds", "$seamless.configSensorScenarios",
+            "$seamless.sensorScenario", "$capture.remosaicenable", "$capture.processRaw.enable"))
+        fun List<RootSensorScan.Route>.with(name: String) = filter { r -> r.keys.any { it.name == name } }
+        assertEquals(15, all.with("$seamless.forceSensorMode").size)
+        assertTrue(all.with("$seamless.forceSensorMode").all { r -> r.keys.any { it.name == "$seamless.configCellFullSensorIds" } })
+        val scenario = all.with("$seamless.configSensorScenarios")
+        assertEquals("0,1,3", scenario.first().keys.first { it.name == "$seamless.configSensorScenarios" }.value)
+        assertEquals("0,3", scenario.first().keys.single { it.name == "$seamless.sensorScenario" }.value)
+        assertEquals(10, scenario.size)
+        assertTrue(all.any { it.jpegShot && it.beside })
+        // Older chips without the seamless keys, and other makers, get none of it.
+        assertTrue(routes(setOf("$capture.remosaicenable")).none { r -> r.keys.any { seamless in it.name } })
+        assertTrue(routes(setOf("samsung.android.control.shootingMode")).none { r -> r.keys.any { "mediatek" in it.name } })
+    }
+
+    @Test fun makersFullSizeKeysAreTriedAndUnknownOnesFoundByName() {
+        val d = CameraDumpParser.device("0", mapOf("android.scaler.availableStreamConfigurations" to listOf("32", "4096", "3072", "OUTPUT")))
+        fun routes(vararg tags: String): List<RootSensorScan.Route> {
+            val inputs = RootSensorScan.Inputs(emptyList(), emptyMap(), CameraDumpParser.Dump(listOf(d), 0, emptyList(), tags.toSet()),
+                setOf("0"), emptyList(), emptyList(), emptyList(), "", emptyList())
+            return SensorModeProbe.plan(RootSensorScan.candidates(inputs), setOf("0")).filter { it.size.width == 8192 || it.size.width == 16384 }.map { it.route }
+        }
+        val moto = routes("com.lenovo.moto.quadra_cfa.do_remosaic", "com.lenovo.moto.control.session_mode")
+        assertTrue(moto.any { r -> r.keys.any { it.name.endsWith("session_mode") && it.value == "2" } && r.keys.any { it.name.endsWith("do_remosaic") } })
+        assertTrue(routes("com.huawei.capture.metadata.professionalMode").any { "Huawei" in it.text })
+        val xiaomi = routes("xiaomi.remosaic.enabled")
+        assertTrue(xiaomi.any { it.operatingMode == 0x900E && !it.raw10 && it.useCase == 0x80103L })
+        assertTrue(xiaomi.any { it.useCase == 0x80106L && it.raw10 })
+        // Found by name: switches yes, facts and keys that already have a route no.
+        val known = setOf("com.maker.capture.fullSizeEnable", "com.maker.highpixel.mode", "com.maker.highres.supported", "com.maker.remosaic.type",
+            "xiaomi.remosaic.enabled", "com.lenovo.moto.quadra_cfa.high_resolution_sizes", "com.maker.beauty.level")
+        assertEquals(listOf("com.maker.capture.fullSizeEnable", "com.maker.highpixel.mode"), RootSensorScan.unknownFullKeys(known))
+        assertTrue(routes("com.maker.highpixel.mode").any { r -> r.beside && r.keys.any { it.name == "com.maker.highpixel.mode" && it.value == "1" } })
+        assertTrue(routes("com.maker.beauty.level").none { it.keys.isNotEmpty() })
     }
 
     @Test fun modeNumbersAreTriedBlindlyOnlyWithoutATable() {
@@ -203,6 +281,27 @@ class RootSensorScanTest {
         assertTrue(live.unlistedSize && SensorModeProbe.usable(live))
         assertTrue(plan.any { !it.route.live && it.size == full } && plan.none { !it.route.live && it.slot == live.slot })
     }
+    /** 14 Ultra 3.2x: mode 8 is full size without the sensor's remosaic; it is asked for inside the sessions that work. */
+    @Test fun rawPixelsAreAskedInsideXiaomisOwnSessions() {
+        val full = MtkImgsensorElf.Size(8192, 6144); val binned = MtkImgsensorElf.Size(4096, 3072)
+        val mode = "org.codeaurora.qcamera3.sensor_meta_data.current_mode"
+        val d = CameraDumpParser.Device("4", "p", "BACK", binned, setOf(binned), emptySet(), emptyList(), emptyList(), 0, sensorModes =
+            listOf(CameraDumpParser.SensorMode(0, full, 12), CameraDumpParser.SensorMode(1, binned, 30), CameraDumpParser.SensorMode(8, full, 12)))
+        val plan = SensorModeProbe.plan(RootSensorScan.candidates(RootSensorScan.Inputs(emptyList(), emptyMap(), CameraDumpParser.Dump(listOf(d), 0, emptyList(),
+            setOf("xiaomi.remosaic.enabled", mode)), setOf("4"), emptyList(), emptyList(), emptyList(), "", emptyList())), setOf("4"))
+        val raw = plan.filter { "raw pixels" in it.route.text }
+        assertEquals(setOf(0x9007, 0x80F3), raw.map { it.route.operatingMode }.toSet())
+        assertTrue(raw.size == 2 && raw.all { a -> a.route.keys.filter { it.name == mode }.map { it.value }.toSet() == setOf("8") })
+        // The same mode in the normal size: a photo to look at, never a lens.
+        val zoomed = plan.single { "zoomed picture?" in it.route.text }
+        assertTrue(zoomed.size == binned && !zoomed.unlistedSize && !SensorModeProbe.usable(zoomed))
+        assertEquals(1, SensorModeProbe.doubtful(listOf(SensorModeProbe.Outcome(zoomed, SensorModeProbe.Verdict.WORKS, "", 9, 12f, emptyMap()))).size)
+        val beside = plan.single { it.route.operatingMode == 0x80F3 && "remosaic (rawr X14U)" in it.route.text }
+        assertTrue(plan.none { it !== beside && it.slot == beside.slot } && SensorModeProbe.usable(beside))
+        val photo = SensorModeProbe.recipeOf(SensorModeProbe.Outcome(beside, SensorModeProbe.Verdict.WORKS, "", 1, 0f, emptyMap()))!!.photo!!
+        assertTrue(photo.separateSession && photo.sessionMode == 0x80F3 && photo.settleMs > 0)
+        assertEquals(LensStream(4096, 3072, 0L, android.graphics.ImageFormat.RAW_SENSOR), photo.preview)
+    }
     @Test fun featuresAreAskedByTheirOwnKeys() {
         val size = MtkImgsensorElf.Size(4096, 3072)
         fun routes(tags: Set<String>, options: Map<String, List<Int>>): Map<String, RootSensorScan.Route> {
@@ -228,6 +327,56 @@ class RootSensorScanTest {
         assertEquals(setOf(2f, 3f), g99.filterKeys { "inSensorZoom.mode" in it || "seamless.remosaic" in it }.values.map { it.zoom }.toSet())
         assertEquals(2, routes(emptySet(), emptyMap()).size) // plain zoom and CROPPED_RAW need no vendor key
     }
+    @Test fun fullSizeAlsoAskedTheWayOtherAppsDoIt() {
+        val d = CameraDumpParser.device("3", mapOf("android.scaler.availableStreamConfigurations" to listOf("32", "4080", "3072", "OUTPUT")))
+        fun texts(vararg tags: String): List<SensorModeProbe.Attempt> = SensorModeProbe.plan(RootSensorScan.candidates(RootSensorScan.Inputs(emptyList(), emptyMap(),
+            CameraDumpParser.Dump(listOf(d), 0, emptyList(), tags.toSet()), setOf("3"), emptyList(), emptyList(), emptyList(), "", emptyList())), setOf("3"))
+        val mode = "org.codeaurora.qcamera3.sensor_meta_data.current_mode"
+        val client = "com.xiaomi.sessionparams.clientName"
+        val xiaomi = texts(mode, "xiaomi.remosaic.enabled", client)
+        val rawr = xiaomi.first { it.route.rawBeside && it.route.operatingMode == 0 }
+        assertEquals(10, SensorModeProbe.profileOf(rawr).rawPreviewFps)
+        SensorModeProbe.profileOf(rawr).validate()
+        assertTrue(SensorModeProbe.usable(rawr))
+        val shared = xiaomi.first { it.route.shared }
+        assertEquals(4, shared.route.keys.size)
+        assertTrue(shared.route.live && shared.route.jpeg && !shared.route.beside)
+        assertTrue(!SensorModeProbe.usable(shared))
+        // The two apps send no app name; the older ways keep it.
+        for (a in xiaomi) assertEquals(a.route.text, a.route.nameless, a.route.keys.none { it.name == client })
+        // Guessed modes get only the two proven ways, so blind tries do not pile up.
+        assertEquals(2, xiaomi.filter { it.route.nameless && it.route.keys.any { k -> k.name == mode } }.groupBy { it.size to it.route.keys.first { k -> k.name == mode }.value }.values.map { it.size }.distinct().single())
+        // A Mate 50 has no professionalMode key.
+        assertTrue(texts("com.huawei.capture.metadata.cameraSaveRawMode").any { "Huawei cameraSaveRawMode 1" in it.route.text })
+    }
+
+    @Test fun sensorFeaturesOfAnyMakerAreFoundByName() {
+        fun found(vararg names: String) = RootSensorScan.namedFeatures(names.toSet())
+        assertEquals(listOf(1), found("org.codeaurora.qcamera3.sessionParameters.EnableSHDR").map { it.value })
+        assertEquals(listOf("HDR" to 1, "HDR" to 2), found("org.codeaurora.qcamera3.sessionParameters.HDRMode").map { it.feature to it.value })
+        assertEquals("DCG", found("com.maker.sensor.dualConversionGain").single().feature)
+        assertEquals("LOFIC", found("com.maker.sensor.loficOn").single().feature)
+        assertEquals("low noise", found("com.maker.sensor.lowNoiseReadout").single().feature)
+        assertEquals(listOf(14, 12), found("com.mediatek.control.capture.raw.bpp").map { it.value })
+        assertEquals(listOf("mode 1", "mode 2", "mode 3"), found("com.maker.control.sensormode").map { it.feature })
+        for (zoom in listOf("com.maker.inSensorZoom.enable", "com.maker.capture.in_sensor_crop", "com.maker.capture.iszOn"))
+            assertEquals(zoom, 2f, found(zoom).single().zoom)
+        // Facts, finished pictures, video and keys that have a route of their own stay out.
+        assertEquals(emptyList<Any>(), found("com.maker.hdr.supported", "com.maker.ultraHDR.enabled", "com.maker.video.hdr10mode", "com.maker.isZooming.isZooming",
+            "org.quic.camera2.sensormode.info.SensorModeTable", "com.maker.hdr.hdrDetected", "xiaomi.hdr.hdrChecker", "com.maker.iso.value", "com.oplus.movie.hdr.enable",
+            "org.codeaurora.qcamera3.sessionParameters.ForceSensorMode", "com.oplus.engineercamera.mipi.traversal.sensormode",
+            "org.codeaurora.qcamera3.sensor_meta_data.current_mode", "com.xiaomi.sessionparams.enableLofic"))
+        // Every key once before any second value, and never too many.
+        val many = RootSensorScan.namedFeatures((10..40).map { "com.maker.a$it.hdrMode" }.toSet())
+        assertEquals(16, many.size); assertEquals(setOf(1), many.map { it.value }.toSet())
+        // They reach the plan with their key in the session and in the request.
+        val d = CameraDumpParser.device("0", mapOf("android.scaler.availableStreamConfigurations" to listOf("32", "4096", "3072", "OUTPUT")))
+        val inputs = RootSensorScan.Inputs(emptyList(), emptyMap(), CameraDumpParser.Dump(listOf(d), 0, emptyList(), setOf("com.maker.sensor.loficOn")),
+            setOf("0"), emptyList(), emptyList(), emptyList(), "", emptyList())
+        val route = SensorModeProbe.plan(RootSensorScan.featureCandidates(inputs), setOf("0")).single { "found by its name" in it.route.text }.route
+        assertEquals(2, route.keys.size)
+    }
+
     /** Real files, kept outside the repo: QCOM_BINS=folder with *sensormodule*.bin. */
     @Test fun realSensorModules() {
         val dir = System.getenv("QCOM_BINS")?.let(::File) ?: return

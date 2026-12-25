@@ -49,9 +49,12 @@ object RawReaderUsage {
         cameraId: String,
         width: Int,
         height: Int,
-        maxImages: Int
+        maxImages: Int,
+        /** The size is in no public list: only this flag makes the camera take it, as in RawLens Probe. */
+        unlisted: Boolean = false
     ): android.media.ImageReader {
         val format = android.graphics.ImageFormat.RAW_SENSOR
+        if (unlisted) return android.media.ImageReader.newInstance(width, height, format, maxImages, RawSizePreferenceStore.VENDOR_READER_USAGE)
         val usage = context?.let { ctx ->
             val advertised = runCatching {
                 cameraManager.getCameraCharacteristics(cameraId)

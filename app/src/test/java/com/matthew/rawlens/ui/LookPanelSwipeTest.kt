@@ -14,6 +14,7 @@ class LookPanelSwipeTest {
         assertFalse(LookPanelSwipe.matches(0f, -39f, 40f, 120, up = true))
         assertFalse(LookPanelSwipe.matches(40f, -50f, 40f, 120, up = true)) // lens strip scroll
         assertFalse(LookPanelSwipe.matches(0f, -50f, 40f, 900, up = true))
+        assertTrue(LookPanelSwipe.matches(30f, -50f, 40f, 600, up = true)) // unhurried thumb arc
     }
 
     /** "Up" must agree with the panel swipes, which are read in the orientation the user is holding. */

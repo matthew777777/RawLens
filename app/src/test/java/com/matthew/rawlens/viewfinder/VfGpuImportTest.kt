@@ -69,6 +69,15 @@ class VfGpuImportTest {
         assertFalse(shader.replace(Aces2DisplayTransform.glsl, "").contains("texture2D"))
     }
 
+    @Test fun `the comparison can switch pair averaging off on both camera memory routes`() {
+        for (fromBuffer in listOf(false, true)) {
+            val shader = VfGpuImport.gpuFragmentShader(fromBuffer)
+            assertTrue(shader.contains("uniform int u_pairs;"))
+            assertTrue(shader.contains("u_pairs != 0 ?"))
+            assertFalse(shader.contains("(u_quadBase.x | u_step) & 3"))
+        }
+    }
+
     @Test fun `both shaders keep color processing high precision with final dither`() {
         // fp16-class ALU for the whole tail; only the IGN hash keeps highp
         // (VFHP), where mediump intermediates would coarsen into banding.

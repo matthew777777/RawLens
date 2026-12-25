@@ -213,8 +213,6 @@ object RawFrameMetadataFactory {
         wbGainsOverride: FloatArray? = null
     ): RawFrameMetadata {
         val cfaValue = cfaOverride ?: characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
-        // Placeholder sRGB ForwardMatrix (OPPO Find X9 Ultra) would render faded colour.
-        val staticColor = CameraColorRepair.of(characteristics)
         val cfaResult = runCatching { cfaValue?.let(BayerPattern::fromCamera2) }
         val cfa = cfaResult.getOrNull()
 
@@ -224,6 +222,9 @@ object RawFrameMetadataFactory {
         val physicalId = selectPhysicalResultId(logicalActiveId, physicalResults.keys, boundPhysicalId)
         val physical = physicalResults[physicalId]
         fun <T> sensorKey(key: CaptureResult.Key<T>): T? = physical?.get(key) ?: result.get(key)
+        // Plain sRGB matrices (OPPO Find X9 Ultra, Pixels up to the 7 series) would render faded colour.
+        val staticColor = CameraColorRepair.of(characteristics, sensorKey(CaptureResult.COLOR_CORRECTION_TRANSFORM)
+            .toImmutableDoubles()?.toDoubleArray())
 
         // Lapis DCG14 stores RAW14 with its own levels while the HAL still reports the 10-bit ones
         // (see LapisRootSession.storageWhite). Only frames whose own samples pass 10 bits take the
@@ -345,11 +346,13 @@ object RawFrameMetadataFactory {
         val stillAwbUnsettled = StillAwbRepair.unsettled(awbMode, sensorKey(CaptureResult.CONTROL_AWB_STATE))
         val awbMissing = RawWhiteBalanceFallback.halAwbMissing(
             reportedNeutral?.toDoubleArray(), reportedGains?.toFloatArray())
+        // Never a NaN into a DNG: the writers refuse it and the photo would be lost.
+        val usableNeutral = RawWhiteBalanceFallback.usableNeutral(reportedNeutral?.toDoubleArray())
         val fallbackNeutral = if ((awbMissing || stillAwbUnsettled) &&
             cfaValue != null && black != null && white != null && plane != null
         ) {
             runCatching {
-                RawWhiteBalanceFallback.estimate(plane, image.rowStride, image.pixelStride,
+                RawWhiteBalanceFallback.estimatePhoto(plane, image.format, image.rowStride, image.pixelStride,
                     image.width, image.height, cfaValue, black, white,
                     RawWhiteBalanceFallback.locusFor(characteristics),
                     RawWhiteBalanceFallback.exposureEv100(sensorKey(CaptureResult.SENSOR_EXPOSURE_TIME),
@@ -371,7 +374,7 @@ object RawFrameMetadataFactory {
                 ?: previewAwb?.gains ?: reportedGains?.toFloatArray())
                 ?.let { ImmutableFloatValues(AutoWbBias.gains(characteristics, it)) }
         val neutral = wbNeutralOverride?.let(::ImmutableDoubleValues)
-            ?: (fallbackNeutral ?: previewAwb?.neutral ?: reportedNeutral?.toDoubleArray())
+            ?: (fallbackNeutral ?: previewAwb?.neutral ?: usableNeutral)
                 ?.let { ImmutableDoubleValues(AutoWbBias.neutral(characteristics, it)) }
         val noise = sensorKey(CaptureResult.SENSOR_NOISE_PROFILE)?.let { pairs ->
             ImmutableDoubleValues(DoubleArray(pairs.size * 2) { index ->
@@ -519,7 +522,7 @@ object RawFrameMetadataFactory {
                                 aperture.toDouble(), aperture.toDouble()))
                         }
                 },
-            whiteBalanceFallback = fallbackNeutral != null
+            whiteBalanceFallback = fallbackNeutral != null || (reportedNeutral != null && usableNeutral == null)
         )
         logColorDiag(cameraId, metadata, physicalId, result)
         return LapisRootSession.normalized(metadata,characteristics)

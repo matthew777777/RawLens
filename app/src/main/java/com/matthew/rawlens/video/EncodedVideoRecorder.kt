@@ -349,6 +349,9 @@ class EncodedVideoRecorder internal constructor(
     private var session: CameraCaptureSession? = null
     private var reader: ImageReader? = null
     private var sensorPreview: ImageReader? = null
+    /** Sensor mode only this take uses; set before start. The camera's normal mode when null. */
+    internal var sensorMode: SensorVideoMode? = null
+    private var sensorRun: SensorVideoRun? = null
     private var rawSize: Size? = null
     private var exportSize: Size? = null
     private var cropRect: EncodedVideoLadder.Crop? = null
@@ -828,6 +831,7 @@ class EncodedVideoRecorder internal constructor(
     private fun startTake(output: File?) {
         // DCG14 is a fixed 30 fps sensor scenario; other rates would break the root mode.
         lapisLease?.spec?.let { fps = it.recordingFps(fps) }
+        sensorMode?.let { fps = it.fps }
         require(fps in listOf(24,30,60)) { "take fps must be 24, 30 or 60 (got $fps)" }
         require(VfEglImport.available) { "rawLensVfEgl native library unavailable" }
         require(VfVulkan.available) { "Vulkan bridge unavailable" }
@@ -861,7 +865,7 @@ class EncodedVideoRecorder internal constructor(
                 Log.i(TAG, "encode ${width}w > crop ${geometry.crop.width}w; capped to ${it.width}w")
                 width = it.width
             }
-        VfVulkan.setRecordSessionNative(true, bakeLut = sessionRecordLut != null, forGpuEncoder = videoCodec == VideoCodec.APV)
+        VfVulkan.setRecordSessionNative(true, bakeLut = sessionRecordLut != null, forGpuEncoder = videoCodec.isOwnGpu)
         gpuSessionPinned = true
         initGpuStages(geometry.crop, geometry.preferMhc)
         val ring = if (stabEnabled && stabLiveRequested && photoRcdRenderer == null)
@@ -902,8 +906,10 @@ class EncodedVideoRecorder internal constructor(
         fps = fps, encodeW = width, encodeH = height,
         timeOriginNs = timeOriginNs,
         sensorOrientationDeg = stabOrientation, frontFacing = stabFront,
-        focalMm = stabFocalMm, sensorWMm = stabSensorWMm, sensorHMm = stabSensorHMm,
-        sensorW = raw.width, sensorH = raw.height,
+        // A video mode reads only its own rows, so the rolling shutter runs over those alone.
+        focalMm = stabFocalMm, sensorWMm = stabSensorWMm * raw.width / (sensorMode?.sensorWidth ?: raw.width),
+        sensorHMm = stabSensorHMm * (sensorMode?.rows ?: raw.height) / (sensorMode?.sensorHeight ?: raw.height),
+        sensorW = raw.width, sensorH = sensorMode?.rows ?: raw.height,
         cropLeft = crop.left, cropTop = crop.top,
         cropW = crop.width, cropH = crop.height,
         mapperVersion = GyroCameraFrameMapper.MAPPER_VERSION
@@ -1001,6 +1007,7 @@ class EncodedVideoRecorder internal constructor(
     private fun resolveGeometry(): TakeGeometry {
         val c = videoRoute.characteristics
         lapisLease?.let { LapisRootSession.bind(c, it.spec) }
+        sensorMode?.let { SensorVideoMode.bind(c, it) }
         chars = c
         // Static CCM floor: per-frame COLOR_CORRECTION results usually miss
         // on the record path, and the old identity fallback rendered as a
@@ -1031,7 +1038,7 @@ class EncodedVideoRecorder internal constructor(
         startStabMotion(c)
         // CameraManager may retain stock stream tables across the root HAL restart.
         // The owned lease supplies exact dimensions; the worker still verifies the live driver.
-        val rawSizes = lapisLease?.spec?.let { listOf(Size(it.width, it.height)) }
+        val rawSizes = (lapisLease?.spec?.let { Size(it.width, it.height) } ?: sensorMode?.let { Size(it.width, it.height) })?.let(::listOf)
             ?: c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             ?.getOutputSizes(ImageFormat.RAW_SENSOR)
             ?.toList()
@@ -1072,7 +1079,7 @@ class EncodedVideoRecorder internal constructor(
         require(size.width % 2 == 0 && size.height % 2 == 0) { "Odd sensor size ${size.width}x${size.height}" }
         require(effStep >= 2 && effStep % 2 == 0) { "computeStep must be even and >= 2" }
         rawSize = size
-        val crop = EncodedVideoLadder.encodedVideoCrop(size.width, size.height, recordingCrop)
+        val crop = EncodedVideoLadder.encodedVideoCrop(size.width, sensorMode?.rows ?: size.height, recordingCrop)
         cropRect = crop
         // Compute region at the encode aspect (16:9 crops or open gate): the blit stretches
         // texture->surface, so correct aspect comes from the region.
@@ -1740,7 +1747,7 @@ class EncodedVideoRecorder internal constructor(
         monitorTick = 0L
         monitorThrottled.set(0)
         if (monitorEveryOther) Log.i(TAG, "monitor every other frame at ${fps} fps")
-        val live = liveSession?.takeIf { lapisLease == null && fps <= 30 && it.fits(videoRoute, size.width, size.height, readerImages) }
+        val live = liveSession?.takeIf { lapisLease == null && sensorMode == null && fps <= 30 && it.fits(videoRoute, size.width, size.height, readerImages) }
         if (live == null) liveSession?.close()
         liveSession = null
         usesLiveSession = live != null
@@ -1750,9 +1757,10 @@ class EncodedVideoRecorder internal constructor(
         Log.i(TAG, if (live != null) "recording from the running viewfinder session" else "opening a recording session")
         if (live != null) { device = live.device; session = live.session }
         val r = live?.reader
-            ?: RawReaderUsage.videoReader(appContext, cameraManager, videoRoute.openCameraId, size.width, size.height, readerImages)
+            ?: RawReaderUsage.videoReader(appContext, cameraManager, videoRoute.openCameraId, size.width, size.height, readerImages, sensorMode?.direct == true)
         reader = r
-        sensorPreview = LapisVideoPreview.create(lapisLease?.spec,handler)
+        sensorRun = sensorMode?.let { SensorVideoRun(it, c, { refreshVideoRequest() }, ::failRecording) }
+        sensorPreview = sensorRun?.companion ?: LapisVideoPreview.create(lapisLease?.spec,handler)
         accepting = true
         r.setOnImageAvailableListener({ rd -> onFrame(rd) }, handler)
         try {
@@ -1793,12 +1801,14 @@ class EncodedVideoRecorder internal constructor(
                     if (stabTableArmed) recordStabFrameMeta(ts, frameResult)
                     resultLag.onResult(ts, SystemClock.elapsedRealtimeNanos())
                     captureResults.offer(ts, frameResult)
+                    sensorRun?.onResult(frameResult)
                     drainPendingResults()
                 }
             }
             repeatingCallback = callback
             session!!.setRepeatingRequest(req, callback, handler)
             sendTapTriggers(session!!, req, tapped = false, handler, ::recordRequest)
+            sensorRun?.let { run -> handler.postDelayed({ run.checkAlive() }, SensorVideoRun.ALIVE_MS) }
         } catch (e: Exception) {
             teardown()
             throw e
@@ -1977,7 +1987,7 @@ class EncodedVideoRecorder internal constructor(
         val availableRanges =
             c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
                 ?.map { it.lower to it.upper } ?: emptyList()
-        val picked = if(lapisLease?.spec?.video==true) frameFps to frameFps else EncodedVideoProbe.fixedFpsRange(frameFps, availableRanges)
+        val picked = if(lapisLease?.spec?.video==true || sensorMode != null) frameFps to frameFps else EncodedVideoProbe.fixedFpsRange(frameFps, availableRanges)
             ?: error(
                 "no AE fps range covers ${frameFps}fps " +
                     "(available ${availableRanges.joinToString { "${it.first}-${it.second}" }})"
@@ -2011,6 +2021,7 @@ class EncodedVideoRecorder internal constructor(
         tapFocus.applyRegions(builder, videoRoute, openedCharacteristics)
         // Last: DCG14 owns AE/fps/HDR keys and overrides manual exposure.
         lapisLease?.spec?.applyRequest(builder,fps)
+        sensorRun?.applyRequest(builder)
     }
 
     /** Tap-to-focus while rolling; see [VideoTapFocus]. */
@@ -2029,8 +2040,11 @@ class EncodedVideoRecorder internal constructor(
         val c = try { chars ?: videoRoute.characteristics } catch (_: Exception) { return }
         val raw = rawSize
         val gate = cropRect?.takeIf { raw != null && raw.width > 0 && raw.height > 0 }?.let {
-            floatArrayOf(it.left.toFloat() / raw!!.width, it.top.toFloat() / raw.height,
-                (it.left + it.width).toFloat() / raw.width, (it.top + it.height).toFloat() / raw.height)
+            val top = it.top + (sensorMode?.sensorTop ?: 0)
+            val left = it.left + (sensorMode?.sensorLeft ?: 0)
+            val fullW = (sensorMode?.sensorWidth ?: raw!!.width).toFloat()
+            val fullH = (sensorMode?.sensorHeight ?: raw!!.height).toFloat()
+            floatArrayOf(left / fullW, top / fullH, (left + it.width) / fullW, (top + it.height) / fullH)
         }
         tapFocus.setTap(viewX, viewY, c, gate)
         refreshVideoRequest(tapped = true)
@@ -2172,7 +2186,7 @@ class EncodedVideoRecorder internal constructor(
         }
         stabGyroSamples = 0L
         stabLensIntrinsics = c.get(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION)
-            ?.takeIf { it.size == 5 }
+            ?.takeIf { it.size == 5 }?.copyOf()?.also { it[2] -= (sensorMode?.sensorLeft ?: 0).toFloat(); it[3] -= (sensorMode?.sensorTop ?: 0).toFloat() }
         stabLensDistortion = c.get(CameraCharacteristics.LENS_DISTORTION)?.takeIf { it.size == 5 }
         stabPreCorr = c.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE)
         stabActive = c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
@@ -2210,7 +2224,7 @@ class EncodedVideoRecorder internal constructor(
         try {
             val exp = r.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: -1L
             val skew = r.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW) ?: -1L
-            val intr = r.get(CaptureResult.LENS_INTRINSIC_CALIBRATION)?.takeIf { it.size == 5 }
+            val intr = r.get(CaptureResult.LENS_INTRINSIC_CALIBRATION)?.takeIf { it.size == 5 }?.copyOf()?.also { it[2] -= (sensorMode?.sensorLeft ?: 0).toFloat(); it[3] -= (sensorMode?.sensorTop ?: 0).toFloat() }
             synchronized(stabFrameMeta) {
                 if (stabFrameMeta.isEmpty()) {
                     // Did the HAL honour the OIS request? (DCG14/root may not.)
@@ -2637,6 +2651,10 @@ class EncodedVideoRecorder internal constructor(
                 try { image.close() } catch (_: Exception) {}
                 return
             }
+        }
+        if (sensorRun?.accepts(image) == false) {
+            try { image.close() } catch (_: Exception) {}
+            return
         }
         resultLag.onImage(image.timestamp, SystemClock.elapsedRealtimeNanos())
         val hold = resultLag.holdFrames(readerImages - READER_GPU_RESERVE)
@@ -3460,6 +3478,8 @@ class EncodedVideoRecorder internal constructor(
     @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
     private val queueGate = java.lang.Object()
     private var nextQueueSeq = 0L
+    /** Held while a copy worker waits for a codec input buffer. */
+    private val inputDequeueLock = Any()
 
     private fun startCopyWorker() {
         if (copyThread?.isAlive == true) return
@@ -3687,7 +3707,11 @@ class EncodedVideoRecorder internal constructor(
         // (~100ms). A dry pool past the grace still means a wedged drain:
         // starve loudly (with the seq for correlation), don't paper over it.
         val inIdx = try {
-            mc.dequeueInputBuffer(if (codecPrimed || tailFlush) outputGraceMs * 1_000L else 5_000L)
+            // One worker at a time: MediaCodec refuses a second waiting dequeue
+            // and fails the first with it, which lost 2 frames per stabilized stop.
+            synchronized(inputDequeueLock) {
+                mc.dequeueInputBuffer(if (codecPrimed || tailFlush) outputGraceMs * 1_000L else 5_000L)
+            }
         } catch (_: Exception) {
             -1
         }
@@ -4184,10 +4208,13 @@ class EncodedVideoRecorder internal constructor(
         }
         val active = c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
         val size = rawSize
+        // The map covers the full sensor area, the frame starts further down.
+        val rowShift = sensorMode?.sensorTop ?: 0
+        val colShift = sensorMode?.sensorLeft ?: 0
         val packed = packShading(
             rows, cols,
-            active?.left ?: 0, active?.top ?: 0,
-            active?.right ?: (size?.width ?: 0), active?.bottom ?: (size?.height ?: 0),
+            (active?.left ?: 0) - colShift, (active?.top ?: 0) - rowShift,
+            (active?.right ?: (size?.width ?: 0)) - colShift, (active?.bottom ?: (size?.height ?: 0)) - rowShift,
             gains
         )
         if (packed == null) {
@@ -4551,6 +4578,9 @@ class EncodedVideoRecorder internal constructor(
             lapisLease?.let { lease -> config.setSessionParameters(device!!.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
                 lease.spec.applyRequest(this,fps)
             }.build()) }
+            sensorRun?.let { run -> config.setSessionParameters(device!!.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+                run.applyRequest(this)
+            }.build()) }
             device!!.createCaptureSession(config)
         }
         check(latch.await(10, TimeUnit.SECONDS)) { "Session configure timed out" }
@@ -4591,6 +4621,7 @@ class EncodedVideoRecorder internal constructor(
         try { device?.close() } catch (_: Exception) {}
         device = null
         runCatching { sensorPreview?.close() };sensorPreview=null
+        sensorRun?.close();sensorRun=null
         lapisLease?.close()
         try { reader?.close() } catch (_: Exception) {}
         reader = null
@@ -4886,7 +4917,7 @@ class EncodedVideoRecorder internal constructor(
         /** Black levels (dynamic ?: static pattern) + white (dynamic ?: static). */
         fun blackWhite(c: CameraCharacteristics, result: CaptureResult?): Pair<FloatArray, Float> {
             // DCG14 stores RAW14 while the HAL still reports 10-bit levels.
-            if (LapisRootSession.spec(c)?.dcg == true)
+            if (LapisRootSession.spec(c)?.dcg == true || SensorVideoMode.of(c) != null)
                 return FloatArray(4) { LapisRootSession.storageBlack(c, it).toFloat() } to
                     LapisRootSession.storageWhite(c)!!.toFloat()
             val black = c.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)

@@ -30,7 +30,7 @@ class SensorModeProbeTest {
         assertEquals(Verdict.FAILED, SensorModeProbe.judge(a, MtkImgsensorElf.Size(4096, 3072), 5, false, 30f, emptyMap(), base).first)
         assertEquals(Verdict.FAILED, SensorModeProbe.judge(a, size, 5, true, 30f, emptyMap(), base).first)
         // The HAL's own mode report counts; an echo of the key we set does not.
-        assertEquals(Verdict.WORKS, SensorModeProbe.judge(a, size, 5, false, 30f, mapOf("x.current_mode" to "9"), base).first)
+        assertEquals(Verdict.WORKS, SensorModeProbe.judge(a, size, 5, false, 59f, mapOf("x.current_mode" to "9"), base).first)
         assertEquals(Verdict.UNCONFIRMED, SensorModeProbe.judge(a, size, 5, false, 30f, mapOf(key.name to "9"), base).first)
         assertEquals(Verdict.WORKS, SensorModeProbe.judge(a, size, 40, false, 59f, emptyMap(), base).first)
         assertEquals(Verdict.UNCONFIRMED, SensorModeProbe.judge(a, size, 40, false, 30f, emptyMap(), base).first)
@@ -54,6 +54,9 @@ class SensorModeProbeTest {
     @Test fun deeperCodesProveAModeButPackedBytesDoNot() {
         val a = SensorModeProbe.plan(listOf(cand()), setOf("0")).first()
         val base = SensorModeProbe.Baseline(30f, emptyMap(), SensorModeProbe.Levels(64, 1023, 0f))
+        // Unihertz Titan 2: the 14-bit key only multiplies the 10-bit codes by 16.
+        assertEquals(SensorModeProbe.Verdict.FAILED, SensorModeProbe.judge(a, size, 21, false, 12f, emptyMap(), base, SensorModeProbe.Levels(1008, 6336, 0.9f, 16)).first)
+        assertEquals(SensorModeProbe.Verdict.WORKS, SensorModeProbe.judge(a, size, 21, false, 12f, emptyMap(), base, SensorModeProbe.Levels(1008, 6336, 0.9f, 1)).first)
         fun verdict(max: Int, above: Float) =
             SensorModeProbe.judge(a, size, 5, false, 30f, emptyMap(), base, SensorModeProbe.Levels(256, max, above)).first
         assertEquals(Verdict.WORKS, verdict(4095, 0.3f))
@@ -96,6 +99,26 @@ class SensorModeProbeTest {
         assertEquals(Verdict.WORKS, verdict(1, 1))
         assertEquals(Verdict.UNCONFIRMED, verdict(16, 1))
         assertEquals("ISZ 2x", SensorModeProbe.tagOf(SensorModeProbe.Outcome(a, Verdict.WORKS, "", crop = 2)))
+    }
+
+    /** Xiaomi 14, 2026-12-24: 14-bit camera, modes 39-41 give 10-bit codes; modes 4 and 13 stop after one frame. */
+    @Test fun tenBitLevelsAndStoppedStreams() {
+        val told = SensorModeProbe.Told(1025f, 16383)
+        assertEquals(SensorModeProbe.Told(64f, 1023), SensorModeProbe.levelsFor(SensorModeProbe.Levels(87, 341, 0f), told))
+        assertEquals(null, SensorModeProbe.levelsFor(SensorModeProbe.Levels(87, 341, 0f), SensorModeProbe.Told(64f, 1023)))
+        assertEquals(null, SensorModeProbe.levelsFor(SensorModeProbe.Levels(1248, 3392, 0f, 16), told))
+        // Xiaomi 14 Ultra, 50 MP on the 3.2x: 14-bit codes under 10-bit names.
+        val ten = SensorModeProbe.Told(64f, 1023)
+        assertEquals(1024 to 16383, SensorModeProbe.photoLevels(SensorModeProbe.Levels(1008, 10798, 0f, 2), ten))
+        assertEquals(null, SensorModeProbe.photoLevels(SensorModeProbe.Levels(60, 1023, 0f), ten))
+        assertEquals(null, SensorModeProbe.photoLevels(SensorModeProbe.Levels(1008, 6992, 0f, 16), told))
+        // A dark frame of the 14-bit mode itself.
+        assertEquals(null, SensorModeProbe.levelsFor(SensorModeProbe.Levels(1010, 1023, 0f), told))
+        val a = SensorModeProbe.plan(listOf(cand()), setOf("0")).first()
+        assertEquals(false, SensorModeProbe.usable(SensorModeProbe.Outcome(a, Verdict.WORKS, "", frames = 1)))
+        assertEquals(true, SensorModeProbe.usable(SensorModeProbe.Outcome(a, Verdict.WORKS, "", frames = 40)))
+        // Hidden cameras are entered without a frame count.
+        assertEquals(true, SensorModeProbe.usable(SensorModeProbe.Outcome(a, Verdict.WORKS, "")))
     }
 
     /** Motorola Signature: every result names the mode the sensor really ran. */
@@ -207,6 +230,15 @@ class SensorModeProbeTest {
         assertEquals("buffer full", SensorModeProbe.layout(List(8) { 0.01f }))
         assertEquals("only the first quarter of the rows filled", SensorModeProbe.layout(listOf(0f, 0f, 1f, 1f, 1f, 1f, 1f, 1f)))
         assertEquals("only the top left corner filled", SensorModeProbe.layout(listOf(0f, 1f, 0f, 1f, 1f, 1f, 1f, 1f)))
+        // realme 14 Pro+: modes 2 (centre of the sensor) and 1 (all of it), as the phone sent them.
+        val size = MtkImgsensorElf.Size(4096, 3072)
+        val centre = "0,0,0,0,2,0,0,0,0,0,0,0,0,8,0,0,0,6,0,0,0,16,0,0,0,12,0,0,0,0,0,0"
+        assertEquals(2, SensorModeProbe.namedZoom(centre, 2, size))
+        assertEquals(0, SensorModeProbe.namedZoom("0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,16,0,0,0,12,0,0,0,0,0,0", 1, size))
+        assertEquals(0, SensorModeProbe.namedZoom(centre, 10, size)); assertEquals(0, SensorModeProbe.namedZoom("x", 2, size)); assertEquals(0, SensorModeProbe.namedZoom(null, 2, size))
+        assertEquals("only 2 of 8 parts filled", SensorModeProbe.layout(listOf(1f, 1f, 1f, 1f, 1f, 1f, 0f, 0f)))
+        // Xiaomi 14 Ultra, 50 MP photo saved without a result: 10-bit codes on a camera that lists 14 bits came out black.
+        assertEquals(SensorModeProbe.Told(64f, 1023), SensorModeProbe.rangeOf(SensorModeProbe.Levels(66, 414, 0f), SensorModeProbe.Told(16383 / 16f, 16383)))
         assertTrue(SensorModeProbe.layout(listOf(0f, 0f, 0f, 0f, 0f, 0.3f, 0.6f, 0.7f)).startsWith("zeros per part"))
         // Unihertz Titan 2: "8192x6144" with the 4096x3072 picture in its corner was saved as a 50 MP lens.
         val a = SensorModeProbe.plan(listOf(cand()), setOf("0")).first().copy(unlistedSize = true)
@@ -214,6 +246,12 @@ class SensorModeProbeTest {
         assertEquals(Verdict.FAILED, verdict(SensorModeProbe.layout(listOf(0f, 1f, 0f, 1f, 1f, 1f, 1f, 1f))))
         // POCO F7: the sensor ran its 50 MP mode, the lower half stayed empty, and better routes were then skipped.
         assertEquals(Verdict.FAILED, verdict(SensorModeProbe.layout(listOf(0f, 0f, 0f, 0f, 1f, 1f, 1f, 1f))))
+        // Galaxy S24 Ultra, 200 MP: 52 % zeros in every part, columns 8-15 of every 16, counted as a working lens in 1.38.
+        val half = List(16) { if (it < 8) 0f else 1f }
+        assertEquals("only 8 of every 16 columns filled", SensorModeProbe.layout(List(8) { 0.52f }, half))
+        assertEquals("only 8 of every 16 columns filled", SensorModeProbe.layout(List(8) { 0.52f }, List(16) { (it % 2).toFloat() }))
+        assertEquals("buffer full", SensorModeProbe.layout(List(8) { 0.01f }, List(16) { 0.02f }))
+        assertEquals(Verdict.FAILED, verdict(SensorModeProbe.layout(List(8) { 0.52f }, half)))
         assertEquals(Verdict.UNCONFIRMED, verdict("buffer full"))
         assertEquals(Verdict.UNCONFIRMED, verdict(null))
     }
@@ -238,8 +276,9 @@ class SensorModeProbeTest {
             assertEquals("the proven session goes first", 37379, tries.first().route.operatingMode)
             assertEquals(wide, tries.first().size)
             assertTrue(SensorModeProbe.usable(tries.first()))
-            val padded = tries.single { it.route.size != null }
-            assertEquals(normal, padded.size); assertTrue(!padded.unlistedSize && !SensorModeProbe.usable(padded))
+            assertTrue("the CamX-table alternate 0x8031 is also tried", tries.any { it.route.operatingMode == 0x8031 })
+            val padded = tries.filter { it.route.size != null }
+            assertTrue(padded.isNotEmpty() && padded.all { it.size == normal && !it.unlistedSize && !SensorModeProbe.usable(it) })
             assertEquals("one mode, one lens", 1, tries.map { it.slot }.toSet().size)
         }
         // Without root nothing is known: still tried on a Xiaomi, after the plain key; never elsewhere.
@@ -261,6 +300,55 @@ class SensorModeProbeTest {
         assertEquals("the picture is stronger proof", Verdict.WORKS, SensorModeProbe.checkKernel(o.copy(block = 2), listOf(one.copy(index = 99))).verdict)
     }
 
+    @Test fun aLensCarriesItsNumberWithinTheLengthOfAName() {
+        assertEquals("50MP 7", SensorModeProbe.numbered("50MP", 7))
+        assertEquals("ISZ 2x? 12", SensorModeProbe.numbered("ISZ 2x?", 12))
+        assertEquals("MODE 48 23", SensorModeProbe.numbered("MODE 48", 23))
+        assertTrue(SensorModeProbe.numbered("?ISZ 2x?", 112).let { it.length <= VirtualLens.MAX_TAG && it.endsWith(" 112") })
+    }
+
+    /** Galaxy S21+, camera 50: 64 MP RAW is on Samsung's own list and in the mode table, and only the kind of session is unknown. */
+    @Test fun aSizeOnSamsungsListIsAskedForInManyKindsOfSession() {
+        val full = MtkImgsensorElf.Size(9248, 6936); val normal = MtkImgsensorElf.Size(4624, 3468)
+        val d = CameraDumpParser.Device("50", "p", "BACK", normal, setOf(normal), emptySet(), emptyList(), emptyList(), 0,
+            vendorRawSizes = mapOf(full to "80C10004"),
+            sensorModes = listOf(CameraDumpParser.SensorMode(0, full, 15), CameraDumpParser.SensorMode(4, normal, 30)))
+        val tags = setOf("samsung.android.control.shootingMode", "org.codeaurora.qcamera3.sensor_meta_data.current_mode")
+        val all = SensorModeProbe.fullSizes(listOf(d), tags, mapOf("50" to SensorModeProbe.Reach("50", null, null))).filter { it.size == full }
+        assertEquals("one search, and the repeated RAW apart", 1, all.filterNot { it.route.live }.map { it.slot }.distinct().size)
+        assertEquals(1, all.count { it.route.live })
+        assertEquals(8, all.count { "beside a screen preview" in it.route.text })
+        assertEquals(4, all.count { it.route.jpeg && !it.route.marks })
+        assertEquals(listOf(3, 3, 2, 2, 1, 1), all.map { it.route.company }.filter { it > 0 })
+        assertEquals(8, all.count { it.route.previewKeys })
+        assertEquals(17, all.count { "mark, cameraClient" in it.route.text && !it.route.previewKeys })
+        assertTrue("RawLens cannot make such a session yet", all.filter { it.route.marks }.none(SensorModeProbe::usable))
+        assertEquals(32, all.count { "from Samsung's list, session type" in it.route.text })
+        // Each is a session of its own: one refusal must not cancel the others.
+        val ways = all.filter { it.route.screen && !it.route.previewKeys }
+        assertEquals(ways.size, ways.map(SensorModeProbe::sessionOf).distinct().size)
+        // A key only on the photo changes nothing about the session.
+        val (alone, keyed) = listOf(false, true).map { k -> all.first().let { it.copy(route = RootSensorScan.Route(if (k) "b" else "a", if (k) listOf(VendorKeyEntry("x.y", VendorKeyType.INT, VendorKeyScope.REQUEST, "1")) else emptyList())) } }
+        assertEquals(SensorModeProbe.sessionOf(alone), SensorModeProbe.sessionOf(keyed))
+        assertEquals(27, all.count { "from Samsung's list, shootingMode" in it.route.text })
+        val plain = SensorModeProbe.fullSizes(listOf(d.copy(vendorRawSizes = emptyMap())), tags, mapOf("50" to SensorModeProbe.Reach("50", null, null)))
+        assertFalse(plain.any { it.route.screen })
+    }
+
+    /** A Galaxy's second main camera, hidden until the probe opens it as Samsung's camera app. */
+    @Test fun aCameraThatShowsUpLateIsAskedForItsFullSize() {
+        for ((normal, want) in listOf(MtkImgsensorElf.Size(4624, 3468) to MtkImgsensorElf.Size(9248, 6936), MtkImgsensorElf.Size(4624, 3472) to MtkImgsensorElf.Size(9248, 6944))) {
+            val d = CameraDumpParser.Device("50", "p", "BACK", normal, setOf(normal), emptySet(), emptyList(), emptyList(), 0)
+            val all = SensorModeProbe.fullSizes(listOf(d), emptySet(), mapOf("50" to SensorModeProbe.Reach("50", null, null)))
+            assertTrue(all.isNotEmpty() && all.all { it.cameraId == "50" && it.unlistedSize })
+            val asked = SensorModeProbe.asCaller("com.sec.android.app.camera", all, emptyList())
+            assertEquals(want, asked.first().size)
+            assertTrue(asked.all { it.route.callerPackage == "com.sec.android.app.camera" })
+            assertTrue(asked.all { SensorModeProbe.dangerous(it, rawHidden = false, samsung = true, exynos = true, restarts = emptySet()) })
+            assertFalse(asked.any { SensorModeProbe.dangerous(it, rawHidden = false, samsung = true, exynos = false, restarts = emptySet()) })
+        }
+    }
+
     /** Xiaomi 15 (OnePlus system), 1.23: 50 MP came only from camera 2 itself, beside a preview; RAW alone only through 0/2. */
     @Test fun photosAndOrdinaryModesTakeTheirOwnWayIn() {
         val view = SensorModeProbe.View(FloatArray(SensorModeProbe.View.W * SensorModeProbe.View.H) { 100f + it % SensorModeProbe.View.W })
@@ -270,6 +358,9 @@ class SensorModeProbeTest {
         val plain = plan.copy(route = RootSensorScan.Route("p")); val photo = plan.copy(route = RootSensorScan.Route("q", beside = true))
         val both = SensorModeProbe.best(listOf(reach("2", true), reach("0/2", false)))!!
         assertEquals("0/2", both.idFor(plain)); assertEquals("2", both.idFor(photo))
+        assertEquals(listOf("0/2"), both.idsFor(plain))
+        val dcg = plain.copy(cameraId = "2", route = plain.route.copy(operatingMode = 0x9203))
+        assertEquals(listOf("0/2", "2"), both.idsFor(dcg))
         val alone = SensorModeProbe.best(listOf(reach("2", false), reach("0/2", false)))!!
         assertEquals("2", alone.idFor(plain)); assertEquals("2", alone.idFor(photo))
         val only = SensorModeProbe.best(listOf(reach("2", true)))!!
@@ -288,12 +379,73 @@ class SensorModeProbeTest {
         val a = SensorModeProbe.plan(listOf(cand()), setOf("0")).first()
         val big = a.copy(unlistedSize = true); val normal = a.copy(unlistedSize = false)
         val step = "camera ${big.cameraId} ${big.size} RAW beside a preview"
-        assertTrue(SensorModeProbe.dangerous(big, rawHidden = true, samsung = true, restarts = emptySet()))
-        assertFalse(SensorModeProbe.dangerous(normal, rawHidden = true, samsung = true, restarts = setOf(step)))
-        assertFalse(SensorModeProbe.dangerous(big, rawHidden = false, samsung = true, restarts = emptySet()))
-        assertFalse(SensorModeProbe.dangerous(big, rawHidden = true, samsung = false, restarts = emptySet()))
-        assertTrue(SensorModeProbe.dangerous(big, rawHidden = true, samsung = false, restarts = setOf("camera 9 1x1 x")))
-        assertTrue(SensorModeProbe.dangerous(big, rawHidden = false, samsung = false, restarts = setOf(step)))
-        assertFalse(SensorModeProbe.dangerous(big, rawHidden = false, samsung = false, restarts = setOf("camera 9 1x1 x")))
+        assertTrue(SensorModeProbe.dangerous(big, rawHidden = true, samsung = true, exynos = false, restarts = emptySet()))
+        assertFalse(SensorModeProbe.dangerous(normal, rawHidden = true, samsung = true, exynos = false, restarts = setOf(step)))
+        assertFalse(SensorModeProbe.dangerous(big, rawHidden = false, samsung = true, exynos = false, restarts = emptySet()))
+        assertFalse(SensorModeProbe.dangerous(big, rawHidden = true, samsung = false, exynos = false, restarts = emptySet()))
+        assertTrue(SensorModeProbe.dangerous(big, rawHidden = true, samsung = false, exynos = false, restarts = setOf("camera 9 1x1 x")))
+        assertTrue(SensorModeProbe.dangerous(big, rawHidden = false, samsung = false, exynos = false, restarts = setOf(step)))
+        assertFalse(SensorModeProbe.dangerous(big, rawHidden = false, samsung = false, exynos = false, restarts = setOf("camera 9 1x1 x")))
+        // Galaxy S24: camera 0 did it first, then 0/5, the same sensor.
+        assertTrue(SensorModeProbe.dangerous(big, rawHidden = false, samsung = true, exynos = false, restarts = setOf("camera 0/5 ${big.size} RAW")))
+        assertTrue(SensorModeProbe.dangerous(big, rawHidden = false, samsung = true, exynos = true, restarts = emptySet()))
+        assertFalse(SensorModeProbe.dangerous(normal, rawHidden = false, samsung = true, exynos = true, restarts = setOf(step)))
+    }
+
+    /** nubia NX713J, 1.26: the phone named mode 2 (60 fps) while frames came at 30. */
+    @Test fun aFastModeMustBeFast() {
+        val a = SensorModeProbe.plan(listOf(cand(fps = 60)), setOf("0")).first().copy(unlistedSize = false)
+        val key = "com.qti.sensorbps.mode_index"
+        fun judge(fps: Float, crop: Int = 0, attempt: SensorModeProbe.Attempt = a) = SensorModeProbe.judge(attempt, attempt.size, 30, false, fps,
+            mapOf(key to "9"), SensorModeProbe.Baseline(30f, mapOf(key to "1")), crop = crop).first
+        assertEquals(Verdict.UNCONFIRMED, judge(30f)); assertEquals(Verdict.WORKS, judge(60f))
+        assertEquals("the picture proves it", Verdict.WORKS, judge(30f, crop = 2))
+        assertEquals("not a fast mode", Verdict.WORKS, judge(30f, attempt = a.copy(candidate = cand(fps = 30))))
+    }
+
+    @Test fun otherQualcommPhonesTryTheModeOnThePhotoAlone() {
+        val normal = MtkImgsensorElf.Size(4096, 3072); val full = MtkImgsensorElf.Size(8192, 6144)
+        val device = CameraDumpParser.Device("0", "p", "BACK", normal, setOf(normal), emptySet(), emptyList(), emptyList(), 0,
+            sensorModes = listOf(CameraDumpParser.SensorMode(0, full, 30), CameraDumpParser.SensorMode(1, normal, 30)))
+        fun photos(tag: String) = SensorModeProbe.plan(RootSensorScan.candidates(RootSensorScan.Inputs(emptyList(), emptyMap(),
+            CameraDumpParser.Dump(listOf(device), 0, emptyList(), setOf("org.codeaurora.qcamera3.sensor_meta_data.current_mode", tag)),
+            setOf("0"), emptyList(), emptyList(), emptyList(), "", emptyList())), setOf("0")).filter { it.route.text.endsWith("on the photo only") }
+        val nubia = photos("com.zte.camera.sessionParameters.feature").single()
+        assertTrue(nubia.route.beside && nubia.size == full && SensorModeProbe.usable(nubia) && nubia.route.useCase == 0L)
+        assertTrue(photos("xiaomi.x.y").isEmpty() && photos("vivo.control.forceSensorMode").isEmpty())
+    }
+
+    /** Full sizes the phone refused are asked for again under another app's name, and the lens profile keeps that name. */
+    @Test fun refusedSizesAreAskedForAsAnotherApp() {
+        val full = SensorModeProbe.plan(listOf(cand()), setOf("0")).first().copy(size = MtkImgsensorElf.Size(8192, 6144), unlistedSize = true)
+        val beside = full.copy(route = RootSensorScan.Route("b", beside = true)); val live = full.copy(route = RootSensorScan.Route("l", live = true))
+        fun out(a: SensorModeProbe.Attempt, v: Verdict, note: String = "") = SensorModeProbe.Outcome(a, v, note)
+        val again = SensorModeProbe.asCaller("com.android.camera", listOf(full, full, beside), listOf(out(full, Verdict.FAILED), out(beside, Verdict.FAILED)))
+        assertEquals(2, again.size); assertTrue(again.all { it.route.callerPackage == "com.android.camera" && it.route.text.endsWith(" as com.android.camera") })
+        assertEquals(1, SensorModeProbe.asCaller("x.y", listOf(full, beside), listOf(out(beside, Verdict.FAILED, SensorModeProbe.CRASHED))).size)
+        // With root the kernel's words follow the note (Motorola Signature: crashed again under every name).
+        assertEquals(1, SensorModeProbe.asCaller("x.y", listOf(full, beside), listOf(out(beside, Verdict.FAILED, SensorModeProbe.CRASHED + ". Kernel: mode 0"))).size)
+        assertTrue(SensorModeProbe.asCaller("x.y", listOf(full, beside), listOf(out(beside, Verdict.WORKS))).isEmpty())
+        assertTrue(SensorModeProbe.asCaller("x.y", listOf(full.copy(unlistedSize = false)), emptyList()).isEmpty())
+        assertTrue(live.slot != full.slot)
+        val recipe = SensorModeProbe.recipeOf(out(again.last(), Verdict.WORKS))!!
+        assertEquals("com.android.camera", recipe.callerPackage)
+        val one = mapOf("k" to recipe, "l" to LensRecipe(callerPackage = "a.b"))
+        assertEquals(one, LensRecipe.parse(LensRecipe.toJson(one), strict = true))
+        assertTrue(runCatching { LensRecipe.parse("""{"k":{"callerPackage":"no spaces, please"}}""", strict = true) }.isFailure)
+    }
+
+    @Test fun trustedAppsAreReadFromThePhone() {
+        assertEquals(listOf("org.codeaurora.snapcam", "com.android.camera"), CallerNames.inProperties(
+            "[ro.x]: [com.no]\n[vendor.camera.aux.packagelist]: [org.codeaurora.snapcam,com.android.camera]\n[ro.com.google.lens.oem_camera_package]: [com.android.camera]\n"))
+        // Xiaomi 15, EcoInfo.json and cameracustomize.json.
+        val config = """{"miviAppWhiteList": {"version": "4.0.1", "packageNames": [ {"packageName": "com.xiaomi.camera.mivi"}, {"packageName": "com.ss.android.ugc.aweme"} ]},
+            "ApkFunctionType":"ScanWhitelist", "ApkTable" :["com.didi.sdk.app"], "ApkFunctionType":"Whitelist", "ApkTable" :["com.zhihu.android", "com.a.b.LoginActivity"], "z": ["com.other"]}"""
+        val listed = CallerNames.inConfig(config)
+        assertEquals(listOf("com.xiaomi.camera.mivi", "com.ss.android.ugc.aweme", "com.zhihu.android"), listed)
+        val plan = CallerNames.plan("Xiaomi", listOf("com.android.camera"), listed, "me.x")
+        assertEquals(listOf("com.android.camera", "com.ss.android.ugc.aweme", "com.xiaomi.scanner", "com.xiaomi.camera.mivi", "com.zhihu.android"), plan)
+        assertTrue(CallerNames.plan("nubia", listOf("me.x"), emptyList(), "me.x").let { "me.x" !in it && it.size == 3 })
+        assertTrue(CallerNames.inConfig("").isEmpty())
     }
 }

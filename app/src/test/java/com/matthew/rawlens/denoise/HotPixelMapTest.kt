@@ -18,6 +18,14 @@ class HotPixelMapTest {
     private fun entry(vararg xy: Pair<Int, Int>) =
         HotPixelMap.Entry(w, h, 2, xy.map { it.second * w + it.first }.sorted().toIntArray())
 
+    @Test fun pendingKeepsUnconfirmedPointsAndAddsNewOnes() {
+        val pending = entry(1 to 1, 6 to 5, 9 to 9)
+        val fresh = entry(6 to 5, 2 to 0).indices
+        val promoted = entry(6 to 5).indices
+        assertArrayEquals(entry(2 to 0, 1 to 1, 9 to 9).indices, HotPixelMap.nextPending(pending, fresh, promoted))
+        assertArrayEquals(fresh, HotPixelMap.nextPending(null, fresh, IntArray(0)))
+    }
+
     @Test fun raw16PatchAndUndo() {
         val buf = ByteBuffer.allocate(w * h * 2).order(ByteOrder.LITTLE_ENDIAN)
         for (i in 0 until w * h) buf.putShort(i * 2, 100)

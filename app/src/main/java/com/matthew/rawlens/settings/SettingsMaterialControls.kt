@@ -5,6 +5,7 @@ import android.content.Context
 import android.view.ContextThemeWrapper
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.checkbox.MaterialCheckBox
+import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.slider.Slider
 import com.google.android.material.slider.TickVisibilityMode
 import kotlin.math.roundToInt
@@ -15,6 +16,11 @@ internal class SettingsSwitch @JvmOverloads constructor(
     attrs: android.util.AttributeSet? = null
 ) : MaterialSwitch(
     ContextThemeWrapper(context, R.style.Theme_RawLens_SettingsControls), attrs
+)
+
+/** Progress of merges, exports and downloads; used like a plain ProgressBar from 0 to 100. */
+internal class RawLensProgressBar(context: Context) : LinearProgressIndicator(
+    ContextThemeWrapper(context, R.style.Theme_RawLens_SettingsControls)
 )
 
 /** Multi-selection remains a checkbox; uses the same palette and Material state handling. */

@@ -268,6 +268,13 @@ class MainActivity : Activity() {
         photoCaptureFeedback = PhotoCaptureFeedback(this)
         bindViewsAndOverlays()
         createController(dngInfo, sensorInfo, viewfinder, shutter)
+        controller.onExperimentalLensFailed = { failed, normal ->
+            lensPreferences().edit().putString(KEY_LAST_CAMERA_ID, normal).apply()
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) Toast.makeText(this,
+                    Localization.text("The $failed lens is experimental and did not work. Back to the normal lens."), Toast.LENGTH_LONG).show()
+            }
+        }
         controller.onPhotoCaptureAccepted = {
             runOnUiThread {
                 if (activityResumed && !isVideoMode) {
@@ -595,7 +602,8 @@ class MainActivity : Activity() {
                     // state must never grey out (and deactivate) the record
                     // toggle — a greyed shutter during a take means STOP IS
                     // UNREACHABLE.
-                    val effective = enabled || isVideoMode
+                    // During a merge burst a second tap ends it and takes the next photo.
+                    val effective = enabled || isVideoMode || controller.canTapAgain()
                     shutter.isEnabled = effective
                     shutter.alpha = if (effective) 1f else 0.45f
                     rawStatusGroup.isEnabled = enabled
@@ -1212,7 +1220,7 @@ class MainActivity : Activity() {
             // Lens discovery owns the screen, so a due ask waits until it is
             // off screen (fired from showLensSelection's dismiss paths).
             updateFlow.pendingConsent = askUpdates
-            showLensDiscovery(firstRun = true)
+            startLensSetup()
         } else if (askUpdates) {
             updateFlow.showConsent()
         }
@@ -1383,7 +1391,7 @@ class MainActivity : Activity() {
             // lens setup still pending (permission was missing when onCreate ran
             // showLensDiscovery and found nothing). Re-run discovery now that IDs are queryable.
             if (!lensPreferences().getBoolean(KEY_LENS_SETUP_COMPLETE, false)) {
-                showLensDiscovery(firstRun = true)
+                startLensSetup()
             }
         }
         else setStatus("CAMERA PERMISSION NEEDED")
@@ -1486,6 +1494,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        askCancelMerges()
         // Dialogs/pickers shown while paused (permissions, folder grant, lens
         // discovery alerts) pop the system bars back; hide them again every
         // time we come back so first install is fullscreen without a restart.
@@ -2337,6 +2346,24 @@ class MainActivity : Activity() {
             .show()
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+    }
+
+    /** From the notification's Cancel button. */
+    private fun askCancelMerges() {
+        if (intent?.action != ACTION_CANCEL_MERGES) return
+        intent.action = null
+        if (MergeCancel.count == 0 || isFinishing) return
+        RawLensDialogBuilder(this)
+            .setTitle("Cancel merges?")
+            .setMessage("Photos that are not finished yet will be lost.")
+            .setPositiveButton("Cancel merges") { _, _ -> MergeCancel.cancelAll { LkrBridge.nativeStopMerge(true) } }
+            .setNegativeButton("Keep merging", null)
+            .show()
+    }
+
     private fun triggerCapture(shutter: View, forceBurst: Boolean) {
         closeFloatingPanels()
         if (isVideoMode) shutter.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
@@ -2701,6 +2728,7 @@ class MainActivity : Activity() {
             return
         }
         val recorder = RawVideoRecorder(manager, cameraId, size, this, lapisRecordingLease).apply {
+            sensorMode = sensorVideoMode()
             fps = rawVideoFpsPref()
             crop = videoCrop
             compressionCodec = CrawWriter.normalizeCodec(lensPreferences().getInt(KEY_VIDEO_CRAW_CODEC, CrawWriter.DEFAULT_CODEC))
@@ -2874,6 +2902,7 @@ class MainActivity : Activity() {
             return
         }
         val recorder = EncodedVideoRecorder(manager, cameraId, applicationContext, lapisRecordingLease, liveSession).apply {
+            sensorMode = sensorVideoMode()
             captureGps = currentGpsLocation()
             audioEnabled = withAudio
             uncompressedAudio = lensPreferences().getBoolean(KEY_VIDEO_AUDIO_PCM, false)
@@ -3448,7 +3477,7 @@ class MainActivity : Activity() {
             controller.vendorRawPreviewFpsRanges().any { it.first == 60 && it.last == 60 }
 
     /** Frame rates the video FPS choice offers on this lens: 60 only with AE 60,60. */
-    internal fun videoFpsChoices(): List<Int> = if (lensSupports60Fps()) listOf(24, 30, 60) else listOf(24, 30)
+    internal fun videoFpsChoices(): List<Int> = sensorVideoMode()?.let { listOf(it.fps) } ?: if (lensSupports60Fps()) listOf(24, 30, 60) else listOf(24, 30)
 
     /**
      * One frame rate for RAW and Encoded Video: the active lens's AE rate (the same
@@ -3468,7 +3497,12 @@ class MainActivity : Activity() {
         setEncodedVideoFps(rates[(rates.indexOf(encodedVideoFpsPref()) + 1) % rates.size])
     }
 
+    /** The selected lens records in a sensor mode of its own ([SensorVideoMode]). */
+    internal fun sensorVideoMode(): SensorVideoMode? =
+        DeviceLensProfiles.videoMode(controller.lensOptions().firstOrNull { it.selected }?.cameraId, controller.activeSettingsKey())
+
     internal fun setEncodedVideoFps(next: Int) {
+        if (sensorVideoMode() != null) return
         if (videoRecording || videoRecorder != null || encodedVideoRecorder != null) return
         val cameraId = controller.activeSettingsKey() ?: return
         try {
@@ -3766,6 +3800,7 @@ class MainActivity : Activity() {
             .getOrDefault(emptyList())).distinct()
         for (id in ids) {
             val chars = resolveVideoCameraRoute(manager, id)?.characteristics ?: continue
+            sensorVideoMode()?.takeIf { id == selected }?.let { return id to android.util.Size(it.width, it.height) }
             val rootMode=LapisRootProfile.mode(this)
             if(id=="0" && LapisRootSession.Spec(rootMode).video) {
                 val spec=LapisRootSession.Spec(rootMode)
@@ -4671,7 +4706,7 @@ class MainActivity : Activity() {
         val access = FullSystemLog.access(this)
         if (access == FullSystemLog.Access.NONE) {
             val command = FullSystemLog.grantCommand(this)
-            AlertDialog.Builder(this)
+            RawLensDialogBuilder(this)
                 .setTitle("Full system log needs one adb command")
                 .setMessage("Android lets an app read other apps' and the camera driver's logs only " +
                     "after this is run once from a computer (USB debugging on):\n\n$command\n\n" +
@@ -5153,7 +5188,7 @@ class MainActivity : Activity() {
     /** Picks the viewfinder guide and turns it on. */
     private fun chooseCompositionGuide() {
         val guides = CompositionGuide.entries
-        AlertDialog.Builder(this)
+        RawLensDialogBuilder(this)
             .setTitle("Viewfinder guide")
             .setSingleChoiceItems(guides.map { it.label }.toTypedArray(), guides.indexOf(compositionGuide)) { dialog, selected ->
                 compositionGuide = guides[selected]
@@ -5342,6 +5377,7 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        internal const val ACTION_CANCEL_MERGES = "com.matthew.rawlens.CANCEL_MERGES"
         /** Phone must be within this many degrees of a new orientation before the UI turns. */
         private const val ORIENTATION_SWITCH_DEGREES = 30
         const val LOG_TAG = "RawLensCamera"
@@ -5406,8 +5442,8 @@ class MainActivity : Activity() {
         /** Settings sheet page index of the Video tab (keep in sync with tabPages order). */
         const val SETTINGS_VIDEO_TAB = 2
         const val SETTINGS_EXPOSURE_TAB = 3
-        const val KEY_SELECTED_LENSES = "selected_lens_ids"
-        const val KEY_LENS_SETUP_COMPLETE = "lens_setup_complete"
+        const val KEY_SELECTED_LENSES = LensListStore.KEY_SELECTED
+        const val KEY_LENS_SETUP_COMPLETE = LensListStore.KEY_SETUP_COMPLETE
         const val KEY_LAST_CAMERA_ID = "last_camera_id"
         /** Last versionCode shown the Vulkan-unavailable notice (once per release). */
         const val KEY_VULKAN_GATE_NOTICED_VERSION = "vulkan_gate_noticed_version"

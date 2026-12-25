@@ -93,7 +93,7 @@ internal object RawPreviewGeometry {
  * Input-signal reading for Vulkan tier probation: buffer peak plus the levels
  * that judge it. A strong signal with a black tier output latches the tier.
  */
-internal data class VfInputSignal(val dataMax: Int, val black: Int, val white: Int)
+internal data class VfInputSignal(val dataMax: Int, val black: Int, val white: Int, val mean: Long = 0)
 
 /** Snapshot for the RAW viewfinder debug overlay. All sizes are in pixels. */
 data class RawVfStats(
@@ -197,6 +197,13 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         // slice of the plane buffer, valid while the lease holds the image open.
         var planeBytes: java.nio.ByteBuffer? = null
         var planeByteCount: Int = 0
+        /** [planeBytes] is missing because nobody needed it ([VfCpuRows]), not because the camera has none. */
+        var rowsLeftOut = false
+        /** Not from [buffer]: a Vulkan route gives the camera its frame back before the picture is finished. */
+        var rawWidth = 0
+        var rawHeight = 0
+        /** How light this very frame is, when it was sampled. */
+        var signal: VfInputSignal? = null
         /** Camera-packed RAW10: [pitch] is in bytes and only the RAW10 shader may read [buffer]. */
         var raw10 = false
         var width = 0
@@ -335,7 +342,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     private fun turned(frame: GpuFrame) =
         if (frame.rotation % 180 == 0) VfPresentSize.Size(frame.width, frame.height) else VfPresentSize.Size(frame.height, frame.width)
 
-    private fun rawBytes(frame: GpuFrame) = frame.pitch * (if (frame.raw10) 1L else 2L) * frame.buffer.height
+    private fun rawBytes(frame: GpuFrame) = frame.pitch * (if (frame.raw10) 1L else 2L) * frame.rawHeight
 
     /** The surface has exactly this frame's size: only then can the two pictures be compared. */
     private fun onePassExact(frame: GpuFrame) =
@@ -349,7 +356,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     /** Asks for the surface that fits when the whole sensor is shown. A zoomed picture keeps two passes. */
     private fun wantOnePassSurface(frame: GpuFrame) {
         if (!bufferReads || lensDistortion != null || frame.video != null || onePassVerdicts[onePassKey(frame)] == false) return
-        if (frame.width * frame.step < frame.buffer.width * 0.98f || onePassExact(frame)) return
+        if (frame.width * frame.step < frame.rawWidth * 0.98f || onePassExact(frame)) return
         val size = VfPresentSize.forFrame(width, height, frame.width, frame.height, frame.rotation) ?: return
         if (size == onePassPresent) return
         // Adreno refuses buffers without GPU_DATA_BUFFER usage: find out before the surface changes.
@@ -434,7 +441,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         try {
             while (glGetError() != GL_NO_ERROR) Unit
             if (!bufferReads) {
-                image = runCatching { VfEglImport.createEGLImage(frame.buffer) }.getOrDefault(0L)
+                image = runCatching { VfEglImport.rawImage(frame.buffer) }.getOrDefault(0L)
                 if (image == 0L) { refuseOnePass(key, "import"); return true }
             }
             // A draw the GPU drops must not pass with the two-pass picture still in the buffer.
@@ -444,7 +451,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             if (bindError != GL_NO_ERROR) { refuseOnePass(key, "bind=$bindError"); return false }
             // The upload tiers show one quad per pixel. Averaging two halves the noise that black clips, so a dark
             // picture gets darker (Galaxy S25: 8 of 255) though both readings are right.
-            if (bufferReads && singleQuads) glUniform1i(gpuPairsLoc, 0)
+            if (singleQuads) glUniform1i(gpuPairsLoc, 0)
             drawBayer(frame)
             val got = readBlocks()
             glFinish()   // A GPU fault shows as an error only after the work is done.
@@ -457,13 +464,15 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             return true
         } finally {
             glFinish()
-            if (image != 0L) runCatching { VfEglImport.destroyEGLImage(image) }
             onePassPrefs.edit().remove("trying").commit()
         }
     }
     /** GL-worker-only consecutive GPU failure count driving [gpuDisabledForSession]. */
     private var consecutiveGpuFailures = 0
     private var gpuActiveLogged = false
+    /** The route whose finished picture was seen to be lit ([VfScreenCheck]). Reset per session. */
+    @Volatile private var screenCheckedRoute: String? = null
+    private var screenBlackFrames = 0
     private var lastFallbackReason = ""
     private var stridesLogged = false
     private var vfDiagLogged = false
@@ -515,7 +524,11 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     /** Zero-copy tier has dispatched at least once (gates its probation). GL worker only. */
     private var vulkanZeroCopyActive = false
     /** Latest input-signal reading for tier probation. Camera writes, GL worker reads. */
-    @Volatile private var vfInputSignal: VfInputSignal? = null
+    /** Light reading of the frame being offered, null when it was not sampled. Camera thread only. */
+    private var vfInputSignal: VfInputSignal? = null
+    private var lastInputProbeMs = 0L
+    /** Light reading of the very frame being drawn: an older one would call a just covered lens a black route. GL worker only. */
+    private var drawnSignal: VfInputSignal? = null
     /** Cleared once every Vulkan tier is verified or latched (or never used). */
     @Volatile private var vfProbeInputSignal = true
     private var vulkanInitialized = false
@@ -594,7 +607,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     /** Calibrated color cache; snapshotRenderState runs on the camera thread only. */
     private val calibratedColorCache = VfCalibratedColorCache()
     /** Static DNG calibration, re-read only when the characteristics identity changes. */
-    private var calibCharacteristics: CameraCharacteristics? = null
+    private var calibColor: CameraColorRepair.StaticColor? = null
     private var calibStaticMats: List<DoubleArray?> = listOf(null, null, null, null, null, null)
     private var calibIlluminant1: Int? = null
     private var calibIlluminant2: Int? = null
@@ -1023,6 +1036,8 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         vulkanRecoverPosted = false
         vulkanRecoverDelayMs = VfGpuImport.VULKAN_RECOVER_INITIAL_DELAY_MS
         gpuActiveLogged = false
+        screenCheckedRoute = null
+        screenBlackFrames = 0
         lastFallbackReason = ""
         stridesLogged = false
         vfDiagLogged = false
@@ -1050,6 +1065,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         vulkanZeroCopyActive = false
         vfInputSignal = null
         vfProbeInputSignal = true
+        cpuRows.ask()
         // Evict cached Vulkan imports (session buffers are gone); the export buffer
         // and device persist and are re-imported on demand.
         worker.post {
@@ -1258,6 +1274,8 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     private fun frameNanos(result: CaptureResult?): Long? =
         frameExposure?.second ?: result?.get(CaptureResult.SENSOR_EXPOSURE_TIME)
 
+    private val cpuRows = VfCpuRows()
+
     override fun offer(image: Image, c: CameraCharacteristics, offeredResult: CaptureResult?) {
         val result = if (offeredResult != null) {
             lastPairedResult = offeredResult
@@ -1285,14 +1303,18 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             }, "vf-mem-sample").apply { isDaemon = true }.start()
         }
         try {
-            val plane = image.planes[0]
+            // Only what reads the rows on the CPU may touch this: see [VfCpuRows].
+            val plane by lazy(LazyThreadSafetyMode.NONE) { image.planes[0] }
+            val layout = cpuRows.layout(listOf(synchronized(lock) { epoch }, c, image.width, image.height, image.format)) {
+                plane.rowStride to plane.pixelStride
+            }
             if (!stridesLogged) {
                 stridesLogged = true
-                Log.i("RawViewfinder", "VF raw strides pixelStride=${plane.pixelStride} " +
-                    "rowStride=${plane.rowStride} w=${image.width} h=${image.height}")
+                Log.i("RawViewfinder", "VF raw strides pixelStride=${layout.pixelStride} " +
+                    "rowStride=${layout.rowStride} w=${image.width} h=${image.height}")
             }
             val packed = PackedRawFormat.ofInt(image.format)
-            if (packed == null && (plane.rowStride <= 0 || plane.pixelStride <= 0)) return
+            if (packed == null && (layout.rowStride <= 0 || layout.pixelStride <= 0)) return
             // Packed RAW: the picture is sampled from the camera's rows in place. The meters below run
             // a few times a second at most and get a RAW16 copy, made when the first of them asks.
             // A Quad crop lens rearranges the whole frame first, so it always needs the copy.
@@ -1301,8 +1323,8 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                 if (packed == null) plane.buffer else
                     packedPreview.unpack(plane.buffer, image.width, image.height, plane.rowStride, packed)
             }
-            val rowStride = if (packed == null) plane.rowStride else image.width * 2
-            val pixelStride = if (packed == null) plane.pixelStride else 2
+            val rowStride = if (packed == null) layout.rowStride else image.width * 2
+            val pixelStride = if (packed == null) layout.pixelStride else 2
             val active = c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
             val crop = LapisRootSession.previewCrop(c, result?.get(CaptureResult.SCALER_CROP_REGION) ?: active, image.width, image.height)
             val longEdge = VfResolution.effectiveEdge(targetLongEdge, recordMode, powerSave)
@@ -1327,7 +1349,10 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             // the first-frame diagnostic always samples, as does an insane
             // reported-levels fallback (its data-driven replacement needs a
             // fresh sample every frame it is active).
-            val probing = packed == null && engineMode != VfEngineMode.CPU && vfProbeInputSignal && VfVulkan.available
+            // In the dark no reading can settle it: once the picture is stable, look again only now and then.
+            val probing = packed == null && engineMode != VfEngineMode.CPU && vfProbeInputSignal && VfVulkan.available &&
+                (cpuRows.wanted || now - lastInputProbeMs >= INPUT_PROBE_MS)
+            if (probing) lastInputProbeMs = now
             val inputSample = if (probing || !vfDiagLogged || !levelsSane) {
                 try {
                     sampleRawCodes(copied.value, rowStride, pixelStride, image.width, image.height)
@@ -1358,9 +1383,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                 }
             }
             val lensSnap = snapshotLens(c, result, image.width, image.height)
-            if (probing) {
-                inputSignalFromSample(inputSample, levels, white)?.let { vfInputSignal = it }
-            }
+            vfInputSignal = if (probing) inputSignalFromSample(inputSample, levels, white) else null
             if (!vfDiagLogged) {
                 vfDiagLogged = true
                 logFirstFrameDiag(plane, image.width, image.height, cfaInt, channels,
@@ -1417,7 +1440,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             // track whichever path actually rendered this offer.
             // RAW10 on the GPU: read in place by its own shader; whatever refuses it leaves the CPU path below.
             if (direct == PackedRawFormat.RAW10 && engineMode != VfEngineMode.CPU && raw10GpuViable() &&
-                offerGpu(image, plane, c, result, now, gpuGeo.left, gpuGeo.top, gpuGeo.width, gpuGeo.height, gpuGeo.step,
+                offerGpu(image, { plane }, layout, c, result, now, gpuGeo.left, gpuGeo.top, gpuGeo.width, gpuGeo.height, gpuGeo.step,
                     channels, levels, white, lensSnap, raw10 = true)) {
                 statVfWidth = gpuGeo.width
                 statVfHeight = gpuGeo.height
@@ -1437,7 +1460,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                     statVfHeight = gpuGeo.height
                     // Forced GPU never falls back: a dead zero-copy path shows as
                     // starved so the overlay A/B comparison stays honest.
-                    offerGpu(image, plane, c, result, now, gpuGeo.left, gpuGeo.top, gpuGeo.width, gpuGeo.height, gpuGeo.step, channels, levels, white, lensSnap)
+                    offerGpu(image, { plane }, layout, c, result, now, gpuGeo.left, gpuGeo.top, gpuGeo.width, gpuGeo.height, gpuGeo.step, channels, levels, white, lensSnap)
                 }
                 VfEngineMode.AUTO, VfEngineMode.BGU, VfEngineMode.BGU_CPU -> {
                     // BGU modes never reach the legacy engine (the controller
@@ -1445,7 +1468,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                     // stays total.
                     statVfWidth = gpuGeo.width
                     statVfHeight = gpuGeo.height
-                    if (offerGpu(image, plane, c, result, now, gpuGeo.left, gpuGeo.top, gpuGeo.width, gpuGeo.height, gpuGeo.step, channels, levels, white, lensSnap)) return
+                    if (offerGpu(image, { plane }, layout, c, result, now, gpuGeo.left, gpuGeo.top, gpuGeo.width, gpuGeo.height, gpuGeo.step, channels, levels, white, lensSnap)) return
                     val geo = RawPreviewGeometry.quadGeometry(
                         image.width, image.height, crop, minOf(longEdge, VfResolution.CPU_MAX))
                     statVfWidth = geo.width
@@ -1731,7 +1754,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     }
 
     private fun offerGpu(
-        image: Image, plane: Image.Plane, c: CameraCharacteristics, result: CaptureResult?,
+        image: Image, rows: () -> Image.Plane, layout: VfCpuRows.Layout, c: CameraCharacteristics, result: CaptureResult?,
         now: Long, left: Int, top: Int, width: Int, height: Int, step: Int,
         channels: IntArray, levels: FloatArray, white: Float, lens: VfLensSnapshot, raw10: Boolean = false
     ): Boolean {
@@ -1739,7 +1762,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         // EGL-direct tier needs the ES3 Bayer program. Either routes to gpuDraw.
         val vulkanViable = VfVulkan.available && !vulkanDisabledForSession
         val eligibility = VfGpuImport.checkEligible(
-            plane.pixelStride, plane.rowStride, image.width,
+            layout.pixelStride, layout.rowStride, image.width,
             glEs3, VfEglImport.available, gpuDisabledForSession
         )
         if (!raw10 && !vulkanViable && !eligibility.eligible) {
@@ -1762,7 +1785,8 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         val frame = GpuFrame(buffer, lease)
         try {
             frame.width = width
-            runCatching {
+            if (!cpuRows.wanted) frame.rowsLeftOut = true else runCatching {
+                val plane = rows()
                 val bytes = (plane.rowStride.toLong() * image.height).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
                 if (bytes > 0 && bytes <= plane.buffer.remaining()) {
                     val view = plane.buffer.duplicate()
@@ -1777,10 +1801,13 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             frame.top = top
             frame.step = step
             frame.raw10 = raw10
-            frame.pitch = if (raw10) plane.rowStride else plane.rowStride / plane.pixelStride
+            frame.pitch = if (raw10) layout.rowStride else layout.rowStride / layout.pixelStride
             channels.copyInto(frame.channels)
             levels.copyInto(frame.levels)
             frame.white = white
+            frame.signal = vfInputSignal
+            frame.rawWidth = image.width
+            frame.rawHeight = image.height
             snapshotRenderState(c, result, channels, frame, now)
             frame.applyLens(lens, left, top, step)
             frame.timestamp = now
@@ -1832,16 +1859,22 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             raw10Copy = VfEglImport.createBlobBayerInput(frame.pitch, (size / frame.pitch + 2) / 2)
             raw10CopyBytes = size
         }
-        return raw10Copy?.takeIf { VfEglImport.blitBytesToBlob(it, plane, bytes) == 0 }
+        return raw10Copy?.takeIf { VfEglImport.blitRowsToBlob(it, plane, bytes, frame.pitch, frame.top, frame.step, frame.height) == 0 }
     }
 
     private val glesPlane = GlesRawPlane()
     private var glesPlaneMarked = false
 
+    private fun glesPlaneDue(frame: GpuFrame) = glEs3 && adreno && !onePassBlocked && !glesPlane.refused &&
+        (if (frame.raw10) raw10Copies else vulkanZeroCopyDisabled) && rawBytes(frame) % 8 == 0L
+
+    /** This frame's picture is still compared with, or made from, the rows the CPU sees. GL worker only. */
+    private fun readsRows(frame: GpuFrame) = (frame.raw10 && (raw10Copies || raw10ChecksLeft > 0)) ||
+        (glesPlane.checking && glesPlaneDue(frame))
+
     /** [GlesRawPlane]'s texture of [frame], or 0 where Vulkan reads the camera itself or GLES cannot. GL worker only. */
     private fun drawGlesPlane(frame: GpuFrame): Int {
-        if (!glEs3 || !adreno || onePassBlocked || glesPlane.refused ||
-            !(if (frame.raw10) raw10Copies else vulkanZeroCopyDisabled) || rawBytes(frame) % 8 != 0L) return 0
+        if (!glesPlaneDue(frame)) return 0
         // Still set from an earlier run: the driver took the app down here.
         if (!glesPlaneMarked && glesPlane.draws == 0) {
             if (onePassPrefs.getString("plane_trying", null) == onePassBuild || !storageReadsPossible()) return 0
@@ -1861,13 +1894,51 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         onePassPrefs.edit().remove("plane_trying").apply()
     }
 
+    /** RAW10 buffers are opened by their memory file ([VfVulkan.raw10ByFileNative]). GL worker only. */
+    private var raw10File = false
+    private var raw10FileMarked = false
+
+    /**
+     * Adreno 650 / 660 drivers refuse a RAW10 buffer in Vulkan and GLES, but map its memory file. Only there: the
+     * import bends the Vulkan rules, so a marker outlives a crash and the first pictures are compared.
+     */
+    private fun startRaw10File(frame: GpuFrame): Boolean {
+        if (raw10File || !adreno || onePassPrefs.getString("raw10_file", null) == onePassBuild) return false
+        if (glEs3 && VfEglImport.bindRawBuffer(frame.buffer, rawBytes(frame))) return false   // GLES reads it by the rules.
+        onePassPrefs.edit().putString("raw10_file", onePassBuild).commit()
+        raw10FileMarked = true
+        raw10File = true
+        VfVulkan.raw10ByFileNative(true)
+        return true
+    }
+
+    /** The marker of [startRaw10File] stays only when the way failed. */
+    private fun clearRaw10FileMark() {
+        if (!raw10FileMarked) return
+        raw10FileMarked = false
+        onePassPrefs.edit().remove("raw10_file").apply()
+    }
+
+    private fun copyRaw10FromNow(why: String) {
+        if (raw10File) {
+            raw10FileMarked = false
+            onePassPrefs.edit().putString("raw10_file", onePassBuild).apply()
+            VfVulkan.raw10ByFileNative(false)
+        }
+        raw10File = false
+        raw10Copies = true
+        Log.i("RawViewfinder", "VF RAW10 buffer not readable by the GPU ($why); copying the rows")
+    }
+
     /** Vulkan reads the packed camera rows into the export. True: the export is fit to show. GL worker only. */
     private fun drawRaw10(frame: GpuFrame): Boolean {
         var code = runVulkanSuperpixel(frame, VulkanTier.BUFFER)
         if (code == VfVulkan.INPUT_IMPORT_FAILED && !raw10Copies) {
-            raw10Copies = true
-            Log.i("RawViewfinder", "VF RAW10 buffer not readable by the GPU; copying the rows")
-            code = runVulkanSuperpixel(frame, VulkanTier.BUFFER)
+            if (startRaw10File(frame)) code = runVulkanSuperpixel(frame, VulkanTier.BUFFER)
+            if (code == VfVulkan.INPUT_IMPORT_FAILED) {
+                copyRaw10FromNow("import refused")
+                code = runVulkanSuperpixel(frame, VulkanTier.BUFFER)
+            }
         }
         if (code == VfVulkan.BUSY) { noteVulkanBusy(); return false }
         if (code != VfVulkan.OK || vulkanExport == null) {
@@ -1882,12 +1953,20 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         return when (val verdict = if (plane == null) -1 else
             VfVulkan.checkRaw10Native(plane, frame.planeByteCount, iparams, fparams)) {
             1 -> {
-                if (--raw10ChecksLeft == 0) Log.i("RawViewfinder", "VF RAW10 on the GPU verified (${frame.width}x${frame.height})")
+                if (--raw10ChecksLeft == 0) {
+                    clearRaw10FileMark()
+                    Log.i("RawViewfinder", "VF RAW10 on the GPU verified (${frame.width}x${frame.height}, " +
+                        "${if (raw10Copies) "copied rows" else if (raw10File) "camera memory by file" else "camera memory"})")
+                }
                 true
             }
             // Dark or flat: a wrong read could hide in it. Show it and look again in a second.
             2 -> { raw10CheckIn = RAW10_RECHECK_FRAMES; true }
-            else -> {
+            else -> if (raw10File) {
+                copyRaw10FromNow(if (verdict == 0) "picture differs" else "picture not checkable")
+                raw10ChecksLeft = RAW10_CHECKS
+                drawRaw10(frame)
+            } else {
                 latchVulkanSubTier(VulkanTier.BUFFER, if (verdict == 0) "raw10-differs" else "raw10-uncheckable")
                 false
             }
@@ -2231,18 +2310,14 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         // steady-state cost is one result lookup plus small-array comparisons.
         // out.gains/out.matrix above are the sanitized HAL values the fallback needs.
         if (renderJpeg) {
-            if (c !== calibCharacteristics) {
-                calibCharacteristics = c
-                calibStaticMats = listOf(
-                    CameraColorRepair.of(c).calibration1?.toDoubleArray(),
-                    CameraColorRepair.of(c).calibration2?.toDoubleArray(),
-                    CameraColorRepair.of(c).forwardMatrix1?.toDoubleArray(),
-                    CameraColorRepair.of(c).forwardMatrix2?.toDoubleArray(),
-                    CameraColorRepair.of(c).colorMatrix1?.toDoubleArray(),
-                    CameraColorRepair.of(c).colorMatrix2?.toDoubleArray()
-                )
-                calibIlluminant1 = CameraColorRepair.of(c).illuminant1
-                calibIlluminant2 = CameraColorRepair.of(c).illuminant2
+            // Same instance while nothing changed; a phone with plain sRGB matrices follows its frames.
+            val color = CameraColorRepair.of(c, matrix?.toImmutableDoubles()?.toDoubleArray())
+            if (color !== calibColor) {
+                calibColor = color
+                calibStaticMats = listOf(color.calibration1, color.calibration2, color.forwardMatrix1, color.forwardMatrix2,
+                    color.colorMatrix1, color.colorMatrix2).map { it?.toDoubleArray() }
+                calibIlluminant1 = color.illuminant1
+                calibIlluminant2 = color.illuminant2
             }
             val neutralNow = overrideNeutral?.copyOf() ?: (fallbackNeutral?.copyOf()
                 ?: result?.get(CaptureResult.SENSOR_NEUTRAL_COLOR_POINT)?.let { rationals ->
@@ -2707,6 +2782,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         var computeMs = 0L
         var drewOnePass = false
         val frame = synchronized(lock) { gpuPending.also { gpuPending = null } } ?: return@Runnable
+        drawnSignal = frame.signal
         try {
             if (frame.epoch != synchronized(lock) { epoch } || window == null || !hasSurface) return@Runnable
             if (surface == EGL14.EGL_NO_SURFACE) initializeGl(window!!)
@@ -2719,6 +2795,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             var vkImage = false
             val onePass = glEs3 && gpuProgram != 0 && !gpuDisabledForSession && onePassFits(frame) && onePassVerdicts[onePassKey(frame)] == true
             drewOnePass = onePass
+            if (!onePass && frame.rowsLeftOut && readsRows(frame)) { cpuRows.ask(); return@Runnable }
             if (!onePass) wantOnePassSurface(frame)
             val trial = !onePass && onePassTrialDue(frame)
             if (onePass) {
@@ -2808,6 +2885,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                 }
             }
             if (importBuffer == null && !vulkanDisabledForSession && !vulkanPlaneDisabled) {
+                if (frame.rowsLeftOut) { cpuRows.ask(); return@Runnable }
                 if (!vulkanPlaneVerified) {
                     // First plane dispatch needs a fresh input signal for its
                     // probation (an earlier tier may have cleared probing already).
@@ -2879,12 +2957,12 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                 }
             }
             // The Vulkan export buffer is stable: reuse its cached EGLImage.
-            // The Bayer path imports a different HAL buffer per frame and
-            // keeps per-frame images (owned = destroyed below).
+            // The camera's own buffers keep theirs too (VfEglImport.rawImage).
             val cacheable = !bayer && importBuffer === vulkanExport
             // EGL failures attribute to the presenting Vulkan tier (image
             // presents count as zero-copy: the sampled tier keeps no failure
             // counter of its own).
+            val route = if (glesTexture != 0) "gles-plane" else if (bayer && bufferReads) "one-pass buffer" else if (bayer) "egl" else if (vkCopy) "vulkan-copy" else if (vkPlane) "vulkan-plane" else if (vkBridge) "vulkan-bridge" else if (vkImage) "vulkan-image" else if (frame.raw10) "vulkan-raw10" else "vulkan-zero"
             val presentedTier = if (vkCopy) VulkanTier.COPY else if (vkPlane) VulkanTier.PLANE else if (vkBridge) VulkanTier.BRIDGE else VulkanTier.BUFFER
             var eglImage = 0L
             var ownsEglImage = true
@@ -2894,8 +2972,9 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                 eglImage = exportEglImage
                 ownsEglImage = false
             } else {
+                if (bayer) ownsEglImage = false
                 eglImage = try {
-                    VfEglImport.createEGLImage(importBuffer)
+                    if (bayer) VfEglImport.rawImage(importBuffer) else VfEglImport.createEGLImage(importBuffer)
                 } catch (_: Exception) {
                     0L
                 }
@@ -2933,6 +3012,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                 } else {
                     val bindError = bindBayer(frame, eglImage)
                     if (bindError != GL_NO_ERROR) {
+                        VfEglImport.releaseRawBuffers()   // a stale image must not fail every frame
                         if (onePass) refuseOnePass(onePassKey(frame), "bind=$bindError") else noteGpuFailure("egl-bind=$bindError")
                         return@Runnable
                     }
@@ -2944,15 +3024,30 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                     drawQuad()
                     if (trial && !tryOnePass(frame, singleQuads = vkPlane || vkCopy)) return@Runnable
                 }
+                if (route in VfScreenCheck.breakRoutes) { glClearColor(0f, 0f, 0f, 1f); glClear(GL_COLOR_BUFFER_BIT) }
+                if (!trial && !screenLit(frame, route)) {
+                    if (screenBlackFrames >= VfScreenCheck.STRIKES) {
+                        screenBlackFrames = 0
+                        Log.w("RawViewfinder", "VF $route shows black although the camera sees light; next route")
+                        when {
+                            onePass -> refuseOnePass(onePassKey(frame), "black picture")
+                            glesTexture != 0 -> glesPlane.refuse("black picture")
+                            bayer -> gpuDisabledForSession = true
+                            vkImage -> vulkanImageDisabled = true
+                            else -> latchVulkanSubTier(presentedTier, "black picture")
+                        }
+                    }
+                    return@Runnable
+                }
                 // Both imports need completion before destroying their EGLImage.
                 // The Vulkan export is a SINGLE reusable buffer: its next compute
                 // dispatch must not overwrite pixels still sampled by this GL draw.
-                // A post-swap frame fence/drop heuristic is not a cross-API handoff.
-                glFinish()
+                // So this waits for the GPU, but hands the picture over first: the display has its own fence.
                 val toneMs = SystemClock.elapsedRealtime() - toneStarted
                 checkPresent()
-                val swapMs = SystemClock.elapsedRealtime() - toneStarted - toneMs
                 insertFrameFence()
+                awaitFrame()
+                val swapMs = SystemClock.elapsedRealtime() - toneStarted - toneMs
                 synchronized(lock) { if (frame.epoch == epoch) lastDisplayed = frame.timestamp }
                 if (bayer) consecutiveGpuFailures = 0 else if (glesTexture == 0) {
                     consecutiveVulkanFailures[presentedTier.ordinal] = 0
@@ -2962,9 +3057,9 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                 }
                 if (!gpuActiveLogged) {
                     gpuActiveLogged = true
-                    val tier = if (glesTexture != 0) "gles-plane" else if (bayer && bufferReads) "one-pass buffer" else if (bayer) "egl" else if (vkCopy) "vulkan-copy" else if (vkPlane) "vulkan-plane" else if (vkBridge) "vulkan-bridge" else if (vkImage) "vulkan-image" else if (frame.raw10) "vulkan-raw10" else "vulkan-zero"
-                    Log.i("RawViewfinder", "VF GPU active ($tier)")
+                    Log.i("RawViewfinder", "VF GPU active ($route)")
                 }
+                cpuRows.shown(usedRows = vkPlane || (!onePass && readsRows(frame)))
                 noteFrameRendered(frame.epoch, gpu = true)
                 val drawFinished = SystemClock.elapsedRealtime()
                 val drawMs = drawFinished - drawStarted
@@ -3005,9 +3100,6 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             if (!VfEglImport.bindRawBuffer(frame.buffer, rawBytes(frame))) return android.opengl.GLES20.GL_INVALID_OPERATION
             glUniform1i(gpuPitchLoc, frame.pitch)
             glUniform1i(gpuRaw10Loc, if (frame.raw10) 1 else 0)
-            // The rule of samplesPairs in vf_vulkan_vf_viewfinder.inc.
-            val grid = frame.left or frame.step or (if (frame.raw10) 0 else frame.pitch)
-            glUniform1i(gpuPairsLoc, if (frame.step >= 4 && grid and 3 == 0) 1 else 0)
             // One sample per pixel; what a slightly larger frame has too much is cut on both sides.
             val size = turned(frame)
             if (VfPresentSize.matches(VfPresentSize.Size(viewportWidth, viewportHeight), size)) {
@@ -3018,6 +3110,9 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             if (bindError != GL_NO_ERROR) return bindError
             glUniform1i(gpuBayerLoc, 0)
         }
+        // The rule of samplesPairs in vf_vulkan_vf_viewfinder.inc; a texture has no pitch to align.
+        val grid = frame.left or frame.step or (if (bufferReads && !frame.raw10) frame.pitch else 0)
+        glUniform1i(gpuPairsLoc, if (frame.step >= 4 && grid and 3 == 0) 1 else 0)
         glUniform2i(gpuQuadBaseLoc, frame.left, frame.top)
         glUniform2i(gpuFrameSizeLoc, frame.width, frame.height)
         glUniform1i(gpuStepLoc, frame.step)
@@ -3090,7 +3185,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         if (tier == VulkanTier.PLANE && vulkanPlaneVerified) return true
         if (tier == VulkanTier.COPY && vulkanCopyVerified) return true
         val name = vulkanTierName(tier)
-        val signal = vfInputSignal ?: return true // input sample not arrived yet: present, keep probing
+        val signal = drawnSignal ?: return true // input sample not arrived yet: present, keep probing
         // A dark input cannot convict any output. Keep sampling the input so
         // probation resumes in light, without draining GL or CPU-locking the
         // GPU export on every frame behind a lens cap/in a dark scene.
@@ -3126,6 +3221,28 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                 false
             }
         }
+    }
+
+    /** False: the finished, not yet shown, picture of a new [route] is black and should not be. GL worker only. */
+    private fun screenLit(frame: GpuFrame, route: String): Boolean {
+        if (route == screenCheckedRoute) return true
+        // The next frames bring a fresh light reading for this route.
+        screenCheckedRoute = null
+        vfProbeInputSignal = true
+        val signal = drawnSignal ?: return true
+        // Zoomed in, the picture can be a dark part of a light scene.
+        if (!VfScreenCheck.telling(signal) || frame.width * frame.step < frame.rawWidth * 0.9f) return true
+        val out = java.nio.ByteBuffer.allocateDirect(viewportWidth * viewportHeight * 4)
+        glReadPixels(0, 0, viewportWidth, viewportHeight, GL_RGBA, GL_UNSIGNED_BYTE, out)
+        if (VfScreenCheck.black(out, viewportWidth, viewportHeight)) {
+            screenBlackFrames++
+            cpuRows.ask()   // The next frames bring a light reading each.
+            return false
+        }
+        screenBlackFrames = 0
+        screenCheckedRoute = route
+        maybeClearInputProbe()
+        return true
     }
 
     /** Log label for a Vulkan sub-tier (the sampled tier probes separately). */
@@ -3179,7 +3296,8 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         val bridgeResolved = vulkanBridgeVerified || vulkanBridgeDisabled || !vulkanBridgeActive
         val planeResolved = vulkanPlaneVerified || vulkanPlaneDisabled || !vulkanPlaneActive
         val copyResolved = vulkanCopyVerified || vulkanCopyDisabled || !vulkanCopyActive
-        if (imageResolved && zeroResolved && bridgeResolved && planeResolved && copyResolved) vfProbeInputSignal = false
+        if (imageResolved && zeroResolved && bridgeResolved && planeResolved && copyResolved &&
+            screenCheckedRoute != null) vfProbeInputSignal = false
     }
 
     private enum class VulkanTier { IMAGE, BUFFER, BRIDGE, PLANE, COPY }
@@ -3393,7 +3511,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     /** Black-output probation for the sampled-image tier. GL worker only. */
     private fun probeImageTier(): Boolean {
         if (vulkanImageVerified) return true
-        val signal = vfInputSignal ?: return true
+        val signal = drawnSignal ?: return true
         if (probeVfTierOutput(signal.dataMax, signal.black, signal.white, 255) == VfTierProbe.INCONCLUSIVE) return true
         glFinish()
         val outputMax = try {
@@ -3451,6 +3569,16 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         } else {
             Log.w("RawViewfinder", "VF GPU frame failed ($reason); NEON fallback covers")
         }
+    }
+
+    /** Returns once the GPU is done with the presented frame. A fault in it throws. GL worker only. */
+    private fun awaitFrame() {
+        val done = previousFence?.let {
+            GLES30.glClientWaitSync(it, GLES30.GL_SYNC_FLUSH_COMMANDS_BIT, FRAME_WAIT_NS)
+        }
+        if (done != GLES30.GL_ALREADY_SIGNALED && done != GLES30.GL_CONDITION_SATISFIED) glFinish()
+        val glError = glGetError()
+        check(glError == GL_NO_ERROR) { "VF GPU work failed: 0x${glError.toString(16)}" }
     }
 
     /**
@@ -3744,7 +3872,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                 gpuPositionLoc >= 0 && gpuUvLoc >= 0 &&
                 gpuJpegLoc >= 0 &&
                 gpuExposureEvLoc >= 0 &&
-                (gpuBayerLoc >= 0 || (bufferReads && gpuPitchLoc >= 0 && gpuRaw10Loc >= 0 && gpuPairsLoc >= 0)) && gpuQuadBaseLoc >= 0 && gpuFrameSizeLoc >= 0 && gpuStepLoc >= 0 &&
+                gpuPairsLoc >= 0 && (gpuBayerLoc >= 0 || (bufferReads && gpuPitchLoc >= 0 && gpuRaw10Loc >= 0)) && gpuQuadBaseLoc >= 0 && gpuFrameSizeLoc >= 0 && gpuStepLoc >= 0 &&
                 gpuChansLoc >= 0 && gpuBlackQLoc >= 0 && gpuDenQLoc >= 0 &&
                 gpuLensLoc >= 0 && gpuLensSizeLoc >= 0 && gpuLensActiveLoc >= 0 && gpuApplyLensLoc >= 0 &&
                 gpuLensGreenRowLoc >= 0) { "VF GPU uniforms missing" }
@@ -3898,6 +4026,8 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         private const val GLES_PLANE_SAFE_DRAWS = 90
         private const val ONE_PASS_TRIAL_MAX_GAP = 1800
         private const val RAW10_CHECKS = 5
+        private const val INPUT_PROBE_MS = 500L
+        private const val FRAME_WAIT_NS = 200_000_000L
         private const val RAW10_RECHECK_FRAMES = 30
 
         /**
@@ -3941,7 +4071,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             sample ?: return null
             var blackMax = 0f
             for (b in levels) if (b > blackMax) blackMax = b
-            return VfInputSignal(sample.second, blackMax.toInt(), white.toInt())
+            return VfInputSignal(sample.second, blackMax.toInt(), white.toInt(), sample.third)
         }
 
         /**

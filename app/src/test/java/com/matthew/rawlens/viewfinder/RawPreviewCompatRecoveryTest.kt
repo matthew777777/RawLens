@@ -216,4 +216,46 @@ class RawPreviewCompatRecoveryTest {
         assertFalse(wants(offered = false))
         assertFalse("once per lens", wants(tried = true))
     }
+
+    @Test fun `a camera that dies with a deep reader gets fewer buffers`() {
+        assertEquals(22, SessionRecoveryPolicy.smallerReader(30, 0))
+        assertEquals(16, SessionRecoveryPolicy.smallerReader(22, 0))
+        assertEquals("16 always worked: something else is wrong", null, SessionRecoveryPolicy.smallerReader(16, 0))
+        assertEquals("it streamed: not the depth", null, SessionRecoveryPolicy.smallerReader(30, 200))
+    }
+
+    @Test fun `a photo keeps the viewfinder's frame rate only when its exposure fits`() {
+        fun keeps(auto: Boolean, ns: Long, key: Boolean = true, noHalAe: Boolean = false) =
+            SessionRecoveryPolicy.stillKeepsPreviewFps(key, auto, ns, 30, noHalAe)
+        assertTrue(keeps(false, 85_614L))
+        assertTrue(keeps(false, 33_333_333L))
+        assertFalse(keeps(false, 66_666_666L))
+        assertTrue("no auto exposure: any shutter time", keeps(false, 66_666_666L, noHalAe = true))
+        assertTrue(keeps(true, 10_000_000L))
+        assertFalse("metering is at its limit: the photo may want longer", keeps(true, 33_333_333L))
+        assertFalse(keeps(false, 85_614L, key = false))
+        assertFalse(keeps(true, 0L))
+        assertTrue("auto exposure already slows the viewfinder down",
+            SessionRecoveryPolicy.stillKeepsPreviewFps(true, true, 66_000_000L, 15, flexible = true))
+        assertFalse("a set shutter time still has to fit",
+            SessionRecoveryPolicy.stillKeepsPreviewFps(true, false, 100_000_000L, 15, flexible = true))
+    }
+
+    @Test fun `a lens without listed RAW that only fails is left`() {
+        assertTrue(SessionRecoveryPolicy.guessedRawFailed(listsRaw = false, images = 0, results = 0, failures = 1))
+        assertFalse(SessionRecoveryPolicy.guessedRawFailed(listsRaw = true, images = 0, results = 0, failures = 1))
+        assertFalse("it streams", SessionRecoveryPolicy.guessedRawFailed(listsRaw = false, images = 3, results = 3, failures = 1))
+        assertFalse("silent, not refused", SessionRecoveryPolicy.guessedRawFailed(listsRaw = false, images = 0, results = 0, failures = 0))
+    }
+
+    @Test fun `a slow camera in the dark is no stall`() {
+        assertTrue("Exynos S21", SessionStreamSelection.exposureLimitedFps(12.7, 66_861_000L))
+        assertFalse("20 of 30 fps", SessionStreamSelection.exposureLimitedFps(20.0, 33_333_333L))
+    }
+
+    @Test fun onlyTheOnePlus10TNeedsAPreviewToClose() {
+        assertTrue(SessionRecoveryPolicy.rawAloneHangsOnClose("CPH2415"))
+        assertFalse(SessionRecoveryPolicy.rawAloneHangsOnClose("CPH2449"))
+        assertFalse(SessionRecoveryPolicy.rawAloneHangsOnClose(null))
+    }
 }

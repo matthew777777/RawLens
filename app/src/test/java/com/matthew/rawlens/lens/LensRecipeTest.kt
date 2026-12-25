@@ -111,8 +111,9 @@ class LensRecipeTest {
         // Xiaomi 14 Ultra 5x: the probe and the built-in profile describe the same session.
         val live = outcome(RootSensorScan.Route("l", listOf(VendorKeyScope.SESSION, VendorKeyScope.REQUEST).map {
             VendorKeyEntry("xiaomi.remosaic.enabled", VendorKeyType.BYTE, it, "1") }, operatingMode = 0x9007, useCase = 0x10004L, live = true), 8192, 6144)
-        val own = DeviceLensProfiles.photoLens("5", "virtual:dp_xiaomi_14_ultra_H5xB", null, "24030PN60G", "aurora")!!.photo!!
-        assertEquals(own.copy(buffers = 2, minFrameNs = 0L, onLogicalRequest = true), SensorModeProbe.recipeOf(live)!!.photo)
+        val own = DeviceLensProfiles.photoLens("5", "virtual:dp_xiaomi_14_ultra_H5x", null, "24030PN60G", "aurora")!!.photo!!
+        assertEquals(own.copy(buffers = 2, minFrameNs = 0L, onLogicalRequest = true, burstInSession = false, levels = null,
+            stillEntries = own.stillEntries.filter { it.name == "xiaomi.remosaic.enabled" }), SensorModeProbe.recipeOf(live)!!.photo)
         assertEquals(4, own.dropFrames)
         val vivo = outcome(RootSensorScan.Route("v", beside = true, vivoGate = true), 8192, 6144)
         assertTrue(SensorModeProbe.recipeOf(vivo)!!.photo!!.vivoIds && !SensorModeProbe.recipeOf(live)!!.photo!!.vivoIds)

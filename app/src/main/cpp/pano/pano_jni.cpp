@@ -18,13 +18,15 @@ bool holds(JNIEnv* env, jobject buffer, jlong bytes) { return buffer && env->Get
 void refuse(JNIEnv* env, const char* why) { env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), why); }
 }
 
-/** rotations: 9 per frame, camera to world, row-major. Throws with the reason when the shots cannot be stitched. */
-PANO_JNI(jlong, nativeSolve)(JNIEnv* env, jobject, jobjectArray buffers, jint w, jint h, jdoubleArray rotations,
+/** rotations: 9 per frame, camera to world, row-major; levels: accelerometer "up" per frame in camera axes, zeros = unknown. Throws with the reason when the shots cannot be stitched. */
+PANO_JNI(jlong, nativeSolve)(JNIEnv* env, jobject, jobjectArray buffers, jint w, jint h, jdoubleArray rotations, jdoubleArray levels,
                              jdouble focalPx, jdoubleArray up, jdoubleArray pictureUp, jlong maxPixels) {
     const int n = env->GetArrayLength(buffers);
-    if (n < 2 || env->GetArrayLength(rotations) != 9 * n || env->GetArrayLength(up) != 3 || env->GetArrayLength(pictureUp) != 3) { refuse(env, "Bad panorama input"); return 0; }
+    if (n < 2 || env->GetArrayLength(rotations) != 9 * n || env->GetArrayLength(levels) != 3 * n || env->GetArrayLength(up) != 3 || env->GetArrayLength(pictureUp) != 3) { refuse(env, "Bad panorama input"); return 0; }
     std::vector<double> r(9 * (size_t)n);
     env->GetDoubleArrayRegion(rotations, 0, 9 * n, r.data());
+    std::vector<double> g(3 * (size_t)n);
+    env->GetDoubleArrayRegion(levels, 0, 3 * n, g.data());
     Options o; o.width = w; o.height = h; o.focalPx = focalPx; o.maxPixels = (long)maxPixels;
     env->GetDoubleArrayRegion(up, 0, 3, o.up.data());
     env->GetDoubleArrayRegion(pictureUp, 0, 3, o.pictureUp.data());
@@ -38,6 +40,7 @@ PANO_JNI(jlong, nativeSolve)(JNIEnv* env, jobject, jobjectArray buffers, jint w,
         s->inputs.push_back(env->NewGlobalRef(b));                      // the mappings must outlive the session
         frames[i].rgba = static_cast<const uint16_t*>(env->GetDirectBufferAddress(b));
         std::copy_n(&r[9 * (size_t)i], 9, frames[i].toWorld.begin());
+        std::copy_n(&g[3 * (size_t)i], 3, frames[i].up.begin());
         env->DeleteLocalRef(b);
     }
     std::string why = "Panorama frame buffer too small";

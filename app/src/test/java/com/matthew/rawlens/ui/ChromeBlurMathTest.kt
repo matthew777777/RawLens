@@ -34,4 +34,29 @@ class ChromeBlurMathTest {
         assertEquals(-300f to 0f,
             ChromeBlurMath.shift(Box(900f, 0f, 1200f, 1200f), Box(0f, 0f, 900f, 1200f), 1200f, 1200f))
     }
+
+    @Test fun changeIsTheLargestColourStep() {
+        val a = intArrayOf(0xFF102030.toInt(), 0xFF000000.toInt())
+        fun change(b: IntArray) = ChromeBlurMath.change(a, b, 2, 0, 0, 2, 1)
+        assertEquals(0, change(a.copyOf()))
+        assertEquals(7, change(intArrayOf(0xFF122730.toInt(), 0xFF000003.toInt())))
+        assertEquals(200, change(intArrayOf(0xFF102030.toInt(), 0xFFC80000.toInt())))
+    }
+
+    @Test fun changeOutsideTheBarsDoesNotCount() {
+        val a = IntArray(5 * 6); val b = a.copyOf().also { it[2 * 5 + 2] = 0xFFFFFF }
+        assertEquals(0, ChromeBlurMath.change(a, b, 5, 0, 0, 5, 2))
+        assertEquals(0, ChromeBlurMath.change(a, b, 5, 0, 3, 5, 6))
+        assertEquals(0, ChromeBlurMath.change(a, b, 5, 0, 0, 2, 6))
+        assertEquals(255, ChromeBlurMath.change(a, b, 5, 2, 2, 3, 3))
+    }
+
+    @Test fun halvingAveragesEachBlock() {
+        val white = -1; val black = 0xFF000000.toInt()
+        val px = intArrayOf(white, white, black, white,
+                            white, white, black, white)
+        ChromeBlurMath.halve(px, 4, 2)
+        assertEquals(white, px[0])
+        assertEquals(0xFF808080.toInt(), px[1])
+    }
 }

@@ -340,4 +340,10 @@ class SessionStreamComboTest {
         assertEquals(sensor, SessionStreamSelection.resolveRawFormatPreference("RAW12", setOf(sensor)))
         assertEquals(sensor, SessionStreamSelection.resolveRawFormatPreference("RAW10", both))
     }
+
+    @Test fun `slow night frames at the start of the window are no stall`() {
+        assertTrue(SessionStreamSelection.exposureLimitedFps(20.5, 66_700_000L))
+        assertFalse("20 fps with 33 ms frames only is a real stall", SessionStreamSelection.exposureLimitedFps(20.0, 33_333_333L))
+        assertFalse("nothing reported", SessionStreamSelection.exposureLimitedFps(20.0, 0L))
+    }
 }

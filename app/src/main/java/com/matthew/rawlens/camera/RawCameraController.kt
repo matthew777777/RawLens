@@ -131,7 +131,9 @@ data class ManualControlRange(
 )
 
 data class LensOption(val cameraId: String, val label: String, val selected: Boolean,
-                      val readout: String? = null, val description: String? = null)
+                      val readout: String? = null, val description: String? = null,
+                      /** Not proven on this phone yet, see [ExperimentalLenses]. */
+                      val experimental: Boolean = false)
 
 /**
  * Duplicate zoom pills (same optic reachable via several routes) keep their
@@ -177,6 +179,8 @@ internal data class PendingHdrFrame(val image: Image, val result: TotalCaptureRe
 
 /** Calibration frames per exposure ([HotPixelMap.Calibrator] votes need >= 75 % of them). */
 private const val FRAMES_PER_PHASE = 8
+/** Pause in shooting before the one-time demosaic check starts. */
+private const val HGF_CHECK_PAUSE_MS = 5_000L
 /** Median gyro rate above which a burst counts as handheld (tripod bursts stay near 0). */
 private const val HANDHELD_RAD_PER_S = 0.003f
 
@@ -231,6 +235,11 @@ class RawCameraController(
     private val virtualLensStore = VirtualLensStore(context)
     private val lensListStore = LensListStore(context)
     @Volatile internal var onPhotoCaptureAccepted: (() -> Unit)? = null
+    private val experimentalLenses = ExperimentalLenses(context)
+    /** Told the name of an experimental lens that failed; the normal one opens by itself. */
+    @Volatile internal var onExperimentalLensFailed: ((name: String, normalCameraId: String) -> Unit)? = null
+    /** Camera thread: the experimental lens waited for ([watchExperimentalLens]). */
+    private var experimentWatched: String? = null
 
     /**
      * Key per-lens settings are stored under: the active virtual lens when it sits on
@@ -291,15 +300,30 @@ class RawCameraController(
         return factor
     }
     @Volatile private var outputCropCache: Pair<String?, Float>? = null
+
+    /**
+     * Viewfinder-only zoom: the 2x / 4x crops from 200 MP are cut out by the root worker at the shot, while the
+     * preview streams the whole 12.5 MP field. The saved photo is already cropped, so this never crops it again.
+     */
+    fun previewOnlyZoom(): Float =
+        if (lapisRootSupported && selectedCameraId == "0") LapisRootProfile.mode(context).hexaZoom.toFloat() else 1f
     private val lapisRootSupported = LapisRootProfile.supported()
     private var outputCropRecorded: Pair<String?, Float>? = null
     private var shadingLensRecorded: Pair<String?, String?>? = null
     private var shadingMapLogged: Pair<String?, Int?>? = null
 
-    private fun vendorKeys(cameraId: String?): VendorKeyProfile = vendorKeysByKey(settingsKey(cameraId))
+    private fun vendorKeys(cameraId: String?): VendorKeyProfile = settingsKey(cameraId).let { key ->
+        if (normalModeForVideo(cameraId, key)) VendorKeyProfile() else vendorKeysByKey(key) }
 
-    private fun dngMetadataOverrides(cameraId: String?): DngMetadataOverrides =
-        dngMetadataOverridesByKey(settingsKey(cameraId))
+    private fun dngMetadataOverrides(cameraId: String?): DngMetadataOverrides = settingsKey(cameraId).let { key ->
+        dngMetadataOverridesByKey(key).let { if (normalModeForVideo(cameraId, key)) it.copy(blackLevels = null, whiteLevel = null) else it } }
+
+    /** Video runs this lens in the camera's normal mode ([DeviceLensProfiles.unlistedSize]). */
+    private fun normalModeForVideo(cameraId: String?, key: String?): Boolean =
+        photoControlsBeforeVideo != null && DeviceLensProfiles.unlistedSize(cameraId, key)
+
+    /** Rows of this lens's photos that hold a picture ([DeviceLensProfiles.validRows]), 0 = all. Set with each session. */
+    @Volatile private var photoRows = 0
 
     private val cameraManager = context.getSystemService(CameraManager::class.java)
     private val cameraExecutor = Executor { command ->
@@ -385,6 +409,14 @@ class RawCameraController(
     // this becomes false before RAW/JPEG pairing/development completes and is the correct guard
     // for AF trigger safety.
     private var cameraCaptureSequenceActive = false
+    /** The running forward merge burst that a second tap may end early, and its prebuilt requests. */
+    private var burstWindow: BurstWindow? = null
+    private var burstRequests: List<CaptureRequest> = emptyList()
+    /** [captureSequence] of that burst while a second tap is still accepted, else -1. */
+    @Volatile private var tapAgainShot = -1
+    private class NextPress(val timeNanos: Long, val format: CaptureFormat, val orientation: Int,
+        val generation: Int, val cameraId: String?, val mode: CaptureExposureMode)
+    private var nextPress: NextPress? = null
     private val captureSequence = AtomicInteger(0)
     /** Night still of the current press: (capture id, base pair, night pair). */
     private var nightStillMemo: Triple<Int, SensorExposure, SensorExposure>? = null
@@ -460,6 +492,8 @@ class RawCameraController(
     private var deferredDeviceOpen: Int? = null // Camera thread only.
     private var session: CameraCaptureSession? = null
     private val deviceFaultRecovery = DeviceFaultRecovery()
+    private val answerWatch = CameraAnswerWatch()
+    private val answerLook = Runnable { lookForAnswer() }
     private var rawReader: ImageReader? = null
     private val retiredRawReaders = java.util.concurrent.ConcurrentLinkedQueue<ImageReader>()
 
@@ -780,14 +814,15 @@ class RawCameraController(
             return { view -> QuadCrop.remosaic(view, order, keepOriginal, keepQuad, wantRgb = wantRgb,
                 noiseScale = if (singlePhoto) HgfNoise.level.scale else 1f) }
         }
-        if (!photoBinning) return null
+        val rows = photoRows
+        if (!photoBinning) return if (rows == 0) null else { view -> FullSizeRaw.withoutEmptyRows(view, rows) }
         val c = characteristics ?: return null
         val cfa = photoStream?.colourOrder ?: c.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
         if (cfa == null || cfa !in 0..3) return null
         val scale = photoStream?.levelScale ?: 1.0
-        val white = ((dngMetadataOverrides(selectedCameraId).whiteLevel
+        val white = photoStream?.levels?.second ?: ((dngMetadataOverrides(selectedCameraId).whiteLevel
             ?: c.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL)?.toDouble() ?: 1023.0) * scale).toInt()
-        return { view -> PhotoBinning.bin(view, cfa, white) }
+        return { view -> PhotoBinning.bin(if (rows in 1 until view.height) view.copy(height = rows) else view, cfa, white) }
     }
     private var selectedFocusDistanceDiopters: Float? = null
     private var exposureCompensation = 0
@@ -798,6 +833,8 @@ class RawCameraController(
     /** AE_OFF pair the live repeating request actually carries (null = HAL AE). The PROGRAM
      * pair can be seeded or settle without a rebuild; the ramp pushes whenever they differ. */
     private var repeatingSensorExposure: SensorExposure? = null
+    /** Frame rate range of the viewfinder's own request; null before the first one of a lens. */
+    private var repeatingFpsRange: Range<Int>? = null
     /** Shutter the live repeating request really carries (0 = hardware AE) and the longest still in flight. */
     private var repeatingRequestNanos = 0L
     private var pendingPreviewNanos = 0L
@@ -980,6 +1017,8 @@ class RawCameraController(
     private var fpsProbeArmed = false
     private var fpsProbeCameraId: String? = null
     private var fpsProbeFirstNs = 0L
+    /** Longest frame duration or exposure any result reported since the probe was armed. */
+    private var fpsProbeSlowestNs = 0L
     /** Still-capture sequence at probe arm: any capture inside the window aborts it. */
     private var fpsProbeShot = 0
     /** Whether the current ladder offers any preview step to jump to. */
@@ -996,8 +1035,9 @@ class RawCameraController(
     private var threeAProbeFirstMs = 0L
     private var threeAProbeAfFrames = 0
     private var threeAProbeFocus: Float? = null
-    /** Camera whose preview trial this process just requested (single use). */
+    /** Camera whose preview trial is running, and how often its session was planned since. */
     private var threeATrialCameraId: String? = null
+    private var threeATrialPlans = 0
     /**
      * Session-level compat: DEFAULT plan without stream-use-case hints and a
      * HAL-default frame rate (no forced 30 fps). Engaged once a repeating RAW
@@ -1163,8 +1203,10 @@ class RawCameraController(
         val generation = lifecycleGeneration
         cameraHandler.post {
             if (!isCurrent(generation)) return@post
+            experimentWatched = null
             ladder.resetOpenRetries()
             deviceFaultRecovery.reset()
+            answerWatch.reset()
             if (rawPreviewUnavailable) {
                 ladder.reset()
                 rawOnlyStillTemplate = false
@@ -1190,7 +1232,8 @@ class RawCameraController(
                 val generation = lifecycleGeneration
                 cameraHandler.post {
                     if (isCurrent(generation)) {
-                        if (viewfinder.isAvailable) restartCameraForConfigurationChange() else stop()
+                        if (viewfinder.isAvailable) restartCameraForConfigurationChange()
+                        else releaseUntilSurfaceReturns()
                     }
                 }
             }
@@ -1202,6 +1245,19 @@ class RawCameraController(
             Log.i(LOG_TAG, "Viewfinder surface not yet available; waiting for surface callback")
             onState("WAITING FOR VIEWFINDER")
         }
+    }
+
+    /**
+     * The preview surface went away while the app is still in front: free the camera, but stay "running",
+     * so that [AutoFitSurfaceView.Listener.onSurfaceAvailable] can open it again. When the app is left,
+     * its own [stop] ends this as usual. After RawLUX R2.0. Camera thread only.
+     */
+    private fun releaseUntilSurfaceReturns() {
+        stop()
+        if (destroyed) return
+        running = true
+        lifecycleGeneration++
+        if (viewfinder.isAvailable) open() // it came back while the camera was closing
     }
 
     @SuppressLint("MissingPermission")
@@ -1216,6 +1272,7 @@ class RawCameraController(
         // Wait for that device and any previously active lens to finish closing.
         if (pendingDeviceOpen != null || synchronized(cameraStateLock) { closingDevices.isNotEmpty() }) {
             deferredDeviceOpen = lifecycleGeneration
+            watchForAnswer()
             return
         }
         deferredDeviceOpen = null
@@ -1265,8 +1322,12 @@ class RawCameraController(
                 .takeUnless { ids -> ids.isNotEmpty() && ids.all { it in ladder.unopenableOpenIds } }
                 .orEmpty()
             val candidates = if (configuredIds.isEmpty()) cameraManager.cameraIdList.toList() else configuredIds.toList()
+            val refusedRaw = lensVerdicts.refusedRawIds()
+            // The user's own choice may hold copies on purpose.
+            val copies = if (configuredIds.isEmpty()) LensZoom.copies(candidates.map(::listedCamera)) else emptySet()
+            if (copies.isNotEmpty()) Log.i(LOG_TAG, "Same sensor listed twice, left out: $copies")
             rawCameraIds = candidates.filter { id ->
-                LapisRootProfile.keepSwitcherLens(LapisRootProfile.enabled(context), id in configuredIds,
+                id !in refusedRaw && id !in copies && LapisRootProfile.keepSwitcherLens(LapisRootProfile.enabled(context), id in configuredIds,
                     resolveAvailableOpenCameraId(id) != null)
             }
                 .sortedWith(compareBy<String> { isFrontCamera(it) }.thenBy { opticalMetric(it) })
@@ -1274,9 +1335,23 @@ class RawCameraController(
                 .let { LensListStore.applyOrder(it, lensListStore.order()) }
             val id = selectedCameraId?.takeIf(rawCameraIds::contains)
                 ?: preferredCameraId()?.takeIf(rawCameraIds::contains)
+                // The list starts with the ultra-wide: open on the main camera, unless the user ordered it.
+                ?: (if (lensListStore.order().isEmpty()) LensZoom.mainLens(
+                    rawCameraIds.filter { !isFrontCamera(it) }.map { it to opticalMetric(it) }) else null)
                 ?: rawCameraIds.firstOrNull()
             if (id == null) {
                 opening = false
+                if (candidates.any { it in refusedRaw }) {
+                    if (rawRefusals.isEmpty()) {   // from an earlier run: one new try per app start
+                        lensVerdicts.clearRawRefusals()
+                        open()
+                        return
+                    }
+                    Log.w(LOG_TAG, "Every lens refused RAW ($refusedRaw)")
+                    onState("THIS PHONE GIVES APPS NO RAW")
+                    return
+                }
+                if (waitForCameraService()) return
                 if (candidates.isNotEmpty() &&
                     retryOpenForTransientRoute("No RAW camera route (candidates=$candidates)")
                 ) return
@@ -1289,6 +1364,7 @@ class RawCameraController(
             val route = cachedCameraRoute(id)?.let(::sensorModeRoute)
             if (route == null) {
                 opening = false
+                if (waitForCameraService()) return
                 if (retryOpenForTransientRoute("RAW camera $id route unavailable")) return
                 Log.w(LOG_TAG, "RAW camera $id route unavailable")
                 onState("RAW CAMERA $id UNAVAILABLE")
@@ -1379,6 +1455,7 @@ class RawCameraController(
             onInfo(dngInfo, sensorInfo)
             publishControls()
             onActiveCameraChanged(id)
+            watchExperimentalLens()
 
             onState("OPENING RAW")
             val ladderRoute = if (ladder.altRouteActive) "direct-physical" else "primary"
@@ -1400,8 +1477,10 @@ class RawCameraController(
                 LensShadingAuto.currentLens = shadingLens
                 LensShadingStrength.loadFor(context, shadingLens)
                 Log.i(LOG_TAG, "Lens shading $shadingLens: ${LensShadingAuto.describe(shadingLens)}")
-                PackageSpoof.cameraManager(context, cameraManager).openCamera(openCameraId, callback, cameraHandler)
+                PackageSpoof.cameraManager(context, cameraManager,
+                    LensRecipe.stored[shadingLens]?.callerPackage ?: PackageSpoof.packageName(context)).openCamera(openCameraId, callback, cameraHandler)
                 pendingDeviceOpen = callback
+                watchForAnswer()
             } catch (failure: IllegalArgumentException) {
                 // Queryable but not openable: hidden/vendor IDs answer
                 // getCameraCharacteristics yet the service reports them as unknown
@@ -1462,6 +1541,49 @@ class RawCameraController(
             Log.w(LOG_TAG, "openCamera denied", failure)
             if (running) onState("CAMERA PERMISSION NEEDED")
         }
+    }
+
+    /** Looks once a second, only while the camera owes an answer. */
+    private fun watchForAnswer() {
+        cameraHandler.removeCallbacks(answerLook)
+        cameraHandler.postDelayed(answerLook, CameraAnswerWatch.LOOK_MS)
+    }
+
+    /** What the camera has not answered yet, for this start only. */
+    private fun awaitedAnswer(): String? = when {
+        !running || destroyed -> null
+        deferredDeviceOpen == lifecycleGeneration -> "close or open of the lens before, start $lifecycleGeneration"
+        pendingDeviceOpen != null -> "open, start $lifecycleGeneration"
+        session == null && camera != null && configuringSessionGeneration == lifecycleGeneration &&
+            sessionRefusedGeneration != lifecycleGeneration ->
+            "session, start $lifecycleGeneration"
+        else -> null
+    }
+
+    private fun lookForAnswer() {
+        val owed = awaitedAnswer()
+        // A shot or a merge may slow the phone down: wait for it to end.
+        val busy = captureInProgress.get() || cameraCaptureSequenceActive || photoBusy || hexadecaBusy.get() ||
+            MergeGpuQuiet.active || MergeGpuQuiet.light || !viewfinder.isAvailable
+        when (answerWatch.poll(SystemClock.elapsedRealtime(), owed.takeUnless { busy })) {
+            CameraAnswerWatch.Action.WAIT -> Unit
+            CameraAnswerWatch.Action.REOPEN -> {
+                Log.w(LOG_TAG, "No answer from the camera ($owed); opening it again")
+                // Only the notes about the old open and close: a late onOpened closes its device by its old start number.
+                pendingDeviceOpen = null
+                deferredDeviceOpen = null
+                synchronized(cameraStateLock) { closingDevices.clear() }
+                onState("RECOVERING PREVIEW")
+                restartCameraForConfigurationChange()
+                return // the new open watches again
+            }
+            CameraAnswerWatch.Action.GIVE_UP -> {
+                Log.w(LOG_TAG, "Still no answer from the camera ($owed)")
+                onState("CAMERA UNAVAILABLE")
+                return
+            }
+        }
+        if (owed != null) watchForAnswer()
     }
 
     private fun deviceCallback(generation: Int) = object : CameraDevice.StateCallback() {
@@ -1528,7 +1650,8 @@ class RawCameraController(
             }
             Log.w(LOG_TAG, "Camera device error on ${device.id}: $error")
             // The reopen below then runs the separate photo session.
-            if (photoBusy && !livePhotoImage) refuseLivePhoto("device error $error during the still")
+            if (photoBusy && !livePhotoImage && !refuseLivePhoto("device error $error during the still"))
+                leaveExperimentalLens("device error $error during the still")
             if (error == CameraDevice.StateCallback.ERROR_CAMERA_DEVICE ||
                 error == CameraDevice.StateCallback.ERROR_CAMERA_SERVICE) {
                 recoverDeviceFault(
@@ -1561,13 +1684,47 @@ class RawCameraController(
     private val profileTemplateOis by lazy { DeviceLensProfiles.templateOis() }
 
     private fun closeSessionQuietly(target: CameraCaptureSession) {
-        try { target.stopRepeating() } catch (failure: Exception) { Log.w(LOG_TAG, "session stopRepeating on close: $failure") }
-        try { target.close() } catch (failure: Exception) { Log.w(LOG_TAG, "session close: $failure") }
+        watchedClose {
+            try { target.stopRepeating() } catch (failure: Exception) { Log.w(LOG_TAG, "session stopRepeating on close: $failure") }
+            try { target.close() } catch (failure: Exception) { Log.w(LOG_TAG, "session close: $failure") }
+        }
     }
 
     private fun closeCameraDevice(device: CameraDevice) {
-        if (closingDevices.add(device)) device.close()
+        if (closingDevices.add(device)) watchedClose { device.close() }
     }
+
+    /** The session being closed had RAW and no preview stream. */
+    @Volatile private var rawAloneSession = false
+
+    /**
+     * Some camera drivers never finish closing a session with RAW alone, and then no lens opens until the phone
+     * restarts. The camera thread is stuck inside [close] at that moment, so another thread notices and remembers:
+     * from the next session on this phone gets a preview stream beside RAW.
+     */
+    private fun watchedClose(close: () -> Unit) {
+        if (!rawAloneSession || rawAloneHangs()) { close(); return }
+        val done = java.util.concurrent.atomic.AtomicBoolean()
+        val main = Handler(Looper.getMainLooper())
+        // Counted in steps: an app frozen in the background does not count as a hang.
+        fun look(left: Int) {
+            main.postDelayed({
+                if (done.get()) return@postDelayed
+                if (left > 0) return@postDelayed look(left - 1)
+                Log.w(LOG_TAG, "Closing RAW alone hangs the camera; from now on with a preview stream")
+                // Not apply(): the user may have to restart the phone now.
+                rawStreamVerdicts().edit().putBoolean(RAW_ALONE_HANGS_KEY, true).commit()
+            }, SessionRecoveryPolicy.CLOSE_LOOK_MS)
+        }
+        look(SessionRecoveryPolicy.CLOSE_LOOKS)
+        try { close() } finally { done.set(true) }
+    }
+
+    private fun rawStreamVerdicts() = context.getSharedPreferences(ISP_PREVIEW_REQUEST_PREFS, Context.MODE_PRIVATE)
+
+    /** Learned by [watchedClose], or known before from a test. */
+    private fun rawAloneHangs(): Boolean = SessionRecoveryPolicy.rawAloneHangsOnClose(Build.MODEL) ||
+        runCatching { rawStreamVerdicts().getBoolean(RAW_ALONE_HANGS_KEY, false) }.getOrDefault(false)
 
     /** Both synchronous open failure and onDisconnected can report the same fault. */
     private fun recoverDeviceFault(generation: Int, reason: String, retryUnpackedOnStarvation: Boolean = false) {
@@ -1575,17 +1732,20 @@ class RawCameraController(
             if (!isCurrent(generation)) return@post
             lastDeviceFaultMs = SystemClock.elapsedRealtime()
             val failed = selectedCameraId ?: return@post
+            // The crash shows on the lens opened after it: error 4 on the Note20 Ultra 5 s later, cameras still listed.
+            if (failed != rawCrashSuspect && lastDeviceFaultMs - rawCrashSuspectMs < 15_000L) dropCrashingLens()
             val failedOpenId = if (ladder.altRouteActive) sessionAltRoute?.openCameraId
                 else sessionPrimaryRoute?.openCameraId
             val retryReader = rawReader != null && rawStreamImages == 0 && dropGpuReaderUsage(reason)
             if (!retryReader && session == null && failedOpenId != null && advancePastFailedOpen(failedOpenId)) return@post
             val verified = runCatching { lensVerdicts.verifiedIds() }.getOrDefault(emptySet())
-            val retryUnpacked = !retryReader && retryUnpackedOnStarvation && session != null && rawStreamImages == 0 &&
+            val retryFewer = !retryReader && retryUnpackedOnStarvation && tryFewerBuffers(reason)
+            val retryUnpacked = !retryReader && !retryFewer && retryUnpackedOnStarvation && session != null && rawStreamImages == 0 &&
                 clearPackedFormatPreference(reason)
             // A session that streamed no RAW only because of a saved "needs preview" verdict: the
             // preview combo is what fails here (Moto front: no frames, then error 4 every time), so
             // drop the verdict and retry the same lens raw-only.
-            val retryRawOnly = !retryReader && !retryUnpacked && session != null && rawStreamImages == 0 &&
+            val retryRawOnly = !retryReader && !retryFewer && !retryUnpacked && session != null && rawStreamImages == 0 &&
                 ispPreviewRequestNeeded(failed)
             if (retryRawOnly) {
                 Log.w(LOG_TAG, "$reason; preview combo streamed no RAW, clearing ISP preview verdict for $failed")
@@ -1595,7 +1755,7 @@ class RawCameraController(
             // CPH2653 cams 3/4 on a fresh install: error 4 a few seconds after
             // start or after a still; the persisted compat flag made them work).
             // Escalate to the compat session (no use-case hints, no fixed AE range).
-            val retryCompat = !retryReader && !retryUnpacked && !retryRawOnly && retryUnpackedOnStarvation &&
+            val retryCompat = !retryReader && !retryFewer && !retryUnpacked && !retryRawOnly && retryUnpackedOnStarvation &&
                 session != null && rawStreamImages > 0 && !rawStreamCompatMode && !pinnedPhysicalRoute
             if (retryCompat) {
                 Log.w(LOG_TAG, "$reason; hinted session faulted after streaming, rebuilding compat session")
@@ -1603,7 +1763,17 @@ class RawCameraController(
                 ladder.comboIndex = 0
                 onRawStreamCompatMode()
             }
-            val next = if (retryReader || retryUnpacked || retryRawOnly || retryCompat) failed else deviceFaultRecovery.next(failed, rawCameraIds.filter { id ->
+            // Asked for RAW alone, the driver sent no frame and then gave up the whole camera (Pixel 5, Android 11): once more with a
+            // preview stream beside RAW. Its first frame saves the lens's verdict.
+            val retryWithPreview = !retryReader && !retryFewer && !retryUnpacked && !retryRawOnly && !retryCompat && session != null &&
+                rawAloneSession && rawStreamImages == 0 && sessionStreamMode == RawStreamMode.AUTO && sessionOffersPreview &&
+                stalledRawPreviewTried.add(failed)
+            if (retryWithPreview) {
+                Log.w(LOG_TAG, "$reason; RAW alone gave no frame on $failed, trying it with a preview stream")
+                stalledRawPreviewTrial = failed
+                ladder.comboIndex = 0
+            }
+            val next = if (retryReader || retryFewer || retryUnpacked || retryRawOnly || retryCompat || retryWithPreview) failed else deviceFaultRecovery.next(failed, rawCameraIds.filter { id ->
                 id in verified && resolveAvailableOpenCameraId(id) != null
             })
             // Invalidate callbacks and release the dead session before waiting for the HAL.
@@ -1628,6 +1798,8 @@ class RawCameraController(
     private var lastSessionWaitStatusMs = 0L
     // Guard the asynchronous gap before onConfigured publishes session.
     private var configuringSessionGeneration: Int? = null
+    /** The start whose session the camera refused: an answer too, so [awaitedAnswer] owes nothing. */
+    private var sessionRefusedGeneration: Int? = null
 
     private fun createSession(device: CameraDevice, generation: Int) {
         // Surface callbacks arrive on main; device/session callbacks arrive on RawCamera.
@@ -1678,6 +1850,7 @@ class RawCameraController(
         xiaomiRaw50Session = xiaomiRaw50Size != null || XiaomiUltraRaw50.stillOnly(vendorReaderSize)
         val photoLens = photoLens()
         photoStream = photoLens?.photo
+        photoRows = if (photoControlsBeforeVideo == null) DeviceLensProfiles.validRows(selectedCameraId, activeSettingsKey()) else 0
         QuadCrop.activeOrder = if (photoControlsBeforeVideo == null &&
             DeviceLensProfiles.quadLens(selectedCameraId, activeSettingsKey()) != null
         ) c.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)?.takeIf { it in 0..3 } ?: 0 else -1
@@ -1748,7 +1921,8 @@ class RawCameraController(
             threeAPreviewWanted(selectedCameraId) || rawStillOnlySession ||
             // 13 Ultra: RAW-only sessions run without HAL 3A (2026-11-12). Directly opened lenses lost this
             // stream when the 3A probe was turned off; pinned ones always have it.
-            XiaomiUltraRaw50.is13Ultra() || rothkoAfNeedsPreview()
+            XiaomiUltraRaw50.is13Ultra() || rothkoAfNeedsPreview() ||
+            rawAloneHangs()
         // "Always ISP viewfinder" skips lenses whose HAL starves RAW + preview
         // (realme RMX5011 camera 4: RAW16 + 1440x1080 never delivers a frame).
         val ispForcedWanted = ispForcedState != ISP_FORCED_STILLBORN && (ispPreviewAlways || lowPowerVf == LowPowerVf.DIRECT ||
@@ -1767,6 +1941,7 @@ class RawCameraController(
         }
         sessionOffersPreview = combos.any { it.preview != null }
         val combo = combos[ladder.comboIndex]
+        rawAloneSession = combo.preview == null && photoStream == null
         if (mode == RawStreamMode.AUTO && ladder.comboIndex > 0 && combo.preview == null &&
             (threeAPreviewState(selectedCameraId) in 1..THREE_A_CONFIRMED ||
                 (threeAPreviewState(selectedCameraId) == 0 && frontAfNeedsPreview(selectedCameraId)))
@@ -1948,10 +2123,11 @@ class RawCameraController(
             selectedCameraId != null && !ispPreviewVerdictKnown(selectedCameraId)
         fpsProbeCameraId = selectedCameraId
         fpsProbeFirstNs = 0L
+        fpsProbeSlowestNs = 0L
         fpsProbeShot = captureSequence.get()
         // Arm the 3A probe on the first raw-only step only: a degraded
         // raw-only tail means the preview steps were already refused.
-        threeAProbeArmed = THREE_A_AF_PROBE_ENABLED && mode == RawStreamMode.AUTO && photoStream == null && !pinnedPhysicalRoute &&
+        threeAProbeArmed = mode == RawStreamMode.AUTO && photoStream == null && !pinnedPhysicalRoute &&
             combo.preview == null && ladder.comboIndex == 0 && sessionOffersPreview &&
             lapisSessionSpec == null && selectedCameraId != null &&
             threeAPreviewState(selectedCameraId) < THREE_A_MAX_TRIALS
@@ -1977,6 +2153,7 @@ class RawCameraController(
                 return
             }
             configuringSessionGeneration = generation
+            watchForAnswer()
             try {
                 createPerformanceSession(device, surface, reader.surface, generation)
             } catch (failure: CameraAccessException) {
@@ -2065,9 +2242,7 @@ class RawCameraController(
                 lastRawImageReceivedMs = SystemClock.elapsedRealtime()
                 if (!vendorModeRawArrived) {
                     vendorModeRawArrived = true
-                    val staged = runCatching { vendorKeys(selectedCameraId).let { profile ->
-                        profile.entries.any { VendorSensorModePolicy.deferred(it, profile.rawPreviewFps) }
-                    } }.getOrDefault(false)
+                    val staged = runCatching { VendorSensorModePolicy.staged(vendorKeys(selectedCameraId)) }.getOrDefault(false)
                     if (staged) cameraHandler.post {
                         if (isCurrent(generation) && rawReader === reader) {
                             Log.i(LOG_TAG, "VENDOR_MODE_BOOTSTRAP route=$selectedCameraId first RAW received; applying mode on live requests")
@@ -2081,6 +2256,11 @@ class RawCameraController(
                 }
                 if (rawStreamImages >= SessionRecoveryPolicy.STABLE_STREAM_IMAGES) {
                     stalledSessionRebuilds = 0
+                    if (readerCapTrial && needsBurstReaderBudget()) {
+                        readerCapTrial = false
+                        context.getSharedPreferences(VF_GPU_READER_PREFS, Context.MODE_PRIVATE).edit().putInt(READER_CAP_KEY, readerCap).apply()
+                        Log.i(LOG_TAG, "RAW streams with $rawReaderMaxImages buffers; kept as this phone's limit")
+                    }
                     stalledRawPreviewTrial?.takeIf { it == selectedCameraId && previewSize != null }?.let {
                         stalledRawPreviewTrial = null
                         persistIspPreviewVerdict(it, true)
@@ -2089,6 +2269,7 @@ class RawCameraController(
                 }
                 if (activeFramesRemaining.get() <= 0 && rawStreamImages++ == 0) {
                     selectedCameraId?.let(deviceFaultRecovery::onFrames)
+                    cameraHandler.post { answerWatch.reset() }
                     if (companionTargeted) {
                         // Needed on every start request, then it only holds results back (rawr).
                         companionTargeted = false
@@ -2118,6 +2299,7 @@ class RawCameraController(
                         }
                     }
                 }
+                if (rawStreamImages == ExperimentalLenses.PROOF_FRAMES) experimentalViewfinderRuns()
                 quadCheck?.takeIf { activeFramesRemaining.get() <= 0 && it.due(rawStreamImages) }?.let { check ->
                     val block = runCatching { SensorModeProbe.blockIn(image) }.getOrDefault(0)
                     val quad = check.add(block)
@@ -2191,6 +2373,10 @@ class RawCameraController(
                         offer(image, it, sensorResult)
                     }
                 }
+                }
+                if (activeFramesRemaining.get() > 0 && photoStream == null && pairing.stillOvertakenBy(image.timestamp)) {
+                    val shot = captureSequence.get()
+                    cameraHandler.post { if (isCurrent(generation) && shot == captureSequence.get()) retakeLostStill("newer images arrived") }
                 }
                 if (pairing.consumePreviewRaw(image.timestamp)) {
                     RawImageOwnership.release(image)
@@ -2436,6 +2622,7 @@ class RawCameraController(
             )
             // Session-init entries must be attached before session creation.
             attachVendorSessionParams(device, sessionConfig)
+            if (preview == null && sessionConfig.sessionParameters == null) attachPreviewFps(device, sessionConfig)
             return sessionConfig
         }
 
@@ -2506,6 +2693,36 @@ class RawCameraController(
         // DEFAULT is required to be our compatibility baseline. Avoid a deprecated session API
         // fallback even when a vendor declines capability probing.
         return SessionPerformancePlan(configuration(null, null), "DEFAULT (unverified)")
+    }
+
+    private fun fpsIsSessionKey() =
+        characteristics?.availableSessionKeys?.contains(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE) == true
+
+    /** The range that lets the camera's own auto exposure slow the viewfinder down for a longer exposure. */
+    private fun flexibleAeRange(): Range<Int>? =
+        characteristics?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            ?.firstOrNull { it.lower == 15 && it.upper == RAW_ZSL_TARGET_FPS }
+
+    /**
+     * Tells a RAW-only session the frame rate its first request will ask for. Where that is a session key, Android
+     * otherwise configures the whole camera again at that request; the OnePlus 10T's camera hung after such
+     * reconfigurations (2026-12-24). A wrong guess costs only that; [VendorSessionOpener] retries without on refusal.
+     */
+    private fun attachPreviewFps(device: CameraDevice, config: SessionConfiguration) {
+        if (rawStreamCompatMode || pinnedPhysicalRoute || xiaomiRaw50Session || rawStillOnlySession || photoStream != null ||
+            maxResolutionPixelMode || lapisSessionSpec != null || XiaomiUltraRaw50.is13Ultra() ||
+            !fpsIsSessionKey()) return
+        repeatingFpsRange = null
+        val cameraAe = !halAeMissing && photoControlsBeforeVideo == null &&
+            (captureExposureMode == CaptureExposureMode.AUTO || captureExposureMode == CaptureExposureMode.ZSL)
+        val range = (if (cameraAe) flexibleAeRange() else null) ?: rawZslTargetFpsRange ?: return
+        try {
+            config.setSessionParameters(device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+                .apply { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range) }.build())
+            Log.i(LOG_TAG, "Session starts at $range")
+        } catch (failure: Exception) {
+            Log.w(LOG_TAG, "Session frame rate not attached", failure)
+        }
     }
 
     /**
@@ -2653,6 +2870,7 @@ class RawCameraController(
             return
         }
         if (!isCurrent(generation)) return
+        sessionRefusedGeneration = generation
         // Before any stream is made smaller: the reader's extra usage may be all the HAL refuses.
         if (dropGpuReaderUsage(reason)) {
             restartCameraForConfigurationChange()
@@ -2667,21 +2885,135 @@ class RawCameraController(
         photoStream?.let {
             Log.e(LOG_TAG, "Full-size photo session unavailable: $reason")
             onState("${it.megapixels} MP RAW UNAVAILABLE")
+            leaveExperimentalLens(reason)
             return
         }
         vivoUltraStream()?.let {
             Log.e(LOG_TAG, "${it.name} unavailable: $reason")
             onState("${it.name} SENSOR MODE UNAVAILABLE")
+            leaveExperimentalLens(reason)
             return
         }
         if (vendorRawReaderActive) {
             Log.e(LOG_TAG, "Vendor RAW reader unavailable: $reason")
             onState(if (xiaomiRaw50Session) "50 MP RAW UNAVAILABLE" else "CUSTOM RAW UNAVAILABLE")
+            leaveExperimentalLens(reason)
             return
         }
         if (downgradePackedFormatToAuto("Session setup failed ($reason)")) return
         Log.e(LOG_TAG, reason)
+        if (leaveLensWithoutRaw()) return
         onState("SESSION ERROR")
+        leaveExperimentalLens(reason)
+    }
+
+    /** An experimental lens that shows nothing at all after [ExperimentalLenses.NO_PICTURE_MS], whatever was tried meanwhile, has failed. */
+    private fun watchExperimentalLens() {
+        val key = activeSettingsKey()
+        if (photoControlsBeforeVideo != null || !experimentalLenses.isOpen(selectedCameraId, key)) { experimentWatched = null; return }
+        if (experimentWatched == key) return
+        experimentWatched = key
+        cameraHandler.postDelayed({
+            if (experimentWatched != key) return@postDelayed
+            experimentWatched = null
+            if (running && !destroyed && activeSettingsKey() == key && rawStreamImages == 0 &&
+                (latestPreviewResult == null || rawPreviewUnavailable)) leaveExperimentalLens("no picture")
+        }, ExperimentalLenses.NO_PICTURE_MS)
+    }
+
+    /** A lens with its own photo way is proven by a photo only. */
+    private fun experimentalViewfinderRuns() {
+        if (photoStream == null && photoControlsBeforeVideo == null) experimentalLensWorks()
+    }
+
+    private fun experimentalLensWorks() {
+        if (!experimentalLenses.works(selectedCameraId, activeSettingsKey())) return
+        Log.i(LOG_TAG, "Experimental lens ${activeSettingsKey()} works on this phone")
+        publishControls()
+    }
+
+    /** Back from an experimental lens that failed to a normal one, once the capture in flight is over. Camera thread. */
+    private fun leaveExperimentalLens(why: String, waited: Int = 0) {
+        val id = selectedCameraId ?: return
+        val key = activeSettingsKey() ?: return
+        if (!experimentalLenses.isOpen(id, key)) return
+        cameraHandler.postDelayed({
+            if (destroyed || !running || selectedCameraId != id || activeSettingsKey() != key) return@postDelayed
+            if (captureInProgress.get()) {
+                if (waited < 30) leaveExperimentalLens(why, waited + 1)
+                return@postDelayed
+            }
+            val others = rawCameraIds.filter { it != id }
+            val main = LensZoom.mainLens(others.filter { !isFrontCamera(it) }.map { it to opticalMetric(it) })
+            val next = ExperimentalLenses.normal(key, (listOf(id) + listOfNotNull(main) + others).filter { it in rawCameraIds }
+                .distinct().map { it to experimentalLenses.isOpen(it, it) }) ?: return@postDelayed
+            val name = DeviceLensProfiles.ownLens(id, key)?.name ?: key
+            Log.w(LOG_TAG, "Experimental lens $name ($key) failed: $why; back to camera $next")
+            onExperimentalLensFailed?.invoke(name, next)
+            selectLens(next)
+        }, 300L)
+    }
+
+    /** Lens without listed RAW whose guessed stream may have crashed the camera service; [waitForCameraService] or a fault on the next lens confirms. */
+    private var rawCrashSuspect: String? = null
+    private var rawCrashSuspectMs = 0L
+
+    /**
+     * Asked for the RAW it does not list, the lens answered with a failure and nothing else. The Exynos Note20 Ultra's
+     * second front lens kills the camera service that way, again at every retry (2026-12-25): back to a lens that works.
+     */
+    private fun leaveLensThatCrashes(): Boolean {
+        val id = selectedCameraId ?: return false
+        val c = sessionPrimaryRoute?.characteristics ?: return false
+        if (!SessionRecoveryPolicy.guessedRawFailed(listsRawSize(c), rawStreamImages, rawStreamResults, rawStreamFailures)) return false
+        val others = rawCameraIds.filter { it != id }
+        val next = LensZoom.mainLens(others.filter { !isFrontCamera(it) }.map { it to opticalMetric(it) })
+            ?: others.firstOrNull() ?: return false
+        if (rawCrashSuspect == id) dropCrashingLens() else {
+            rawCrashSuspect = id
+            rawCrashSuspectMs = SystemClock.elapsedRealtime()
+        }
+        Log.w(LOG_TAG, "Lens $id lists no RAW and failed with it (failures=$rawStreamFailures); back to $next")
+        onState("THIS LENS GIVES NO RAW")
+        selectedCameraId = next
+        ladder.reset()
+        restartCameraForConfigurationChange()
+        return true
+    }
+
+    private fun dropCrashingLens() {
+        val id = rawCrashSuspect ?: return
+        rawCrashSuspect = null
+        if (lensVerdicts.markRawRefused(id)) Log.w(LOG_TAG, "Lens $id crashes the camera when asked for RAW; taken off the lens row")
+    }
+
+    /** Refusals per lens since the app started. Camera thread only. */
+    private val rawRefusals = mutableMapOf<String, Int>()
+
+    /** A lens that lists no RAW refused the guessed size in every combination: take it off the row and open another. */
+    private fun leaveLensWithoutRaw(): Boolean {
+        val id = selectedCameraId ?: return false
+        val c = sessionPrimaryRoute?.characteristics ?: return false
+        if (listsRawSize(c)) return false
+        // Right after a camera fault a refusal says nothing about the lens.
+        if (lastDeviceFaultMs > 0L && SystemClock.elapsedRealtime() - lastDeviceFaultMs < 15_000L) return false
+        val refusals = (rawRefusals[id] ?: 0) + 1
+        rawRefusals[id] = refusals
+        if (refusals < 2) {   // Once can be a passing fault (Galaxy M35: guessed RAW works).
+            ladder.reset()
+            val generation = lifecycleGeneration
+            Log.w(LOG_TAG, "Lens $id lists no RAW and refused it; one more try")
+            onState("RECOVERING PREVIEW")
+            cameraHandler.postDelayed({ if (isCurrent(generation) && session == null) restartCameraForConfigurationChange() }, 1_000L)
+            return true
+        }
+        if (!lensVerdicts.markRawRefused(id)) return false
+        Log.w(LOG_TAG, "Lens $id lists no RAW and refused it; taken off the lens row")
+        onState("THIS LENS GIVES NO RAW")
+        selectedCameraId = null
+        ladder.reset()
+        restartCameraForConfigurationChange()
+        return true
     }
 
     /** Every capture fails with this session's GPU usage: the next smaller usage now, not after the health check. */
@@ -2870,9 +3202,23 @@ class RawCameraController(
      * the HAL queue hard cap so deep rings degrade to a smaller effective
      * ring instead of a rejected session or a dead process.
      */
-    private fun fullReaderMaxImages(): Int =
-        SessionStreamSelection.readerMaxImagesFor(
-            zslRingFrames(), needsBurstReaderBudget())
+    private fun fullReaderMaxImages(): Int = minOf(readerCap, SessionStreamSelection.readerMaxImagesFor(
+        zslRingFrames(), needsBurstReaderBudget()))
+
+    /** Most RAW buffers this phone's camera survives ([SessionRecoveryPolicy.smallerReader]); saved once it streams. */
+    private var readerCap = context.getSharedPreferences(VF_GPU_READER_PREFS, Context.MODE_PRIVATE)
+        .getInt(READER_CAP_KEY, Int.MAX_VALUE)
+    private var readerCapTrial = false
+
+    private fun tryFewerBuffers(reason: String): Boolean {
+        if (session == null || vendorRawReaderActive || vivoUltraStream() != null || photoStream != null) return false
+        val fewer = SessionRecoveryPolicy.smallerReader(rawReaderMaxImages, rawStreamImages) ?: return false
+        Log.w(LOG_TAG, "$reason after $rawStreamImages images with $rawReaderMaxImages RAW buffers; trying $fewer")
+        readerCap = fewer
+        readerCapTrial = true
+        ladder.comboIndex = 0
+        return true
+    }
 
     private fun needsBurstReaderBudget(): Boolean = rawZslRequested ||
         (photoControlsBeforeVideo == null && (hdrPlusSettings.enabled || mfsrSettings.enabled))
@@ -3014,6 +3360,33 @@ class RawCameraController(
     }
 
     /**
+     * The phone's camera service crashed: the camera list is empty until it is back, some 3 s later (Xiaomi 14,
+     * OnePlus 10T, 2026-12-24). Opens again once the list is there and has stopped growing. False: cameras are listed.
+     */
+    private fun waitForCameraService(): Boolean {
+        fun listed() = runCatching { cameraManager.cameraIdList.size }.getOrDefault(0)
+        if (listed() > 0) return false
+        Log.w(LOG_TAG, "The phone lists no camera at all; waiting for its camera service")
+        dropCrashingLens()
+        onState("WAITING FOR THE CAMERA SERVICE")
+        val waitGeneration = lifecycleGeneration
+        fun look(before: Int, left: Int) {
+            cameraHandler.postDelayed({
+                if (!isCurrent(waitGeneration) || camera != null || opening) return@postDelayed
+                val now = listed()
+                if (now > 0 && now == before) {
+                    Log.i(LOG_TAG, "Camera service is back with $now cameras; opening")
+                    cameraRouteCache.clear()
+                    open()
+                } else if (left > 0) look(now, left - 1)
+                else onState("NO RAW CAMERA")
+            }, CAMERA_SERVICE_LOOK_MS)
+        }
+        look(0, CAMERA_SERVICE_LOOKS)
+        return true
+    }
+
+    /**
      * Bounded reopen for transient route resolution: Xiaomi answers early
      * characteristics queries with bogus values (rear lenses reporting as
      * front), so an unresolvable route right after launch is retried a few
@@ -3099,11 +3472,18 @@ class RawCameraController(
         val state = threeAPreviewState(cameraId)
         if (state == THREE_A_CONFIRMED) return true
         if (state != THREE_A_REFUSED && frontAfNeedsPreview(cameraId)) return true
-        if (state !in 1..THREE_A_MAX_TRIALS) return false
-        if (threeATrialCameraId == cameraId) {
-            threeATrialCameraId = null
+        if (state > THREE_A_NOTED) {
+            // On disk as a running trial first: should it take the app down, the next start stays raw-only.
+            persistThreeAPreviewState(cameraId, state - THREE_A_NOTED)
+            threeATrialCameraId = cameraId
+            threeATrialPlans = 0
+            Log.i(LOG_TAG, "Route $cameraId: focus was dead raw-only last time; trying a preview stream")
             return true
         }
+        if (state !in 1..THREE_A_MAX_TRIALS) return false
+        // One start may plan its session more than once, for example to wait for the preview surface.
+        if (threeATrialCameraId == cameraId && ++threeATrialPlans <= 3) return true
+        threeATrialCameraId = null
         if (state >= THREE_A_MAX_TRIALS) {
             persistThreeAPreviewState(cameraId, THREE_A_REFUSED)
             Log.w(LOG_TAG, "3A preview remedy never streamed on $cameraId; raw-only verdict persisted")
@@ -3159,21 +3539,10 @@ class RawCameraController(
         val cameraId = selectedCameraId ?: return
         // The route is not at fault: do not let the AWB verdict demote it.
         awbVerdictIdentity = null
-        persistThreeAPreviewState(cameraId, threeAPreviewState(cameraId) + 1)
-        threeATrialCameraId = cameraId
+        // Only noted: a restart now would interrupt the user on the first switch to every lens.
+        persistThreeAPreviewState(cameraId, THREE_A_NOTED + threeAPreviewState(cameraId) + 1)
         Log.w(LOG_TAG, "Route $cameraId: HAL reported no continuous AF activity for ${now - threeAProbeFirstMs}ms raw-only " +
-            "(afFrames=$threeAProbeAfFrames); adding preview target")
-        val generation = lifecycleGeneration
-        cameraHandler.post {
-            if (isCurrent(generation) && selectedCameraId == cameraId && !captureInProgress.get()) {
-                onState("RECOVERING PREVIEW")
-                restartCameraForConfigurationChange()
-            } else {
-                // Rebuild skipped: the mark must not read as a failed trial.
-                threeATrialCameraId = null
-                persistThreeAPreviewState(cameraId, (threeAPreviewState(cameraId) - 1).coerceAtLeast(0))
-            }
-        }
+            "(afFrames=$threeAProbeAfFrames); preview stream from its next start")
     }
 
     /**
@@ -3197,10 +3566,8 @@ class RawCameraController(
         // Low light: AE stretches exposure inside the fps range (Moto front, 60 ms -> 16.6 fps), which
         // is not an ISP stall. Rebuilding with a preview target then left the front camera without RAW
         // frames (stuck VF). When the rate matches what exposure / frame duration allow, give no verdict.
-        val last = latestPreviewResult
-        val limitNs = maxOf(last?.get(CaptureResult.SENSOR_FRAME_DURATION) ?: 0L,
-            last?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L)
-        if (limitNs > 0L && fps >= 0.85 * 1e9 / limitNs &&
+        val limitNs = fpsProbeSlowestNs
+        if (SessionStreamSelection.exposureLimitedFps(fps, limitNs) &&
             SessionStreamSelection.previewRequestNeededForFps(fps)) {
             Log.i(LOG_TAG, "ISP frame-rate probe: %.1f fps is exposure-limited (frame %.1f ms); no verdict"
                 .format(fps, limitNs / 1e6))
@@ -3226,6 +3593,10 @@ class RawCameraController(
             if (isCurrent(generation) && selectedCameraId == cameraId &&
                 captureSequence.get() == shot && !captureInProgress.get()
             ) {
+                if (touchFocus.active) {   // The verdict is saved: the next session has the preview. Keep the user's focus.
+                    Log.i(LOG_TAG, "ISP frame-rate probe: focus is held, no restart")
+                    return@post
+                }
                 onState("RECOVERING PREVIEW")
                 restartCameraForConfigurationChange()
             }
@@ -3367,6 +3738,7 @@ class RawCameraController(
     private fun recoverRawPreview(reason: String) {
         if (!running || camera == null || session == null || captureInProgress.get() ||
             rawPreviewUnavailable || SystemClock.elapsedRealtime() < rawPreviewRetryUntilMs) return
+        if (leaveLensThatCrashes()) return
         if (recoverForcedIspPreview()) return
         if (stalledRawPreviewTrial != null && stalledRawPreviewTrial == selectedCameraId && rawPreviewFailures >= 1) {
             // The preview did not help either: back to the usual RAW-only recovery, before the reader or the combo gets the blame.
@@ -3645,9 +4017,93 @@ class RawCameraController(
             postShutter { captureHexadeca200(orientationSnapshot) }
             return
         }
+        if (tapAgain(pressElapsedNanos, outputFormat, orientationSnapshot)) return
         postShutter {
             beginSingleCapture(pressElapsedNanos, sensorCutoffSnapshot, outputFormat, orientationSnapshot)
         }
+    }
+
+    /** True while a tap ends the running burst and takes the next photo (any thread). */
+    internal fun canTapAgain(): Boolean = running && !destroyed && tapAgainShot >= 0
+
+    /** A tap during a forward merge burst: the burst ends with the frames already sent, then the next photo starts. */
+    private fun tapAgain(pressNanos: Long, format: CaptureFormat, orientation: Int): Boolean {
+        val shot = tapAgainShot
+        if (!running || shot < 0) return false
+        val press = NextPress(pressNanos, format, orientation, lifecycleGeneration, selectedCameraId, captureExposureMode)
+        return cameraHandler.post {
+            if (!isCurrent(press.generation)) return@post
+            val window = burstWindow
+            if (window == null || shot != captureSequence.get()) {
+                // The burst ended while the tap was on its way.
+                if (!captureInProgress.get()) startNextPress(press)
+                return@post
+            }
+            tapAgainShot = -1
+            nextPress = press
+            window.interrupt()
+            onState("NEXT SHOT QUEUED")
+            refreshCaptureAvailability()
+            if (window.canFinish) endShortenedBurst() else feedBurst()
+        }
+    }
+
+    private fun startNextPress(press: NextPress) {
+        if (!isCurrent(press.generation) || press.cameraId != selectedCameraId || press.mode != captureExposureMode ||
+            captureInProgress.get() || session == null) return
+        val roomy = hasProcessingCapacity(1, press.format) && hasMergeCapacity(press.format) &&
+            photoMergeFitsReader(zslSelectedFrameCount(press.format))
+        if (roomy) {
+            beginSingleCapture(press.timeNanos, lastPreviewSensorTimestamp, press.format, press.orientation)
+        } else if (SystemClock.elapsedRealtimeNanos() - press.timeNanos < NEXT_PRESS_WAIT_NANOS) {
+            // The last burst's camera buffers are still being copied.
+            cameraHandler.postDelayed({ startNextPress(press) }, 35L)
+        } else {
+            onState("QUEUE FULL")
+        }
+    }
+
+    /** Sends the next frames of [burstWindow], if any are due. */
+    private fun feedBurst() {
+        val window = burstWindow ?: return
+        val span = window.next()
+        if (span.isEmpty()) return
+        val requests = burstRequests.subList(span.first, span.last + 1)
+        if (!activeBurstPipelined) {
+            stillChain.enqueue(requests)
+            submitNextStill()
+            return
+        }
+        try {
+            val currentSession = checkNotNull(session)
+            val callback = checkNotNull(stillChain.callback)
+            cameraCaptureSequenceActive = true
+            if (requests.size == 1) currentSession.capture(requests[0], callback, cameraHandler)
+            else currentSession.captureBurst(requests, callback, cameraHandler)
+        } catch (failure: Exception) {
+            if (failure !is CameraAccessException && failure !is IllegalArgumentException &&
+                failure !is IllegalStateException) throw failure
+            Log.w(LOG_TAG, "Merge burst stopped sending", failure)
+            endForwardCaptureOnError("CAPTURE ERROR", resumeZsl = failure !is IllegalStateException, saveTopupPartial = false)
+        }
+    }
+
+    private fun endShortenedBurst() {
+        Log.i(LOG_TAG, "Merge burst ended by the next tap, frames=${pendingPhotoMergeFrames.size}/$activeStillFrames")
+        activeFramesRemaining.set(0)
+        cancelCaptureTimeout()
+        completeForwardCapture()
+    }
+
+    /** One frame of the burst is paired or lost: finish early, send more, or fall back to the serialized chain. */
+    private fun afterForwardFrame(arrived: Boolean) {
+        val window = burstWindow
+        if (window == null) {
+            if (!activeDualRaw && streamCapture == null) submitNextStill()
+            return
+        }
+        window.onResolved(arrived)
+        if (window.canFinish) endShortenedBurst() else feedBurst()
     }
 
     private val hexadecaBusy = AtomicBoolean(false)
@@ -4489,6 +4945,8 @@ class RawCameraController(
         val metadata = ArrayList<RawFrameMetadata>()
         val captureTime = System.currentTimeMillis()
         var lastProgressMs = SystemClock.elapsedRealtime()
+        /** All frames in one photo session; not while stills must wait for storage. */
+        val inSession: Boolean get() = photo.burstInSession && residentFrames == 0
     }
     private var fullSizeBurst: FullSizeBurst? = null
     /** Full-size bursts merging or waiting for it; they hold no camera buffers. */
@@ -4501,7 +4959,7 @@ class RawCameraController(
         !hdrPlusSettings.enabled
 
     private fun fullSizePixels(photo: DeviceLensProfiles.Photo): Long =
-        photo.width.toLong() * photo.height / (if (photo.block == 4) 4 else 1)
+        photo.width.toLong() * photo.height / (if (photo.block == 4 || photo.packedHalf || photo.cornerHalf) 4 else 1)
 
     /** A press while [merging] bursts merge: frames 0 = single still, null = not enough memory or storage now. */
     private fun fullSizeQueuePlan(
@@ -4554,12 +5012,7 @@ class RawCameraController(
         val c = characteristics
         val meta = try {
             RawFrameMetadataFactory.capture(selectedCameraId ?: "unknown", view, requireNotNull(c), result, burst.exifOrientation,
-                levelOverrides = dngMetadataOverrides(selectedCameraId).let { levels ->
-                    val scale = burst.photo.levelScale
-                    if (scale == 1.0) levels else levels.copy(
-                        blackLevels = (levels.blackLevels ?: List(4) { 64.0 }).map { it * scale },
-                        whiteLevel = (levels.whiteLevel ?: 1023.0) * scale)
-                },
+                levelOverrides = burst.photo.levelsOf(dngMetadataOverrides(selectedCameraId)),
                 vendorFullResolution = true, boundPhysicalId = activePhysicalCameraId,
                 cfaOverride = burst.photo.colourOrder, wbNeutralOverride = wbNeutralOverride, wbGainsOverride = wbGainsOverride)
         } catch (failure: Exception) {
@@ -4579,6 +5032,8 @@ class RawCameraController(
             mergeFullSizeBurst(burst)
             return
         }
+        // [captureFullSizePhoto] chained the rest of the burst in this session; [endFullSizePhoto] ends a broken one.
+        if (burst.inSession) return
         // The still's own capture finishes first (photo session restored); then the next one.
         fun next() {
             if (fullSizeBurst !== burst) return
@@ -4599,6 +5054,12 @@ class RawCameraController(
     /** Ends [burst] early: 2+ stills still merge, fewer are dropped. */
     private fun abortFullSizeBurst(burst: FullSizeBurst, message: String?) {
         if (fullSizeBurst === burst) fullSizeBurst = null
+        if (burst.inSession && photoBusy) {
+            // Its other frames would be saved as single photos.
+            stillChain.clear()
+            val shot = captureSequence.get()
+            cameraHandler.post { if (photoBusy && shot == captureSequence.get()) finishCapture() }
+        }
         if (burst.views.size >= 2 && isCurrent(burst.generation)) {
             Log.w(LOG_TAG, "Full-size LK-R burst ended at ${burst.views.size}/${burst.target}: ${message ?: "closed"}; merging those")
             mergeFullSizeBurst(burst)
@@ -4642,8 +5103,9 @@ class RawCameraController(
         if (waiting > 0) report("$engineLabel QUEUED • $waiting AHEAD")
         // The serial writer, as ring merges: LK-R keeps its settings in native globals, so merges must not overlap.
         val job = mergeJob(owner) {
-            report("$engineLabel MERGING ${burst.views.size} FULL-SIZE")
             try {
+                MergeCancel.check()
+                report("$engineLabel MERGING ${burst.views.size} FULL-SIZE")
                 val stills = burst.views.map { it.load() }
                 val first = stills[0]
                 val m = burst.mfsr
@@ -4699,6 +5161,8 @@ class RawCameraController(
                     report(if (out.size < wanted) "$engineLabel DNG SAVED, JPEG FAILED"
                         else "$engineLabel MERGED • ${merged.width * merged.height / 1_000_000} MP")
                 } finally { merged.release() }
+            } catch (_: MergeCancel.Cancelled) {
+                report("$engineLabel CANCELLED")
             } catch (failure: Throwable) {
                 Log.e(LOG_TAG, "Full-size $engineLabel burst merge failed", failure)
                 report("$engineLabel ERROR • FULL-SIZE MERGE")
@@ -4756,7 +5220,7 @@ class RawCameraController(
 
     /** A merge job whose memory use is measured ([MergeMemoryInUse]) while it runs. */
     private fun mergeJob(owner: AutoCloseable, work: () -> Unit) =
-        OwnedCaptureJob(owner) { MergeMemoryInUse.during(context, work) }
+        MergeCancel.job(owner, { MergeMemoryInUse.during(context, work) }) { held, run -> OwnedCaptureJob(held, run) }
 
     /** A burst's camera buffers are free again (any thread): reopen the shutter and refill the ring. */
     private fun onCameraBuffersReturned(frames: Int) {
@@ -4937,6 +5401,7 @@ class RawCameraController(
         // after consecutive zero-pair captures) keys off pairs produced by THIS
         // press, never a previous one.
         captureSequence.incrementAndGet()
+        stillRetakes = 0
         mergePauseToken.set(LkrMerge.beginShot())
         onPhotoCaptureAccepted?.invoke()
         chainPairedAny = false
@@ -5230,6 +5695,7 @@ class RawCameraController(
         }
         val job = mergeJob(releasedOwnership) {
             try {
+                MergeCancel.check()
                 val mergeFrames = inputs.frames()
                 if (archiveBurst) {
                     // HDR+ merges every frame with the middle one as reference.
@@ -5244,6 +5710,8 @@ class RawCameraController(
                     outputFormat, outputSettings, captureDenoiseSettings,
                     captureTimeMillis, captureGps = captureGps, saveSettings = saveSettings
                 )
+            } catch (_: MergeCancel.Cancelled) {
+                onState("HDR+ CANCELLED")
             } catch (failure: Exception) {
                 Log.e(LOG_TAG, "HDR+ save failed", failure)
                 onState("HDR+ ERROR")
@@ -5426,6 +5894,7 @@ class RawCameraController(
         }
         val job = mergeJob(releasedOwnership) {
             try {
+                MergeCancel.check()
                 val mergeFrames = inputs.frames()
                 MfsrZslSaveJob(context, zslMergeJobHost(saveGeneration, ::releaseInputs)).run(
                     mergeFrames, settings, c, orientation, cameraId,
@@ -5437,6 +5906,8 @@ class RawCameraController(
                         )
                     }
                 )
+            } catch (_: MergeCancel.Cancelled) {
+                onState("${settings.label} CANCELLED")
             } catch (failure: Exception) {
                 Log.e(LOG_TAG, "${settings.label} save failed", failure)
                 onState("${settings.label} ERROR")
@@ -5808,6 +6279,7 @@ class RawCameraController(
         lostForwardFrames.clear()
         lostRawBufferFrames.clear()
         activeFramesRemaining.set(frameCount)
+        activeStillFrames = frameCount
         val extendedStill = extendedStillExposure()
         // Serialized stills queue behind in-flight repeating frames; at a long
         // manual shutter each of those costs a full exposure (measured 5x per
@@ -5847,6 +6319,8 @@ class RawCameraController(
                     }
             } else null
             val mergeAeLock = activePhotoMerge && mergeExposure == null
+            val shortEvs = mergeExposure?.let { forwardShortEvs(frameCount, it, extendedStill) } ?: FloatArray(0)
+            forwardShortFrames = shortEvs.size
             // Re-centring hidden-OIS lenses keep the preview pipeline for stills (OisIntentPolicy).
             val stillTemplate = OisIntentPolicy.stillTemplate(hiddenOisRecentres())
             val requests = List(frameCount) { frameIndex ->
@@ -5908,6 +6382,13 @@ class RawCameraController(
                         set(CaptureRequest.SENSOR_SENSITIVITY, exposure.iso)
                         set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure.exposureNanos)
                         set(CaptureRequest.SENSOR_FRAME_DURATION, exposure.exposureNanos)
+                        // Third and fourth frame: a burst ended early has two normal frames first.
+                        shortEvs.getOrNull(frameIndex - BurstWindow.MIN_FRAMES)?.let { ev ->
+                            val short = HighlightFrames.shorten(exposure, ev, sensorExposureTimes(),
+                                LapisRootSession.isoRange(characteristics)?.lower)
+                            set(CaptureRequest.SENSOR_SENSITIVITY, short.iso)
+                            set(CaptureRequest.SENSOR_EXPOSURE_TIME, short.exposureNanos)
+                        }
                     }
                     if (activeHdrBracket) applyHdrExposure(this, frameIndex)
                     // Frame duration must cover the exposure or the HAL clamps long
@@ -5916,6 +6397,12 @@ class RawCameraController(
                         val exposure = get(CaptureRequest.SENSOR_EXPOSURE_TIME) ?: 0L
                         val frameDuration = get(CaptureRequest.SENSOR_FRAME_DURATION) ?: 0L
                         if (exposure > frameDuration) set(CaptureRequest.SENSOR_FRAME_DURATION, exposure)
+                    }
+                    (repeatingFpsRange ?: rawZslTargetFpsRange)?.let { preview ->
+                        val auto = get(CaptureRequest.CONTROL_AE_MODE) != CaptureRequest.CONTROL_AE_MODE_OFF
+                        val exposure = if (auto) lastExposureNanos else get(CaptureRequest.SENSOR_EXPOSURE_TIME) ?: 0L
+                        if (!extendedStill && flashStillMode == FlashStillMode.OFF && SessionRecoveryPolicy.stillKeepsPreviewFps(
+                                fpsIsSessionKey(), auto, exposure, preview.lower, halAeMissing, preview.lower < preview.upper)) set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, preview)
                     }
                     // P0: resolve still flash after HDR (brackets force manual
                     // exposure) so the builder AE state is final. Never TORCH.
@@ -5961,7 +6448,14 @@ class RawCameraController(
             val callback = captureCallback(generation, captureId)
             stillChain.begin(callback)
             activeBurstPipelined = pipelined
-            if (pipelined) {
+            if (canEndEarly(frameCount, mergeExposure?.exposureNanos ?: lastExposureNanos, extendedStill)) {
+                val window = BurstWindow(frameCount, pipelined)
+                burstWindow = window
+                burstRequests = requests
+                tapAgainShot = captureId
+                if (pipelined) withLapisExposure(requests.first(), captureId) { feedBurst() } else feedBurst()
+                refreshCaptureAvailability()
+            } else if (pipelined) {
                 cameraCaptureSequenceActive = true
                 withLapisExposure(requests.first(), captureId) {
                     currentSession.captureBurst(requests, callback, cameraHandler)
@@ -5981,6 +6475,42 @@ class RawCameraController(
             endForwardCaptureOnError("CAPTURE ERROR", resumeZsl = false, saveTopupPartial = false)
         }
     }
+
+    /** Light meter's last look at clipping, for [forwardShortEvs]. Camera thread only. */
+    private var highlightMeter: HighlightFrames.Meter? = null
+    /** Short frames asked for in the running forward merge burst. */
+    private var forwardShortFrames = 0
+
+    private fun sensorExposureTimes() =
+        characteristics?.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.lower
+
+    /**
+     * LK-R exposure bracketing for a burst taken after the press; [startLkrHdrIfWanted] does it for ZSL. Auto
+     * needs a fresh reading of the light meter (P mode and ETTR have one) that saw clipped highlights.
+     */
+    private fun forwardShortEvs(frames: Int, exposure: SensorExposure, extendedStill: Boolean): FloatArray {
+        val mode = activeMfsrSettings.lkrHdr
+        if (!activePhotoMerge || !activeMfsrSettings.enabled || activeMfsrSettings.engine != MfsrEngine.LKR ||
+            mode == LkrHdrMode.OFF || activeHdrBracket || topupActive || burstCrawTarget != null || extendedStill ||
+            nightModeActive() || flashStillMode != FlashStillMode.OFF || lapisOwnExposure() || !manualSensorUsable()
+        ) return FloatArray(0)
+        val meter = highlightMeter?.takeIf {
+            it.fits(lifecycleGeneration, selectedCameraId, SystemClock.elapsedRealtime(), exposure) }
+        val stats = meter?.let { LkrHdrDecision.Stats(it.clipped.toDouble(), 0.0, 0.0, null) }
+        val plan = LkrHdrDecision.decide(mode, stats, 1.0, longFits = false, totalFrames = frames)
+        Log.i(LOG_TAG, "LK-R HDR $mode after the press: clipped=${meter?.clipped} -> ${plan.evs.joinToString()}")
+        return plan.evs
+    }
+
+    /**
+     * A second tap may end this merge burst. Not when the frames themselves are kept ("Save burst as",
+     * keep source burst), not for ZSL, Night, HDR, flash or long exposures.
+     */
+    private fun canEndEarly(frames: Int, exposureNanos: Long, extendedStill: Boolean): Boolean =
+        activePhotoMerge && frames > BurstWindow.MIN_FRAMES && !activeHdrBracket && !topupActive && !activeDualRaw &&
+            !extendedStill && burstCrawTarget == null && burstSaveMode == BurstSaveMode.OFF && !rawZslRequested &&
+            !(if (activeMfsrSettings.enabled) activeMfsrSettings.keepSourceBurst else activeHdrPlusSettings.keepSourceBurst) &&
+            !nightModeActive() && flashStillMode == FlashStillMode.OFF && exposureNanos <= BurstWindow.MAX_EXPOSURE_NANOS
 
     /**
      * A forward capture or still chain cannot continue (submit failed or the
@@ -6300,6 +6830,8 @@ class RawCameraController(
             val request = createSensorRequest(device, CameraDevice.TEMPLATE_PREVIEW).apply {
                 addTarget(surface)
                 applyCameraControls(this)
+                // Another range than the viewfinder's would configure the whole camera again at every focus run.
+                if (fpsIsSessionKey()) repeatingFpsRange?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
                 setTag(PhotoAutoFocus.Command(runId, trigger))
                 set(CaptureRequest.CONTROL_AF_TRIGGER, trigger)
                 applyPhysical3a(this)
@@ -6320,6 +6852,13 @@ class RawCameraController(
         override fun onFocusLock(locked: Boolean, indefinite: Boolean, deadlineMs: Long) =
             this@RawCameraController.onFocusLock(locked, indefinite, deadlineMs)
         override fun onMeteringReleased() = this@RawCameraController.onMeteringReleased()
+        private fun tapCount() = runCatching { rawStreamVerdicts().getInt(TAP_AF_KEY_PREFIX + selectedCameraId, 0) }.getOrDefault(0)
+        override fun tapWay() = TapAfMode.way(tapCount())
+        override fun onTapLearned(before: Float?, continuous: Float?, auto: Float?) {
+            val count = TapAfMode.learn(tapCount(), before, continuous, auto)
+            Log.i(LOG_TAG, "Tap focus on $selectedCameraId: before=${before}D continuous=${continuous}D AUTO=${auto}D; ${TapAfMode.way(count)} from now on")
+            runCatching { rawStreamVerdicts().edit().putInt(TAP_AF_KEY_PREFIX + selectedCameraId, count).apply() }
+        }
         /**
          * Samsung tele lenses bound to a logical camera ignore CONTROL_AF_REGIONS: with no AF keys of their
          * own, every tap locks on the same subject (S26 Ultra 0/6 and 7, tester log 2026-12-17).
@@ -7154,6 +7693,7 @@ class RawCameraController(
         val subject = if (programDue) programSubject(frameResult, image.width, image.height) else null
         val nightFaces = if (nightMotionDue) nightMotionFaces(frameResult) else emptyList()
         val generation = lifecycleGeneration
+        val sampleShot = captureSequence.get()
         val sampleTimestamp = image.timestamp
         // Read now: the image is released when the sample ends, before the posted update runs.
         val imageWidth = image.width
@@ -7206,11 +7746,17 @@ class RawCameraController(
                     }
                     if (sample != null) {
                         cameraHandler.post {
-                            if (generation == lifecycleGeneration && running && !destroyed) {
+                            // A sample from before a shot must not move the exposure during or after it.
+                            if (generation == lifecycleGeneration && running && !destroyed &&
+                                !captureInProgress.get() && sampleShot == captureSequence.get()) {
                                 if (Log.isLoggable(LOG_TAG, Log.DEBUG)) {
                                     Log.d(LOG_TAG, "Metering timestamp=$sampleTimestamp resultFrame=${result.frameNumber} " +
                                         "ISO=$baselineIso exposureNs=$baselineShutter latestISO=$lastIso latestExposureNs=$lastExposureNanos")
                                 }
+                                highlightMeter = HighlightFrames.Meter(generation, selectedCameraId,
+                                    SystemClock.elapsedRealtime(), baselineIso, baselineShutter,
+                                    sample.frameBins?.let(HighlightFrames::clipped)
+                                        ?: HighlightFrames.clipped(sample.saturated, sample.totals))
                                 if (programDue) updateProgramFromSample(sample, baselineIso, baselineShutter, frameResult)
                                 if (ettrDue) updateEttrFromSample(sample, baselineIso, baselineShutter, frameResult)
                             }
@@ -7639,7 +8185,7 @@ class RawCameraController(
                 val label = lensListStore.name(id) ?: if (cachedCameraRoute(id) != null) {
                     zoomLabel(id).also { switcherLabelCache[id] = it }
                 } else switcherLabelCache[id] ?: "Camera $id"
-                LensOption(id,label,id==selectedCameraId)
+                LensOption(id,label,id==selectedCameraId,experimental=experimentalLenses.isOpen(id,id))
             }
         }.toMutableList()
         if(extended) {
@@ -7689,7 +8235,8 @@ class RawCameraController(
             val shown = if (auto) virtual.copy(zoom = zoomLabel(virtual.baseCameraId)) else virtual
             options.add(at, LensOption(virtual.baseCameraId, shown.switcherLabel,
                 virtual.id == active?.id, virtual.settingsKey,
-                virtual.description.ifBlank { "Custom lens on camera ${virtual.baseCameraId}" }))
+                virtual.description.ifBlank { "Custom lens on camera ${virtual.baseCameraId}" },
+                experimentalLenses.isOpen(virtual.baseCameraId, virtual.settingsKey)))
         }
         val visible = if (extended && !includeHidden)
             options.filter { LapisRootProfile.showSwitcherLens(it, LapisRootProfile.lensVisible(context, it)) } else options
@@ -7877,6 +8424,20 @@ class RawCameraController(
         }
     }
 
+    /** The demosaic check waits until no photo needs the save worker. */
+    private fun runDueHgfCheck() {
+        cameraHandler.removeCallbacks(hgfCheckStart)
+        cameraHandler.postDelayed(hgfCheckStart, HGF_CHECK_PAUSE_MS)
+    }
+
+    /** A new photo waits for the whole check: it starts only after a pause in shooting. */
+    private val hgfCheckStart = Runnable {
+        try {
+            if (!destroyed && pendingSaveCount.get() == 0)
+                writer.execute { if (!destroyed && pendingSaveCount.get() == 0) rawDeveloper?.runDueHgfCheck() }
+        } catch (_: RejectedExecutionException) { }
+    }
+
     private fun prewarmHighlightsIfNeeded() {
         if (destroyed || pendingSaveCount.get() > 0 || !writer.queue.isEmpty() ||
             !captureFormat.includesJpeg || !jpegOutputSettings.hlReconstruction ||
@@ -7985,6 +8546,7 @@ class RawCameraController(
         val changedReadout=previous!=LapisRootProfile.mode(context) || previousVirtual!=virtualId
         if(cameraId==selectedCameraId && (camera!=null||opening) && !changedReadout)return
         deviceFaultRecovery.reset()
+        cameraHandler.post { answerWatch.reset() }
         selectedCameraId = cameraId
         afRegion = null; aeRegion = null
         updateDevelopFocus(null)
@@ -8414,6 +8976,9 @@ class RawCameraController(
         // recorded earlier (possibly against a half-initialized camera
         // service) must not pin any lens out.
         ladder.clearDenylist()
+        lensVerdicts.clearRawRefusals()
+        rawRefusals.clear()
+        rawCrashSuspect = null
         restartCameraForConfigurationChange()
     }
 
@@ -8421,6 +8986,39 @@ class RawCameraController(
         refreshVfExposureBias()
         publishControls()
         updateRepeatingRequest(preserveRawZslBuffer = true, light = light)
+    }
+
+    /** Which RAW consumers should run now. Camera thread only. */
+    private fun rawStreamPlan(allowRawZsl: Boolean): RawStreamPlan {
+        // Queued DNG/JPEG saves must not stop the live RAW streams: their buffers
+        // are pre-allocated and bounded, and a 6-frame JPEG burst would otherwise
+        // leave the viewfinder without RAW (stale scope graph) for the
+        // whole development queue. Only an active forward capture stops them.
+        // A transient ZSL cooldown parks the ring exactly like the latched
+        // fallback while it runs (see [RawStreamPlan] for each stream's rule).
+        return RawStreamPlan.plan(
+            RawStreamPlan.Inputs(
+                allowRawZsl = allowRawZsl,
+                zslRestartFitsReader = zslRestartFitsReader(),
+                // At rest the few RAW frames are seconds apart: useless for a burst. The ring refills on wake.
+                zslRequested = rawZslRequested && !(rawDuty.resting && restsByInterleaving) && !xiaomiFullResRawActive && !extendedStillExposure() && !longShutterPriority(),
+                zslBlocked = isRawZslBlocked(),
+                zslCapacity = rawZslCapacity,
+                readerPresent = rawReader != null,
+                rawRetryReady = SystemClock.elapsedRealtime() >= rawPreviewRetryUntilMs,
+                captureInProgress = captureInProgress.get(),
+                stillExecuting = cameraCaptureSequenceActive || activeFramesRemaining.get() > 0,
+                histogramEnabled = scopes.histogramEnabled || rawExposureAssist.settings.enabled || scopes.peakingActive(),
+                histogramDisabledForSession = rawHistogramDisabledForSession,
+                ettrEnabled = ettr.settings.enabled,
+                ettrModeAvailable = ettrModeAvailable(),
+                manualIsoOrShutter = selectedIso != null || selectedExposureNanos != null,
+                exposureModeManual = captureExposureMode == CaptureExposureMode.MANUAL,
+                programCustomActive = programCustomActive(),
+                hasRawViewfinder = rawViewfinder != null || bguViewfinder != null,
+                rawStillOnly = rawStillOnlySession,
+            )
+        )
     }
 
     private fun updateRepeatingRequest(
@@ -8446,35 +9044,7 @@ class RawCameraController(
         val surface = previewSurface
         val reader = rawReader
         val generation = lifecycleGeneration
-        // Queued DNG/JPEG saves must not stop the live RAW streams: their buffers
-        // are pre-allocated and bounded, and a 6-frame JPEG burst would otherwise
-        // leave the viewfinder without RAW (stale scope graph) for the
-        // whole development queue. Only an active forward capture stops them.
-        // A transient ZSL cooldown parks the ring exactly like the latched
-        // fallback while it runs (see [RawStreamPlan] for each stream's rule).
-        val plan = RawStreamPlan.plan(
-            RawStreamPlan.Inputs(
-                allowRawZsl = allowRawZsl,
-                zslRestartFitsReader = zslRestartFitsReader(),
-                // At rest the few RAW frames are seconds apart: useless for a burst. The ring refills on wake.
-                zslRequested = rawZslRequested && !(rawDuty.resting && restsByInterleaving) && !xiaomiFullResRawActive && !extendedStillExposure() && !longShutterPriority(),
-                zslBlocked = isRawZslBlocked(),
-                zslCapacity = rawZslCapacity,
-                readerPresent = reader != null,
-                rawRetryReady = SystemClock.elapsedRealtime() >= rawPreviewRetryUntilMs,
-                captureInProgress = captureInProgress.get(),
-                stillExecuting = cameraCaptureSequenceActive || activeFramesRemaining.get() > 0,
-                histogramEnabled = scopes.histogramEnabled || rawExposureAssist.settings.enabled || scopes.peakingActive(),
-                histogramDisabledForSession = rawHistogramDisabledForSession,
-                ettrEnabled = ettr.settings.enabled,
-                ettrModeAvailable = ettrModeAvailable(),
-                manualIsoOrShutter = selectedIso != null || selectedExposureNanos != null,
-                exposureModeManual = captureExposureMode == CaptureExposureMode.MANUAL,
-                programCustomActive = programCustomActive(),
-                hasRawViewfinder = rawViewfinder != null || bguViewfinder != null,
-                rawStillOnly = rawStillOnlySession,
-            )
-        )
+        val plan = rawStreamPlan(allowRawZsl)
         val useRawZsl = plan.zsl
         val useRawHistogram = plan.histogram
         val useRawEttr = plan.ettr
@@ -8520,10 +9090,7 @@ class RawCameraController(
                 (captureExposureMode == CaptureExposureMode.AUTO || captureExposureMode == CaptureExposureMode.ZSL)
             val deviceAeRange = if (photoDeviceAe && !rawStreamCompatMode && !pinnedPhysicalRoute && !ultra13Photo && !xiaomiRaw50Session && explicitFps == 0 &&
                 lapisSessionSpec == null && flashRepeatingAeModeOverride == null
-            ) {
-                characteristics?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
-                    ?.firstOrNull { it.lower == 15 && it.upper == RAW_ZSL_TARGET_FPS }
-            } else null
+            ) flexibleAeRange() else null
             fun previewRequest(includeRaw: Boolean): CaptureRequest =
                 createSensorRequest(device, template).apply {
                 surface?.let { addTarget(it) }
@@ -8596,6 +9163,7 @@ class RawCameraController(
                 val requestPair = sensorPair()
                 repeatingSensorExposure = longPriorityPair ?: requestPair
                 repeatingRequestNanos = requestPair?.exposureNanos ?: 0L
+                repeatingFpsRange = get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE)
                 // A still in progress owns the sensor; the next repeating request after it takes over again.
                 if (lapisOwnExposure() && !captureInProgress.get())
                     lapisSessionSpec?.requestExposure(requestPair?.iso, requestPair?.exposureNanos)
@@ -8851,6 +9419,8 @@ class RawCameraController(
                 }
                 val firstPreviewResult = latestPreviewResult == null
                 latestPreviewResult = result
+                if (fpsProbeArmed) fpsProbeSlowestNs = maxOf(fpsProbeSlowestNs,
+                    result.get(CaptureResult.SENSOR_FRAME_DURATION) ?: 0L, result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L)
                 tickRawDuty()
                 if (postStillFocusHold != null && !photoBusy && --postStillHoldFrames <= 0) {
                     postStillFocusHold = null
@@ -8880,6 +9450,7 @@ class RawCameraController(
                 noteHalAwbVerdict(result)
                 noteHalAeVerdict(result)
                 noteHiddenManualProbe(request, result)
+                noteIgnoredManualExposure(request, result)
                 // P0: feed the flash precapture wait with every result's AE state.
                 val aeState = sensor(CaptureResult.CONTROL_AE_STATE)
                 aeState?.let { lastAeState = it }
@@ -9284,11 +9855,8 @@ class RawCameraController(
             builder.set(CaptureRequest.CONTROL_AWB_LOCK, lockEttrAwb)
             builder.set(CaptureRequest.CONTROL_AWB_MODE, coerceAwbMode(if (wbPresetsEnabled) selectedWbPreset else CaptureRequest.CONTROL_AWB_MODE_AUTO))
             builder.set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_FAST)
-            // X200 Ultra: clearing a template entry loses the provider on the first frame.
-            if (photoStream?.separateSession != true) {
-                builder.set(CaptureRequest.COLOR_CORRECTION_GAINS, null)
-                builder.set(CaptureRequest.COLOR_CORRECTION_TRANSFORM, null)
-            }
+            // Never clear the template's COLOR_CORRECTION_GAINS / _TRANSFORM: without them the Pixel 5 (Android 11) and
+            // the X200 Ultra lose the whole camera on the first frame. With AWB on the camera ignores their values.
         }
         // Repeating preview carries continuous torch assist only. Still
         // requests override this below in applyStillFlash (SINGLE or
@@ -9356,10 +9924,9 @@ class RawCameraController(
             return
         }
         val chars = vendorKeyCharacteristics ?: return
-        if (!vendorModeRawArrived && !vendorModeStartupLogged &&
-            profile.entries.any { VendorSensorModePolicy.deferred(it, profile.rawPreviewFps) }) {
+        if (!vendorModeRawArrived && !vendorModeStartupLogged && VendorSensorModePolicy.staged(profile)) {
             vendorModeStartupLogged = true
-            Log.i(LOG_TAG, "VENDOR_MODE_BOOTSTRAP route=$routeId deferring mode 8 until first RAW; FPS=${profile.rawPreviewFps}")
+            Log.i(LOG_TAG, "VENDOR_MODE_BOOTSTRAP route=$routeId deferring mode or zoom until first RAW; FPS=${profile.rawPreviewFps}")
         }
         try {
             val report = VendorKeyApply.applyRequestKeys(
@@ -9902,6 +10469,7 @@ class RawCameraController(
             val command = request.tag as? PhotoAutoFocus.Command ?: return
             if (command.trigger == CaptureRequest.CONTROL_AF_TRIGGER_START)
                 touchFocus.onStartFrame(command.runId, frameNumber)
+            else touchFocus.onRegionFrame(command.runId, frameNumber)
         }
 
         override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest,
@@ -9922,6 +10490,7 @@ class RawCameraController(
                 CameraResultDiagnostics(selectedCameraId.orEmpty(), "af-trigger").result(request, result, true)
                 if (command.trigger == CaptureRequest.CONTROL_AF_TRIGGER_START)
                     touchFocus.onStartFrame(command.runId, result.frameNumber)
+                else touchFocus.onRegionFrame(command.runId, result.frameNumber)
             }
             val physical = pinnedSensorResult(result)
             fun <T> sensor(key: CaptureResult.Key<T>): T? = physical?.get(key) ?: result.get(key)
@@ -10048,7 +10617,7 @@ class RawCameraController(
             val pixels = characteristics?.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
             val (width, height) = FullSizeRaw.cropSize(
                 photo?.width ?: reader.width, photo?.height ?: reader.height,
-                pixels?.width ?: 0, pixels?.height ?: 0
+                pixels?.width ?: 0, pixels?.height ?: 0, cornerHalf = photo?.cornerHalf == true
             )
             val divisor = if (photo?.block == 4) 2 else 1
             return Size(width / divisor, height / divisor)
@@ -10070,6 +10639,13 @@ class RawCameraController(
     }
 
     private fun captureCallback(generation: Int, captureId: Int) = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureStarted(session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long) {
+            val window = burstWindow ?: return
+            if (!isCurrent(generation) || captureId != captureSequence.get()) return
+            window.onStarted((request.tag as? CaptureTag)?.frameNumber ?: return)
+            feedBurst()
+        }
+
         override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
             if (!isCurrent(generation) || captureId != captureSequence.get()) {
                 // A wedged HAL can still deliver after the watchdog forgot this
@@ -10117,7 +10693,7 @@ class RawCameraController(
             frameNumber: Long
         ) {
             if (!isCurrent(generation) || captureId != captureSequence.get()) return
-            cameraCaptureSequenceActive = false
+            if (burstWindow == null) cameraCaptureSequenceActive = false // else more groups follow
         }
 
         override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
@@ -10304,7 +10880,7 @@ class RawCameraController(
         // prebuilt still, one frame in flight. A pipelined burst leaves the queue
         // empty, so this is a no-op there.
         if (remaining > 0) {
-            if (!activeDualRaw && streamCapture == null) submitNextStill()
+            afterForwardFrame(arrived = true)
             return
         }
         // The RAW Image and its exact TotalCaptureResult are now owned by the bounded writer.
@@ -10317,8 +10893,11 @@ class RawCameraController(
      * collected frames to their save path and reopen the shutter.
      */
     private fun completeForwardCapture() {
-        if (activePhotoMerge) finishPhotoMerge()
-        else if (topupActive) finishTopupBurst()
+        val press = nextPress
+        if (activePhotoMerge) {
+            finishPhotoMerge()
+            press?.let(::startNextPress)
+        } else if (topupActive) finishTopupBurst()
         else {
             if (activeDualRaw) {
                 activeDualRaw = false
@@ -10338,7 +10917,12 @@ class RawCameraController(
 
     /** Transfer arrived frames once; fewer than two is a failed merge. */
     private fun finishPhotoMerge() {
-        val selected = pendingPhotoMergeFrames.toList()
+        val shortFrames = forwardShortFrames
+        forwardShortFrames = 0
+        val (selected, hdrTail) = pendingPhotoMergeFrames.toList().let { all ->
+            if (shortFrames == 0) all to 0 else HighlightFrames.shortLast(all) {
+                it.exposureNanos.toDouble() * (it.result.get(CaptureResult.SENSOR_SENSITIVITY) ?: 1) }
+        }
         pendingPhotoMergeFrames.clear()
         activePhotoMerge = false
         val crawTarget = burstCrawTarget
@@ -10368,7 +10952,7 @@ class RawCameraController(
             "exposureNs=${selected.first().exposureNanos} " +
             "pairs=${selected.joinToString { "${it.result.get(CaptureResult.SENSOR_SENSITIVITY)}:${it.exposureNanos}" }}")
         onState("${if (activeMfsrSettings.enabled) activeMfsrSettings.label else "HDR+"} ×${selected.size} • PREPARING")
-        if (activeMfsrSettings.enabled) saveMfsrMerge(selected) else saveHdrPlusMerge(selected)
+        if (activeMfsrSettings.enabled) saveMfsrMerge(selected, hdrTail) else saveHdrPlusMerge(selected)
         finishCapture()
         publishRawZslStatus()
     }
@@ -10388,11 +10972,12 @@ class RawCameraController(
         val remaining = activeFramesRemaining.decrementAndGet()
         Log.w(LOG_TAG, "Forward frame $frameNumber lost ($reason); remaining=$remaining")
         if (remaining > 0) {
-            if (!activeDualRaw && streamCapture == null) submitNextStill()
+            afterForwardFrame(arrived = false)
             return
         }
         cancelCaptureTimeout()
         if (!chainPairedAny && !topupActive) {
+            if (retakeLostStill(reason)) return
             // Nothing arrived at all: same outcome as before (C3/C4 only
             // changed partial captures).
             finishCapture("CAPTURE FAILED: $reason")
@@ -10633,7 +11218,8 @@ class RawCameraController(
                     black = characteristics?.let(::staticBlackLevel) ?: -1f,
                     white = characteristics?.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL)?.toFloat() ?: 1023f,
                     wantRgb = fullSizeBurst == null && nativeQuadProbePhoto == null && wantsNetworkRgb(),
-                    noiseScale = if (fullSizeBurst == null) HgfNoise.level.scale else 1f)
+                    noiseScale = if (fullSizeBurst == null) HgfNoise.level.scale else 1f,
+                    packedHalf = photo?.packedHalf == true, cornerHalf = photo?.cornerHalf == true, rows = photo?.rows ?: 0)
                     .let { if (keepQuad) it.copy(quadBayer = true) else it }
             } catch (failure: Throwable) {
                 Log.e(LOG_TAG, "Full-size RAW copy failed", failure)
@@ -10678,12 +11264,17 @@ class RawCameraController(
                 if (burst != null) {
                     FullSizeRaw.free(view)
                     abortFullSizeBurst(burst, "SENSOR STAYED BINNED")
+                    if (livePhoto() == null) leaveExperimentalLens("sensor stayed binned")
                     return
                 }
-                cameraHandler.post { onState("SENSOR STAYED BINNED • SAVED ${repaired.width}×${repaired.height}") }
+                cameraHandler.post {
+                    onState("SENSOR STAYED BINNED • SAVED ${repaired.width}×${repaired.height}")
+                    if (livePhoto() == null) leaveExperimentalLens("sensor stayed binned")
+                }
                 saveRawFrame(image, result, captureLabel, CloseOnceOwner(listOf(view), FullSizeRaw::free), raw = repaired)
                 return
             }
+            if (experimentalLenses.isOpen(selectedCameraId, activeSettingsKey()) && FullSizeBinnedGuard.check(view) == null) experimentalLensWorks()
             fullSizeBurst?.let { burst ->
                 collectFullSizeBurstFrame(burst, view, result)
                 return
@@ -10704,7 +11295,10 @@ class RawCameraController(
                 Log.w(LOG_TAG, "Full-size RAW ${image.width}x${image.height} holds a binned " +
                     "${repaired.width}x${repaired.height} frame (sensor stayed in a binned mode on lens " +
                     "$selectedCameraId); saving it at that size")
-                cameraHandler.post { onState("SENSOR STAYED BINNED • SAVED ${repaired.width}×${repaired.height}") }
+                cameraHandler.post {
+                    onState("SENSOR STAYED BINNED • SAVED ${repaired.width}×${repaired.height}")
+                    if (livePhoto() == null) leaveExperimentalLens("sensor stayed binned")
+                }
                 saveRawFrame(image, result, captureLabel, CloseOnceOwner(listOf(image), RawImageOwnership::release),
                     raw = repaired)
                 return
@@ -10767,13 +11361,7 @@ class RawCameraController(
         }
         val orientation = activeOutputOrientation
         if (raw == null) publishRawScopeIfDue(image, c, force = true, result = result)
-        val captureDngOverrides = dngMetadataOverrides(selectedCameraId).let { levels ->
-            val scale = photo?.levelScale ?: 1.0
-            // 4x4 frames are stored as sums; without pinned levels use the mode's own 10-bit ones.
-            if (scale == 1.0) levels else levels.copy(
-                blackLevels = (levels.blackLevels ?: List(4) { 64.0 }).map { it * scale },
-                whiteLevel = (levels.whiteLevel ?: 1023.0) * scale)
-        }
+        val captureDngOverrides = dngMetadataOverrides(selectedCameraId).let { photo?.levelsOf(it) ?: it }
         // Freeze the exact paired result before crossing to the writer thread. Future JPEG
         // development consumes this snapshot, never a later preview result or mutable HAL array.
         val frameMetadata = try {
@@ -10888,7 +11476,7 @@ class RawCameraController(
     }
 
     private fun endPendingSave() {
-        pendingSaveCount.decrementAndGet()
+        if (pendingSaveCount.decrementAndGet() == 0) runDueHgfCheck()
         ProcessingWork.end(context)
     }
 
@@ -11017,9 +11605,31 @@ class RawCameraController(
             // A top-up chain loses one frame here; save the partial burst
             // instead of dropping the holdout plus everything arrived.
             if (topupActive) finishTopupBurst()
+            else if (retakeLostStill("no image for its result")) return
             else finishCapture("CAPTURE TIMEOUT")
             abortStuckCaptureAndResumePreview()
         }
+    }
+
+    /** Frames asked for by the last [captureFrames]. */
+    private var activeStillFrames = 0
+    /** Extra tries this press already had. */
+    private var stillRetakes = 0
+
+    /**
+     * The camera lost the image of a plain single photo: take it again, twice at most, instead of saving nothing.
+     * No abortCaptures here: its flush also drops the new photo (Galaxy S22 Ultra, 2026-12-24).
+     */
+    private fun retakeLostStill(reason: String): Boolean {
+        if (stillRetakes >= 2 || activeStillFrames != 1 || chainPairedAny || !captureInProgress.get() || photoStream != null ||
+            topupActive || activeDualRaw || activeDcgDualRaw || activeHdrBracket || activePhotoMerge || streamCapture != null ||
+            burstCrawTarget != null || flashStillMode != FlashStillMode.OFF) return false
+        if (session == null || !running || camera == null) return false
+        stillRetakes++
+        Log.w(LOG_TAG, "Photo id=${captureSequence.get()} lost its image ($reason); taking it again")
+        cancelCaptureTimeout()
+        captureFrames(1, captureAlreadyStarted = true)
+        return true
     }
 
     /** Camera-side half of [FramePairing]. */
@@ -11050,6 +11660,9 @@ class RawCameraController(
     }
 
     private fun finishCapture(message: String? = null) {
+        // Before the photo's state is cleared: does this ending speak against an experimental lens?
+        val lensFailed = photoBusy && running && livePhoto() == null && nativeQuadProbeCallback == null &&
+            fullSizeBurst?.views.isNullOrEmpty() && ExperimentalLenses.failed(message)
         // A probe still that never delivered (error/timeout/teardown) resolves inconclusive
         // here; a delivered probe already cleared the callback in saveRawFrame.
         nativeQuadProbeCallback?.let { callback ->
@@ -11068,6 +11681,11 @@ class RawCameraController(
         // End of any serialized still chain (normal, timeout, or error): no
         // further chained submits may run after this point.
         stillChain.clear()
+        burstWindow = null
+        burstRequests = emptyList()
+        forwardShortFrames = 0
+        tapAgainShot = -1
+        nextPress = null
         // Never leak top-up holdout frames: normal completion clears the state
         // inside finishTopupBurst first, so this is a no-op there and a release
         // everywhere else (errors, teardown).
@@ -11102,6 +11720,7 @@ class RawCameraController(
         resumeRawZslIfIdle()
         refreshCaptureAvailability()
         if (message != null) onState(message)
+        if (lensFailed) leaveExperimentalLens(message.orEmpty())
     }
 
     /** Camera-thread only. Pending count includes the running development task. */
@@ -11177,7 +11796,19 @@ class RawCameraController(
             )
             return
         }
-        if (rawViewfinderStreaming || rawZslStreaming || rawHistogramStreaming || ettrStreaming || programStreaming) return
+        if (rawZslStreaming) return
+        if (rawViewfinderStreaming) {
+            // A shot keeps the RAW viewfinder running but pauses the meters. They read the same frames, so
+            // switching them on again needs no new camera request (after RawLUX R2.0).
+            val plan = rawStreamPlan(allowRawZsl = false)
+            if (plan.viewfinder) {
+                rawHistogramStreaming = plan.histogram
+                ettrStreaming = plan.ettr
+                programStreaming = plan.program
+            }
+            return
+        }
+        if (rawHistogramStreaming || ettrStreaming || programStreaming) return
         // If the ring cannot fit, the viewfinder remains a sample-and-release stream.
         val wantHistogram = (scopes.histogramEnabled || rawExposureAssist.settings.enabled || scopes.peakingActive()) &&
             !rawHistogramDisabledForSession
@@ -11887,9 +12518,9 @@ class RawCameraController(
      * ([noteHiddenManualProbe]) and drop back to auto if the HAL ignores it.
      */
     private fun manualSensorUsable(): Boolean {
+        if (selectedCameraId in hiddenManualRejected) return false
         if (supportsCapability(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)) return true
         val c = characteristics ?: return false
-        if (selectedCameraId in hiddenManualRejected) return false
         return c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) != null &&
             LapisRootSession.isoRange(c) != null
     }
@@ -11897,6 +12528,25 @@ class RawCameraController(
     private val hiddenManualRejected = mutableSetOf<String>()
     private val hiddenManualConfirmed = mutableSetOf<String>()
     private var hiddenManualMisses = 0
+
+    /**
+     * Galaxy S25 Ultra: lenses behind the hidden camera 20 say they take a manual exposure, but keep their own, so our
+     * brightness control pumped (rawr Galaxy fork, GPL-3.0-only). After 24 such frames in a row the camera's own control runs.
+     */
+    private fun noteIgnoredManualExposure(request: CaptureRequest, result: TotalCaptureResult) {
+        val id = selectedCameraId ?: return
+        if (!id.startsWith("20/") || id in hiddenManualRejected || !Build.MANUFACTURER.equals("samsung", ignoreCase = true)) return
+        val got = (physicalCaptureResult(result, activePhysicalCameraId) ?: result).get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: return
+        val want = request.get(CaptureRequest.SENSOR_EXPOSURE_TIME)
+            .takeIf { request.get(CaptureRequest.CONTROL_AE_MODE) == CaptureRequest.CONTROL_AE_MODE_OFF }
+        if (!SessionRecoveryPolicy.ignoredExposure(want, got)) { ignoredExposureFrames = 0; return }
+        if (++ignoredExposureFrames < 24) return
+        ignoredExposureFrames = 0
+        hiddenManualRejected += id
+        Log.w(LOG_TAG, "Route $id: HAL keeps its own exposure (want=$want got=$got); its own AE from now on")
+        publishControls()
+    }
+    private var ignoredExposureFrames = 0
 
     private fun noteHiddenManualProbe(request: CaptureRequest, result: CaptureResult) {
         if (supportsCapability(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)) return
@@ -12141,6 +12791,12 @@ class RawCameraController(
                 ?.outputFormats?.contains(android.graphics.ImageFormat.RAW_SENSOR) == true
     }
 
+    /** A lens may claim RAW and list no size for it (Galaxy A52s, second front lens): its size is guessed too. */
+    private fun listsRawSize(c: CameraCharacteristics): Boolean = runCatching {
+        c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            ?.getOutputSizes(android.graphics.ImageFormat.RAW_SENSOR)?.isNotEmpty() == true
+    }.getOrDefault(false)
+
     private fun hasRawOutput(c: CameraCharacteristics): Boolean =
         hasAdvertisedRawOutput(c) || SamsungRawCompatibility.trialSize(c) != null
 
@@ -12210,8 +12866,8 @@ class RawCameraController(
     /** Photo and companion readers of a [photoStream] session (rawr CameraDeviceSession). */
     private fun openPhotoOutputs(c: CameraCharacteristics, rawSize: Size, generation: Int) {
         val photo = photoStream ?: return
-        // The session's own RAW reader is the photo output.
-        if (livePhoto() != null) return
+        // The session's own RAW reader is the photo output; a root-only photo has its own camera session.
+        if (livePhoto() != null || photo.rootMode != null) return
         photoReader = ImageReader.newInstance(photo.width, photo.height, photo.format, photo.buffers,
             if (photo.vendorUsage) RawSizePreferenceStore.VENDOR_READER_USAGE or
                 (if (photo.cpuUsage) HardwareBuffer.USAGE_CPU_READ_OFTEN else 0L)
@@ -12356,6 +13012,147 @@ class RawCameraController(
         if (!isOnCameraThread()) cameraHandler.post { attempt() } else attempt()
     }
 
+    /**
+     * Root-only photo ([LensPhoto.rootMode], camera thread, capture begun): exposure and focus of the viewfinder are frozen,
+     * the camera closes, the sensor mode is forced, one photo (or a merge [burst]) is taken, the setting goes back and the viewfinder reopens.
+     * Everything the save needs is read now, since [stop] forgets the lens. Without root the viewfinder never closes.
+     */
+    private fun captureRootedPhoto(photo: DeviceLensProfiles.Photo, mode: Int, burst: FullSizeBurst?) {
+        val device = camera; val c = characteristics; val id = selectedCameraId
+        if (device == null || c == null || id == null) { finishCapture("CAPTURE ERROR: camera not ready"); return }
+        val seed = try {
+            device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).also { applyCameraControls(it, applyDynamicCurve = true) }
+        } catch (failure: Exception) {
+            Log.e(LOG_TAG, "Root photo: no request", failure)
+            finishCapture("CAPTURE ERROR"); return
+        }
+        val manual = seed.get(CaptureRequest.CONTROL_AE_MODE) == CaptureRequest.CONTROL_AE_MODE_OFF
+        val iso = (if (manual) seed.get(CaptureRequest.SENSOR_SENSITIVITY) else null) ?: lastIso
+        val exposureNs = (if (manual) seed.get(CaptureRequest.SENSOR_EXPOSURE_TIME) else null) ?: lastExposureNanos
+        if (iso <= 0 || exposureNs <= 0L) { finishCapture("CAPTURE ERROR: no exposure yet"); return }
+        if (!hexadecaBusy.compareAndSet(false, true)) { finishCapture("CAPTURE IN PROGRESS"); return }
+        val shot = RootedPhoto.Shot(iso, exposureNs, viewfinderFocusDistance(), seed.get(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE))
+        val pixels = c.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+        val levels = photo.levelsOf(dngMetadataOverrides(id))
+        val orientation = activeOutputOrientation
+        val neutral = wbNeutralOverride; val gains = wbGainsOverride; val physicalId = activePhysicalCameraId
+        val binner = photoBinner()
+        val format = activeCaptureFormat
+        val compression = dngCompression().let { if (it == DngCompression.UNCOMPRESSED && format.includesDng &&
+            LargeDngCompression.applies(context, photo.width.toLong() * photo.height, false)) DngCompression.LOSSLESS_JPEG else it }
+        val exposureMode = activeCaptureExposureMode; val jpeg = activeJpegOutputSettings
+        val denoise = activeDenoiseSettings; val jxl = activeJxlOutputSettings; val developed = activeDevelopedFormat
+        val adaptive = activeAdaptiveExposure
+        val adaptiveStrength = adaptivePreviewStrength(exposureMode, jpeg)
+        val bias = developBiasEv(exposureMode); val lift = developMaxLiftEv(exposureMode)
+        val focusView = developFocusView; val backend = dngWriterBackend(); val gps = gpsLocation()
+        val generation = lifecycleGeneration
+        fun report(message: String) { cameraHandler.post { if (!destroyed) onState(message) } }
+
+        fun metadataOf(view: RawImageView, result: TotalCaptureResult) =
+            RawFrameMetadataFactory.capture(id, view, c, result, orientation, levelOverrides = levels, vendorFullResolution = true,
+                boundPhysicalId = physicalId, cfaOverride = photo.colourOrder, wbNeutralOverride = neutral, wbGainsOverride = gains)
+
+        /** On the capture thread, with the camera frame open: copies it. */
+        fun copy(image: Image): RawImageView {
+            val view = FullSizeRaw.copy(image, pixels?.width ?: 0, pixels?.height ?: 0, photo.block,
+                photo.colourOrder ?: c.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT) ?: 0)
+            if (photo.binnedGuard && runCatching { FullSizeBinnedGuard.check(view) }.getOrNull() != null) {
+                FullSizeRaw.free(view)
+                throw java.io.IOException("the sensor stayed binned")
+            }
+            return view
+        }
+
+        fun collect(burst: FullSizeBurst, image: Image, result: TotalCaptureResult) {
+            val view = copy(image)
+            val metadata = try { metadataOf(view, result) } catch (failure: Throwable) { FullSizeRaw.free(view); throw failure }
+            burst.views += FullSizeFrame(view).also { if (burst.residentFrames > 0) it.spill(context.cacheDir) }
+            burst.metadata += metadata
+            report("FULL-SIZE BURST ${burst.views.size}/${burst.target}")
+            while (burst.residentFrames > 0 && burst.views.count { it.spilling } >= burst.residentFrames) Thread.sleep(10)
+        }
+
+        /** Copies the single photo and hands the copy to the save queue. */
+        fun save(image: Image, result: TotalCaptureResult) {
+            var view = copy(image)
+            var free: (RawImageView) -> Unit = FullSizeRaw::free
+            val metadata = try {
+                binner?.invoke(view)?.let { small -> FullSizeRaw.free(view); view = small; free = PhotoBinning::free }
+                metadataOf(view, result)
+            } catch (failure: Throwable) { free(view); throw failure }
+            val kept = view
+            val ownership = CloseOnceOwner(listOf(kept), free)
+            beginPendingSave()
+            pendingFrameSaveCount.incrementAndGet()
+            if (format.includesJpeg) beginJpegProcessing()
+            val released = AtomicBoolean(false)
+            val release = { if (released.compareAndSet(false, true)) try { ownership.close() } finally { releaseFrameSlot() } }
+            val job = OwnedCaptureJob(AutoCloseable { try { release() } finally { postSaveCompletion(0) } }) {
+                RawFrameSaveJob(context, image, result, RawFrameSaveInput(
+                    characteristics = c, orientation = orientation, frameMetadata = metadata, outputFormat = format,
+                    outputSettings = jpeg, denoise = denoise, adaptiveExposureStrength = adaptiveStrength,
+                    exposureBiasEv = bias, exposureMaxLiftEv = lift, sharedAdaptiveExposure = adaptive,
+                    developedFormat = developed, jxl = jxl, focusView = focusView, dngOverrides = levels, dngBackend = backend,
+                    dngCompression = compression, gps = gps, captureTimeMillis = System.currentTimeMillis(),
+                    fileNameSuffix = null, subfolder = null, captureLabel = null), saveJobHost(release, ::report), kept).run()
+            }
+            try {
+                (if (format.includesJpeg) writer else dngWriter).execute(job)
+            } catch (_: RejectedExecutionException) {
+                job.cancelBeforeRun()
+                if (format.includesJpeg) endJpegProcessing()
+                throw java.io.IOException("the save queue is full")
+            }
+        }
+
+        onState("${photo.megapixels} MP • ASKING FOR ROOT")
+        Thread({
+            val force = ForcedMode(java.io.File(context.noBackupFilesDir, "forced-mode"))
+            var stopped = false; var armed = false
+            val outcome = runCatching {
+                val phone = force.check()
+                force.arm(phone); armed = true
+                val closed = java.util.concurrent.CountDownLatch(1)
+                cameraHandler.post {
+                    if (isCurrent(generation)) {
+                        stop(); stopped = true
+                        onCaptureEnabled(false)
+                        onState("${photo.megapixels} MP • HOLD STILL")
+                    }
+                    closed.countDown()
+                }
+                closed.await()
+                if (!stopped) throw java.io.IOException("the camera was changed")
+                force.force(phone, mode)
+                Thread.sleep(ForcedMode.PROVIDER_MS)
+                RootedPhoto.take(context, id, photo, shot, burst?.target ?: 1) { image, result ->
+                    if (burst != null) collect(burst, image, result) else save(image, result)
+                }
+            }
+            val restored = !armed || runCatching { force.release() }.getOrDefault(false)
+            // Restoring restarts the camera provider once more.
+            if (armed) Thread.sleep(ForcedMode.PROVIDER_MS)
+            outcome.exceptionOrNull()?.let { Log.e(LOG_TAG, "Root photo failed", it) }
+            cameraHandler.post {
+                hexadecaBusy.set(false)
+                if (destroyed) { burst?.views?.forEach(FullSizeFrame::free); return@post }
+                // Frames taken before a failure still merge.
+                val merge = burst?.takeIf { it.views.size >= 2 }
+                val message = when {
+                    !restored -> "RESTART THE PHONE • CAMERA SETTING NOT PUT BACK"
+                    outcome.isFailure && merge == null -> "${photo.megapixels} MP FAILED • ${outcome.exceptionOrNull()?.message}"
+                    else -> null
+                }
+                // The provider restart closed the camera also when the app did not.
+                if (stopped || !running) start() else if (isCurrent(generation)) finishCapture()
+                onCaptureEnabled(true)
+                if (merge != null) mergeFullSizeBurst(merge) else burst?.views?.forEach(FullSizeFrame::free)
+                message?.let(onState)
+            }
+        }, "rooted-photo-shot").start()
+    }
+
     private fun captureFullSizePhoto(
         photo: DeviceLensProfiles.Photo, captureAlreadyStarted: Boolean, outputFormat: CaptureFormat, orientation: Int
     ) {
@@ -12367,6 +13164,12 @@ class RawCameraController(
         }
         if (!captureAlreadyStarted &&
             !beginCapture(outputFormat, requiredSaveSlots = 1, orientationSnapshot = orientation)) return
+        if (photo.rootMode != null) {
+            val burst = fullSizeBurst
+            fullSizeBurst = null
+            captureRootedPhoto(photo, photo.rootMode, burst)
+            return
+        }
         val device = camera
         val currentSession = session
         val live = livePhoto() != null
@@ -12391,7 +13194,8 @@ class RawCameraController(
                 finishCapture("CAPTURE ERROR: no exposure yet")
                 return
             }
-            activeFramesRemaining.set(1)
+            val stills = fullSizeBurst?.takeIf { it.inSession && it.views.isEmpty() }?.target ?: 1
+            activeFramesRemaining.set(stills)
             cameraCaptureSequenceActive = true
             photoBusy = true
             livePhotoImage = false
@@ -12419,7 +13223,13 @@ class RawCameraController(
                             }
                         }, cameraHandler)
                     }
-                    target.capture(still, captureCallback(generation, captureId), cameraHandler)
+                    val callback = captureCallback(generation, captureId)
+                    if (stills > 1) {
+                        stillChain.begin(callback)
+                        // Each paired frame submits the next; frames are copied out before that, so two buffers are enough.
+                        stillChain.enqueue(List(stills - 1) { fullSizeStill(device, photo, seed, iso, exposureNs, captureId, it + 2, stills) })
+                    }
+                    target.capture(still, callback, cameraHandler)
                 } catch (failure: Exception) {
                     Log.e(LOG_TAG, "Full-size still failed", failure)
                     finishCapture("CAPTURE ERROR")
@@ -12558,7 +13368,7 @@ class RawCameraController(
 
     private fun fullSizeStill(
         device: CameraDevice, photo: DeviceLensProfiles.Photo, seed: CaptureRequest.Builder,
-        iso: Int, exposureNs: Long, captureId: Int
+        iso: Int, exposureNs: Long, captureId: Int, frame: Int = 1, frames: Int = 1
     ): CaptureRequest = createSensorRequest(device,
         if (photo.previewRequests && photo.separateSession) CameraDevice.TEMPLATE_PREVIEW
         else OisIntentPolicy.stillTemplate(hiddenOisRecentres())).apply {
@@ -12566,7 +13376,7 @@ class RawCameraController(
         // rawr includePreview=false on OPPO: the still fills the photo stream only.
         if (!photo.separateSession && photo.vivoStill) addTarget(checkNotNull(rawReader).surface)
         if (photo.preview?.videoEncode == true) photoPreviewReader?.let { addTarget(it.surface) }
-        setTag(CaptureTag(captureId, 1, 1))
+        setTag(CaptureTag(captureId, frame, frames))
         val minimumFrame = if (photo.separateSession && photo.width.toLong() * photo.height > 100_000_000L) 142_857_143L
             else maxOf(33_333_333L, photo.minFrameNs)
         set(CaptureRequest.CONTROL_CAPTURE_INTENT,
@@ -12633,11 +13443,27 @@ class RawCameraController(
             (afRegion ?: heldAfRegion)?.let { set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it)) }
             manualFocus?.let { set(CaptureRequest.LENS_FOCUS_DISTANCE, it) }
         }
-        val keys = fullSizeVendorKeys(vendorKeys(selectedCameraId)).mergedWith(photo.scoped(VendorKeyScope.REQUEST))
+        val own = vendorKeys(selectedCameraId)
+        slowPhotoRange(own, photo)?.let { range ->
+            set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range)
+            set(CaptureRequest.SENSOR_FRAME_DURATION, maxOf(exposureNs, minimumFrame, 1_000_000_000L / range.upper))
+        }
+        val keys = fullSizeVendorKeys(own).mergedWith(photo.scoped(VendorKeyScope.REQUEST))
         // Only the in-session route is vivo's own still pipeline and needs its per-still ids.
         applyFullSizeKeys(this, if (!photo.vivoIds && (photo.separateSession || !photo.vivoStill)) keys
             else keys.mergedWith(VivoCameraGate.stillKeys(System.currentTimeMillis())), "still")
     }.build()
+
+    /**
+     * A lens whose session runs slowly for its full-size mode (Xiaomi 15 ultra-wide, 10 fps): the still names the same rate.
+     * It is a session key, so another rate on the still makes Android rebuild the session in the middle of the photo.
+     */
+    private fun slowPhotoRange(keys: VendorKeyProfile, photo: DeviceLensProfiles.Photo): Range<Int>? {
+        val fps = if (photo.separateSession) photo.slowFps else keys.rawPreviewFps
+        if (fps !in 1..15) return null
+        val ranges = characteristics?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES).orEmpty()
+        return keys.copy(rawPreviewFps = fps).rawPreviewRange(ranges.map { it.lower..it.upper })?.let { Range(it.first, it.last) }
+    }
 
     /** A fresh session has no AF history: keep the lens where the viewfinder had it. */
     private fun holdViewfinderFocus(builder: CaptureRequest.Builder) {
@@ -12675,7 +13501,8 @@ class RawCameraController(
         // The HAL picks the sensor mode when the streams are configured.
         val sessionParameters = vendorKeyCharacteristics?.let { chars ->
             val (params, report) = VendorKeyApply.buildSessionParameters(device,
-                fullSizeVendorKeys(vendorKeys(selectedCameraId)).mergedWith(photo.scoped(VendorKeyScope.SESSION)), chars,
+                fullSizeVendorKeys(vendorKeys(selectedCameraId)).mergedWith(photo.scoped(VendorKeyScope.SESSION))
+                    .let { if (photo.slowFps == 0) it else it.copy(rawPreviewFps = photo.slowFps) }, chars,
                 log = { Log.i(LOG_TAG, it) },
                 template = if (photo.previewRequests) CameraDevice.TEMPLATE_PREVIEW else CameraDevice.TEMPLATE_STILL_CAPTURE)
             Log.i(LOG_TAG, "Photo session keys applied=${report.applied} skipped=${report.skipped}")
@@ -12717,6 +13544,7 @@ class RawCameraController(
                                 set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
                                 (afRegion ?: heldAfRegion)?.let { set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it)) }
                             }
+                            slowPhotoRange(vendorKeys(selectedCameraId), photo)?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
                             applyFullSizeKeys(this, photo.scoped(VendorKeyScope.REQUEST), "photo preview")
                         }
                         val sessionAfMode = request.get(CaptureRequest.CONTROL_AF_MODE)
@@ -12786,6 +13614,8 @@ class RawCameraController(
     private fun endFullSizePhoto() {
         if (!photoBusy) return
         photoBusy = false
+        // A frame of a one-session burst was lost: merge what arrived.
+        fullSizeBurst?.takeIf { it.inSession }?.let { abortFullSizeBurst(it, "FULL-SIZE BURST ENDED EARLY") }
         val restore = photoSessionOpen
         photoSessionOpen = false
         photoSessionFocusDistance = null
@@ -13028,6 +13858,18 @@ class RawCameraController(
         Float.MAX_VALUE
     }
 
+    private fun listedCamera(cameraId: String): LensZoom.Listed {
+        val c = cachedCameraRoute(cameraId)?.characteristics
+        val focal = c?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
+        val size = c?.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+        val pixels = c?.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+        return LensZoom.Listed(cameraId,
+            if (focal == null || size == null || pixels == null) null
+            else listOf(c.get(CameraCharacteristics.LENS_FACING), focal, size, pixels),
+            c?.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+                ?.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA) == true)
+    }
+
     private fun isFrontCamera(cameraId: String): Boolean =
         cachedCameraRoute(cameraId)?.characteristics?.get(CameraCharacteristics.LENS_FACING) ==
             CameraCharacteristics.LENS_FACING_FRONT
@@ -13086,6 +13928,8 @@ class RawCameraController(
         /** Preview exposure cap while a long-shutter burst runs. */
         private const val LONG_STILL_PREVIEW_CAP_NS = LongPreviewExposure.CAP_NANOS
         private const val PAIR_TIMEOUT_MS = 5_000L
+        /** A tap during a burst may wait this long for its buffers before it is given up. */
+        private const val NEXT_PRESS_WAIT_NANOS = 2_000_000_000L
         private const val FULL_SIZE_PAIR_TIMEOUT_MS = 20_000L
         /** Viewfinder frames that keep the locked lens distance after a live full-size still (~0.7 s at 30 fps). */
         private const val POST_STILL_HOLD_FRAMES = 20
@@ -13165,6 +14009,7 @@ class RawCameraController(
          * another device via settings backup.
          */
         private const val VF_GPU_READER_PREFS = "vf_gpu_reader"
+        private const val READER_CAP_KEY = "raw_reader_max_images"
         private const val STILL_BURST_PREFS = "still_burst"
         private const val STILL_BURST_PIPELINED_REFUSED_KEY = "pipelined_refused"
         private const val VF_GPU_READER_STARVED_KEY = "starved"
@@ -13176,6 +14021,9 @@ class RawCameraController(
          * device via settings backup.
          */
         private const val ISP_PREVIEW_REQUEST_PREFS = "raw_isp_preview_request"
+        /** [TapAfMode] count per lens. */
+        private const val TAP_AF_KEY_PREFIX = "tap_af_v1_"
+        private const val RAW_ALONE_HANGS_KEY = "raw_alone_hangs_on_close"
         // Re-probe old verdicts: v1 misclassified healthy 24 fps aux streams.
         private const val ISP_PREVIEW_REQUEST_KEY_PREFIX = "needs_preview_request_v3_" // v3: v2 verdicts could be low-light false stalls
         /**
@@ -13197,10 +14045,10 @@ class RawCameraController(
         private const val THREE_A_MAX_TRIALS = 2
         private const val THREE_A_CONFIRMED = 10
         private const val THREE_A_REFUSED = 11
+        /** Plus the trial number: dead focus seen, the preview stream comes with the lens's next start. */
+        private const val THREE_A_NOTED = 20
         /** Dead-3A results needed before the raw-only session is rebuilt. */
         private const val THREE_A_PROBE_SETTLE_MS = 3000L
-        // Off: the AF probe restarted the session (RECOVERING PREVIEW) on the first switch to each lens.
-        private const val THREE_A_AF_PROBE_ENABLED = false
         /** HAL pixel format for RAW16 sessions (gralloc allocator queries). */
         internal const val HAL_PIXEL_FORMAT_RAW16 = 0x20
         // JPEG development retains large intermediate CPU/GPU buffers, so keep one serialized
@@ -13223,6 +14071,8 @@ class RawCameraController(
         /** Transient route-resolution reopen budget (Xiaomi characteristics settle late). */
         private const val OPEN_RETRY_MAX = 3
         private const val OPEN_RETRY_DELAY_MS = 1500L
+        private const val CAMERA_SERVICE_LOOK_MS = 700L
+        private const val CAMERA_SERVICE_LOOKS = 170   // two minutes
         /** Longer budget for open rejections: a wedged service needs seconds. */
         private const val OPEN_REJECTION_RETRY_MAX = 15
         /** AUTO-AWB results needed before a route's HAL-AWB verdict is persisted. */

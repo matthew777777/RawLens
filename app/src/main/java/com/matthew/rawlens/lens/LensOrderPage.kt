@@ -161,15 +161,7 @@ internal fun MainActivity.showLensOrderPage(
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(12), dp(12), dp(12), dp(4))
-        addView(TextView(context).apply {
-            text = "←"
-            textSize = 22f
-            gravity = Gravity.CENTER
-            contentDescription = "Back"
-            setTextColor(getColor(R.color.text_primary))
-            setBackgroundResource(selectable)
-            setOnClickListener { dialog.dismiss() }
-        }, LinearLayout.LayoutParams(dp(48), dp(48)))
+        addView(RawLensUi.iconButton(context, R.drawable.ic_arrow_back, "Back") { dialog.dismiss() }, LinearLayout.LayoutParams(dp(48), dp(48)))
         addView(TextView(context).apply {
             text = "Order & names"
             textSize = 22f

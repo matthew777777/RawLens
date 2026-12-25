@@ -201,6 +201,16 @@ class RawDevelopmentCoordinator(context: Context) {
         }
     }
 
+    /** A photo wanted HGF before [HgfCheck] had run. Save worker only. */
+    private var hgfCheckDue = false
+
+    /** On the save worker, once the photos are saved. */
+    fun runDueHgfCheck() {
+        if (!hgfCheckDue) return
+        hgfCheckDue = false
+        HgfCheck.usable(appContext, amaze)
+    }
+
     /** Called on the serial save worker before capture; no CFA or large staging allocation. */
     fun prewarmHighlights() { runCatching { opposedSession() } }
 
@@ -569,6 +579,9 @@ class RawDevelopmentCoordinator(context: Context) {
                 demosaicUsed = "AMAZE(fallback)"
                 runAmaze()
             }
+        } else if (fusedOutputSettings?.demosaic == JpegDemosaic.HGF && HgfCheck.undecided(appContext)) {
+            hgfCheckDue = true
+            runAmaze()
         } else if (fusedOutputSettings?.demosaic == JpegDemosaic.HGF && HgfCheck.usable(appContext, amaze)) {
             try {
                 demosaicUsed = "HGF"

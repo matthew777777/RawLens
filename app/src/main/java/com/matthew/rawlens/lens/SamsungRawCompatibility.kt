@@ -11,12 +11,40 @@ import android.util.Size
 
 internal object SamsungRawCompatibility {
     private const val MAX_PREVIEW_PIXELS = 30_000_000L
+    private const val MIN_LENS_PIXELS = 1_500_000L
 
     val enabled: Boolean
         get() = Build.BRAND.equals("samsung", ignoreCase = true)
 
+    /**
+     * Galaxy phones with Samsung's own chip: asking their camera for RAW 8160x6120 restarted a whole Galaxy M35 and a
+     * Galaxy S24, and no other size above the normal one was accepted (RawLens Probe logs, 2026-12-24).
+     */
+    val exynos: Boolean by lazy {
+        enabled && (Build.HARDWARE.orEmpty().let { it.startsWith("s5e", ignoreCase = true) || it.startsWith("exynos", ignoreCase = true) } ||
+            Build.VERSION.SDK_INT >= 31 && Build.SOC_MANUFACTURER.equals("samsung", ignoreCase = true))
+    }
+
+    /** A Mate 50 lists no RAW for its ultra-wide and tele, but the ultra-wide delivers it (RawLens Probe, 2026-12-25). */
+    private val huawei: Boolean
+        get() = Build.MANUFACTURER.equals("huawei", ignoreCase = true)
+
+    /** RawLens asks such lenses for RAW by itself. */
+    val takesHidden: Boolean
+        get() = enabled || huawei
+
+    /** Huawei's tiny extra sensors (0.4 and 0.8 MP on a Mate 50) claim RAW too: asking them stops the camera service. */
+    fun tinyHelper(c: CameraCharacteristics): Boolean = huawei && runCatching {
+        c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(ImageFormat.RAW_SENSOR).isNullOrEmpty() &&
+            sensorSize(c)?.let { it.width.toLong() * it.height < MIN_LENS_PIXELS } == true
+    }.getOrDefault(false)
+
+    private fun sensorSize(c: CameraCharacteristics): Size? =
+        (c.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE) ?: c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE))
+            ?.let { Size(it.width(), it.height()) }
+
     fun trialSize(characteristics: CameraCharacteristics): Size? {
-        if (!enabled) return null
+        if (!takesHidden) return null
         return runCatching {
             characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
                 ?.let { trialSize(characteristics, it) }
@@ -29,7 +57,7 @@ internal object SamsungRawCompatibility {
         characteristics: CameraCharacteristics,
         map: StreamConfigurationMap
     ): Size? {
-        if (!enabled) return null
+        if (!takesHidden || tinyHelper(characteristics)) return null
         return hiddenSize(characteristics, map)
     }
 
@@ -46,6 +74,8 @@ internal object SamsungRawCompatibility {
             if (characteristics.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN) == null ||
                 (characteristics.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL) ?: 0) <= 0
             ) return null
+            // The sensor's own size: a Mate 50's tele is 4000x3000, its largest JPEG 4096x3072. Samsung keeps what worked there.
+            if (!enabled) sensorSize(characteristics)?.takeIf { it.width.toLong() * it.height in 1..MAX_PREVIEW_PIXELS }?.let { return it }
             sequenceOf(ImageFormat.JPEG, ImageFormat.YUV_420_888).firstNotNullOfOrNull { format ->
                 map.getOutputSizes(format)
                     ?.filter {

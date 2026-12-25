@@ -36,6 +36,8 @@ internal class ChromeBlur(
     private val picture: View,
     private val source: () -> SurfaceView?,
     private val blocked: () -> Boolean,
+    /** The phone is being moved: the picture changes now, so look again at once. */
+    private val moving: () -> Boolean,
     private val onActiveChanged: (Boolean) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -51,6 +53,8 @@ internal class ChromeBlur(
     private var grab: Bitmap? = null
     private var pixels = IntArray(0)
     private var scratch = IntArray(0)
+    /** Pixels of [frame], to tell whether a new blur looks any different. Worker only while a copy is in flight. */
+    private var shown = IntArray(0)
     private val ring = arrayOfNulls<Bitmap>(3)
     private var ringAt = 0
 
@@ -58,7 +62,18 @@ internal class ChromeBlur(
     var frame: Bitmap? = null
         private set
 
-    private val tick = Runnable { request() }
+    /** Unchanged copies in a row, and when the last one was made. */
+    private var calm = 0
+    private var copiedMs = 0L
+    private val tick = Runnable {
+        val waited = android.os.SystemClock.uptimeMillis() - copiedMs
+        if (frame != null && waited < calmMs(calm) && !moving() && !blocked()) again() else request()
+    }
+    private fun again() { main.postDelayed(tick, CALM_MS) }
+
+    /** The part of the blurred picture each bar shows; the rest may change without a redraw. */
+    private class Strip(val view: View, val slot: Int, val box: Rect)
+    private val strips = ArrayList<Strip>()
 
     fun addTarget(view: View) { targets += view }
 
@@ -83,7 +98,10 @@ internal class ChromeBlur(
             grab = null
             pixels = IntArray(0)
             scratch = IntArray(0)
+            shown = IntArray(0)
             ring.fill(null)
+            strips.clear()
+            calm = 0
             show(null)
         }
     }
@@ -96,40 +114,65 @@ internal class ChromeBlur(
             main.postDelayed(tick, IDLE_MS)
             return
         }
-        val w = (picture.width / SCALE).coerceIn(8, MAX_EDGE)
-        val h = (w.toLong() * picture.height / picture.width).toInt().coerceIn(8, MAX_EDGE * 2)
+        // Copied at 1/8 and blurred at 1/16: a quarter of the work, and no difference in a blur this wide.
+        val w = (picture.width / SCALE).coerceIn(16, MAX_EDGE) / 2 * 2
+        val h = (w.toLong() * picture.height / picture.width).toInt().coerceIn(16, MAX_EDGE * 2) / 2 * 2
+        val bw = w / 2
+        val bh = h / 2
+        copiedMs = android.os.SystemClock.uptimeMillis()
         val into = grab?.takeIf { it.width == w && it.height == h }
             ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { grab = it }
         if (pixels.size != w * h) { pixels = IntArray(w * h); scratch = IntArray(w * h) }
         val px = pixels
         val tmp = scratch
-        ringAt = (ringAt + 1) % ring.size
-        val out = ring[ringAt]?.takeIf { it.width == w && it.height == h }
-            ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { ring[ringAt] = it }
-        val sigma = SIGMA_DP * root.resources.displayMetrics.density * w / picture.width
+        // The next one after the picture on screen, which is still being drawn from.
+        val at = (ringAt + 1) % ring.size
+        val out = ring[at]?.takeIf { it.width == bw && it.height == bh }
+            ?: Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888).also { ring[at] = it }
+        val sigma = SIGMA_DP * root.resources.displayMetrics.density * bw / picture.width
         val run = generation
+        val before = shown.takeIf { frame != null && it.size == bw * bh }
+        val seen = strips.filter { it.view.isShown }.map { Rect(it.box) }
         try {
             PixelCopy.request(view, into, { result ->
                 val ok = result == PixelCopy.SUCCESS
+                var change = 255
                 if (ok) {
                     into.getPixels(px, 0, w, 0, 0, w, h)
-                    ChromeBlurMath.blurAndScrim(px, tmp, w, h, ChromeBlurMath.boxRadius(sigma))
-                    out.setPixels(px, 0, w, 0, 0, w, h)
+                    ChromeBlurMath.halve(px, w, h)
+                    ChromeBlurMath.blurAndScrim(px, tmp, bw, bh, ChromeBlurMath.boxRadius(sigma))
+                    if (before != null && seen.isNotEmpty())
+                        change = seen.maxOf { ChromeBlurMath.change(before, px, bw, it.left, it.top, it.right, it.bottom) }
+                    if (change >= VISIBLE_CHANGE) out.setPixels(px, 0, bw, 0, 0, bw, bh)
                 }
-                main.post { if (run == generation) finish(if (ok) out else null) }
+                main.post { if (run == generation) finish(if (ok) out else null, change, px, bw * bh, at) }
             }, handler)
         } catch (_: IllegalArgumentException) {
-            finish(null)   // The surface went away between the check and the copy.
+            finish(null, 0, px, 0, at)   // The surface went away between the check and the copy.
         }
     }
 
-    private fun finish(result: Bitmap?) {
+    private fun finish(result: Bitmap?, change: Int, px: IntArray, size: Int, at: Int) {
         if (result != null) {
             failures = 0
-            if (!blocked()) show(result)
+            if (!blocked() && change >= VISIBLE_CHANGE) {
+                if (shown.size != size) shown = IntArray(size)
+                px.copyInto(shown, 0, 0, size)
+                ringAt = at
+                show(result)
+            }
+            calm = if (change >= VISIBLE_CHANGE) 0 else calm + 1
         } else if (++failures >= MAX_FAILURES) show(null)
-        main.postDelayed(tick, if (result != null) INTERVAL_MS else IDLE_MS)
+        main.postDelayed(tick, when {
+            result == null -> IDLE_MS
+            change >= FAST_CHANGE -> INTERVAL_MS
+            else -> CALM_MS
+        })
     }
+
+    private fun wake() { calm = 0; copiedMs = 0L }
+
+    private fun calmMs(calm: Int) = if (calm == 0) 0L else (CALM_MS shl minOf(calm, 2))
 
     private fun show(next: Bitmap?) {
         val changed = (frame == null) != (next == null)
@@ -144,7 +187,7 @@ internal class ChromeBlur(
     private val matrix = Matrix()
 
     /** Points [paint] at the part of the picture that [area] of [view] shows. False without a frame. */
-    fun prepare(paint: Paint, view: View, area: RectF): Boolean {
+    fun prepare(paint: Paint, view: View, area: RectF, slot: Int = 0): Boolean {
         val image = frame ?: return false
         root.getLocationInWindow(rootAt)
         view.getLocationInWindow(viewAt)
@@ -156,6 +199,20 @@ internal class ChromeBlur(
             root.width.toFloat(), root.height.toFloat())
         matrix.setScale(picture.width.toFloat() / image.width, picture.height.toFloat() / image.height)
         matrix.postTranslate(picture.left - dx - x, picture.top - dy - y)
+        fun column(v: Float) = (v * image.width / picture.width).toInt().coerceIn(0, image.width)
+        fun row(v: Float) = (v * image.height / picture.height).toInt().coerceIn(0, image.height)
+        val px = x + dx - picture.left
+        val py = y + dy - picture.top
+        // One pixel more on every side, as the picture is drawn smoothly enlarged; a bar past the edge repeats the edge.
+        val left = (column(px + area.left) - 1).coerceIn(0, image.width - 1)
+        val top = (row(py + area.top) - 1).coerceIn(0, image.height - 1)
+        val right = (column(px + area.right) + 2).coerceIn(left + 1, image.width)
+        val bottom = (row(py + area.bottom) + 2).coerceIn(top + 1, image.height)
+        val strip = strips.firstOrNull { it.view === view && it.slot == slot }
+        if (strip == null) strips += Strip(view, slot, Rect(left, top, right, bottom))
+        if (strip == null || strip.box.left > left || strip.box.top > top || strip.box.right < right || strip.box.bottom < bottom)
+            wake()   // This part was not watched until now: it may be old.
+        strip?.box?.set(left, top, right, bottom)
         paint.shader = BitmapShader(image, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply { setLocalMatrix(matrix) }
         return true
     }
@@ -167,6 +224,13 @@ internal class ChromeBlur(
         const val SIGMA_DP = 24f
         /** Every new blur redraws the whole window: 10 a second is enough for a picture this soft. */
         const val INTERVAL_MS = 100L
+        /**
+         * A steady scene: no redraw below [VISIBLE_CHANGE] steps of 255, and copies 0.4, then 0.8 s apart until
+         * something changes. Moving the phone ends that within this time.
+         */
+        const val CALM_MS = 200L
+        const val VISIBLE_CHANGE = 3
+        const val FAST_CHANGE = 10
         const val IDLE_MS = 250L
         const val MAX_FAILURES = 4
     }
@@ -232,13 +296,13 @@ class ChromeGutterView @JvmOverloads constructor(context: Context, attrs: Attrib
         area.set(0f, box.top.toFloat(), box.left.toFloat(), box.bottom.toFloat())
         if (!area.isEmpty && blur.prepare(paint, this, area)) canvas.drawRect(area, paint)
         area.set(box.right.toFloat(), box.top.toFloat(), width.toFloat(), box.bottom.toFloat())
-        if (!area.isEmpty && blur.prepare(paint, this, area)) canvas.drawRect(area, paint)
+        if (!area.isEmpty && blur.prepare(paint, this, area, slot = 1)) canvas.drawRect(area, paint)
     }
 }
 
 internal const val KEY_CHROME_BLUR = "chrome_blur"
 
-internal fun MainActivity.chromeBlurEnabled() = lensPreferences().getBoolean(KEY_CHROME_BLUR, false)
+internal fun MainActivity.chromeBlurEnabled() = lensPreferences().getBoolean(KEY_CHROME_BLUR, true)
 
 internal fun MainActivity.setChromeBlur(enabled: Boolean) {
     lensPreferences().edit().putBoolean(KEY_CHROME_BLUR, enabled).apply()
@@ -253,6 +317,7 @@ internal fun MainActivity.bindChromeBlur(source: () -> SurfaceView?) {
     val gutters = findViewById<ChromeGutterView>(R.id.chromeGutters)
     val exposure = findViewById<View>(R.id.exposureControls)
     val blur = ChromeBlur(panel.parent as View, picture, source,
+        moving = { (controllerIfReady?.currentShakeRadPerSec() ?: 0f) > RawDutyCycle.SLOW_MOTION_RAD_S },
         blocked = { videoRecording || recordingTools.isPreviewSleeping },
         // The exposure strip lets the blur through; it is solid on solid bars.
         onActiveChanged = { on -> exposure.background?.mutate()?.alpha = if (on) 128 else 255 })

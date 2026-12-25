@@ -199,7 +199,7 @@ internal fun MainActivity.refreshLensSwitcher() {
     if (options.isEmpty()) return
     // Rebuilding the switcher view hierarchy on every controls publication is
     // wasted layout work; only rebuild when the lens set or selection changed.
-    val signature = options.joinToString("|") { "${it.cameraId}:${it.readout}:${it.label}:${it.description}:${it.selected}" }
+    val signature = options.joinToString("|") { "${it.cameraId}:${it.readout}:${it.label}:${it.description}:${it.selected}:${it.experimental}" }
     if (signature == lastLensSwitcherSignature && lensSwitcher.childCount > 0) return
     lastLensSwitcherSignature = signature
     lensSwitcher.removeAllViews()
@@ -229,7 +229,7 @@ internal fun MainActivity.refreshLensSwitcher() {
             fitLensDiscText(this, zoom, option.selected, discSize)
             gravity = Gravity.CENTER
             includeFontPadding = false
-            background = lensDisc(option.selected, discSize)
+            background = lensDisc(option.selected, discSize, option.experimental)
             minWidth = 0
             minHeight = 0
             minimumWidth = discSize
@@ -242,6 +242,7 @@ internal fun MainActivity.refreshLensSwitcher() {
             }
             contentDescription = if (routeId.isEmpty()) "Switch to $zoom lens" else "Switch to $zoom lens, camera $routeId"
             option.description?.let { contentDescription=it }
+            if (option.experimental) contentDescription = "${contentDescription}. Experimental: not proven on this phone yet"
             setOnClickListener {
                 // The recorder owns the camera mid-take: lens is fixed until stop.
                 if (videoRecording) {
@@ -258,6 +259,7 @@ internal fun MainActivity.refreshLensSwitcher() {
                 hideManualControl()
                 lensPreferences().edit().putString(KEY_LAST_CAMERA_ID, option.cameraId).apply()
                 controller.selectLens(option.cameraId,option.readout)
+                if (option.experimental && !option.selected) setStatus("$zoom • EXPERIMENTAL LENS")
             }
         }
         if (option.selected) button.setOnLongClickListener {
@@ -345,9 +347,9 @@ internal fun MainActivity.applyLensCropLabel() {
  * Lens disc drawn as a true circle: a rounded rectangle whose radius is half
  * the exact square [size], so it can never stretch into an ellipse. The
  * selected disc is top-lit accent glass with an accent rim; idle discs are
- * faint top-lit glass with a hairline rim.
+ * faint top-lit glass with a hairline rim. A lens not proven on this phone yet has a dashed rim.
  */
-private fun MainActivity.lensDisc(selected: Boolean, size: Int): android.graphics.drawable.Drawable =
+private fun MainActivity.lensDisc(selected: Boolean, size: Int, experimental: Boolean): android.graphics.drawable.Drawable =
     android.graphics.drawable.GradientDrawable(
         android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
         if (selected) intArrayOf(0x47DDC08D, 0x1FDDC08D) else intArrayOf(0x1FFFFFFF, 0x0AFFFFFF),
@@ -355,8 +357,9 @@ private fun MainActivity.lensDisc(selected: Boolean, size: Int): android.graphic
         shape = android.graphics.drawable.GradientDrawable.RECTANGLE
         cornerRadius = size / 2f
         setSize(size, size)
-        if (selected) setStroke(dp(1) * 3 / 2, getColor(R.color.accent))
-        else setStroke(dp(1), 0x24FFFFFF)
+        val dash = if (experimental) dp(3).toFloat() else 0f
+        if (selected) setStroke(dp(1) * 3 / 2, getColor(R.color.accent), dash, dash)
+        else setStroke(dp(1), if (experimental) 0x80FFFFFF.toInt() else 0x24FFFFFF, dash, dash)
     }
 
 /** Video lock-on-record switches (default off: continuous AE/AWB/AF). */

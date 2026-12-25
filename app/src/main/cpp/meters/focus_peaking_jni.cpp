@@ -49,6 +49,26 @@ void displayMask(const uint8_t* rgba, uint32_t rgbaStride, int width, int height
     }
     FocusPeakingParams params{};
     params.sensitivity = 0.50f;  // RAWr's live monitoring default.
+    // Preview noise from sparse 2x2 diagonal differences: flat areas and ramps give zero, and the median
+    // ignores edges. It only ever raises the threshold, so a clean picture looks as before (after RawLUX R2.0).
+    std::array<int, 256> histogram{};
+    float strict = 0.0f;  // 0 = clean picture, 1 = noisy: how much a lone dot is held back below
+    int samples = 0;
+    for (int y = 1; y < height; y += 9) {
+        for (int x = 1; x < width; x += 9) {
+            const int i = y * width + x;
+            const float d = std::abs(luma[i] - luma[i - 1] - luma[i - width] + luma[i - width - 1]);
+            ++histogram[std::min(255, int(d * 255.0f + 0.5f))];
+            ++samples;
+        }
+    }
+    if (samples >= 64) {
+        int median = 0, below = histogram[0];
+        while (below * 2 < samples && median < 255) below += histogram[++median];
+        const float noise = float(median) / (255.0f * 1.34898f);
+        params.absoluteNoiseFloor += std::clamp((noise - 0.012f) * 5.5f, 0.0f, 0.32f);
+        strict = std::clamp((noise - 0.006f) / 0.014f, 0.0f, 1.0f);
+    }
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < width; ++x) {
             std::array<float, 9> neighborhood;
@@ -63,6 +83,28 @@ void displayMask(const uint8_t* rgba, uint32_t rgbaStride, int width, int height
                     cpu_reference::focusScore3x3(neighborhood, params), params);
         }
     }
+    // Lines go on, noise does not: full weight only where the edge continues two pixels away on both sides,
+    // farther than one bright pixel's own response reaches. The luma buffer is free now (after RawLUX R2.0).
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const int i = y * width + x;
+            const float a = core[i];
+            if (strict <= 0.0f || x < 2 || y < 2 || x + 2 >= width || y + 2 >= height) { luma[i] = a; continue; }
+            float top = 0.0f, bottom = 0.0f, left = 0.0f, right = 0.0f;
+            for (int k = -2; k <= 2; ++k) {
+                top = std::max(top, core[i - 2 * width + k]);
+                bottom = std::max(bottom, core[i + 2 * width + k]);
+                left = std::max(left, core[i + k * width - 2]);
+                right = std::max(right, core[i + k * width + 2]);
+            }
+            const float both = std::max(std::min(top, bottom), std::min(left, right));
+            const float one = std::max({top, bottom, left, right});
+            const float support = std::min(1.0f, both / 0.04f);
+            const float kept = support + (1.0f - support) * 0.16f * std::min(1.0f, one / 0.08f);
+            luma[i] = a * (1.0f - strict * (1.0f - kept));
+        }
+    }
+    core.swap(luma);
     // rawr look: solid outline, not a faint glow. The core is lifted to full
     // strength quickly and the ring around it fills in, so edges read as a
     // continuous 2-3 px line once the mask is scaled up to the screen.

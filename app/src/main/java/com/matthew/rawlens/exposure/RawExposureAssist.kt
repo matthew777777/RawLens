@@ -79,6 +79,7 @@ internal object RawExposureAssistSampler {
         val dcg = LapisRootSession.spec(c)?.takeIf {
             it.metadataVerified && it.width == image.width && it.height == image.height
         }?.dcg == true
+        val videoMode = SensorVideoMode.of(c)
         val staticPattern = c[CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN]
         if (!dcg && staticPattern == null) return null
         val staticBlack = DoubleArray(4) { if (dcg) 1024.0 else
@@ -93,7 +94,9 @@ internal object RawExposureAssistSampler {
             ?: matching?.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL))?.takeIf { it.size == 4 && it.all(Float::isFinite) }
         val dynamicWhite = physical?.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL)
             ?: matching?.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL)
-        val (blackLevels, white) = levels(staticBlack, staticWhite, dynamicBlack, dynamicWhite, dcg)
+        // The phone reports the levels of its normal mode there.
+        val (blackLevels, white) = if (videoMode != null) DoubleArray(4) { videoMode.black.toDouble() } to videoMode.white
+            else levels(staticBlack, staticWhite, dynamicBlack, dynamicWhite, dcg)
         // Exposure-assist noise comes from the measured RAW signal, never HAL S/O.
         val dynamicRangeEv = Double.NaN
         val rotation = c[CameraCharacteristics.SENSOR_ORIENTATION] ?: 0

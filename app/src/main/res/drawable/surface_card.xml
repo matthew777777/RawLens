@@ -1,0 +1,4 @@
+<!-- One card on a page: same colour and corners as the Settings cards. -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="#1FF7F8F4">
+    <item><shape><solid android:color="@color/surface_container" /><corners android:radius="12dp" /></shape></item>
+</ripple>

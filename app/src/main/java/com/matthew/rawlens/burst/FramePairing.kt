@@ -56,6 +56,7 @@ internal class FramePairing(
     private val forwardResults = ConcurrentHashMap<Long, TotalCaptureResult>()
     private val zslResults = ConcurrentHashMap<Long, PendingZslResult>()
     private val timeouts = ConcurrentHashMap<Long, Runnable>()
+    private var newerImages = 0
     /** RAW timestamps of repeating results that must never fill a still slot. */
     private val previewRawTimestamps = ConcurrentHashMap.newKeySet<Long>()
 
@@ -71,6 +72,16 @@ internal class FramePairing(
 
     fun putForwardResult(timestamp: Long, result: TotalCaptureResult) {
         forwardResults[timestamp] = result
+        newerImages = 0
+    }
+
+    /**
+     * Counts images newer than the one a still's result waits for. One stream delivers in order, so after
+     * [OVERTAKEN_IMAGES] of them the still's image is lost (Galaxy S22 Ultra's first photo, 2026-12-24).
+     */
+    fun stillOvertakenBy(timestamp: Long): Boolean {
+        val waiting = forwardResults.keys.minOrNull() ?: return false
+        return timestamp > waiting && ++newerImages == OVERTAKEN_IMAGES
     }
 
     fun putZslResult(timestamp: Long, pending: PendingZslResult) {
@@ -245,5 +256,6 @@ internal class FramePairing(
     private companion object {
         /** Bound on remembered repeating-result RAW timestamps. */
         const val PREVIEW_RAW_MEMORY = 64
+        const val OVERTAKEN_IMAGES = 15
     }
 }

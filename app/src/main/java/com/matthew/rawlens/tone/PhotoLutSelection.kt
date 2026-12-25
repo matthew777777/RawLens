@@ -7,7 +7,6 @@ import android.content.Intent
 import android.util.Log
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.SeekBar
 import android.widget.TextView
 
 internal const val PHOTO_LUT_PICK_REQUEST = 0x504c
@@ -130,8 +129,8 @@ internal fun MainActivity.showPhotoLutAdjustments(id: String, look: PhotoLutLook
         orientation = LinearLayout.VERTICAL
         setPadding(inset, 0, inset, inset)
     }
-    val sliders = mutableListOf<SeekBar>()
-    fun slider(title: String, initial: Int): SeekBar {
+    val sliders = mutableListOf<SettingsSlider>()
+    fun slider(title: String, initial: Int): SettingsSlider {
         fun valueText(progress: Int): String {
             val value = progress - 100
             return "$title ${if (value > 0) "+" else ""}$value"
@@ -141,17 +140,18 @@ internal fun MainActivity.showPhotoLutAdjustments(id: String, look: PhotoLutLook
             setTextColor(getColor(R.color.text_primary))
         }
         fields.addView(label)
-        return SeekBar(this).apply {
+        return SettingsSlider(this).apply {
             max = 200
             progress = initial + 100
-            contentDescription = label.text
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
+            defaultProgress = 100
+            contentDescription = title
+            setLabelFormatter { valueText(it.toInt()).removePrefix("$title ") }
+            setOnSettingsSliderChangeListener(object : SettingsSlider.OnSettingsSliderChangeListener {
+                override fun onProgressChanged(seekBar: SettingsSlider, progress: Int, fromUser: Boolean) {
                     label.text = valueText(progress)
-                    bar.contentDescription = label.text
                 }
-                override fun onStartTrackingTouch(bar: SeekBar) = Unit
-                override fun onStopTrackingTouch(bar: SeekBar) = Unit
+                override fun onStartTrackingTouch(seekBar: SettingsSlider) = Unit
+                override fun onStopTrackingTouch(seekBar: SettingsSlider) = Unit
             })
             fields.addView(this)
             sliders.add(this)

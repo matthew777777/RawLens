@@ -314,10 +314,10 @@ class LensDiscovery(context: Context) {
         false
     }
 
-    private fun hasAdvertisedRaw(c: CameraCharacteristics): Boolean =
-        safeGet(c, CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+    private fun hasAdvertisedRaw(c: CameraCharacteristics): Boolean = !SamsungRawCompatibility.tinyHelper(c) &&
+        (safeGet(c, CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
             ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW) == true ||
-            hasRawStreamConfig(c)
+            hasRawStreamConfig(c))
 
     private fun isRaw(c: CameraCharacteristics): Boolean =
         hasAdvertisedRaw(c) || SamsungRawCompatibility.trialSize(c) != null

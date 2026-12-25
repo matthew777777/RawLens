@@ -581,6 +581,163 @@ int importInputBuffer(Context* ctx, AHardwareBuffer* buf, ImportedBuffer* out) {
     return VFVK_OK;
 }
 
+bool hasDeviceExtension(VkPhysicalDevice gpu, const char* name) {
+    uint32_t count = 0;
+    vkEnumerateDeviceExtensionProperties(gpu, nullptr, &count, nullptr);
+    std::vector<VkExtensionProperties> all(count);
+    vkEnumerateDeviceExtensionProperties(gpu, nullptr, &count, all.data());
+    for (const auto& e : all) if (strcmp(e.extensionName, name) == 0) return true;
+    return false;
+}
+
+// The memory file (dma-buf) behind a hardware buffer, or -1. The NDK only hands it out through a socket;
+// the first file of the handle is the pixels. The caller closes it.
+int memoryFileOf(AHardwareBuffer* buf) {
+    int ends[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, ends) != 0) return -1;
+    int found = -1;
+    if (AHardwareBuffer_sendHandleToUnixSocket(buf, ends[0]) == 0) {
+        char data[4096];
+        alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int) * 32)];
+        iovec io{data, sizeof(data)};
+        msghdr msg{};
+        msg.msg_iov = &io;
+        msg.msg_iovlen = 1;
+        msg.msg_control = control;
+        msg.msg_controllen = sizeof(control);
+        if (recvmsg(ends[1], &msg, MSG_CMSG_CLOEXEC | MSG_DONTWAIT) > 0) {
+            for (cmsghdr* c = CMSG_FIRSTHDR(&msg); c != nullptr; c = CMSG_NXTHDR(&msg, c)) {
+                if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
+                const size_t n = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+                for (size_t i = 0; i < n; ++i) {
+                    int fd;
+                    memcpy(&fd, CMSG_DATA(c) + i * sizeof(int), sizeof(int));
+                    if (found < 0) found = fd; else close(fd);
+                }
+            }
+        }
+    }
+    close(ends[0]);
+    close(ends[1]);
+    return found;
+}
+
+// A second handle to the same memory file. Each import gets its own: the driver keeps it when it accepts, and the
+// Adreno 660 one closes it even when it refuses, so the next try found a dead file (S21, 2026-12-25).
+void closeIfStill(int fd, const struct stat& was) {
+    struct stat now{};
+    if (fd >= 0 && fstat(fd, &now) == 0 && now.st_ino == was.st_ino && now.st_dev == was.st_dev) close(fd);
+}
+
+// Memory of a storage buffer of `bytes`, from a file of `size` bytes. The file stays the caller's.
+VkResult importFile(Context* ctx, int fd, VkDeviceSize size, VkDeviceSize bytes,
+                    VkExternalMemoryHandleTypeFlagBits kind, ImportedBuffer* out) {
+    *out = ImportedBuffer{};
+    VkExternalMemoryBufferCreateInfo ext{};
+    ext.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO;
+    ext.handleTypes = kind;
+    VkBufferCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    info.pNext = &ext;
+    info.size = bytes;
+    info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    VkResult r = vkCreateBuffer(ctx->device, &info, nullptr, &out->buffer);
+    if (r != VK_SUCCESS) { *out = ImportedBuffer{}; return r; }
+    VkMemoryRequirements req{};
+    vkGetBufferMemoryRequirements(ctx->device, out->buffer, &req);
+    // Adreno 6xx adds almost 5 KB, past the end of the file: leave out the last row, which the viewfinder seldom reads.
+    for (int i = 0; i < 4 && req.size > size && req.size - size <= 16384 && bytes > 65536; ++i) {
+        bytes = (bytes - (req.size - size)) & ~(VkDeviceSize)255;  // The driver rounds up.
+        vkDestroyBuffer(ctx->device, out->buffer, nullptr);
+        info.size = bytes;
+        r = vkCreateBuffer(ctx->device, &info, nullptr, &out->buffer);
+        if (r != VK_SUCCESS) { *out = ImportedBuffer{}; return r; }
+        out->bytes = bytes;
+        vkGetBufferMemoryRequirements(ctx->device, out->buffer, &req);
+    }
+    if (req.size > size) {
+        LOGW("vf-vk: file: buffer wants %llu of %llu", (unsigned long long)req.size, (unsigned long long)size);
+        destroyImportedBuffer(ctx, out);
+        return VK_ERROR_FORMAT_NOT_SUPPORTED;
+    }
+    VkPhysicalDeviceMemoryProperties mem{};
+    vkGetPhysicalDeviceMemoryProperties(ctx->gpu, &mem);
+    r = VK_ERROR_FORMAT_NOT_SUPPORTED;
+    struct stat was{};
+    fstat(fd, &was);
+    for (uint32_t type = 0; type < mem.memoryTypeCount && r != VK_SUCCESS; ++type) {
+        if (!(req.memoryTypeBits & (1u << type))) continue;
+        VkImportMemoryFdInfoKHR import{};
+        import.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR;
+        import.handleType = kind;
+        import.fd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+        if (import.fd < 0) break;
+        VkMemoryAllocateInfo alloc{};
+        alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        alloc.pNext = &import;
+        alloc.allocationSize = size;
+        alloc.memoryTypeIndex = type;
+        r = vkAllocateMemory(ctx->device, &alloc, nullptr, &out->memory);
+        if (r != VK_SUCCESS) {
+            LOGW("vf-vk: file: kind %#x type %u refused %d", kind, type, r);
+            closeIfStill(import.fd, was);
+            out->memory = VK_NULL_HANDLE;
+        }
+    }
+    if (r != VK_SUCCESS) { destroyImportedBuffer(ctx, out); return r; }
+    r = vkBindBufferMemory(ctx->device, out->buffer, out->memory, 0);
+    if (r != VK_SUCCESS) {
+        destroyImportedBuffer(ctx, out);
+        return VK_ERROR_UNKNOWN;
+    }
+    return VK_SUCCESS;
+}
+
+VkResult importHostPlane(Context* c, void* ptr, VkDeviceSize bytes, ImportedBuffer* out);
+
+// importInputBuffer for Adreno 6xx drivers that refuse a RAW10 hardware buffer: the same memory by its file (a
+// dma-buf, as their own opaque files are), or by its CPU address. Outside the Vulkan rules; the caller compares
+// the picture.
+int importInputFile(Context* ctx, AHardwareBuffer* buf, ImportedBuffer* out) {
+    *out = ImportedBuffer{};
+    AHardwareBuffer_Desc desc{};
+    AHardwareBuffer_describe(buf, &desc);
+    const VkDeviceSize bytes = ((VkDeviceSize)desc.stride * desc.height + 3) & ~(VkDeviceSize)3;
+    const char* way = nullptr;
+    const int fd = memoryFileOf(buf);
+    const off64_t size = fd >= 0 ? lseek64(fd, 0, SEEK_END) : 0;
+    if (size > 0 && (VkDeviceSize)size >= bytes) {
+        if (ctx->hasMemoryFd && importFile(ctx, fd, (VkDeviceSize)size, bytes,
+                VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT, out) == VK_SUCCESS) way = "opaque file";
+        else if (ctx->hasMemoryFd && ctx->hasDmaBuf && importFile(ctx, fd, (VkDeviceSize)size, bytes,
+                VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, out) == VK_SUCCESS) way = "dma-buf";
+    }
+    if (fd >= 0) close(fd);
+    if (way == nullptr && ctx->hasHostMemImport) {
+        void* at = nullptr;
+        if (AHardwareBuffer_lock(buf, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, -1, nullptr, &at) == 0) {
+            // Stays mapped: the import cache holds the hardware buffer as long as the import.
+            const VkResult r = at ? importHostPlane(ctx, at, bytes, out) : VK_ERROR_MEMORY_MAP_FAILED;
+            if (r == VK_SUCCESS) way = "CPU address"; else LOGW("vf-vk: file: CPU address refused %d", r);
+            AHardwareBuffer_unlock(buf, nullptr);
+        }
+    }
+    if (way == nullptr) {
+        LOGW("vf-vk: file: no way in (file %d, size %lld, wanted %llu, memory-fd %d, dma-buf %d, host %d)", fd,
+             (long long)size, (unsigned long long)bytes, ctx->hasMemoryFd, ctx->hasDmaBuf, ctx->hasHostMemImport);
+        return VFVK_INPUT_IMPORT_FAILED;
+    }
+    out->stridePixels = desc.stride;
+    out->width = desc.width;
+    out->height = desc.height;
+    LOGI("vf-vk: file: import ok by %s %ux%u ahbFormat=%u size=%lld shortened=%llu", way, desc.width, desc.height, desc.format,
+         (long long)size, (unsigned long long)out->bytes);
+    return VFVK_OK;
+}
+
+bool raw10ByFile = false;
+
 // Sampled-image import: only a 2D, non-BLOB buffer that the
 // driver exposes as VK_FORMAT_R16_UINT with SAMPLED_IMAGE support is
 // zero-copyable. Anything else returns VFVK_IMAGE_UNSUPPORTED so the caller

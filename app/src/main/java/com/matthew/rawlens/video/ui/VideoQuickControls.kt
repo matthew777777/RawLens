@@ -91,19 +91,21 @@ internal fun MainActivity.updateVideoQuickControls() {
 }
 
 internal fun MainActivity.rawVideoFpsPref(): Int {
+    sensorVideoMode()?.let { return it.fps }
     val id=controller.activeSettingsKey() ?: return 30
     return vendorKeyStore.get(id).rawPreviewFps.takeIf { it > 0 } ?: 30
 }
 
 /** Shares the per-lens sensor AE range with the vendor-key editor. */
 internal fun MainActivity.rawVideoFrameRateLabel(): String {
+    sensorVideoMode()?.let { return "${it.fps} FPS" }
     val cameraId = controller.activeSettingsKey() ?: return "Default"
     val fps = vendorKeyStore.get(cameraId).rawPreviewFps
     return if (fps == 0) "Default" else "$fps FPS"
 }
 
 internal fun MainActivity.chooseRawVideoFrameRate(onChanged: () -> Unit = {}) {
-    if (videoRecording || videoRecorder != null || encodedVideoRecorder != null) return
+    if (videoRecording || videoRecorder != null || encodedVideoRecorder != null || sensorVideoMode() != null) return
     val cameraId = controller.activeSettingsKey() ?: return
     val profile = vendorKeyStore.get(cameraId)
     val rates = if(redmiRootMode()==LapisRootProfile.Mode.VIDEO60) listOf(0,24,30,60)

@@ -41,7 +41,8 @@ and "rawr Hexadeca" sections below. In addition:
   and frame normalisation. Both files are GPL-3.0-only inside the otherwise Apache-2.0 module.
 - `DeviceLensProfiles.kt` carries camera IDs, stream sizes and vendor keys from rawr's device
   profiles. The Galaxy S26 Ultra profile and its 50 MP photo session (`RawCameraController.kt`)
-  follow the rawr fork patch `rawr-s26-ultra-on-debug-88d77f5b`.
+  follow the rawr fork patch `rawr-s26-ultra-on-debug-88d77f5b`. The Galaxy front cameras, the check for
+  ignored manual exposure and the 16-column check of 200 MP photos in RawLens Probe follow `rawr-galaxy-v7.5`.
 - Ideas only, no code copied: the packed fp16 accumulators (`MobileMerge.kt`), digital gain
   past the maximum ISO and the residual clamp (`DigitalGain.kt`), and grain evening
   (`tools/merge/lkr-lite/.../lkrl_solver.cpp`, after `rx_even`).
@@ -480,3 +481,13 @@ The lens-shading row cache follows the same idea; its code is RawLens's own.
 So do the tile progress of the merge ring (`lkrl_progress.h`), the disk-backed merge queue
 (`MergeSpool.kt`), the whole-frame outlier check (`BurstOutliers.kt`) and the LK-R battery saver
 (one tile worker with short pauses while the phone's Battery Saver is on).
+
+From RawLUX R2.0, commit `e25fe9a`: LK-R tiles that follow each frame's shift (`lkrl_tile_window.h`,
+from `lux_window.h`, Apache-2.0), and in `RawCameraController.kt` and `HotPixelMap.kt` (GPL-3.0-or-later)
+reopening the camera when a lost preview surface returns, switching the meters back on after a shot,
+dropping meter readings from before a shot, and the faster hot-pixel list.
+Also from R2.0 (GPL-3.0-or-later): the idea and waits of the watch on a camera that never answers
+(`CameraAnswerWatch.kt`), the settings search (`SettingsSearch.kt`) and the noise check of focus peaking
+(`focus_peaking_jni.cpp`), adapted to RawLens; ending a merge burst with a second tap (`BurstWindow.kt`),
+cancelling merges (`MergeCancel.kt`), short frames from the light meter's reading (`HighlightFrames.kt`), and,
+under Apache-2.0, the limits in `lkrl_lfc.cpp` and the check for impossible values (`lkrl_range_check.h`).

@@ -23,11 +23,15 @@ class JpegProcessingService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     /** Percent in the notification; null = no bar (nothing that counts its tiles is running). */
     private var shownPercent: Int? = null
+    /** The Cancel button is there: a merge waits or runs. */
+    private var shownMerges = false
     private val progressTick = object : Runnable {
         override fun run() {
             val percent = LkrMerge.tileProgress()?.let { (it * 100).toInt() }
-            if (percent != shownPercent) {
+            val merges = MergeCancel.count > 0
+            if (percent != shownPercent || merges != shownMerges) {
                 shownPercent = percent
+                shownMerges = merges
                 runCatching { getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification()) }
             }
             handler.postDelayed(this, PROGRESS_MS)
@@ -122,6 +126,16 @@ class JpegProcessingService : Service() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
     }
 
+    /** Opens the camera, which asks before anything is thrown away. */
+    private fun cancelAction(): Notification.Action {
+        val ask = Intent(this, MainActivity::class.java).apply {
+            action = MainActivity.ACTION_CANCEL_MERGES
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        return Notification.Action.Builder(null, Localization.text("Cancel merges"), PendingIntent.getActivity(
+            this, 1, ask, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build()
+    }
+
     private fun notification(): Notification {
         val activityIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -141,6 +155,7 @@ class JpegProcessingService : Service() {
             .setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_PROGRESS)
             .apply { shownPercent?.let { setProgress(100, it, false) } }
+            .apply { if (shownMerges) addAction(cancelAction()) }
             .build()
     }
 

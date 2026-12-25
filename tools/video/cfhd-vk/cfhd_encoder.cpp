@@ -150,6 +150,7 @@ public:
     }
 #endif
 
+    double pipelineMs() const override { return pipelineMs_; }
     const char* deviceName() const override { return props_.deviceName; }
 
 private:
@@ -159,6 +160,7 @@ private:
     // than the output buffer grows it to the hard bound (code <= 31 bits per
     // coefficient) and the frame is encoded again.
     bool run(int quality, EncodeTimes* t, size_t* total, std::string* err) {
+        if (broken_) { if (err) *err = "encoder lost its GPU"; return false; }
         if (quality < 1 || quality > 6) { if (err) *err = "quality out of range"; return false; }
         if (quality != recordedQuality_ && !recordAll(quality, err)) return false;
         const auto t0 = std::chrono::steady_clock::now();
@@ -214,6 +216,16 @@ private:
         return true;
     }
 
+    // A hung or lost GPU ends the encoder instead of blocking the take for ever.
+    bool waitFence(VkFence f, std::string* err) {
+        const VkResult r = vkWaitForFences(dev_, 1, &f, VK_TRUE, 10'000'000'000ull);
+        if (r == VK_SUCCESS) return true;
+        broken_ = true;
+        timedOut_ = r == VK_TIMEOUT;
+        if (err) *err = "encode did not finish -> " + std::to_string(r);
+        return false;
+    }
+
     // withInput: part A (reads the input) then part B, both queued at once;
     // onInputConsumed runs when A is done. Else part B alone.
     bool submitWait(bool withInput, std::string* err) {
@@ -230,10 +242,10 @@ private:
         si.pCommandBuffers = &b;
         VKCHECK(vkQueueSubmit(queue_, 1, &si, fence_));
         if (withInput) {
-            VKCHECK(vkWaitForFences(dev_, 1, &fenceA_, VK_TRUE, UINT64_MAX));
+            if (!waitFence(fenceA_, err)) return false;
             if (onInputConsumed) onInputConsumed();
         }
-        VKCHECK(vkWaitForFences(dev_, 1, &fence_, VK_TRUE, UINT64_MAX));
+        if (!waitFence(fence_, err)) return false;
         return true;
     }
 
@@ -413,6 +425,8 @@ private:
         VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         pl.setLayoutCount = 1; pl.pSetLayouts = &dsl_; pl.pushConstantRangeCount = 1; pl.pPushConstantRanges = &pcr;
         VKCHECK(vkCreatePipelineLayout(dev_, &pl, nullptr, &layout_));
+        const auto tp = std::chrono::steady_clock::now();
+        if (cfg_.loadCache) cache_ = cfg_.loadCache(pd_, dev_);
         for (int i = 0; i < kShaderCount; ++i) {
             if (!cfg_.spv[i] || cfg_.spvBytes[i] == 0 || cfg_.spvBytes[i] % 4) { if (err) *err = "missing SPIR-V"; return false; }
             VkShaderModuleCreateInfo smi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
@@ -423,10 +437,12 @@ private:
             ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
             ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; ci.stage.module = m; ci.stage.pName = "main";
             ci.layout = layout_;
-            VkResult r = vkCreateComputePipelines(dev_, VK_NULL_HANDLE, 1, &ci, nullptr, &pipes_[i]);
+            VkResult r = vkCreateComputePipelines(dev_, cache_, 1, &ci, nullptr, &pipes_[i]);
             vkDestroyShaderModule(dev_, m, nullptr);
             VKCHECK(r);
         }
+        pipelineMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tp).count();
+        if (cache_ && cfg_.saveCache) cfg_.saveCache(dev_, cache_);
         VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, uint32_t(NB * (1 + kMaxImports))};
         VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         dpi.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
@@ -596,7 +612,7 @@ private:
         si.commandBufferCount = 1; si.pCommandBuffers = &cb;
         VKCHECK(vkResetFences(dev_, 1, &fence_));
         VKCHECK(vkQueueSubmit(queue_, 1, &si, fence_));
-        VKCHECK(vkWaitForFences(dev_, 1, &fence_, VK_TRUE, UINT64_MAX));
+        if (!waitFence(fence_, err)) return false;
         return true;
     }
 
@@ -659,10 +675,13 @@ private:
     }
 
     void destroy() {
+        // The GPU may still use everything here, and waiting for it could block for ever: leak it.
+        if (timedOut_) return;
         if (dev_) {
             vkDeviceWaitIdle(dev_);
             for (Import& im : imports_) freeImport(im);
             imports_.clear();
+            if (cache_) vkDestroyPipelineCache(dev_, cache_, nullptr);
             if (fence_) vkDestroyFence(dev_, fence_, nullptr);
             if (fenceA_) vkDestroyFence(dev_, fenceA_, nullptr);
             for (Buf& b : bufs_) {
@@ -700,6 +719,9 @@ private:
     VkCommandPool cpool_ = VK_NULL_HANDLE;
     VkCommandBuffer cb_ = VK_NULL_HANDLE, cbB_ = VK_NULL_HANDLE, cbC_ = VK_NULL_HANDLE;  // C: grow re-run
     int recordedQuality_ = -1;
+    VkPipelineCache cache_ = VK_NULL_HANDLE;
+    double pipelineMs_ = 0;
+    bool broken_ = false, timedOut_ = false;
 
     int dims_[3][10][2] = {};
     uint32_t llOff_[3][3] = {}, coefOff_[27] = {};

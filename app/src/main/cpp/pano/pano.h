@@ -19,6 +19,7 @@ using Vec3 = std::array<double, 3>;
 struct Frame {
     const uint16_t* rgba = nullptr;   // half-float RGBA, w * h * 4, linear, 1 = sensor white
     Mat3 toWorld{};                   // rotation prior (gyro), camera to world
+    Vec3 up{0, 0, 0};                 // accelerometer "up" at this shot, camera axes; zero = unknown
 };
 
 struct Options {
@@ -32,7 +33,7 @@ struct Options {
 
 struct Report {
     int width = 0, height = 0;        // cropped canvas, upright
-    int matches = 0;
+    int matches = 0, edges = 0;       // points, and edges measured across
     double medianResidualPx = 0;      // rotation model, sensor pixels
     double localResidualPx = 0;       // median after the local correction
     double focalPx = 0, k1 = 0, k2 = 0;

@@ -109,6 +109,15 @@ class Gles31JpegOutputProcessor(context: Context) {
                 gainBytes = gainWidth.toLong() * gainHeight * 4L
                 MemoryLeakDiagnostics.glTextureAllocated(gainBytes)
                 gainTracked = true
+            } else {
+                // The shader declares this image even when it writes none. Samsung's Xclipse driver crashed inside
+                // glDispatchCompute on the empty slot (Galaxy A56, 2026-12-25), so it gets one pixel, as in the JXL path.
+                GLES31.glGenTextures(1, gainTexture, 0)
+                check(gainTexture[0] != 0) { "Could not allocate the stand-in gainmap texture" }
+                GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, gainTexture[0])
+                GLES31.glTexParameteri(GLES31.GL_TEXTURE_2D, GLES31.GL_TEXTURE_MIN_FILTER, GLES31.GL_NEAREST)
+                GLES31.glTexParameteri(GLES31.GL_TEXTURE_2D, GLES31.GL_TEXTURE_MAG_FILTER, GLES31.GL_NEAREST)
+                GLES31.glTexStorage2D(GLES31.GL_TEXTURE_2D, 1, GLES30.GL_RGBA8, 1, 1)
             }
             checkGl("encoded texture allocation")
             val allocatedAt = SystemClock.elapsedRealtime()
