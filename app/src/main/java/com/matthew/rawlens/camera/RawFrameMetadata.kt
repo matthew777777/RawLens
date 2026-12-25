@@ -210,7 +210,9 @@ object RawFrameMetadataFactory {
         cfaOverride: Int? = null,
         /** Manual WB: camera-space neutral / RGGB gains to override the HAL's reported white. */
         wbNeutralOverride: DoubleArray? = null,
-        wbGainsOverride: FloatArray? = null
+        wbGainsOverride: FloatArray? = null,
+        /** The photo came from a session of its own, see [StillAwbRepair.heldFor]. */
+        ownSession: Boolean = false
     ): RawFrameMetadata {
         val cfaValue = cfaOverride ?: characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
         val cfaResult = runCatching { cfaValue?.let(BayerPattern::fromCamera2) }
@@ -348,7 +350,9 @@ object RawFrameMetadataFactory {
             reportedNeutral?.toDoubleArray(), reportedGains?.toFloatArray())
         // Never a NaN into a DNG: the writers refuse it and the photo would be lost.
         val usableNeutral = RawWhiteBalanceFallback.usableNeutral(reportedNeutral?.toDoubleArray())
-        val fallbackNeutral = if ((awbMissing || stillAwbUnsettled) &&
+        val heldAwb = if (ownSession && wbNeutralOverride == null && wbGainsOverride == null) StillAwbRepair.heldFor(
+            cameraId, physicalId, awbMode, sensorKey(CaptureResult.SENSOR_TIMESTAMP)) else null
+        val fallbackNeutral = if (heldAwb == null && (awbMissing || stillAwbUnsettled) &&
             cfaValue != null && black != null && white != null && plane != null
         ) {
             runCatching {
@@ -359,11 +363,11 @@ object RawFrameMetadataFactory {
                         LapisRootSession.realIso(characteristics, sensorKey(CaptureResult.SENSOR_SENSITIVITY)), sensorKey(CaptureResult.LENS_APERTURE)))
             }.getOrNull()
         } else null
-        val previewAwb = if (fallbackNeutral == null && stillAwbUnsettled) StillAwbRepair.replacementFor(
+        val previewAwb = heldAwb ?: if (fallbackNeutral == null && stillAwbUnsettled) StillAwbRepair.replacementFor(
             cameraId, physicalId, awbMode, sensorKey(CaptureResult.CONTROL_AWB_STATE),
             sensorKey(CaptureResult.SENSOR_TIMESTAMP)) else null
-        if (stillAwbUnsettled && !awbMissing) {
-            android.util.Log.i("RawLensColor", "STILL_AWB_REPAIR route=$cameraId frame=${result.frameNumber} " +
+        if (heldAwb != null || stillAwbUnsettled && !awbMissing) {
+            android.util.Log.i("RawLensColor", "STILL_AWB_REPAIR route=$cameraId frame=${result.frameNumber} ownSession=$ownSession " +
                 "stillNeutral=${reportedNeutral?.toDoubleArray()?.joinToString { "%.4f".format(java.util.Locale.US, it) }} " +
                 "rawEstimate=${fallbackNeutral?.joinToString { "%.4f".format(java.util.Locale.US, it) }} " +
                 "previewNeutral=${previewAwb?.neutral?.joinToString { "%.4f".format(java.util.Locale.US, it) }}")

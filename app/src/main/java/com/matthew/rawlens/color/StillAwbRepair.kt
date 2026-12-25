@@ -22,38 +22,72 @@ import android.hardware.camera2.CaptureResult
  * On DNG IMG_20261126_110359_708 (raw grey of unclipped snow = truth) the still's HAL
  * neutral is 15.3 deg off, the converged preview 5.5 deg, the RAW estimate 0.1 deg
  * (RawWhiteBalanceRealDngTest), hence the estimate first.
+ *
+ * A photo in a session of its own starts AWB anew and may call it converged too early: on the Motorola Signature the 14-bit
+ * photo had 22-25 % more blue than the normal one of the same sensor, with equal raw colours (two DNG pairs, 2026-12-26).
+ * Such photos take the viewfinder's settled white, whatever their own AWB state says ([holdForPhoto], [heldFor]).
  */
 object StillAwbRepair {
     /** Preview and still timestamps share the sensor clock; older values are stale. */
     internal const val MAX_AGE_NANOS = 3_000_000_000L
+    /** The viewfinder starts AWB anew too when it comes back from a photo: only a white that held this long counts. */
+    internal const val SETTLED_NANOS = 1_000_000_000L
+    /** A longer pause between two viewfinder results is a new start. */
+    private const val GAP_NANOS = 1_000_000_000L
+    /** The next photo before the viewfinder settled again keeps the last held white this long. */
+    internal const val REUSE_NANOS = 10_000_000_000L
+    /** A burst that opens a session per frame can take a while (Xiaomi 15: about 5 s a frame). */
+    internal const val HOLD_NANOS = 60_000_000_000L
 
     internal class Converged(
         val cameraId: String,
         val physicalId: String?,
         val neutral: DoubleArray,
         val gains: FloatArray,
-        val timestampNs: Long
+        val timestampNs: Long,
+        /** Since when AWB has been converged without a break. */
+        val sinceNs: Long = timestampNs
     )
 
     @Volatile private var last: Converged? = null
+    @Volatile private var held: Converged? = null
 
     /** Remembers a preview result whose auto WB has converged or is locked. */
     fun notePreview(cameraId: String, physicalId: String?, result: CaptureResult) {
         val mode = result.get(CaptureResult.CONTROL_AWB_MODE)
         val state = result.get(CaptureResult.CONTROL_AWB_STATE)
-        if (mode != CaptureResult.CONTROL_AWB_MODE_AUTO) return
+        if (mode != CaptureResult.CONTROL_AWB_MODE_AUTO) { unbroken = false; return }
         if (state != CaptureResult.CONTROL_AWB_STATE_CONVERGED &&
-            state != CaptureResult.CONTROL_AWB_STATE_LOCKED) return
+            state != CaptureResult.CONTROL_AWB_STATE_LOCKED) { unbroken = false; return }
         val neutral = result.get(CaptureResult.SENSOR_NEUTRAL_COLOR_POINT)
             ?.map { it.toDouble() }?.toDoubleArray() ?: return
         val gains = result.get(CaptureResult.COLOR_CORRECTION_GAINS)
             ?.let { floatArrayOf(it.red, it.greenEven, it.greenOdd, it.blue) } ?: return
         val timestamp = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: return
         if (!validNeutral(neutral) || !validGains(gains)) return
-        last = Converged(cameraId, physicalId, neutral, gains, timestamp)
+        last = Converged(cameraId, physicalId, neutral, gains, timestamp,
+            since(last.takeIf { unbroken }, cameraId, physicalId, timestamp))
+        unbroken = true
     }
+    @Volatile private var unbroken = false
 
-    fun clear() { last = null }
+    internal fun since(before: Converged?, cameraId: String, physicalId: String?, timestampNs: Long): Long =
+        before?.takeIf { it.cameraId == cameraId && it.physicalId == physicalId && timestampNs - it.timestampNs in 0..GAP_NANOS }
+            ?.sinceNs ?: timestampNs
+
+    fun clear() { last = null; held = null; unbroken = false }
+
+    /** Before the viewfinder closes for a photo in its own session. [nextOfBurst]: the whole burst keeps the first one's white. */
+    fun holdForPhoto(lastPreviewNs: Long, nextOfBurst: Boolean) { if (!nextOfBurst) held = holdOf(last, held, lastPreviewNs) }
+
+    internal fun holdOf(last: Converged?, held: Converged?, lastPreviewNs: Long): Converged? =
+        last?.takeIf { it.timestampNs - it.sinceNs >= SETTLED_NANOS && lastPreviewNs - it.timestampNs in 0..MAX_AGE_NANOS }
+            ?: held?.takeIf { lastPreviewNs - it.timestampNs in 0..REUSE_NANOS }
+
+    /** The viewfinder's white for a photo from its own session, null to go on as for any other photo. Manual WB is left alone. */
+    internal fun heldFor(cameraId: String, physicalId: String?, awbMode: Int?, stillTimestampNs: Long?, entry: Converged? = held): Converged? =
+        entry?.takeIf { awbMode == CaptureResult.CONTROL_AWB_MODE_AUTO && it.cameraId == cameraId && it.physicalId == physicalId &&
+            stillTimestampNs != null && stillTimestampNs - it.timestampNs in 0..HOLD_NANOS }
 
     /** Auto WB that had not converged when this still was exposed. */
     fun unsettled(awbMode: Int?, awbState: Int?): Boolean =

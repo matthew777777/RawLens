@@ -5016,7 +5016,8 @@ class RawCameraController(
             RawFrameMetadataFactory.capture(selectedCameraId ?: "unknown", view, requireNotNull(c), result, burst.exifOrientation,
                 levelOverrides = burst.photo.levelsOf(dngMetadataOverrides(selectedCameraId)),
                 vendorFullResolution = true, boundPhysicalId = activePhysicalCameraId,
-                cfaOverride = burst.photo.colourOrder, wbNeutralOverride = wbNeutralOverride, wbGainsOverride = wbGainsOverride)
+                cfaOverride = burst.photo.colourOrder, wbNeutralOverride = wbNeutralOverride, wbGainsOverride = wbGainsOverride,
+                ownSession = burst.photo.separateSession)
         } catch (failure: Exception) {
             Log.e(LOG_TAG, "Full-size burst metadata failed", failure)
             FullSizeRaw.free(view)
@@ -11422,7 +11423,8 @@ class RawCameraController(
                 boundPhysicalId = activePhysicalCameraId,
                 cfaOverride = photo?.colourOrder,
                 wbNeutralOverride = wbNeutralOverride,
-                wbGainsOverride = wbGainsOverride
+                wbGainsOverride = wbGainsOverride,
+                ownSession = photo?.separateSession == true
             )
         } catch (failure: Exception) {
             ownership.close()
@@ -13286,6 +13288,7 @@ class RawCameraController(
                 return
             }
             if (photo.separateSession) {
+                StillAwbRepair.holdForPhoto(lastPreviewSensorTimestamp, nextOfBurst = !fullSizeBurst?.views.isNullOrEmpty())
                 openPhotoSession(device, photo, ::live, { submit(it, "photo session") },
                     afMode = seed.get(CaptureRequest.CONTROL_AF_MODE)
                         ?: CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE)

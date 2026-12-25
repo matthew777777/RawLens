@@ -103,7 +103,7 @@ internal data class LensPhoto(
     /**
      * Separate session only: the preview beside the photo runs without the photo's keys. On the Xiaomi 15's fixed-focus cameras
      * (14 mm and front) the photo never arrived with them (2026-12-25). That preview hangs there, and the viewfinder comes back
-     * only when its waiting frames are thrown away after the photo (RawLens Probe 1.84: 3 of 3 photos on both, 5 s each).
+     * only when its waiting frames are thrown away after the photo (5 s); [idleStream] instead is quicker (RawLens Probe 1.87).
      */
     val plainPreview: Boolean = false,
 ) {
