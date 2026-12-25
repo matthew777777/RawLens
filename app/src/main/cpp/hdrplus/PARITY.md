@@ -96,8 +96,19 @@ What did not work, so nobody has to try again:
 - Always reading a clamped position in `hp_wiener`: malioc likes it (no spilled registers), the phone took 1.8 times as long.
 - malioc's `stack_spill_bytes` was the best warning sign: hundreds of bytes made a shader several times slower.
 
-Qualcomm GPUs get the same shaders without 16-bit arithmetic (`_f`): their 600 and 700 series drivers got it wrong in
-MFSRv2. **Not measured on any Adreno yet**, so neither the speed nor the picture there is confirmed.
+Qualcomm GPUs get builds without 16-bit arithmetic (`_f`): their 600 and 700 series drivers got it wrong in MFSRv2.
+Checked with Qualcomm's offline compiler (AOC 7.1.0) for Adreno 650, 660, 740, 750 and 840, old shaders against new.
+It gives no milliseconds, only signs of trouble:
+
+- `hp_wiener` with four channels per lane needed 33 registers there instead of 19, so a chip keeps far fewer threads
+  busy. The `_f` builds therefore use `-DPAIRS`: all sixteen lanes transform two channels each. 19 registers again, and
+  about 8 % fewer instructions than the old shader.
+- `hp_join` was unrolled by Qualcomm's compiler: 27 registers. With `dont_unroll` 7. No change in picture or time on Mali.
+- `hp_inverse_f` runs an eighth of the threads per tile and pass, at about the same length and a few registers more.
+- `hp_align_quick` and `hp_align_finest`, old and new, stop the Adreno 840 compiler with an internal error. That says
+  nothing certain about the real driver.
+
+**Not run on any Adreno phone yet**, so neither the speed nor the picture there is confirmed.
 
 Checked old against new: 32 real bursts in HQ and Fast, each also with two frames only (worst case 85 dB, one burst in
 Fast; all others above 105 dB), synthetic bursts with known truth (same error to two decimals), and the exact port

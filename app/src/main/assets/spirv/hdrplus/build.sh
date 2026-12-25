@@ -21,7 +21,7 @@ one hp_rms hp_rms;  one hp_moved hp_moved;  one hp_wiener hp_wiener;  one hp_wie
 # The same without 16-bit arithmetic, for Qualcomm.
 F=-Dmediump=highp
 one hp_align hp_align_quick_f -DQUICK $F;  one hp_align hp_align_finest_f -DQUICK -DFINEST $F
-one hp_wiener hp_wiener_f $F;  one hp_wiener hp_wiener_s_f -DSUBGROUP $F;  one hp_inverse hp_inverse_f $F
+one hp_wiener hp_wiener_f -DPAIRS $F;  one hp_wiener hp_wiener_s_f -DPAIRS -DSUBGROUP $F;  one hp_inverse hp_inverse_f $F
 one hp_mismatch hp_mismatch;  one hp_mean hp_mean;  one hp_ref hp_ref
 one hp_merge hp_merge;    one hp_merge hp_merge_ev -DBRACKET
 one hp_finish hp_finish
