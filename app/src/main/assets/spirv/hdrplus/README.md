@@ -1,7 +1,5 @@
 # HDR+ merge shaders
 
-> See [current repository state](../../../../../../docs/CURRENT_STATE.md) for app integration and build requirements.
-
 `hp_*`: RawLens's port of Burst Photo (https://github.com/martin-marek/hdr-plus-swift, GPL-3.0, commit
 `69cb0572bb6712e160c448260125cb6099bdfd87`). Each source names the upstream kernels it covers. Parity numbers:
 `app/src/main/cpp/hdrplus/PARITY.md`. The app loads only these `.spv` files.

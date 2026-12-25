@@ -1,7 +1,5 @@
 # tools/
 
-> See [current repository state](../docs/CURRENT_STATE.md) for app integration, current merge names, build requirements and the scope of historical evidence.
-
 Build inputs, desktop launchers, oracles and device checks, grouped by area.
 Device probes and Android benchmarks need a connected phone; host tools state
 their own dependencies. Write reports, compiler output, media and temporary

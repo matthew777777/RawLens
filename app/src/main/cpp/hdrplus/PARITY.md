@@ -1,7 +1,5 @@
 # HDR+ parity: RawLens Vulkan port vs Burst Photo (hdr-plus-swift)
 
-> See [current repository state](../../../../../docs/CURRENT_STATE.md) for app integration and build requirements.
-
 Upstream: https://github.com/martin-marek/hdr-plus-swift at `69cb0572bb6712e160c448260125cb6099bdfd87`, GPL-3.0.
 
 Since 2026-12-23 the merge is ported straight from the Swift + Metal sources (`hp_*` shaders, `hdrplus_run.cpp`),
@@ -149,8 +147,6 @@ keeps upstream's computation.
 ## History: the earlier port through rawr (2026-10-06 to 2026-12-22)
 
 Superseded. The shaders named below (`hdrp_*`, `hdrq_*`) were removed.
-
-> See [current repository state](../../../../../docs/CURRENT_STATE.md) for app integration, current merge names, build requirements and the scope of historical evidence.
 
 Upstream: https://github.com/martin-marek/hdr-plus-swift at
 `69cb0572bb6712e160c448260125cb6099bdfd87` (2024-08-24), GPL-3.0.
