@@ -184,6 +184,8 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         var quadStep: Int
         /** Quad-relative row of canonical Gr: the G-even/G-odd swap tests this parity. */
         var lensGreenRow: Int
+        /** The part of the picture to show, and the part this frame holds. */
+        var view: VfView
     }
 
     /**
@@ -253,6 +255,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         override var quadTop = 0
         override var quadStep = 2
         override var lensGreenRow = 0
+        override var view = VfView.FULL
     }
 
     private class Frame : FrameState {
@@ -308,7 +311,20 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         override var quadTop = 0
         override var quadStep = 2
         override var lensGreenRow = 0
+        override var view = VfView.FULL
     }
+    /** Digital zoom of the preview: the shown part is sampled from the RAW frame, not enlarged afterwards. Any thread. */
+    @Volatile var zoom = 1f
+        set(value) { field = if (value.isFinite()) value.coerceIn(1f, VfView.MAX_ZOOM) else 1f }
+    /** Zoom and shift (in screen directions) of the picture on screen: zoom, x, y. For taps and overlays. */
+    @Volatile internal var shown = floatArrayOf(1f, 0f, 0f)
+        private set
+    /** Main thread: a picture with another zoom is on screen, so the overlays must be placed again. */
+    var onShownZoom: (() -> Unit)? = null
+    private val zoomLoad = VfZoomLoad()
+    /** Camera thread only. */
+    private var offeredView = VfView.FULL
+
     private val lock = Any()
     private val free = ArrayDeque<Frame>().apply { repeat(3) { add(Frame()) } }
     private var pending: Frame? = null
@@ -349,7 +365,8 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         !bufferReads || VfPresentSize.Size(viewportWidth, viewportHeight) == turned(frame)
 
     /** The storage buffer read has one sample per pixel: the surface must fit, and nothing may bend the picture. */
-    private fun onePassFits(frame: GpuFrame): Boolean = if (!bufferReads) !frame.raw10 else
+    private fun onePassFits(frame: GpuFrame): Boolean = if (frame.view != VfView.FULL) false   // it cannot blend neighbours
+        else if (!bufferReads) !frame.raw10 else
         lensDistortion == null && (frame.raw10 || frame.pitch % 2 == 0) && rawBytes(frame) % 8 == 0L &&
             VfPresentSize.matches(VfPresentSize.Size(viewportWidth, viewportHeight), turned(frame))
 
@@ -877,12 +894,13 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     private var coordinateRotation = Int.MIN_VALUE
     /** Undistortion mesh ([setLensDistortion]): GL_TRIANGLES over a [MESH_COLS] x [MESH_ROWS] grid. */
     @Volatile private var lensDistortion: ProfileLensDistortion.Rational? = null
-    private var meshFor: Triple<ProfileLensDistortion.Rational, Int, Boolean>? = null
+    private var meshFor: List<Any>? = null
     private var meshPositions: java.nio.FloatBuffer? = null
     private var meshCoordinates: java.nio.FloatBuffer? = null
     private var quadVertexCount = 4
     private var quadDrawMode = GL_TRIANGLE_STRIP
     private var coordinateMirrored = false
+    private var coordinateView = VfView.FULL
     private var presentBufferWidth = 0
     private var presentBufferHeight = 0
     // UI thread only: a fixed-size surface is compositor-scaled to the View.
@@ -1328,7 +1346,14 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             val active = c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
             val crop = LapisRootSession.previewCrop(c, result?.get(CaptureResult.SCALER_CROP_REGION) ?: active, image.width, image.height)
             val longEdge = VfResolution.effectiveEdge(targetLongEdge, recordMode, powerSave)
-            val gpuGeo = RawPreviewGeometry.quadGeometry(image.width, image.height, crop, longEdge)
+            // The meters keep looking at the whole picture; only what is drawn follows the zoom.
+            val meterGeo = RawPreviewGeometry.quadGeometry(image.width, image.height, crop, longEdge)
+            val viewZoom = zoom
+            fun zoomed(full: VfQuadGeometry, edge: Int): VfQuadGeometry = if (viewZoom <= 1f) full else {
+                val part = VfView.crop(full, viewZoom)
+                RawPreviewGeometry.quadGeometry(image.width, image.height, Rect(part[0], part[1], part[2], part[3]), edge)
+            }
+            val gpuGeo = zoomed(meterGeo, VfView.longEdge(longEdge, viewZoom, !powerSave && !recordMode && zoomLoad.allows(now)))
             statRawWidth = image.width
             statRawHeight = image.height
             statStarved = false
@@ -1383,6 +1408,8 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                 }
             }
             val lensSnap = snapshotLens(c, result, image.width, image.height)
+            fun view(geo: VfQuadGeometry) = VfView.of(meterGeo, geo, viewZoom)
+            offeredView = view(gpuGeo)
             vfInputSignal = if (probing) inputSignalFromSample(inputSample, levels, white) else null
             if (!vfDiagLogged) {
                 vfDiagLogged = true
@@ -1428,7 +1455,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             }.getOrNull()?.let { (it.third / 256.0 - levels.average()) / (white - levels.average()) } ?: 0.0
             // Coarse 2 Hz statistic on the user geometry; the grid stride
             // adapts, so the CPU cap below does not skew it.
-            updatePreviewExposure({ copied.value }, rowStride, pixelStride, gpuGeo.left, gpuGeo.top, gpuGeo.width, gpuGeo.height, gpuGeo.step, levels, white, now, lensSnap,
+            updatePreviewExposure({ copied.value }, rowStride, pixelStride, meterGeo.left, meterGeo.top, meterGeo.width, meterGeo.height, meterGeo.step, levels, white, now, lensSnap,
                 CaptureExposure.of(frameIso(c, result),
                     frameNanos(result), result?.get(CaptureResult.LENS_APERTURE))?.ev100,
                 channels,
@@ -1448,8 +1475,10 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             }
             when (if (packed != null) VfEngineMode.CPU else engineMode) {
                 VfEngineMode.CPU -> {
-                    val geo = RawPreviewGeometry.quadGeometry(
+                    val whole = RawPreviewGeometry.quadGeometry(
                         image.width, image.height, crop, minOf(longEdge, VfResolution.CPU_MAX))
+                    val geo = zoomed(whole, minOf(longEdge, VfResolution.CPU_MAX))
+                    offeredView = if (geo == whole) VfView.FULL else view(geo)
                     statVfWidth = geo.width
                     statVfHeight = geo.height
                     offerCpu(if (direct != null) plane.buffer else copied.value, if (direct != null) plane.rowStride else rowStride,
@@ -1469,8 +1498,10 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                     statVfWidth = gpuGeo.width
                     statVfHeight = gpuGeo.height
                     if (offerGpu(image, { plane }, layout, c, result, now, gpuGeo.left, gpuGeo.top, gpuGeo.width, gpuGeo.height, gpuGeo.step, channels, levels, white, lensSnap)) return
-                    val geo = RawPreviewGeometry.quadGeometry(
+                    val whole = RawPreviewGeometry.quadGeometry(
                         image.width, image.height, crop, minOf(longEdge, VfResolution.CPU_MAX))
+                    val geo = zoomed(whole, minOf(longEdge, VfResolution.CPU_MAX))
+                    offeredView = if (geo == whole) VfView.FULL else view(geo)
                     statVfWidth = geo.width
                     statVfHeight = geo.height
                     offerCpu(if (direct != null) plane.buffer else copied.value, if (direct != null) plane.rowStride else rowStride,
@@ -1810,6 +1841,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             frame.rawHeight = image.height
             snapshotRenderState(c, result, channels, frame, now)
             frame.applyLens(lens, left, top, step)
+            frame.view = offeredView
             frame.timestamp = now
             // Leave camera-handler time for metadata, shutter and timeout callbacks on
             // slower devices. Rendering stays latest-only instead of building latency.
@@ -2000,6 +2032,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             noteNeonSample(copyStartedNs, width, height)
             snapshotRenderState(c, result, channels, frame, now)
             frame.applyLens(lens, left, top, step)
+            frame.view = offeredView
             frame.timestamp = now
             // Leave camera-handler time for metadata, shutter and timeout callbacks on
             // slower devices. Rendering stays latest-only instead of building latency.
@@ -2602,7 +2635,11 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
      * viewport-scissored, so the viewport resets to the full surface before
      * the (first-frame) clear. GL worker only.
      */
-    private fun coverPresentViewport(frameW: Int, frameH: Int, rotation: Int) {
+    private fun coverPresentViewport(state: FrameState, sampledW: Int, sampledH: Int) {
+        val rotation = state.rotation
+        // A zoomed frame is a rounded piece: the whole picture's shape keeps the view from moving with the zoom.
+        val frameW = state.view.shapeWidth.takeIf { it > 0 } ?: sampledW
+        val frameH = state.view.shapeHeight.takeIf { it > 0 } ?: sampledH
         // The window can take its new size only after a swap: a size read once at
         // init would leave the picture in a corner of the surface.
         eglWindowSize(display, surface)?.let { (w, h) -> viewportWidth = w; viewportHeight = h }
@@ -2629,8 +2666,8 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
      * distorted frame. Zero per-pixel cost; 32 x 24 cells stay within ~2 px at 4096 wide.
      */
     private fun bindMeshAttribs(position: Int, uv: Int, rotation: Int, mirrored: Boolean,
-                                cal: ProfileLensDistortion.Rational) {
-        val key = Triple(cal, rotation, mirrored)
+                                cal: ProfileLensDistortion.Rational, view: VfView) {
+        val key = listOf(cal, rotation, mirrored, view)
         if (meshFor != key) {
             val count = MESH_COLS * MESH_ROWS * 6
             val pos = meshPositions ?: ByteBuffer.allocateDirect(count * 8).order(ByteOrder.nativeOrder())
@@ -2644,8 +2681,8 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                 // Same corner convention as the quad: view (x, y down) -> clip (2x-1, 1-2y).
                 pos.put(2f * x - 1f).put(1f - 2f * y)
                 val (u, v) = RawPreviewGeometry.sensorPoint(x, y, rotation, mirrored)
-                val (su, sv) = ProfileLensDistortion.sourceUv(cal, u.toDouble(), v.toDouble())
-                tex.put(su.toFloat()).put(sv.toFloat())
+                val (su, sv) = ProfileLensDistortion.sourceUv(cal, view.u(u).toDouble(), view.v(v).toDouble())
+                tex.put(view.frameU(su.toFloat())).put(view.frameV(sv.toFloat()))
             }
             for (j in 0 until MESH_ROWS) for (i in 0 until MESH_COLS) {
                 vertex(i, j); vertex(i + 1, j); vertex(i, j + 1)
@@ -2667,25 +2704,27 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
     private fun drawQuad() = glDrawArrays(quadDrawMode, 0, quadVertexCount)
 
     /** Rotation/mirror UVs + fullscreen quad attribs. GL worker only. [warp] = lens mesh if calibrated. */
-    private fun bindQuadAttribs(position: Int, uv: Int, rotation: Int, mirrored: Boolean, warp: Boolean = true) {
+    private fun bindQuadAttribs(position: Int, uv: Int, rotation: Int, mirrored: Boolean, warp: Boolean = true,
+                                view: VfView = VfView.FULL) {
         val cal = lensDistortion
         if (warp && cal != null) {
-            bindMeshAttribs(position, uv, rotation, mirrored, cal)
+            bindMeshAttribs(position, uv, rotation, mirrored, cal, view)
             return
         }
         quadVertexCount = 4
         quadDrawMode = GL_TRIANGLE_STRIP
-        // UVs depend only on orientation. Reuse the same eight floats between
+        // UVs depend only on orientation and view. Reuse the same eight floats between
         // changes instead of allocating a list and Pairs on every preview frame.
-        if (coordinateRotation != rotation || coordinateMirrored != mirrored) {
+        if (coordinateRotation != rotation || coordinateMirrored != mirrored || coordinateView != view) {
             coordinates.clear()
             for ((x, y) in listOf(0f to 1f, 1f to 1f, 0f to 0f, 1f to 0f)) {
                 val point = RawPreviewGeometry.sensorPoint(x, y, rotation, mirrored)
-                coordinates.put(point.first).put(point.second)
+                coordinates.put(view.frameU(view.u(point.first))).put(view.frameV(view.v(point.second)))
             }
             coordinates.flip()
             coordinateRotation = rotation
             coordinateMirrored = mirrored
+            coordinateView = view
         }
         // Rewind every draw: some drivers advance the NIO position on
         // glVertexAttribPointer, which would shift the quad/UVs to the display
@@ -2735,7 +2774,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             // Dropped frame carries no new cost sample; the queued draw
             // already covers the newer pending frame.
             if (shouldDropForFence()) return@Runnable
-            coverPresentViewport(frame.width, frame.height, frame.rotation)
+            coverPresentViewport(frame, frame.width, frame.height)
             glUseProgram(program)
             glActiveTexture(GL_TEXTURE0)
             glBindTexture(GL_TEXTURE_2D, texture)
@@ -2750,14 +2789,15 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                 glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, frame.width, frame.height, GL_RGBA, if (frame.halfOutput) GLES30.GL_HALF_FLOAT else GL_UNSIGNED_BYTE, frame.pixels)
             }
             applyCpuTonemap(frame, frame.width, frame.height)
-            bindQuadAttribs(positionLoc, uvLoc, frame.rotation, frame.mirrored)
+            bindQuadAttribs(positionLoc, uvLoc, frame.rotation, frame.mirrored, view = frame.view)
             ltmPrepass(program, jpegLoc, ltmLoc, positionLoc, uvLoc, frame.width, frame.height) {
-                bindQuadAttribs(positionLoc, uvLoc, frame.rotation, frame.mirrored)
+                bindQuadAttribs(positionLoc, uvLoc, frame.rotation, frame.mirrored, view = frame.view)
             }
             drawQuad()
             checkPresent()
             insertFrameFence()
             synchronized(lock) { if (frame.epoch == epoch) lastDisplayed = frame.timestamp }
+            noteShown(frame)
             noteFrameRendered(frame.epoch, gpu = false)
         } catch (failure: Exception) {
             noteGlFailure("GL failed", failure)
@@ -2992,7 +3032,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             }
             try {
                 val toneStarted = SystemClock.elapsedRealtime()
-                coverPresentViewport(frame.width, frame.height, frame.rotation)
+                coverPresentViewport(frame, frame.width, frame.height)
                 if (!bayer) {
                     glUseProgram(program)
                     glActiveTexture(GL_TEXTURE0)
@@ -3008,7 +3048,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                         return@Runnable
                     }
                     applyCpuTonemap(frame, frame.width, frame.height)
-                    bindQuadAttribs(positionLoc, uvLoc, frame.rotation, frame.mirrored)
+                    bindQuadAttribs(positionLoc, uvLoc, frame.rotation, frame.mirrored, view = frame.view)
                 } else {
                     val bindError = bindBayer(frame, eglImage)
                     if (bindError != GL_NO_ERROR) {
@@ -3019,7 +3059,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                 }
                 if (bayer) drawBayer(frame) else {
                     ltmPrepass(program, jpegLoc, ltmLoc, positionLoc, uvLoc, frame.width, frame.height) {
-                        bindQuadAttribs(positionLoc, uvLoc, frame.rotation, frame.mirrored)
+                        bindQuadAttribs(positionLoc, uvLoc, frame.rotation, frame.mirrored, view = frame.view)
                     }
                     drawQuad()
                     if (trial && !tryOnePass(frame, singleQuads = vkPlane || vkCopy)) return@Runnable
@@ -3049,6 +3089,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                 awaitFrame()
                 val swapMs = SystemClock.elapsedRealtime() - toneStarted - toneMs
                 synchronized(lock) { if (frame.epoch == epoch) lastDisplayed = frame.timestamp }
+                noteShown(frame)
                 if (bayer) consecutiveGpuFailures = 0 else if (glesTexture == 0) {
                     consecutiveVulkanFailures[presentedTier.ordinal] = 0
                     // A rendered frame proves the device healthy: repeated
@@ -3063,6 +3104,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                 noteFrameRendered(frame.epoch, gpu = true)
                 val drawFinished = SystemClock.elapsedRealtime()
                 val drawMs = drawFinished - drawStarted
+                if (frame.view.zoom > 1f && maxOf(frame.width, frame.height) > targetLongEdge) zoomLoad.drawn(drawFinished, drawMs)
                 if (drawMs >= 34L && drawFinished - lastSlowRenderLogMs >= 1000L) {
                     lastSlowRenderLogMs = drawFinished
                     Log.i("RawViewfinder", "Slow RAW draw: total=${drawMs}ms compute=${computeMs}ms tone=${toneMs}ms swap=${swapMs}ms age=${drawStarted - frame.timestamp}ms")
@@ -3092,6 +3134,14 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         }
     }
 
+    private fun noteShown(state: FrameState) {
+        val view = state.view
+        val (x, y) = RawPreviewGeometry.viewPoint(0.5f + view.dx, 0.5f + view.dy, state.rotation, state.mirrored)
+        val before = shown[0]
+        shown = floatArrayOf(view.zoom, x - 0.5f, y - 0.5f)
+        if (before != view.zoom) post { onShownZoom?.invoke() }
+    }
+
     /** Selects the Bayer program for [frame], read through [eglImage]. Returns the GL error of the bind. */
     private fun bindBayer(frame: GpuFrame, eglImage: Long): Int {
         glUseProgram(gpuProgram)
@@ -3102,7 +3152,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             glUniform1i(gpuRaw10Loc, if (frame.raw10) 1 else 0)
             // One sample per pixel; what a slightly larger frame has too much is cut on both sides.
             val size = turned(frame)
-            if (VfPresentSize.matches(VfPresentSize.Size(viewportWidth, viewportHeight), size)) {
+            if (frame.view == VfView.FULL && VfPresentSize.matches(VfPresentSize.Size(viewportWidth, viewportHeight), size)) {
                 glViewport((viewportWidth - size.width) / 2, (viewportHeight - size.height) / 2, size.width, size.height)
             }
         } else {
@@ -3144,14 +3194,14 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
         glUniform1f(gpuExposureEvLoc, frame.exposureEv)
         glUniform1f(gpuHighlightsLoc, if (rebuildHighlights) 1f else 0f)
         bindGpuLens(frame)
-        bindQuadAttribs(gpuPositionLoc, gpuUvLoc, frame.rotation, frame.mirrored)
+        bindQuadAttribs(gpuPositionLoc, gpuUvLoc, frame.rotation, frame.mirrored, view = frame.view)
         return GL_NO_ERROR
     }
 
     /** RAW to screen in one pass, after [bindBayer]. */
     private fun drawBayer(frame: GpuFrame) {
         ltmPrepass(gpuProgram, gpuJpegLoc, gpuLtmLoc, gpuPositionLoc, gpuUvLoc, frame.width, frame.height) {
-            bindQuadAttribs(gpuPositionLoc, gpuUvLoc, frame.rotation, frame.mirrored)
+            bindQuadAttribs(gpuPositionLoc, gpuUvLoc, frame.rotation, frame.mirrored, view = frame.view)
         }
         drawQuad()
     }
@@ -3215,7 +3265,8 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
             }
             // Dark scene or lens cap: present (correct output either way), keep probing.
             VfTierProbe.INCONCLUSIVE -> true
-            VfTierProbe.BROKEN -> {
+            // Zoomed in, the picture can be a dark part of a light scene.
+            VfTierProbe.BROKEN -> if (zoom > 1f) true else {
                 Log.w("RawViewfinder", "VF $name black output (inputMax=${signal.dataMax} outputMax=$outputMax); advancing tier")
                 latchVulkanSubTier(tier, "black-output")
                 false
@@ -3532,7 +3583,7 @@ class RawViewfinder @JvmOverloads constructor(context: Context, attrs: Attribute
                 true
             }
             VfTierProbe.INCONCLUSIVE -> true
-            VfTierProbe.BROKEN -> {
+            VfTierProbe.BROKEN -> if (zoom > 1f) true else {
                 Log.w("RawViewfinder", "VF image tier black output (inputMax=${signal.dataMax} outputMax=$outputMax); advancing tier")
                 vulkanImageDisabled = true
                 maybeClearInputProbe()
