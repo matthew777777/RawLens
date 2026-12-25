@@ -201,20 +201,24 @@ internal object DeviceLensProfiles {
      */
     private val DADA_PREVIEW = PrivateStream(640, 480, 0L, android.graphics.ImageFormat.YUV_420_888)
 
-    /** Xiaomi 15 full size as the probe got it from cameras 1, 2 and 4: a session of its own beside a small preview, Bayer. */
-    private fun dadaPhoto(width: Int, height: Int, plainPreview: Boolean = false) = Photo(width, height, separateSession = true, buffers = 2, vivoStill = false,
-        binnedGuard = true, useCase = XIAOMI_FULL_RES_RAW_USE_CASE, preview = DADA_PREVIEW, settleMs = 1200L, holdFocus = true, vendorUsage = true, plainPreview = plainPreview,
+    /**
+     * Xiaomi 15 full size as the probe got it from cameras 1, 2 and 4: a session of its own beside a small preview, Bayer.
+     * [idle]: that preview is only configured, never started. On the fixed-focus cameras (1 and 3) it hangs, and the viewfinder then
+     * needs 5 s to come back; idle it is back in 0.03-0.07 s (RawLens Probe 1.87, 3 of 3 photos on both, 2026-12-25).
+     */
+    private fun dadaPhoto(width: Int, height: Int, idle: Boolean = false) = Photo(width, height, separateSession = true, buffers = 2, vivoStill = false,
+        binnedGuard = true, useCase = XIAOMI_FULL_RES_RAW_USE_CASE, preview = DADA_PREVIEW.takeIf { !idle }, idleStream = DADA_PREVIEW.takeIf { idle }, settleMs = 1200L, holdFocus = true, vendorUsage = true,
         stillEntries = listOf(
             VendorKeyEntry(VendorSensorModePolicy.CURRENT_MODE, VendorKeyType.INT_ARRAY, VendorKeyScope.REQUEST, "0"),
             VendorKeyEntry(XIAOMI_REMOSAIC, VendorKeyType.BYTE, VendorKeyScope.REQUEST, "1"), XIAOMI_CLIENT))
 
     /**
-     * Xiaomi 15 ultra-wide, 50 MP: a session of its own at 10 fps beside a small preview. RawLens Probe 1.66 on one phone
+     * Xiaomi 15 ultra-wide, 50 MP: a session of its own at 10 fps beside a small preview that is never started, see [dadaPhoto]. RawLens Probe 1.66 on one phone
      * (2026-12-25): a full 8160x6144 frame in 2x2 colour blocks; beside the normal RAW, as rawr takes it, the session was refused.
      */
     private fun dadaWidePhoto() = Photo(8160, 6144, separateSession = true, buffers = 2, block = 2, vivoStill = false,
-        preview = PrivateStream(640, 480, 0L, android.graphics.ImageFormat.YUV_420_888), settleMs = 1200L, holdFocus = true,
-        minFrameNs = 100_000_000L, vendorUsage = true, plainPreview = true,
+        idleStream = DADA_PREVIEW, settleMs = 1200L, holdFocus = true,
+        minFrameNs = 100_000_000L, vendorUsage = true,
         stillEntries = listOf(VendorKeyEntry(VendorSensorModePolicy.CURRENT_MODE, VendorKeyType.INT_ARRAY, VendorKeyScope.REQUEST, "0")))
 
     /**
@@ -1143,7 +1147,7 @@ internal object DeviceLensProfiles {
                 Lens("59mm", "0/4", "RAW10", "4096x3072"),
                 Lens("H59", "4", rawSize = "4096x3072", photo = dadaPhoto(8192, 6144), companion = DADA_PREVIEW),
                 Lens("SELF", "1", "RAW10", "3264x2448"),
-                Lens("H32", "1", rawSize = "3264x2448", photo = dadaPhoto(6528, 4896, plainPreview = true)),
+                Lens("H32", "1", rawSize = "3264x2448", photo = dadaPhoto(6528, 4896, idle = true)),
                 Lens("D23", "0", rawSize = "4096x3072", photo = dadaDcgPhoto()),
                 Lens("118IZ", "0/4", rawSize = "4096x3072", entries = auroraMode(2)),
             ),

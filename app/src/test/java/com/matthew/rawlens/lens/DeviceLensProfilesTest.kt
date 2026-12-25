@@ -255,9 +255,11 @@ class DeviceLensProfilesTest {
     /** Probe 1.70, 2026-12-25: cameras 2, 3 and 4 refused every session with RAW alone. */
     @Test fun xiaomi15RunsASmallStreamBesideRaw() {
         val lenses = DeviceLensProfiles.matching("24129PN74G", "dada").single().lenses
-        // Fixed focus: with the photo's keys on the preview these two photos never came.
-        assertEquals(setOf("H14", "H32"), lenses.filter { it.photo?.plainPreview == true }.map { it.name }.toSet())
-        lenses.mapNotNull { it.photo }.filter { it.preview != null }.forEach { assertEquals(it.plainPreview, it.previewProfile().entries.isEmpty()) }
+        // Fixed focus: a running preview hangs beside these two photos.
+        val idle = lenses.filter { it.photo?.idleStream != null }
+        assertEquals(setOf("H14", "H32"), idle.map { it.name }.toSet())
+        assertTrue(idle.all { it.photo!!.preview == null && !it.photo!!.plainPreview && it.photo!!.idleStream!!.width == 640 })
+        assertTrue(lenses.filter { it.name == "H23" || it.name == "H59" }.all { it.photo!!.preview != null })
         assertEquals(setOf("14mm", "H14", "23mm", "H23", "H59"), lenses.filter { it.companion != null }.map { it.name }.toSet())
         assertTrue(lenses.filter { it.cameraId in setOf("2", "3", "4") }.all { it.companion != null })
         assertTrue(lenses.mapNotNull { it.photo }.all { it.separateSession })
