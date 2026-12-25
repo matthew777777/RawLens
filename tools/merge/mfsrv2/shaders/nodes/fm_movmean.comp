@@ -1,0 +1,28 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// Strip merge, moving frame: 3x3 mean and std of its guide (R, mean G, B) per quad, divided by the frame gain, from one set of reads
+// (fm_mean + fm_movstats in one pass). Batch layer pc.oh.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+#include "strip.glsl"
+layout(binding = 0) uniform sampler2DArray quads;
+layout(binding = 1, rgba16) writeonly uniform image2D mu;
+layout(binding = 2, rgba16f) writeonly uniform image2D sg;
+vec3 guide(ivec2 c) { vec4 q = texelFetch(quads, ivec3(clamp(c, ivec2(0), ivec2(pc.W, pc.rh) / 2 - 1), pc.oh), 0); return vec3(q.x, 0.5 * (q.y + q.z), q.w); }
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= (pc.W >> 1) || p.y >= (pc.rh >> 1)) return;
+    vec3 g0 = guide(p), m = vec3(0), q = vec3(0);
+    for (int j = -1; j <= 1; ++j)
+        for (int i = -1; i <= 1; ++i) {
+            if (i == 0 && j == 0) continue;
+            vec3 d = guide(p + ivec2(i, j)) - g0;
+            m += d;
+            q += d * d;
+        }
+    m /= 9.0;
+    q /= 9.0;
+    vec3 bl = vec3(pc.bl0, 0.5 * (pc.bl1 + pc.bl2), pc.bl3), k = 65535.0 / ((pc.white - bl) * pc.gain);
+    imageStore(mu, p, enc(vec4((g0 + m) * k - bl / ((pc.white - bl) * pc.gain), 0.0)));
+    imageStore(sg, p, vec4(sqrt(max(q - m * m, vec3(0))) * k, 0.0));
+}

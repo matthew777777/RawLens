@@ -99,7 +99,8 @@ public:
         const bool small = g.ctx.caps().subgroupArith && g.ctx.caps().subgroupSize >= 16 && !std::getenv("MFSRV2_NO_SMALL");
         auto search = [&](const char* key, TrackPush u) {
             const bool s16 = small && u.mode == 1;                                // one group per tile
-            go(q, s16 ? "tr_search16" : "tr_search", key, {nr(ref), nr(mov[u.m]), v.get(), c.get(), on.get(), next.get(), stamp.get()}, u, s16 ? (uint32_t)p.nx : tx, s16 ? (uint32_t)p.ny : ty);
+            const bool w16 = s16 && g.ctx.caps().wide16;                          // or four
+            go(q, w16 ? "tr_search16_w" : s16 ? "tr_search16" : "tr_search", key, {nr(ref), nr(mov[u.m]), v.get(), c.get(), on.get(), next.get(), stamp.get()}, u, w16 ? (uint32_t)(p.nx + 3) / 4 : s16 ? (uint32_t)p.nx : tx, s16 ? (uint32_t)p.ny : ty);
             const int was = u.mode;
             u.mode = was ? 0 : 1;                                                 // new vectors, or the tiles to search
             go(q, "tr_state", "state", {v.get(), c.get(), on.get(), next.get(), old.get(), stamp.get()}, u, tx, ty);

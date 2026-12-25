@@ -5,9 +5,9 @@
 layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
 
 #define CL_CUBIC
-layout(binding = 0) uniform sampler2D movQ;                       // linear
+layout(binding = 0) uniform sampler2D movG;                       // brightness of the moving quads (greyCode), linear
 #include "cl.glsl"
-layout(binding = 1) uniform sampler2D cq;
+layout(binding = 1) uniform sampler2D cg;
 layout(binding = 2) uniform sampler2D ten;
 layout(binding = 3) uniform sampler2D v;
 layout(binding = 4) uniform sampler2DArray blkT;                  // block motion (x, y, span, w), one layer per frame of the batch
@@ -18,7 +18,7 @@ void main() {
     ivec2 q = ivec2(gl_GlobalInvocationID.xy);
     if (q.x >= QN().x || q.y >= QH()) return;
     vec2 at = vec2(q + ivec2(0, pc.sy >> 1));
-    float g = greyOf(texelFetch(cq, q, 0));
-    vec2 e = vec2(dot(movAt(at + blkAt(q >> 1)), vec4(0.25)), dot(movAt(at + vecUp(q)), vec4(0.25))) - g;
+    float g = greyNorm(texelFetch(cg, q, 0).x);
+    vec2 e = vec2(movAt(at + blkAt(q >> 1)), movAt(at + vecUp(q))) - g;
     imageStore(err, q, vec4(min(e * e * 2.0 / noiseOf(texelFetch(ten, q >> 1, 0).w), vec2(6e4)), 0, 0));
 }

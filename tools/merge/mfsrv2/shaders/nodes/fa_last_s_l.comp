@@ -24,4 +24,5 @@ vec3 total(vec3 x) {
     return s;
 }
 #define SUM(x) total(x)
+#define LANE int(gl_LocalInvocationIndex)
 #include "fa_last.glsl"

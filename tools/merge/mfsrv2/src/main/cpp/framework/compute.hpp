@@ -135,6 +135,7 @@ public:
     // The two halves of it: another sequence can be recorded, or the CPU can work, in between.
     void submit();
     double wait();
+    bool finished() const;                             // after submit(): wait() would return at once. A lost GPU or one that hangs ends the merge (stuck)
     // GPU ms per scope from the last submit (empty if timestamps unsupported).
     std::vector<std::pair<std::string, double>> scopeTimes() const;
     uint32_t dispatchCount() const { return dispatches_; }
@@ -144,6 +145,7 @@ private:
     Context& ctx_;
     void flush();          // submit the recorded part without waiting and go on in the next command buffer
     void open();
+    [[noreturn]] void stuck(VkResult r) const;          // reports how far the GPU got
     std::chrono::steady_clock::time_point submitted_;
     VkCommandBuffer cmd_ = VK_NULL_HANDLE;
     std::vector<VkCommandBuffer> cmds_;

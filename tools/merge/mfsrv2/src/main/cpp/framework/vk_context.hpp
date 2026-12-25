@@ -39,6 +39,7 @@ struct DeviceCaps {
     bool shaderInt16 = false;
     bool subgroupArith = false;
     uint32_t subgroupSize = 0;
+    bool wide16 = false;                        // subgroups of 64 or more: four tiles of 16 threads per group (lanes.glsl)
     uint32_t maxSharedBytes = 0;
     uint32_t maxWgInvocations = 0;
     uint32_t maxStorageBufferRange = 0;
@@ -85,7 +86,11 @@ public:
     uint32_t findMemoryType(uint32_t typeBits, VkMemoryPropertyFlags want,
                             VkMemoryPropertyFlags avoid = 0) const;
     MemoryPool& memory() { return *memory_; }
+    std::vector<VkImageMemoryBarrier> newImages;       // layout changes not submitted yet (compute.cpp)
     bool hostVisible(uint32_t type) const;     // and coherent
+    // The GPU stopped answering (Sequence::stuck). Nothing is waited for or destroyed any more: the driver may still use it, so it leaks.
+    bool dead = false;
+    static constexpr double kStuckMs = 30000;          // no submission here runs longer than a few seconds on the slowest phone
     bool hostCoherent(uint32_t type) const;
     // Atomic write (tmp + rename) keyed by vendor/device/driver/cache UUID.
     void savePipelineCache() const;

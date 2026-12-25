@@ -34,10 +34,13 @@ public:
     bool deferConsensus = false;       // frame() leaves D43 out; the caller runs finish() on it, on any thread
     void finish(cpu::FrameFlow& f) const { if (o.consensus) f.flow = cpu::consensus(f.flow, A, 0.1, 4.0, 40, o.consensusGate); }
 
+    void noiseModel(double a, double b) { o.a = a, o.b = b; }   // known after the constructor
+    int tile() const { return o.T; }
+
     struct Raw {                       // how to read a RAW frame (reference(const uint16_t*), frame(const uint16_t*), fast only)
         float taps[3], black[4], white;
     };
-    VkAligner(Gpu& gpu, const cpu::AlignOptions& opt, int H, int W, bool fp16 = false) : g(gpu), o(opt), fast(fp16), seq(gpu.ctx) {
+    VkAligner(Gpu& gpu, const cpu::AlignOptions& opt, int H, int W, bool fp16 = false) : g(gpu), o(opt), fast(fp16), seq(std::make_unique<Sequence>(gpu.ctx)) {
         for (int l = 0, h = H, w = W; l < cpu::kLevels; ++l) {
             if (l) h /= cpu::kFactor[l - 1], w /= cpu::kFactor[l - 1];
             Level& v = L[l];
@@ -73,6 +76,8 @@ public:
             say("align: qcom block match on levels %d+ (%s, %s descriptors, block %gx%g)\n", qMin, q8 ? "R8 copies" : "R16", qSep ? "separate" : "combined", bmW, bmH);
         }
     }
+
+    ~VkAligner() { jobs.clear(); }                               // after a failure: their CPU threads read this object
 
     // RAW in: the grey is filtered on the GPU (N1 + N7); needs raw to be set
     void reference(const uint16_t* data, const Raw& r) { uploadRaw(data, r), whole(data, r, wholeRef), reference(*rawBuf); }
@@ -112,7 +117,7 @@ public:
         }
         if (half) p = fine(), til("tiles", "fa_tiles", {tx(L[1].iref), tx(L[1].inv), hSums.get(), tx(igrey)}, p);
         if (fast && o.cameraPrior) blur(L[1].iref, iblur[0]);
-        if (also && &grey == rawBuf.get()) alsoAt = 0, also(seq, grey, alsoAt++, 1.0f);
+        if (also && &grey == rawBuf.get()) alsoAt = 0, also(*seq, grey, alsoAt++, 1.0f);
         submit();
         if (fast && wantsNoise()) for (auto& v : L) v.inv.reset();      // the noise map is summed up per tile now
         if (qcom && !(sadScale > 0)) probe();
@@ -169,7 +174,7 @@ public:
         if (fast) second(grey, L[0].imov, (float)out.gain), pyramid(&Level::imov);
         else pix("map", "al_map", {&grey, L[0].mov.get()}, p), pyramid(&Level::mov);
         if (q8) for (int l = qMin; l < cpu::kLevels; ++l) pix("pyramid", "fa_to8", {tx(L[l].imov), st(L[l].m8)}, push(l));
-        if (also && &grey == rawBuf.get()) also(seq, grey, alsoAt++, (float)out.gain);
+        if (also && &grey == rawBuf.get()) also(*seq, grey, alsoAt++, (float)out.gain);
         match(0, o.dual ? 1 : 4);
         if (o.dual) match(1, 4);
         const Level& Q = L[half ? 1 : 0];                       // the image of the finest step
@@ -180,12 +185,12 @@ public:
             if (fast) til("ica", small() ? "fa_ica8" : "fa_ica", {tx(Q.iref), tx(Q.imov), L[0].u[c].get(), v[c].get(), L[0].u[0].get(), tx(igrad)}, p, false);
             else til("ica", "al_ica", {L[0].ref.get(), grad.get(), L[0].mov.get(), L[0].u[c].get(), v[c].get(), L[0].u[0].get()}, p, false);
         }
-        seq.barrier();
+        seq->barrier();
         if (half && lastSteps() > 0) {                          // D120: the half-size solve leans to its own pixel grid; correct on the full-size image
             p = push(0), p.mode = lastSteps(), p.f = lastBlocks();
             for (int c = 0; c < (o.dual ? 2 : 1); ++c)
                 p.r = c, til("last", small() ? "fa_last" : "fa_last_s", {tx(L[0].iref), tx(L[0].imov), L[0].u[c].get(), v[c].get(), L[0].u[0].get()}, p, false);
-            seq.barrier();
+            seq->barrier();
         }
         p = push(0), p.r = 1;
         AlignPush pr = fine();
@@ -257,62 +262,145 @@ public:
         for (int k = 0; k < n; ++k) swap(own[(size_t)k]), chains(out[(size_t)k]), swap(own[(size_t)k]);
         return out;
     }
-    cpu::FrameFlow frame(Buffer& grey) { return frameImpl(grey, nullptr); }
+    cpu::FrameFlow frame(Buffer& grey) { return frameImpl(grey); }
     // Records more work on the RAW frame that is on the GPU anyway (the tracker's brightness images): 0 = reference, then the moving frames in order.
     std::function<void(Sequence&, Buffer& raw, int frame, float gain)> also;
     int alsoAt = 0;
     bool icaOnly = false;                                       // the caller reads .ica alone: no camera motion, no consensus
-    cpu::FrameFlow frameImpl(Buffer& grey, std::optional<cpu::FrameFlow>* done, const uint16_t* next = nullptr) {
+    cpu::FrameFlow frameImpl(Buffer& grey) {
         cpu::FrameFlow out;
-        if (done && pend.active) swapMov(), movKept = true;     // the pending frame's pictures stay until its camera motion is there
         if (fast && !L[0].imov) for (auto& v : L) v.imov = g.img(v.w, v.h, VK_FORMAT_R16_UNORM, "fa mov");
-        if (o.exposure) {
-            begin();
-            AlignPush p = push(0);
-            p.mode = 1;
-            if (fast) first(grey), til("tiles", "fa_tiles", {tx(L[0].iref), tx(L[0].iref), L[0].sums.get(), tx(igrey)}, p);
-            else til("tiles", "al_tiles", {&grey, L[0].nv.get(), L[0].sums.get()}, p);
-            submit();
-            out.gain = exposure();
-        }
+        if (o.exposure) begin(), brightness(grey), submit(), out.gain = exposure();
         begin();
         if (fast && !o.exposure) first(grey);
         record(grey, out);
-        start();
-        if (next) prepare(next, rawInfo);                       // the next frame's data while the GPU works
-        finishWait();
+        submit();
         chains(out);
         if (icaOnly) return out;
-        if (o.cameraPrior && done) {                            // the fit on a CPU thread while the GPU matches the next frame
-            if (pend.active) *done = resolve();                 // before the fit starts: both use cam and factor
-            pend.out = out, pend.active = true;
-            pend.m = std::async(std::launch::async, [this, f = out.flow, w = std::move(wholeMov), gain = out.gain] { Clock c2(sect["cpu affine (thread)"]); return model(f, w, gain); });
-            return {};
-        }
         if (o.cameraPrior) {
-            cpu::Grid<cpu::V2> m;
-            { Clock c(cpuMs), c2(sect["cpu affine"]); m = model(out.flow, wholeMov, out.gain); }
-            prior(out, m);
+            weights();
+            Model m = model(out.flow, wholeMov, out.gain);
+            sect["cpu affine"] += m.ms;
+            cam = std::move(m.cam), factor = std::move(m.factor);
+            prior(out, m.m);
         }
         Clock c(cpuMs);
         if (!deferConsensus) finish(out);
         return out;
     }
-    // Overlap (speed, same results): frameOverlap(n) returns frame n - 1's flow (none for the first); flush() returns the last one.
-    // next: the frame of the following call (null: none), read while the GPU matches this one.
-    std::optional<cpu::FrameFlow> frameOverlap(const uint16_t* data, const Raw& r, const uint16_t* next) {
-        std::optional<cpu::FrameFlow> done;
-        if (ready != data) prepare(data, r);
-        std::swap(rawBuf, rawNext), wholeMov = std::move(wholeNext), ready = nullptr;
-        frameImpl(*rawBuf, &done, next);
-        return done;
+    // All moving frames of a burst (RAW, n = 1 .. count), same results as frame() on each. Every frame is a job with its own buffers and
+    // command buffer that goes through the submissions of frame(); the jobs overlap, so the GPU has the next submission before one ends and
+    // the CPU parts run beside it. idle: called when little is queued, may submit other work. ready(n, flow): in any order.
+    void frames(const std::function<const uint16_t*(int)>& raw, int count, const Raw& r, const std::function<void()>& idle, const std::function<void(int, cpu::FrameFlow&&)>& ready) {
+        std::vector<Job> pool((size_t)std::min(count, kJobs));
+        jobs.swap(pool);
+        for (Job& j : jobs) { allocate(j); if (idle) idle(); }  // not in the loop: next to a busy GPU it takes twice as long
+        weights();
+        int next = 1, main = 1, left = count;                   // next frame to load; next frame to match (in order: `also` counts them)
+        while (left) {
+            bool did = false;
+            int queued = 0, waiting = 0;
+            for (Job& j : jobs)
+                if (j.at == Job::kDone) ready(j.n, std::move(j.out)), j.at = Job::kFree, --left, did = true;
+            for (Job& j : jobs) {
+                if (j.at == Job::kFree || j.at == Job::kModel) continue;
+                if (!j.seq->finished()) { ++queued; continue; }
+                if (j.at == Job::kBright && j.n != main) { ++waiting; continue; }
+                step(j, main), did = true;
+                break;                                          // the frames that wait for the GPU first
+            }
+            if (did) continue;
+            for (Job& j : jobs)
+                if (j.at == Job::kModel && j.model.wait_for(std::chrono::seconds(0)) == std::future_status::ready) { step(j, main), did = true; break; }
+            if (!did && next <= count && next - main < 2)
+                for (Job& j : jobs)
+                    if (j.at == Job::kFree) { load(j, next, raw(next), r), ++next, did = true; break; }
+            if (did) continue;
+            if (queued + waiting < 2 && idle) idle();
+            Clock w(sect[queued ? "nothing to do" : "gpu idle, cpu fit"]);
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
+        jobs.clear();
     }
-    std::optional<cpu::FrameFlow> flush() { return pend.active ? std::optional<cpu::FrameFlow>(resolve()) : std::nullopt; }
 
 private:
-    struct Pending { cpu::FrameFlow out; std::future<cpu::Grid<cpu::V2>> m; bool active = false; };
     cpu::Grid<cpu::V2> cam;                                   // D101: camera motion of the frame being decided
     std::unique_ptr<Buffer> vCam, resGrain;
+    struct Model { cpu::Grid<cpu::V2> m, cam; cpu::Grid<double> factor; double ms = 0; };
+    struct Job {
+        enum At { kFree, kBright, kMatch, kModel, kDecide, kFold, kFold2, kDone } at = kFree;   // the submission (kModel: CPU thread) it waits for
+        int n = 0;
+        cpu::FrameFlow out;
+        std::unique_ptr<Sequence> seq;
+        std::unique_ptr<Buffer> raw, sums, res, u[2], v[2], foldB, list[2], vCam, resGrain;
+        std::unique_ptr<Image> grey, mov[cpu::kLevels];
+        std::shared_ptr<const cpu::GmPyramid> whole;
+        std::future<Model> model;
+        Model m;
+        cpu::Grid<cpu::V2> fixed;                             // refold: the corrected motion
+        std::vector<uint8_t> ask;
+    };
+    std::vector<Job> jobs;
+    static constexpr int kJobs = 4;                           // frames in work at once: 3 leaves gaps, 7 gained nothing (G615)
+    void allocate(Job& j) {
+        Clock c(sect["allocate"]);
+        const size_t t = tilesOf();
+        j.seq = std::make_unique<Sequence>(g.ctx);
+        j.raw = g.buf((size_t)L[0].h * L[0].w / 2, "fa raw"), j.grey = g.img(L[0].w, L[0].h, VK_FORMAT_R16_UNORM, "fa grey"), j.sums = g.buf(6 * t, "al sums"), j.res = g.buf(2 * t, "al res");
+        for (int c = 0; c < 2; ++c) j.u[c] = g.buf(2 * t, "al u"), j.v[c] = g.buf(2 * t, "al v");
+        for (int l = 0; l < cpu::kLevels; ++l) j.mov[l] = g.img(L[l].w, L[l].h, VK_FORMAT_R16_UNORM, "fa mov");
+        if (!fold.empty()) j.foldB = g.buf(2 * t, "al fold");
+    }
+    void swap(Job& j) {                                       // the members the passes are recorded with
+        std::swap(j.seq, seq), std::swap(j.raw, rawBuf), std::swap(j.grey, igrey), std::swap(j.sums, L[0].sums), std::swap(j.res, res), std::swap(j.foldB, foldB);
+        std::swap(j.vCam, vCam), std::swap(j.resGrain, resGrain), std::swap(j.whole, wholeMov), std::swap(j.m.cam, cam), std::swap(j.m.factor, factor);
+        std::swap(j.fixed, fixed), std::swap(j.ask, ask);
+        for (int c = 0; c < 2; ++c) std::swap(j.u[c], L[0].u[c]), std::swap(j.v[c], v[c]), std::swap(j.list[c], listB[c]);
+        for (int l = 0; l < cpu::kLevels; ++l) std::swap(j.mov[l], L[l].imov);
+    }
+    void load(Job& j, int n, const uint16_t* data, const Raw& r) {
+        swap(j);
+        j.n = n, j.out = {};
+        uploadRaw(data, r);
+        begin(), brightness(*rawBuf), start(), j.at = Job::kBright;
+        whole(data, r, wholeMov);
+        swap(j);
+    }
+    void step(Job& j, int& main) {                            // what follows the finished submission, up to the next one
+        swap(j);
+        if (j.at != Job::kModel) finishWait();
+        switch (j.at) {
+        case Job::kBright:
+            j.out.gain = exposure(), ++main;
+            begin(), record(*rawBuf, j.out), start(), j.at = Job::kMatch;
+            break;
+        case Job::kMatch:
+            chains(j.out), j.at = Job::kModel;
+            j.model = std::async(std::launch::async, [this, f = j.out.flow, w = std::move(wholeMov), gain = j.out.gain] { return model(f, w, gain); });
+            break;
+        case Job::kModel: {
+            Model m = j.model.get();
+            sect["cpu affine (thread)"] += m.ms, j.m.m = std::move(m.m), cam = std::move(m.cam), factor = std::move(m.factor);
+            if (decideStart(j.out, j.m.m)) { start(), j.at = Job::kDecide; break; }
+            [[fallthrough]];
+        }
+        case Job::kDecide:
+            if (j.at == Job::kDecide) decideEnd(j.out, j.m.m);
+            if (foldStart(j.out, j.m.m)) start(), j.at = Job::kFold;
+            else j.at = Job::kDone;
+            break;
+        case Job::kFold: foldNext(j.m.m), start(), j.at = Job::kFold2; break;
+        case Job::kFold2: foldEnd(j.out), j.at = Job::kDone; break;
+        default: break;
+        }
+        swap(j);
+    }
+    void brightness(Buffer& grey) {                           // the tile means the exposure gain is measured from
+        AlignPush p = push(0);
+        p.mode = 1;
+        if (fast) first(grey), til("tiles", "fa_tiles", {tx(L[0].iref), tx(L[0].iref), L[0].sums.get(), tx(igrey)}, p);
+        else til("tiles", "al_tiles", {&grey, L[0].nv.get(), L[0].sums.get()}, p);
+    }
     struct Own { std::unique_ptr<Buffer> raw, sums, res, u[2], v[2]; std::unique_ptr<Image> grey; };
     std::vector<Own> own;                                     // icaBatch: what each frame needs for itself
     cpu::Grid<double> voteW, factor;                          // D98: vote weights (reference only), residual factor of the frame being decided
@@ -325,68 +413,36 @@ private:
         Clock c(sect["cpu whole sums"]);
         to = std::make_shared<cpu::GmPyramid>(cpu::gmPyramid(data, L[0].h, L[0].w, r.black));
     }
-    cpu::Grid<cpu::V2> model(const cpu::Grid<cpu::V2>& f, const std::shared_ptr<const cpu::GmPyramid>& mov, double gain) {    // D45 camera motion, D98 local motion where enough tiles agree
-        cpu::Grid<cpu::V2> m = cpu::globalAffine(f, A);
-        if (wholeRef && mov) {
-            double cost[2] = {};
-            Clock c(sect["cpu whole motion (thread)"]);
-            const bool took = cpu::globalMotion(*wholeRef, *mov, (float)(1 / gain), L[0].n, L[0].h, L[0].w, m, cost);
-            if (std::getenv("MFSRV2_ALIGN_STATS")) say("align whole picture: cost %.4f, tile fit %.4f -> %s, centre %.2f %.2f\n", cost[0], cost[1], took ? "whole picture" : "tile fit", m.at(m.ny / 2, m.nx / 2).x, m.at(m.ny / 2, m.nx / 2).y);
+    void weights() { if (o.cameraPrior && o.localPrior && voteW.v.empty()) voteW = cpu::voteWeight(A); }   // before model()
+    Model model(const cpu::Grid<cpu::V2>& f, const std::shared_ptr<const cpu::GmPyramid>& mov, double gain) const {    // D45 camera motion, D98 local motion where enough tiles agree; any thread
+        Model r;
+        {
+            Clock c(r.ms);
+            cpu::Grid<cpu::V2> m = cpu::globalAffine(f, A);
+            if (wholeRef && mov) {
+                double cost[2] = {};
+                const bool took = cpu::globalMotion(*wholeRef, *mov, (float)(1 / gain), L[0].n, L[0].h, L[0].w, m, cost);
+                if (std::getenv("MFSRV2_ALIGN_STATS")) say("align whole picture: cost %.4f, tile fit %.4f -> %s, centre %.2f %.2f\n", cost[0], cost[1], took ? "whole picture" : "tile fit", m.at(m.ny / 2, m.nx / 2).x, m.at(m.ny / 2, m.nx / 2).y);
+            }
+            r.cam = m;
+            if (o.localPrior) r.factor = cpu::priorCandidate(f, voteW, m);
+            r.m = std::move(m);
         }
-        cam = m;
-        if (!o.localPrior) { factor = {}; return m; }
-        if (voteW.v.empty()) voteW = cpu::voteWeight(A);
-        factor = cpu::priorCandidate(f, voteW, m);
-        return m;
-    }
-    Pending pend;
-    std::unique_ptr<Image> movOld[cpu::kLevels];                                 // the pending frame's levels once the next frame has started
-    bool movKept = false;
-    void swapMov() { for (int l = 0; l < cpu::kLevels; ++l) std::swap(L[l].imov, movOld[l]); }
-    std::unique_ptr<Buffer> rawNext;
-    std::shared_ptr<const cpu::GmPyramid> wholeNext;
-    const uint16_t* ready = nullptr;                          // the frame in rawNext, wholeNext
-    void prepare(const uint16_t* data, const Raw& r) {
-        uploadRaw(data, r, rawNext), whole(data, r, wholeNext), ready = data;
-    }
-    cpu::FrameFlow resolve() {                                // finish the pending frame on its own pictures
-        const bool kept = movKept;
-        if (kept) swapMov();
-        cpu::FrameFlow out = resolveHere();
-        if (kept) swapMov();
-        movKept = false;
-        return out;
-    }
-    cpu::FrameFlow resolveHere() {
-        cpu::Grid<cpu::V2> m;
-        { Clock c(cpuMs), c2(sect["wait affine"]); m = pend.m.get(); }
-        cpu::FrameFlow out = std::move(pend.out);
-        pend.active = false;
-        const char* dump = std::getenv("MFSRV2_FLOW_DUMP");   // debug: tile vectors before the camera prior, the model, after everything
-        static int dumped = 0;
-        auto save = [&](const char* tag, const auto& grid) {
-            char p[600];
-            std::snprintf(p, sizeof p, "%s/%s_%02d_%dx%d.f64", dump, tag, dumped, grid.ny, grid.nx);
-            if (FILE* f = std::fopen(p, "wb")) std::fwrite(grid.v.data(), sizeof(grid.v[0]), grid.v.size(), f), std::fclose(f);
-        };
-        if (dump) { if (!dumped) save("prec", A); save("ica", out.flow), save("model", m); }
-        prior(out, m);
-        Clock c(cpuMs);
-        if (!deferConsensus) finish(out);
-        if (dump) save("final", out.flow), ++dumped;
-        return out;
+        return r;
     }
     void prior(cpu::FrameFlow& out, const cpu::Grid<cpu::V2>& m) {   // D45 decision per tile away from the camera motion
+        if (decideStart(out, m)) submit(), decideEnd(out, m);
+        if (foldStart(out, m)) submit(), foldNext(m), submit(), foldEnd(out);
+    }
+    static bool farFrom(const cpu::V2& x, const cpu::V2& y, double d) { return std::hypot(x.x - y.x, x.y - y.y) > d; }
+    bool decideStart(const cpu::FrameFlow& out, const cpu::Grid<cpu::V2>& m) {
         { Clock c(cpuMs); put(*v[0], out.flow), put(*v[1], m); }
-        auto far = [&](size_t i) { return std::hypot(out.flow.v[i].x - m.v[i].x, out.flow.v[i].y - m.v[i].y) > 0.5; };
+        auto far = [&](size_t i) { return farFrom(out.flow.v[i], m.v[i], 0.5); };
         const bool grain = fast && o.grainPrior;
-        auto off = [&](size_t i) { return std::hypot(out.flow.v[i].x - cam.v[i].x, out.flow.v[i].y - cam.v[i].y) > cpu::kGrainJump; };
+        auto off = [&](size_t i) { return farFrom(out.flow.v[i], cam.v[i], cpu::kGrainJump); };
         bool any = !fast;                                  // no tile away from the camera motion: nothing to decide
         for (size_t i = 0; i < m.v.size() && !any; ++i) any = far(i) || (grain && off(i));
-        if (any) decide(out, m, far, off, grain);
-        if (!fold.empty()) refold(out, m);
-    }
-    template <class Far, class Off> void decide(cpu::FrameFlow& out, const cpu::Grid<cpu::V2>& m, const Far& far, const Off& off, bool grain) {
+        if (!any) return false;
         begin();
         if (fast) {
             if (!iblur[1]) iblur[1] = g.img(L[1].w, L[1].h, VK_FORMAT_R16_UNORM, "fa blur");
@@ -403,7 +459,12 @@ private:
             blur(*L[0].mov, *blurMov);
             til("residual", "al_residual", {blurRef.get(), blurMov.get(), v[0].get(), v[1].get(), res.get(), L[0].u[1].get(), L[0].u[0].get()}, push(0));
         }
-        submit();
+        return true;
+    }
+    void decideEnd(cpu::FrameFlow& out, const cpu::Grid<cpu::V2>& m) {
+        auto far = [&](size_t i) { return farFrom(out.flow.v[i], m.v[i], 0.5); };
+        const bool grain = fast && o.grainPrior;
+        auto off = [&](size_t i) { return farFrom(out.flow.v[i], cam.v[i], cpu::kGrainJump); };
         Clock c(cpuMs);
         std::vector<float> r = get(*res), rs = grain ? get(*resGrain) : std::vector<float>();
         for (size_t i = 0; i < m.v.size(); ++i)
@@ -429,7 +490,7 @@ private:
     Gpu& g;
     cpu::AlignOptions o;
     bool fast;   // fa_* shaders on 16-bit textures (ledger D51)
-    Sequence seq;
+    std::unique_ptr<Sequence> seq;
     Level L[cpu::kLevels];
     Buf tmp, grad, v[2], res, blurRef, blurMov;
     Tex igrad, igrey, iblur[3];  // D45 on level 1: blurred reference, blurred moving frame (only once a tile needs it), between the axes
@@ -518,14 +579,17 @@ private:
         if (!foldA) foldA = g.buf(2 * n, "al fold"), foldB = g.buf(2 * n, "al fold");
         foldA->upload(a.data(), a.size() * 4);
     }
-    void refold(cpu::FrameFlow& out, const cpu::Grid<cpu::V2>& m) {   // the camera / local motion corrected on the full-size image against the tile's own vector
+    cpu::Grid<cpu::V2> fixed;                                  // the corrected motion of the frame in work
+    std::vector<uint8_t> ask;                                  // its tiles to decide
+    bool foldStart(const cpu::FrameFlow& out, const cpu::Grid<cpu::V2>& m) {   // the camera / local motion corrected on the full-size image against the tile's own vector
+        if (fold.empty()) return false;
         const size_t n = m.v.size();
         std::vector<int32_t> on(2 * n, 0);
-        std::vector<uint8_t> ask(n, 0);
+        ask.assign(n, 0);
         bool any = false;
         for (size_t i = 0; i < n; ++i)                          // a vector close to that motion already is settled
             if (fold[i] && std::hypot(out.flow.v[i].x - m.v[i].x, out.flow.v[i].y - m.v[i].y) > foldFar()) ask[i] = 1, on[2 * i] = 1, any = true;
-        if (!any) return;
+        if (!any) return false;
         foldB->upload(on.data(), on.size() * 4);
         cpu::Grid<cpu::V2> h = m;
         for (auto& x : h.v) x = {0.5 * x.x, 0.5 * x.y};
@@ -534,17 +598,23 @@ private:
         AlignPush p = push(0);
         p.mode = 3, p.f = 4, p.r = 1;
         lis(0, "fold", small() ? "fa_last" : "fa_last_s", {tx(L[0].iref), tx(L[0].imov), foldB.get(), v[1].get(), foldA.get()}, p, [&](size_t i) { return ask[i] != 0; });
-        submit();
-        cpu::Grid<cpu::V2> c = vecs(*v[1]);
+        return true;
+    }
+    void foldNext(const cpu::Grid<cpu::V2>& m) {
+        cpu::Grid<cpu::V2>& c = fixed;
+        c = vecs(*v[1]);
         for (size_t i = 0; i < c.v.size(); ++i) {
             c.v[i] = {2 * c.v[i].x, 2 * c.v[i].y};
             if (!ask[i] || !(std::hypot(c.v[i].x - m.v[i].x, c.v[i].y - m.v[i].y) <= 1.0)) c.v[i] = m.v[i];   // a correction, not a new match
         }
         put(*v[1], c);
         begin();
-        p = push(0), p.f = 1;
+        AlignPush p = push(0);
+        p.f = 1;
         lis(0, "fold", "fa_residual", {tx(L[0].iref), tx(L[0].imov), v[0].get(), v[1].get(), res.get(), foldA.get(), foldB.get()}, p, [&](size_t i) { return ask[i] != 0; });
-        submit();
+    }
+    void foldEnd(cpu::FrameFlow& out) {
+        const cpu::Grid<cpu::V2>& c = fixed;
         const std::vector<float> r = get(*res);
         int took = 0;
         for (size_t i = 0; i < c.v.size(); ++i)
@@ -561,19 +631,19 @@ private:
         p.W = L[l].w, p.H = L[l].h, p.n = L[l].n, p.NX = L[l].nx, p.NY = L[l].ny, p.zeroEdge = o.zeroEdge, p.gate = o.noiseGate;
         return p;
     }
-    void begin() { seq.begin(); }
+    void begin() { seq->begin(); }
     void submit() { start(), finishWait(); }
-    void start() { seq.end(), seq.submit(); }
+    void start() { seq->end(), seq->submit(); }
     void finishWait() {
         Clock w(sect["submit+wait"]);
-        seq.wait();
-        for (auto& [k, t] : seq.scopeTimes()) ms[k] += t;
+        seq->wait();
+        for (auto& [k, t] : seq->scopeTimes()) ms[k] += t;
     }
     void run(const char* scope, const char* sh, const std::vector<Res>& b, const AlignPush& p, int gx, int gy, bool barrier) {
-        seq.beginScope(scope);
-        seq.dispatch(g.pipe(sh, b, sizeof(AlignPush)), b, &p, (uint32_t)gx, (uint32_t)gy);
-        seq.endScope();
-        if (barrier) seq.barrier();
+        seq->beginScope(scope);
+        seq->dispatch(g.pipe(sh, b, sizeof(AlignPush)), b, &p, (uint32_t)gx, (uint32_t)gy);
+        seq->endScope();
+        if (barrier) seq->barrier();
     }
     void pix(const char* scope, const char* sh, const std::vector<Res>& b, const AlignPush& p) { run(scope, sh, b, p, (p.W + 7) / 8, (p.H + 7) / 8, true); }
     // The tiles of a list only: shader sh + "_l" with the list as its last binding. Same results, the other tiles would return at once.
@@ -585,9 +655,17 @@ private:
         if (!listB[slot]) listB[slot] = g.buf(tilesOf(), "al tile list");
         listB[slot]->upload(t.data(), t.size() * 4);
         b.push_back(listB[slot].get()), p.PNX = (int)t.size();
-        run(scope, (sh + "_l").c_str(), b, p, std::min(p.PNX, 8192), (p.PNX + 8191) / 8192, true);
+        const bool w = wide(sh);
+        run(scope, (sh + (w ? "_w_l" : "_l")).c_str(), b, p, w ? (std::min(p.PNX, 8192) + 3) / 4 : std::min(p.PNX, 8192), (p.PNX + 8191) / 8192, true);
     }
-    void til(const char* scope, const char* sh, const std::vector<Res>& b, const AlignPush& p, bool barrier = true) { run(scope, sh, b, p, p.NX, p.NY, barrier); }
+    // Shaders with 16 threads per tile that have a version with four tiles per group
+    bool wide(const std::string& sh) const {
+        return g.ctx.caps().wide16 && (sh == "fa_match8" || sh == "fa_match16r1" || sh == "fa_ica8" || sh == "fa_residual8" || sh == "fa_last");
+    }
+    void til(const char* scope, const char* sh, const std::vector<Res>& b, const AlignPush& p, bool barrier = true) {
+        if (wide(sh)) run(scope, (std::string(sh) + "_w").c_str(), b, p, (p.NX + 3) / 4, p.NY, barrier);
+        else run(scope, sh, b, p, p.NX, p.NY, barrier);
+    }
 
     void down(Buf Level::*i, int l, AlignPush p, int f) {
         pix("pyramid", "al_down", {(L[l - 1].*i).get(), tmp.get()}, p);

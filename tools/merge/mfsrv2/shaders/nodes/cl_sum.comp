@@ -6,29 +6,45 @@
 layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
 
 #define CL_CUBIC
-layout(binding = 0) uniform sampler2D movQ;                       // linear
+#define CL_LAYER
+layout(binding = 0) uniform sampler2DArray movQ;                  // linear; one layer per frame of the batch, like err, v and blkT
 #include "cl.glsl"
 layout(binding = 1) uniform sampler2D cq;
-layout(binding = 2) uniform sampler2D err;
-layout(binding = 3) uniform sampler2D v;
-layout(binding = 4) uniform sampler2DArray blkT;                  // block motion (x, y, span, w), one layer per frame of the batch
+layout(binding = 2) uniform sampler2DArray err;
+layout(binding = 3) uniform sampler2DArray v;
+layout(binding = 4) uniform sampler2DArray blkT;                  // block motion (x, y, span, w)
 layout(binding = 5, rgba16f) uniform image2D sumD;
 layout(binding = 6, rgba16f) uniform image2D sumE;
 layout(binding = 7, r32f) uniform image2D sumW;
-#include "cl_vec.glsl"
+#extension GL_EXT_control_flow_attributes : require
+int k;                                                            // layer
+vec2 blkAt(ivec2 h) {
+    ivec2 n = ivec2(pc.W, pc.H) >> 2, b = clamp(h + ivec2(0, pc.sy >> 2), ivec2(0), n - 1);
+    return texelFetch(blkT, ivec3(b, k), 0).xy * 0.5;
+}
+vec2 vecAt(ivec2 h) { return texelFetch(v, ivec3(clamp(h, ivec2(0), HN() - 1), k), 0).xy; }
 #include "cl_up.glsl"
+// Two frames per dispatch (T = how many): the sums are read and written once for both. The second one's region and gain come in NX, NY, kDetail.
 void main() {
     ivec2 q = ivec2(gl_GlobalInvocationID.xy);
     if (q.x >= QN().x || q.y >= QH()) return;
-    vec2 c = vec2(0);
-    float ws = 0.0;
-    for (int i = -3; i <= 3; ++i) { float w = exp(-0.5 * float(i * i) / (CL_COST_SIG * CL_COST_SIG)); c += w * texelFetch(err, ivec2(q.x, clamp(q.y + i, 0, QH() - 1)), 0).xy, ws += w; }
-    c /= ws;
-    vec2 v0 = blkAt(q >> 1), v1 = vecUp(q), u = c.y < c.x ? v1 : v0, x = vec2(q + ivec2(0, pc.sy >> 1)) + u, hi = vec2(QN() - 1);
-    float m = min(c.x, c.y), w = exp(-CL_STRICT * max(m - 1.0, 0.0));
-    if (x.x <= 0.0 || x.y <= 0.0 || x.x >= hi.x || x.y >= hi.y) w = 0.0;
-    vec4 d = w > 1e-4 ? w * (movAt(x) - norm(texelFetch(cq, q, 0))) : vec4(0), e = vec4(log(1.0 + c.x), log(1.0 + m), 2.0 * length(u - v0), w);
-    float w2 = w * w;
-    if (pc.first == 0) d += imageLoad(sumD, q), e += imageLoad(sumE, q), w2 += imageLoad(sumW, q).x;    // first = 1: first moving frame
-    imageStore(sumD, q, d), imageStore(sumE, q, e), imageStore(sumW, q, vec4(w2));
+    vec4 D = vec4(0), E = vec4(0);
+    float W2 = 0.0;
+    vec4 c0 = norm(texelFetch(cq, q, 0));
+    vec2 hi = vec2(QN() - 1);
+    [[dont_unroll]] for (k = 0; k < pc.T; ++k) {
+        if (k == 1) fRy = pc.NX, fRh = pc.NY, fGain = pc.kDetail;
+        vec2 c = vec2(0);
+        float ws = 0.0;
+        for (int i = -3; i <= 3; ++i) { float w = exp(-0.5 * float(i * i) / (CL_COST_SIG * CL_COST_SIG)); c += w * texelFetch(err, ivec3(q.x, clamp(q.y + i, 0, QH() - 1), k), 0).xy, ws += w; }
+        c /= ws;
+        vec2 v0 = blkAt(q >> 1), v1 = vecUp(q), u = c.y < c.x ? v1 : v0, x = vec2(q + ivec2(0, pc.sy >> 1)) + u;
+        float m = min(c.x, c.y), w = exp(-CL_STRICT * max(m - 1.0, 0.0));
+        if (x.x <= 0.0 || x.y <= 0.0 || x.x >= hi.x || x.y >= hi.y) w = 0.0;
+        if (w > 1e-4) D += w * (movAt(x, float(k)) - c0);
+        E += vec4(log(1.0 + c.x), log(1.0 + m), 2.0 * length(u - v0), w);
+        W2 += w * w;
+    }
+    if (pc.first == 0) D += imageLoad(sumD, q), E += imageLoad(sumE, q), W2 += imageLoad(sumW, q).x;    // first = 1: first batch
+    imageStore(sumD, q, D), imageStore(sumE, q, E), imageStore(sumW, q, vec4(W2));
 }

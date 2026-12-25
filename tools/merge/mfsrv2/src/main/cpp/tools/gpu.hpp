@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Context, pipelines by shader name (workgroup size 8 x 8 where the shader leaves it open) and FP32 buffers.
 #pragma once
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include "../framework/compute.hpp"
 #include "../mfsrv2_params.hpp"
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -70,7 +72,55 @@ struct Gpu {
         return v;
     }
     std::unique_ptr<Image> img(int w, int h, VkFormat f, const char* n, int layers = 1) { return std::make_unique<Image>(ctx, (uint32_t)w, (uint32_t)h, f, n, (uint32_t)layers); }
+    // Memory for the stages to come, fetched beside the first one (MemoryPool::reserve).
+    void ahead(uint64_t bytes) {
+        VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ii.imageType = VK_IMAGE_TYPE_2D, ii.format = VK_FORMAT_R16_UNORM, ii.extent = {64, 64, 1}, ii.mipLevels = ii.arrayLayers = 1;
+        ii.samples = VK_SAMPLE_COUNT_1_BIT, ii.tiling = VK_IMAGE_TILING_OPTIMAL, ii.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        VkImage t;
+        if (vkCreateImage(ctx.device(), &ii, nullptr, &t) != VK_SUCCESS) return;
+        VkMemoryRequirements mr;
+        vkGetImageMemoryRequirements(ctx.device(), t, &mr), vkDestroyImage(ctx.device(), t, nullptr);
+        const uint32_t type = ctx.findMemoryType(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);   // as Image asks
+        const uint64_t chunk = 128ull << 20;
+        ctx.memory().reserve(type, chunk, (int)(bytes / chunk), ctx.hostVisible(type));
+    }
     std::unique_ptr<Buffer> buf(size_t floats, const char* n, bool cpuReads = false) { return std::make_unique<Buffer>(ctx, floats * 4, n, cpuReads); }
+};
+
+// Strips of a stage, two on the way: the CPU fills and empties the buffers of one (index 0 or 1) while the GPU works on the other. Images are
+// shared, the GPU takes the strips in order. Declare it after the buffers: an error waits for the GPU before they go.
+class StripPair {
+public:
+    explicit StripPair(Gpu& g) : g_(g), q_{Sequence(g.ctx), Sequence(g.ctx)} {}
+    ~StripPair() { if ((busy_[0] || busy_[1]) && !g_.ctx.dead) vkDeviceWaitIdle(g_.ctx.device()); }
+    double ms = 0;                                   // GPU busy, wall
+    std::function<void(const std::string&, double)> pass;   // time of each pass
+    int slot() const { return n_ & 1; }              // buffers of the strip being prepared
+    Sequence& begin() { Sequence& q = q_[slot()]; q.begin(), q.barrier(); return q; }
+    // Sends the strip prepared in slot(); `after` runs when it is done. Then the strip before it is finished, which frees the next slot.
+    void submit(std::function<void()> after) {
+        const int s = slot();
+        q_[s].end(), q_[s].submit(), busy_[s] = true, sent_[s] = Clock::now(), after_[s] = std::move(after);
+        ++n_, finish(n_ & 1);
+    }
+    void finish() { finish(n_ & 1), finish((n_ + 1) & 1); }
+private:
+    using Clock = std::chrono::steady_clock;
+    void finish(int s) {
+        if (!busy_[s]) return;
+        q_[s].wait(), busy_[s] = false;
+        const auto t = Clock::now();
+        ms += std::chrono::duration<double, std::milli>(t - std::max(sent_[s], last_)).count(), last_ = t;
+        if (pass) for (auto& [k, v] : q_[s].scopeTimes()) pass(k, v);
+        after_[s]();
+    }
+    Gpu& g_;
+    Sequence q_[2];
+    std::function<void()> after_[2];
+    Clock::time_point sent_[2], last_{};
+    bool busy_[2] = {};
+    int n_ = 0;
 };
 
 }  // namespace mfsrv2

@@ -60,22 +60,27 @@ public:
         for (auto& t : A) t = g.img(QW, QR, f16, "sl amplitudes");
         for (auto& l : X) for (auto& t : l) t = g.img(QW, QR, f16, "sl layer");
         const size_t N = (size_t)R * W;
-        auto io = g.buf(N * 3 * S * S, "sl merged", true), cb = g.buf(N * 3, "sl clean"), rw = g.buf(N / 2, "sl raw"), rc = g.buf(N, "sl Rc"), ev = g.buf(N / 2, "sl evidence"), o1 = two ? g.buf(N * 3, "sl merged at raw pitch") : nullptr, cl = two ? g.buf(N * 3, "sl clean limited rows") : nullptr;
-        std::vector<uint16_t> keep((size_t)kHalo * W * 3 * S * S), next;           // rows above the strip as the merge left them
+        std::unique_ptr<Buffer> ios[2], cbs[2], rws[2], rcs[2], evs[2];             // what the CPU fills and reads, per strip on the way
+        for (int i = 0; i < (H > kStrip ? 2 : 1); ++i)
+            ios[i] = g.buf(N * 3 * S * S, "sl merged", true), cbs[i] = g.buf(N * 3, "sl clean"), rws[i] = g.buf(N / 2, "sl raw"), rcs[i] = g.buf(N, "sl Rc"), evs[i] = g.buf(N / 2, "sl evidence");
+        auto o1 = two ? g.buf(N * 3, "sl merged at raw pitch") : nullptr, cl = two ? g.buf(N * 3, "sl clean limited rows") : nullptr;
+        StripPair pair(g);
+        pair.pass = [&](const std::string& k, double t) {
+            auto it = std::find_if(passMs.begin(), passMs.end(), [&](auto& e) { return e.first == k; });
+            if (it == passMs.end()) passMs.push_back({k, t}); else it->second += t;
+        };
         for (int c0 = 0; c0 < H; c0 += kStrip) {
             const int c1 = std::min(c0 + kStrip, H), y0 = std::max(c0 - kHalo, 0), y1 = std::min(c1 + kHalo, H);
             const size_t row = (size_t)W * 3, wide = row * S * S, top = (size_t)(c0 - y0) * wide;    // wide: floats of the merged image per raw row
             p.y0 = y0, p.rows = y1 - y0;
-            if (c1 < H) next.assign(&rgb.v[(size_t)(c1 - kHalo) * wide], &rgb.v[(size_t)(c1 - kHalo) * wide] + kHalo * wide);
-            if (top) Pixels::put(*io, keep.data(), top, 0);
-            rgb.put(*io, (size_t)c0 * wide, (size_t)(y1 - c0) * wide, top);
-            keep.swap(next), next.resize((size_t)kHalo * wide);
+            auto &io = ios[pair.slot()], &cb = cbs[pair.slot()], &rw = rws[pair.slot()], &rc = rcs[pair.slot()], &ev = evs[pair.slot()];
+            static_assert(kHalo <= 256);                                            // the rows above are still as the merge left them: the strip before
+            rgb.put(*io, (size_t)y0 * wide, (size_t)p.rows * wide);                  // is written back after this
             clean.put(*cb, (size_t)y0 * row, (size_t)p.rows * row);
             rc->upload(&Rc[(size_t)y0 * W], (size_t)p.rows * W * 4);
             rw->upload(raw + (size_t)y0 * W, (size_t)p.rows * W * 2);
             ev->upload(&evidence[(size_t)(y0 / 2) * QW * 2], (size_t)(p.rows / 2) * QW * 8);
-            Sequence q(g.ctx);
-            q.begin();
+            Sequence& q = pair.begin();
             auto st = [](auto& t) { return Res{t.get(), Res::kStore}; };
             auto nr = [](auto& t) { return Res{t.get(), Res::kNearest}; };
             auto li = [](auto& t) { return Res{t.get(), Res::kLinear}; };
@@ -115,14 +120,9 @@ public:
                 p.layer = S, go("sl_off", {io.get(), nr(Sm), st(Of)}, (W + 3) / 4, (p.rows + 3) / 4);
                 go("sl_colour", {io.get(), nr(Sm), li(Of)}, S * W, S * p.rows);
             }
-            q.end();
-            ms += q.submitAndWait();
-            for (auto& [k, t] : q.scopeTimes()) {
-                auto it = std::find_if(passMs.begin(), passMs.end(), [&, n = &k](auto& e) { return e.first == *n; });
-                if (it == passMs.end()) passMs.push_back({k, t}); else it->second += t;
-            }
-            rgb.get(*io, (size_t)c0 * wide, (size_t)(c1 - c0) * wide, top);
+            pair.submit([&rgb, &io, c0, c1, wide, top] { rgb.get(*io, (size_t)c0 * wide, (size_t)(c1 - c0) * wide, top); });
         }
+        pair.finish(), ms += pair.ms;
     }
 
 private:

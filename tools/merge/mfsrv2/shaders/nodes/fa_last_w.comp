@@ -1,0 +1,18 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// D120: last correction of the half-size finest step on the full-size image. The half-size solve leans towards its
+// whole pixels (2 raw px): whole frames were off by up to 0.14 px. pc.mode Gauss-Newton steps from the solved vector, gradients taken from
+// the reference on the fly (no gradient image). A group of 16 threads per tile, each owns pc.f of the 2 x 2 blocks in its 4 x 4 pixels.
+#extension GL_GOOGLE_include_directive : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#define WIDE
+#include "lanes.glsl"
+#include "align.glsl"
+layout(binding = 0) uniform sampler2D ref;
+layout(binding = 1) uniform sampler2D mov;
+layout(std430, binding = 2) readonly buffer D { int start[]; };
+layout(std430, binding = 3) buffer E { float flow[]; };             // half-size pixels, in and out
+layout(std430, binding = 4) readonly buffer F { int startN[]; };
+#include "fa_tex.glsl"
+#define SUM(x) SUM16(x)
+#include "fa_last.glsl"

@@ -7,7 +7,7 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(std430, binding = 0) buffer B { float rgb[]; };
 layout(binding = 1) uniform sampler2D diff;
 layout(binding = 2) uniform sampler2D low;
-layout(binding = 3, rgba32f) writeonly uniform image2D o;
+layout(binding = 3, rgba16f) writeonly uniform image2D o;
 void main() {
     ivec2 t = ivec2(gl_GlobalInvocationID.xy);
     if (outside(t)) return;

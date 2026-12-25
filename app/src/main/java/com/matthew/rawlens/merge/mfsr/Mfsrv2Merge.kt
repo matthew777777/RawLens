@@ -42,6 +42,8 @@ internal object Mfsrv2Bridge {
     /** Merges a small made-up burst so that the shaders of these settings are compiled and cached. */
     @JvmStatic external fun nativePrewarm(scale: Int, output: Int, workDir: String, weights: String, cacheDir: String, lab: Array<String>): Boolean
     @JvmStatic external fun nativeLastError(): String
+    /** The noise the last merge measured or used, for [Mfsrv2Noise.after]. */
+    @JvmStatic external fun nativeNoiseReport(): String
 }
 
 /** The MFSR merge ([MfsrMerge]). Reads the frames without closing them, so when this returns null the caller can still merge them another way. */
@@ -84,7 +86,7 @@ internal object Mfsrv2Merge {
             val frames = if (packed == null) planes.map { requireNotNull(it.buffer).duplicate().also { b -> b.rewind() } }
                 else planes.map { it.unpackPackedForMerge(packed).also(decoded::add) }
             return run(context, frames, w, h, if (packed == null) planes[0].rowStride / 2 else w,
-                ref.norm, ref.metadata, ref.frame.result, settings)
+                ref.norm, ref.metadata, ref.frame.result, settings, rememberNoise = true)
         } catch (failure: Exception) {
             Log.w(LOG_TAG, "mfsrv2: merge failed", failure)
             return null
@@ -117,7 +119,9 @@ internal object Mfsrv2Merge {
 
     private fun run(
         context: Context, burst: List<ByteBuffer>, w: Int, h: Int, stridePx: Int, norm: RawNormalization,
-        metadata: RawFrameMetadata, result: android.hardware.camera2.CaptureResult?, settings: MfsrSettings
+        metadata: RawFrameMetadata, result: android.hardware.camera2.CaptureResult?, settings: MfsrSettings,
+        /** Photos only: takes may hold frames that were packed or compressed, with another noise. */
+        rememberNoise: Boolean = false
     ): MfsrMerge.MfsrResult? {
         if (refuseForTest || !Mfsrv2Bridge.available) return null
         val cfa = settings.mfsrv2Output == Mfsrv2Output.CFA_RAW
@@ -133,16 +137,20 @@ internal object Mfsrv2Merge {
         val weights = stored(context, if (scale == 2) "select2x.bin" else "select.bin")
         val kernels = kernels(context, scale)
         val lab = Mfsrv2Tuning.switches(context)
+        val black = FloatArray(4) { norm.blackAt(it and 1, it shr 1) }
+        val noise = if (rememberNoise) Mfsrv2Noise.Entry.of(context, metadata, black, norm.whiteLevel) else null
+        val known = noise?.known()?.let { "MFSRV2_KNOWN_NOISE=$it" }
         val t0 = SystemClock.elapsedRealtime()
         val out = Mfsrv2Bridge.nativeMerge(frames.toTypedArray(), w, h, stridePx, flipX, flipY,
-            FloatArray(4) { norm.blackAt(it and 1, it shr 1) }, norm.whiteLevel, scale, settings.mfsrv2Output.code,
-            work.absolutePath, weights.absolutePath, context.codeCacheDir.absolutePath, (listOfNotNull(kernels) + lab).toTypedArray())   // the lab comes last and wins
+            black, norm.whiteLevel, scale, settings.mfsrv2Output.code,
+            work.absolutePath, weights.absolutePath, context.codeCacheDir.absolutePath, (listOfNotNull(kernels, known) + lab).toTypedArray())   // the lab comes last and wins
         if (out == null) {
             Log.w(LOG_TAG, "mfsrv2: ${Mfsrv2Bridge.nativeLastError()}")
             return null
         }
         out.order(ByteOrder.nativeOrder())
         val mergeMs = SystemClock.elapsedRealtime() - t0
+        noise?.after(Mfsrv2Bridge.nativeNoiseReport())
         Log.i(LOG_TAG, "mfsrv2 ${settings.mfsrv2Output.label} ${w * scale}x${h * scale} frames=${frames.size} merge $mergeMs ms")
         if (cfa) {
             // Same hand-over as the HDR+ merge: lens shading and highlights are the Bayer tail's work.

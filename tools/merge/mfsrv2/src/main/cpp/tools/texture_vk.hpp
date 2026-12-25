@@ -22,30 +22,33 @@ public:
     double ms = 0;
     std::map<std::string, double> passMs;
 
+    // rows(first, end): called as rows of rgb become final, beside the GPU
+    std::function<void(int, int)> rows;
+
     void run(Gpu& g, Pixels& rgb, const Pixels& before, const std::vector<float>& Rc, int OW, int OH, int s, const float a[3], const float b[3], float wbR, float wbB) {
         const TextureKeep k;
         auto rad = [&](float sg) { return (int)std::ceil(3 * sg * s); };
-        constexpr int kStrip = 256;
+        const int kStrip = s == 1 ? 512 : 256;                  // as in chroma_vk.hpp
         const int halo = (rad(TextureKeep::kFrames) + rad(TextureKeep::kBlur) + 1 + s - 1) / s * s, maxRows = kStrip + 2 * halo;
         TexturePush p{};
         p.W = OW, p.H = OH, p.s = s, p.a = a[1], p.b = b[1], p.wbR = wbR, p.wbB = wbB;
         p.colour = k.colour, p.detail = k.detail, p.rel = k.rel, p.sds = k.sds, p.checker = k.checker, p.floorShare = k.floorShare;
-        auto tex = [&](const char* n) { return g.img(OW, maxRows, VK_FORMAT_R32G32B32A32_SFLOAT, n); };
+        auto tex = [&](const char* n) { return g.img(OW, maxRows, VK_FORMAT_R16G16B16A16_SFLOAT, n); };
         auto t0 = tex("tx t0"), t1 = tex("tx t1"), t2 = tex("tx t2");
-        auto was = g.buf((size_t)maxRows * OW * 3, "tx before"), io = g.buf((size_t)maxRows * OW * 3, "tx rgb", true), rc = g.buf((size_t)(maxRows / s + 1) * (OW / s), "tx Rc");
+        std::unique_ptr<Buffer> wass[2], ios[2], rcs[2];
+        for (int i = 0; i < (OH > kStrip ? 2 : 1); ++i) wass[i] = g.buf((size_t)maxRows * OW * 3, "tx before"), ios[i] = g.buf((size_t)maxRows * OW * 3, "tx rgb", true), rcs[i] = g.buf((size_t)(maxRows / s + 1) * (OW / s), "tx Rc");
+        if (halo > kStrip) throw std::runtime_error("texture: halo taller than a strip");
+        StripPair pair(g);
+        pair.pass = [&](const std::string& k, double t) { passMs[k] += t; };
         const size_t row = (size_t)OW * 3;
-        std::vector<uint16_t> keep(halo * row), next;           // rows above the strip before this step
         for (int c0 = 0; c0 < OH; c0 += kStrip) {
             const int c1 = std::min(c0 + kStrip, OH), y0 = std::max(c0 - halo, 0), y1 = std::min(c1 + halo, OH);
             p.y0 = y0, p.rows = y1 - y0;
+            auto &was = wass[pair.slot()], &io = ios[pair.slot()], &rc = rcs[pair.slot()];
             before.put(*was, y0 * row, p.rows * row);
-            if (c1 < OH) next.assign(&rgb.v[(c1 - halo) * row], &rgb.v[(c1 - halo) * row] + halo * row);
-            if (c0 > y0) Pixels::put(*io, keep.data() + (halo - (c0 - y0)) * row, (c0 - y0) * row, 0);
-            rgb.put(*io, c0 * row, (y1 - c0) * row, (c0 - y0) * row);
-            keep.swap(next), next.resize(halo * row);
+            rgb.put(*io, y0 * row, p.rows * row);                // the rows above are still untouched: the strip before is written back after this
             rc->upload(&Rc[(size_t)(y0 / s) * (OW / s)], (size_t)((p.rows + s - 1) / s) * (OW / s) * 4);
-            Sequence q(g.ctx);
-            q.begin();
+            Sequence& q = pair.begin();
             auto go = [&](const char* sh, const std::vector<Res>& rs, int dir = 0, float sA = 0, float sB = 0) {
                 TexturePush u = p;
                 u.dir = dir, u.sigA = sA * s, u.sigB = sB * s, u.rA = rad(sA), u.rB = rad(sB);
@@ -60,11 +63,12 @@ public:
             go("tx_blury", {nr(t1), st(t0)}, 0, 0, TextureKeep::kBlur);
             go("tx_blury", {nr(t0), st(t1)}, 1, 0, TextureKeep::kBlur);
             go("tx_final", {io.get(), nr(t1)});
-            q.end();
-            ms += q.submitAndWait();
-            for (auto& t : q.scopeTimes()) passMs[t.first] += t.second;
-            rgb.get(*io, c0 * row, (c1 - c0) * row, (c0 - y0) * row);
+            pair.submit([&, this, c0, c1, y0] {
+                rgb.get(*io, c0 * row, (c1 - c0) * row, (c0 - y0) * row);
+                if (rows) rows(c0, c1);
+            });
         }
+        pair.finish(), ms += pair.ms;
     }
 };
 

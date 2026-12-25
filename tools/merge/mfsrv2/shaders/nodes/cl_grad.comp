@@ -5,8 +5,8 @@
 layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
 
 #include "cl.glsl"
-layout(binding = 0) uniform sampler2D movQ;                       // linear
-layout(binding = 1) uniform sampler2D cq;
+layout(binding = 0) uniform sampler2D movG;                       // brightness of the moving quads (greyCode), linear
+layout(binding = 1) uniform sampler2D cg;                         // of the reference
 layout(binding = 2) uniform sampler2D gx;
 layout(binding = 3) uniform sampler2D gy;
 layout(binding = 4) uniform sampler2D v;
@@ -16,13 +16,13 @@ layout(binding = 6, rg32f) writeonly uniform image2D pq;
 void main() {
     ivec2 h = ivec2(gl_GlobalInvocationID.xy);
     if (h.x >= HN().x || h.y >= HN().y) return;
-    vec2 V[9], sz = vec2(textureSize(movQ, 0));
+    vec2 V[9], sz = vec2(textureSize(movG, 0));
     for (int i = 0; i < 9; ++i) V[i] = pc.first == 0 ? blkAt(clamp(h + ivec2(i % 3, i / 3) - 1, ivec2(0), HN() - 1)) : vecAt(h + ivec2(i % 3, i / 3) - 1);
     vec4 e;
     for (int i = 0; i < 4; ++i) {
         ivec2 o = ivec2(i & 1, i >> 1), d = 2 * o - 1;
         vec2 u = mix(mix(V[4], V[4 + d.x], 0.25), mix(V[4 + 3 * d.y], V[4 + 3 * d.y + d.x], 0.25), 0.25), x = vec2(2 * h + o) + u + vec2(0, (pc.sy - pc.ry) >> 1);
-        e[i] = greyOf(textureLod(movQ, vec2(x.x + 0.5, min(x.y + 0.5, lastRow())) / sz, 0.0)) / pc.gain - greyOf(texelFetch(cq, 2 * h + o, 0));
+        e[i] = greyNorm(textureLod(movG, vec2(x.x + 0.5, min(x.y + 0.5, lastRow())) / sz, 0.0).x) / pc.gain - greyNorm(texelFetch(cg, 2 * h + o, 0).x);
     }
     imageStore(pq, h, vec4(dot(e, texelFetch(gx, h, 0)), dot(e, texelFetch(gy, h, 0)), 0, 0) * (0.25 / GS));
 }

@@ -74,6 +74,12 @@ inline void start(uint64_t maxMb = 0) {
     }).detach();
 }
 
+// Less than 256 MiB of the budget left after `bytes` more.
+inline bool tight(uint64_t bytes) {
+    const State& s = state();
+    return s.on && (procKb("/proc/self/status", "RssAnon") << 10) + s.gpu + bytes + (256ull << 20) > s.budget;
+}
+
 // Before allocating `bytes` of GPU memory (counted on top of resident memory: on unified-memory phones they are the same RAM).
 inline void allocate(uint64_t bytes, const char* name) {
     State& s = state();

@@ -41,7 +41,7 @@ __attribute__((format(printf, 1, 2))) inline void say(const char* f, ...) {
 #else
     std::fprintf(stderr, "%s\n", b), std::fflush(stdout);
     if (code == 134) std::abort();
-    std::exit(code);
+    std::_Exit(code);                                          // no destructors: after a GPU hang the driver would wait in them
 #endif
 }
 

@@ -212,6 +212,8 @@ Context::Context(const Options& opt) : opt_(opt) {
     }
     if (made != VK_SUCCESS) MFSRV2_VK(vkCreateDevice(phys_, &dci, nullptr, &dev_));
     if (opt.priority < 0 && priority_ == 0 && opt_.sliceMs <= 0) opt_.sliceMs = 4;  // no low priority here: short submissions instead
+    // Adreno's kernel driver ends a submission that runs for about 2 s, and the merge then never came back (Adreno 6xx, D146).
+    if (caps_.vendorId == 0x5143 && opt_.sliceMs <= 0 && !std::getenv("MFSRV2_NO_SLICE")) opt_.sliceMs = 250;
     vkGetDeviceQueue(dev_, qfam_, 0, &queue_);
     VkPhysicalDeviceProperties lim;
     vkGetPhysicalDeviceProperties(phys_, &lim);
@@ -238,6 +240,7 @@ Context::Context(const Options& opt) : opt_(opt) {
 }
 
 Context::~Context() {
+    if (dead) { (void)memory_.release(); return; }
     if (dev_) {
         vkDeviceWaitIdle(dev_);
         savePipelineCache();
@@ -288,6 +291,8 @@ void Context::probe() {
         caps_.subgroupSize = sg.subgroupSize;
         caps_.subgroupArith = (sg.supportedOperations & VK_SUBGROUP_FEATURE_ARITHMETIC_BIT) &&
                               (sg.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT);
+        caps_.wide16 = caps_.subgroupArith && (sg.subgroupSize >= 64 || std::getenv("MFSRV2_WIDE")) &&
+                       (sg.supportedOperations & VK_SUBGROUP_FEATURE_SHUFFLE_BIT) && !std::getenv("MFSRV2_NO_WIDE");
         if (haveDrv) { caps_.driverName = drv.driverName; caps_.driverInfo = drv.driverInfo; }
 
         VkPhysicalDeviceShaderFloat16Int8Features f16{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES};
@@ -360,7 +365,7 @@ std::string Context::describe() const {
       << VK_VERSION_PATCH(c.apiVersion) << " vendor=0x" << std::hex << c.vendorId << std::dec
       << " portability_subset=" << c.portabilitySubset << " fp16=" << c.shaderFloat16
       << " sb16=" << c.storageBuffer16 << " fp16_enabled=" << fp16Enabled_
-      << " subgroup=" << c.subgroupSize << (c.subgroupArith ? "(arith)" : "")
+      << " subgroup=" << c.subgroupSize << (c.subgroupArith ? "(arith)" : "") << (c.wide16 ? "(wide)" : "")
       << " shared=" << c.maxSharedBytes << " wg_max=" << c.maxWgInvocations
       << " ssbo_range=" << c.maxStorageBufferRange
       << " ts_period_ns=" << c.timestampPeriodNs << " ts_compute=" << c.timestampsCompute

@@ -178,27 +178,31 @@ inline NoiseFit fitBurst(const std::vector<nf::Frame>& F, double floor) {
     NoiseFit r;
     (void)floor;
     std::string why[3];
+    struct Part { std::vector<double> mu, tau; };              // one plane of one frame
+    static constexpr int kPlane[4][3] = {{0, 0, 0}, {1, 0, 1}, {1, 1, 0}, {2, 1, 1}};      // channel, oy, ox in the order of kSites
+    std::vector<Part> parts(F.size() * 4);
+    rows((int)parts.size(), [&](int i) {
+        const Frame& f = F[(size_t)i / 4];
+        const int oy = kPlane[i % 4][1], ox = kPlane[i % 4][2], h = (f.h - oy + 1) / 2, w = (f.w - ox + 1) / 2;
+        Part& o = parts[(size_t)i];
+        for (int py = 0; py < h / P; ++py)
+            for (int px = 0; px < w / P; ++px) {
+                double v[P * P], m, t;
+                bool all = true;
+                for (int j = 0; j < P; ++j)
+                    for (int i = 0; i < P; ++i) {
+                        const size_t k = (size_t)(2 * (py * P + j) + oy) * f.w + 2 * (px * P + i) + ox;
+                        all &= f.ok[k] != 0, v[j * P + i] = f.at(k, 2 * oy + ox);
+                    }
+                if (!all) continue;
+                patchStats(v, m, t);
+                o.mu.push_back(m), o.tau.push_back(t);
+            }
+    });
     rows(3, [&](int c) {
         std::vector<double> mu, tau;
-        for (const Frame& f : F)
-            for (auto s : kSites[c]) {
-                const int oy = s.first, ox = s.second;
-                if (oy < 0) continue;
-                const int h = (f.h - oy + 1) / 2, w = (f.w - ox + 1) / 2;
-                for (int py = 0; py < h / P; ++py)
-                    for (int px = 0; px < w / P; ++px) {
-                        double v[P * P], m, t;
-                        bool all = true;
-                        for (int j = 0; j < P; ++j)
-                            for (int i = 0; i < P; ++i) {
-                                const size_t k = (size_t)(2 * (py * P + j) + oy) * f.w + 2 * (px * P + i) + ox;
-                                all &= f.ok[k] != 0, v[j * P + i] = f.at(k, 2 * oy + ox);
-                            }
-                        if (!all) continue;
-                        patchStats(v, m, t);
-                        mu.push_back(m), tau.push_back(t);
-                    }
-            }
+        for (size_t i = 0; i < parts.size(); ++i)
+            if (kPlane[i % 4][0] == c) mu.insert(mu.end(), parts[i].mu.begin(), parts[i].mu.end()), tau.insert(tau.end(), parts[i].tau.begin(), parts[i].tau.end());
         const int nb = std::clamp((int)(mu.size() / (kMinPatches + 1)), 2, kBins);
         std::vector<double> xs, ys, ses;
         const int used = bins(mu, tau, nb, kSpatial, xs, ys, ses);
@@ -232,16 +236,21 @@ inline NoiseFit fitTemporal(const std::vector<nf::Frame>& F, const std::vector<G
     NoiseFit r;
     r.source = "burst-fit (temporal)";
     std::string err[3];
-    auto channel = [&](int c) {
-        std::vector<double> mu, tau;
-        for (auto s : kSites[c]) {
-            const int oy = s.first, ox = s.second;
-            if (oy < 0) continue;
-            const int h = (F[0].h - oy + 1) / 2, w = (F[0].w - ox + 1) / 2, gy = h / P, gx = w / P;
-            auto at = [&](const Frame& f, int y, int x) { return (size_t)(2 * y + oy) * f.w + 2 * x + ox; };
-            for (size_t base = 0, fb = 0; base < F.size(); base += frames, fb += frames - 1)
-            for (size_t i = 0; i < frames; ++i)
-                for (size_t j = i + 1; j < frames; ++j) {
+    struct Part { int c, oy, ox; size_t base, fb, i, j; std::vector<double> mu, tau; };      // one plane of one pair of frames, in the order of the sums
+    std::vector<Part> parts;
+    for (int c = 0; c < 3; ++c)
+        for (auto s : kSites[c])
+            if (s.first >= 0)
+                for (size_t base = 0, fb = 0; base < F.size(); base += frames, fb += frames - 1)
+                    for (size_t i = 0; i < frames; ++i)
+                        for (size_t j = i + 1; j < frames; ++j) parts.push_back({c, s.first, s.second, base, fb, i, j, {}, {}});
+    rows((int)parts.size(), [&](int part) {
+                    Part& o = parts[(size_t)part];
+                    std::vector<double>&mu = o.mu, &tau = o.tau;
+                    const int oy = o.oy, ox = o.ox;
+                    const size_t base = o.base, fb = o.fb, i = o.i, j = o.j;
+                    const int h = (F[0].h - oy + 1) / 2, w = (F[0].w - ox + 1) / 2, gy = h / P, gx = w / P;
+                    auto at = [&](const Frame& f, int y, int x) { return (size_t)(2 * y + oy) * f.w + 2 * x + ox; };
                     std::vector<double> A, B, ma, mb;
                     for (int py = 0; py < gy; ++py)
                         for (int px = 0; px < gx; ++px) {
@@ -264,7 +273,7 @@ inline NoiseFit fitTemporal(const std::vector<nf::Frame>& F, const std::vector<G
                             if (!ok) continue;
                             A.insert(A.end(), a, a + P * P), B.insert(B.end(), b, b + P * P), ma.push_back(npSum(a, P * P) / (P * P)), mb.push_back(npSum(b, P * P) / (P * P));
                         }
-                    if (ma.empty()) continue;
+                    if (ma.empty()) return;
                     std::vector<double> q;  // exposure difference of the pair: median patch-mean ratio
                     for (size_t k = 0; k < ma.size(); ++k) if (mb[k] > 0) q.push_back(ma[k] / mb[k]);
                     const double g = q.size() >= 8 ? median(q) : 1.0;
@@ -275,8 +284,11 @@ inline NoiseFit fitTemporal(const std::vector<nf::Frame>& F, const std::vector<G
                         for (int e = 0; e < P * P; ++e) e2[e] = (d[e] - m) * (d[e] - m);
                         tau.push_back(npSum(e2, P * P) * (2.0 / (1.0 + g * g))), mu.push_back(0.5 * (ma[k] + g * mb[k]));
                     }
-                }
-        }
+    });
+    auto channel = [&](int c) {
+        std::vector<double> mu, tau;
+        for (const Part& o : parts)
+            if (o.c == c) mu.insert(mu.end(), o.mu.begin(), o.mu.end()), tau.insert(tau.end(), o.tau.begin(), o.tau.end());
         if ((int)mu.size() < 2 * kMinPatches) throw std::runtime_error("too few integer-shift patch pairs");
         const int nb = std::clamp((int)(mu.size() / (4 * kMinPatches)), 2, kBins);
         std::vector<double> xs, ys, ses;
@@ -338,29 +350,37 @@ inline std::vector<Grid<V2>> cpuFlow(const std::vector<nf::Frame>& F, const Alig
     for (size_t k = 1; k < F.size(); ++k) flow.push_back(alignFrame(ref, greyFir(F[k].image()), o).ica);
     return flow;
 }
-// areas > 1: F holds that many equally sized areas of the scene (all frames of the first, then of the second, ...), pooled (D53)
-inline NoiseFit estimateNoise(std::vector<nf::Frame> F, double floor, size_t maxFrames = 6, NoiseTrace* trace = nullptr, FlowFn flowFn = cpuFlow,
-                              size_t areas = 1) {
-    if (areas == 1 && F.size() > maxFrames) F.resize(maxFrames);
-    const size_t frames = F.size() / areas;
-    auto now = [] { return std::chrono::steady_clock::now(); };
-    auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
-    auto t0 = now();
-    NoiseFit first = fitBurst(F, floor);
-    auto t1 = now();
-    if (frames < 2) return first;
+inline AlignOptions noiseAlign() {                             // how the noise fit aligns
     AlignOptions o;
     o.T = 32, o.zeroEdge = false, o.dual = true, o.exposure = true, o.noiseGate = o.cameraPrior = o.consensus = false;
-    std::vector<Grid<V2>> flow = flowFn(F, o);
-    auto t2 = now();
-    if (trace) trace->first = first, trace->flow = flow, trace->msSpatial = ms(t0, t1), trace->msAlign = ms(t1, t2);
+    return o;
+}
+inline double noiseLevel(const std::vector<nf::Frame>& F, size_t areas) {     // the brightness the two stages are compared at
+    const size_t frames = F.size() / areas;
     double mu = 0;
     for (size_t a = 0; a < areas; ++a) mu += median(F[a * frames].image().v) / (double)areas;
-    auto level = [&](const NoiseFit& m) {
-        double s = 0;
-        for (int c = 0; c < 3; ++c) s += std::max(m.a[c] * mu + m.b[c], floor);
-        return s / 3;
-    };
+    return mu;
+}
+inline double noiseAt(const NoiseFit& m, double mu, double floor) {
+    double s = 0;
+    for (int c = 0; c < 3; ++c) s += std::max(m.a[c] * mu + m.b[c], floor);
+    return s / 3;
+}
+// The noise this camera had at this ISO in earlier bursts (the caller keeps it: means of their fits), used without fitting again when the flat
+// patches of the burst's single frames agree. Those alone read a little high or low, by an amount that repeats: ratio = mean log(patches / fit)
+// of the earlier bursts at the brightness of the scene, spread = its standard deviation.
+struct Known {
+    NoiseFit m;
+    double ratio = 0, spread = 0;
+    bool on = false;
+    bool agrees(const NoiseFit& first, double mu, double floor) const {
+        const double r = std::log(noiseAt(first, mu, floor) / noiseAt(m, mu, floor));
+        return on && std::isfinite(r) && std::fabs(r - ratio) <= 3 * spread;
+    }
+};
+inline NoiseFit chooseNoise(const std::vector<nf::Frame>& F, double floor, size_t areas, const NoiseFit& first, const std::vector<Grid<V2>>& flow, double mu) {   // stage 2
+    const size_t frames = F.size() / areas;
+    auto level = [&](const NoiseFit& m) { return noiseAt(m, mu, floor); };
     const double tols[4] = {1.0 / 16, 1.0 / 8, 1.0 / 4, 1.0 / 2};
     for (double tol : tols) {
         NoiseFit second;
@@ -369,13 +389,28 @@ inline NoiseFit estimateNoise(std::vector<nf::Frame> F, double floor, size_t max
         } catch (const std::runtime_error&) {
             continue;
         }
-        if (trace) trace->msTemporal = ms(t2, now());
         char buf[64];
         std::snprintf(buf, sizeof buf, "burst-fit (temporal, pairs within %g px)", tol);
         second.source = buf;
         return tol == tols[0] || level(second) < level(first) ? second : first;
     }
     return first;
+}
+// areas > 1: F holds that many equally sized areas of the scene (all frames of the first, then of the second, ...), pooled (D53)
+inline NoiseFit estimateNoise(std::vector<nf::Frame> F, double floor, size_t maxFrames = 6, NoiseTrace* trace = nullptr, FlowFn flowFn = cpuFlow,
+                              size_t areas = 1) {
+    if (areas == 1 && F.size() > maxFrames) F.resize(maxFrames);
+    auto now = [] { return std::chrono::steady_clock::now(); };
+    auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+    auto t0 = now();
+    NoiseFit first = fitBurst(F, floor);
+    auto t1 = now();
+    if (F.size() / areas < 2) return first;
+    std::vector<Grid<V2>> flow = flowFn(F, noiseAlign());
+    auto t2 = now();
+    NoiseFit r = chooseNoise(F, floor, areas, first, flow, noiseLevel(F, areas));
+    if (trace) trace->first = first, trace->flow = std::move(flow), trace->msSpatial = ms(t0, t1), trace->msAlign = ms(t1, t2), trace->msTemporal = ms(t2, now());
+    return r;
 }
 
 // D90 (MFSRv2-choice): the learned per-device prior, burst-checked (noise.resolve / noise.from_green twins). The caller (the app)

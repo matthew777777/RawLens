@@ -618,3 +618,83 @@ Now also the mean square difference beyond the noise, in units of the gradient; 
 Without the sum along the line random dots of a night burst passed as lines (dark specks); a stricter 5 px window reopened the gaps.
 Fine hair contrast .903 -> .909, finest .779 -> .788. All 27 real bursts: largest tile change 2.1/255. Truth scenes 1x and 2x within .002 dB.
 Not changed: the full-size path (`fm_edgev`) and the Python reference, so the two differ from the default here.
+
+## D139 Less memory traffic in the strip merge (2026-12-24)
+
+Streamline on a Mali-G615 (16 frames of 12.5 MP): the strip merge waits for memory, not for arithmetic; the tracker's search is bound by number conversions.
+- Clean mosaic: brightness comes from a one-channel 16-bit plane written by `fm_front_g` / `cl_ref`, not from the four-channel quads. Clean motion .67 -> .44 s, misfit .20 -> .12 s.
+- `cl_sum` adds the two frames of a batch in one dispatch: .30 -> .22 s. `fm_movmean` = `fm_mean` + `fm_movstats` in one pass: .37 -> .27 s.
+- D111 texture images FP16 instead of FP32: .35 -> .26 s.
+- Two regions instead of four at 1x: about .5 s less, GPU peak 686 -> 817 MiB, whole process 1355 -> 1487 MiB. Four where two do not fit (`roomy()`); `MFSRV2_REGIONS` sets it. 2x keeps four.
+- `tr_search16` works in floats: same vectors, about .03 s.
+- Colour steps: `dl_gaussx` and `dl_edge` write two values and one value per pixel instead of four (byte-identical). Strips of 512 rows instead of 256 at 1x in the colour and texture steps; at 2x that would raise the GPU peak from 818 to 997 MiB for about 2 %, so 256 stays.
+Whole merge on the phone, turns with the old build: 1x 14.8 -> 13.3 s, 2x 21.7 -> about 20.5 s. Picture on the phone against the old build: 1x 86.9 dB, largest change 3.5/255 on a few pixels; 2x 87.7 dB, largest 1.0/255.
+22 gate-set bursts (centre crops, 8 frames, 1x and 2x, desktop): at least 64 dB in display values; the lowest are night bursts, where the change is about a tenth of the noise.
+Adreno offline compiler (A650, A750, A840): no failure, no scratch; not timed on an Adreno phone.
+Tried, no gain in the whole merge: image passes drawn as fragment shaders into compressed (AFBC) targets, about 95 dB from the compute form.
+
+## D140 Alignment as overlapping jobs, KernelNet beside it, memory kept (2026-12-24)
+
+Byte-identical picture (22 gate-set bursts as centre crops at 1x and 2x on the desktop; one full 16-frame burst at 1x and 2x on a G615). Replaces the overlap of D134.
+- `VkAligner::frames`: every moving frame is a job (`Job`) with its own buffers and command buffer; one loop sends each job's next submission, so the GPU does not wait for the CPU between them. Before, up to five submissions per frame each ended in a wait. Four jobs at once; five were no faster.
+- `KernelNet::start / step / finish`: it needs the reference and the noise alone, so its strips are submitted beside the alignment.
+- `MemoryPool` keeps empty chunks while a new one stays within the peak so far. New memory per merge 1729 -> 1083 MiB (1x). With little memory left it frees as before (`memguard::tight`).
+Whole merge, turns with D139: 1x 14.0 -> 12.9 s on a warm, charging phone (three rounds), 2x 21.4 -> 20.8 s (two rounds). GPU peak 1x 817 -> 854 MiB, 2x 818 -> 813 MiB.
+The alignment itself is not shorter (about 3 s with KernelNet in it): it is bound by the GPU now. Allocating beside a busy GPU took twice as long as before it.
+
+## D141 Selector, colour and texture: two strips on the way (2026-12-24)
+
+Byte-identical picture (22 gate-set bursts as centre crops at 1x and 2x on the desktop; one full 16-frame burst at 1x on a G615).
+- `StripPair` (gpu.hpp): the CPU fills and empties the buffers of one strip while the GPU works on the other; the images are shared.
+- The colour step writes to other memory (the clean candidate's, at 1x) instead of copying the picture first. In the app the texture step hands finished rows over as it goes; not timed.
+G615, 1x, three turns with D140: these stages 2.07 -> 1.94 s, whole merge 12.2 s both times (no gain proven). GPU peak unchanged at 854 MiB. 2x not timed.
+The GPU does not wait inside these stages any more; about 0.15 s of set-up is left.
+
+## D142 The GPU waits less for the CPU (2026-12-25)
+
+Byte-identical picture (22 gate-set bursts as centre crops at 1x and 2x on the desktop; one full 16-frame burst at 1x on a G615). On the desktop about one full-size run in five differs from the others by up to .3/255, with the build before this one too; the phone repeats exactly.
+- New images change their layout together with the next submission (`Context::newImages`). Each used to be a submission of its own that waited for the whole queue.
+- `Gpu::ahead` / `MemoryPool::reserve`: a thread fetches memory for the alignment and the tracker while the noise is fitted (the kernel clears the pages, about 1 ms per MiB). It stops at that total, whoever fetched it, and when memory is tight.
+- Noise fit: the flat patches of single frames are measured on the CPU while the GPU aligns the frames; frame pairs in four threads; the aligner of the merge is made during the last part.
+- `consensus`: eight neighbours at a time, 198 -> 150 ms per frame, same bits. The last three strips of the KernelNet run while the last frames are smoothed.
+- The motion goes to the merge in memory, not through files; `--no-dump` runs write no bm_flow, ica_flow, flow, gain, noise_first and noise_flow.
+G615, 1x: 12.3 -> 11.0 s. GPU peak 854 -> 812 MiB.
+
+## D143 Selector network in FP16, fine motion four candidates at a time (2026-12-25)
+
+- `sl_body`, `sl_net`, `s2_net` (gen_sl.py): mediump weights, activations and sums, as `pk_conv` has. `sl_body` .44 -> .23 s at 1x.
+- `fm_fine3` tests four candidate vectors per pass over the shared block sums instead of one: .52 -> .48 s.
+Desktop, 22 bursts at 1x and 2x: 41 of 44 byte-identical, the others at least 96 dB (`fm_fine3` rounding or the desktop's own spread).
+Phone against the old build: 1x 95.3 dB, largest change .16/255; dusk burst (ISO 4653) 94.7 dB, largest 1.4/255; 2x 94.9 dB, largest .21/255.
+The desktop driver ignores mediump, so the 22 bursts do not test FP16; the three phone bursts do.
+Adreno offline compiler (A650, A750, A840): no failure, no scratch. `sl_body` full-precision registers 5 -> 1, `fm_fine3` 13-16 -> 18-19. Test Lab, 16 frames, D142-D143 build: S26 1x 3.55-3.60 s, 2x 5.3-5.4 s; S25 Ultra 1x 3.6-4.1 s, 2x 5.5 s; picture 75.3 dB from the G615, .0015 % of the values more than 1/255 away (largest 72/255, single pixels). `MFSRV2_QCOM=1` again no faster.
+Tried without gain (G615): no unrolling in `fm_robust2` and `cl_sum`, FP16 images for the tracker's search. The other passes wait for memory or textures, not for arithmetic.
+
+## D144 Noise known from earlier bursts (2026-12-25)
+
+`MFSRV2_KNOWN_NOISE=a_r,a_g,a_b,b_r,b_g,b_b,ratio,spread` replaces the noise fit when the burst agrees with it (`cpu::Known`). The caller keeps the values; in RawLens `Mfsrv2Noise` holds the merge's own fits per camera mode and ISO (never metadata).
+- Check: noise of the flat patches of two frames in the four bands, at the median brightness, against the known noise. `ratio` is the mean log of that quotient over the kept fits, `spread` its standard deviation; beyond 3 x `spread` the burst is fitted as before. 21 bursts of 9 phones: standard deviation .065, so noise wrong by more than about 20 % is refused.
+- RawLens uses it from three fits within a sixth of a stop, keeps the newest twelve, and fits every tenth photo again. Photos only, not takes.
+- Why the mean of several fits: one burst separates a and b poorly (eight ISO 50 bursts of one phone: a 1.07-1.45e-5, b 2.6-6.8e-7 for green), their sum at mid brightness repeats within about 5 %.
+Eight ISO 50 bursts, each merged with the mean of the other seven against its own fit: 67-76 dB, at most .1 % of the values change by more than 1/255.
+G615, 1x: about .3-.4 s less. D142-D144 together, turns with D141: 1x 12.0-12.2 -> 10.1-10.45 s, 2x 18.7 -> 17.3-17.9 s; GPU peak 1x 854 -> 812 MiB, 2x 842 -> 819-850 MiB. A refused noise costs about .25 s. Tested on the phone: values of another camera (12 x too high) were refused.
+
+## D145 Four tiles per group on wide GPUs (2026-12-25)
+
+`tr_search16`, `fa_match8`, `fa_match16r1`, `fa_ica8`, `fa_residual8` and `fa_last` give every tile a group of 16 threads. That fits Mali; an Adreno runs 64 threads at once, so three quarters of them were idle. The `_w` versions (`lanes.glsl`) put four tiles in a group of 64, and every tile sums its own 16 threads by exchanging values (`subgroupShuffleXor`).
+- Used when the subgroup size is at least 64 and the driver has shuffle; `MFSRV2_NO_WIDE` switches it off, `MFSRV2_WIDE` forces it on. The shaders for smaller subgroups are byte-identical to before.
+- Test Lab, 16 frames, in turns with the old shaders: S26 1x 3.5 -> 2.95 s, 2x 5.35 -> 4.75 s; S25 Ultra 1x 3.65 -> 3.2 s, 2x 5.6 -> 5.3 s (single runs spread by .5 s). Tracker search on the S26 640 -> 205 ms.
+- Picture: only the order of the sums changes. Both phones 77.6 dB from the old shaders at 1x, .005 % of the values more than 1/255 away, largest 5/255. Forced on: G615 identical at 1x and 2x; desktop, 22 bursts as centre crops, identical at 1x and 2x.
+- Clustered sums were slower (S26 search 290 ms) and the Adreno 830 driver has none. One `subgroupAdd` per tile was slower than the old shaders.
+- Adreno offline compiler (A650, A750, A840): no failure, no scratch.
+
+## D146 Three faults on older Adreno GPUs (2026-12-25)
+
+Found on Test Lab phones by comparing with the desktop picture; the same result in every run was no proof (one phone repeated an all-NaN picture).
+- The merge never came back on Adreno 6xx: the driver gives up a submission that runs for about 2 s, and the tracker (D110) was one submission. On Qualcomm the work is now cut into submissions of about 250 ms (`sliceMs`; `MFSRV2_NO_SLICE` = the old way, hangs again on the Adreno 620). No cost measured on the 740, 750, 830 and 840.
+- KernelNet gave noise on the 620, 740 and 750 (correlation 0 with the right maps, another result in every run; the 642L, 650 and 619 also changed from run to run): their compiler breaks `pk_out` in FP16, the other layers are right. `pk_out_h` is the same pass in FP32, used on Qualcomm (`MFSRV2_PK_FP16` = the old way). Maps now within .009 of the desktop. The 830 and 840 were right before.
+  Picture against the desktop at 1x, centre crop: 48-49 -> 70.9 dB; 6.3 -> .07 % of the values more than 1/255 away.
+- The Adreno 660 read stale texels from compressed images in spite of the barriers: wrong motion, then NaN. Images are now created with `VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT` on Adreno 6xx, which switches the compression off; the 660 then gives the same bytes as the 620 and 650. No slower there (12.3 -> 11.9 s and 15.8 -> 15.5 s); the 740 seemed slower with it and keeps compression.
+A GPU that does not answer for 30 s, or is lost, now ends the merge with an error (`Sequence::stuck`; its objects are not freed). The old driver of the Adreno 620 blocks in the check itself, so there this does not help; the cut is what prevents the hang.
+Test Lab, 16 frames of 12.5 MP, 1x: 660 12 s, 650 15.5 s, 642L 20 s, 620 37-40 s, 619 40 s. The 619 phone has too little free memory for 2x and stops cleanly.
+Mali and the desktop: same picture as before, 1x and 2x.
