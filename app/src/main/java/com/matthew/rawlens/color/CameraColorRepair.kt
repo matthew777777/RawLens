@@ -60,6 +60,31 @@ internal object CameraColorRepair {
         cache.getOrPut(chars) { resolve(chars) }
     }
 
+    /**
+     * [of] for one frame: a camera whose own matrices are plain sRGB takes the correction the camera reports with the
+     * frame, [transform] = COLOR_CORRECTION_TRANSFORM in Camera2 order. Everyone else gets [of].
+     */
+    fun of(chars: CameraCharacteristics, transform: DoubleArray?): StaticColor {
+        val known = of(chars)
+        val reported = synchronized(cache) { unresolved.getOrPut(chars) { needsFrame(chars) } }.color ?: return known
+        synchronized(cache) { lastFrame?.let { if (it.chars === chars && it.transform.contentEquals(transform)) return it.color } }
+        val color = PixelColour.frame(transform)?.let { withCorrection(reported, it) } ?: return known
+        synchronized(cache) { lastFrame = LastFrame(chars, checkNotNull(transform), color) }
+        return color
+    }
+
+    private class LastFrame(val chars: CameraCharacteristics, val transform: DoubleArray, val color: StaticColor)
+    private var lastFrame: LastFrame? = null
+
+    private class Unresolved(val color: StaticColor?)
+    private val unresolved = WeakHashMap<CameraCharacteristics, Unresolved>()
+
+    private fun needsFrame(chars: CameraCharacteristics): Unresolved {
+        val reported = raw(chars)
+        val helped = !reported.hasPlaceholder || !repairOwn(reported).hasPlaceholder || borrow(chars) != null
+        return Unresolved(reported.takeUnless { helped })
+    }
+
     /** The same set as Camera2 transforms, for code that writes or reads those. */
     class Transforms(
         val colorMatrix1: ColorSpaceTransform?,
@@ -119,9 +144,65 @@ internal object CameraColorRepair {
             return own
         }
         borrow(chars)?.let { return it }
+        PixelColour.matrices(android.os.Build.MODEL, chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull())
+            ?.let { real -> withCorrection(reported, real) }?.let {
+                Log.i(TAG, "plain sRGB matrices replaced by this Pixel's own")
+                return it
+            }
         Log.w(TAG, "placeholder ForwardMatrix unresolved; colour will be desaturated")
         return own
     }
+
+    /**
+     * The colours of an opened DNG. Files from Pixels up to the 7 series carry the same plain sRGB matrices, those of
+     * other apps too; newer files of the Pixel 4a carry a real ColorMatrix, but a ForwardMatrix that needs the
+     * lookup table beside it, which is not applied here.
+     */
+    fun ofDng(reported: StaticColor, model: String?, focalMm: Float?): StaticColor {
+        if (reported.hasPlaceholder) {
+            val own = repairOwn(reported)
+            if (!own.hasPlaceholder) return own
+            return PixelColour.matrices(model, focalMm)?.let { withCorrection(reported, it) } ?: own
+        }
+        if (model?.startsWith("Pixel") != true) return reported
+        fun forward(fm: ImmutableDoubleValues?, cm: ImmutableDoubleValues?, light: Int?): ImmutableDoubleValues? {
+            val derived = forwardFromColorMatrix(rowMajor(cm) ?: return fm, light ?: return fm) ?: return fm
+            return if (strength(rowMajor(fm) ?: return fm) < 1.15 && strength(derived) > 1.2) frozen(derived) else fm
+        }
+        return reported.copy(forwardMatrix1 = forward(reported.forwardMatrix1, reported.colorMatrix1, reported.illuminant1),
+            forwardMatrix2 = forward(reported.forwardMatrix2, reported.colorMatrix2, reported.illuminant2))
+    }
+
+    /** How much a ForwardMatrix separates the colours: mean diagonal of balanced camera colour to sRGB; 1 = not at all. */
+    private fun strength(fm: DoubleArray): Double = mul(checkNotNull(inv(SRGB_D50)), fm).let { (it[0] + it[4] + it[8]) / 3 }
+
+    /**
+     * Plain sRGB matrices with the camera's real colour correction put in. The white points they carry are real, and
+     * measured per phone: Pixels keep them in the calibration matrix (and a second time in the ColorMatrix, so both
+     * together apply the white balance twice), others only in the ColorMatrix.
+     */
+    internal fun withCorrection(s: StaticColor, real: PixelColour.Matrices): StaticColor? {
+        fun one(cm: ImmutableDoubleValues?, cc: ImmutableDoubleValues?, light: Int?): Pair<DoubleArray, DoubleArray>? {
+            val white = illuminantWhite(light ?: return null) ?: return null
+            val calibration = rowMajor(cc)
+            val inCalibration = calibration != null && (abs(calibration[0] - 1) > 0.15 || abs(calibration[8] - 1) > 0.15)
+            val neutral = if (inCalibration) doubleArrayOf(calibration!![0], calibration[4], calibration[8])
+                else mul(rowMajor(cm) ?: return null, white)
+            if (neutral.any { !it.isFinite() || it <= 0.05 }) return null
+            val forward = mul(SRGB_D50, if (light in LAMPS) real.lamp else real.daylight)
+            val matrix = mul(DoubleArray(9).also { for (i in 0..2) it[i * 4] = neutral[i] / neutral[1] },
+                mul(inv(forward) ?: return null, adaptToD50(white) ?: return null))
+            return matrix to forward
+        }
+        val first = one(s.colorMatrix1, s.calibration1, s.illuminant1) ?: return null
+        val second = one(s.colorMatrix2, s.calibration2, s.illuminant2)
+        val none = frozen(doubleArrayOf(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0))
+        return StaticColor(frozen(first.first), second?.let { frozen(it.first) }, none, second?.let { none },
+            frozen(first.second), second?.let { frozen(it.second) }, s.illuminant1, s.illuminant2.takeIf { second != null })
+    }
+
+    /** Warm reference lights: tungsten, standard light A, studio tungsten. */
+    private val LAMPS = setOf(3, 17, 24)
 
     private fun borrow(chars: CameraCharacteristics): StaticColor? {
         val manager = cameraManager ?: return null
@@ -202,16 +283,21 @@ internal object CameraColorRepair {
     /** ForwardMatrix implied by a ColorMatrix: camera neutral lands on D50 via Bradford. */
     private fun forwardFromColorMatrix(cm: DoubleArray, illuminant: Int): DoubleArray? {
         val white = illuminantWhite(illuminant) ?: return null
-        val bradford = doubleArrayOf(.8951, .2664, -.1614, -.7502, 1.7135, .0367, .0389, -.0685, 1.0296)
-        val bradfordInv = inv(bradford) ?: return null
+        val adapt = adaptToD50(white) ?: return null
         val cameraToXyz = inv(cm) ?: return null
-        val from = mul(bradford, white)
-        val to = mul(bradford, doubleArrayOf(0.96422, 1.0, 0.82521))
-        val scale = DoubleArray(9).also { for (i in 0..2) it[i * 4] = to[i] / from[i] }
-        val adapt = mul(bradfordInv, mul(scale, bradford))
         val neutral = mul(cm, white)
         val diag = DoubleArray(9).also { for (i in 0..2) it[i * 4] = neutral[i] }
         return mul(adapt, mul(cameraToXyz, diag)).takeIf { m -> m.all(Double::isFinite) }
+    }
+
+    /** Bradford: colours seen in the light [white] as they look in D50. */
+    private fun adaptToD50(white: DoubleArray): DoubleArray? {
+        val bradford = doubleArrayOf(.8951, .2664, -.1614, -.7502, 1.7135, .0367, .0389, -.0685, 1.0296)
+        val bradfordInv = inv(bradford) ?: return null
+        val from = mul(bradford, white)
+        val to = mul(bradford, doubleArrayOf(0.96422, 1.0, 0.82521))
+        val scale = DoubleArray(9).also { for (i in 0..2) it[i * 4] = to[i] / from[i] }
+        return mul(bradfordInv, mul(scale, bradford))
     }
 
     private fun mul(a: DoubleArray, b: DoubleArray): DoubleArray = if (b.size == 3)

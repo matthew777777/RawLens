@@ -106,7 +106,7 @@ class DngSaver(private val context: Context) {
         check(orientation == metadata.exifOrientation) { "DNG orientation snapshot mismatch" }
         // DngCreator writes the HAL's placeholder sRGB ForwardMatrix (OPPO Find X9 Ultra):
         // patch in the repaired colour set unless the user pinned their own matrices.
-        val overrides = CameraColorRepair.of(characteristics).let { sc ->
+        val overrides = CameraColorRepair.of(characteristics, metadata.colorCorrectionTransform?.toDoubleArray()).let { sc ->
             val reportedFm1 = characteristics.get(CameraCharacteristics.SENSOR_FORWARD_MATRIX1).toImmutableDoubles()
             val reportedCm1 = characteristics.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1).toImmutableDoubles()
             val repaired = sc.forwardMatrix1?.toDoubleArray()?.toList() != reportedFm1?.toDoubleArray()?.toList() ||
@@ -115,6 +115,8 @@ class DngSaver(private val context: Context) {
             else userOverrides.copy(
                 colorMatrix1 = userOverrides.colorMatrix1 ?: sc.colorMatrix1?.toRowMajorList(),
                 colorMatrix2 = userOverrides.colorMatrix2 ?: sc.colorMatrix2?.toRowMajorList(),
+                cameraCalibration1 = userOverrides.cameraCalibration1 ?: sc.calibration1?.toRowMajorList(),
+                cameraCalibration2 = userOverrides.cameraCalibration2 ?: sc.calibration2?.toRowMajorList(),
                 forwardMatrix1 = userOverrides.forwardMatrix1 ?: sc.forwardMatrix1?.toRowMajorList(),
                 forwardMatrix2 = userOverrides.forwardMatrix2 ?: sc.forwardMatrix2?.toRowMajorList())
         }

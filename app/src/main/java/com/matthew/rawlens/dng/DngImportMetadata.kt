@@ -7,6 +7,10 @@ internal fun DngImportReader.Image.frameMetadata(exif: ExifInterface): RawFrameM
     // Linear merges may carry these in the image directory (TIFF/EP) and have no EXIF block.
     fun tag(id: Int)=tags[id]?.firstOrNull()?.takeIf { it.isFinite() && it>0 }
     val full=IntRectSnapshot(0,0,width,height)
+    val focal=exif.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH,0.0).takeIf { it>0 }?.toFloat()
+    val color=CameraColorRepair.ofDng(CameraColorRepair.StaticColor(matrix(50721),matrix(50722),matrix(50723),matrix(50724),
+        matrix(50964),matrix(50965),tags[50778]?.first()?.toInt(),tags[50779]?.first()?.toInt()),
+        exif.getAttribute(ExifInterface.TAG_MODEL)?.trim(),focal)
     return RawFrameMetadata(
         cameraId="imported-linear-dng",timestampNanos=0L,frameNumber=0L,
         imageWidth=width,imageHeight=height,imageCrop=full,rawPlaneCount=1,
@@ -20,11 +24,11 @@ internal fun DngImportReader.Image.frameMetadata(exif: ExifInterface): RawFrameM
         bufferGeometry=RawBufferGeometry.Supported(0,0,RawCrop(0,0,width,height),"imported-linear-dng"),
         lensShadingAlreadyApplied=true,lensShadingMap=null,hotPixels=emptyList(),wbGains=null,
         neutralColorPoint=tags[50728]?.let { require(it.size==3); ImmutableDoubleValues(it) },
-        colorCorrectionTransform=null,colorMatrix1=matrix(50721),colorMatrix2=matrix(50722),
-        cameraCalibration1=matrix(50723),cameraCalibration2=matrix(50724),
-        forwardMatrix1=matrix(50964),forwardMatrix2=matrix(50965),
-        referenceIlluminant1=tags[50778]?.first()?.toInt(),referenceIlluminant2=tags[50779]?.first()?.toInt(),
+        colorCorrectionTransform=null,colorMatrix1=color.colorMatrix1,colorMatrix2=color.colorMatrix2,
+        cameraCalibration1=color.calibration1,cameraCalibration2=color.calibration2,
+        forwardMatrix1=color.forwardMatrix1,forwardMatrix2=color.forwardMatrix2,
+        referenceIlluminant1=color.illuminant1,referenceIlluminant2=color.illuminant2,
         noiseProfile=null,sensorPixelMode=null,rawBinningFactorUsed=false,activePhysicalCameraId=null,
         aperture=exif.getAttributeDouble(ExifInterface.TAG_F_NUMBER,0.0).let { if(it>0) it else tag(33437) }?.toFloat(),
-        focalLengthMm=exif.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH,0.0).takeIf { it>0 }?.toFloat())
+        focalLengthMm=focal)
 }
