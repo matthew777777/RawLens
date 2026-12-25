@@ -11,6 +11,7 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.CompoundButton
 import android.widget.EditText
+import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.TextView
 
@@ -34,6 +35,53 @@ internal object RawLensUi {
         button.minimumWidth = 0
         button.stateListAnimator = null
         button.setPadding(dp(context, 12), dp(context, 6), dp(context, 12), dp(context, 6))
+    }
+
+    /** Material 3 text button: the actions at the bottom of a dialog. */
+    fun styleTextButton(button: Button) {
+        val context = button.context
+        styleButton(button)
+        button.setBackgroundResource(R.drawable.text_button)
+        button.setTextColor(ColorStateList(
+            arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+            intArrayOf(context.getColor(R.color.text_muted), context.getColor(R.color.accent))))
+        button.textSize = 14f
+        button.typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+    }
+
+    /** Round 48 dp icon button: back arrows, refresh and "more" menus. */
+    fun iconButton(context: Context, icon: Int, description: String, onClick: (View) -> Unit = {}): ImageButton =
+        ImageButton(context).apply {
+            setImageResource(icon)
+            contentDescription = description
+            val ripple = android.util.TypedValue()
+            context.theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, ripple, true)
+            setBackgroundResource(ripple.resourceId)
+            minimumWidth = dp(context, 48)
+            minimumHeight = dp(context, 48)
+            setPadding(dp(context, 12), dp(context, 12), dp(context, 12), dp(context, 12))
+            setOnClickListener(onClick)
+        }
+
+    /** Short message at the bottom of a page, above [anchor]. The camera has its own status pill. */
+    fun message(activity: android.app.Activity, text: String, anchor: View? = null) {
+        val themed = android.view.ContextThemeWrapper(activity, R.style.Theme_RawLens_SettingsControls)
+        com.google.android.material.snackbar.Snackbar.make(themed, activity.findViewById(android.R.id.content),
+            text, com.google.android.material.snackbar.Snackbar.LENGTH_LONG)
+            .setBackgroundTint(activity.getColor(R.color.secondary_container))
+            .setTextColor(activity.getColor(R.color.text_primary))
+            .setAnchorView(anchor)
+            .show()
+    }
+
+    /** Keeps [root]'s content clear of the camera hole, visible system bars and the keyboard. */
+    fun padForSystemBars(root: View) {
+        val base = intArrayOf(root.paddingLeft, root.paddingTop, root.paddingRight, root.paddingBottom)
+        root.setOnApplyWindowInsetsListener { view, insets ->
+            val safe = safeInsets(insets, view)
+            view.setPadding(base[0] + safe.left, base[1] + safe.top, base[2] + safe.right, base[3] + safe.bottom)
+            insets
+        }
     }
 
     fun styleTab(button: Button, active: Boolean = button.isSelected) {
@@ -78,12 +126,7 @@ internal object RawLensUi {
         val context = dialog.context
         dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
         dialog.setContentView(root)
-        val base = intArrayOf(root.paddingLeft, root.paddingTop, root.paddingRight, root.paddingBottom)
-        root.setOnApplyWindowInsetsListener { view, insets ->
-            val safe = safeInsets(insets, view)
-            view.setPadding(base[0] + safe.left, base[1] + safe.top, base[2] + safe.right, base[3] + safe.bottom)
-            insets
-        }
+        padForSystemBars(root)
         // Size and place the window before it is shown, so it never appears at one
         // size and snaps to another.
         dialog.window?.let { window ->
@@ -140,7 +183,7 @@ internal object RawLensUi {
     fun styleDialog(dialog: AlertDialog) {
         val context = dialog.context
         val window = dialog.window ?: return
-        window.setBackgroundDrawableResource(R.drawable.quick_panel)
+        window.setBackgroundDrawableResource(R.drawable.dialog_surface)
         // Dialog text follows the system font and display size (the camera chrome does not).
         StableUiScale.followSystemText(window.decorView)
         // Dialogs rely on platform resize behavior when the keyboard opens.
@@ -186,7 +229,7 @@ internal object RawLensUi {
                     view.setPadding(dp(context, 12), dp(context, 10), dp(context, 12), dp(context, 10))
                 }
                 is TextView -> if (view.id == android.R.id.message) {
-                    view.textSize = 13f
+                    view.textSize = 14f
                     view.setTextColor(context.getColor(R.color.text_secondary))
                     view.setLineSpacing(dp(context, 2).toFloat(), 1f)
                 }
@@ -202,11 +245,9 @@ internal object RawLensUi {
         polish(window.decorView)
         listOf(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL).forEach { which ->
             dialog.getButton(which)?.let { button ->
-                styleButton(button, which == AlertDialog.BUTTON_POSITIVE)
-                button.minWidth = dp(context, 88)
-                button.minimumWidth = dp(context, 88)
-                button.textSize = 14f
-                button.setPadding(dp(context, 20), dp(context, 6), dp(context, 20), dp(context, 6))
+                styleTextButton(button)
+                button.minWidth = dp(context, 64)
+                button.minimumWidth = dp(context, 64)
                 (button.layoutParams as? ViewGroup.MarginLayoutParams)?.let { params ->
                     params.marginStart = if (which == AlertDialog.BUTTON_POSITIVE) dp(context, 8) else 0
                     button.layoutParams = params
@@ -243,10 +284,9 @@ internal class RawLensDialogBuilder(context: Context) : AlertDialog.Builder(cont
         titleText = title
         super.setCustomTitle(TextView(context).apply {
             text = title
-            textSize = 22f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            textSize = 24f
             setTextColor(context.getColor(R.color.text_primary))
-            setPadding(RawLensUi.dp(context, 12), RawLensUi.dp(context, 20), RawLensUi.dp(context, 12), RawLensUi.dp(context, 8))
+            setPadding(RawLensUi.dp(context, 12), RawLensUi.dp(context, 12), RawLensUi.dp(context, 12), RawLensUi.dp(context, 8))
             isAccessibilityHeading = true
         })
         return this
@@ -255,15 +295,7 @@ internal class RawLensDialogBuilder(context: Context) : AlertDialog.Builder(cont
     override fun setTitle(titleId: Int): RawLensDialogBuilder = setTitle(context.getText(titleId))
 
     override fun create(): AlertDialog {
-        val back = if (!page) null else TextView(context).apply {
-            text = "←"
-            textSize = 22f
-            gravity = Gravity.CENTER
-            setTextColor(context.getColor(R.color.text_primary))
-            contentDescription = "Back"
-            isClickable = true
-            isFocusable = true
-        }
+        val back = if (!page) null else RawLensUi.iconButton(context, R.drawable.ic_arrow_back, "Back")
         if (back != null) super.setCustomTitle(LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL

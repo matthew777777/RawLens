@@ -139,6 +139,9 @@ internal object VfVulkan {
      */
     external fun computeRaw10Native(inputBuffer: HardwareBuffer, iparams: IntArray, fparams: FloatArray): Int
 
+    /** [computeRaw10Native] opens new camera buffers by their memory file: for drivers that refuse the buffer itself. */
+    external fun raw10ByFileNative(byFile: Boolean)
+
     /**
      * Compares the picture [computeRaw10Native] just made with the CPU's own reading of the same frame:
      * 1 same, 0 different, 2 too dark or flat to tell, -1 not readable. GL must be drained.
@@ -263,7 +266,7 @@ internal object VfVulkan {
     /**
      * Switch between the viewfinder's GPU device and the recorder's own one
      * (default queue priority, so a take cannot starve the system UI; low on Arm
-     * when [forGpuEncoder], the take's codec being our Vulkan APV encoder). Every
+     * when [forGpuEncoder], the take's codec being one of our Vulkan encoders). Every
      * other call here works on the active one. [bakeLut] = the take burns in a
      * LUT; pipelines [prewarmRecordNative] built for the other kind are dropped.
      */

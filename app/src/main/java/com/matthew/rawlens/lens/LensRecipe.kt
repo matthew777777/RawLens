@@ -74,7 +74,34 @@ internal data class LensPhoto(
     val idleStream: LensStream? = null,
     /** The keys go to the logical request, also on physical routes. */
     val onLogicalRequest: Boolean = false,
+    /**
+     * The sensor mode is half as wide and high as the buffer, and the HAL packs its rows one after another into the
+     * first quarter (Motorola Signature 14-bit): the photo is that half-size frame.
+     */
+    val packedHalf: Boolean = false,
+    /**
+     * The sensor's picture is half as wide and high as the buffer and sits in its top left quarter, rows at full stride
+     * (Xiaomi 15 Ultra tele: 8160x6144 in a 16320x12288 buffer): the photo is that quarter.
+     */
+    val cornerHalf: Boolean = false,
+    /** Rows of the picture when the sensor mode is lower than the buffer: the HAL leaves the rest empty (Xiaomi 15 DCG). 0 = all. */
+    val rows: Int = 0,
+    /** Black and white of the photo's own sensor mode, when they differ from the viewfinder's and the phone names wrong ones. */
+    val levels: Pair<Int, Int>? = null,
+    /**
+     * Sensor mode that only a root setting reaches: the photo is taken by [RootedPhoto] while [ForcedMode] holds it, and the
+     * viewfinder closes for that time. Without root the lens takes no photo.
+     */
+    val rootMode: Int? = null,
+    /** Separate session only: a merge burst takes all its frames in one photo session instead of one session per frame. */
+    val burstInSession: Boolean = false,
 ) {
+    /**
+     * Frame rate a separate photo session must name for itself, on the session, its preview and the still: the Xiaomi 15
+     * ultra-wide's 50 MP mode runs at 10 fps at most, and in a session made for 30 its picture never arrives. 0 = none.
+     */
+    val slowFps: Int get() = if (separateSession && minFrameNs == 100_000_000L) 10 else 0
+
     /** Samsung reads its keys from the logical request, also on physical routes (rawr). */
     val logicalKeys: Boolean get() = onLogicalRequest || preview != null || useCase == SAMSUNG_RAW_USE_CASE
     /** Session and request entries of the live session. */
@@ -83,9 +110,22 @@ internal data class LensPhoto(
     /** Frames thrown away before the photo. */
     val dropFrames: Int get() = maxOf(leadFrames, if (leadFrame) 1 else 0)
     val cpuReadable: Boolean get() = format == android.graphics.ImageFormat.RAW10 || cpuUsage
-    val megapixels: Int get() = Math.round(width.toLong() * height / 1e6 / 10).toInt() * 10
+    /** "50 MP" for 8064x6048 to 8192x6144, but 36 and 48 as they are. */
+    val megapixels: Int get() {
+        val exact = width.toLong() * (if (rows > 0) rows else height) / (if (packedHalf || cornerHalf) 4e6 else 1e6)
+        val tens = Math.round(exact / 10).toInt() * 10
+        return if (Math.abs(tens - exact) <= exact * 0.03) tens else Math.round(exact).toInt()
+    }
     /** 2x2 sums multiply the levels. */
     val levelScale: Double get() = if (block == 4) 4.0 else 1.0
+    /** Levels of the stored photo, from the lens's own ([lens]). */
+    fun levelsOf(lens: DngMetadataOverrides): DngMetadataOverrides = when {
+        levels != null -> lens.copy(blackLevels = List(4) { levels.first.toDouble() }, whiteLevel = levels.second.toDouble())
+        levelScale == 1.0 -> lens
+        // 4x4 frames are stored as sums; without pinned levels use the mode's own 10-bit ones.
+        else -> lens.copy(blackLevels = (lens.blackLevels ?: List(4) { 64.0 }).map { it * levelScale },
+            whiteLevel = (lens.whiteLevel ?: 1023.0) * levelScale)
+    }
 
     fun profile(): VendorKeyProfile = VendorKeyProfile(keys.flatMap { (name, value) ->
         VendorKeyScope.entries.map { VendorKeyEntry(name, VendorKeyType.INT, it, value.toString()) }
@@ -133,16 +173,21 @@ internal data class LensRecipe(
     val quadCheck: Boolean = false,
     val companion: LensStream? = null,
     val distortion: LensDistortion? = null,
+    /** The phone gives this lens only to the app of this name, see [PackageSpoof]. */
+    val callerPackage: String? = null,
+    /** Rows of a photo that hold a picture, when an ordinary lens leaves the last ones empty; 0 = all. */
+    val rows: Int = 0,
 ) {
     /** False = an ordinary lens. */
-    val needed: Boolean get() = photo != null || quad || companion != null || distortion != null
+    val needed: Boolean get() = photo != null || quad || companion != null || distortion != null || callerPackage != null || rows > 0
 
     fun toJson(): String = obj(listOf(
         "photo" to photo?.let(::photoJson), "quad" to flag(quad), "quadCheck" to flag(quadCheck),
         "companion" to companion?.let(::streamJson), "distortion" to distortion?.let { d -> obj(listOf(
             "width" to "${d.width}", "height" to "${d.height}",
             "camera" to numbers(d.fx, d.fy, d.cx, d.cy), "k" to numbers(*d.k),
-            "warpKr" to numbers(*d.warpKr), "warpKt" to numbers(*d.warpKt))) }))
+            "warpKr" to numbers(*d.warpKr), "warpKt" to numbers(*d.warpKt))) },
+        "callerPackage" to callerPackage?.let { "\"${VendorKeyJson.esc(it)}\"" }, "rows" to number(rows.toLong())))
 
     /** Made by a newer RawLens: using it without the parts we do not know would give wrong pictures. */
     class NewerFormat(what: String) : IllegalArgumentException("This lens profile needs a newer RawLens ($what)")
@@ -152,6 +197,7 @@ internal data class LensRecipe(
         @Volatile var stored: Map<String, LensRecipe> = emptyMap()
 
         private const val MAX_PIXELS = 250_000_000L
+        private val PACKAGE = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
 
         fun toJson(recipes: Map<String, LensRecipe>): String =
             obj(recipes.toSortedMap().map { (key, recipe) -> key to recipe.toJson() })
@@ -167,7 +213,9 @@ internal data class LensRecipe(
 
         private fun of(value: Any?): LensRecipe = Fields(value).run {
             LensRecipe(photo = child("photo")?.let(::photoOf), quad = flag("quad"), quadCheck = flag("quadCheck"),
-                companion = child("companion")?.let(::streamOf), distortion = child("distortion")?.let(::distortionOf)).also { done() }
+                companion = child("companion")?.let(::streamOf), distortion = child("distortion")?.let(::distortionOf),
+                callerPackage = packageName("callerPackage"),
+                rows = int("rows", 0, 0..65535).also { require(it % 2 == 0) { "Bad rows" } }).also { done() }
         }
 
         private fun photoJson(p: LensPhoto): String = obj(listOf(
@@ -180,7 +228,9 @@ internal data class LensRecipe(
             "previewRequests" to flag(p.previewRequests), "minFrameNs" to number(p.minFrameNs), "cpuUsage" to flag(p.cpuUsage),
             "liveKeys" to flag(p.liveKeys), "holdFocus" to flag(p.holdFocus), "vendorUsage" to flag(p.vendorUsage),
             "leadFrame" to flag(p.leadFrame), "leadFrames" to number(p.leadFrames.toLong()),
-            "idleStream" to p.idleStream?.let(::streamJson), "onLogicalRequest" to flag(p.onLogicalRequest)))
+            "idleStream" to p.idleStream?.let(::streamJson), "onLogicalRequest" to flag(p.onLogicalRequest),
+            "packedHalf" to flag(p.packedHalf), "cornerHalf" to flag(p.cornerHalf), "rows" to number(p.rows.toLong()), "blackLevel" to p.levels?.first?.toString(), "whiteLevel" to p.levels?.second?.toString(),
+            "rootMode" to p.rootMode?.toString(), "burstInSession" to flag(p.burstInSession)))
 
         private fun photoOf(f: Fields) = LensPhoto(
             width = f.size("width"), height = f.size("height"), separateSession = f.flag("separateSession"),
@@ -196,7 +246,16 @@ internal data class LensRecipe(
             liveKeys = f.flag("liveKeys"), holdFocus = f.flag("holdFocus"), vendorUsage = f.flag("vendorUsage"),
             leadFrame = f.flag("leadFrame"), leadFrames = f.int("leadFrames", 0, 0..10),
             idleStream = f.child("idleStream")?.let(::streamOf), onLogicalRequest = f.flag("onLogicalRequest"),
-        ).also { require(it.width.toLong() * it.height <= MAX_PIXELS) { "Photo too large" }; f.done() }
+            packedHalf = f.flag("packedHalf"), cornerHalf = f.flag("cornerHalf"), rows = f.int("rows", 0, 0..65535),
+            levels = (f.int("blackLevel", 0, 0..65535) to f.int("whiteLevel", 0, 0..65535)).takeIf { it != 0 to 0 }
+                ?.also { require(it.first < it.second) { "Bad photo levels" } },
+            rootMode = f.int("rootMode", -1, 0..31).takeIf { it >= 0 },
+            burstInSession = f.flag("burstInSession"),
+        ).also {
+            require(it.width.toLong() * it.height <= MAX_PIXELS) { "Photo too large" }
+            require(it.rows <= it.height && it.rows % 2 == 0) { "Bad photo rows" }
+            f.done()
+        }
 
         private fun streamJson(s: LensStream): String = obj(listOf("width" to "${s.width}", "height" to "${s.height}",
             "useCase" to number(s.useCase), "format" to "${s.format}", "videoEncode" to flag(s.videoEncode)))
@@ -233,6 +292,8 @@ internal data class LensRecipe(
         fun int(name: String, default: Int, allowed: IntRange): Int =
             long(name, allowed.first.toLong()..allowed.last.toLong(), default.toLong()).toInt()
         fun size(name: String): Int = int(name, 0, 1..32768).also { if (it == 0) bad(name) }
+        fun packageName(name: String): String? = at(name)?.let { v ->
+            (v as? String)?.takeIf { it.length <= 200 && PACKAGE.matches(it) } ?: bad(name) }
         fun child(name: String): Fields? = at(name)?.let { Fields(it) }
         fun numbers(name: String, count: Int): DoubleArray = (at(name) as? String)?.split(' ')?.map { it.toDoubleOrNull() ?: bad(name) }
             ?.takeIf { it.size == count && it.all(Double::isFinite) }?.toDoubleArray() ?: bad(name)

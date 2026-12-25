@@ -72,6 +72,22 @@ class LensVerdictStoreTest {
         verify(editor, never()).putStringSet(anyString(), any())
     }
 
+    @Test fun `a lens that refuses guessed RAW is remembered for this system version`() {
+        val (store, prefs, editor) = harness()
+        org.junit.Assert.assertTrue(store.markRawRefused("3"))
+        verify(editor).putStringSet(eq("refused_raw_ids"), eq(setOf("3|" + android.os.Build.FINGERPRINT)))
+        `when`(prefs.getStringSet(eq("refused_raw_ids"), any()))
+            .thenReturn(mutableSetOf("3|" + android.os.Build.FINGERPRINT, "1|another system"))
+        assertEquals(setOf("3"), store.refusedRawIds())
+        assertEquals(setOf("3"), store.snapshot().dead)
+    }
+
+    @Test fun `a lens that gave RAW before is never marked as refusing it`() {
+        val (store, _, editor) = harness(verified = mutableSetOf("3"))
+        org.junit.Assert.assertFalse(store.markRawRefused("3"))
+        verify(editor, never()).putStringSet(anyString(), any())
+    }
+
     @Test fun `blank ids are ignored`() {
         val (store, _, editor) = harness()
         store.markOpenable("  ")

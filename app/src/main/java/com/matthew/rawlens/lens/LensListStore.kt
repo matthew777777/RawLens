@@ -33,6 +33,11 @@ internal class LensListStore(context: Context) {
         prefs.edit().putString(KEY_NAMES, JSONObject(next as Map<*, *>).toString()).apply()
     }
 
+    /** The lens setup is done, with these cameras in the lens row. */
+    fun finishSetup(cameras: List<String>) {
+        prefs.edit().putStringSet(KEY_SELECTED, cameras.toSet()).putBoolean(KEY_SETUP_COMPLETE, true).apply()
+    }
+
     fun reset() {
         prefs.edit().remove(KEY_ORDER).remove(KEY_NAMES).apply()
     }
@@ -40,6 +45,8 @@ internal class LensListStore(context: Context) {
     companion object {
         const val KEY_ORDER = "lens_switcher_order"
         const val KEY_NAMES = "lens_switcher_names"
+        const val KEY_SELECTED = "selected_lens_ids"
+        const val KEY_SETUP_COMPLETE = "lens_setup_complete"
 
         /** Fits a switcher disc (rawr allows 4; our discs take 5 at 12 sp). */
         const val NAME_MAX_LENGTH = 5

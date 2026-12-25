@@ -320,8 +320,8 @@ target_link_options(rawLensApv PRIVATE "-Wl,-z,max-page-size=16384")
 # tools/video/cfhd-vk, referenced by path; SPIR-V in assets spirv/cfhd, built by
 # tools/video/cfhd-vk/build_app_spv.sh.
 set(CFHD_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/video/cfhd-vk")
-add_library(rawLensCfhd SHARED cfhd/cfhd_jni.cpp "${CFHD_DIR}/cfhd_encoder.cpp" "${CFHD_DIR}/cfhd_ref.cpp")
-target_include_directories(rawLensCfhd PRIVATE "${CFHD_DIR}")
+add_library(rawLensCfhd SHARED cfhd/cfhd_jni.cpp common/vulkan_pipeline_cache.cpp "${CFHD_DIR}/cfhd_encoder.cpp" "${CFHD_DIR}/cfhd_ref.cpp")
+target_include_directories(rawLensCfhd PRIVATE "${CFHD_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_options(rawLensCfhd PRIVATE -O2 -Wall -Werror=return-type)
 target_link_libraries(rawLensCfhd PRIVATE ${RAWDN_VULKAN_LIB} ${RAWDN_LOG_LIB} ${RAWDN_ANDROID_LIB})
 set_target_properties(rawLensCfhd PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)

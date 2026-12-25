@@ -10,6 +10,16 @@ class VendorSensorModePolicyTest {
         assertEquals(profile, VendorSensorModePolicy.startupProfile(profile, true))
         assertEquals(listOf(mode), profile.entries)
     }
+    @Test fun `in sensor zoom starts at 1x and zooms after the first frame`() {
+        val zoom = VendorKeyEntry(VendorSensorModePolicy.ZOOM_RATIO, VendorKeyType.FLOAT, VendorKeyScope.REQUEST, "2.0")
+        val lens = DeviceLensProfiles.matching("motorola signature", "vantage").single().lenses.single { it.name == "6x" }
+        val profile = VendorKeyProfile(lens.entries)
+        assertTrue(zoom in profile.entries && VendorSensorModePolicy.staged(profile))
+        assertEquals(profile.entries - zoom, VendorSensorModePolicy.startupProfile(profile, false).entries)
+        assertEquals(profile, VendorSensorModePolicy.startupProfile(profile, true))
+        // Zoom without the in-sensor switch is sent at once, as before.
+        assertFalse(VendorSensorModePolicy.staged(VendorKeyProfile(listOf(zoom))))
+    }
     @Test fun `normal keys session scope and other modes are unchanged`() {
         for (entry in listOf(mode.copy(scope = VendorKeyScope.SESSION), mode.copy(value = "1"),
             mode.copy(enabled = false), mode.copy(name = "vivo.control.forceSensorMode"))) {

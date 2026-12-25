@@ -293,6 +293,11 @@ internal class RawVideoRecorder(
     private var session: CameraCaptureSession? = null
     private var reader: ImageReader? = null
     private var sensorPreview: ImageReader? = null
+    /** Sensor mode only this take uses; set before start. The camera's normal mode when null. */
+    internal var sensorMode: SensorVideoMode? = null
+    private var sensorRun: SensorVideoRun? = null
+    /** Rows of a frame that hold a picture, from the top. */
+    private val pictureRows: Int get() = sensorMode?.rows ?: frameSize.height
     private var encodeThreads: Array<Thread?> = emptyArray()
     private var commitThread: Thread? = null
     // Java monitors expose wait/notifyAll used by the recording workers.
@@ -500,7 +505,7 @@ internal class RawVideoRecorder(
         // (Dense gets a fourth worker on 8+-core phones, see RawVideoPerformance).
         if (compressionCodec == CrawWriter.CODEC_AUTO) {
             // Cropped sensor samples, not the binned ones: binning costs time too.
-            val height = crop.resolve(frameSize.width, frameSize.height, false).height
+            val height = crop.resolve(frameSize.width, pictureRows, false).height
             takeCodec = CrawAuto.choose(frameSize.width, height, fps)
             Log.i(TAG, "CRAW Auto: ${CrawWriter.codecDisplayName(takeCodec)} for " +
                 "${frameSize.width}x$height at $fps fps (${CrawAuto.describe() ?: "not measured yet"})")
@@ -562,10 +567,11 @@ internal class RawVideoRecorder(
 
         val chars = videoRoute.characteristics
         lapisLease?.let { LapisRootSession.bind(chars,it.spec) }
+        sensorMode?.let { SensorVideoMode.bind(chars, it) }
         vfChars = chars
         // DCG14: frames are RAW14 but the HAL reports 10-bit static levels and
         // the VF gets no CaptureResult here, so it would clip everything white.
-        vfLevels = if (LapisRootSession.spec(chars)?.dcg == true)
+        vfLevels = if (LapisRootSession.spec(chars)?.dcg == true || sensorMode != null)
             EncodedVideoRecorder.blackWhite(chars, null).let { (lv, wh) ->
                 DngMetadataOverrides(blackLevels = lv.map { it.toDouble() }, whiteLevel = wh.toDouble())
             } else DngMetadataOverrides()
@@ -576,7 +582,7 @@ internal class RawVideoRecorder(
         crawBitDepth = CrawWriter.bitDepthFor(LapisRootSession.storageWhite(chars))
         dct = null
         if (dctDenoise && appContext != null) {
-            val dctCrop = crop.resolve(frameSize.width, frameSize.height, binActive)
+            val dctCrop = crop.resolve(frameSize.width, pictureRows, binActive)
             val (lv, wh) = EncodedVideoRecorder.blackWhite(chars, null)
             dctLevels = lv
             dctWhite = wh
@@ -588,7 +594,8 @@ internal class RawVideoRecorder(
                 "${frameSize.width}x${dctCrop.height}@${dctCrop.top}")
         }
         hotPixelCache = null
-        hotPixelEntry = if (binActive) null else listOfNotNull(
+        // The map counts rows of the full sensor area.
+        hotPixelEntry = if (binActive || sensorMode != null) null else listOfNotNull(
             HotPixelMap.key(videoRoute.openCameraId, videoRoute.physicalCameraId,
                 android.graphics.ImageFormat.RAW_SENSOR, frameSize.width, frameSize.height),
             videoRoute.physicalCameraId?.let {
@@ -650,7 +657,7 @@ internal class RawVideoRecorder(
             }
         }
         writerHandle = try {
-            val stored = crop.resolve(frameSize.width, frameSize.height, binActive)
+            val stored = crop.resolve(frameSize.width, pictureRows, binActive)
             val meta = CrawMetadata.container(
                 containerMetadataJson, chars, realtime, audioRate,
                 audioChannels, hasMotionStream, orientation,
@@ -678,10 +685,11 @@ internal class RawVideoRecorder(
 
         val r = RawReaderUsage.videoReader(
             appContext, cameraManager, videoRoute.openCameraId,
-            frameSize.width, frameSize.height, READER_MAX_IMAGES
+            frameSize.width, frameSize.height, READER_MAX_IMAGES, sensorMode?.direct == true
         )
         reader = r
-        sensorPreview = LapisVideoPreview.create(lapisLease?.spec,handler)
+        sensorRun = sensorMode?.let { SensorVideoRun(it, chars, { refreshVideoRequest() }, ::failRecording) }
+        sensorPreview = sensorRun?.companion ?: LapisVideoPreview.create(lapisLease?.spec,handler)
         // Pooled payload buffers, sized for the worst case (near-incompressible
         // frame); overflow drops the frame instead of growing. Bayer-binned
         // takes size from the encoded (half-res) extent — the tallest binned
@@ -733,6 +741,7 @@ internal class RawVideoRecorder(
                     }
                     if(!verified) { RawImageOwnership.release(img);continue }
                 }
+                if (sensorRun?.accepts(img) == false) { RawImageOwnership.release(img); continue }
                 acquired.incrementAndGet()
                 countCameraGap(img.timestamp)
                 // Viewfinder fan-out (camera thread, the VF's own contract):
@@ -773,7 +782,7 @@ internal class RawVideoRecorder(
                 }
                 if (!monitoringSuspended && rawExposureSettings.enabled) {
                     RawImageOwnership.adopt(img, rd)
-                    val meteredCrop = crop.resolve(img.width, img.height, binActive)
+                    val meteredCrop = crop.resolve(img.width, pictureRows, binActive)
                     recordingExposure.offer(img, chars, result = synchronized(resultLock) { captureResults[img.timestamp] },
                         meterCrop = intArrayOf(0, meteredCrop.top, img.width, meteredCrop.height), cameraId = cameraId)
                 }
@@ -785,7 +794,7 @@ internal class RawVideoRecorder(
                     continue
                 }
                 val resolved =
-                    crop.resolve(frameSize.width, frameSize.height, binActive)
+                    crop.resolve(frameSize.width, pictureRows, binActive)
                 val ts = img.timestamp
                 // Container timestamp origin: first queued frame (volatile
                 // write; the queue hands happens-before to the workers).
@@ -801,8 +810,9 @@ internal class RawVideoRecorder(
                     val active = shadingActive
                     if (snap != null && cfa != null && active != null) {
                         CrawLensShading.resample(
-                            snap, cfa, active, frameSize.width, frameSize.height,
-                            resolved.top, resolved.height
+                            snap, cfa, active, sensorMode?.sensorWidth ?: frameSize.width, sensorMode?.sensorHeight ?: frameSize.height,
+                            resolved.top + (sensorMode?.sensorTop ?: 0), resolved.height,
+                            sensorMode?.sensorLeft ?: 0, frameSize.width
                         )
                     } else null
                 } catch (_: Exception) {
@@ -890,6 +900,7 @@ internal class RawVideoRecorder(
                     LapisRootSession.realIso(videoRoute.characteristics, frameResult.get(CaptureResult.SENSOR_SENSITIVITY))?.let { liveIso = it }
                     frameResult.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { liveShutterNanos = it }
                     sensorFrameNs = frameResult.get(CaptureResult.SENSOR_FRAME_DURATION) ?: 0L
+                    sensorRun?.onResult(frameResult)
                     synchronized(resultLock) {
                         captureResults[ts] = frameResult
                         while (captureResults.size > 64) captureResults.pollFirstEntry()
@@ -900,6 +911,7 @@ internal class RawVideoRecorder(
             repeatingCallback = callback
             session!!.setRepeatingRequest(req, callback, handler)
             sendTapTriggers(session!!, req, tapped = false, handler, ::recordRequest)
+            sensorRun?.let { run -> handler.postDelayed({ run.checkAlive() }, SensorVideoRun.ALIVE_MS) }
         } catch (e: Exception) {
             abortPipelineThreads()
             teardown()
@@ -1204,6 +1216,7 @@ internal class RawVideoRecorder(
         )
         tapFocus.applyRegions(builder, videoRoute, openedCharacteristics)
         lapisLease?.spec?.applyRequest(builder,fps)
+        sensorRun?.applyRequest(builder)
     }
 
     /** Tap-to-focus while rolling; see [VideoTapFocus]. */
@@ -1221,7 +1234,10 @@ internal class RawVideoRecorder(
      */
     fun focusAt(viewX: Float, viewY: Float) {
         val c = try { vfChars ?: videoRoute.characteristics } catch (_: Exception) { return }
-        tapFocus.setTap(viewX, viewY, c)
+        // The preview shows the picture of the mode, the point counts over the full sensor area.
+        val gate = sensorMode?.let { floatArrayOf(it.sensorLeft.toFloat() / it.sensorWidth, it.sensorTop.toFloat() / it.sensorHeight,
+            (it.sensorLeft + it.width).toFloat() / it.sensorWidth, (it.sensorTop + it.rows).toFloat() / it.sensorHeight) }
+        tapFocus.setTap(viewX, viewY, c, gate)
         refreshVideoRequest(tapped = true)
     }
 
@@ -1415,8 +1431,8 @@ internal class RawVideoRecorder(
                             RawWhiteBalanceFallback.estimate(
                                 encSrc.duplicate().order(java.nio.ByteOrder.nativeOrder()), encStride, 2,
                                 task.width, encHeight, cfa,
-                                FloatArray(4) { black.getOffsetForIndex(it % 2, it / 2).toFloat() },
-                                white.toFloat(), RawWhiteBalanceFallback.locusFor(chars))
+                                FloatArray(4) { sensorMode?.black?.toFloat() ?: black.getOffsetForIndex(it % 2, it / 2).toFloat() },
+                                (sensorMode?.white ?: white).toFloat(), RawWhiteBalanceFallback.locusFor(chars))
                     }
                 // CRAW SPEC 2.1 / 2.2: the model behind a codec 6 step table, and the
                 // calibrated hot pixels inside this frame's crop (full-resolution takes).
@@ -1890,6 +1906,9 @@ internal class RawVideoRecorder(
             lapisLease?.let { lease -> config.setSessionParameters(device!!.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
                 lease.spec.applyRequest(this,fps)
             }.build()) }
+            sensorRun?.let { run -> config.setSessionParameters(device!!.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+                run.applyRequest(this)
+            }.build()) }
             device!!.createCaptureSession(config)
         }
         check(latch.await(10, TimeUnit.SECONDS)) { "Session configure timed out" }
@@ -1914,6 +1933,7 @@ internal class RawVideoRecorder(
         }
         device = null
         runCatching { sensorPreview?.close() };sensorPreview=null
+        sensorRun?.close();sensorRun=null
         lapisLease?.close()
         try {
             reader?.close()

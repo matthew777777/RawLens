@@ -86,7 +86,7 @@ internal fun MainActivity.recordPipelineTake(): RecordPipelinePrewarm.Take {
             ?.get(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
     }.getOrNull()?.takeIf { it in 0..3 } ?: -1
     return RecordPipelinePrewarm.Take(
-        forGpuEncoder = codec == VideoCodec.APV,
+        forGpuEncoder = codec.isOwnGpu,
         bakeLut = profile == EncodedVideoProfile.SLOG3 && EncodedVideoLutLibrary(this).bakes,
         cfaRed = red, width = res.width, height = res.height, profileId = profile.wireId,
         guard = videoDualGreenGuardPref(), chroma422 = codec == VideoCodec.APV || codec == VideoCodec.CINEFORM)

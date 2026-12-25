@@ -100,13 +100,11 @@ internal class SettingsKit(
                 importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(14) })
             addView(text, LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(TextView(activity).apply {
-                this.text = "›"
-                textSize = 20f
-                setTextColor(activity.getColor(R.color.text_muted))
-                setPadding(dp(12), 0, dp(4), 0)
+            addView(android.widget.ImageView(activity).apply {
+                setImageResource(R.drawable.ic_chevron_right)
+                imageTintList = android.content.res.ColorStateList.valueOf(activity.getColor(R.color.text_muted))
                 importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            })
+            }, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginStart = dp(12); marginEnd = dp(4) })
         }
     }
 
@@ -184,7 +182,7 @@ internal class SettingsKit(
     }
 
     /** One flat row look for every tappable setting: actions, value choosers and links. */
-    private fun styleRow(button: Button) {
+    fun styleRow(button: Button) {
         styleButton(button, false)
         button.setBackgroundResource(themeResource(android.R.attr.selectableItemBackground))
         button.gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL

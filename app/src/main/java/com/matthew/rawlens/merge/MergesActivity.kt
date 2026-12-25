@@ -7,16 +7,11 @@ import android.app.Activity
 import android.app.RecoverableSecurityException
 import android.content.SharedPreferences
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
-import android.widget.PopupWindow
-import android.widget.ProgressBar
-import android.widget.Switch
-import android.widget.SeekBar
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -81,8 +76,9 @@ class MergesActivity : Activity() {
     private var frameSelection = OfflineFrameSelection()
     private var inspectingFrames = false
     private lateinit var tuningButton: Button
-    private lateinit var progressBar: ProgressBar
+    private lateinit var progressBar: RawLensProgressBar
     private lateinit var controls: LinearLayout
+    private val kit by lazy { SettingsKit(this, controls, RawLensUi::styleButton) }
     private var loadingGeneration = 0
     private var pendingExport: Pair<File?, PublishedTake?>? = null
     private var pendingDeleteUri: android.net.Uri? = null
@@ -119,29 +115,25 @@ class MergesActivity : Activity() {
         tuningMfsr = MfsrSettings.fromPreferences(prefs.all)
         tuningHdr = HdrPlusSettings.fromPreferences(prefs.all)
         val root = column().apply {
-            setPadding(dp(20), dp(12), dp(20), dp(16))
+            setPadding(dp(16), dp(8), dp(16), dp(12))
             setBackgroundColor(getColor(R.color.surface))
         }
         val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        header.addView(optionButton("‹").apply {
-            contentDescription = "Back"
-            setOnClickListener { finish() }
-        }, LinearLayout.LayoutParams(dp(48), dp(48)))
+        header.addView(RawLensUi.iconButton(this, R.drawable.ic_arrow_back, "Back") { finish() }, LinearLayout.LayoutParams(dp(48), dp(48)))
         header.addView(TextView(this).apply {
             text = "Offline merge"
-            textSize = 26f
+            textSize = 22f
             setTextColor(getColor(R.color.text_primary))
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setPadding(dp(12), 0, 0, 0)
+            setPadding(dp(4), 0, 0, 0)
             isAccessibilityHeading = true
         }, LinearLayout.LayoutParams(0, -2, 1f))
         header.addView(optionButton("Import").apply {
             contentDescription = "Import burst takes from files or a folder"
             setOnClickListener { if (!mergeRunning.get() && !inspectingFrames) showImportChoices() }
         }, LinearLayout.LayoutParams(-2, dp(48)))
-        header.addView(optionButton("↻").apply {
-            contentDescription = "Refresh burst takes"
-            setOnClickListener { if (!mergeRunning.get() && !inspectingFrames) reloadTakes() }
+        header.addView(RawLensUi.iconButton(this, R.drawable.ic_refresh, "Refresh burst takes") {
+            if (!mergeRunning.get() && !inspectingFrames) reloadTakes()
         }, LinearLayout.LayoutParams(dp(48), dp(48)))
         root.addView(header)
         val body = column()
@@ -151,21 +143,25 @@ class MergesActivity : Activity() {
             addView(body)
         }
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        body.addView(optionButton("Develop DNGs · Import / export queue").apply {
-            setOnClickListener { startActivity(android.content.Intent(this@MergesActivity, DevelopQueueActivity::class.java)) }
-        })
+        controls = column().apply {
+            setBackgroundResource(R.drawable.surface_card)
+            setPadding(dp(16), dp(4), dp(16), dp(16))
+        }
+        body.addView(android.widget.FrameLayout(this).apply {
+            setBackgroundResource(R.drawable.surface_card)
+            clipToOutline = true
+            addView(kit.navRow("Develop DNGs", "Import photos and export developed images", R.drawable.ic_set_photo) {
+                startActivity(Intent(this@MergesActivity, DevelopQueueActivity::class.java))
+            })
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
         body.addView(title("Your bursts"))
         detailLine = desc("Loading burst takes…")
         body.addView(detailLine)
         listBox = column()
         body.addView(listBox)
-        body.addView(desc("Tap to select · Hold a take or tap ⋯ for actions").apply {
+        body.addView(desc("Tap to select · Hold a take or tap ⋮ for actions").apply {
             setPadding(0, dp(8), 0, dp(12))
         })
-        controls = column().apply {
-            background = panel()
-            setPadding(dp(16), dp(4), dp(16), dp(16))
-        }
         body.addView(controls)
         controls.addView(title("Merge setup"))
         selectionLine = desc("Select a burst to configure its merge")
@@ -198,8 +194,8 @@ class MergesActivity : Activity() {
         }
         controls.addView(zoomRow)
         controls.addView(title("Source frames"))
-        framesButton = optionButton("Frames · Auto  ›").apply { setOnClickListener { showFramePicker() } }
-        controls.addView(framesButton, LinearLayout.LayoutParams(-1, -2))
+        framesButton = settingRow("Frames: Auto") { showFramePicker() }
+        controls.addView(framesButton)
         controls.addView(title("Save as"))
         val outRow = LinearLayout(this)
         outDng = optionButton("DNG").also { button ->
@@ -226,36 +222,23 @@ class MergesActivity : Activity() {
         }
         controls.addView(desc("Developed format").apply { setPadding(0, dp(12), 0, dp(4)) })
         controls.addView(developedRow)
-        exportSettingsButton = optionButton("Export settings  ›").apply {
-            setOnClickListener { showExportSettings() }
-        }
+        exportSettingsButton = settingRow("Export settings") { showExportSettings() }
         controls.addView(exportSettingsButton)
-        exportRotationButton = optionButton("").apply {
-            setOnClickListener {
-                val choices = ExportRotation.entries
-                RawLensDialogBuilder(this@MergesActivity).setTitle("Export orientation")
-                    .setSingleChoiceItems(choices.map { it.label }.toTypedArray(), choices.indexOf(exportRotation)) { dialog, selected ->
-                        exportRotation = choices[selected]
-                        saveTakeOptions()
-                        refreshOptions()
-                        dialog.dismiss()
-                    }
-                    .setNegativeButton("Cancel", null).show()
+        exportRotationButton = settingRow("Orientation: ${exportRotation.label}") {
+            kit.chooseEnum("Export orientation", exportRotation, { it.label }) { next ->
+                exportRotation = next
+                saveTakeOptions()
+                refreshOptions()
             }
         }
         controls.addView(exportRotationButton)
         controls.addView(desc("JPEG and JPEG XL save developed photos. DNG saves larger RAW files."))
-        tuningButton = optionButton("Fine-tune method  ›").apply {
-            setOnClickListener { showTuning() }
-        }
-        controls.addView(tuningButton, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+        tuningButton = settingRow("Fine-tune method") { showTuning() }
+        controls.addView(tuningButton)
         progressLine = desc("").apply { setPadding(0, dp(12), 0, 0) }
         root.addView(progressLine)
-        progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            progressTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.accent))
-            visibility = View.GONE
-        }
-        root.addView(progressBar, LinearLayout.LayoutParams(-1, dp(3)).apply { topMargin = dp(8) })
+        progressBar = RawLensProgressBar(this).apply { visibility = View.GONE }
+        root.addView(progressBar, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8); bottomMargin = dp(8) })
         statusLine = desc("")
         root.addView(statusLine)
         runButton = optionButton("Select a burst").apply { setOnClickListener { runSelected() } }
@@ -265,7 +248,11 @@ class MergesActivity : Activity() {
             setOnClickListener { if (batchQueue != null) stopBatchAfterCurrent() else processAll() }
         }
         root.addView(processAllButton, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(8) })
-        setContentView(root)
+        RawLensUi.padForSystemBars(root)
+        setContentView(SettingsMaxWidthFrame(this).apply {
+            setBackgroundColor(getColor(R.color.surface))
+            addView(root)
+        })
         // Decor view exists only after setContentView: applying earlier
         // crashes on API 30+ (null WindowInsetsController).
         ImmersiveMode.apply(window)
@@ -437,7 +424,7 @@ class MergesActivity : Activity() {
                             select: () -> Unit, actions: (View) -> Unit) {
         val card = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            background = panel(active)
+            setBackgroundResource(if (active) R.drawable.surface_card_selected else R.drawable.surface_card)
             setPadding(dp(14), dp(12), dp(6), dp(12))
             isClickable = true
             isFocusable = true
@@ -465,10 +452,8 @@ class MergesActivity : Activity() {
         })
         labels.addView(desc(metadata.substringAfter('\n')))
         card.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
-        card.addView(optionButton("⋯").apply {
-            contentDescription = "Actions for $name"
+        card.addView(RawLensUi.iconButton(this, R.drawable.ic_more_vert, "Actions for $name") { actions(it) }.apply {
             isEnabled = !mergeRunning.get()
-            setOnClickListener { actions(it) }
         }, LinearLayout.LayoutParams(dp(48), dp(48)))
         listBox.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
     }
@@ -523,19 +508,9 @@ class MergesActivity : Activity() {
     private fun showActions(anchor: View, row: BurstTakeRow?, pub: PublishedTake?) {
         if (mergeRunning.get() || inspectingFrames) return
         val name = row?.file?.name ?: requireNotNull(pub).displayName
-        val menu = column().apply { background = panel(); setPadding(dp(8), dp(8), dp(8), dp(8)) }
-        val popup = PopupWindow(menu, dp(240), -2, true).apply {
-            setBackgroundDrawable(panel())
-            elevation = dp(12).toFloat()
-            isOutsideTouchable = true
-        }
-        fun action(label: String, action: () -> Unit) {
-            menu.addView(optionButton(label).apply {
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                if (label.startsWith("Delete")) setTextColor(getColor(R.color.danger))
-                setOnClickListener { popup.dismiss(); action() }
-            }, LinearLayout.LayoutParams(-1, dp(48)))
-        }
+        val menu = RawLensMenu(anchor)
+        fun action(label: String, action: () -> Unit) =
+            menu.action(label, destructive = label.startsWith("Delete"), run = action)
         action("Merge options") {
             choose(row?.file, pub)
         }
@@ -582,7 +557,7 @@ class MergesActivity : Activity() {
                 .setPositiveButton("Done", null).show()
         }
         action("Delete take…") { confirmDelete(row, pub) }
-        popup.showAsDropDown(anchor, -dp(180), 0, Gravity.END)
+        menu.show()
     }
 
     private fun confirmDelete(row: BurstTakeRow?, pub: PublishedTake?) {
@@ -733,8 +708,10 @@ class MergesActivity : Activity() {
         content.addView(modeRow)
         val countLabel = desc("")
         content.addView(countLabel)
-        val slider = SeekBar(this).apply {
-            max = maximum - 2; progress = count - 2
+        val slider = SettingsSlider(this).apply {
+            // A slider needs a range: with only one possible count it stays hidden.
+            max = maxOf(1, maximum - 2); progress = count - 2
+            setLabelFormatter { "${it.toInt() + 2}" }
             contentDescription = "Number of source frames"
         }
         content.addView(slider)
@@ -745,7 +722,7 @@ class MergesActivity : Activity() {
         val buttons = mutableListOf<Button>()
         fun update() {
             stylePick(autoButton, !manual); stylePick(manualButton, manual)
-            slider.visibility = if (manual) View.GONE else View.VISIBLE
+            slider.visibility = if (manual || maximum <= 2) View.GONE else View.VISIBLE
             countLabel.text = if (manual) "Tap to include or exclude · Hold for capture timing" else "$count frames · evenly spaced across the take"
             val chosen = if (manual) selectedIndices else BurstMergeTakes.evenSampleIndices(total, count).toSet()
             summary.text = "${chosen.size} of $total frames selected"
@@ -765,7 +742,7 @@ class MergesActivity : Activity() {
                     update()
                 }
                 setOnLongClickListener {
-                    android.widget.Toast.makeText(this@MergesActivity, Localization.text(labels[index]), android.widget.Toast.LENGTH_LONG).show()
+                    summary.text = labels[index]
                     true
                 }
             }
@@ -781,10 +758,10 @@ class MergesActivity : Activity() {
             if (!manual) { selectedIndices.clear(); selectedIndices.addAll(BurstMergeTakes.evenSampleIndices(total, count)) }
             manual = true; update()
         }
-        slider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) { count = value + 2; update() }
-            override fun onStartTrackingTouch(bar: SeekBar?) {}
-            override fun onStopTrackingTouch(bar: SeekBar?) {}
+        slider.setOnSettingsSliderChangeListener(object : SettingsSlider.OnSettingsSliderChangeListener {
+            override fun onProgressChanged(seekBar: SettingsSlider, progress: Int, fromUser: Boolean) { count = progress + 2; update() }
+            override fun onStartTrackingTouch(seekBar: SettingsSlider) = Unit
+            override fun onStopTrackingTouch(seekBar: SettingsSlider) = Unit
         })
         update()
         val dialog = RawLensDialogBuilder(this).setTitle("Source frames")
@@ -804,8 +781,8 @@ class MergesActivity : Activity() {
         if (mergeRunning.get() || (selected == null && selectedPublished == null)) return
         val content = column()
         content.addView(desc("Options are saved for this take. Output and method are on the merge setup card."))
-        fun toggle(label: String, checked: Boolean, change: (Boolean) -> Unit): Switch {
-            val control = Switch(this).apply {
+        fun toggle(label: String, checked: Boolean, change: (Boolean) -> Unit): SettingsSwitch {
+            val control = SettingsSwitch(this).apply {
                 text = label; isChecked = checked
                 setPadding(dp(8), dp(8), dp(8), dp(8))
                 setOnCheckedChangeListener { _, value -> change(value); saveTakeOptions() }
@@ -839,10 +816,15 @@ class MergesActivity : Activity() {
     }
 
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-    private fun panel(active: Boolean = false) = GradientDrawable().apply {
-        cornerRadius = dp(18).toFloat()
-        setColor(getColor(if (active) R.color.accent_soft else R.color.surface_container))
-        setStroke(dp(1), getColor(if (active) R.color.accent else R.color.outline))
+
+    /** "Title: value" row like on the Settings pages, flush with the setup card's text. */
+    private fun settingRow(label: String, onClick: () -> Unit): Button = Button(this).apply {
+        text = label
+        kit.styleRow(this)
+        setPadding(0, dp(10), 0, dp(10))
+        setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.ic_chevron_right, 0)
+        compoundDrawableTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_muted))
+        setOnClickListener { onClick() }
     }
 
     private fun publishedText(pub: PublishedTake): String {
@@ -968,9 +950,9 @@ class MergesActivity : Activity() {
         }
         processAllButton.isEnabled = if (batchQueue != null) true else !busy && takeCount > 0
         framesButton.text = when {
-            frameSelection.manualIndices != null -> "Frames · ${frameSelection.manualIndices!!.size} selected  ›"
-            frameSelection.count != null -> "Frames · ${minOf(frameSelection.count!!, frameLimit())} evenly spaced  ›"
-            else -> "Frames · Auto  ›"
+            frameSelection.manualIndices != null -> "Frames: ${frameSelection.manualIndices!!.size} selected"
+            frameSelection.count != null -> "Frames: ${minOf(frameSelection.count!!, frameLimit())} evenly spaced"
+            else -> "Frames: Auto"
         }
         val developed = developedFormat.label
         outJpeg.text = developed
@@ -1177,11 +1159,14 @@ class MergesActivity : Activity() {
 
     private fun title(text: String): TextView = TextView(this).apply {
         this.text = text.lowercase(Locale.US).replaceFirstChar { it.titlecase(Locale.US) }
-        setTextColor(getColor(R.color.accent))
-        textSize = 14f
-        setTypeface(typeface, android.graphics.Typeface.BOLD)
-        letterSpacing = 0.02f
-        setPadding(dp(4), dp(14), dp(4), dp(6))
+        // The quiet heading of the Settings pages; gold is kept for values and choices.
+        setTextColor(getColor(R.color.text_secondary))
+        textSize = 12f
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        isAllCaps = true
+        letterSpacing = 0.12f
+        isAccessibilityHeading = true
+        setPadding(0, dp(18), 0, dp(8))
     }
 
     private fun desc(text: String): TextView = TextView(this).apply {

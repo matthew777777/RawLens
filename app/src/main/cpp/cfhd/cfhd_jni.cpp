@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "../common/vulkan_pipeline_cache.h"
 #include "cfhd_encoder.h"
 #include "cfhd_ref.h"
 
@@ -116,7 +117,7 @@ void raise(JNIEnv* env, const std::string& msg) {
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_matthew_rawlens_CfhdVideoEncoder_nativeCreate(JNIEnv* env, jclass, jobject assets, jint width,
-                                                           jint height, jboolean chroma422) {
+                                                           jint height, jboolean chroma422, jstring cachePath) {
     const char* kNames[cfhd::kShaderCount] = {"wavelet_p210", "count", "scan", "zero", "lowpass", "write"};
     AAssetManager* mgr = AAssetManager_fromJava(env, assets);
     std::vector<uint32_t> code[cfhd::kShaderCount];
@@ -142,6 +143,19 @@ Java_com_matthew_rawlens_CfhdVideoEncoder_nativeCreate(JNIEnv* env, jclass, jobj
         }
         cfg.spv[i] = code[i].data();
         cfg.spvBytes[i] = size_t(len);
+    }
+    std::string cacheFile;
+    if (const char* c = cachePath ? env->GetStringUTFChars(cachePath, nullptr) : nullptr) {
+        cacheFile = c;
+        env->ReleaseStringUTFChars(cachePath, c);
+    }
+    size_t warmed = 0;
+    if (!cacheFile.empty()) {
+        cfg.loadCache = [&](VkPhysicalDevice gpu, VkDevice dev) { return rawlens::vpc::load(gpu, dev, cacheFile.c_str(), &warmed); };
+        // Only the encoder that found no file writes it: the pipelines are always the same.
+        cfg.saveCache = [&](VkDevice dev, VkPipelineCache c) {
+            if (!warmed && !rawlens::vpc::save(dev, c, cacheFile.c_str())) LOGW("CineForm pipeline cache not saved");
+        };
     }
     std::string err;
     std::atomic<int>& tested = gSelfTest[cfg.chroma420 ? 1 : 0];
@@ -175,6 +189,8 @@ Java_com_matthew_rawlens_CfhdVideoEncoder_nativeCreate(JNIEnv* env, jclass, jobj
     h->chroma420 = cfg.chroma420;
     LOGI("CineForm encoder %dx%d %s on %s, %d in flight", width, height,
          cfg.chroma420 ? "4:2:0 (P010, rows repeated)" : "4:2:2 (P210)", enc->deviceName(), h->slots);
+    LOGI("CineForm pipelines %.1f + %.1f ms (cache %zu bytes)", enc->pipelineMs(),
+         h->slot[1].enc ? h->slot[1].enc->pipelineMs() : 0.0, warmed);
     return reinterpret_cast<jlong>(h);
 }
 

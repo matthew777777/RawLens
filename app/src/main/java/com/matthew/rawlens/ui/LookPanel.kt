@@ -1336,16 +1336,18 @@ internal class LookPanel(private val activity: MainActivity) {
 
     /**
      * Up on the capture controls opens the panel, down on its header closes it. The shutter and
-     * mode dial have their own holds and drags, so never start there.
+     * mode dial have their own holds and drags, so never start there. The Photo / Video / Night
+     * row only knows taps, and a pull lets go of it before it can switch.
      */
-    private val swipe = PanelSwipe(dp(LookPanelSwipe.DISTANCE_DP).toFloat(), from = { event ->
+    private val swipe = PanelSwipe(dp(LookPanelSwipe.DISTANCE_DP).toFloat(),
+        dp(LookPanelSwipe.CLAIM_DP).toFloat(), from = { event ->
         val x = event.x
         val y = event.y
         if (isOpen) { if (panel.contains(x, y) && y - hit.top < dp(HEADER_DP + 12)) false else null }
         else if (available() && !activity.quickPanelOpen && controls.contains(x, y) &&
             activity.lensPreferences().getBoolean(MainActivity.KEY_PREVIEW_PANEL_SWIPE, true) &&
             !inHomeGestureStrip(y) &&
-            intArrayOf(R.id.shutter, R.id.modeButton, R.id.modeSwitcher).none {
+            intArrayOf(R.id.shutter, R.id.modeButton).none {
                 activity.findViewById<View>(it).nearby(x, y, dp(DIAL_MARGIN_DP))
             }) true
         else null
@@ -1370,7 +1372,7 @@ internal class LookPanel(private val activity: MainActivity) {
         const val HANDLE_W = 32
         const val HANDLE_H = 4
         const val HEADER_DP = 48
-        const val DIAL_MARGIN_DP = 16
+        const val DIAL_MARGIN_DP = 8
         const val HOME_STRIP_MARGIN_DP = 16
         const val CARD_W = 92
         const val CARD_NAME = 22

@@ -45,7 +45,7 @@ data class LensVerdicts(
 class LensVerdictStore(context: Context) {
     private val preferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun snapshot(): LensVerdicts = LensVerdicts(openableIds(), deadIds(), verifiedIds(), noHalAwbIds(), afVerdicts())
+    fun snapshot(): LensVerdicts = LensVerdicts(openableIds(), deadIds() + refusedRawIds(), verifiedIds(), noHalAwbIds(), afVerdicts())
 
     /** Stored as `routeId=VERDICT` strings. */
     fun afVerdicts(): Map<String, AfVerdict> =
@@ -142,6 +142,26 @@ class LensVerdictStore(context: Context) {
             .apply()
     }
 
+    /**
+     * Lenses that list no RAW and whose camera refused every session with the guessed RAW size
+     * ([SamsungRawCompatibility]) on this system version: Galaxy S21, Note20, A54, A16 (Test Lab, 2026-12-24).
+     */
+    fun refusedRawIds(): Set<String> {
+        val suffix = "|" + android.os.Build.FINGERPRINT
+        return preferences.getStringSet(KEY_REFUSED_RAW, emptySet()).orEmpty()
+            .filter { it.endsWith(suffix) }.map { it.removeSuffix(suffix) }.toSet()
+    }
+
+    /** False when RAW frames once came from this lens: then the refusal is a passing fault. */
+    fun markRawRefused(id: String): Boolean {
+        if (id.isBlank() || id in verifiedIds()) return false
+        val next = (refusedRawIds() + id).map { it + "|" + android.os.Build.FINGERPRINT }.toSet()
+        preferences.edit().putStringSet(KEY_REFUSED_RAW, capped(next)).apply()
+        return true
+    }
+
+    fun clearRawRefusals() = preferences.edit().remove(KEY_REFUSED_RAW).apply()
+
     private fun capped(ids: Set<String>): Set<String> =
         if (ids.size <= MAX_IDS) ids else ids.take(MAX_IDS).toSet()
 
@@ -153,6 +173,7 @@ class LensVerdictStore(context: Context) {
         const val KEY_NO_HAL_AE = "no_hal_ae_keys"
         const val KEY_NO_HAL_AWB = "no_hal_awb_ids"
         const val KEY_AF = "af_verdicts"
+        const val KEY_REFUSED_RAW = "refused_raw_ids"
         const val MAX_IDS = 64
     }
 }

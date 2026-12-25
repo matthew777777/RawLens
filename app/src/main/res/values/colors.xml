@@ -2,6 +2,9 @@
     <!-- Core theme: cozy dark + sea sand. New tokens derive from these two. -->
     <color name="surface">#070809</color>
     <color name="surface_container">#121417</color>
+    <!-- Material 3 roles: raised surfaces (dialogs, menus) and tonal buttons. -->
+    <color name="surface_container_high">#1B1F24</color>
+    <color name="secondary_container">#30353B</color>
     <color name="panel">#F2121417</color>
     <color name="panel_raised">#F51B1F24</color>
     <color name="panel_soft">#CC20242A</color>

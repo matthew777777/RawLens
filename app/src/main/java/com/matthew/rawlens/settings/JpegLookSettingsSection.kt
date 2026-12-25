@@ -3,7 +3,6 @@
 
 package com.matthew.rawlens
 
-import android.app.AlertDialog
 import android.content.SharedPreferences
 import android.os.Build
 import android.view.View
@@ -615,7 +614,7 @@ internal class JpegLookSettingsSection(
                     if (applyJpegOutputSettings(currentJpegSettings.copy(toneLook = currentJpegSettings.toneLook.copy(openDrt = next)))) host.reshow()
                 }
                 fun choose(title: String, items: List<String>, pick: (Int) -> Unit) {
-                    android.app.AlertDialog.Builder(activity).setTitle(title)
+                    RawLensDialogBuilder(activity).setTitle(title)
                         .setItems(items.toTypedArray()) { _, i -> pick(i) }.show()
                 }
                 val odrt = currentJpegSettings.toneLook.openDrt.bounded()

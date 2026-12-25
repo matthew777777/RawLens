@@ -23,6 +23,15 @@ class VendorKeysTest {
         assertEquals(0, VendorKeyProfile.fromJson("""{"v":1,"entries":[]}""").rawPreviewFps)
     }
 
+    @Test fun `every built-in lens can be saved and read back`() {
+        // The Xiaomi 15 profile asked for 10 fps, which was refused: loading it stopped the app.
+        for (profile in DeviceLensProfiles.all) for (lens in profile.lenses) {
+            val keys = VendorKeyProfile(lens.entries, operatingMode = lens.operatingMode, rawPreviewFps = lens.rawPreviewFps)
+            runCatching { keys.validate() }.onFailure { throw AssertionError("${profile.id} ${lens.name}", it) }
+            assertEquals("${profile.id} ${lens.name}", keys, VendorKeyProfile.fromJson(keys.toJson(), strict = true))
+        }
+    }
+
     @Test fun `invalid RAW frame rates are rejected on import`() {
         assertThrows(IllegalArgumentException::class.java) {
             VendorKeyProfile.fromJson("""{"v":1,"rawFps":120,"entries":[]}""", strict = true)

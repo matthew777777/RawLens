@@ -6,9 +6,9 @@ package com.matthew.rawlens
 import android.graphics.Typeface
 import android.text.InputFilter
 import android.text.InputType
-import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -38,7 +38,7 @@ internal fun MainActivity.virtualLensSection(
             val base = bases.firstOrNull { it.id == virtual.baseCameraId }
             section.addView(LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setBackgroundResource(R.drawable.control_chip)
+                setBackgroundResource(R.drawable.surface_card)
                 setPadding(dp(16), dp(10), dp(12), dp(10))
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, wrapContent())
                     .apply { bottomMargin = dp(8) }
@@ -94,16 +94,10 @@ internal fun MainActivity.virtualLensSection(
                 setOnClickListener { showVirtualLensEditor(virtual, bases, zoomOf) { rebuild() } }
             })
         }
-        section.addView(TextView(this).apply {
+        section.addView(Button(this).apply {
             text = "+ New custom lens"
-            setTextColor(getColor(R.color.accent))
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setBackgroundResource(R.drawable.control_chip)
-            setPadding(0, dp(12), 0, dp(12))
+            RawLensUi.styleButton(this)
             isEnabled = bases.isNotEmpty()
-            alpha = if (bases.isEmpty()) 0.5f else 1f
             setOnClickListener { showVirtualLensEditor(null, bases, zoomOf) { rebuild() } }
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, wrapContent()))
     }

@@ -466,13 +466,13 @@ internal class MfsrZslSaveJob(private val context: Context, private val host: Hd
             // Same shutter / ZSL / save tail for both engines; only the merge differs.
             if (settings.engine == MfsrEngine.LKR)
                 MergeGpuQuiet.during { LkrMerge.mergeLive(context, ordered,
-                    LkrMerge.Settings(network = settings.lkrNetwork, npuDenoise = settings.lkrNpuDenoise, noPrior = settings.lkrNoPrior, highlightRecovery = settings.lkrHighlightRecovery, denoiseStrength = settings.lkrDenoiseStrength, dctPrior = settings.lkrDctPrior, tuning = LkrTuning.overrides(context),
+                    LkrMerge.Settings(keepReference = true, network = settings.lkrNetwork, npuDenoise = settings.lkrNpuDenoise, noPrior = settings.lkrNoPrior, highlightRecovery = settings.lkrHighlightRecovery, denoiseStrength = settings.lkrDenoiseStrength, dctPrior = settings.lkrDctPrior, tuning = LkrTuning.overrides(context),
                         blockCfa = settings.lkrBlockCfa, zoom = settings.lkrZoom, fullRes = settings.lkrFullRes, hdrBracket = hdr),
                     releaseInputs = host::releaseInputs) }
             else MergeGpuQuiet.during {
                 // No memory or a GPU error must not lose the shot: the tiled LK-R merge takes the same frames.
                 MfsrMerge.merge(context, ordered, settings) {
-                    LkrMerge.mergeLive(context, ordered, LkrMerge.Settings(tuning = LkrTuning.overrides(context)))
+                    LkrMerge.mergeLive(context, ordered, LkrMerge.Settings(keepReference = true, tuning = LkrTuning.overrides(context)))
                 }
             }
         } finally {
@@ -569,7 +569,8 @@ internal class MfsrZslSaveJob(private val context: Context, private val host: Hd
             adaptiveExposureTuning = AdaptiveExposureTuning.fromOutputSettings(
                 outputSettings, saveSettings.focusView, saveSettings.exposureBiasEv, saveSettings.exposureMaxLiftEv)
         )
-        val done = if (outputFormat.includesDng) "${settings.label} MERGED+DNG" else "${settings.label} MERGED"
+        val done = if (merged.keptCount == 1) "MERGE FAILED • 1 FRAME SAVED"
+            else if (outputFormat.includesDng) "${settings.label} MERGED+DNG" else "${settings.label} MERGED"
         if (saveSettings.developedFormat == DevelopedFormat.JXL) {
             val developed = host.developer().developMergedJxl(cfa, metadata, development, look = outputSettings, jxl = saveSettings.jxl)
             host.publishDevelopedJxlScope(developed)

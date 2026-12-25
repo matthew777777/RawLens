@@ -3,7 +3,6 @@
 
 package com.matthew.rawlens
 
-import android.app.AlertDialog
 
 /**
  * Settings → Remosaic: everything about Quad Bayer (2x2), 4x4 and full-size RAW in one place, one tap from the
@@ -101,7 +100,7 @@ internal class RemosaicSettingsTab(private val kit: SettingsKit, private val hos
             kit.content.addView(kit.settingsButton("High-res access: ${VivoCameraGate.mode(activity).label}").apply {
                 setOnClickListener {
                     val modes = VivoCameraGate.Mode.entries
-                    AlertDialog.Builder(activity).setTitle("vivo high-res access")
+                    RawLensDialogBuilder(activity).setTitle("vivo high-res access")
                         .setSingleChoiceItems(modes.map { it.label }.toTypedArray(),
                             VivoCameraGate.mode(activity).ordinal) { dialog, which ->
                             VivoCameraGate.setMode(activity, modes[which])
@@ -129,7 +128,7 @@ internal class RemosaicSettingsTab(private val kit: SettingsKit, private val hos
                     profile.getInt(LapisRootCapture.ORIGINAL_FRAMES_KEY, 0).let { if (it == 0) "Off" else "$it frame${if (it > 1) "s" else ""}" }).apply {
                     setOnClickListener { button ->
                         val choices = intArrayOf(0, 1, 4, 8)
-                        AlertDialog.Builder(activity).setTitle("200 MP original DNG")
+                        RawLensDialogBuilder(activity).setTitle("200 MP original DNG")
                             .setSingleChoiceItems(arrayOf("Off (200→50 MP DNG/JPEG)", "1 frame", "4 frames", "8 frames"),
                                 choices.indexOf(profile.getInt(LapisRootCapture.ORIGINAL_FRAMES_KEY, 0)).coerceAtLeast(0)) { dialog, which ->
                                 profile.edit().putInt(LapisRootCapture.ORIGINAL_FRAMES_KEY, choices[which]).apply()
@@ -144,7 +143,7 @@ internal class RemosaicSettingsTab(private val kit: SettingsKit, private val hos
                     fun label() = "200 MP burst output: " + labels[profile.getInt(LapisRootCapture.ORIGINAL_OUTPUT_KEY, 0).coerceIn(0, 2)]
                     kit.content.addView(kit.settingsButton(label()).apply {
                         setOnClickListener { button ->
-                            AlertDialog.Builder(activity).setTitle("200 MP burst output")
+                            RawLensDialogBuilder(activity).setTitle("200 MP burst output")
                                 .setSingleChoiceItems(labels, profile.getInt(LapisRootCapture.ORIGINAL_OUTPUT_KEY, 0).coerceIn(0, 2)) { dialog, which ->
                                     profile.edit().putInt(LapisRootCapture.ORIGINAL_OUTPUT_KEY, which).apply()
                                     (button as android.widget.TextView).text = label()

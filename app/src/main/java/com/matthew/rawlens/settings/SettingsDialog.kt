@@ -85,24 +85,11 @@ internal fun MainActivity.pauseCameraForSettings() {
 
 internal fun MainActivity.showSettings(initialTab: Int = SETTINGS_ROOT) {
     settingsDialog?.dismiss()
-    fun selectableBackground(borderless: Boolean): Int = android.util.TypedValue().also {
-        theme.resolveAttribute(
-            if (borderless) android.R.attr.selectableItemBackgroundBorderless
-            else android.R.attr.selectableItemBackground, it, true)
-    }.resourceId
     val container = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setBackgroundColor(getColor(R.color.surface))
     }
-    val backButton = TextView(this).apply {
-        text = "←"
-        textSize = 22f
-        gravity = Gravity.CENTER
-        setTextColor(getColor(R.color.text_primary))
-        setBackgroundResource(selectableBackground(borderless = true))
-        isClickable = true
-        isFocusable = true
-    }
+    val backButton = RawLensUi.iconButton(this, R.drawable.ic_arrow_back, "Back")
     val titleView = TextView(this).apply {
         textSize = 26f
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -121,6 +108,25 @@ internal fun MainActivity.showSettings(initialTab: Int = SETTINGS_ROOT) {
     }
     container.addView(header, LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+    val search = EditText(this).apply {
+        hint = "Search settings"
+        setSingleLine()
+        imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+        setTextColor(getColor(R.color.text_primary))
+        setHintTextColor(getColor(R.color.text_muted))
+        textSize = 16f
+        background = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = dp(28).toFloat()
+            setColor(getColor(R.color.accent_soft))
+        }
+        setPadding(dp(20), dp(12), dp(20), dp(12))
+        minimumHeight = dp(52)
+    }
+    container.addView(search, LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+        setMargins(dp(4), dp(4), dp(4), dp(4))
+    })
 
     // Name and one-line summary per page, in page-index order.
     val pageInfo = listOf(
@@ -282,12 +288,48 @@ internal fun MainActivity.showSettings(initialTab: Int = SETTINGS_ROOT) {
     // that page returns to the camera in one step instead of detouring via the list.
     val directTab = if (initialTab != SETTINGS_ROOT && initialTab != SETTINGS_LENSES_TAB) initialTab else null
     lateinit var goTab: (Int) -> Unit
+    /** Opens the page of a search result, scrolls to the setting and blinks it once. */
+    fun openHit(hit: SettingsSearch.Hit) {
+        getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+            ?.hideSoftInputFromWindow(search.windowToken, 0)
+        search.clearFocus()
+        goTab(hit.page)
+        if (hit.wholePage || hit.page == SETTINGS_LENSES_TAB) return
+        val row = SettingsSearch.locate(content, hit) ?: kit.subPages.entries.toList().firstNotNullOfOrNull { (title, body) ->
+            SettingsSearch.locate(body, hit)?.also { kit.openSubPage?.invoke(title, body) }
+        }
+        if (row == null) {
+            android.widget.Toast.makeText(this, Localization.text("This setting depends on your lens, format or mode."),
+                android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        settingsScroll.post {
+            if (!row.isShown || currentTab != hit.page) return@post
+            val place = Rect()
+            row.getDrawingRect(place)
+            settingsScroll.offsetDescendantRectToMyCoords(row, place)
+            settingsScroll.scrollTo(0, (place.top - dp(48)).coerceAtLeast(0))
+            val shown = row.alpha
+            row.animate().alpha(shown * 0.35f).setDuration(120).withEndAction {
+                row.animate().alpha(shown).setDuration(320).start()
+            }.start()
+        }
+    }
     /** Category list: grouped cards, a row per page with its icon, name and summary. */
     fun showRoot() {
         rawZslSettingsStatus = null
         sidecarSettingsStatus = null
         content.removeAllViews()
         titleView.text = "Settings"
+        if (search.text.isNotBlank()) {
+            val hits = SettingsSearch.find(search.text.toString(), pageInfo.map { it.first }, Localization::text)
+            content.addView(kit.sectionTitle(if (hits.isEmpty()) "No matching settings" else "Results"))
+            hits.forEach { hit ->
+                content.addView(kit.navRow(hit.title, if (hit.wholePage) null else pageInfo[hit.page].first,
+                    pageIcons[hit.page]) { openHit(hit) })
+            }
+            return
+        }
         pageGroups.forEach { (group, pages) ->
             content.addView(kit.sectionTitle(group))
             pages.forEach { index ->
@@ -316,6 +358,7 @@ internal fun MainActivity.showSettings(initialTab: Int = SETTINGS_ROOT) {
                 pageScrollY = 0
             }
             currentTab = target
+            search.visibility = if (target == SETTINGS_ROOT) View.VISIBLE else View.GONE
             val inset = if (target == SETTINGS_ROOT) 0 else dp(16)
             content.setPadding(inset, 0, inset, dp(24))
             if (target == SETTINGS_ROOT) showRoot() else tabPages[target]()
@@ -330,17 +373,27 @@ internal fun MainActivity.showSettings(initialTab: Int = SETTINGS_ROOT) {
     fun goBack() {
         when {
             subTitle != null -> closeSubPage()
+            currentTab == SETTINGS_ROOT && search.text.isNotEmpty() -> search.text.clear()
             currentTab == SETTINGS_ROOT || currentTab == directTab -> dialog.dismiss()
             else -> goTab(SETTINGS_ROOT)
         }
     }
     backButton.setOnClickListener { goBack() }
+    search.addTextChangedListener(object : android.text.TextWatcher {
+        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+        override fun afterTextChanged(s: android.text.Editable?) {
+            if (currentTab != SETTINGS_ROOT) return
+            showRoot()
+            settingsScroll.scrollTo(0, 0)
+        }
+    })
     // targetSdk 36+: Android 16 no longer sends KEYCODE_BACK (predictive back), so the
     // callback carries the same rule there; the key listener stays for Android 10-12.
     if (android.os.Build.VERSION.SDK_INT >= 33) dialog.onBackInvokedDispatcher.registerOnBackInvokedCallback(
         android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) { goBack() }
     dialog.setOnKeyListener { _, keyCode, event ->
-        if (keyCode == KeyEvent.KEYCODE_BACK && (currentTab != SETTINGS_ROOT || subTitle != null)) {
+        if (keyCode == KeyEvent.KEYCODE_BACK && (currentTab != SETTINGS_ROOT || subTitle != null || search.text.isNotEmpty())) {
             if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) goBack()
             true
         } else false

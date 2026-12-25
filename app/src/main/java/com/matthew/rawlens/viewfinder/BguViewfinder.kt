@@ -277,7 +277,7 @@ class BguViewfinder @JvmOverloads constructor(
     private data class CalibStatics(
         val static: List<DoubleArray?>, val ill1: Int?, val ill2: Int?
     )
-    private var calibStaticsCam: CameraCharacteristics? = null
+    private var calibStaticsColor: CameraColorRepair.StaticColor? = null
     private var calibStatics: CalibStatics? = null
 
     private val calibratedCache = VfCalibratedColorCache()
@@ -659,7 +659,8 @@ class BguViewfinder @JvmOverloads constructor(
         } catch (_: Exception) {
             null
         }
-        val crop = cropRect?.let { intArrayOf(it.left, it.top, it.right, it.bottom) }
+        val crop = SensorVideoMode.of(c)?.let { intArrayOf(0, 0, image.width, minOf(it.rows, image.height)) }
+            ?: cropRect?.let { intArrayOf(it.left, it.top, it.right, it.bottom) }
         // A merge or photo develop inflates the dispatch time with its own GPU work. Hold the latch
         // meanwhile, or the guide resolution drops and comes back with every photo.
         if (!MergeGpuQuiet.saveJobRunning) {
@@ -1664,25 +1665,13 @@ class BguViewfinder @JvmOverloads constructor(
         neutral: DoubleArray?, gainsSensor: FloatArray?,
         canonicalGains: FloatArray, ccm: FloatArray
     ): VfCalibratedColor {
-        val st = if (calibStaticsCam === c) {
-            calibStatics
-        } else {
-            null
-        } ?: run {
-            // Placeholder sRGB ForwardMatrix (OPPO Find X9 Ultra) repaired like saves.
-            val sc = CameraColorRepair.of(c)
-            val fresh = CalibStatics(
-                listOf(
-                    sc.calibration1?.toDoubleArray(), sc.calibration2?.toDoubleArray(),
-                    sc.forwardMatrix1?.toDoubleArray(), sc.forwardMatrix2?.toDoubleArray(),
-                    sc.colorMatrix1?.toDoubleArray(), sc.colorMatrix2?.toDoubleArray()
-                ),
-                sc.illuminant1, sc.illuminant2
-            )
-            calibStaticsCam = c
-            calibStatics = fresh
-            fresh
-        }
+        // Plain sRGB matrices (OPPO Find X9 Ultra, Pixels up to the 7 series) repaired like saves. [ccm] is column by column.
+        val sc = CameraColorRepair.of(c, DoubleArray(9) { ccm[it].toDouble() })
+        val st = calibStatics?.takeIf { calibStaticsColor === sc } ?: CalibStatics(
+            listOf(sc.calibration1, sc.calibration2, sc.forwardMatrix1, sc.forwardMatrix2, sc.colorMatrix1, sc.colorMatrix2)
+                .map { it?.toDoubleArray() },
+            sc.illuminant1, sc.illuminant2
+        ).also { calibStatics = it; calibStaticsColor = sc }
         return calibratedCache.resolve(st.static, st.ill1, st.ill2, neutral, gainsSensor, canonicalGains, ccm)
     }
 
@@ -2187,7 +2176,7 @@ class BguViewfinder @JvmOverloads constructor(
         aeRefLog2 = Double.NaN
         aeNormEv = 0f
         lensDiagDone = false
-        calibStaticsCam = null
+        calibStaticsColor = null
         calibStatics = null
         gridExchange.clear()
         guideSlots.clear()

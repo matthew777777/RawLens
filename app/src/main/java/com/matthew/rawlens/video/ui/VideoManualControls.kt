@@ -153,8 +153,7 @@ internal object VideoManualControls {
         } else {
             builder.set(CaptureRequest.CONTROL_AWB_MODE, coerceAwb(manual.wbPreset))
             builder.set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_FAST)
-            builder.set(CaptureRequest.COLOR_CORRECTION_GAINS, null)
-            builder.set(CaptureRequest.COLOR_CORRECTION_TRANSFORM, null)
+            // The template's gains and transform stay: clearing them kills the Pixel 5's camera. Ignored while AWB runs.
             builder.set(CaptureRequest.CONTROL_AWB_LOCK,
                 manual.wbPreset == CaptureRequest.CONTROL_AWB_MODE_AUTO && locks.lockWb &&
                     c.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true)

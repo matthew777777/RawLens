@@ -463,15 +463,20 @@ object HotPixelMap {
             val pendingKey = "${key}_pending"
             val pending = lookup(pendingKey)?.takeIf { it.width == first.width && it.height == first.height }
             val promoted = if (pending == null) IntArray(0) else fresh.filter { pending.isDefect(it) }.toIntArray()
-            val stillPending = (pending?.indices?.filter { it.toLong() !in promoted.asSequence().map(Int::toLong).toSet() }
-                .orEmpty() + fresh.filter { pending?.isDefect(it) != true }).distinct().sorted().takeLast(MAX_PENDING)
-            save(pendingKey, Entry(first.width, first.height, period, stillPending.toIntArray()))
+            save(pendingKey, Entry(first.width, first.height, period, nextPending(pending, fresh, promoted)))
             if (promoted.isNotEmpty()) merge(key, first.width, first.height, period, promoted)
             Log.i(LOG_TAG, "burst $key: ${fresh.size} new, ${promoted.size} saved to map")
         }
         Log.i(LOG_TAG, "burst hot pixels $key: ${fresh.size} patched from ${use.size} frames in " +
             "${android.os.SystemClock.elapsedRealtime() - t0} ms")
         return fresh.size
+    }
+
+    /** Seen once so far: the old list without the [promoted] points, plus the new ones. Sorted. */
+    internal fun nextPending(pending: Entry?, fresh: IntArray, promoted: IntArray): IntArray {
+        val done = promoted.toHashSet() // built once: up to MAX_PENDING points are looked up in it
+        return (pending?.indices?.filter { it !in done }.orEmpty() +
+            fresh.filter { pending?.isDefect(it) != true }).distinct().sorted().takeLast(MAX_PENDING).toIntArray()
     }
 
     private const val MAX_LEARN_FRAMES = 4

@@ -34,4 +34,11 @@ class LongPreviewExposureTest {
         assertFalse(rebuild(2, 1023, 2))   // bounded
         assertFalse(rebuild(2, 0, 0))      // stillborn streams keep their own ladder
     }
+
+    @Test fun aCameraThatKeepsItsOwnShutterIsNoticed() {
+        assertTrue(SessionRecoveryPolicy.ignoredExposure(10_000_000L, 30_000_000L))
+        assertFalse(SessionRecoveryPolicy.ignoredExposure(10_000_000L, 10_400_000L))
+        assertFalse("longer than a frame: the camera may cut it", SessionRecoveryPolicy.ignoredExposure(100_000_000L, 33_000_000L))
+        assertFalse("nothing was asked", SessionRecoveryPolicy.ignoredExposure(null, 30_000_000L))
+    }
 }

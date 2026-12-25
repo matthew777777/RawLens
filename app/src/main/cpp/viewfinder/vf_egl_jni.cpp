@@ -15,6 +15,7 @@
 #include <android/hardware_buffer.h>
 #include <android/hardware_buffer_jni.h>
 #include <android/log.h>
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <mutex>
@@ -82,6 +83,40 @@ Java_com_matthew_rawlens_VfEglImport_destroyEGLImage(JNIEnv*, jobject, jlong egl
     }
 }
 
+// The same for RAW as a texture: one image per camera buffer, made once. As SurfaceTexture does,
+// the texture is still pointed at it every frame, so the driver sees the new pixels.
+struct RawImage { EGLDisplay display; EGLContext context; AHardwareBuffer* buffer; EGLImageKHR image; };
+static std::mutex rawImageMutex;
+static std::vector<RawImage> rawImages;
+static constexpr size_t RAW_IMAGE_CAP = 32;
+
+static void dropRawImage(const RawImage& r) {
+    eglDestroyImageKHR(r.display, r.image);
+    AHardwareBuffer_release(r.buffer);
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_matthew_rawlens_VfEglImport_rawImage(JNIEnv* env, jobject self, jobject hardwareBuffer) {
+    const EGLContext context = eglGetCurrentContext();
+    if (!hardwareBuffer || context == EGL_NO_CONTEXT) return 0;
+    AHardwareBuffer* buf = AHardwareBuffer_fromHardwareBuffer(env, hardwareBuffer);
+    if (!buf) return 0;
+    const std::lock_guard<std::mutex> guard(rawImageMutex);
+    for (const RawImage& r : rawImages)
+        if (r.context == context && r.buffer == buf) return reinterpret_cast<jlong>(r.image);
+    const jlong made = Java_com_matthew_rawlens_VfEglImport_createEGLImage(env, self, hardwareBuffer);
+    if (!made) return 0;
+    size_t held = 0, oldest = rawImages.size();
+    for (size_t i = rawImages.size(); i-- > 0;) if (rawImages[i].context == context) { ++held; oldest = i; }
+    if (held >= RAW_IMAGE_CAP) {
+        dropRawImage(rawImages[oldest]);
+        rawImages.erase(rawImages.begin() + static_cast<std::ptrdiff_t>(oldest));
+    }
+    AHardwareBuffer_acquire(buf);
+    rawImages.push_back({eglGetCurrentDisplay(), context, buf, reinterpret_cast<EGLImageKHR>(made)});
+    return made;
+}
+
 // RAW rows as a GL storage buffer. Mali has no EGLImage of a RAW16 buffer, but reads its memory.
 // The camera cycles through a fixed set, so each is imported once; the reference keeps the
 // address from being reused while it is a key.
@@ -144,6 +179,14 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_matthew_rawlens_VfEglImport_releaseRawBuffers(JNIEnv*, jobject) {
     const EGLContext context = eglGetCurrentContext();
     if (context == EGL_NO_CONTEXT) return;
+    {
+        const std::lock_guard<std::mutex> guard(rawImageMutex);
+        for (size_t i = rawImages.size(); i-- > 0;) {
+            if (rawImages[i].context != context) continue;
+            dropRawImage(rawImages[i]);
+            rawImages.erase(rawImages.begin() + static_cast<std::ptrdiff_t>(i));
+        }
+    }
     const std::lock_guard<std::mutex> guard(rawStorageMutex);
     for (size_t i = rawStorage.size(); i-- > 0;) {
         if (rawStorage[i].context != context) continue;
@@ -369,6 +412,31 @@ Java_com_matthew_rawlens_VfEglImport_blitBytesToBlob(
         return -6;
     }
     memcpy(dstPtr, srcPtr, (size_t)byteCount);
+    AHardwareBuffer_unlock(buf, nullptr);
+    return 0;
+}
+
+// Camera rows for a viewfinder that reads two of every `step` rows from `top`: only those, at their own place.
+extern "C" JNIEXPORT jint JNICALL
+Java_com_matthew_rawlens_VfEglImport_blitRowsToBlob(
+    JNIEnv* env, jobject, jobject dst, jobject src, jint byteCount, jint pitch, jint top, jint step, jint pairs) {
+    if (!dst || !src || byteCount <= 0 || pitch <= 0 || top < 0 || step < 2 || pairs <= 0) return -1;
+    const auto* from = static_cast<const uint8_t*>(env->GetDirectBufferAddress(src));
+    if (!from) return -2;
+    if (env->GetDirectBufferCapacity(src) < byteCount) return -3;
+    AHardwareBuffer* buf = AHardwareBuffer_fromHardwareBuffer(env, dst);
+    if (!buf) return -4;
+    AHardwareBuffer_Desc desc{};
+    AHardwareBuffer_describe(buf, &desc);
+    if (desc.width < (uint32_t)byteCount) return -5;
+    void* mapped = nullptr;
+    if (AHardwareBuffer_lock(buf, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, nullptr, &mapped) != 0 || !mapped) return -6;
+    auto* to = static_cast<uint8_t*>(mapped);
+    for (int64_t i = 0; i < pairs; ++i) {
+        const int64_t at = (top + i * step) * pitch;
+        if (at >= byteCount) break;
+        memcpy(to + at, from + at, (size_t)std::min<int64_t>(2LL * pitch, byteCount - at));
+    }
     AHardwareBuffer_unlock(buf, nullptr);
     return 0;
 }

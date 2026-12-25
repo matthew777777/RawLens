@@ -99,10 +99,11 @@ internal fun MainActivity.buildSquareRail(panel: LinearLayout, plan: SquareLayou
 
     // The old capture row stays attached but hidden: its leftovers keep their wiring.
     val gallery = row().apply {
-        val slot = detach(findViewById(R.id.captureGallerySlot))
+        // Not the new row's own findViewById: it is still empty.
+        val slot = detach(this@buildSquareRail.findViewById(R.id.captureGallerySlot))
         slot.findViewById<View>(R.id.galleryThumb).layoutParams = FrameLayout.LayoutParams(dp(48), dp(48), Gravity.CENTER)
         addView(slot, LinearLayout.LayoutParams(dp(48), dp(48)))
-        addView(detach(findViewById(R.id.lkrResChip)), LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(8) })
+        addView(detach(this@buildSquareRail.findViewById(R.id.lkrResChip)), LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(8) })
     }
     val shutter = findViewById<View>(R.id.shutter).parent as View
     val shutterSize = resources.getDimensionPixelSize(R.dimen.shutter_ring_size)

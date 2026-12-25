@@ -6,7 +6,6 @@ import android.app.AlertDialog
 import android.graphics.Typeface
 import android.text.InputFilter
 import android.text.InputType
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.EditText
@@ -29,9 +28,6 @@ internal fun MainActivity.showLensDetailPage(
     val key = lens.id
     val names = LensListStore(this)
     val dialog = android.app.Dialog(this, R.style.Theme_RawLens)
-    val selectable = TypedValue().also {
-        theme.resolveAttribute(android.R.attr.selectableItemBackground, it, true)
-    }.resourceId
     val column = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(20), 0, dp(20), dp(24))
@@ -101,7 +97,7 @@ internal fun MainActivity.showLensDetailPage(
             isSingleLine = true
             setText(rawSizePreferenceStore.customReaderSize(key).orEmpty())
         }
-        val d = AlertDialog.Builder(this)
+        val d = RawLensDialogBuilder(this)
             .setTitle("Custom RAW reader · ID $key")
             .setMessage("Photo RAW resolution for this lens. For full-size RAW (50 MP and more) the known keys for this phone are added by themselves. The camera HAL must accept the size.")
             .setView(input)
@@ -247,15 +243,7 @@ internal fun MainActivity.showLensDetailPage(
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(12), dp(12), dp(12), dp(4))
-        addView(TextView(context).apply {
-            text = "←"
-            textSize = 22f
-            gravity = Gravity.CENTER
-            contentDescription = "Back"
-            setTextColor(getColor(R.color.text_primary))
-            setBackgroundResource(selectable)
-            setOnClickListener { dialog.dismiss() }
-        }, LinearLayout.LayoutParams(dp(48), dp(48)))
+        addView(RawLensUi.iconButton(context, R.drawable.ic_arrow_back, "Back") { dialog.dismiss() }, LinearLayout.LayoutParams(dp(48), dp(48)))
         addView(TextView(context).apply {
             text = "$zoomLabel · ${lens.title}"
             textSize = 20f

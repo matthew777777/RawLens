@@ -491,7 +491,7 @@ internal object VfGpuImport {
         "#version ${if (fromBuffer) 310 else 300} es\n" +
             "#define VFHP highp\n" +
             "precision highp float; precision highp int; precision highp sampler2D;" +
-            (if (fromBuffer) RAW_BUFFER else "uniform highp usampler2D u_bayer;") +
+            (if (fromBuffer) RAW_BUFFER else "uniform highp usampler2D u_bayer; uniform int u_pairs;") +
             "uniform VFHP ivec2 u_quadBase; uniform VFHP ivec2 u_frameSize; uniform int u_step;" +
             "uniform ivec4 u_chans; uniform highp ivec4 u_blackQ; uniform highp ivec4 u_denQ;" +
             "uniform highp sampler2D u_lens; uniform VFHP ivec2 u_lensSize; uniform VFHP ivec4 u_lensActive;" +
@@ -574,7 +574,7 @@ internal object VfGpuImport {
             " highp ivec2 p = q + ivec2(ch & 1, (ch >> 1) & 1);" +
             // Mean of two quads on the same rule as the Vulkan shaders (samplesPairs).
             " highp int code = int(texelFetch(u_bayer, p, 0).r);" +
-            " code = ((u_quadBase.x | u_step) & 3) == 0 ? (code + int(texelFetch(u_bayer, p + ivec2(2, 0), 0).r)) * 32 : code * 64;" +
+            " code = u_pairs != 0 ? (code + int(texelFetch(u_bayer, p + ivec2(2, 0), 0).r)) * 32 : code * 64;" +
             " highp int bq = u_blackQ[ch];" +
             " highp int dq = u_denQ[ch];" +
             " highp int num = code - bq;" +

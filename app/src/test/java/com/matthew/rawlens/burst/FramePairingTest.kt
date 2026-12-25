@@ -238,4 +238,16 @@ class FramePairingTest {
         assertTrue(host.forward.isEmpty() && host.zsl.isEmpty())
         assertNull(host.expired.firstOrNull())
     }
+
+    @Test fun `a still is lost once fifteen newer images came, reported once`() {
+        assertFalse(pairing.stillOvertakenBy(100L))   // nothing waits
+        pairing.putForwardResult(50L, result())
+        assertFalse(pairing.stillOvertakenBy(40L))    // older frames say nothing
+        for (i in 1..14) assertFalse(pairing.stillOvertakenBy(50L + i))
+        assertTrue(pairing.stillOvertakenBy(65L))
+        assertFalse(pairing.stillOvertakenBy(66L))
+        pairing.putForwardResult(70L, result())       // the retake counts from zero
+        pairing.dropForwardResultForFrame(0L)
+        assertFalse(pairing.stillOvertakenBy(71L))
+    }
 }

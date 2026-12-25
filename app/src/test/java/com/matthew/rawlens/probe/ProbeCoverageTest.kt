@@ -24,7 +24,9 @@ class ProbeCoverageTest {
         val tags = lenses.flatMap { l -> l.keys.map { it.first } }.toSet() + if (phone.startsWith("xiaomi", true)) setOf("xiaomi.app.module") else emptySet()
         var most = 0
         lenses.filterNot { r ->
-            val d = CameraDumpParser.Device(r.camera, "p", "BACK", r.normal, setOf(r.normal), emptySet(), emptyList(), emptyList(), 0)
+            // Session type (n + 1) << 16 means sensor mode n: only asked of a phone that lists its modes, as that phone does.
+            val modes = if (r.mode > 0xffff) listOf(CameraDumpParser.SensorMode((r.mode shr 16) - 1, r.size, 30)) else emptyList()
+            val d = CameraDumpParser.Device(r.camera, "p", "BACK", r.normal, setOf(r.normal), emptySet(), emptyList(), emptyList(), 0, sensorModes = modes)
             val inputs = RootSensorScan.Inputs(emptyList(), emptyMap(), CameraDumpParser.Dump(listOf(d), 0, emptyList(), tags),
                 setOf(r.camera), emptyList(), emptyList(), emptyList(), "", emptyList())
             val plan = SensorModeProbe.plan(RootSensorScan.candidates(inputs) + RootSensorScan.featureCandidates(inputs) +
@@ -40,7 +42,9 @@ class ProbeCoverageTest {
     private fun size(text: String?) = text?.split('x')?.let { MtkImgsensorElf.Size(it[0].toInt(), it[1].toInt()) }
 
     @Test fun ourProfilesAreRediscovered() {
-        val recipes = DeviceLensProfiles.all.flatMap { p -> p.lenses.map { l ->
+        // A half-size mode packed into a full-size buffer looks like a fake size to the search. The probe finds it with its own
+        // "14-bit test" button, on that phone only; so it does with a mode that only root reaches.
+        val recipes = DeviceLensProfiles.all.flatMap { p -> p.lenses.filterNot { it.photo?.packedHalf == true || it.photo?.rootMode != null }.map { l ->
             val normal = size(l.rawSize) ?: MtkImgsensorElf.Size(4096, 3072)
             val photo = l.photo
             val keys = l.sessionKeys.map { it.first to "${it.second}" } + l.requestKeys.map { it.first to "${it.second}" } + l.entries.map { it.name to it.value } +

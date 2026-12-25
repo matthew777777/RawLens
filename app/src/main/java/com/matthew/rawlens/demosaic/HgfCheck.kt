@@ -13,8 +13,8 @@ import kotlin.math.sin
 
 /**
  * May this phone's GPU run the HGF demosaic? A driver can fail on the network without an error (wrong picture) or take
- * the app down, so the first HGF photo after an app or system update first develops a small known scene with both
- * weight sets. The try is written down before it starts: a crash counts too. Anything but a pass means AMaZE.
+ * the app down, so after the first photo of an app or system update (AMaZE develops that one) a small known scene is
+ * developed with both weight sets. The try is written down before it starts: a crash counts too. Anything but a pass means AMaZE.
  */
 internal object HgfCheck {
     private const val TAG = "HgfCheck"
@@ -24,6 +24,8 @@ internal object HgfCheck {
     private const val MAX_TRIES = 2
     /** The scene comes back at 32-33 dB (lapis); swapped colours, shifted tiles, black or NaN stay far below this. */
     private const val MIN_PSNR_DB = 25.0
+    /** The first half alone took 15 s on a Moto G54, 4 s on a Galaxy A36: past this the phone keeps AMaZE, and no photo waits for more. */
+    private const val MAX_HALF_MS = 10_000L
     private const val WIDTH = 640
     private const val HEIGHT = 512
 
@@ -45,21 +47,36 @@ internal object HgfCheck {
         }
     }
 
+    /** Whether [usable] would run the check now; it takes 19 s on a Galaxy A36, too long for a photo to wait. */
+    @Synchronized
+    fun undecided(context: Context): Boolean {
+        if (photoFailures >= MAX_TRIES || passed != null) return false
+        val state = saved(context)
+        return !state.ok && !state.exhausted
+    }
+
+    private fun saved(context: Context): State {
+        val installed = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+        return State.decode(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_STATE, null),
+            "$installed ${Build.FINGERPRINT}")
+    }
+
     /** On the develop thread. */
     @Synchronized
     fun usable(context: Context, amaze: Gles31AmazeProcessor): Boolean {
         if (photoFailures >= MAX_TRIES) return false
         passed?.let { return it }
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val installed = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
-        val state = State.decode(prefs.getString(KEY_STATE, null), "$installed ${Build.FINGERPRINT}")
+        val state = saved(context)
         val ok = when {
             state.ok -> true
             state.exhausted -> false
             else -> {
                 val trying = State(state.key, state.tries + 1, false)
                 prefs.edit().putString(KEY_STATE, trying.encode()).commit()
-                run(amaze).also { if (it) prefs.edit().putString(KEY_STATE, State(state.key, trying.tries, true).encode()).commit() }
+                val result = run(amaze)
+                if (result == null) prefs.edit().putString(KEY_STATE, State(state.key, MAX_TRIES, false).encode()).commit()
+                (result == true).also { if (it) prefs.edit().putString(KEY_STATE, State(state.key, trying.tries, true).encode()).commit() }
             }
         }
         if (!ok) Log.w(TAG, "HGF is not usable on this GPU: AMaZE develops the photos")
@@ -71,7 +88,8 @@ internal object HgfCheck {
     @Synchronized
     fun photoFailed() { photoFailures++ }
 
-    private fun run(amaze: Gles31AmazeProcessor): Boolean {
+    /** null: too slow for this phone, no second try. */
+    private fun run(amaze: Gles31AmazeProcessor): Boolean? {
         val cleanup = amaze.chromaCleanup
         val start = System.nanoTime()
         return try {
@@ -79,6 +97,8 @@ internal object HgfCheck {
             amaze.chromaCleanup = ChromaCleanup(falseColorSuppression = false, defringeStrength = 0f)
             // No noise picks the clean set, strong noise the other one.
             val clean = psnr(amaze, null)
+            val halfMs = (System.nanoTime() - start) / 1_000_000
+            if (halfMs > MAX_HALF_MS) { Log.w(TAG, "HGF is too slow to prepare here: $halfMs ms for the first half"); return null }
             val noisy = psnr(amaze, RawNoiseEstimate(1e-3, 1e-5, 0, DoubleArray(0)))
             Log.i(TAG, "clean %.1f dB, noisy %.1f dB, %d ms".format(clean, noisy, (System.nanoTime() - start) / 1_000_000))
             clean >= MIN_PSNR_DB && noisy >= MIN_PSNR_DB

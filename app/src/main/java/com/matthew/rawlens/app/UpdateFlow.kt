@@ -13,7 +13,6 @@ import android.app.DownloadManager
 import android.content.Intent
 import android.net.Uri
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.TextView
 import java.io.File
 import java.util.Locale
@@ -118,19 +117,18 @@ class UpdateFlow(
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         val column = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(16), dp(20), dp(16))
+            setPadding(dp(12), dp(12), dp(12), dp(12))
         }
         column.addView(TextView(activity).apply {
             text = "Update available"
-            textSize = 22f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            textSize = 24f
             setTextColor(activity.getColor(R.color.text_primary))
             isAccessibilityHeading = true
             setPadding(0, 0, 0, dp(12))
         })
         val body = TextView(activity).apply {
             text = message.toString()
-            textSize = 13f
+            textSize = 14f
             setTextColor(activity.getColor(R.color.text_secondary))
             setLineSpacing(dp(2).toFloat(), 1f)
             setPadding(0, 0, dp(8), dp(12))
@@ -158,7 +156,7 @@ class UpdateFlow(
         action("Skip this version") { UpdateChecker.skipTag(activity, info.tag) }
         dialog.setContentView(column)
         dialog.window?.apply {
-            setBackgroundDrawableResource(R.drawable.quick_panel)
+            setBackgroundDrawableResource(R.drawable.dialog_surface)
             val metrics = activity.resources.displayMetrics
             setLayout(minOf(metrics.widthPixels - dp(24), dp(560)), (metrics.heightPixels * .85f).toInt())
         }
@@ -183,7 +181,7 @@ class UpdateFlow(
             setStatus("UPDATE DOWNLOAD FAILED")
             return
         }
-        val bar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
+        val bar = RawLensProgressBar(activity).apply {
             isIndeterminate = true
         }
         val statusText = TextView(activity).apply {

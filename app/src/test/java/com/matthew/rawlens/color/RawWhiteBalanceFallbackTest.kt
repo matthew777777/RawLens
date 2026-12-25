@@ -70,6 +70,34 @@ class RawWhiteBalanceFallbackTest {
         assertNull(RawWhiteBalanceFallback.estimate(buf, 128, 2, 64, 64, 4, black, white))
     }
 
+    // Galaxy S22 Ultra, RAW10 session: NaN neutral, unity gains; the photo was lost.
+    @Test fun `a packed photo gets the same estimate as an unpacked one`() {
+        val w = 256; val h = 192; val stride = w * 5 / 4 + 16
+        val codes = frame(0, w, h) { when (it) {
+            CfaColor.RED -> 0.16; CfaColor.GREEN -> 0.20; CfaColor.BLUE -> 0.08 } }
+        val packed = ByteBuffer.allocateDirect(stride * h)
+        for (y in 0 until h) for (x in 0 until w step 4) {
+            val at = y * stride + x / 4 * 5
+            var tails = 0
+            for (i in 0..3) {
+                val code = codes.getShort((y * w + x + i) * 2).toInt()
+                packed.put(at + i, (code shr 2).toByte())
+                tails = tails or ((code and 3) shl (2 * i))
+            }
+            packed.put(at + 4, tails.toByte())
+        }
+        val plain = RawWhiteBalanceFallback.estimatePhoto(codes, 32, w * 2, 2, w, h, 0, black, white)
+        assertNotNull(plain)
+        assertArrayEquals(plain, RawWhiteBalanceFallback.estimatePhoto(packed, 37, stride, 0, w, h, 0, black, white), 1e-9)
+    }
+
+    @Test fun `a neutral that is no colour is never used`() {
+        assertNull(RawWhiteBalanceFallback.usableNeutral(null))
+        assertNull(RawWhiteBalanceFallback.usableNeutral(doubleArrayOf(Double.NaN, Double.NaN, Double.NaN)))
+        assertNull(RawWhiteBalanceFallback.usableNeutral(doubleArrayOf(0.5, 1.0, 0.0)))
+        assertNotNull(RawWhiteBalanceFallback.usableNeutral(doubleArrayOf(0.5, 1.0, 0.6)))
+    }
+
     @Test fun `gains invert the neutral`() {
         assertArrayEquals(floatArrayOf(1.25f, 1f, 1f, 2.5f),
             RawWhiteBalanceFallback.gainsFor(doubleArrayOf(0.8, 1.0, 0.4)), 1e-6f)

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.matthew.rawlens
 
-import android.app.AlertDialog
 import android.content.Context
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
@@ -226,7 +225,7 @@ internal class RecordingTools(private val activity: MainActivity) : AutoCloseabl
         sleepDelay().let { if (it == 0) "Never" else "after ${it}s idle" }
 
     fun chooseSleepDelay(after: () -> Unit = {}) {
-        AlertDialog.Builder(activity).setTitle("Preview sleep during recording")
+        RawLensDialogBuilder(activity).setTitle("Preview sleep during recording")
             .setSingleChoiceItems(arrayOf("Never", "After 5 seconds", "After 10 seconds", "After 30 seconds", "After 60 seconds"),
                 sleepDelays.indexOf(sleepDelay())) { dialog, index ->
                 activity.lensPreferences().edit().putInt(KEY_SLEEP, sleepDelays[index]).apply()

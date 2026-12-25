@@ -147,7 +147,7 @@ struct Lens {
     }
 };
 
-struct Match { int i, j; double xi, yi, xj, yj; double weight = 1; double rx = 0, ry = 0; };
+struct Match { int i, j; double xi, yi, xj, yj; double weight = 1, trust = 1; double nx = 0, ny = 0; };   // n: an edge, only the distance along n counts
 
 constexpr int Q = 4;             // matching runs at 1/4 size
 constexpr int CELL = 8;          // seam / gain maps run at 1/8 canvas size
@@ -164,7 +164,7 @@ struct Stitcher::Impl {
     Lens lens{};
     std::vector<Mat3> R;
     std::vector<std::array<double, 2>> shift;
-    std::vector<double> gain;                 // per frame, log
+    std::vector<Vec3> gain;                   // per frame and colour, log
     std::vector<Plane> luma;                  // 1/4 size, square-root coded
     std::vector<Match> matches;
     int gw = 0, gh = 0;
@@ -180,7 +180,7 @@ struct Stitcher::Impl {
     int cw = 0, ch = 0;                       // sweep x cross, uncropped canvas pixels
     int mw = 0, mh = 0;                       // maps
     std::vector<std::vector<float>> seam;     // per neighbour pair (order k, k+1): column per map row
-    std::vector<std::vector<float>> seamGain; // log ratio (left / right) per map row
+    std::vector<std::vector<float>> seamGain; // log ratio (left / right) per map row, R G B in turn
     std::vector<float> reach;                 // how far each seam's gain fades, map columns
     int cropX = 0, cropY = 0;                 // upright
 
@@ -256,6 +256,8 @@ struct Stitcher::Impl {
         return score[best];
     }
 
+    static constexpr double GYRO_PULL = 0.02, SURE = 0.5;   // correlation lost per squared degree; least correlation to overrule the gyro
+
     void roughAlign() {
         std::vector<Plane> l8(n), l16(n);
         parallelFor(n, o.threads, [&](int i) {
@@ -271,9 +273,10 @@ struct Stitcher::Impl {
             const Mat3 rel = mul(transposed(frames[i - 1].toWorld), frames[i].toWorld);
             const Mat3 guess = mul(R[i - 1], rel);
             Mat3 r = guess;
-            const double s1 = searchRotation(l16[i - 1], l16[i], 16, R[i - 1], r, 6, px16, false, 0.003);
-            const double s2 = searchRotation(l8[i - 1], l8[i], 8, R[i - 1], r, px16 * 1.5, px16 / 2, true, 0);
-            R[i] = (s1 > 0.12 && s2 > 0.12) ? r : guess;
+            const double s1 = searchRotation(l16[i - 1], l16[i], 16, R[i - 1], r, 6, px16, false, GYRO_PULL);
+            const double s2 = searchRotation(l8[i - 1], l8[i], 8, R[i - 1], r, px16 * 1.5, px16 / 2, true, GYRO_PULL);
+            // Waves, clouds and leaves move between shots and still correlate a little; the gyro is within half a degree.
+            R[i] = s1 > SURE && s2 > SURE ? r : guess;
         }
     }
 
@@ -372,6 +375,66 @@ struct Stitcher::Impl {
         for (size_t k = 0; k < found.size(); k++) if (ok[k]) out.push_back(found[k]);
     }
 
+    /** Long straight edges (horizon, roof): no point to lock on to, but their distance across is exact. */
+    void matchEdges(int i, int j, int radius, std::vector<Match>& out) const {
+        const Plane &A = luma[i], &B = luma[j];
+        constexpr int ALONG = 10, ACROSS = 6, GRID = 16, COUNT = (2 * ALONG + 1) * (2 * ACROSS + 1);
+        const int cols = A.w / GRID, rows = A.h / GRID;
+        std::vector<Match> found((size_t)cols * rows);
+        std::vector<uint8_t> ok(found.size(), 0);
+        parallelFor(rows, o.threads, [&](int gy) {
+            for (int gx = 0; gx < cols; gx++) {
+                int bx = -1, by = -1; float best = 0;
+                for (int y = gy * GRID; y < (gy + 1) * GRID; y++) for (int x = gx * GRID; x < (gx + 1) * GRID; x++) {
+                    if (x < 14 || y < 14 || x >= A.w - 14 || y >= A.h - 14) continue;
+                    const float ix = A.at(x + 1, y) - A.at(x - 1, y), iy = A.at(x, y + 1) - A.at(x, y - 1), e = ix * ix + iy * iy;
+                    if (e > best) { best = e; bx = x; by = y; }
+                }
+                if (best < 1e-3f) continue;
+                double xx = 0, yy = 0, xy = 0;
+                for (int dy = -6; dy <= 6; dy++) for (int dx = -6; dx <= 6; dx++) {
+                    const double ix = A.at(bx + dx + 1, by + dy) - A.at(bx + dx - 1, by + dy), iy = A.at(bx + dx, by + dy + 1) - A.at(bx + dx, by + dy - 1);
+                    xx += ix * ix; yy += iy * iy; xy += ix * iy;
+                }
+                const double root = std::sqrt((xx - yy) * (xx - yy) + 4 * xy * xy), big = .5 * (xx + yy + root), small = .5 * (xx + yy - root);
+                if (small > 0.1 * big) continue;                              // texture, not one clean edge
+                const double angle = .5 * std::atan2(2 * xy, xx - yy), nx = std::cos(angle), ny = std::sin(angle);
+                double X0, Y0, X1, Y1;
+                if (!map(i, j, up(bx, Q), up(by, Q), X0, Y0) || !map(i, j, up(bx - 8 * ny, Q), up(by + 8 * nx, Q), X1, Y1)) continue;
+                const double len = std::hypot(X1 - X0, Y1 - Y0);              // the same edge as frame j sees it
+                double mx = (Y1 - Y0) / len, my = -(X1 - X0) / len;
+                if (len < 8) continue;
+                float a[COUNT]; double px[COUNT], py[COUNT], sa = 0, saa = 0; bool in = true; int k = 0;
+                for (int t = -ALONG; t <= ALONG && in; t++) for (int q = -ACROSS; q <= ACROSS && in; q++, k++) {
+                    const double x = bx - t * ny + q * nx, y = by + t * nx + q * ny; double X, Y;
+                    in = A.sample(x, y, a[k]) && map(i, j, up(x, Q), up(y, Q), X, Y);
+                    if (!in) break;
+                    px[k] = down(X, Q); py[k] = down(Y, Q); sa += a[k]; saa += a[k] * a[k];
+                }
+                if (!in) continue;
+                const double va = saa - sa * sa / COUNT;
+                auto zncc = [&](double d) {
+                    double sb = 0, sbb = 0, sab = 0;
+                    for (int c = 0; c < COUNT; c++) { float b; if (!B.sample(px[c] + d * mx, py[c] + d * my, b)) return -1.0; sb += b; sbb += b * b; sab += a[c] * b; }
+                    const double vb = sbb - sb * sb / COUNT;
+                    return vb < 1e-7 ? -1.0 : (sab - sa * sb / COUNT) / std::sqrt(va * vb);
+                };
+                std::vector<double> z(4 * radius + 1);
+                for (int c = 0; c <= 4 * radius; c++) z[c] = zncc((c - 2 * radius) * .5);
+                const int top = (int)(std::max_element(z.begin(), z.end()) - z.begin());
+                if (z[top] < 0.93 || top == 0 || top == 4 * radius) continue;
+                double second = -1; for (int c = 0; c <= 4 * radius; c++) if (std::abs(c - top) > 5) second = std::max(second, z[c]);
+                if (second > 0.8) continue;
+                const double curve = z[top - 1] - 2 * z[top] + z[top + 1];
+                const double d = (top - 2 * radius + (curve < -1e-9 ? .5 * (z[top - 1] - z[top + 1]) / curve : 0)) * .5;
+                Match m{i, j, up(bx, Q), up(by, Q), X0 + d * mx * Q, Y0 + d * my * Q};
+                m.nx = mx; m.ny = my;
+                found[(size_t)gy * cols + gx] = m; ok[(size_t)gy * cols + gx] = 1;
+            }
+        });
+        for (size_t k = 0; k < found.size(); k++) if (ok[k]) out.push_back(found[k]);
+    }
+
     /** Drops matches that disagree with their neighbours; keeps smooth parallax. */
     void keepConsistent(std::vector<Match>& m, const std::function<void(const Match&, double&, double&)>& residual) const {
         const size_t c = m.size();
@@ -397,6 +460,7 @@ struct Stitcher::Impl {
         double x, y;
         if (!map(m.i, m.j, m.xi, m.yi, x, y)) { rx = ry = 1e3; return; }
         rx = x - m.xj; ry = y - m.yj;
+        if (m.nx != 0 || m.ny != 0) { rx = rx * m.nx + ry * m.ny; ry = 0; }
     }
 
     static constexpr double GYRO_FLOOR = 0.0035, GYRO_SCALE = 0.01;   // radians, share of the turn
@@ -413,6 +477,15 @@ struct Stitcher::Impl {
         return {(d[7] - d[5]) * k, (d[2] - d[6]) * k, (d[3] - d[1]) * k};
     }
 
+    double levelPull = 1;                     // near 0 when every pair has plenty of points: they beat an accelerometer by far
+    static constexpr double LEVEL_SIGMA = 0.006;                      // radians; a hand-held phone at rest
+
+    /** Gravity of shot i against shot 0's, in sigmas. Unlike the gyro it does not drift along the sweep. */
+    Vec3 levelError(int i) const {
+        if (norm(frames[i].up) < 0.5 || norm(frames[0].up) < 0.5) return {0, 0, 0};
+        return scaled(cross(mul(R[i], frames[i].up), mul(R[0], frames[0].up)), levelPull * unit1 / LEVEL_SIGMA);
+    }
+
     void adjust(double lossPx) {
         const int P = 3 * n + 3 + 2 * n;          // rotations, focal + k1 + k2, optical-centre shifts
         const int L = 3 * n, S = 3 * n + 3;
@@ -421,11 +494,12 @@ struct Stitcher::Impl {
         const double priorShift = 6 * unit1, priorFocal = 0.015 / unit1, priorK = 0.02 / unit1;
         auto energy = [&] {
             double e = 0;
-            for (const Match& m : matches) { double x, y; residual(m, x, y); e += lossPx * lossPx * std::log1p((x * x + y * y) / (lossPx * lossPx)); }
+            for (const Match& m : matches) { double x, y; residual(m, x, y); e += m.weight * lossPx * lossPx * std::log1p((x * x + y * y) / (lossPx * lossPx)); }
             const double df = std::log(lens.f / focal0) / priorFocal;
             e += df * df + (lens.k1 * lens.k1 + lens.k2 * lens.k2) / (priorK * priorK);
             for (auto& s : shift) e += (s[0] * s[0] + s[1] * s[1]) / (priorShift * priorShift) * unit1 * unit1;
             for (int i = 0; i + 1 < n; i++) { const Vec3 q = gyroError(i); e += q[0] * q[0] + q[1] * q[1] + q[2] * q[2]; }
+            for (int i = 1; i < n; i++) { const Vec3 q = levelError(i); e += dot(q, q); }
             return e;
         };
         auto step = [&](int p, double d) {
@@ -472,6 +546,21 @@ struct Stitcher::Impl {
                 for (int a = 0; a < 6; a++) for (int c = 0; c < 3; c++) {
                     g[3 * i + a] -= J[a][c] * q[c];
                     for (int b = 0; b < 6; b++) H[(size_t)(3 * i + a) * P + 3 * i + b] += J[a][c] * J[b][c];
+                }
+            }
+            for (int i = 1; i < n; i++) {
+                const Vec3 q = levelError(i);
+                double J[3][3];
+                for (int k = 0; k < 3; k++) {
+                    const Mat3 keep = R[i];
+                    step(3 * i + k, 1e-6);
+                    const Vec3 v = levelError(i);
+                    R[i] = keep;
+                    for (int c = 0; c < 3; c++) J[k][c] = (v[c] - q[c]) / 1e-6;
+                }
+                for (int a = 0; a < 3; a++) for (int c = 0; c < 3; c++) {
+                    g[3 * i + a] -= J[a][c] * q[c];
+                    for (int b = 0; b < 3; b++) H[(size_t)(3 * i + a) * P + 3 * i + b] += J[a][c] * J[b][c];
                 }
             }
             for (int p = 0; p < 3; p++) H[(size_t)p * P + p] += 1e12;               // frame 0 is the world
@@ -525,10 +614,10 @@ struct Stitcher::Impl {
         gw = o.width / NODE + 2; gh = o.height / NODE + 2;
         const size_t nodes = (size_t)gw * gh, total = nodes * 2 * n;
         flow.assign(n, std::vector<float>(nodes * 2, 0));
-        if (matches.empty()) return;
         struct Obs { size_t ni[4], nj[4]; float wi[4], wj[4]; float A[4]; float r[2]; float w; };
         std::vector<Obs> obs;
         for (const Match& m : matches) {
+            if (m.nx != 0 || m.ny != 0) continue;
             double x0, y0, x1, y1, x2, y2;
             if (!map(m.i, m.j, m.xi, m.yi, x0, y0) || !map(m.i, m.j, m.xi + 4, m.yi, x1, y1) || !map(m.i, m.j, m.xi, m.yi + 4, x2, y2)) continue;
             Obs q{};
@@ -536,7 +625,6 @@ struct Stitcher::Impl {
             q.r[0] = (float)-(x0 - m.xj); q.r[1] = (float)-(y0 - m.yj);
             const float len = std::hypot(q.r[0], q.r[1]);
             if (len > 40 * unit1) continue;                                          // the seam has to deal with these
-            q.w = 1;
             auto nodesAt = [&](int f, double x, double y, size_t* id, float* w) {
                 const double gx = std::min(std::max(x / NODE, 0.0), gw - 1.001), gy = std::min(std::max(y / NODE, 0.0), gh - 1.001);
                 const int xi = (int)gx, yi = (int)gy; const float fx = (float)(gx - xi), fy = (float)(gy - yi);
@@ -546,10 +634,11 @@ struct Stitcher::Impl {
                 }
             };
             nodesAt(m.i, m.xi, m.yi, q.ni, q.wi); nodesAt(m.j, m.xj, m.yj, q.nj, q.wj);
-            obs.push_back(q);
+            q.w = (float)m.trust; obs.push_back(q);
         }
         const float smooth = 1.0f, small = 0.02f;
-        std::vector<double> weight(obs.size(), 1);
+        if (obs.empty()) return;
+        std::vector<double> weight; for (const Obs& q : obs) weight.push_back(q.w);
         auto apply = [&](const std::vector<double>& x, std::vector<double>& y) {
             std::fill(y.begin(), y.end(), 0);
             for (size_t k = 0; k < obs.size(); k++) {
@@ -579,7 +668,7 @@ struct Stitcher::Impl {
                     double di[2]{}, dj[2]{};
                     for (int c = 0; c < 2; c++) for (int t = 0; t < 4; t++) { di[c] += q.wi[t] * x[q.ni[t] + c]; dj[c] += q.wj[t] * x[q.nj[t] + c]; }
                     const double e0 = dj[0] - (q.A[0] * di[0] + q.A[1] * di[1]) - q.r[0], e1_ = dj[1] - (q.A[2] * di[0] + q.A[3] * di[1]) - q.r[1];
-                    weight[k] = 1 / (1 + (e0 * e0 + e1_ * e1_) / (4 * unit1 * unit1));
+                    weight[k] = q.w / (1 + (e0 * e0 + e1_ * e1_) / (4 * unit1 * unit1));
                 }
                 const double w = weight[k];
                 for (int t = 0; t < 4; t++) {
@@ -603,6 +692,7 @@ struct Stitcher::Impl {
         for (int f = 0; f < n; f++) for (size_t k = 0; k < nodes * 2; k++) flow[f][k] = (float)x[nodes * 2 * f + k];
         std::vector<double> left;
         for (const Match& m : matches) {
+            if (m.nx != 0 || m.ny != 0) continue;
             const auto di = flowAt(m.i, m.xi, m.yi), dj = flowAt(m.j, m.xj, m.yj);
             double X, Y; if (!map(m.i, m.j, m.xi - di[0], m.yi - di[1], X, Y)) continue;
             left.push_back(std::hypot(X + dj[0] - m.xj, Y + dj[1] - m.yj));
@@ -835,6 +925,43 @@ struct Stitcher::Impl {
         }
     }
 
+    /**
+     * Keeps the flow only where it makes the two pictures agree. Water, leaves and people differ between the shots:
+     * there the flow is noise, bends straight lines and can point outside the frames. What is left fades to its
+     * trusted neighbours, or to none.
+     */
+    static void keepHelpful(const Plane& a, const Plane& oa, const Plane& b, const Plane& ob, Plane& U, Plane& V, double focal) {
+        const int w = a.w, h = a.h;
+        const float limit = (float)(0.12 * focal);                            // 20 cm of arm against an object at 1.7 m
+        Plane ab(w, h), aa(w, h), bb(w, h), n0(w, h), ab0(w, h), aa0(w, h), bb0(w, h);
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+            auto put = [&](float u, float v, Plane& s, Plane& p, Plane& q, Plane* c) {
+                const double ax = x - u / 2, ay = y - v / 2, bx = x + u / 2, by = y + v / 2;
+                if (!(lerp(oa, ax, ay) > .99f && lerp(ob, bx, by) > .99f) || ax < 0 || ay < 0 || bx < 0 || by < 0 || ax > w - 1 || bx > w - 1 || ay > h - 1 || by > h - 1) return;
+                const float m = lerp(a, ax, ay), o = lerp(b, bx, by);
+                s.at(x, y) = m * o; p.at(x, y) = m * m; q.at(x, y) = o * o; if (c) c->at(x, y) = 1;
+            };
+            put(U.at(x, y), V.at(x, y), ab, aa, bb, &n0);
+            put(0, 0, ab0, aa0, bb0, nullptr);
+        }
+        for (Plane* p : {&ab, &aa, &bb, &n0, &ab0, &aa0, &bb0}) *p = blur(*p, 8);
+        Plane c(w, h), u(w, h), v(w, h);
+        for (size_t i = 0; i < c.v.size(); i++) {
+            const float with = ab.v[i] / std::sqrt(aa.v[i] * bb.v[i] + 1e-3f), without = ab0.v[i] / std::sqrt(aa0.v[i] * bb0.v[i] + 1e-3f);
+            const float len = std::hypot(U.v[i], V.v[i]);
+            float t = std::min(1.f, std::max(0.f, (with - 0.5f) / 0.25f)) * std::min(1.f, std::max(0.f, (with - without + 0.02f) / 0.05f));
+            if (n0.v[i] < 0.3f || len > limit) t = 0;
+            c.v[i] = t; u.v[i] = t * U.v[i]; v.v[i] = t * V.v[i];
+        }
+        c = blur(blur(c, 8), 8); u = blur(blur(u, 8), 8); v = blur(blur(v, 8), 8);
+        for (size_t i = 0; i < c.v.size(); i++) {
+            const float len = std::hypot(U.v[i], V.v[i]), t = std::min(1.f, c.v[i] / 0.6f);
+            const float fu = u.v[i] / (c.v[i] + 0.15f), fv = v.v[i] / (c.v[i] + 0.15f);      // trusted neighbours, else none
+            const float own = len > limit ? 0 : t * t * (3 - 2 * t);
+            U.v[i] = own * U.v[i] + (1 - own) * fu; V.v[i] = own * V.v[i] + (1 - own) * fv;
+        }
+    }
+
     void alignOverlaps() {
         rank.assign(n, 0); for (int k = 0; k < n; k++) rank[order[k]] = k;
         std::vector<Dense> out(n - 1);
@@ -863,6 +990,7 @@ struct Stitcher::Impl {
                 A.push_back(std::move(pa)); OA.push_back(std::move(oa)); B.push_back(std::move(pb)); OB.push_back(std::move(ob));
             }
             Dense d; denseFlow(A, OA, B, OB, d.fx, d.fy);
+            keepHelpful(a, ma, b, mb, d.fx, d.fy, lens.f / D);
             for (float& q : d.fx.v) q *= D;
             for (float& q : d.fy.v) q *= D;
             d.x0 = c0; d.lo = (double)(c0 + lo) * D; d.hi = (double)(c0 + hi + 1) * D;
@@ -894,27 +1022,30 @@ struct Stitcher::Impl {
             }
         });
         auto px = [&](int f, int x, int y) { return &warped[f][((size_t)y * mw + x) * 4]; };
+        auto usable = [](const float* a, const float* b) { for (int c = 0; c < 3; c++) if (!(a[c] > 0.003f && b[c] > 0.003f && a[c] < 0.85f && b[c] < 0.85f)) return false; return true; };
 
-        // One gain per frame from the overlaps (exposure is locked, so these stay near 0).
-        gain.assign(n, 0);
-        std::vector<double> step(n, 0);
+        // One gain per frame and colour from the overlaps. Exposure is locked, but lens shading is never fully right,
+        // red least of all: clear sky shows a step of a few percent.
+        gain.assign(n, {0, 0, 0});
+        std::vector<Vec3> step(n, {0, 0, 0});
         for (int k = 0; k + 1 < n; k++) {
-            std::vector<float> r;
+            std::vector<float> r[3];
             for (int y = 0; y < mh; y += 2) for (int x = 0; x < mw; x += 2) {
                 const float *a = px(order[k], x, y), *b = px(order[k + 1], x, y);
-                if (a[3] == 0 || b[3] == 0) continue;
-                const float ga = a[1], gb = b[1];
-                if (ga > 0.004f && gb > 0.004f && ga < 0.85f && gb < 0.85f) r.push_back(std::log(ga / gb));
+                if (a[3] == 0 || b[3] == 0 || !usable(a, b)) continue;
+                for (int c = 0; c < 3; c++) r[c].push_back(std::log(a[c] / b[c]));
             }
-            step[k + 1] = step[k] + (r.size() > 50 ? std::min(0.3f, std::max(-0.3f, medianOf(r))) : 0);
+            for (int c = 0; c < 3; c++) step[k + 1][c] = step[k][c] + (r[c].size() > 50 ? std::min(0.3f, std::max(-0.3f, medianOf(r[c]))) : 0);
         }
-        double mean = 0; for (double s : step) mean += s / n;
-        for (int k = 0; k < n; k++) gain[order[k]] = step[k] - mean;
+        for (int c = 0; c < 3; c++) {
+            double mean = 0; for (const Vec3& s : step) mean += s[c] / n;
+            for (int k = 0; k < n; k++) gain[order[k]][c] = step[k][c] - mean;
+        }
 
         seam.assign(n - 1, {}); seamGain.assign(n - 1, {}); reach.assign(n - 1, 1);
         for (int k = 0; k + 1 < n; k++) {
             const int fa = order[k], fb = order[k + 1];
-            const float ka = (float)std::exp(gain[fa]), kb = (float)std::exp(gain[fb]);
+            float ka[3], kb[3]; for (int c = 0; c < 3; c++) { ka[c] = (float)std::exp(gain[fa][c]); kb[c] = (float)std::exp(gain[fb][c]); }
             int x0 = mw, x1 = -1;
             // Only where the two geometries meet; outside it the frames are not aligned to each other.
             const Dense& al = dense[k];
@@ -933,13 +1064,13 @@ struct Stitcher::Impl {
                 const float *a = px(fa, x + x0, y), *b = px(fb, x + x0, y);
                 if (a[3] == 0 || b[3] == 0) continue;
                 float d = 0;
-                for (int c = 0; c < 3; c++) d += std::fabs(coded(a[c] * ka) - coded(b[c] * kb));
+                for (int c = 0; c < 3; c++) d += std::fabs(coded(a[c] * ka[c]) - coded(b[c] * kb[c]));
                 // structure that differs between the frames shows more than a flat offset
                 float g = 0;
                 if (x + x0 + 1 < mw && y + 1 < mh && px(fa, x + x0 + 1, y)[3] > 0 && px(fb, x + x0 + 1, y)[3] > 0 && px(fa, x + x0, y + 1)[3] > 0 && px(fb, x + x0, y + 1)[3] > 0) {
                     auto l = [&](int f, float q, int X, int Y) { return coded(px(f, X, Y)[1] * q); };
-                    const float al = l(fa, ka, x + x0, y), bl = l(fb, kb, x + x0, y);
-                    g = std::fabs((l(fa, ka, x + x0 + 1, y) - al) - (l(fb, kb, x + x0 + 1, y) - bl)) + std::fabs((l(fa, ka, x + x0, y + 1) - al) - (l(fb, kb, x + x0, y + 1) - bl));
+                    const float al = l(fa, ka[1], x + x0, y), bl = l(fb, kb[1], x + x0, y);
+                    g = std::fabs((l(fa, ka[1], x + x0 + 1, y) - al) - (l(fb, kb[1], x + x0 + 1, y) - bl)) + std::fabs((l(fa, ka[1], x + x0, y + 1) - al) - (l(fb, kb[1], x + x0, y + 1) - bl));
                 }
                 // Where the alignment stretches (edge of a near object) the seam would show it.
                 float bend = 0;
@@ -949,7 +1080,26 @@ struct Stitcher::Impl {
                 }
                 diff.at(x, y) = 0.01f + d + 2 * g + 0.3f * std::min(1.f, bend);
             }
+            // The blend reaches a few cells to both sides: a seam right at the end of a frame would leave a hole there,
+            // and one hole makes the crop throw away everything beyond it.
             Plane cost = diff;
+            for (int y = 0; y < mh; y++) for (int x = 0; x < W; x++) {
+                if (diff.at(x, y) >= OUT) continue;
+                int room = 4;
+                for (int d = 1; d < room; d++) if ((x - d >= 0 && diff.at(x - d, y) >= OUT) || (x + d < W && diff.at(x + d, y) >= OUT)) room = d;
+                cost.at(x, y) += 0.75f * (4 - room);
+            }
+            // Left of the seam shows fa, right of it fb: every cell the chosen frame does not have costs.
+            for (int y = 0; y < mh; y++) {
+                float bad = 0;
+                for (int x = 0; x < W; x++) bad += px(fa, x + x0, y)[3] > 0 && px(fb, x + x0, y)[3] == 0;
+                for (int x = 0; x < W; x++) {
+                    const bool A = px(fa, x + x0, y)[3] > 0, B = px(fb, x + x0, y)[3] > 0;
+                    if (A && !B) bad--;
+                    cost.at(x, y) += 0.5f * bad;
+                    if (B && !A) bad++;
+                }
+            }
             // A slight pull to the middle: both frames are sharpest away from their borders.
             for (int y = 0; y < mh; y++) for (int x = 0; x < W; x++) { const float m = W > 1 ? 2.f * x / (W - 1) - 1 : 0; cost.at(x, y) += 0.02f * m * m; }
             if (k) for (int y = 0; y < mh; y++) for (int x = 0; x < W; x++) if (x + x0 < seam[k - 1][y] + 3) cost.at(x, y) += 1000;
@@ -966,25 +1116,28 @@ struct Stitcher::Impl {
             int x = 0; for (int q = 1; q < W; q++) if (cost.at(q, mh - 1) < cost.at(x, mh - 1)) x = q;
             for (int y = mh - 1; y >= 0; y--) { seam[k][y] = (float)(x + x0); x += y ? from[(size_t)y * W + x] : 0; }
 
-            // Brightness step left over along the seam (vignetting), smooth along it.
-            std::vector<double> s(mh, 0), c(mh, 0);
+            // Colour step left over along the seam, smooth along it.
+            std::vector<Vec3> s(mh, {0, 0, 0}); std::vector<double> c(mh, 0);
             for (int y = 0; y < mh; y++) for (int d = -8; d <= 8; d++) {
                 const int X = (int)seam[k][y] + d;
                 if (X < 0 || X >= mw) continue;
                 const float *a = px(fa, X, y), *b = px(fb, X, y);
-                if (a[3] == 0 || b[3] == 0) continue;
-                const float la = (a[0] + 2 * a[1] + a[2]) * ka / 4, lb = (b[0] + 2 * b[1] + b[2]) * kb / 4;
-                if (la < 0.002f || lb < 0.002f || la > 0.8f || lb > 0.8f) continue;
-                const double r = std::log(la / lb);
-                const double w = 1 / (1 + (r / 0.1) * (r / 0.1));              // different content is not a brightness step
-                s[y] += w * r; c[y] += w;
+                if (a[3] == 0 || b[3] == 0 || !usable(a, b)) continue;
+                double r[3], most = 0;
+                for (int q = 0; q < 3; q++) { r[q] = std::log(a[q] * ka[q] / (b[q] * kb[q])); most = std::max(most, std::fabs(r[q])); }
+                const double w = 1 / (1 + (most / 0.1) * (most / 0.1));        // different content is not a colour step
+                for (int q = 0; q < 3; q++) s[y][q] += w * r[q];
+                c[y] += w;
             }
-            seamGain[k].assign(mh, 0);
+            seamGain[k].assign((size_t)mh * 3, 0);
             const double sigma = 16;
             for (int y = 0; y < mh; y++) {
-                double a = 0, b = 4;                                           // + 4: no evidence means no change
-                for (int q = std::max(0, y - 48); q <= std::min(mh - 1, y + 48); q++) { const double g = std::exp(-.5 * (q - y) * (q - y) / (sigma * sigma)); a += g * s[q]; b += g * c[q]; }
-                seamGain[k][y] = (float)std::min(0.25, std::max(-0.25, a / b));
+                double a[3] = {0, 0, 0}, b = 4;                                // + 4: no evidence means no change
+                for (int q = std::max(0, y - 48); q <= std::min(mh - 1, y + 48); q++) {
+                    const double g = std::exp(-.5 * (q - y) * (q - y) / (sigma * sigma)); b += g * c[q];
+                    for (int t = 0; t < 3; t++) a[t] += g * s[q][t];
+                }
+                for (int t = 0; t < 3; t++) seamGain[k][(size_t)y * 3 + t] = (float)std::min(0.25, std::max(-0.25, a[t] / b));
             }
             reach[k] = std::max(8.f, (float)W);
         }
@@ -1008,13 +1161,21 @@ struct Stitcher::Impl {
         }
         return m;
     }
-    float gainAt(int k, float mx, float my) const {                              // k = position in order
-        double g = gain[order[k]];
+    std::array<float, 3> gainAt(int k, float mx, float my) const {              // k = position in order
+        std::array<float, 3> r;
+        double g[3]; for (int c = 0; c < 3; c++) g[c] = gain[order[k]][c];
+        const float y = std::min(std::max(my, 0.f), (float)mh - 1.001f); const int i = (int)y;
         for (int q : {k - 1, k}) if (q >= 0 && q < n - 1) {
             const float d = std::fabs(mx - lerpRow(seam[q], my)) / reach[q];
-            if (d < 1) { const float f = 1 - d * d * (3 - 2 * d); g += (q == k ? -.5f : .5f) * lerpRow(seamGain[q], my) * f; }
+            if (d >= 1) continue;
+            const float f = 1 - d * d * (3 - 2 * d);
+            for (int c = 0; c < 3; c++) {
+                const float a = seamGain[q][(size_t)i * 3 + c], b = seamGain[q][(size_t)(i + 1) * 3 + c];
+                g[c] += (q == k ? -.5f : .5f) * (a + (b - a) * (y - i)) * f;
+            }
         }
-        return (float)std::exp(g);
+        for (int c = 0; c < 3; c++) r[c] = (float)std::exp(g[c]);
+        return r;
     }
 
     /** Largest upright rectangle without empty corners; the sweep counts more, a panorama keeps its width. */
@@ -1023,8 +1184,8 @@ struct Stitcher::Impl {
         parallelFor(mh, o.threads, [&](int y) {
             for (int x = 0; x < mw; x++) {
                 const Mix m = mixAt((float)x, (float)y);
-                bool good = true;
-                for (int c = 0; c < m.count; c++) { double a, b; good = good && toFrame(m.f[c], uAt(x * CELL + CELL / 2), vAt(y * CELL + CELL / 2), a, b) && inside(a, b); }
+                bool good = false;                                             // the renderer uses whichever frame is there
+                for (int c = 0; c < m.count; c++) { double a, b; good = good || (toFrame(m.f[c], uAt(x * CELL + CELL / 2), vAt(y * CELL + CELL / 2), a, b) && inside(a, b)); }
                 ok[(size_t)y * mw + x] = good;
             }
         });
@@ -1070,28 +1231,43 @@ struct Stitcher::Impl {
         R.resize(n);
         const Mat3 base = transposed(frames[0].toWorld);
         for (int i = 0; i < n; i++) R[i] = mul(base, frames[i].toWorld);
+        for (Frame& f : frames) if (norm(f.up) > 0.5) f.up = unit(f.up);
         o.up = mul(base, o.up); o.pictureUp = mul(base, o.pictureUp);
         for (int i = 0; i < n; i++) frames[i].toWorld = R[i];
         buildLuma();
         roughAlign();
         for (int pass = 0; pass < 2; pass++) {
-            matches.clear(); rep.weakPairs = 0;
+            matches.clear(); rep.weakPairs = 0; rep.edges = 0;
+            double least = 1;
             for (int i = 0; i + 1 < n; i++) {
                 std::vector<Match> m;
                 matchPair(i, i + 1, (int)std::ceil((pass ? 10 : 8) * unit1), m);
                 keepConsistent(m, [&](const Match& a, double& x, double& y) { residual(a, x, y); });
                 if (m.size() < 12) { rep.weakPairs++; m.clear(); }
                 // same pull for every pair, whatever its texture
-                for (Match& a : m) a.weight = std::min(1.0, 150.0 / m.size());
+                // ... but a handful of matches is as likely on waves or clouds as on something that stands still
+                const double trust = std::min(1.0, m.size() / 60.0);
+                least = std::min(least, trust);
+                for (Match& a : m) { a.trust = trust * trust; a.weight = std::min(1.0, 150.0 / m.size()) * a.trust; }
                 matches.insert(matches.end(), m.begin(), m.end());
+                std::vector<Match> e;
+                matchEdges(i, i + 1, (int)std::ceil((pass ? 10 : 8) * unit1), e);
+                keepConsistent(e, [&](const Match& a, double& x, double& y) { residual(a, x, y); });
+                if (e.size() < 6) continue;
+                for (Match& a : e) a.weight = std::min(1.0, 40.0 / e.size()) * (1 - trust * trust);   // only where points are scarce: they know more
+                matches.insert(matches.end(), e.begin(), e.end());
             }
+            levelPull = 1 - 0.98 * least * least;
             adjust((pass ? 1.5 : 4) * unit1);
         }
         std::vector<double> res;
-        for (const Match& m : matches) { double x, y; residual(m, x, y); res.push_back(std::hypot(x, y)); }
-        rep.matches = (int)matches.size();
+        for (const Match& m : matches) { double x, y; residual(m, x, y); if (m.nx != 0 || m.ny != 0) rep.edges++; else res.push_back(std::hypot(x, y)); }
+        rep.matches = (int)res.size();
         rep.medianResidualPx = medianOf(res);
         rep.focalPx = lens.f; rep.k1 = lens.k1; rep.k2 = lens.k2; rep.rotations = R;
+        Vec3 level{0, 0, 0};                                                  // the solved shots agree on "up" better than the gyro path does
+        for (int i = 0; i < n; i++) { const Vec3 q = mul(R[i], frames[i].up); for (int k = 0; k < 3; k++) level[k] += q[k]; }
+        if (norm(level) > 0.5) o.up = unit(level);
         solveFlow();
         if (!layout()) return false;
         alignOverlaps();
@@ -1156,7 +1332,7 @@ struct Stitcher::Impl {
         struct Corner { double cx, cy; } c[4];
         for (int k = 0; k < 4; k++) toCanvas(X0 + (k & 1) * B, Y0 + (k >> 1) * B, c[k].cx, c[k].cy);
         int used[4]; int count = 0;
-        double px[4][4], py[4][4]; bool ok[4]; float gains[4][4];
+        double px[4][4], py[4][4]; bool ok[4]; std::array<float, 3> gains[4][4];
         auto slot = [&](int f) {
             for (int q = 0; q < count; q++) if (used[q] == f) return q;
             if (count == 4) return -1;
@@ -1178,10 +1354,10 @@ struct Stitcher::Impl {
                 if (m.w[k] <= 0) continue;
                 const int q = slot(m.f[k]);
                 if (q < 0 || !ok[q]) continue;
-                double sx = 0, sy = 0; float g = 0, rgb[3];
-                for (int t = 0; t < 4; t++) { sx += w4[t] * px[q][t]; sy += w4[t] * py[q][t]; g += w4[t] * gains[q][t]; }
+                double sx = 0, sy = 0; float g[3] = {0, 0, 0}, rgb[3];
+                for (int t = 0; t < 4; t++) { sx += w4[t] * px[q][t]; sy += w4[t] * py[q][t]; for (int z = 0; z < 3; z++) g[z] += w4[t] * gains[q][t][z]; }
                 if (!fetch(m.f[k], (float)sx, (float)sy, rgb)) continue;
-                for (int t = 0; t < 3; t++) sum[t] += m.w[k] * g * rgb[t];
+                for (int t = 0; t < 3; t++) sum[t] += m.w[k] * g[t] * rgb[t];
                 total += m.w[k];
             }
             uint16_t* d = out + ((size_t)(Y0 + y - y0) * rep.width + X0 + x) * 3;

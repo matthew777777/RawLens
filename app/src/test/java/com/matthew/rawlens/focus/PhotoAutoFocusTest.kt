@@ -71,6 +71,10 @@ class PhotoAutoFocusTest {
         override fun onMeteringReleased() { released++ }
         var sweepRange: Float? = null
         override fun tapSweepMaxDiopters() = sweepRange
+        var way = TapAfMode.Way.AUTO
+        val learned = mutableListOf<Triple<Float?, Float?, Float?>>()
+        override fun tapWay() = way
+        override fun onTapLearned(before: Float?, continuous: Float?, auto: Float?) { learned += Triple(before, continuous, auto) }
 
         /** Runs and removes the first pending runnable posted with [delayMs]. */
         fun fire(delayMs: Long) {
@@ -523,5 +527,62 @@ class PhotoAutoFocusTest {
         af.onResult(11, CameraMetadata.CONTROL_AF_MODE_AUTO, CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED)
         assertTrue(af.holdingIndefinitely)
         assertFalse(af.continuousPointActive)
+    }
+
+    private val picture = CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+    private val scan = CaptureResult.CONTROL_AF_STATE_PASSIVE_SCAN
+    private val passiveSharp = CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED
+    private fun continuous(way: TapAfMode.Way, end: Int = passiveSharp, to: Float = 3f): Long {
+        host.way = way
+        af.onResult(1, picture, passiveSharp, 1f)
+        val run = tap()
+        assertEquals(picture, af.requestedMode)
+        assertEquals(CameraMetadata.CONTROL_AF_TRIGGER_CANCEL, host.triggers.single().first)
+        af.onResult(9, picture, passiveSharp, 1f)   // still the old region
+        af.onRegionFrame(run, 10)
+        af.onResult(10, picture, scan, 2f)
+        af.onResult(11, picture, end, to)
+        return host.triggers.last().second
+    }
+
+    @Test fun provenContinuousLocksWithoutLeavingContinuous() {
+        val run = continuous(TapAfMode.Way.CONTINUOUS)
+        assertEquals(CameraMetadata.CONTROL_AF_TRIGGER_START, host.triggers.last().first)
+        assertEquals(picture, af.requestedMode)
+        af.onStartFrame(run, 12); result(12, focused, picture)
+        assertTrue(af.completed); assertTrue(host.locks.last().first)
+        assertTrue(host.learned.isEmpty())
+    }
+    @Test fun continuousThatMissesIsRepeatedInAuto() {
+        continuous(TapAfMode.Way.CONTINUOUS, end = CaptureResult.CONTROL_AF_STATE_PASSIVE_UNFOCUSED)
+        assertEquals(auto, af.requestedMode); assertTrue(af.scanning)
+    }
+    @Test fun continuousLockThatFailsIsRepeatedInAuto() {
+        val run = continuous(TapAfMode.Way.CONTINUOUS)
+        af.onStartFrame(run, 12); result(12, missed, picture)
+        assertEquals(auto, af.requestedMode); assertTrue(af.scanning)
+    }
+    @Test fun learningTapEndsWithTheAutoResult() {
+        val run = continuous(TapAfMode.Way.LEARN)
+        assertEquals(auto, af.requestedMode)
+        af.onStartFrame(run, 20); af.onResult(20, auto, focused, 0.5f)
+        assertEquals(Triple(1f, 3f, 0.5f), host.learned.single())
+        assertTrue(af.completed)
+    }
+    @Test fun newTapDropsTheLearningOne() {
+        val run = continuous(TapAfMode.Way.LEARN)
+        host.way = TapAfMode.Way.AUTO; tap()
+        af.onStartFrame(run, 20); af.onResult(20, auto, focused, 0.5f)
+        assertTrue(host.learned.isEmpty()); assertTrue(af.scanning)
+    }
+    @Test fun lensesDecideForThemselves() {
+        fun after(taps: Int, before: Float?, continuous: Float?, auto: Float?) =
+            TapAfMode.way((1..taps).fold(0) { n, _ -> TapAfMode.learn(n, before, continuous, auto) })
+        assertEquals(TapAfMode.Way.LEARN, after(2, 0.2f, 3f, 3.2f))
+        assertEquals(TapAfMode.Way.CONTINUOUS, after(3, 0.2f, 3f, 3.2f))
+        assertEquals("stays and claims to be sharp", TapAfMode.Way.AUTO, after(2, 0.2f, 0.2f, 3.2f))
+        assertEquals("no move proves nothing", TapAfMode.Way.LEARN, after(7, 3f, 3f, 3.1f))
+        assertEquals(TapAfMode.Way.AUTO, after(8, 3f, 3f, 3.1f))
+        assertEquals(TapAfMode.Way.AUTO, after(8, null, null, null))
     }
 }

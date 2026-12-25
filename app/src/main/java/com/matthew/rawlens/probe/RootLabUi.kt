@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.matthew.rawlens
 
-import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Typeface
 import android.widget.ScrollView
@@ -27,7 +26,7 @@ internal fun MainActivity.runRootSensorScan() {
                     this.text = text; typeface = Typeface.MONOSPACE; textSize = 9f; setTextIsSelectable(true)
                     val pad = (8 * resources.displayMetrics.density).toInt(); setPadding(pad, pad, pad, pad)
                 }
-                AlertDialog.Builder(this).setTitle("Root sensor scan")
+                RawLensDialogBuilder(this).setTitle("Root sensor scan")
                     .setView(ScrollView(this).apply { addView(android.widget.HorizontalScrollView(context).apply { addView(view) }) })
                     .setPositiveButton("Close", null)
                     .apply {

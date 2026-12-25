@@ -9,6 +9,18 @@ Notable changes to RawLens are documented here. The project follows [Semantic Ve
 Draft: [release notes](docs/releases/2.4.69-draft.md).
 
 - MFSRv2 merge: faster on Mali and Adreno; on older Snapdragon phones (Adreno 600 and 700 series) it no longer hangs, gives a broken picture or uses a wrong 1x kernel. Tested with a test program on those phones, not yet in the app.
+- LK-R merges are no longer pink on phones with an Adreno 650 (Galaxy Note20 Ultra), at 1x and 2x; the older Lite solver is fixed too. Checked with a made-up colour burst on a Note20 Ultra and a Pixel 8.
+- LK-R: the same photos now always give the same picture. Before, a tile with very fine patterns could come out slightly wrong, by chance.
+- Pixel phones up to the 7 series: colours are no longer faded. These phones report plain sRGB as their colour matrix; RawLens now takes the real one from each frame, for the viewfinder, photos and DNGs, and repairs such DNGs when you open them. Checked on a Pixel 5 and a Pixel 6.
+- Pixel 5: the camera works again.
+- When a merge fails, one frame of the burst is saved as a photo. Not tried on a phone yet.
+- LK-R Lite v2 merges are a little faster at 1x (about 0.6 s of 9 s for 16 frames on a Mali-G615), with the same picture. Tested with a command line program, not yet in the app.
+- From RawLUX R2.0: LK-R merges keep more of every frame when the hand shook a lot (cleaner tile borders in poor light); the exposure meters switch back on after a shot, and a reading from before the shot no longer changes the exposure; the viewfinder comes back when Android takes its surface away for a moment. Not tried on a phone yet.
+- Also from RawLUX R2.0: a search field on the Settings list; focus peaking shows far fewer false dots in a noisy picture; a camera that does not answer for 7 s is opened again, at most twice. Not tried on a phone yet.
+- A second tap during a merge burst ends it early and takes the next photo. It works when "Save burst as" is Off, "keep source burst" is off, ZSL is off, and the exposure is 1/16 s or shorter; not in Night, HDR or with flash. Not tried on a phone yet.
+- The merge notification has a Cancel button. It asks first, then drops waiting merges and stops a running LK-R merge at its next tile. Photos already being saved are finished. Not tried on a phone yet.
+- LK-R exposure bracketing also works without ZSL: On always, Auto in P mode when the light meter sees blown highlights. Not tried on a phone yet.
+- LK-R: fewer coloured dots in very dark parts of exposure brackets, and impossible pixel values are replaced from the reference frame.
 - Night mode on the Photo / Video / Night switcher; learned exposure and white balance.
 - CRAW Dense (codec 5), CRAW Auto (default) and CRAW Live VL (codec 6, visually lossless).
 - CRAW Auto: low-end phones always record Live; Dense workers use all fast cores instead of only the prime core on 1+3+4 chips; Auto changes to Live when frames take too long to encode, before the camera skips many, and stays there longer each time. Checked on one phone with its CPU slowed down, not on a low-end phone.
@@ -18,6 +30,25 @@ Draft: [release notes](docs/releases/2.4.69-draft.md).
 - Fixes: OPPO / OnePlus DNGs, DNG noise profile and preview, vignetting maps scaled below 1.
 - Burst archives: **Save burst as** Off / CRAW + photo / CRAW only (PhotonCamera-style), and export fixed on Xiaomi phones whose media store rejected the custom .craw MIME — takes publish via the photo-folder grant (pending-then-rename) or to Download/RawLens/Bursts.
 - Night stills follow PhotonCamera's night exposure curve (dynamic-factor shutter caps, 4-stop ramp, ReduceIso) instead of the old lux/motion hybrid that traded several times too much shutter for gain; the motion meter can now shorten the cap only down to PhotonCamera's cap start, never below.
+- One look everywhere: the photo queue, Offline merge, dialogs, menus, sliders and progress bars now use the same Material 3 style as Settings. RawLens Probe 1.71 has it too.
+- First start: RawLens recognises phones it has lens settings for and loads them with one tap ("Use these lenses").
+- Lenses that have not worked on your phone yet are marked as experimental with a dashed ring; the mark goes away after the first good photo. If one fails, RawLens says so and goes back to the normal lens. Not tried on a phone yet.
+- Motorola Signature: 48 MP photos of the main camera (48MP) no longer need root, and the tele has a new 50 MP lens (H3x). Not tried in RawLens on the phone yet.
+- Motorola Signature: the 6x lens asks for the zoom only once the camera runs. In the last probe test on the phone, in moderate light, it still showed the 3x picture; a test in bright light is open.
+- Motorola Signature: 14-bit video without root on the new V1x lens (16:9, always 60 fps), for RAW Video and Encoded Video; the viewfinder stays in the normal mode, and a phone that refuses the mode records normally from the next take. Not tried in RawLens on the phone yet.
+- Xiaomi 15 with a ColorOS system: the 14 mm, 23 mm and 50 MP lenses, which that system refused, now run a small preview stream beside RAW; the 50 MP and 32 MP photos get a session of their own. Not tried on the phone yet.
+- Xiaomi 15: the 50 MP ultra-wide photo (H14) is now taken the way that worked in RawLens Probe on the phone; not tried in RawLens itself yet.
+- Xiaomi 15 Ultra: 50 MP photos on the ultra-wide (H14) and the 3x tele (H69), 32 MP front photos (H32), 14-bit photos of the main camera (D23, 4096×2560), and the tele lenses F95 / F95Q now read their 50 MP picture from the corner of the 200 MP buffer; not tried in RawLens on the phone yet.
+- Samsung (none of this has been tried in RawLens on the phones yet): Exynos Galaxies no longer get 50 MP lenses, because that size restarted the whole phone; Galaxy S24 (Exynos) has its own profile with both front cameras; Galaxy S24 Ultra gains 1xD and 5xD, 12-bit 16:9 photos (mode found on Android 14), and 60 fps in 16:9 on 1xD, 3x60 and 5x60, for the viewfinder and for video. The Ultras from S22 to S26 get their front camera, and a lens that ignores our shutter time (seen on S25 Ultra) goes back to the camera's own exposure instead of a pumping viewfinder.
+- vivo (not tried in RawLens on the phones yet): new X200 Pro profile (ultra-wide, main, 3.7×) that cuts the 72 empty rows off the main camera's photos and merges; X300 Pro gains its front camera and 50 MP front photos.
+- vivo X100 Ultra: new profile with ultra-wide, main, 3.7x and front, and the in-sensor zoom lenses 2x and 7.4x; not tried in RawLens on the phone yet.
+- vivo X200 Ultra: 2x in-sensor zoom lenses Z28, Z70 and Z170 at 30 fps, and 50 MP front photos (HSELF); not tried in RawLens on the phone yet.
+- Xiaomi 14 Ultra: new 10x lens, the 2x in-sensor zoom of the 5x tele; not tried in RawLens on the phone yet.
+- realme 14 Pro+ profile: 16, 24 and 73 mm, front, 2x in-sensor zoom at 48 mm, 50 MP rear and 32 MP front photos, no root; not tried in RawLens on the phone yet.
+- Honor Magic8 Pro profile: 13, 23 and 85 mm, front, and in-sensor zoom at 46, 170 and 340 mm, no root; not tried in RawLens on the phone yet.
+- OnePlus 13 profile: 0.6x, 1x, 3x and front, in-sensor zoom at 2x and 6x, 12-bit ultra-wide (0.6D), 60 fps in 4:3, 50 MP rear and 32 MP front photos, no root; not tried in RawLens on the phone yet.
+- Galaxy S26 Ultra profile: new UW60 lens, the ultra-wide at 60 fps in 4:3; not tried in RawLens on the phone yet.
+- OnePlus Nord 2 profile: ultra-wide, main and front (not tried on the phone yet).
 - Highlight recovery: a small network now repairs blown highlights in normal photos, MFSRv2 and LK-R merges, so skies and clouds keep their colour and shape instead of turning pink, beige or flat white; the RAW viewfinder shows a cheap version of it.
 - Merge queue: a shutter press taken while a merge runs is now actually queued (projected headroom instead of charging the running merge's working set twice), instead of being refused whenever free memory dipped during the merge.
 

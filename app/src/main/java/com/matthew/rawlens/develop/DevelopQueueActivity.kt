@@ -25,6 +25,8 @@ class DevelopQueueActivity : Activity() {
     private lateinit var summary: TextView
     private lateinit var run: Button
     private lateinit var importer: Button
+    private lateinit var progress: RawLensProgressBar
+    private lateinit var more: View
     private lateinit var heading: TextView
     private lateinit var mainPage: LinearLayout
     private lateinit var settingsPage: SettingsCardColumn
@@ -49,16 +51,11 @@ class DevelopQueueActivity : Activity() {
     private fun text(value: String,size: Float=13f,color: Int=R.color.text_secondary)=TextView(this).apply {
         this.text=value;textSize=size;setTextColor(getColor(color));includeFontPadding=false
     }
-    private fun panel(radius: Int=20)=GradientDrawable().apply {
+    private fun panel(radius: Int=12)=GradientDrawable().apply {
         cornerRadius=dp(radius).toFloat();setColor(getColor(R.color.surface_container))
     }
     private fun button(value: String,action: ()->Unit)=Button(this).apply {
         this.text=value;RawLensUi.styleButton(this);setOnClickListener { action() }
-    }
-    private fun icon(value: String,description: String,action: ()->Unit)=button(value,action).apply {
-        contentDescription=description;textSize=25f;setPadding(0,0,0,0)
-        val attr=android.util.TypedValue();theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless,attr,true)
-        setBackgroundResource(attr.resourceId)
     }
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -68,12 +65,13 @@ class DevelopQueueActivity : Activity() {
         DevelopQueueLook.ensureSeeded(this)
         val root=column().apply { setPadding(dp(16),dp(8),dp(16),dp(12));setBackgroundColor(getColor(R.color.surface)) }
         val header=LinearLayout(this).apply { gravity=Gravity.CENTER_VERTICAL }
-        header.addView(icon("‹","Back") { goBack { finish() } },LinearLayout.LayoutParams(dp(48),dp(48)))
-        heading=text("Develop queue",23f,R.color.text_primary).apply { typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL);isAccessibilityHeading=true }
+        header.addView(RawLensUi.iconButton(this,R.drawable.ic_arrow_back,"Back") { goBack { finish() } },LinearLayout.LayoutParams(dp(48),dp(48)))
+        heading=text("Develop queue",22f,R.color.text_primary).apply { typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL);isAccessibilityHeading=true }
         header.addView(heading,LinearLayout.LayoutParams(0,-2,1f).apply { marginStart=dp(4) })
-        importer=button("+ Import") { pickFiles() }.apply { setTextColor(getColor(R.color.accent)) }
-        header.addView(importer,LinearLayout.LayoutParams(-2,dp(44)))
-        header.addView(icon("⋮","Queue actions") { showQueueActions(header.getChildAt(header.childCount-1)) },LinearLayout.LayoutParams(dp(40),dp(48)))
+        importer=button("Import") { pickFiles() }
+        header.addView(importer,LinearLayout.LayoutParams(-2,dp(48)))
+        more=RawLensUi.iconButton(this,R.drawable.ic_more_vert,"Queue actions") { showQueueActions(it) }
+        header.addView(more,LinearLayout.LayoutParams(dp(48),dp(48)))
         root.addView(header)
         val content=column()
         scroller=ScrollView(this).apply { isFillViewport=true;isVerticalScrollBarEnabled=false;addView(content) }
@@ -85,19 +83,22 @@ class DevelopQueueActivity : Activity() {
         // Without these the collapsed "Advanced tone & color" link has nowhere to open.
         kit.openSubPageTitle={ subTitle }
         kit.openSubPage={ title,body -> openSubPage(title,body) }
-        settingsLink=column().apply { background=panel() }
+        settingsLink=column().apply { background=panel();clipToOutline=true }
         mainPage.addView(settingsLink,LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(12) })
         destination=text("",12f).apply { setPadding(dp(4),dp(12),dp(4),dp(20)) }
         mainPage.addView(destination)
         val queueHeader=LinearLayout(this).apply { gravity=Gravity.CENTER_VERTICAL;setPadding(dp(4),0,dp(4),dp(10)) }
-        queueHeader.addView(text("PHOTOS",11f).apply { letterSpacing=.12f },LinearLayout.LayoutParams(0,-2,1f))
+        queueHeader.addView(text("Photos",12f).apply { typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL);isAllCaps=true;letterSpacing=.12f;isAccessibilityHeading=true },LinearLayout.LayoutParams(0,-2,1f))
         summary=text("",12f);queueHeader.addView(summary)
         mainPage.addView(queueHeader)
         list=column();mainPage.addView(list)
         buildSettings()
+        progress=RawLensProgressBar(this).apply { visibility=View.GONE }
+        root.addView(progress,LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(8) })
         run=button("Export photos") { handlePrimaryAction() }
-        root.addView(run,LinearLayout.LayoutParams(-1,dp(50)).apply { topMargin=dp(10) })
-        setContentView(root);ImmersiveMode.apply(window);updateSettingsLink();refreshQueue()
+        root.addView(run,LinearLayout.LayoutParams(-1,dp(56)).apply { topMargin=dp(12) })
+        RawLensUi.padForSystemBars(root)
+        setContentView(SettingsMaxWidthFrame(this).apply { setBackgroundColor(getColor(R.color.surface));addView(root) });ImmersiveMode.apply(window);updateSettingsLink();refreshQueue()
     }
     /** Settings → Photo look, edited here and remembered for the queue only. */
     private val lookHost=object: JpegLookHost {
@@ -200,12 +201,12 @@ class DevelopQueueActivity : Activity() {
         settingsLink.removeAllViews()
         settingsLink.addView(kit.navRow("Export settings",summary,R.drawable.ic_tune) {
             onSettings=true;mainPage.visibility=View.GONE;settingsPage.visibility=View.VISIBLE
-            heading.text="Export settings";importer.visibility=View.GONE;refreshQueue()
+            heading.text="Export settings";importer.visibility=View.GONE;more.visibility=View.GONE;refreshQueue()
         })
     }
     private fun showQueue() {
         closeSubPage();saveExposure();onSettings=false;mainPage.visibility=View.VISIBLE;settingsPage.visibility=View.GONE
-        heading.text="Develop queue";importer.visibility=View.VISIBLE;updateSettingsLink();refreshQueue()
+        heading.text="Develop queue";importer.visibility=View.VISIBLE;more.visibility=View.VISIBLE;updateSettingsLink();refreshQueue()
     }
     private fun handlePrimaryAction() {
         if(onSettings) { showQueue();return }
@@ -228,18 +229,18 @@ class DevelopQueueActivity : Activity() {
         (view as? ViewGroup)?.let { group -> for(i in 0 until group.childCount) setEnabledTree(group.getChildAt(i),enabled) }
     }
     private fun showQueueActions(anchor: View) {
-        val menu=PopupMenu(this,anchor)
-        menu.menu.add("Retry failed").setOnMenuItemClickListener {
+        val menu=RawLensMenu(anchor)
+        menu.action("Retry failed") {
             DevelopQueue.snapshot(this).filter { row -> row.state=="Failed" }.forEach { row -> DevelopQueue.update(this,row.copy(state="Waiting",detail="")) }
-            refreshQueue();true
+            refreshQueue()
         }
-        menu.menu.add("Clear completed").setOnMenuItemClickListener {
-            val old=DevelopQueue.snapshot(this).map { row -> row.uri };DevelopQueue.clearCompleted(this);releaseUnused(old);refreshQueue();true
+        menu.action("Clear completed") {
+            val old=DevelopQueue.snapshot(this).map { row -> row.uri };DevelopQueue.clearCompleted(this);releaseUnused(old);refreshQueue()
         }
-        menu.menu.add("About DNG imports").setOnMenuItemClickListener {
+        menu.action("About DNG imports") {
             RawLensDialogBuilder(this).setTitle("DNG imports")
                 .setMessage("Import Bayer or linear RGB DNGs, including compressed files. Each photo uses its own white balance and camera profile. Unsupported files are reported individually.\n\nExports save to DCIM/RawLens/Developed. The queue stays saved when you leave; processing continues in the background.\n\nLimits: 200 queued photos, 50 MP and 512 MB per DNG.")
-                .setPositiveButton("Got it",null).show();true
+                .setPositiveButton("Got it",null).show()
         }
         menu.show()
     }
@@ -285,18 +286,24 @@ class DevelopQueueActivity : Activity() {
             else -> "Export photos"
         }
         run.isEnabled=onSettings || if(busy) !DevelopQueueService.stopRequested else runnable
-        RawLensUi.styleButton(run,run.isEnabled && !busy)
+        RawLensUi.styleButton(run,!busy);run.textSize=15f
+        progress.visibility=if(busy && !onSettings) View.VISIBLE else View.GONE
+        if(busy && items.isNotEmpty()) { progress.isIndeterminate=done+failed==0;if(done+failed>0) progress.progress=100*(done+failed)/items.size }
         if(items==last) return
         last=items;list.removeAllViews()
         if(items.isEmpty()) list.addView(column().apply {
             gravity=Gravity.CENTER;setPadding(dp(24),dp(48),dp(24),dp(48))
+            addView(ImageView(context).apply {
+                setImageResource(R.drawable.ic_set_photo);imageTintList=android.content.res.ColorStateList.valueOf(getColor(R.color.accent))
+                background=panel(24).apply { setColor(getColor(R.color.accent_soft)) };setPadding(dp(16),dp(16),dp(16),dp(16))
+            },LinearLayout.LayoutParams(dp(64),dp(64)).apply { bottomMargin=dp(16) })
             addView(text("No photos queued",18f,R.color.text_primary))
             addView(text("Tap Import to choose your DNGs.",13f).apply { setPadding(0,dp(10),0,0) })
         })
         items.forEachIndexed { index,item -> list.addView(queueRow(index,item),LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(8) }) }
     }
     private fun queueRow(index: Int,item: DevelopQueueItem): View {
-        val row=LinearLayout(this).apply { gravity=Gravity.CENTER_VERTICAL;background=panel(16);setPadding(dp(12),dp(12),dp(4),dp(12)) }
+        val row=LinearLayout(this).apply { gravity=Gravity.CENTER_VERTICAL;setBackgroundResource(R.drawable.surface_card);setPadding(dp(12),dp(12),dp(4),dp(12)) }
         val thumb=FrameLayout(this).apply { background=panel(12).apply { setColor(getColor(R.color.accent_soft)) };clipToOutline=true }
         val placeholder=text("DNG",11f,R.color.accent).apply { gravity=Gravity.CENTER;letterSpacing=.08f }
         thumb.addView(placeholder,FrameLayout.LayoutParams(-1,-1))
@@ -310,17 +317,16 @@ class DevelopQueueActivity : Activity() {
         if(item.state=="Failed" || item.state=="Developing") copy.addView(text(item.detail,11f).apply { maxLines=2;ellipsize=TextUtils.TruncateAt.END;setPadding(0,dp(4),0,0) })
         if (item.rotation != ExportRotation.FROM_DNG) copy.addView(text(item.rotation.label, 11f))
         row.addView(copy,LinearLayout.LayoutParams(0,-2,1f))
-        val more=icon("⋮","Actions for ${item.name}") { }
-        more.setOnClickListener { showItemActions(more,item) }
-        row.addView(more,LinearLayout.LayoutParams(dp(40),dp(48)))
+        row.addView(RawLensUi.iconButton(this,R.drawable.ic_more_vert,"Actions for ${item.name}") { showItemActions(it,item) },
+            LinearLayout.LayoutParams(dp(48),dp(48)))
         if(item.output!=null) { row.isClickable=true;row.isFocusable=true;row.setOnClickListener { openOutput(item.output) } }
         row.contentDescription="Photo ${index+1}. ${item.name}. $status"
         loadPreview(item.output ?: item.uri,image,placeholder)
         return row
     }
     private fun showItemActions(anchor: View,item: DevelopQueueItem) {
-        val menu=PopupMenu(this,anchor)
-        fun action(name: String,block: ()->Unit) { menu.menu.add(name).setOnMenuItemClickListener { block();refreshQueue();true } }
+        val menu=RawLensMenu(anchor)
+        fun action(name: String,destructive: Boolean=false,block: ()->Unit) { menu.action(name,destructive) { block();refreshQueue() } }
         if (item.state != "Developing") action("Export orientation") {
             kit.chooseEnum("Export orientation", item.rotation, { it.label }) { rotation ->
                 DevelopQueue.setRotation(this, item.id, rotation)
@@ -335,7 +341,7 @@ class DevelopQueueActivity : Activity() {
             action("Move up") { DevelopQueue.move(this,item.id,-1) }
             action("Move down") { DevelopQueue.move(this,item.id,1) }
         }
-        if(item.state!="Developing") action("Remove from queue") { DevelopQueue.remove(this,item.id);releaseUnused(listOf(item.uri)) }
+        if(item.state!="Developing") action("Remove from queue",destructive=true) { DevelopQueue.remove(this,item.id);releaseUnused(listOf(item.uri)) }
         menu.show()
     }
     private fun openOutput(uri: String) {
@@ -372,7 +378,7 @@ class DevelopQueueActivity : Activity() {
             contentResolver.releasePersistableUriPermission(Uri.parse(uri),Intent.FLAG_GRANT_READ_URI_PERMISSION)
         } }
     }
-    private fun toast(message: String) { Toast.makeText(this,Localization.text(message),Toast.LENGTH_LONG).show() }
+    private fun toast(message: String) { RawLensUi.message(this,message,run) }
     @Deprecated("Deprecated in Java") override fun onBackPressed() { goBack { finishAfterTransition() } }
     override fun onResume() { super.onResume();handler.post(refresh);ImmersiveMode.apply(window) }
     override fun onPause() { handler.removeCallbacks(refresh);saveExposure();super.onPause() }

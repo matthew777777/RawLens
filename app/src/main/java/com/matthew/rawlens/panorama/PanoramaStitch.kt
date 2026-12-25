@@ -18,7 +18,7 @@ internal object PanoramaNative {
     val available: Boolean = runCatching { System.loadLibrary("rawLensPano") }
         .onFailure { Log.w("PanoramaNative", "panorama library missing", it) }.isSuccess
 
-    external fun nativeSolve(frames: Array<ByteBuffer>, width: Int, height: Int, rotations: DoubleArray,
+    external fun nativeSolve(frames: Array<ByteBuffer>, width: Int, height: Int, rotations: DoubleArray, levels: DoubleArray,
                              focalPx: Double, up: DoubleArray, pictureUp: DoubleArray, maxPixels: Long): Long
     external fun nativeReport(handle: Long): DoubleArray
     external fun nativeRender(handle: Long, y0: Int, rows: Int, canvas: ByteBuffer)
@@ -208,12 +208,16 @@ internal class PanoramaStitchJob(private val context: Context, private val dir: 
         val rotations = DoubleArray(9 * shots.size)
         attitudes.forEachIndexed { i, a -> V3.mm(a, camera).copyInto(rotations, 9 * i) }
         val up = DoubleArray(3)
-        times.forEachIndexed { i, t -> motion.gravityUp(t)?.let { g -> val v = V3.unit(V3.mul(attitudes[i], g)); for (k in 0 until 3) up[k] += v[k] } }
+        val levels = DoubleArray(3 * shots.size)
+        times.forEachIndexed { i, t -> motion.gravityUp(t)?.let { g ->
+            // A phone that is being moved does not measure gravity alone.
+            if (kotlin.math.abs(sqrt(V3.dot(g, g)) - 9.81) < 0.5) V3.unit(V3.mulT(camera, g)).copyInto(levels, 3 * i)
+            val v = V3.unit(V3.mul(attitudes[i], g)); for (k in 0 until 3) up[k] += v[k] } }
         val known = sqrt(V3.dot(up, up)) > 0.5
         val held = V3.mul(attitudes[0], PanoramaGuide.heldUp(dots.getJSONObject(0).optInt("deviceOrientationDegrees", 0)))
         val focal = sweep.getDouble("focalPerSensorWidth") * w
         val inputs = Array(shots.size) { map(shots[it].file, w.toLong() * h * 8) }
-        val handle = PanoramaNative.nativeSolve(inputs, w, h, rotations, focal,
+        val handle = PanoramaNative.nativeSolve(inputs, w, h, rotations, levels, focal,
             if (known) V3.unit(up) else DoubleArray(3), held, MAX_CANVAS_PIXELS)
         try {
             val r = PanoramaNative.nativeReport(handle)

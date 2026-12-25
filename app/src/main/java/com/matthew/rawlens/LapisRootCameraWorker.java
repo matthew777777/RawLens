@@ -327,21 +327,44 @@ public final class LapisRootCameraWorker {
         }
         report.put("halRestartMs",-1);
     }
-    private static void awaitCameraMetadata() throws Exception {
-        long started=SystemClock.elapsedRealtime(),deadline=started+20000;
-        // Use the same root-process access route as captureHexadeca. The public
-        // characteristics call is affected by Xiaomi's desktop camera override.
+    /** The desktop-mode lookup otherwise asks Settings for an unregistered app_process (Android 16 and later). */
+    private static void skipDesktopModeLookup()throws Exception {
         Class<?> toggle=Class.forName("android.window.DesktopModeFlags$ToggleOverride");
         Field cache=Class.forName("android.window.DesktopModeFlags").getDeclaredField("sCachedToggleOverride");
         cache.setAccessible(true);
         for(Object value:toggle.getEnumConstants())if(value.toString().equals("OVERRIDE_UNSET"))cache.set(null,value);
-        CameraManager manager=context.getSystemService(CameraManager.class);
-        Method chars=CameraManager.class.getDeclaredMethod("getCameraCharacteristics",String.class,int.class);
+    }
+    /**
+     * "No rotation override" for the hidden CameraManager calls: Android 16 takes the int 0,
+     * Android 17 takes a CameraCompatibilityInfo, whose empty builder means the same.
+     */
+    private static Class<?> rotationType()throws Exception {
+        return Build.VERSION.SDK_INT>=37?Class.forName("android.content.res.CameraCompatibilityInfo"):int.class;
+    }
+    private static Object noRotationOverride()throws Exception {
+        if(Build.VERSION.SDK_INT<37)return 0;
+        Class<?> builder=Class.forName("android.content.res.CameraCompatibilityInfo$Builder");
+        return builder.getMethod("build").invoke(builder.getConstructor().newInstance());
+    }
+    private static CameraCharacteristics mainCharacteristics(CameraManager manager)throws Exception {
+        Method chars=CameraManager.class.getDeclaredMethod("getCameraCharacteristics",String.class,rotationType());
         chars.setAccessible(true);
+        return (CameraCharacteristics)chars.invoke(manager,"0",noRotationOverride());
+    }
+    private static void openMainCamera(CameraManager manager,CameraDevice.StateCallback callback,Executor executor)throws Exception {
+        CameraManager.class.getMethod("openCameraImpl",String.class,CameraDevice.StateCallback.class,Executor.class,int.class,rotationType(),boolean.class)
+            .invoke(manager,"0",callback,executor,0,noRotationOverride(),false);
+    }
+    private static void awaitCameraMetadata() throws Exception {
+        long started=SystemClock.elapsedRealtime(),deadline=started+20000;
+        // Use the same root-process access route as captureHexadeca. The public
+        // characteristics call is affected by Xiaomi's desktop camera override.
+        skipDesktopModeLookup();
+        CameraManager manager=context.getSystemService(CameraManager.class);
         Exception last=null;
         while(SystemClock.elapsedRealtime()<deadline) {
             try {
-                CameraCharacteristics c=(CameraCharacteristics)chars.invoke(manager,"0",0);
+                CameraCharacteristics c=mainCharacteristics(manager);
                 if(c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)!=null) {
                     report.put("providerReadyMs",SystemClock.elapsedRealtime()-started);
                     return;
@@ -483,13 +506,9 @@ public final class LapisRootCameraWorker {
     }
 
     private static void capture(boolean full,int iso,long exposure,int orientation,float[] gains,float focus) throws Exception {
-        // Android 16's desktop-mode lookup otherwise asks Settings for an unregistered app_process.
-        Class<?> toggle=Class.forName("android.window.DesktopModeFlags$ToggleOverride");
-        Field cache=Class.forName("android.window.DesktopModeFlags").getDeclaredField("sCachedToggleOverride");cache.setAccessible(true);
-        for(Object value:toggle.getEnumConstants())if(value.toString().equals("OVERRIDE_UNSET"))cache.set(null,value);
+        skipDesktopModeLookup();
         CameraManager manager=context.getSystemService(CameraManager.class);
-        Method chars=CameraManager.class.getDeclaredMethod("getCameraCharacteristics",String.class,int.class);chars.setAccessible(true);
-        CameraCharacteristics c=(CameraCharacteristics)chars.invoke(manager,"0",0);
+        CameraCharacteristics c=mainCharacteristics(manager);
         if (!Objects.equals(c.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT),CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GBRG))
             throw new IOException("Unexpected CFA arrangement");
         int width=full?8160:4080,height=full?6120:3060;
@@ -498,8 +517,7 @@ public final class LapisRootCameraWorker {
         try {
             CompletableFuture<CameraDevice> opened=new CompletableFuture<>();
             CameraDevice.StateCallback callback=new CameraDevice.StateCallback(){public void onOpened(CameraDevice d){opened.complete(d);}public void onDisconnected(CameraDevice d){d.close();opened.completeExceptionally(new IOException("Camera disconnected"));}public void onError(CameraDevice d,int e){d.close();opened.completeExceptionally(new IOException("Camera error "+e));}};
-            CameraManager.class.getMethod("openCameraImpl",String.class,CameraDevice.StateCallback.class,Executor.class,int.class,int.class,boolean.class)
-                .invoke(manager,"0",callback,(Executor)(r->handler.post(r)),0,0,false);
+            openMainCamera(manager,callback,r->handler.post(r));
             device=await(opened);
             reader=ImageReader.newInstance(width,height,ImageFormat.RAW_SENSOR,2);
             CompletableFuture<Image> arrived=new CompletableFuture<>();
@@ -604,12 +622,9 @@ public final class LapisRootCameraWorker {
     private static int hexaZoom=1;
 
     private static void captureHexadeca(int iso,long exposure,int orientation,float[] gains,float focus) throws Exception {
-        Class<?> toggle=Class.forName("android.window.DesktopModeFlags$ToggleOverride");
-        Field cache=Class.forName("android.window.DesktopModeFlags").getDeclaredField("sCachedToggleOverride");cache.setAccessible(true);
-        for(Object value:toggle.getEnumConstants())if(value.toString().equals("OVERRIDE_UNSET"))cache.set(null,value);
+        skipDesktopModeLookup();
         CameraManager manager=context.getSystemService(CameraManager.class);
-        Method chars=CameraManager.class.getDeclaredMethod("getCameraCharacteristics",String.class,int.class);chars.setAccessible(true);
-        CameraCharacteristics c=(CameraCharacteristics)chars.invoke(manager,"0",0);
+        CameraCharacteristics c=mainCharacteristics(manager);
         if (!Objects.equals(c.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT),CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GBRG))
             throw new IOException("Unexpected CFA arrangement");
         final int width=16320,height=12240,outWidth=8160,outHeight=6120,skip=4;
@@ -618,8 +633,7 @@ public final class LapisRootCameraWorker {
         try {
             CompletableFuture<CameraDevice> opened=new CompletableFuture<>();
             CameraDevice.StateCallback callback=new CameraDevice.StateCallback(){public void onOpened(CameraDevice d){opened.complete(d);}public void onDisconnected(CameraDevice d){d.close();opened.completeExceptionally(new IOException("Camera disconnected"));}public void onError(CameraDevice d,int e){d.close();opened.completeExceptionally(new IOException("Camera error "+e));}};
-            CameraManager.class.getMethod("openCameraImpl",String.class,CameraDevice.StateCallback.class,Executor.class,int.class,int.class,boolean.class)
-                .invoke(manager,"0",callback,(Executor)(r->handler.post(r)),0,0,false);
+            openMainCamera(manager,callback,r->handler.post(r));
             device=await(opened);
             reader=ImageReader.newInstance(width,height,ImageFormat.RAW_SENSOR,1);
             CompletableFuture<Image> arrived=new CompletableFuture<>();

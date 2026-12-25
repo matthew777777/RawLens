@@ -13,6 +13,31 @@ import kotlin.math.sqrt
  * Written for RawLens; no code was copied.
  */
 internal object ChromeBlurMath {
+    /** Largest difference of any colour inside one box of two pictures that are [w] wide, 0..255. */
+    fun change(a: IntArray, b: IntArray, w: Int, left: Int, top: Int, right: Int, bottom: Int): Int {
+        var most = 0
+        for (y in top until bottom) for (i in y * w + left until y * w + right) {
+            val p = a[i]; val q = b[i]
+            if (p == q) continue
+            most = maxOf(most, kotlin.math.abs((p shr 16 and 255) - (q shr 16 and 255)),
+                maxOf(kotlin.math.abs((p shr 8 and 255) - (q shr 8 and 255)), kotlin.math.abs((p and 255) - (q and 255))))
+        }
+        return most
+    }
+
+    /** Averages every 2x2 block of an even [w] x [h] picture, in place; the result fills the start of [px]. */
+    fun halve(px: IntArray, w: Int, h: Int) {
+        var to = 0
+        for (y in 0 until h step 2) for (x in 0 until w step 2) {
+            val i = y * w + x
+            val a = px[i]; val b = px[i + 1]; val c = px[i + w]; val d = px[i + w + 1]
+            // Red and blue together, 16 bits apart, so their sums cannot meet.
+            val rb = ((a and 0xFF00FF) + (b and 0xFF00FF) + (c and 0xFF00FF) + (d and 0xFF00FF) + 0x20002) shr 2 and 0xFF00FF
+            val g = ((a and 0xFF00) + (b and 0xFF00) + (c and 0xFF00) + (d and 0xFF00) + 0x200) shr 2 and 0xFF00
+            px[to++] = (255 shl 24) or rb or g
+        }
+    }
+
     private const val SCRIM = 0x111417
     private const val SCRIM_DARK = 0.40f
     /** Extra scrim on white, so white labels stay readable against a bright sky. */

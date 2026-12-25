@@ -56,7 +56,10 @@ internal object CrawLensShading {
         frameWidth: Int,
         frameHeight: Int,
         cropTop: Int,
-        cropHeight: Int
+        cropHeight: Int,
+        /** Columns of the encoded window; a sensor video mode may read fewer than the full area. */
+        cropLeft: Int = 0,
+        cropWidth: Int = frameWidth
     ): Grid? {
         val cols = hal.columns
         val rows = hal.rows
@@ -72,9 +75,10 @@ internal object CrawLensShading {
         if (active.width <= 0 || active.height <= 0) return null
         if (frameWidth != active.width || frameHeight != active.height) return null
         if (cropTop < 0 || cropHeight <= 0 || cropTop + cropHeight > frameHeight) return null
+        if (cropLeft < 0 || cropWidth <= 0 || cropLeft + cropWidth > frameWidth) return null
 
         // Encoded pixel (x, y) sits at sensor (active.left + x, originY + y).
-        val originX = active.left
+        val originX = active.left + cropLeft
         val originY = active.top + cropTop
         // Gr/Gb source channels. The decoder maps frame rows to R/B rows
         // through `sensorArrangment` (frame parity, no origin shift), so the
@@ -99,7 +103,7 @@ internal object CrawLensShading {
         for (r in 0 until rows) {
             val ey = (r + 0.5) * cropHeight / rows
             for (c in 0 until cols) {
-                val ex = (c + 0.5) * frameWidth / cols
+                val ex = (c + 0.5) * cropWidth / cols
                 val sx = originX + ex
                 val sy = originY + ey
                 val base = (r * cols + c) * 4

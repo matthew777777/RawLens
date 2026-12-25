@@ -42,6 +42,7 @@ internal object SensorModeProbe {
     /** Full-size streams are captured as stills: some HALs die streaming them (14 Ultra). */
     private const val STILL_ONLY_PIXELS = 20_000_000L
     private const val STREAM_MS = 1500L
+    private const val PICTURE_FRAME = 12
     private const val ZOOM_AFTER_MS = 300L
     private const val OPEN_S = 4L
     private const val FRAME_S = 6L
@@ -49,6 +50,8 @@ internal object SensorModeProbe {
     /** Frames before the picture is sampled: exposure has settled, and a zoom step has reached the sensor. */
     private const val VIEW_FRAME = 8
     private const val SETTLE_MS = 1200L
+    private const val FOCUS_MS = 3000L
+    private const val RESULT_MS = 1500L
     private const val STILLS = 4
     /** The sensor mode Qualcomm really ran, in every result of recent phones, also without root. */
     private const val SENSOR_MODE = "com.qti.sensorbps.mode_index"
@@ -59,7 +62,7 @@ internal object SensorModeProbe {
                        val cameraId: String, val size: MtkImgsensorElf.Size, val unlistedSize: Boolean) {
         val label: String get() = "${candidate.source} ${candidate.modeText} (${candidate.label}) · ${route.text}"
         /** Routes with the same slot reach the same mode: one lens is enough. */
-        val slot: String get() = "$cameraId/${candidate.group ?: "${candidate.index}/${candidate.size ?: size}/${candidate.feature.orEmpty()}"}${if (route.live) "/live" else ""}"
+        val slot: String get() = "$cameraId/${candidate.group ?: "${candidate.index}/${candidate.size ?: size}/${candidate.feature.orEmpty()}"}${if (route.live) "/live" else if (route.rawBeside && route.operatingMode != 0) "/beside" else ""}"
     }
 
     enum class Verdict { WORKS, UNCONFIRMED, FAILED }
@@ -75,7 +78,33 @@ internal object SensorModeProbe {
                        /** The picture came, then the camera service went down: no route for RawLens. */
                        val crashedAfter: Boolean = false,
                        /** This camera gives RAW only beside a preview, see [Baseline.company]: RawLens must run one too. */
-                       val company: Boolean = false)
+                       val company: Boolean = false,
+                       val levels: Levels? = null, /** The levels the phone names for these very frames. */ val told: Told? = null)
+
+    data class Told(val black: Float, val white: Int)
+
+    /**
+     * Pure: a 10-bit frame whose phone still names the levels of its 14-bit normal mode (possible on a Xiaomi 14, modes 39-41)
+     * would come out black. Returns the 10-bit levels to use, null when the phone's own fit.
+     */
+    internal fun levelsFor(levels: Levels?, told: Told?): Told? =
+        if (levels == null || told == null || told.white <= 1023 || levels.max > 1023 || levels.min >= told.black / 2) null
+        else Told(Math.round(told.black * 1023 / told.white).toFloat(), 1023)
+
+    /**
+     * Pure: the other way round. A Xiaomi 14 Ultra gives 50 MP photos on a 14-bit scale (black 1024) on lenses whose normal mode is
+     * 10-bit, and still names 64 and 1023. Returns the photo's own levels, null when the phone's fit.
+     */
+    internal fun photoLevels(levels: Levels?, told: Told?): Pair<Int, Int>? =
+        if (levels == null || told == null || told.white != 1023 || levels.max <= 1023 || levels.min < told.black * 12) null
+        else Math.round(told.black * 16) to 16383
+
+    /** Pure: the levels of these codes, from the ones the phone names for the frame or, without a result, for the camera. */
+    internal fun rangeOf(levels: Levels?, named: Told): Told =
+        photoLevels(levels, named)?.let { Told(it.first.toFloat(), it.second) } ?: levelsFor(levels, named) ?: named
+
+    /** The live stream gave a picture and then stopped (Xiaomi 14, modes 4 and 13): no lens. */
+    internal fun stopped(o: Outcome): Boolean = o.frames in 1..2 && !o.attempt.route.live && !isPhoto(o.attempt)
 
     /** Baseline of one camera with no vendor keys: what "nothing changed" looks like. */
     data class Baseline(val fps: Float, val modeValues: Map<String, String>, val levels: Levels? = null, val view: View? = null, val block: Int = 0,
@@ -85,7 +114,16 @@ internal object SensorModeProbe {
     data class Reach(val cameraId: String, val baseline: Baseline?, val error: String?,
                      /** Another way in that needs a preview beside the RAW: a Xiaomi 15 fills its 50 MP photos only there. */ val photo: Reach? = null) {
         /** The camera id [a] is tried on. */
-        fun idFor(a: Attempt): String = (photo?.takeIf { a.route.beside } ?: this).cameraId
+        fun idFor(a: Attempt): String =
+            // The camera that lists the size for its maximum resolution, not the same sensor behind another one (Sharp SH-51D).
+            if (a.route.maxRes) a.cameraId else (photo?.takeIf { a.route.beside } ?: this).cameraId
+
+        /**
+         * All ids [a] is tried on. A DCG session also goes to the sensor opened directly: the Xiaomi 15 Ultra refuses it on 0 and
+         * 0/2 but runs it on 2, and the ordinary modes of 1.41 and before had settled on 0/2.
+         */
+        fun idsFor(a: Attempt): List<String> = listOfNotNull(idFor(a), a.cameraId.substringAfterLast('/')
+            .takeIf { a.route.operatingMode in RootSensorScan.XIAOMI_DCG_SESSIONS && !a.route.maxRes }).distinct()
     }
 
     /** Pure: ordinary modes on the way that gives RAW alone, photos on the one beside a preview; a real picture wins over a dark one. */
@@ -168,6 +206,29 @@ internal object SensorModeProbe {
             all.sortedWith(compareBy({ it.candidate.why == RootSensorScan.BLIND_WHY }, { order.indexOf(it.cameraId) }))
         }
 
+    /**
+     * Pure: the in-sensor zoom Qualcomm's own mode data names, 0 = none or not readable. Little-endian ints: [1] mode, [3] and [4]
+     * the corner the mode starts at, [5] and [6] its size (realme 14 Pro+, modes 2 and 10: 2048,1536 of 8192x6144).
+     */
+    internal fun namedZoom(info: String?, mode: Int, size: MtkImgsensorElf.Size): Int {
+        val b = info?.split(',')?.map { it.trim().toIntOrNull() ?: return 0 }?.takeIf { it.size >= 28 } ?: return 0
+        val v = IntArray(7) { n -> (0..3).sumOf { (b[n * 4 + it] and 0xff) shl (8 * it) } }
+        if (mode < 0 || v[1] != mode || v[5] != size.width || v[6] != size.height || v[3] <= 0 || v[4] <= 0) return 0
+        fun times(corner: Int, side: Int) = (corner * 2 + side) / side.toFloat()
+        val wide = times(v[3], v[5]); val zoom = Math.round(wide)
+        return zoom.takeIf { it in 2..4 && Math.abs(wide - zoom) < 0.05f && Math.abs(times(v[4], v[6]) - zoom) < 0.05f } ?: 0
+    }
+
+    /** Pure: the full sizes of cameras that showed up late, only under another app's name, and OPPO's other modes of the normal size. */
+    fun fullSizes(devices: List<CameraDumpParser.Device>, vendorTags: Set<String>, reach: Map<String, Reach>): List<Attempt> {
+        if (devices.isEmpty()) return emptyList()
+        val inputs = RootSensorScan.Inputs(emptyList(), emptyMap(), CameraDumpParser.Dump(devices, 0, emptyList(), vendorTags),
+            emptySet(), emptyList(), emptyList(), emptyList(), "", emptyList())
+        return plan(RootSensorScan.candidates(inputs), emptySet()).filter { a -> a.unlistedSize || a.candidate.index >= 0 && a.candidate.fps < 48 &&
+            a.route.keys.any { it.name == OppoNativeFullRes.MODE_KEY } && a.route.keys.any { it.name == OPLUS_SDK } }
+            .flatMap { a -> reach[a.cameraId]?.idsFor(a).orEmpty().map { a.copy(cameraId = it) } }.distinct()
+    }
+
     /** Pure: the verdict from what arrived. Kept apart from Camera2 so it is host-tested. */
     fun judge(a: Attempt, gotSize: MtkImgsensorElf.Size?, frames: Int, flat: Boolean, fps: Float,
               modeValues: Map<String, String>, baseline: Baseline?, levels: Levels? = null, crop: Int = 0,
@@ -180,7 +241,12 @@ internal object SensorModeProbe {
         val lens = modeValues[ACTIVE_LENS]; val normalLens = baseline?.modeValues?.get(ACTIVE_LENS)
         if (lens != null && normalLens != null && lens != normalLens) return Verdict.FAILED to "the phone changed to lens $lens instead"
         val ran = modeValues[SENSOR_MODE]; val normal = baseline?.modeValues?.get(SENSOR_MODE)
+        // The mode number can be the one that was asked for (nubia NX713J: "mode 2", 60 fps, ran at 30).
+        val fast = a.candidate.fps
+        val slow = !a.unlistedSize && crop <= 1 && block <= maxOf(1, baseline?.block ?: 1) && fast >= 50 && fps > 0f && fps < fast * 0.6f
         if (ran != null && normal != null && SENSOR_MODE !in own) {
+            if (slow && ran == "${a.candidate.index}" && ran != normal)
+                return Verdict.UNCONFIRMED to "the phone names mode $ran, but it runs at %.0f fps, not $fast".format(fps)
             if (ran != normal && (a.candidate.index < 0 || ran == "${a.candidate.index}"))
                 return Verdict.WORKS to "the sensor runs mode $ran (normally $normal)" + if (crop > 1) ", ${crop}x sensor zoom" else ""
             if (ran != normal) return Verdict.UNCONFIRMED to "the sensor runs mode $ran, not ${a.candidate.index} (normally $normal)"
@@ -189,7 +255,7 @@ internal object SensorModeProbe {
         val proof = modeValues.filterKeys { it !in own && it != ACTIVE_LENS }.filter { (k, v) ->
             a.candidate.index >= 0 && v.split(',').lastOrNull()?.trim() == a.candidate.index.toString() && baseline?.modeValues?.get(k) != v
         }
-        if (proof.isNotEmpty()) return Verdict.WORKS to "HAL reports ${proof.entries.first().let { "${it.key.substringAfterLast('.')}=${it.value}" }}"
+        if (proof.isNotEmpty() && !slow) return Verdict.WORKS to "HAL reports ${proof.entries.first().let { "${it.key.substringAfterLast('.')}=${it.value}" }}"
         if (crop > 1) return Verdict.WORKS to "the picture shows only the centre: ${crop}x sensor zoom"
         if (block > 1 && baseline?.block == 1) return Verdict.WORKS to "pixels come in ${block}x$block colour blocks, normally binned"
         if (a.unlistedSize) return when {
@@ -198,6 +264,10 @@ internal object SensorModeProbe {
             baseline?.view?.picture == true -> Verdict.UNCONFIRMED to "unlisted ${a.size} arrives, but the picture differs from the normal one (phone moved, or only part of it is filled)"
             else -> Verdict.UNCONFIRMED to "unlisted ${a.size} arrives with a picture, nothing to compare it with"
         }
+        // Unihertz Titan 2, "raw.bpp 14": codes in steps of 16 up to 6336, the same 10 bits written as bigger numbers.
+        val normal10 = baseline?.levels
+        if (levels != null && normal10 != null && levels.deeper && !normal10.deeper && normal10.step == 1 && levels.step >= 4 && levels.max / levels.step < 1024)
+            return Verdict.FAILED to "codes in steps of ${levels.step}: the normal picture in bigger numbers, not a deeper RAW"
         if (levels?.deeper == true && baseline?.levels?.deeper == false)
             return Verdict.WORKS to "codes up to ${levels.max}, above the normal white level: deeper RAW"
         val base = baseline?.levels?.step ?: 1
@@ -310,21 +380,35 @@ internal object SensorModeProbe {
         try { return block(link) } finally { link.drop(); thread.quitSafely() }
     }
 
+    /** Cameras that never answered while others did, since the app started. */
+    private val silent: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
     /** False when the camera service was gone and had to come back: the last request killed it. */
     internal fun awaitCameras(manager: CameraManager, id: String? = null): Boolean {
-        fun up() = runCatching { manager.cameraIdList.isNotEmpty() && (id == null || manager.getCameraCharacteristics(id).keys.isNotEmpty()) }.getOrDefault(false)
+        fun listed() = runCatching { manager.cameraIdList.isNotEmpty() }.getOrDefault(false)
+        // Hidden camera 2 of a OnePlus 6 answers, but not to the question for its keys: 15 s lost before every try.
+        fun answers(id: String) = runCatching { manager.getCameraCharacteristics(id) }.getOrNull()?.let { c ->
+            runCatching { c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) != null }.getOrDefault(false) ||
+                runCatching { c.keys.isNotEmpty() }.getOrDefault(false)
+        } ?: false
+        fun up() = listed() && (id == null || id in silent || answers(id))
         if (up()) return true
         repeat(30) { Thread.sleep(500); if (up()) { Thread.sleep(1000); return false } }
+        // The others are there: this one stays silent, waiting for it again would change nothing.
+        if (id != null && listed()) silent += id
         return false
     }
 
     /**
      * Pure: sizes that could restart the whole phone. A camera that hides its RAW has nothing checking a guessed size
      * before the driver gets it: a Galaxy M35 accepted 8160x6120 and went down each time, alone and beside a preview.
-     * [restarts] = steps ("camera 0 8160x6120 ...") that did it on this phone before, with any probe version.
+     * So did a Galaxy S24 with listed RAW, on camera 0 and then on 0/5, the same sensor. Both are Exynos phones ([exynos]), and
+     * none of their other guessed sizes was ever accepted.
+     * [restarts] = steps ("camera 0 8160x6120 ...") that did it on this phone before, with any probe version: the size is left out
+     * on every camera, because several ids lead to one sensor.
      */
-    internal fun dangerous(a: Attempt, rawHidden: Boolean, samsung: Boolean, restarts: Set<String>): Boolean = a.unlistedSize &&
-        (rawHidden && (samsung || restarts.isNotEmpty()) || restarts.any { it.startsWith("camera ${a.cameraId} ${a.size} ") })
+    internal fun dangerous(a: Attempt, rawHidden: Boolean, samsung: Boolean, exynos: Boolean, restarts: Set<String>): Boolean = a.unlistedSize &&
+        (exynos || rawHidden && (samsung || restarts.isNotEmpty()) || restarts.any { it.split(' ').getOrNull(2) == "${a.size}" })
 
     /** Routes this camera says it cannot do are not worth a try. */
     fun offered(context: Context, a: Attempt): Boolean = runCatching {
@@ -350,6 +434,9 @@ internal object SensorModeProbe {
      * request that killed the camera service on another camera.
      */
     fun run(context: Context, attempts: List<Attempt>, known: Map<String, Baseline?> = emptyMap(), onOutcome: (Outcome) -> Unit = {},
+            /** The answer of an earlier run: taken as it is, the camera is not asked again. */ earlier: (Attempt) -> Outcome? = { null },
+            /** Asked between two tries; [rest] then runs with the camera closed. */ restDue: () -> Boolean = { false }, rest: () -> Unit = {},
+            /** Gets one whole RAW picture of every try, while the camera is still open. */ onPicture: ((Attempt, Picture) -> Unit)? = null,
             progress: (String) -> Unit): List<Outcome> = withCamera { link ->
         val manager = context.getSystemService(CameraManager::class.java)
         val memory = context.getSystemService(android.app.ActivityManager::class.java)
@@ -357,17 +444,26 @@ internal object SensorModeProbe {
         val reached = HashMap<String, Boolean>(); val refused = HashSet<String>(); val deadly = HashSet<String>()
         val locked = ArrayList<Set<String>>()
         attempts.mapIndexedNotNull { i, a ->
-            val session = listOf(a.cameraId, a.size, a.route.operatingMode, a.route.useCase, a.route.beside, a.route.video, a.route.raw10, a.route.live,
-                a.route.keys.filter { it.scope == VendorKeyScope.SESSION }.map { it.name + it.value }.sorted()).joinToString()
+            val session = sessionOf(a)
             val done = reached[a.slot]
             if (locked.any { keys -> a.route.keys.map { it.name }.containsAll(keys) }) return@mapIndexedNotNull null
             if (session in refused || deadlyKey(manager, a) in deadly || done == true || done == false && !usable(a)) return@mapIndexedNotNull null
+            earlier(a)?.let { o ->
+                // Same conclusions as below, so the routes left out then stay left out.
+                if (o.note == REFUSED) refused += session
+                if (o.note == CRASHED) deadly += deadlyKey(manager, a)
+                if (o.note.startsWith(LICENSED)) locked += a.route.keys.map { k -> k.name }.toSet()
+                if (o.verdict == Verdict.WORKS) reached[a.slot] = usable(a) && !o.crashedAfter
+                onOutcome(o)
+                return@mapIndexedNotNull o
+            }
+            if (restDue()) { link.drop(); rest() }
             progress("${i + 1}/${attempts.size} ${a.label}")
             val base = baselines.getOrPut(a.cameraId) { runCatching { baseline(manager, a.cameraId, link) }.getOrNull() }
             runCatching {
                 val free = android.app.ActivityManager.MemoryInfo().also(memory::getMemoryInfo).availMem
                 check(a.size.width.toLong() * a.size.height * 2 * 3 < free) { "not enough free memory for ${a.size}" }
-                attempt(manager, a, base, link) { baselines[a.cameraId] = it }
+                attempt(manager, a, base, link, onPicture?.let { take -> { p -> take(a, p) } }) { baselines[a.cameraId] = it }
             }.getOrElse {
                 Log.w(TAG, "probe failed: ${a.label}", it)
                 if (it.message == REFUSED) refused += session
@@ -399,6 +495,10 @@ internal object SensorModeProbe {
             }
         }
     }
+
+    /** Pure: what the phone is asked to set up. Refused once, the same thing is not asked again, so everything that differs belongs in here. */
+    internal fun sessionOf(a: Attempt): String = listOf(a.cameraId, a.size, a.route.copy(text = "", keys = a.route.keys.filter { it.scope == VendorKeyScope.SESSION }
+        .sortedBy { it.name }, zoom = 0f, previewKeys = false, jpegShot = false, patience = 0)).joinToString()
 
     /** What kills a combined camera can work on the lens itself (Motorola Signature: full size), so they count apart. */
     private fun deadlyKey(manager: CameraManager, a: Attempt): String {
@@ -445,7 +545,8 @@ internal object SensorModeProbe {
     }
 
     private class Capture(val size: MtkImgsensorElf.Size?, val frames: Int, val flat: Boolean, val fps: Float,
-                          val modeValues: Map<String, String>, val levels: Levels?, val view: View?, val block: Int, val filled: String? = null)
+                          val modeValues: Map<String, String>, val levels: Levels?, val view: View?, val block: Int, val filled: String? = null, val told: Told? = null,
+                          /** What did arrive around a photo. */ val story: String = "")
 
     /** The RAW size to try on a camera that lists none, as RawLens does on Samsung (Galaxy M35); null when RAW is listed. */
     internal fun hiddenRaw(chars: CameraCharacteristics): Size? = runCatching {
@@ -473,11 +574,11 @@ internal object SensorModeProbe {
         }
     }
 
-    private fun attempt(manager: CameraManager, a: Attempt, known: Baseline?, link: Link, onBaseline: (Baseline) -> Unit): Outcome {
+    private fun attempt(manager: CameraManager, a: Attempt, known: Baseline?, link: Link, onPicture: ((Picture) -> Unit)? = null, onBaseline: (Baseline) -> Unit): Outcome {
         val chars = manager.getCameraCharacteristics(openId(a.cameraId, manager).let { it.second ?: it.first })
         val still = !a.route.live && (a.route.beside || a.size.width.toLong() * a.size.height >= STILL_ONLY_PIXELS)
         val c = capture(manager, a.cameraId, chars, a.size, a.unlistedSize, profileOf(a), a.route, still, a.candidate.fps, link,
-            known?.modeValues?.get(SENSOR_MODE).takeIf { a.route.zoom <= 1f }, company = known?.company == true)
+            known?.modeValues?.get(SENSOR_MODE).takeIf { a.route.zoom <= 1f }, company = known?.company == true, onPicture = onPicture)
         var base = known
         fun crop() = base?.view?.let { c.view?.cropOf(it, a.route.zoom.toInt()) } ?: 0
         val picture = c.view?.picture == true
@@ -487,21 +588,28 @@ internal object SensorModeProbe {
             // The phone was moved since the normal picture was taken: take a new one and compare again.
             runCatching { baseline(manager, a.cameraId, link) }.getOrNull()?.let { base = it; onBaseline(it); crop = crop() }
         }
-        val (verdict, note) = judged(crop)
+        // A dark or plain picture cannot show it; the phone's own data about the mode can.
+        val named = if (crop == 0) namedZoom(c.modeValues[MODE_INFO], a.candidate.index, a.size) else 0
+        if (named > 1) crop = named
+        val (verdict, judged) = judged(crop).let { (v, text) -> v to if (named > 1) "$text (by the phone's own data, not seen in the picture)" else text }
+        val note = if (c.frames == 0) judged + c.story else judged
         val details = listOfNotNull(c.levels?.let { "codes ${it.min}..${it.max} in steps of ${it.step}" },
-            c.block.takeIf { it > 0 }?.let { "colour blocks ${it}x$it" }, c.filled).joinToString(", ")
+            c.block.takeIf { it > 0 }?.let { "colour blocks ${it}x$it" }, c.filled,
+            c.told?.let { "the phone says black %.0f, white %d".format(java.util.Locale.US, it.black, it.white) }).joinToString(", ")
         val pixels = if (c.block > 1 && verdict != Verdict.FAILED) ". Pixels in ${c.block}x${c.block} colour blocks: needs a remosaic" else ""
         val seen = if (verdict == Verdict.FAILED || "codes" in note) "" else c.levels?.let { " [codes ${it.min}..${it.max}, steps of ${it.step}]" }.orEmpty()
-        return Outcome(a, verdict, note + pixels + seen, c.frames, c.fps, c.modeValues, crop, c.block, details, company = known?.company == true)
+        return Outcome(a, verdict, note + pixels + seen, c.frames, c.fps, c.modeValues, crop, c.block, details, company = known?.company == true, levels = c.levels, told = c.told)
     }
 
     fun profileOf(a: Attempt): VendorKeyProfile = VendorKeyProfile(a.route.keys +
         (if (a.route.zoom > 1f) listOf(VendorKeyEntry(ZOOM, VendorKeyType.FLOAT, VendorKeyScope.REQUEST, "${a.route.zoom}")) else emptyList()), a.route.operatingMode,
-        a.candidate.fps.takeIf { a.size.width.toLong() * a.size.height < STILL_ONLY_PIXELS && it in setOf(48, 50, 60) } ?: 0)
+        a.route.slowFps.takeIf { it > 0 } ?: a.candidate.fps.takeIf { a.size.width.toLong() * a.size.height < STILL_ONLY_PIXELS && it in setOf(48, 50, 60) } ?: 0)
 
     const val CRASHED = "this request crashed the phone's camera service (it restarted); not tried on similar cameras"
     private const val AFTER = ", but the camera service stopped right after it"
     private const val PARTLY = "only"
+    private const val OPLUS_SDK = "com.oplus.is.sdk.camera.package"
+    private const val MODE_INFO = "org.codeaurora.qcamera3.sensor_meta_data.sensor_mode_info"
     private const val REFUSED = "session refused"
     private const val LICENSED = "the phone allows these keys only to licensed apps, other values not tried"
     internal fun needsLicence(message: String?) = message?.contains("authentication fails") == true
@@ -512,7 +620,8 @@ internal object SensorModeProbe {
     private fun capture(manager: CameraManager, id: String, chars: CameraCharacteristics, size: MtkImgsensorElf.Size,
                         unlisted: Boolean, profile: VendorKeyProfile, route: RootSensorScan.Route, still: Boolean, fps: Int, link: Link,
                         /** The normal sensor mode: once the sensor has settled in it, nothing more is to be learned. */ normalMode: String? = null,
-                        /** A preview runs along with a live RAW stream. */ company: Boolean = false): Capture {
+                        /** A preview runs along with a live RAW stream. */ company: Boolean = false,
+                        onPicture: ((Picture) -> Unit)? = null): Capture {
         val zoom = route.zoom
         val (open, physical) = openId(id, manager)
         val handler = link.handler
@@ -521,14 +630,25 @@ internal object SensorModeProbe {
         val usage = if (hiddenRaw(chars) != null) HIDDEN_RAW_USAGE else if (unlisted && !route.raw10 && !route.maxRes) RawSizePreferenceStore.VENDOR_READER_USAGE else android.hardware.HardwareBuffer.USAGE_CPU_READ_OFTEN
         val template = if (still || route.live) CameraDevice.TEMPLATE_STILL_CAPTURE else CameraDevice.TEMPLATE_PREVIEW
         val reader = ImageReader.newInstance(size.width, size.height, if (route.raw10) ImageFormat.RAW10 else ImageFormat.RAW_SENSOR, if (still) 2 else 3,
-            if (route.live) usage or android.hardware.HardwareBuffer.USAGE_CPU_READ_OFTEN else usage)
+            if (route.live || route.shared) usage or android.hardware.HardwareBuffer.USAGE_CPU_READ_OFTEN else usage)
+        val normalRaw = if (!route.rawBeside) null else chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            ?.getOutputSizes(ImageFormat.RAW_SENSOR)?.maxByOrNull { it.width.toLong() * it.height }
         val side = when {
+            normalRaw != null -> ImageReader.newInstance(normalRaw.width, normalRaw.height, ImageFormat.RAW_SENSOR, 3, android.hardware.HardwareBuffer.USAGE_CPU_READ_OFTEN)
             route.video -> ImageReader.newInstance(1920, 1080, ImageFormat.PRIVATE, 4, android.hardware.HardwareBuffer.USAGE_VIDEO_ENCODE)
-            route.beside -> ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 3)
+            route.screen -> ImageReader.newInstance(1440, 1080, ImageFormat.PRIVATE, 4, android.hardware.HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE)
+            route.beside || route.shared -> ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 3)
             route.live -> ImageReader.newInstance(1440, 1080, ImageFormat.YUV_420_888, 3)
             company && !still -> ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 3)
             else -> null
         }
+        val jpeg = if (route.jpeg) ImageReader.newInstance(size.width, size.height, ImageFormat.JPEG, 1,
+            if (route.jpegShot) android.hardware.HardwareBuffer.USAGE_CPU_READ_OFTEN else if (route.shared) usage or android.hardware.HardwareBuffer.USAGE_CPU_READ_OFTEN else usage) else null
+        fun more(level: Int, w: Int, h: Int, format: Int = ImageFormat.YUV_420_888) = if (route.company < level) null else ImageReader.newInstance(w, h, format, 3)
+        val readable = more(1, 1440, 1080)
+        val thumbnail = more(2, 320, 240)
+        val fullJpeg = more(3, size.width, size.height, ImageFormat.JPEG)
+        val fullYuv = more(3, size.width, size.height)
         var session: CameraCaptureSession? = null
         try {
             val frames = ArrayList<Long>()
@@ -538,10 +658,16 @@ internal object SensorModeProbe {
             var view: View? = null
             var block = 0
             var filled: String? = null
+            var copy: Copy? = null
+            val lastResult = java.util.concurrent.atomic.AtomicReference<TotalCaptureResult>()
             val white = chars.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL) ?: Int.MAX_VALUE
             val wanted = when { !still -> Int.MAX_VALUE; route.beside -> 1; else -> STILLS }
             val done = CountDownLatch(1)
-            side?.setOnImageAvailableListener({ r -> while (true) (runCatching { r.acquireNextImage() }.getOrNull() ?: break).close() }, handler)
+            val previews = java.util.concurrent.atomic.AtomicInteger()
+            val photo = java.util.concurrent.ConcurrentLinkedQueue<String>()
+            side?.setOnImageAvailableListener({ r -> while (true) { (runCatching { r.acquireNextImage() }.getOrNull() ?: break).close(); previews.incrementAndGet() } }, handler)
+            for (r in listOfNotNull(readable, thumbnail, fullYuv)) r.setOnImageAvailableListener({ while (true) (runCatching { it.acquireNextImage() }.getOrNull() ?: break).close() }, handler)
+            for (one in listOfNotNull(jpeg, fullJpeg)) one.setOnImageAvailableListener({ r -> runCatching { r.acquireNextImage() }.getOrNull()?.use { photo += "JPEG ${it.width}x${it.height}, ${it.planes[0].buffer.remaining()} bytes" } }, handler)
             reader.setOnImageAvailableListener({ r ->
                 // Drain every image: acquireLatestImage would skip frames and halve the measured rate.
                 while (true) {
@@ -556,6 +682,8 @@ internal object SensorModeProbe {
                             if (still && frames.size >= wanted || !still && frames.size % VIEW_FRAME == 0)
                                 view(img)?.let { (v, b) -> view = v; block = b }
                             if (unlisted) filled = filled(img)
+                            // A stream's exposure needs a few frames to settle.
+                            if (onPicture != null && (still || frames.size == PICTURE_FRAME)) copy = copyOf(img, copy)
                             if (frames.size >= wanted) done.countDown()
                         }
                     } catch (e: RuntimeException) {
@@ -567,14 +695,25 @@ internal object SensorModeProbe {
                 }
             }, handler)
             val modeValues = HashMap<String, String>()
+            val told = java.util.concurrent.atomic.AtomicReference<Told>()
             var settled = 0
             val resultCallback = object : CameraCaptureSession.CaptureCallback() {
                 private var lost = 0
                 // The HAL gave up on every photo: no picture will come.
                 override fun onCaptureFailed(s: CameraCaptureSession, r: CaptureRequest, failure: android.hardware.camera2.CaptureFailure) {
+                    if (still || route.live) photo += "photo failed, reason ${failure.reason}"
                     if (still && ++lost >= wanted) done.countDown()
                 }
+                override fun onCaptureBufferLost(s: CameraCaptureSession, r: CaptureRequest, target: android.view.Surface, frame: Long) {
+                    if (still || route.live) photo += if (target == reader.surface) "RAW buffer lost" else "another buffer lost"
+                }
                 override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) {
+                    lastResult.set(result)
+                    if (still || route.live) photo += "photo result came"
+                    val black = runCatching { result.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)?.average()?.toFloat() }.getOrNull()
+                        ?: chars.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)?.getOffsetForIndex(0, 0)?.toFloat()
+                    val top = runCatching { result.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL) }.getOrNull() ?: white
+                    if (black != null && top != Int.MAX_VALUE) told.set(Told(black, top))
                     for (k in keysOf(result, chars)) if (k.name == ACTIVE_LENS || MODE_RESULT.containsMatchIn(k.name)) {
                         val v = valueText(result, k) ?: continue
                         synchronized(modeValues) { modeValues[k.name] = v }
@@ -585,27 +724,46 @@ internal object SensorModeProbe {
                 }
             }
             val ae = CountDownLatch(1)
+            val metered = java.util.concurrent.atomic.AtomicReference<TotalCaptureResult>()
             val settle = object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) {
-                    if (result.get(CaptureResult.CONTROL_AE_STATE) in listOf(CaptureResult.CONTROL_AE_STATE_CONVERGED,
+                    metered.set(result)
+                    // A photo somebody looks at must be sharp too, not only bright enough.
+                    val sharp = onPicture == null || result.get(CaptureResult.CONTROL_AF_MODE).let { it == null || it == CaptureResult.CONTROL_AF_MODE_OFF } ||
+                        result.get(CaptureResult.CONTROL_AF_STATE) in listOf(CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED, CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED)
+                    if (sharp && result.get(CaptureResult.CONTROL_AE_STATE) in listOf(CaptureResult.CONTROL_AE_STATE_CONVERGED,
                             CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED)) ae.countDown()
                 }
             }
             val configured = CountDownLatch(1)
             var configError: String? = null
             val keyChars = if (physical == null) chars else manager.getCameraCharacteristics(open)
-            val (sessionParams, sessionReport) = VendorKeyApply.buildSessionParameters(cam, profile, keyChars, { Log.d(TAG, it) }, template)
+            val (sessionParams, sessionReport) = VendorKeyApply.buildSessionParameters(cam,
+                // The frame rate belongs to the session: a 10 fps mode in a session made for 30 never gives a picture (Xiaomi 15 ultra-wide).
+                if (route.slowFps == 0) profile else profile.copy(rawPreviewFps = route.slowFps), keyChars, { Log.d(TAG, it) }, template)
             val builder = cam.createCaptureRequest(template)
             builder.addTarget(reader.surface)
             if (route.video || side != null && !route.beside && !route.live) builder.addTarget(side!!.surface)
-            fpsRange(chars, fps)?.let { builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+            if (route.shared) builder.addTarget(side!!.surface)
+            if (route.jpegShot) builder.addTarget(jpeg!!.surface)
+            // Samsung takes its JPEG and thumbnail in one photo.
+            for (r in listOfNotNull(fullJpeg, thumbnail)) builder.addTarget(r.surface)
+            val slow = if (route.slowFps == 0) null else chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                ?.filter { it.upper == route.slowFps }?.maxByOrNull { it.lower }
+            (slow ?: fpsRange(chars, fps))?.let { builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
             val start = if (zoom > 1f) profile.copy(entries = profile.entries.filterNot { it.name == ZOOM }) else profile
             val report = VendorKeyApply.applyRequestKeys(builder, start, keyChars, null) { Log.d(TAG, it) }
-            check(route.keys.isEmpty() || report.applied.isNotEmpty() || sessionReport.applied.isNotEmpty()) { NOT_TAKEN }
-            val outputs = listOfNotNull(OutputConfiguration(reader.surface).also {
+            check(route.keys.isEmpty() || report.applied.isNotEmpty() ||
+                sessionReport.applied.any { it != CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE.name }) { NOT_TAKEN }
+            fun output(r: ImageReader, mark: Int) = if (route.marks) SamsungOutput.of(r.surface, mark) else OutputConfiguration(r.surface)
+            val listed = listOfNotNull(output(reader, SamsungOutput.PICTURE).also {
                 if (route.useCase != 0L && Build.VERSION.SDK_INT >= 33) it.streamUseCase = route.useCase
                 if (route.maxRes && Build.VERSION.SDK_INT >= 31) it.addSensorPixelModeUsed(CaptureRequest.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION)
-            }, side?.let { OutputConfiguration(it.surface) })
+            }, side?.let { output(it, SamsungOutput.PREVIEW) }, jpeg?.let { output(it, SamsungOutput.PICTURE) },
+                readable?.let { output(it, SamsungOutput.PREVIEW) }, fullJpeg?.let { output(it, SamsungOutput.PICTURE) },
+                fullYuv?.let { output(it, SamsungOutput.PICTURE) }, thumbnail?.let { output(it, SamsungOutput.THUMBNAIL) })
+            // The other apps' own order: rawr names its normal RAW first, Unspektrawesome its preview last.
+            val outputs = if (route.rawBeside) listed.reversed() else if (route.shared) listed.filterIndexed { i, _ -> i != 1 } + listed[1] else listed
             if (physical != null) outputs.forEach { it.setPhysicalCameraId(physical) }
             val config = SessionConfiguration(profile.operatingMode, outputs,
                 Executor { handler.post(it) }, object : CameraCaptureSession.StateCallback() {
@@ -618,11 +776,22 @@ internal object SensorModeProbe {
             val s = session ?: throw IllegalStateException(configError ?: REFUSED)
             // Single shots right after opening are nearly black (Motorola Signature 36 MP): let the exposure settle first.
             if (route.beside || route.video && still) {
-                val preview = cam.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply { addTarget(side!!.surface) }
+                val preview = cam.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply { addTarget(side!!.surface); readable?.let { addTarget(it.surface) } }
+                slow?.let { preview.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+                if (route.previewKeys) VendorKeyApply.applyRequestKeys(preview, start, keyChars, null) { Log.d(TAG, it) }
                 s.setRepeatingRequest(preview.build(), settle, handler)
-                ae.await(SETTLE_MS, TimeUnit.MILLISECONDS)
+                ae.await(if (onPicture == null) SETTLE_MS else FOCUS_MS, TimeUnit.MILLISECONDS)
             }
             if (route.live) Thread.sleep(500) // the author's start delay
+            // Both apps that get these photos set the exposure themselves.
+            if (route.slowFps > 0) {
+                val seen = metered.get()
+                val ns = seen?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 33_333_333L
+                builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+                builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, ns)
+                builder.set(CaptureRequest.SENSOR_SENSITIVITY, seen?.get(CaptureResult.SENSOR_SENSITIVITY) ?: 400)
+                builder.set(CaptureRequest.SENSOR_FRAME_DURATION, maxOf(ns, 1_000_000_000L / route.slowFps))
+            }
             if (still) repeat(wanted) { n ->
                 // vivo's camera numbers every photo; without the ids a full-size one can take the service down.
                 if (route.vivoGate) VendorKeyApply.applyRequestKeys(builder, VivoCameraGate.stillKeys(System.currentTimeMillis() + n), keyChars, null) { Log.d(TAG, it) }
@@ -634,15 +803,22 @@ internal object SensorModeProbe {
                 builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoom)
                 s.setRepeatingRequest(builder.build(), resultCallback, handler)
             }
-            if (still) done.await(FRAME_S, TimeUnit.SECONDS) else done.await(if (route.live) 2 * STREAM_MS else STREAM_MS, TimeUnit.MILLISECONDS)
+            if (still) done.await(if (route.patience > 0) route.patience.toLong() else FRAME_S, TimeUnit.SECONDS) else done.await(if (route.shared) 4 * STREAM_MS else if (route.live) 2 * STREAM_MS else STREAM_MS, TimeUnit.MILLISECONDS)
             runCatching { s.stopRepeating() }
             // The result of a photo can come after its picture.
             if (still) Thread.sleep(150)
+            // A Xiaomi 14 Ultra's 50 MP photo came long before it: without it brightness levels and colours are guesses.
+            val late = android.os.SystemClock.elapsedRealtime() + RESULT_MS
+            while (still && lastResult.get() == null && synchronized(frames) { frames.isNotEmpty() } && android.os.SystemClock.elapsedRealtime() < late) Thread.sleep(20)
+            val picture = synchronized(frames) { copy }
+            if (onPicture != null && picture != null) onPicture(Picture(picture.pixels, picture.stride, picture.width, picture.height, chars, lastResult.get(),
+                synchronized(frames) { levels }, told.get(), white.takeIf { it != Int.MAX_VALUE }))
             return synchronized(frames) { Capture(got, frames.size, flat && frames.isNotEmpty(), measuredFps(frames.toList()),
-                synchronized(modeValues) { HashMap(modeValues) }, levels, view, block, filled) }
+                synchronized(modeValues) { HashMap(modeValues) }, levels, view, block, filled, told.get(),
+                if ((still || route.live) && side != null) " (preview images ${previews.get()}; ${photo.distinct().joinToString().ifEmpty { "nothing at all from the photo" }})" else "") }
         } finally {
             runCatching { session?.close() }
-            closeReaders(handler, reader, side)
+            closeReaders(handler, reader, side, jpeg, readable, thumbnail, fullJpeg, fullYuv)
         }
     }
 
@@ -655,6 +831,28 @@ internal object SensorModeProbe {
         val close = Runnable { readers.forEach { r -> runCatching { r?.setOnImageAvailableListener(null, null); r?.close() } }; closed.countDown() }
         if (handler.post(close)) closed.await(5, TimeUnit.SECONDS) else close.run()
     }
+
+    /** One RAW frame with 16-bit codes, little-endian. */
+    private class Copy(val pixels: java.nio.ByteBuffer, val stride: Int, val width: Int, val height: Int)
+
+    class Picture(val pixels: java.nio.ByteBuffer, val stride: Int, val width: Int, val height: Int, val chars: CameraCharacteristics,
+                  val result: TotalCaptureResult?, private val levels: Levels?, private val told: Told?, private val listedWhite: Int?) {
+        /** Black and white of these very codes: the same corrections a found lens gets. */
+        val range: Told get() = rangeOf(levels, told ?: (listedWhite ?: 1023).let { Told(it / 16f, it) })
+    }
+
+    /** Null when the phone has no memory for it. [old] is written over when it fits. */
+    private fun copyOf(img: android.media.Image, old: Copy?): Copy? = try {
+        val plane = img.planes[0]; val from = plane.buffer.duplicate().order(ByteOrder.nativeOrder())
+        val packed = img.format == ImageFormat.RAW10
+        val stride = if (packed) img.width * 2 else plane.rowStride
+        val size = if (packed) stride * img.height else from.limit()
+        val to = (old?.pixels?.takeIf { it.capacity() >= size } ?: java.nio.ByteBuffer.allocateDirect(size)).apply { clear(); order(ByteOrder.LITTLE_ENDIAN) }
+        if (packed) for (y in 0 until img.height) for (x in 0 until img.width) to.putShort(y * stride + x * 2, code(from, plane.rowStride, true, x, y).toShort())
+        else { from.rewind(); to.put(from) }
+        to.clear()
+        Copy(to, stride, img.width, img.height)
+    } catch (e: OutOfMemoryError) { Log.w(TAG, "no memory for a picture", e); null }
 
     /** Median frame interval, ignoring the first frames (pipeline start-up). */
     internal fun measuredFps(stamps: List<Long>): Float {
@@ -689,33 +887,57 @@ internal object SensorModeProbe {
     /**
      * Pure: which parts of a big buffer hold pixels. A HAL that puts a small frame into it leaves zeros behind: the
      * frame sits in the first quarter of the rows, or in the top left corner. [zero] = share of zeros per eighth
-     * (four bands from top to bottom, left and right half).
+     * (four bands from top to bottom, left and right half). [columns] = share of zeros in each of 16
+     * neighbouring columns.
      */
-    internal fun layout(zero: List<Float>): String {
+    internal fun layout(zero: List<Float>, columns: List<Float>? = null): String {
         val full = zero.map { it < 0.5f }
+        val written = columns?.count { it < 0.5f } ?: 0
         return when {
+            // Galaxy S24 Ultra, 200 MP: columns 8-15 of every 16 are zeros, over the whole frame.
+            columns != null && written > 0 && columns.any { it >= 0.95f } -> "$PARTLY $written of every ${columns.size} columns filled"
             full.all { it } -> "buffer full"
             full[0] && full[1] && full.drop(2).none { it } -> "$PARTLY the first quarter of the rows filled"
             full[0] && !full[1] && full[2] && full.drop(3).none { it } -> "$PARTLY the top left corner filled"
             // Nothing at all in one part, not merely dark pixels.
-            full[0] && zero.any { it >= 0.95f } -> "$PARTLY ${full.count { it }} of 8 parts filled"
+            // Any part may be the empty one: a front camera can leave the other side free.
+            full.any { it } && zero.any { it >= 0.95f } -> "$PARTLY ${full.count { it }} of 8 parts filled"
             else -> "zeros per part " + zero.joinToString("/") { "${Math.round(it * 100)}%" }
         }
     }
 
-    private fun filled(img: android.media.Image): String? {
-        val plane = img.planes.firstOrNull()?.takeIf { it.pixelStride == 2 } ?: return null
-        val b = plane.buffer.duplicate().order(ByteOrder.nativeOrder())
-        return layout(List(8) { part ->
+    /** What is missing in a saved picture, null when it is filled to the end. */
+    internal fun partly(p: Picture): String? = filled(p.pixels, p.stride, p.width, p.height).takeIf { it.startsWith(PARTLY) }
+
+    internal fun filled(img: android.media.Image): String? {
+        val packed = img.format == ImageFormat.RAW10
+        val plane = img.planes.firstOrNull()?.takeIf { packed || it.pixelStride == 2 } ?: return null
+        return filled(plane.buffer, plane.rowStride, img.width, img.height, packed)
+    }
+
+    /** Pure: [filled] of any 16-bit or [packed] 10-bit frame. */
+    internal fun filled(pixels: java.nio.ByteBuffer, stride: Int, width: Int, height: Int, packed: Boolean = false): String {
+        val b = pixels.duplicate().order(ByteOrder.nativeOrder())
+        fun inside(x: Int, y: Int) = y * stride + (if (packed) x / 4 * 5 + 4 else x * 2 + 1) < b.limit()
+        val parts = List(8) { part ->
             var zero = 0; var n = 0
             for (r in 1..15) for (k in 1..31) {
-                val y = img.height / 4 * (part / 2) + img.height / 4 * r / 16
-                val x = img.width / 2 * (part % 2) + img.width / 2 * k / 32
-                if (y * plane.rowStride + x * 2 + 1 >= b.limit()) continue
-                n++; if (code(b, plane.rowStride, false, x, y) == 0) zero++
+                val y = height / 4 * (part / 2) + height / 4 * r / 16
+                val x = width / 2 * (part % 2) + width / 2 * k / 32
+                if (!inside(x, y)) continue
+                n++; if (code(b, stride, packed, x, y) == 0) zero++
             }
             if (n == 0) 1f else zero.toFloat() / n
-        })
+        }
+        // Neighbouring columns, only where the frame is filled at all: the top left part always is.
+        val zeros = IntArray(16); var rows = 0
+        for (r in 1..15) for (k in 0..7) {
+            val x0 = width / 16 * k / 16 * 16; val y = height / 4 * r / 16
+            if (x0 + 15 >= width || !inside(x0 + 15, y)) continue
+            rows++
+            for (n in 0..15) if (code(b, stride, packed, x0 + n, y) == 0) zeros[n]++
+        }
+        return layout(parts, if (rows == 0) null else zeros.map { it.toFloat() / rows })
     }
 
     private fun code(b: java.nio.ByteBuffer, row: Int, packed: Boolean, x: Int, y: Int): Int {
@@ -725,20 +947,22 @@ internal object SensorModeProbe {
     }
 
     /** A 24x24 patch from each block: whole colour cells of every known filter, so the filter and most noise cancel out. */
-    private fun view(img: android.media.Image): Pair<View, Int>? {
-        val plane = img.planes.firstOrNull() ?: return null
-        val b = plane.buffer.duplicate().order(ByteOrder.nativeOrder())
-        val packed = img.format == ImageFormat.RAW10
-        val cw = img.width / View.W; val ch = img.height / View.H
+    internal fun view(img: android.media.Image): Pair<View, Int>? =
+        img.planes.firstOrNull()?.let { view(it.buffer, it.rowStride, img.width, img.height, img.format == ImageFormat.RAW10) }
+
+    /** Pure: [view] of any 16-bit or [packed] 10-bit frame. */
+    internal fun view(pixels: java.nio.ByteBuffer, stride: Int, width: Int, height: Int, packed: Boolean = false): Pair<View, Int>? {
+        val b = pixels.duplicate().order(ByteOrder.nativeOrder())
+        val cw = width / View.W; val ch = height / View.H
         val side = if (cw >= 24 && ch >= 24) 24 else minOf(cw, ch) and 1.inv()
-        val lineBytes = if (packed) img.width / 4 * 5 else img.width * 2
-        if (side < 8 || (img.height - 1) * plane.rowStride + lineBytes > b.limit()) return null
+        val lineBytes = if (packed) width / 4 * 5 else width * 2
+        if (side < 8 || (height - 1) * stride + lineBytes > b.limit()) return null
         val phase = LongArray(24 * 24)
         val view = View(FloatArray(View.W * View.H) { n ->
             val x0 = (n % View.W * cw) and 1.inv(); val y0 = (n / View.W * ch) and 1.inv()
             var sum = 0L
             for (y in y0 until y0 + side) for (x in x0 until x0 + side) {
-                val v = code(b, plane.rowStride, packed, x, y)
+                val v = code(b, stride, packed, x, y)
                 sum += v; phase[y % 24 * 24 + x % 24] += v.toLong()
             }
             sum.toFloat() / (side * side)
@@ -760,7 +984,7 @@ internal object SensorModeProbe {
             CaptureResult.Key(ACTIVE_LENS, String::class.java)).distinctBy { it.name }
     }
 
-    private fun valueText(result: CaptureResult, key: CaptureResult.Key<*>): String? = when (val v = runCatching { result.get(key) }.getOrNull()) {
+    internal fun valueText(result: CaptureResult, key: CaptureResult.Key<*>): String? = when (val v = runCatching { result.get(key) }.getOrNull()) {
         null -> null
         is IntArray -> v.joinToString(",")
         is ByteArray -> v.joinToString(",")
@@ -801,53 +1025,83 @@ internal object SensorModeProbe {
     internal fun isPhoto(a: Attempt): Boolean = !a.route.maxRes &&
         (a.route.beside || a.route.video || a.size.width.toLong() * a.size.height >= STILL_ONLY_PIXELS)
 
-    /** RawLens can use this route: a stream use case only on photos so far. */
-    internal fun usable(a: Attempt): Boolean = a.route.size == null && if (isPhoto(a)) !onlyFaster(a) else a.route.useCase == 0L && !a.route.vivoGate
+    /** RawLens can use this route: a stream use case only on photos so far, Samsung's marks not at all yet. */
+    internal fun usable(a: Attempt): Boolean = a.route.size == null && !a.route.marks && !a.route.previewKeys && !a.route.shared && if (isPhoto(a)) !onlyFaster(a) else a.route.useCase == 0L && !a.route.vivoGate
 
     /** A 60 fps mode beside a video stream: as a photo it is only a smaller picture. */
     private fun onlyFaster(a: Attempt) = a.route.video && a.candidate.fps >= 48 && a.size.width.toLong() * a.size.height < STILL_ONLY_PIXELS
 
     /** RawLens can use what was found: a photo shows what the viewfinder shows, and its colour blocks can be remosaiced (4x4 only in photos). */
-    fun usable(o: Outcome): Boolean = usable(o.attempt) && !o.crashedAfter && (o.block <= 2 || o.block == 4 && isPhoto(o.attempt)) && !(isPhoto(o.attempt) && o.crop > 1)
+    fun usable(o: Outcome): Boolean = usable(o.attempt) && !o.crashedAfter && !stopped(o) && (o.block <= 2 || o.block == 4 && isPhoto(o.attempt)) && !(isPhoto(o.attempt) && o.crop > 1)
 
     /** How RawLens takes the found picture, the same way the probe did; null = keys and size are enough. */
     internal fun recipeOf(o: Outcome): LensRecipe? = pictureOf(o).let {
         if (o.company) (it ?: LensRecipe()).copy(companion = LensStream(640, 480, 0L, ImageFormat.YUV_420_888)) else it
+    }.let { r -> o.attempt.route.callerPackage?.let { (r ?: LensRecipe()).copy(callerPackage = it) } ?: r }
+
+    /** Pure: the full sizes nothing reached, a few ways each, to ask for again as [name]. What crashed before is left out. */
+    fun asCaller(name: String, attempts: List<Attempt>, outcomes: List<Outcome>): List<Attempt> {
+        val reached = outcomes.filter { it.verdict == Verdict.WORKS && usable(it) }.map { it.attempt.slot }.toSet()
+        val crashed = outcomes.filter { it.note.startsWith(CRASHED) || it.crashedAfter }.map { it.attempt.label }.toSet()
+        return attempts.filter { it.unlistedSize && !it.route.video && isPhoto(it) && it.slot !in reached && "${it.slot}/live" !in reached && it.label !in crashed }
+            .groupBy { it.slot }.values.flatMap { ways -> ways.distinctBy { listOf(it.route.beside, it.route.live, it.route.keys.isEmpty()) }.take(4) }
+            .take(12).map { it.copy(route = it.route.copy(text = "${it.route.text} as $name", callerPackage = name)) }
     }
 
     private fun pictureOf(o: Outcome): LensRecipe? {
         val a = o.attempt; val route = a.route
         if (!isPhoto(a)) return if (o.block == 2) LensRecipe(quad = true, quadCheck = true) else null
         val profile = profileOf(a)
-        return LensRecipe(photo = LensPhoto(a.size.width, a.size.height, separateSession = true, buffers = 2, block = maxOf(1, o.block),
+        // A vendor session of its own: the normal RAW runs in it as the preview. RawLens's viewfinder cannot share it, because
+        // the 14 Ultra's main camera packs its rows differently there.
+        val own = route.rawBeside && route.operatingMode != 0
+        return LensRecipe(photo = LensPhoto(a.size.width, a.size.height, separateSession = own || !route.rawBeside, buffers = 2, block = maxOf(1, o.block),
             format = if (route.raw10) ImageFormat.RAW10 else ImageFormat.RAW_SENSOR, vivoStill = false, vivoIds = route.vivoGate, stillEntries = profile.entries,
             useCase = route.useCase, sessionMode = route.operatingMode, binnedGuard = o.block <= 1, holdFocus = true,
             preview = when {
                 route.video -> LensStream(1920, 1080, 0L, videoEncode = true)
+                own -> LensStream(a.size.width / 2, a.size.height / 2, 0L, ImageFormat.RAW_SENSOR)
+                route.rawBeside -> null
                 route.beside -> LensStream(640, 480, 0L, ImageFormat.YUV_420_888)
                 else -> null
-            }, settleMs = if (route.video || route.beside) SETTLE_MS else if (route.live) 500L else 0L,
+            }, settleMs = if (route.rawBeside && !own) 0L else if (route.video || route.beside) SETTLE_MS else if (route.live) 500L else 0L,
             leadFrame = !route.video && !route.beside && !route.live, leadFrames = if (route.live) 4 else 0,
             idleStream = if (route.live) LensStream(1440, 1080, 0L, ImageFormat.YUV_420_888) else null,
-            cpuUsage = !a.unlistedSize || route.live, vendorUsage = a.unlistedSize && !route.raw10, onLogicalRequest = true))
+            cpuUsage = !a.unlistedSize || route.live, vendorUsage = a.unlistedSize && !route.raw10, onLogicalRequest = true,
+            // The rate belongs to the way that worked; without it the lens would not work in RawLens (Xiaomi 15 ultra-wide).
+            minFrameNs = if (route.slowFps > 0 && !route.rawBeside) 1_000_000_000L / route.slowFps else 0L,
+            levels = photoLevels(o.levels, o.told)))
     }
+
+    fun zoomOf(o: Outcome, focalMm: Int): String =
+        if (focalMm > 0) "${focalMm * if (likelyZoom(o)) o.block else maxOf(1, o.crop)}mm".take(VirtualLens.MAX_ZOOM) else ""
+
+    /** Pure: the lens's place in the list goes into its name, so a photo file and a lens in RawLens can be matched. */
+    fun numbered(tag: String, number: Int): String = " $number".let { tag.take(VirtualLens.MAX_TAG - it.length).trimEnd() + it }
+
+    /** Pure: worth a look as a photo, but no lens: big frames that were not really full, and pictures by a way RawLens does not know yet. */
+    fun doubtful(outcomes: List<Outcome>): List<Outcome> = outcomes.filter { it.frames > 0 && if (it.verdict == Verdict.FAILED) it.attempt.unlistedSize && it.note.startsWith("not a real") else it.attempt.route.marks || it.attempt.route.shared || it.verdict == Verdict.WORKS && it.attempt.route.size != null }
+        .distinctBy { "${it.attempt.cameraId} ${it.attempt.size}" }.take(8)
 
     /** Saves [o] as a virtual lens on its camera: vendor keys + RAW size, or its [recipeOf]. Returns the lens. */
     fun addLens(context: Context, o: Outcome, tag: String = tagOf(o), focalMm: Int = 0): VirtualLens {
         val a = o.attempt
         val id = "found-${a.cameraId.replace('/', '_')}-${a.candidate.index}-${Integer.toHexString(a.route.text.hashCode())}"
-        val lens = VirtualLens(id, a.cameraId, if (focalMm > 0) "${focalMm * if (likelyZoom(o)) o.block else maxOf(1, o.crop)}mm".take(VirtualLens.MAX_ZOOM) else "", tag.take(VirtualLens.MAX_TAG),
+        val lens = VirtualLens(id, a.cameraId, zoomOf(o, focalMm), tag.take(VirtualLens.MAX_TAG),
             "Found by sensor scan: ${a.candidate.modeText} (${a.candidate.label}). ${o.note}".take(VirtualLens.MAX_DESCRIPTION))
         val recipe = recipeOf(o)
         if (recipe?.photo != null) {
             // The keys belong to the photo; the viewfinder stays the camera's normal one.
             VirtualLensStore(context).save(lens, recipe)
+            // The viewfinder RAW shares the session, so it keeps the slow frame rate too.
+            if (a.route.rawBeside && a.route.slowFps > 0) VendorKeyStore(context).save(lens.settingsKey, VendorKeyProfile(rawPreviewFps = a.route.slowFps))
             return lens
         }
         VendorKeyStore(context).save(lens.settingsKey, profileOf(a))
         val sizes = RawSizePreferenceStore(context)
         val text = "${a.size.width}x${a.size.height}"
         if (a.unlistedSize) sizes.setCustomReaderSize(lens.settingsKey, text) else sizes.set(lens.settingsKey, text)
+        levelsFor(o.levels, o.told)?.let { DngMetadataOverrideStore(context).save(lens.settingsKey, DngMetadataOverrides(blackLevels = List(4) { _ -> it.black.toDouble() }, whiteLevel = it.white.toDouble())) }
         if (a.route.raw10) RawFormatPreferenceStore(context).set(lens.settingsKey, "RAW10")
         VirtualLensStore(context).save(lens, recipe)
         return lens

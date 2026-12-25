@@ -7,6 +7,11 @@
 //
 // All entry points run serialized on the viewfinder GL worker. Failures return
 // stage codes so Kotlin falls back (EGL-direct, then the CPU sampler).
+#include <sys/socket.h>
+#include <sys/uio.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <jni.h>
 
 #include <android/hardware_buffer.h>
@@ -320,6 +325,7 @@ struct ImportedBuffer {
     // block's frameSize is the stepped OUTPUT geometry, not the import).
     uint32_t width = 0;
     uint32_t height = 0;
+    VkDeviceSize bytes = 0;  // Readable bytes where the buffer had to be made shorter (importFile), else 0.
 };
 
 struct RecordCubeState {
@@ -398,6 +404,8 @@ struct Context {
     };
     RawStage rawStage[3];
     bool hasHostMemImport = false;
+    bool hasMemoryFd = false;         // VK_KHR_external_memory_fd, viewfinder device only
+    bool hasDmaBuf = false;           // VK_EXT_external_memory_dma_buf, likewise
     VkDeviceSize hostImportAlign = 0;
     PFN_vkGetMemoryHostPointerPropertiesEXT getHostPtrProps = nullptr;
     bool hostImportFailed = false;    // latched for this device after one failure

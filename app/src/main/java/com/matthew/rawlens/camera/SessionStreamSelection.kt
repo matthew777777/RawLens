@@ -241,6 +241,16 @@ internal object SessionStreamSelection {
     internal fun rawFpsForProbeWindow(frames: Int, elapsedNs: Long): Double =
         if (elapsedNs <= 0L) Double.POSITIVE_INFINITY else frames * 1e9 / elapsedNs
 
+    /**
+     * The measured rate is what the exposure allows, so it proves no stall. [slowestFrameNs] = the longest frame of the
+     * whole window: right after Night mode a few slow frames come first (Galaxy S23, 2026-12-24: 20.5 fps measured
+     * with 33 ms frames at the end; the preview target it then got left the lens without RAW for 13 s). A camera may
+     * need a little more than the exposure: the Exynos S21 gives 12.5 fps at 67 ms, with a preview target too. A real
+     * stall is 20 fps where 30 are possible.
+     */
+    internal fun exposureLimitedFps(fps: Double, slowestFrameNs: Long): Boolean =
+        slowestFrameNs > 0L && fps >= 0.75 * 1e9 / slowestFrameNs
+
     /** Below-threshold rate means the ISP holds the pipe: add the preview target. */
     internal fun previewRequestNeededForFps(fps: Double): Boolean = fps < ISP_STALL_FPS
 

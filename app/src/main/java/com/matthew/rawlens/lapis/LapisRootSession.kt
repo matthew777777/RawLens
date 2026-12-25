@@ -236,8 +236,8 @@ internal class LapisRootSession private constructor(val mode: LapisRootProfile.M
             if (reported == null) null else dcgIsoMax(c)?.let { minOf(reported, it) } ?: reported
         private fun dcgIsoMax(c: CameraCharacteristics?): Int? = c?.let(::spec)?.takeIf { it.dcg }?.mode?.sensorIsoMax
         private val bindings=Collections.synchronizedMap(WeakHashMap<CameraCharacteristics,Spec>())
-        fun storageWhite(c:CameraCharacteristics):Int? = if(spec(c)?.dcg==true)16383 else c.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL)
-        fun storageBlack(c:CameraCharacteristics,index:Int):Int = if(spec(c)?.dcg==true)1024
+        fun storageWhite(c:CameraCharacteristics):Int? = SensorVideoMode.of(c)?.white ?: if(spec(c)?.dcg==true)16383 else c.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL)
+        fun storageBlack(c:CameraCharacteristics,index:Int):Int = SensorVideoMode.of(c)?.black ?: if(spec(c)?.dcg==true)1024
             else c.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)?.getOffsetForIndex(index%2,index/2) ?: 0
         fun bind(characteristics: CameraCharacteristics,spec: Spec) { bindings[characteristics]=spec }
         fun spec(characteristics: CameraCharacteristics): Spec? = bindings[characteristics]
@@ -245,6 +245,7 @@ internal class LapisRootSession private constructor(val mode: LapisRootProfile.M
             // Outside Lapis the RAW buffer is never cropped (stills use it whole): SCALER_CROP_REGION is
             // the processed-output crop, in logical-camera coordinates on physical routes (Moto 2x lens
             // came back ~3x zoomed), so the viewfinder shows the full frame like the photo.
+            SensorVideoMode.of(c)?.takeIf { it.width==width && it.height==height }?.let { return Rect(0,0,width,it.rows) }
             val spec=spec(c)?.takeIf { it.metadataVerified && it.width==width && it.height==height } ?: return null
             val active=c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return Rect(0,0,width,height)
             val source=crop ?: active

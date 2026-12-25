@@ -13,11 +13,57 @@ import android.hardware.HardwareBuffer
  * docs/refactor/controller-remaining-plan.md).
  */
 internal object SessionRecoveryPolicy {
+    /**
+     * Where the frame rate is a session key, a photo with another range than the viewfinder makes Android configure
+     * the whole camera twice, and the OnePlus 10T's camera hung on it (2026-12-24). True: the photo can keep the
+     * viewfinder's range, as its exposure fits. [exposureNanos]: asked for, or with [autoExposure] the last metered one,
+     * which must leave room, since at the limit the scene wants a longer one. [noHalAe]: the camera runs no auto
+     * exposure, so the viewfinder itself already goes past this range by its frame duration, and so can the photo.
+     * [flexible]: the range already lets auto exposure slow the viewfinder down, so the photo gets what it shows.
+     */
+    fun stillKeepsPreviewFps(sessionKey: Boolean, autoExposure: Boolean, exposureNanos: Long, previewLowestFps: Int,
+                             noHalAe: Boolean = false, flexible: Boolean = false): Boolean {
+        if (!sessionKey || previewLowestFps <= 0) return false
+        if (autoExposure && flexible) return true
+        if (exposureNanos <= 0L) return false
+        if (noHalAe && !autoExposure) return true
+        val frame = 1_000_000_000L / previewLowestFps
+        return exposureNanos <= if (autoExposure) frame * 9 / 10 else frame
+    }
+
+    /** A RAW size the lens does not list, and only failures came back. */
+    fun guessedRawFailed(listsRaw: Boolean, images: Int, results: Int, failures: Int): Boolean =
+        !listsRaw && images == 0 && results == 0 && failures > 0
+
+    /**
+     * Phones known to hang the camera when a session with RAW alone closes, so their owners never meet it; any other
+     * phone is noticed by the app itself after the first time. OnePlus 10T: closing the lens opened after the
+     * ultra-wide, RAW16 or RAW10. With a preview stream every lens closes in 0.1 s (measured 2026-12-25).
+     */
+    fun rawAloneHangsOnClose(model: String?): Boolean = model?.uppercase() in setOf("CPH2413", "CPH2415", "CPH2417", "PGP110")
+
+    /** A close that takes longer than all these looks is a hang: working cameras need 0.1 to 2 s. */
+    internal const val CLOSE_LOOK_MS = 500L
+    internal const val CLOSE_LOOKS = 9
+
     /** Request-level recoveries before a stillborn stream rebuilds the session. */
     internal const val RAW_PREVIEW_COMPAT_ESCALATION_FAILURES = 1
 
     /** Failed captures before any image that convict a reader with GPU usage, without waiting for the health check. */
     internal const val GPU_READER_CAPTURE_FAILURES = 60
+
+    /** Buffers with which every tested camera streams. */
+    private const val SMALL_READER = 16
+
+    /**
+     * The camera died within its first second with a deep ZSL / merge reader: how many buffers to try next, or null
+     * when the depth is not to blame. Xperia 1 V: 30 kill it every time, 16 never (2026-12-24).
+     */
+    internal fun smallerReader(maxImages: Int, deliveredImages: Int): Int? = when {
+        deliveredImages >= 30 || maxImages <= SMALL_READER -> null
+        maxImages > 22 -> 22
+        else -> SMALL_READER
+    }
 
     /**
      * Galaxy S24 (Exynos) fails about a thousand captures a second with such a reader, and the 3 s health check
@@ -185,4 +231,8 @@ internal object SessionRecoveryPolicy {
 
     /** Window after a device error/disconnect in which open rejections are transient. */
     internal const val HAL_RESTART_GRACE_MS = 15_000L
+
+    /** The camera answered with another shutter time than asked, one that fits into a 30 fps frame. */
+    fun ignoredExposure(wantNs: Long?, gotNs: Long): Boolean =
+        wantNs != null && wantNs in 1L..33_333_333L && gotNs.toDouble() / wantNs !in 0.85..1.18
 }

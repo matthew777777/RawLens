@@ -5,11 +5,12 @@ import android.view.MotionEvent
 
 /**
  * Watches activity touches, before any view, for the flick that pulls a panel over the capture
- * controls up or pushes it back down. A matched flick is used up: the views that saw its start
- * get a cancel, so nothing is pressed by a swipe.
+ * controls up or pushes it back down. After [claimPx] the touch belongs to the swipe: the views
+ * that saw its start get a cancel, so nothing is pressed even when the finger stops too early.
  */
 internal class PanelSwipe(
     private val distancePx: Float,
+    private val claimPx: Float,
     /** Direction a touch starting here may flick: true = up, false = down, null = not from here. */
     private val from: (MotionEvent) -> Boolean?,
     private val onSwipe: () -> Unit,
@@ -29,14 +30,18 @@ internal class PanelSwipe(
             }
             MotionEvent.ACTION_POINTER_DOWN -> up = null
             MotionEvent.ACTION_MOVE -> up?.let {
-                if (!LookPanelSwipe.matches(event.x - downX, event.y - downY, distancePx,
-                        event.eventTime - event.downTime, it)) return@let
-                up = null
-                swallowing = true
-                val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
-                cancelViews(cancel)
-                cancel.recycle()
-                onSwipe()
+                fun moved(distance: Float) = LookPanelSwipe.matches(event.x - downX, event.y - downY,
+                    distance, event.eventTime - event.downTime, it)
+                if (!swallowing && moved(claimPx)) {
+                    swallowing = true
+                    val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+                    cancelViews(cancel)
+                    cancel.recycle()
+                }
+                if (moved(distancePx)) {
+                    up = null
+                    onSwipe()
+                }
             }
         }
         val used = swallowing
