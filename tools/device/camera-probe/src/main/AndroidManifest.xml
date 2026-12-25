@@ -16,7 +16,7 @@
         android:icon="@mipmap/ic_launcher"
         android:label="RawLens Probe"
         android:largeHeap="true"
-        android:theme="@android:style/Theme.Material.NoActionBar">
+        android:theme="@style/Theme.RawLensProbe">
         <activity
             android:name="com.matthew.rawlens.ProbeActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"

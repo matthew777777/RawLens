@@ -33,14 +33,23 @@ internal object ProbeSession {
     private const val CRASHERS = "probe_crashers"
     private const val LIVE = "live.txt"
     private const val BOOTS = "boots.txt"
+    private const val CAMERAS = "probe_cameras"
+    /** In [CAMERAS]: the numbers left out, and the one being read right now. */
+    private const val LEFT_OUT = "left_out"
+    private const val READING = "reading"
+    /** Left out because reading it ended the app, not by choice. */
+    private const val UNREADABLE = "unreadable"
+    private const val JOURNAL = "probe-journal.jsonl"
     /** In front of a [kind] that restarted the whole phone. */
     private const val KIND = "kind: "
     /** Steps that restarted the whole phone, kept across probe updates. */
     private const val RESTARTS = "restarts"
     private const val LIGHT_TRIES = 12
+    /** No new app name is started after this long. */
+    private const val CALLER_MS = 240_000L
     private const val MODE_INDEX = "com.qti.sensorbps.mode_index"
     /** The provider needs a moment to go down before waiting for it to come up makes sense. */
-    private const val PROVIDER_MS = 2500L
+    private const val PROVIDER_MS = ForcedMode.PROVIDER_MS
     private val main = Handler(Looper.getMainLooper())
 
     /** Main thread only, like [onChange]. */
@@ -48,27 +57,82 @@ internal object ProbeSession {
     var running = false; private set
     var logsZip: Uri? = null; private set
     var profileZip: Uri? = null; private set
+    /** What the last run found, for the list of lenses. */
+    var lenses: List<Found> = emptyList(); private set
+    private var lensName = ""
+    private var lensBaselines = emptyMap<String, SensorModeProbe.Baseline?>()
+
+    /** [good] = false: a big frame that was not really full. It can be photographed, but never becomes a lens. */
+    class Found(val number: Int, val outcome: SensorModeProbe.Outcome, val zoom: String, val tag: String, val focalMm: Int, val good: Boolean) {
+        val label: String get() = listOf(zoom, tag).filter(String::isNotEmpty).joinToString(" · ")
+        val file: String get() = ("%02d_".format(Locale.US, number) + listOf(zoom, tag.removeSuffix(" $number"), "cam" + outcome.attempt.cameraId, "${outcome.attempt.size}")
+            .filter(String::isNotEmpty).joinToString("_")).replace("?", "").replace(Regex("[^A-Za-z0-9._-]+"), "-") + ".dng"
+    }
     var onChange: (() -> Unit)? = null
 
     @Volatile private var cancelled = false
     @Volatile private var usingCamera = false
+    /** A break with every camera closed, see [CoolDown]. */
+    @Volatile var resting = false; private set
+    private var restedAt = 0L
+    /** All breaks of this run. */
+    private var restedMs = 0L
     private var started = 0L
     private var console: Writer? = null
     private var consoleFile: java.io.FileOutputStream? = null
     /** Steps that ended the app before, with this version: left out, so the next run gets past them. */
     private var crashers = emptySet<String>()
+    /** Answers of this run and, after Continue, of the one before it. */
+    private var journal: RunJournal? = null
     private var tryingFile: File? = null
     /** Cameras that saw too little light to compare their modes. */
     private val dim = LinkedHashSet<String>()
 
-    fun start(context: Context, forced: Boolean = false) {
+    class Choice(val id: String, val text: String, val on: Boolean)
+
+    /** Every camera number with whether it is tested. A number that ended the app while it was read, here or in a run, comes back switched off. Slow. */
+    fun cameraChoices(context: Context): List<Choice> {
+        val store = context.getSharedPreferences(CAMERAS, Context.MODE_PRIVATE)
+        store.getString(READING, null)?.let { store.edit().putStringSet(LEFT_OUT, leftOut(context) + it)
+            .putStringSet(UNREADABLE, store.getStringSet(UNREADABLE, null).orEmpty() + it).remove(READING).commit() }
+        val steps = context.getSharedPreferences(CRASHERS, Context.MODE_PRIVATE).getStringSet(version(context), null).orEmpty()
+        val crashed = steps.mapNotNull { CAMERA_STEP.matchEntire(it)?.groupValues?.get(2) }.toSet()
+        val off = leftOut(context)
+        val found = CameraApiScan.list(context, off + crashed) { id, read ->
+            store.edit().putString(READING, id).commit()
+            read().also { store.edit().remove(READING).commit() }
+        }
+        return (found.map { (id, text) -> Choice(id, text, true) } + (off + crashed).map { Choice(it, if (it in crashed) "ended the app, not read" else "left out, not read", false) })
+            .sortedBy { it.id.toIntOrNull() ?: Int.MAX_VALUE }
+    }
+
+    fun leftOut(context: Context): Set<String> = context.getSharedPreferences(CAMERAS, Context.MODE_PRIVATE).getStringSet(LEFT_OUT, null).orEmpty().toSet()
+
+    /** [on] again: also forgets that reading or opening it ended the app. */
+    fun choose(context: Context, on: Set<String>, off: Set<String>) {
+        val store = context.getSharedPreferences(CAMERAS, Context.MODE_PRIVATE)
+        store.edit().putStringSet(LEFT_OUT, off).putStringSet(UNREADABLE, store.getStringSet(UNREADABLE, null).orEmpty() - on).commit()
+        val crashes = context.getSharedPreferences(CRASHERS, Context.MODE_PRIVATE); val key = version(context)
+        crashes.edit().putStringSet(key, crashes.getStringSet(key, null).orEmpty().filterNot { CAMERA_STEP.matchEntire(it)?.groupValues?.get(2) in on }.toSet()).commit()
+    }
+
+    private val CAMERA_STEP = Regex("(reading|opening) camera (\\S+)")
+
+    private fun journalFile(context: Context) = File(context.noBackupFilesDir, JOURNAL)
+    private fun phone(context: Context) = RunJournal.Companion.Phone(version(context), Build.FINGERPRINT)
+
+    /** How many answers a stopped or crashed run left to go on from; 0 = nothing to continue. */
+    fun resumable(context: Context): Int = if (running) 0 else runCatching { RunJournal.open(journalFile(context), phone(context))?.size }.getOrNull() ?: 0
+
+    fun start(context: Context, forced: Boolean = false, resume: Boolean = false, video: Boolean = false, rawLens: Boolean = false) {
         if (running) return
-        running = true; cancelled = false; logsZip = null; profileZip = null
+        restedAt = SystemClock.elapsedRealtime(); restedMs = 0
+        running = true; cancelled = false; logsZip = null; profileZip = null; lenses = emptyList()
         lines.clear(); onChange?.invoke()
         val app = context.applicationContext
         Thread({
             var failed: Throwable? = null
-            try { if (forced) forcedModes(app) else run(app) } catch (e: Throwable) {
+            try { if (rawLens) rawLensCheck(app) else if (video) deepVideo(app) else if (forced && VivoShot.offered()) vivoFullSize(app) else if (forced) forcedModes(app) else run(app, resume) } catch (e: Throwable) {
                 failed = e
                 Log.e("ProbeSession", "run failed", e)
                 say("run failed: $e", Tone.FAIL)
@@ -83,6 +147,112 @@ internal object ProbeSession {
     }
 
     fun stop() { cancelled = true }
+
+    /** After a run: one DNG of each of [picks], named like the lens. */
+    fun savePhotos(context: Context, picks: List<Found>) = after(context) { takePhotos(it, picks) }
+
+    /** After a run: the lens profile once more, with [picks] only. */
+    fun saveProfile(context: Context, picks: List<Found>) = after(context) { app ->
+        val bytes = encodeProfile(app, picks.filter { it.good }, ::say)
+        val file = "$lensName-lens-profile-${SimpleDateFormat("HHmmss", Locale.US).format(Date())}.zip"
+        val uri = RootSensorScan.export(app, file, "application/zip", DIR) { it.write(bytes) }
+        main.post { profileZip = uri }
+        say("$DIR$file: ${picks.count { it.good }} lenses", Tone.OK)
+    }
+
+    private fun after(context: Context, body: (Context) -> Unit) {
+        if (running) return
+        running = true; cancelled = false; restedAt = SystemClock.elapsedRealtime(); onChange?.invoke()
+        val app = context.applicationContext
+        Thread({
+            try { body(app) } catch (e: Throwable) { Log.e("ProbeSession", "after the run", e); say("failed: $e", Tone.FAIL) }
+            usingCamera = false
+            main.post { running = false; onChange?.invoke() }
+        }, "probe-session").start()
+    }
+
+    private const val PHOTO_ROUNDS = 3
+    private const val RECORD_FILE = "record-test.craw"
+    private const val PHOTO_WAIT_MS = 2000L
+
+    /** Lenses whose own photo was only partly filled: "Lenses" shows them so and unticks them. Main thread only. */
+    val notFull = HashSet<Found>()
+
+    private fun takePhotos(context: Context, picks: List<Found>) {
+        val dir = "$DIR$lensName-photos/"
+        say("photos: one DNG for each of ${picks.size} lenses. Keep the phone still", Tone.HEAD)
+        val real = context.getSystemService(android.hardware.camera2.CameraManager::class.java)
+        var saved = 0
+        for (f in picks) {
+            if (cancelled) break
+            rest(context)
+            val a = f.outcome.attempt
+            if (a.route.vivoGate) { say("  ${f.label}: only with vivo's own permission, use the 50 MP test for its photos", Tone.WARN); continue }
+            val need = a.size.width.toLong() * a.size.height * 2
+            if (context.noBackupFilesDir.usableSpace < need + 300_000_000L) { say("  storage is almost full, the rest is left out", Tone.FAIL); break }
+            val name = a.route.callerPackage
+            val with = if (name == null) context else PackageSpoof.cameraManager(context, real, name).let { manager -> object : android.content.ContextWrapper(context) {
+                override fun getSystemService(service: String): Any? = if (service == Context.CAMERA_SERVICE) manager else super.getSystemService(service)
+            } }
+            var file: String? = null
+            var partly: String? = null
+            // The first photos can fail and the same ones work a moment later (tester, Xiaomi 14 Ultra).
+            for (round in 1..PHOTO_ROUNDS) {
+                if (cancelled) break
+                usingCamera = true
+                val answer = try {
+                    SensorModeProbe.run(with, listOf(a), lensBaselines, onPicture = { _, p ->
+                        partly = SensorModeProbe.partly(p)
+                        val target = if (partly == null) f.file else f.file.removeSuffix(".dng") + "_NOT-FULL.dng"
+                        val mark = if (partly == null) "" else "NOT FULL SIZE, $partly. "
+                        RootSensorScan.export(context, target, "image/x-adobe-dng", dir) { out -> writeDng(out.buffered(1 shl 20), p, "$mark${f.label}: ${a.label}") }
+                        file = target
+                    }) {}.firstOrNull()
+                } finally { usingCamera = false; if (name != null) PackageSpoof.restore(context) }
+                if (file != null) break
+                say("  ${f.label}: no picture, try $round of $PHOTO_ROUNDS${answer?.let { " (${it.note.take(200)})" }.orEmpty()}", if (round < PHOTO_ROUNDS) Tone.WARN else Tone.FAIL)
+                if (round < PHOTO_ROUNDS) Thread.sleep(PHOTO_WAIT_MS)
+            }
+            file?.let { saved++; say("  $it" + partly?.let { why -> ": not full size, $why" }.orEmpty(), if (partly == null) Tone.OK else Tone.WARN) }
+            if (file != null) { val bad = partly != null; main.post { if (bad) notFull += f else notFull -= f } }
+        }
+        say("$dir: $saved photos", if (saved > 0) Tone.OK else Tone.WARN)
+    }
+
+    internal fun writeDng(out: java.io.OutputStream, p: SensorModeProbe.Picture, note: String) = out.use {
+        val range = p.range
+        fun <T> of(key: android.hardware.camera2.CameraCharacteristics.Key<T>): T? = p.chars.get(key)
+        val cfa = when (of(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)) {
+            1 -> listOf(1, 0, 2, 1); 2 -> listOf(1, 2, 0, 1); 3 -> listOf(2, 1, 1, 0); else -> listOf(0, 1, 1, 2)
+        }
+        val matrix = of(android.hardware.camera2.CameraCharacteristics.SENSOR_COLOR_TRANSFORM1)
+        val turn = when (of(android.hardware.camera2.CameraCharacteristics.SENSOR_ORIENTATION)) { 90 -> 6; 180 -> 3; 270 -> 8; else -> 1 }
+        PlainDng.write(it, p.pixels, p.stride, PlainDng.Info(p.width, p.height, List(4) { Math.round(range.black) }, range.white, cfa, Build.MANUFACTURER, Build.MODEL,
+            // The tag holds plain text only.
+            note.replace("·", "-").filter { c -> c.code in 32..126 }, p.result?.get(android.hardware.camera2.CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L,
+            p.result?.get(android.hardware.camera2.CaptureResult.SENSOR_SENSITIVITY) ?: 100,
+            List(9) { n -> matrix?.getElement(n % 3, n / 3)?.toDouble() ?: if (n % 4 == 0) 1.0 else 0.0 },
+            of(android.hardware.camera2.CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1) ?: 21,
+            p.result?.get(android.hardware.camera2.CaptureResult.SENSOR_NEUTRAL_COLOR_POINT)?.map { r -> r.toDouble() } ?: listOf(0.5, 1.0, 0.6), turn,
+            SensorModeProbe.view(p.pixels, p.stride, p.width, p.height)?.second ?: 1))
+    }
+
+    private fun restDue(context: Context) = !cancelled && CoolDown.due(SystemClock.elapsedRealtime() - restedAt, CoolDown.read(context))
+
+    /** Between two tests, with every camera closed. */
+    private fun rest(context: Context) {
+        if (!restDue(context)) return
+        val from = SystemClock.elapsedRealtime()
+        say("cooling break: ${CoolDown.BREAK_MS / 60_000} minute or a little longer, all cameras are closed. Keep the app on screen (${CoolDown.read(context)})", Tone.HEAD)
+        resting = true; main.post { onChange?.invoke() }
+        try {
+            while (!cancelled && !CoolDown.over(SystemClock.elapsedRealtime() - from, CoolDown.read(context))) Thread.sleep(500)
+        } finally {
+            resting = false; main.post { onChange?.invoke() }
+            restedAt = SystemClock.elapsedRealtime(); restedMs += restedAt - from
+        }
+        if (!cancelled) say("going on after ${(restedAt - from) / 1000} s (${CoolDown.read(context)})")
+    }
 
     private var live: LiveCopy? = null
 
@@ -153,27 +323,35 @@ internal object ProbeSession {
 
     fun mark(tone: Tone) = when (tone) { Tone.OK -> "[  OK  ] "; Tone.WARN -> "[ WARN ] "; Tone.FAIL -> "[FAILED] "; else -> "" }
 
-    private fun run(context: Context) {
+    private fun run(context: Context, resume: Boolean) {
         started = SystemClock.elapsedRealtimeNanos()
         val root = File(context.noBackupFilesDir, "probe")
         recoverUnfinished(context)
         crashers = context.getSharedPreferences(CRASHERS, Context.MODE_PRIVATE).getStringSet(version(context), null).orEmpty().toSet()
-        dim.clear()
+        dim.clear(); told.clear()
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val job = File(root, stamp).apply { mkdirs() }
         consoleFile = File(job, "console.txt").outputStream()
         console = consoleFile!!.bufferedWriter()
         tryingFile = File(job, TRYING)
+        val old = if (resume) runCatching { RunJournal.open(journalFile(context), phone(context)) }.getOrNull() else null
+        journal = old ?: RunJournal.start(journalFile(context), phone(context), stamp)
+        if (old != null) takeOver(root, job)
         val name = "${model()}-$stamp"
         write(File(job, BOOTS), "${boots(context)}".toByteArray())
         live = LiveCopy(context, job, name)
 
         val header = banner(context, stamp)
+        if (old != null) say("continuing the run of ${old.job}: ${old.size} answers are kept, only the rest is tried", Tone.OK)
+        else if (resume) say("nothing to continue, starting over", Tone.WARN)
         val space = job.usableSpace / (1024 * 1024)
         if (space < 300) say("storage: only $space MB free, the results may not be saved. Please make room and run again", Tone.WARN)
+        say("this app's name: ${context.packageName}")
         say("camera: enumerating camera ids", Tone.HEAD)
-        val publicIds = CameraApiScan.publicIds(context)
-        val cameras = CameraApiScan.scan(context, publicIds, ::describe)
+        val off = leftOut(context)
+        if (off.isNotEmpty()) say("camera ${off.joinToString()}: left out by choice", Tone.WARN)
+        val publicIds = CameraApiScan.publicIds(context) - off
+        val cameras = CameraApiScan.scan(context, publicIds, off, ::readingStep, ::describe)
         if (cameras.isEmpty()) say("camera: service lists no camera", Tone.FAIL)
         CameraApiScan.write(cameras, File(job, "camera2"))
         val api = CameraApiScan.dump(cameras)
@@ -205,7 +383,7 @@ internal object ProbeSession {
         val reach = if (cancelled) emptyMap() else openCameras(context, cameras)
         val candidates = RootSensorScan.candidates(inputs) + RootSensorScan.featureCandidates(inputs) +
             RootSensorScan.blindCandidates(inputs, publicIds)
-        val devices = cameras.associate { it.id to it.device }
+        val devices = cameras.associate { it.id to it.device }.toMutableMap()
         fun usable(id: String) = reach[id]?.baseline != null
         // A hidden logical camera only repeats a lens that opens by itself.
         val repeats = cameras.filter { c -> !c.isPublic && c.device.physicalIds.isNotEmpty() &&
@@ -219,19 +397,15 @@ internal object ProbeSession {
                 // A logical camera answers for its main sensor, which is tried under its own id.
                 !(a.route.video && devices.values.any { d -> d.id != a.cameraId && usable(d.id) && d.physicalIds.isEmpty() &&
                     d.sensorModes == devices[a.cameraId]?.sensorModes && devices[a.cameraId]?.physicalIds?.contains(d.id) == true })
-        }.map { it.copy(cameraId = reach.getValue(it.cameraId).idFor(it)) }.filter { SensorModeProbe.offered(context, it) }
+        }.flatMap { a -> reach.getValue(a.cameraId).idsFor(a).map { a.copy(cameraId = it) } }.distinct().filter { SensorModeProbe.offered(context, it) }
             // Nothing checks such a size before the camera driver gets it: last, after everything harmless is saved.
             .sortedBy { it.unlistedSize && devices[it.cameraId.substringAfterLast('/')]?.rawHidden == true }
-            .let { all ->
-                val restarts = context.getSharedPreferences(CRASHERS, Context.MODE_PRIVATE).getStringSet(RESTARTS, null).orEmpty()
-                val samsung = android.os.Build.MANUFACTURER.equals("samsung", ignoreCase = true)
-                val (out, kept) = all.partition { a ->
-                    SensorModeProbe.dangerous(a, devices[a.cameraId.substringAfterLast('/')]?.rawHidden == true, samsung, restarts) }
-                if (out.isNotEmpty()) say("left out, they can restart the whole phone: " +
-                    out.map { "camera ${it.cameraId} ${it.size}" }.distinct().joinToString(), Tone.WARN)
-                kept
-            }
-        val hidden = hiddenOutcomes(cameras, reach)
+            .let { harmless(context, it, devices) }
+        // A lens that showed a picture before the break counts, even when it is dark now.
+        val hidden = hiddenOutcomes(cameras.filter { it.id !in repeats }, reach).map { o ->
+            journal?.checked(o.attempt)?.takeIf { it.verdict == SensorModeProbe.Verdict.WORKS } ?: o.also { runCatching { journal?.add(it, it) } }
+        }
+        var profiled = -1
         // After every answer, so a crash loses at most the route that caused it.
         fun save(all: List<SensorModeProbe.Outcome>) {
             write(File(job, "probe-results.txt"), all.joinToString("\n\n", postfix = "\n") { o ->
@@ -239,8 +413,9 @@ internal object ProbeSession {
                     "  frames ${o.frames}, ${"%.1f".format(Locale.US, o.fps)} fps, mode keys ${o.modeValues}" +
                     if (o.details.isEmpty()) "" else "\n  pixels: ${o.details}"
             }.toByteArray())
-            if (all.lastOrNull()?.verdict.let { it != null && it != SensorModeProbe.Verdict.FAILED })
-                lensProfile(context, all, rooted, devices) { _, _ -> }?.let { write(File(job, PROFILE), it) }
+            val good = all.count { it.verdict != SensorModeProbe.Verdict.FAILED }
+            if (good > 0 && good != profiled) { profiled = good
+                lensProfile(context, all, rooted, devices) { _, _ -> }?.let { write(File(job, PROFILE), it) } }
         }
         save(hidden)
         val baselines = reach.values.flatMap { listOfNotNull(it, it.photo) }.associate { it.cameraId to it.baseline }
@@ -258,11 +433,17 @@ internal object ProbeSession {
         outcomes = before + probe(context, attempts.filter { it.slot !in done }, baselines, check) { save(before + it) }
         if (!cancelled)
             outcomes = outcomes + vivoTries(context, SensorModeProbe.withVivoGate(attempts, outcomes, true), true, baselines, check, outcomes, ::save)
+        if (!cancelled) outcomes = try { outcomes + callerTries(context, job, cameras, reach, attempts, baselines, devices, api.vendorTags, check, outcomes, ::save) } catch (e: RuntimeException) {
+            // An extra: the lenses found so far and the burst test must not be lost with it.
+            Log.e("ProbeSession", "app names", e)
+            say("app names: left out, $e", Tone.FAIL)
+            outcomes
+        }
 
         if (!cancelled) {
             say("buffers: how many frames a burst can hold. The lens search is done, Stop loses only this part", Tone.HEAD)
             // Hidden cameras that do not open directly cannot be measured here.
-            cameraTests(context, cameras.filter { it.id !in repeats && (it.isPublic || reach[it.id]?.cameraId == it.id) }, File(job, "camera2"), "buffers") { runBuffers() }
+            cameraTests(context, cameras.filter { it.id !in repeats && (it.isPublic || usable(it.id) && reach[it.id]?.cameraId == it.id) }, File(job, "camera2"), "buffers") { runBuffers() }
         }
 
         say("saving", Tone.HEAD)
@@ -270,6 +451,11 @@ internal object ProbeSession {
             "Run again in daylight, pointing the phone at something bright, detailed and far away", Tone.WARN)
         if (!lit) say("the scene was too dark: run again in good light for real answers", Tone.WARN)
         val profile = lensProfile(context, outcomes, rooted, devices, ::say)
+        val listed = foundLenses(outcomes, rooted, devices) { _, _ -> }
+        val doubtful = SensorModeProbe.doubtful(outcomes).mapIndexed { n, o -> found(listed.size + n + 1, o, "", devices, false) }
+        lensName = name; lensBaselines = baselines
+        main.post { lenses = listed + doubtful }
+        if (listed.isNotEmpty()) say("press Lenses to save a DNG with each lens, and to leave bad ones out of the profile")
         if (profile != null) {
             write(File(job, PROFILE), profile)
             val file = "$name-lens-profile.zip"
@@ -278,7 +464,8 @@ internal object ProbeSession {
             say("$DIR$file", Tone.OK)
         }
         say("$DIR$name-logs.zip", Tone.OK)
-        say(if (cancelled) "stopped early: untested routes are missing" else "done", if (cancelled) Tone.WARN else Tone.OK)
+        say(if (cancelled) "stopped early: untested routes are missing. Press Run and choose Continue to test the rest" else "done", if (cancelled) Tone.WARN else Tone.OK)
+        if (!cancelled) journalFile(context).delete()
         // Closed before zipping, so the archive holds the whole console.
         console?.close(); console = null
         trying(null)
@@ -291,7 +478,7 @@ internal object ProbeSession {
         root.listFiles().orEmpty().filter { it != job }.forEach { it.deleteRecursively() }
     }
 
-    /** Motorola Signature: the 14-bit modes forced as root, see [ForcedMode]. */
+    /** Motorola Signature: the 14-bit modes, also forced as root, see [ForcedMode]. Xiaomi 14: by plain request, [ModeShot.deep]. */
     private fun forcedModes(context: Context) {
         started = SystemClock.elapsedRealtimeNanos()
         val root = File(context.noBackupFilesDir, "probe")
@@ -304,56 +491,106 @@ internal object ProbeSession {
         banner(context, stamp)
         val results = StringBuilder()
         val manager = context.getSystemService(android.hardware.camera2.CameraManager::class.java)
-        fun look(what: String): SensorModeProbe.Reach {
-            SensorModeProbe.awaitCameras(manager, ForcedMode.CAMERA)
-            val r = SensorModeProbe.reach(context, ForcedMode.CAMERA, listOf(ForcedMode.CAMERA)) {}
-            val b = r.baseline
-            val line = if (b == null) "$what: ${r.error}" else "$what: sensor mode ${b.modeValues[MODE_INDEX] ?: "?"}, %.1f fps, ".format(Locale.US, b.fps) +
-                (b.levels?.let { "codes ${it.min}..${it.max} in steps of ${it.step}" } ?: "codes unknown") + ", colour blocks ${b.block}" +
-                if (b.view?.picture == true) ", a real picture" else ", too dark or plain for a picture"
-            results.appendLine(line)
-            say(line, if (b == null) Tone.FAIL else Tone.PLAIN)
-            return r
+        fun note(line: String, tone: Tone = Tone.PLAIN) { results.appendLine(line); say(line, tone) }
+        var exposure: ModeShot.Exposure? = null
+        val deep = ModeShot.deep()
+        val camera = deep?.camera ?: ForcedMode.CAMERA
+        val listed = runCatching { manager.getCameraCharacteristics(camera).get(android.hardware.camera2.CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            ?.getOutputSizes(android.graphics.ImageFormat.RAW_SENSOR) }.getOrNull().orEmpty()
+        fun unlisted(w: Int, h: Int) = listed.none { it.width == w && it.height == h }
+        val first = deep?.modes?.first()
+        fun shoot(what: String, file: String?, width: Int = 4000, height: Int = 3000, keys: List<VendorKeyEntry> = emptyList(),
+                  inSession: Boolean = false, want: String? = null, videoSession: Int = 0): ModeShot.Shot {
+            SensorModeProbe.awaitCameras(manager, camera)
+            val s = ModeShot.take(context, camera, width, height, unlisted(width, height), keys, inSession, exposure, want, file?.let { File(job, "$it.dng") }, videoSession)
+            if (s.light == null) note("$what: ${s.error}, modes of the frames: ${s.modes.joinToString(" ").ifEmpty { "none" }}", Tone.FAIL)
+            else {
+                note("$what: sensor mode ${s.mode}, ${s.width}x${s.height}, ${s.fill}, ${s.exposure!!.ns / 1000} us, ISO ${s.exposure.iso}" +
+                    (if (s.block > 0) ", colour blocks ${s.block}" else "") + (s.capability?.let { ", capability $it" } ?: "") + (s.error?.let { ", then: $it" } ?: ""))
+                note("  picture: ${codes(s.light)}")
+                note("  black:   ${s.dark?.let(::codes) ?: "no dark frame"}")
+                s.dark?.let { d ->
+                    val range = s.white - (s.black ?: d.cell.map { it.middle }).average()
+                    note("  levels: black ${s.black?.joinToString("/") ?: "?"}, white ${s.white}")
+                    note("  noise in the dark: %.2f codes, 1/%.0f of the range; the phone says black ${s.reportedBlack}, white ${s.reportedWhite ?: "?"}"
+                        .format(Locale.US, d.noise, range / maxOf(d.noise, 0.01)))
+                }
+                note("  modes of the frames: ${s.modes.joinToString(" ")}")
+            }
+            return s
         }
         val force = ForcedMode(File(context.noBackupFilesDir, "forced-mode"))
-        say("14-bit test: asking for su, then checking whether the phone has the setting", Tone.HEAD)
+        var armed = false
         try {
+            usingCamera = true
+            say(if (deep != null) "the normal mode, then the 14-bit modes" else "part 1, no root: the normal mode, then the 14-bit pair through an 8000x6000 stream", Tone.HEAD)
+            val normal = shoot("normal", "1-normal", first?.second ?: 4000, first?.third ?: 3000)
+            if (normal.light == null) throw java.io.IOException("the main camera does not open, nothing was changed")
+            exposure = normal.exposure
+            for ((mode, w, h) in deep?.modes.orEmpty()) {
+                if (cancelled) break
+                val keys = listOf(VendorKeyScope.SESSION, VendorKeyScope.REQUEST).map { VendorKeyEntry("org.codeaurora.qcamera3.sensor_meta_data.current_mode", VendorKeyType.INT, it, "$mode") } +
+                    VendorKeyEntry("com.xiaomi.sessionparams.clientName", VendorKeyType.STRING, VendorKeyScope.SESSION, "com.android.camera")
+                val s = shoot("mode $mode", "2-mode-$mode", w, h, keys, inSession = true, want = "$mode")
+                if (s.light != null) say(if (s.mode == "$mode") "the sensor runs mode $mode" else "the phone ignored it: the sensor runs mode ${s.mode}", if (s.mode == "$mode") Tone.OK else Tone.WARN)
+            }
+            if (deep == null) {
+            // That stream size makes the camera software prepare modes 3 and 4; it starts in 3 and may change to 4 live.
+            for ((n, way) in noRootWays().withIndex()) {
+                if (cancelled) break
+                val s = shoot("no root, ${way.first}", "2-no-root-${n + 1}", 8000, 6000, way.second, way.third, "${ForcedMode.DCG}")
+                if (s.light != null && s.mode == "${ForcedMode.DCG}") { note("mode ${ForcedMode.DCG} runs WITHOUT root: ${way.first}", Tone.OK); break }
+            }
+            if (cancelled) throw java.io.IOException("stopped")
+            say("part 2, root: asking for su, then checking whether the phone has the setting", Tone.HEAD)
             val phone = force.check()
             say("setting found: ${phone.known.joinToString()}; camera provider: ${phone.service}", Tone.OK)
-            usingCamera = true
-            val normal = look("normal")
-            if (normal.baseline == null) throw java.io.IOException("the main camera does not open, nothing was changed")
-            force.arm(phone)
+            force.arm(phone); armed = true
             say("safety helper runs: it puts the setting back after ${ForcedMode.LIMIT_S} s at the latest", Tone.OK)
             for (mode in ForcedMode.MODES) {
                 if (cancelled) break
                 say("forcing sensor mode $mode and restarting the camera provider", Tone.HEAD)
                 force.force(phone, mode)
                 Thread.sleep(PROVIDER_MS)
-                val r = look("forced mode $mode")
-                val ran = r.baseline?.modeValues?.get(MODE_INDEX)
-                if (ran != "$mode") {
+                val full = mode == 0
+                // Mode 3 is 10-bit data in 14 bits: its numbers are enough.
+                val s = shoot("forced mode $mode", if (mode == 3) null else "3-forced-mode-$mode", if (full) 8000 else 4000, if (full) 6000 else 3000)
+                if (s.mode != "$mode") {
                     say("saving the camera software's own log", Tone.PLAIN)
                     runCatching { force.crashReport(File(job, "camera-mode$mode")) }.onFailure { say("no camera log: ${it.message}", Tone.WARN) }
                 }
                 when {
-                    r.baseline == null -> say("mode $mode gives no picture", Tone.WARN)
-                    ran == "$mode" -> say("the sensor runs 14-bit mode $mode", Tone.OK)
-                    else -> say("the phone ignored the setting: the sensor runs mode ${ran ?: "?"}", Tone.WARN)
+                    s.light == null -> say("mode $mode gives no picture", Tone.WARN)
+                    s.mode == "$mode" -> say("the sensor runs mode $mode", Tone.OK)
+                    else -> say("the phone ignored the setting: the sensor runs mode ${s.mode}", Tone.WARN)
                 }
             }
+            }
         } catch (e: java.io.IOException) {
-            say("14-bit test stopped: ${e.message}", Tone.FAIL)
-            results.appendLine("stopped: ${e.message}")
+            // Without root the first part still counts.
+            note("test ended early: ${e.message}", Tone.WARN)
         } finally {
-            if (force.release()) say("setting put back", Tone.OK)
-            else say("the setting was not put back: please restart the phone, that clears it", Tone.FAIL)
+            if (armed) {
+                if (force.release()) say("setting put back", Tone.OK)
+                else say("the setting was not put back: please restart the phone, that clears it", Tone.FAIL)
+            }
         }
-        if (usingCamera) {
-            Thread.sleep(PROVIDER_MS)
-            if (look("normal again").baseline == null) say("the camera is not back yet: please restart the phone", Tone.FAIL)
-            else say("the camera works normally again", Tone.OK)
+        if (armed) Thread.sleep(PROVIDER_MS)
+        // Last on purpose: asking for mode 0 crashed the camera service in an ordinary session.
+        if (deep == null && exposure != null && !cancelled) {
+            say("part 3, no root: 36 MP and 48 MP beside a video stream", Tone.HEAD)
+            shoot("no root, 36 MP", "4-no-root-36mp", 8000, 4500, want = "9", videoSession = 0xa0000)
+            val keys = listOf(VendorKeyScope.SESSION, VendorKeyScope.REQUEST).map { VendorKeyEntry("org.codeaurora.qcamera3.sensor_meta_data.current_mode", VendorKeyType.INT, it, "0") }
+            for ((n, inSession) in listOf(false, true).withIndex()) {
+                if (cancelled) break
+                val way = "8000x6000 beside video + current_mode 0 " + if (inSession) "from the start" else "on running frames"
+                val s = shoot("no root, $way", "4-no-root-48mp-${n + 1}", 8000, 6000, keys, inSession, "0", 0x10000)
+                if (s.light != null && s.mode == "0" && s.height == 6000) { note("48 MP mode 0 runs WITHOUT root: $way", Tone.OK); break }
+                if (s.light == null) Thread.sleep(PROVIDER_MS)
+            }
         }
+        if (shoot("normal again", null, first?.second ?: 4000, first?.third ?: 3000).light == null) say("the camera is not back yet: please restart the phone", Tone.FAIL)
+        else say("the camera works normally", Tone.OK)
         usingCamera = false
         write(File(job, "forced-modes.txt"), results.toString().toByteArray())
         val name = "${model()}-$stamp-14bit"
@@ -364,6 +601,289 @@ internal object ProbeSession {
         val uri = exportLogs(context, job, name)
         File(job, FINISHED).createNewFile()
         main.post { logsZip = uri }
+    }
+
+    /** Photo and burst with every lens of the phone's built-in RawLens profile, see [RawLensCheck]. */
+    private fun rawLensCheck(context: Context) {
+        started = SystemClock.elapsedRealtimeNanos()
+        val root = File(context.noBackupFilesDir, "probe")
+        recoverUnfinished(context)
+        crashers = context.getSharedPreferences(CRASHERS, Context.MODE_PRIVATE).getStringSet(version(context), null).orEmpty().toSet()
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val job = File(root, stamp).apply { mkdirs() }
+        consoleFile = File(job, "console.txt").outputStream()
+        console = consoleFile!!.bufferedWriter()
+        tryingFile = File(job, TRYING)
+        write(File(job, BOOTS), "${boots(context)}".toByteArray())
+        val name = "${model()}-$stamp-rawlens-check"
+        live = LiveCopy(context, job, name)
+        banner(context, stamp)
+        val results = StringBuilder()
+        fun note(line: String, tone: Tone = Tone.PLAIN) { results.appendLine(line); say(line, tone); runCatching { write(File(job, "rawlens-check.txt"), results.toString().toByteArray()) } }
+        val real = context.getSystemService(android.hardware.camera2.CameraManager::class.java)
+        val gate = VivoCameraGate.create(context)
+        val summary = ArrayList<Pair<String, Tone>>()
+        val folder = "$DIR$name-photos/"
+        try {
+            for (base in DeviceLensProfiles.matching()) {
+                val caller = base.callerPackage
+                val with = if (caller == null) context else PackageSpoof.cameraManager(context, real, caller).let { manager -> object : android.content.ContextWrapper(context) {
+                    override fun getSystemService(service: String): Any? = if (service == Context.CAMERA_SERVICE) manager else super.getSystemService(service)
+                } }
+                val profile = RawLensCheck.profiles(with).first { it.id == base.id }
+                note("${profile.name}: ${profile.lenses.size} lenses, a photo and a short burst with each. Keep the phone still", Tone.HEAD)
+                for (lens in profile.lenses) {
+                    if (cancelled) break
+                    rest(context)
+                    val what = "RawLens lens ${lens.name} of ${profile.id}"
+                    say("${lens.name}, camera ${lens.cameraId}", Tone.HEAD)
+                    val saver = RawLensCheck.Save { l, p, info ->
+                        val file = "${l.name}-cam${l.cameraId}-${p.width}x${p.height}".replace(Regex("[^A-Za-z0-9._-]+"), "-")
+                        val part = RawLensCheck.piece(p)
+                        File(job, "photos").mkdirs()
+                        File(job, "photos/$file-centre.dng").outputStream().buffered(1 shl 20).use { PlainDng.write(it, part.data, part.stride, info.sized(part.width, part.height)) }
+                        if (context.noBackupFilesDir.usableSpace < p.width.toLong() * p.height * 2 + 500_000_000L) say("  storage is almost full, only the centre is saved", Tone.WARN)
+                        else RootSensorScan.export(context, "$file.dng", "image/x-adobe-dng", folder) { out -> out.buffered(1 shl 20).use { PlainDng.write(it, p.data, p.stride, info) } }
+                    }
+                    usingCamera = true
+                    val o = try { guarded(what) { RawLensCheck.check(with, lens, gate, saver) { cancelled } } } finally { usingCamera = false }
+                    if (o == null) { summary += "${lens.name}: left out, it stopped the app or the phone last time" to Tone.FAIL; note(summary.last().first, Tone.FAIL); continue }
+                    o.notes.forEach { note("  $it") }
+                    // The camera service forgets the app name when it restarts.
+                    if (o.crashed && caller != null) PackageSpoof.cameraManager(context, real, caller)
+                    val (text, tone) = when {
+                        cancelled -> "stopped" to Tone.WARN
+                        lens.photo?.rootMode != null -> "needs root, not tested" to Tone.WARN
+                        o.problem == null -> "WORKS, ${o.photos} of ${o.asked} photos" to Tone.OK
+                        else -> "FAILED: ${o.problem}" to Tone.FAIL
+                    }
+                    note("${lens.name} (camera ${lens.cameraId}): $text", tone)
+                    summary += "${lens.name}: $text" to tone
+                }
+                if (caller != null) PackageSpoof.restore(context)
+            }
+        } finally {
+            usingCamera = false
+            PackageSpoof.restore(context)
+            if (gate?.held() == true) say("vivo: the permission was not put back, open this app again to retry", Tone.FAIL)
+        }
+        say("result", Tone.HEAD)
+        summary.forEach { (line, tone) -> say(line, tone) }
+        note("This asks the camera like RawLens does. It does not run RawLens itself: merging and developing are not tested")
+        if (cancelled) say("stopped early: not every lens was tried", Tone.WARN)
+        say("full photos: $folder")
+        say("$DIR$name-logs.zip", Tone.OK)
+        say("done", Tone.OK)
+        console?.close(); console = null
+        trying(null)
+        addSessionLogs(context, job)
+        val uri = exportLogs(context, job, name)
+        File(job, FINISHED).createNewFile()
+        live?.close(); live = null
+        dropLiveCopy(context, job)
+        main.post { logsZip = uri }
+    }
+
+    /** Motorola Signature: 14-bit DCG as video without root, see [ModeVideo]. */
+    private fun deepVideo(context: Context) {
+        started = SystemClock.elapsedRealtimeNanos()
+        // Many gigabytes, left behind when the app was closed in the middle.
+        File(context.noBackupFilesDir, RECORD_FILE).delete()
+        val root = File(context.noBackupFilesDir, "probe")
+        recoverUnfinished(context)
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val job = File(root, stamp).apply { mkdirs() }
+        consoleFile = File(job, "console.txt").outputStream()
+        console = consoleFile!!.bufferedWriter()
+        tryingFile = null
+        val name = "${model()}-$stamp-video"
+        live = LiveCopy(context, job, name)
+        banner(context, stamp)
+        val results = StringBuilder()
+        fun note(line: String, tone: Tone = Tone.PLAIN) { results.appendLine(line); say(line, tone); runCatching { write(File(job, "video-modes.txt"), results.toString().toByteArray()) } }
+        val manager = context.getSystemService(android.hardware.camera2.CameraManager::class.java)
+        fun chars(id: String) = runCatching { manager.getCameraCharacteristics(id) }.getOrNull()
+        var shots = 0
+        fun attempt(w: ModeVideo.Way, risky: Boolean, recording: ModeVideo.Recording? = null): ModeVideo.Take {
+            SensorModeProbe.awaitCameras(manager, w.camera)
+            val listed = chars(w.camera)?.get(android.hardware.camera2.CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                ?.getOutputSizes(android.graphics.ImageFormat.RAW_SENSOR).orEmpty()
+            val file = File(job, "${++shots}-mode-${w.want}-${w.width}x${w.height}-${w.fps}fps.dng")
+            say(w.text, Tone.HEAD)
+            val t = ModeVideo.take(context, w, listed.none { it.width == w.width && it.height == w.height }, risky, file, recording) { cancelled }
+            val ok = t.works(w)
+            note("${if (ok) "WORKS" else if (t.unprepared) "NOT READY" else "FAILED"} ${w.text}" + if (risky) " (asked although not prepared)" else "",
+                if (ok) Tone.OK else if (t.unprepared) Tone.WARN else Tone.FAIL)
+            note("  the phone's own choice: mode ${t.first ?: "?"}" + (t.error?.let { "; $it" } ?: ""))
+            if (t.modes.isNotEmpty()) note("  modes: ${t.modes.groupingBy { it }.eachCount().entries.joinToString { "${it.key} x ${it.value}" }}, last ${t.modes.last()}; failed frames ${t.failures}")
+            t.counted?.let { note("  only counted: ${it.text}") }
+            t.copied?.takeIf { it.frames > 0 }?.let { note("  copied to memory: ${it.text}; %.1f ms per copy".format(Locale.US, t.copyMs)) }
+            t.light?.let { note("  picture ${t.width}x${t.height}, ${t.layout}: ${codes(it)}") }
+            t.exposure?.let { note("  ${it.ns / 1000} us, ISO ${it.iso}") }
+            t.recorded?.let { r ->
+                note("  recorded for ${recording?.seconds} s: ${r.rate.text}", if (r.works(w.fps)) Tone.OK else Tone.WARN)
+                r.slowest?.let { note("  slowest 5 s: ${it.text}") }
+                r.report?.let { note("  ${it.text(r.rate.frames)}") }
+                r.error?.let { note("  recording: $it", Tone.FAIL) }
+                note("  phone after it: ${CoolDown.read(context)}")
+            }
+            // Mode numbers the phone does not prepare can take the camera service down; it needs a moment to come back.
+            if (t.error != null && !t.unprepared) Thread.sleep(PROVIDER_MS)
+            return t
+        }
+        val summary = ArrayList<Pair<String, Boolean>>()
+        try {
+            usingCamera = true
+            for (id in listOf("2", "0")) note("camera $id frame rates: ${chars(id)?.get(android.hardware.camera2.CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.joinToString() ?: "not said"}")
+            // The way that already gave photos goes first: it is there whatever the others do.
+            val space = context.noBackupFilesDir.usableSpace
+            val seconds = ModeRecord.seconds(space, 4000, 3000, ModeVideo.FALLBACK.fps)
+            val test = File(context.noBackupFilesDir, RECORD_FILE)
+            note(if (seconds > 0) "recording test: $seconds s with the whole sensor in 14-bit, up to ${seconds * 72 / 100 + 1} GB, deleted right after (${space / 1_000_000_000} GB free, ${CoolDown.read(context)})"
+                else "recording test left out: only ${space / 1_000_000_000} GB of storage free, it needs 6 GB or more", if (seconds > 0) Tone.PLAIN else Tone.WARN)
+            val base = try { attempt(ModeVideo.FALLBACK, false, if (seconds > 0) ModeVideo.Recording(test, seconds) else null) } finally { test.delete() }
+            if (seconds > 0) summary += "4:3 at 30 fps, really recorded for $seconds s," to (base.works(ModeVideo.FALLBACK) && base.recorded?.works(ModeVideo.FALLBACK.fps) == true)
+            summary += "4:3 at 30 fps (can be cut to 16:9)" to base.works(ModeVideo.FALLBACK)
+            for ((what, ways) in listOf("16:9 at 30 fps" to ModeVideo.WIDE30, "16:9 at 60 fps" to ModeVideo.WIDE60)) {
+                var ok = false
+                val tries = ArrayList<Pair<ModeVideo.Way, ModeVideo.Take>>()
+                for (w in ways) {
+                    if (cancelled || ok) break
+                    val t = attempt(w, false); tries += w to t; ok = t.works(w)
+                }
+                // Once per rate, and only when no session was prepared for it: may restart the camera service.
+                val open = tries.firstOrNull { it.second.unprepared }?.first
+                if (!ok && !cancelled && open != null && tries.none { ModeVideo.prepared(it.second.first?.toIntOrNull(), it.first.want) }) ok = attempt(open, true).works(open)
+                summary += what to ok
+            }
+            SensorModeProbe.awaitCameras(manager, "2")
+            val normal = ModeShot.take(context, "2", 4000, 3000, chars("2")?.get(android.hardware.camera2.CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                ?.getOutputSizes(android.graphics.ImageFormat.RAW_SENSOR).orEmpty().none { it.width == 4000 && it.height == 3000 })
+            if (normal.light == null) say("the camera is not back yet: please restart the phone", Tone.FAIL) else say("the camera works normally", Tone.OK)
+        } finally { usingCamera = false }
+        say("result", Tone.HEAD)
+        summary.forEach { (what, ok) -> note("14-bit DCG video $what: ${if (ok) "WORKS without root" else "not working"}", if (ok) Tone.OK else Tone.WARN) }
+        if (cancelled) say("stopped early: not everything was tried", Tone.WARN)
+        say("$DIR$name-logs.zip", Tone.OK)
+        say("done", Tone.OK)
+        console?.close(); console = null
+        addSessionLogs(context, job)
+        val uri = exportLogs(context, job, name)
+        File(job, FINISHED).createNewFile()
+        live?.close(); live = null
+        dropLiveCopy(context, job)
+        main.post { logsZip = uri }
+    }
+
+    /** vivo: 50 MP on the main and tele cameras, 200 MP on the tele, see [VivoShot]. */
+    private fun vivoFullSize(context: Context) {
+        started = SystemClock.elapsedRealtimeNanos()
+        val root = File(context.noBackupFilesDir, "probe")
+        recoverUnfinished(context)
+        crashers = context.getSharedPreferences(CRASHERS, Context.MODE_PRIVATE).getStringSet(version(context), null).orEmpty().toSet()
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val job = File(root, stamp).apply { mkdirs() }
+        consoleFile = File(job, "console.txt").outputStream()
+        console = consoleFile!!.bufferedWriter()
+        tryingFile = File(job, TRYING)
+        write(File(job, BOOTS), "${boots(context)}".toByteArray())
+        val name = "${model()}-$stamp-50mp"
+        live = LiveCopy(context, job, name)
+        banner(context, stamp)
+        val results = StringBuilder()
+        fun note(line: String, tone: Tone = Tone.PLAIN) { results.appendLine(line); say(line, tone); runCatching { write(File(job, "full-size.txt"), results.toString().toByteArray()) } }
+        val gate = VivoCameraGate.create(context) ?: throw java.io.IOException("this phone has no vivo camera permission")
+        var normals = emptyMap<String, SensorModeProbe.View?>()
+        var alive = true
+        /** The permission goes when the camera service restarts, and without it every size is refused. */
+        fun ready(): Boolean {
+            awaitService(context, "0")
+            if (gate.open(false)) return true
+            return gate.acquire(false).also { if (!it) note("the phone does not give the permission, the tries stop here", Tone.FAIL) }
+        }
+        /** One camera, one full size: every way until one works. Returns the way that did. */
+        fun tryAll(rear: VivoShot.Rear, times: Int): String? {
+            for ((n, way) in VivoShot.ways(times).withIndex()) for (size in VivoShot.sizes(VivoShot.Size2(rear.raw.width, rear.raw.height), times)) {
+                if (cancelled || !alive) return null
+                if (!ready()) { alive = false; return null }
+                val what = "camera ${rear.id} $size ${way.name}"
+                val file = File(job, "camera-${rear.id}-${size}-${n + 1}.dng")
+                say(what)
+                val s = guarded(what) { VivoShot.take(context, rear, way, size, normals[rear.id], file) } ?: continue
+                val up = SensorModeProbe.awaitCameras(context.getSystemService(android.hardware.camera2.CameraManager::class.java), rear.id)
+                val stats = s.stats
+                if (stats == null) note("$what: ${s.error}" + if (up) "" else ", the camera software crashed", Tone.FAIL)
+                else {
+                    note("$what: ${if (s.works) "WORKS" else if (s.empty) "photos came but EMPTY, every pixel 0" else "a photo came, not proven"} (${s.photos}), ${s.fill}, " +
+                        "${when (s.view) { 1 -> "same view as the normal photo"; 0 -> "view could not be compared"; else -> "shows only the centre, ${s.view}x" }}, " +
+                        "colour blocks ${s.block}, ${s.exposure}" + if (up) "" else ", then the camera software crashed", if (s.works) Tone.OK else Tone.WARN)
+                    note("  codes: ${codes(stats)}")
+                }
+                if (s.works && up) return "$size, ${way.name}"
+                // Another size only helps where this one was refused, or accepted without a photo.
+                if (!up || stats != null) break
+            }
+            return null
+        }
+        val found = ArrayList<String>()
+        try {
+            usingCamera = true
+            val all = VivoShot.rear(context, leftOut(context)); val own = VivoShot.ownSensors(all); val rear = own.filter(VivoShot::worthTrying)
+            (own - rear.toSet()).forEach { say("camera ${it.id}, ${it.mm} mm: every way crashed the camera software in the last test, not tried") }
+            all.filter { it !in own }.forEach { say("camera ${it.id}, ${it.mm} mm: same sensor as another camera (teleconverter), not tried") }
+            if (rear.isEmpty()) throw java.io.IOException("no rear camera with RAW found")
+            say("normal photos of ${rear.size} rear cameras, to compare with", Tone.HEAD)
+            normals = rear.associate { r ->
+                val normal = if (cancelled) VivoShot.Normal(null, "stopped") else VivoShot.normal(context, r, File(job, "camera-${r.id}-normal.dng"))
+                note("camera ${r.id}, ${r.mm} mm, ${r.raw}: ${normal.error ?: if (normal.view?.picture == true) "picture" else "too dark or plain to compare"}",
+                    if (normal.view?.picture == true) Tone.OK else Tone.WARN)
+                r.id to normal.view
+            }
+            say("vivo: asking for vivo's own-camera permission", Tone.HEAD)
+            for (r in rear) {
+                if (cancelled || !alive) break
+                say("camera ${r.id}, ${r.mm} mm: 50 MP", Tone.HEAD)
+                val way = tryAll(r, 2)
+                found += "camera ${r.id}, ${r.mm} mm, 50 MP: ${way ?: "nothing worked"}"
+            }
+            for (r in rear.filter { it.mm in 60..140 }) {
+                if (cancelled || !alive) break
+                say("camera ${r.id}, ${r.mm} mm: 200 MP", Tone.HEAD)
+                val way = tryAll(r, 4)
+                found += "camera ${r.id}, ${r.mm} mm, 200 MP: ${way ?: "nothing worked"}"
+            }
+        } catch (e: java.io.IOException) {
+            note("test ended early: ${e.message}", Tone.WARN)
+        } finally {
+            gate.release()
+            usingCamera = false
+            if (gate.held()) say("vivo: the permission was not put back, open this app again to retry", Tone.FAIL)
+            else say("vivo: the phone's own value is back", Tone.OK)
+        }
+        say("result", Tone.HEAD)
+        found.forEach { note(it, if (it.endsWith("nothing worked")) Tone.WARN else Tone.OK) }
+        if (cancelled) say("stopped early: not everything was tried", Tone.WARN)
+        say("$DIR$name-logs.zip", Tone.OK)
+        say("done", Tone.OK)
+        console?.close(); console = null
+        trying(null)
+        addSessionLogs(context, job)
+        val uri = exportLogs(context, job, name)
+        File(job, FINISHED).createNewFile()
+        live?.close(); live = null
+        dropLiveCopy(context, job)
+        main.post { logsZip = uri }
+    }
+
+    private fun codes(s: ModeShot.Stats) = s.cell.joinToString(" | ") { "${it.min} ${it.low} <${it.middle}> ${it.high} ${it.max}" } + ", steps of ${s.step}"
+
+    /** Ways to the DCG mode inside a session prepared for the 14-bit pair: name, keys, whether the session gets them too. */
+    private fun noRootWays(): List<Triple<String, List<VendorKeyEntry>, Boolean>> {
+        fun both(name: String, value: Int) = listOf(VendorKeyScope.SESSION, VendorKeyScope.REQUEST).map { VendorKeyEntry(name, VendorKeyType.INT, it, "$value") }
+        val mode = both("org.codeaurora.qcamera3.sensor_meta_data.current_mode", ForcedMode.DCG)
+        val session = "org.codeaurora.qcamera3.sessionParameters"
+        return listOf(Triple("8000x6000 + current_mode 4 on running frames", mode, false), Triple("8000x6000 + current_mode 4 from the start", mode, true),
+            Triple("8000x6000 + EnableHDRDCGMode 658948", both("$session.EnableHDRDCGMode", 658948) + both("$session.numHDRexposure", 1), true))
     }
 
     /** Without root: some phones let any app read Qualcomm's sensor files, which name every mode. */
@@ -393,6 +913,10 @@ internal object ProbeSession {
         trying(step)
         try { return body() } finally { trying(null) }
     }
+
+    /** Reading a camera's data can already end the app (minidump on camera 10 of a tester's phone). */
+    private fun readingStep(id: String, body: () -> Any?): Any? = "reading camera $id".let { if (it in crashers && it in told) null else { told += it; guarded(it, body) } }
+    private val told = HashSet<String>()
 
     private fun trying(step: String?) {
         val file = tryingFile ?: return
@@ -452,6 +976,17 @@ internal object ProbeSession {
         }.onFailure { Log.e("ProbeSession", "could not save ${j.name}", it); say("could not save the last run: $it", Tone.FAIL) }
     }
 
+    /** Texts of the runs before the break go into the new ZIP as well, the camera tests to where this run looks for them. */
+    private fun takeOver(root: File, job: File) {
+        val last = root.listFiles().orEmpty().filter { it.isDirectory && it != job && File(it, "console.txt").isFile && File(it, BOOTS).isFile }.maxByOrNull { it.name } ?: return
+        runCatching {
+            File(last, "camera2").takeIf(File::isDirectory)?.copyRecursively(File(job, "camera2"), overwrite = true)
+            last.listFiles().orEmpty().filter { it.isDirectory && it.name.startsWith("before-") }.forEach { it.copyRecursively(File(job, it.name), overwrite = true) }
+            val into = File(job, "before-${last.name}").apply { mkdirs() }
+            for (name in listOf("console.txt", "probe-results.txt", PROFILE, "log", "crash")) File(last, name).takeIf(File::exists)?.copyRecursively(File(into, name), overwrite = true)
+        }.onFailure { say("the earlier run's texts could not be copied: $it", Tone.WARN) }
+    }
+
     private fun model() = "${Build.MANUFACTURER}-${Build.MODEL}".replace(Regex("[^A-Za-z0-9._-]+"), "_")
 
     private fun banner(context: Context, stamp: String): String {
@@ -483,10 +1018,21 @@ internal object ProbeSession {
         usingCamera = true
         try {
             for (cam in cameras) try {
+                if (journal?.has("$what of camera ${cam.id}") == true) { say("camera ${cam.id}: $what done before the break"); continue }
+                rest(context)
                 guarded("$what of camera ${cam.id}") {
                     awaitService(context, cam.id)
-                    CameraTests(context, cam, dir, ::say) { if (cancelled) throw CancellationException() }.tests()
+                    fun run() = CameraTests(context, cam, dir, ::say) { if (cancelled) throw CancellationException() }.tests()
+                    // The last lens try can leave the service dying: the first camera then loses its test (Xiaomi 14).
+                    try { run() } catch (e: IllegalStateException) {
+                        if (e is CancellationException || "HAL closed" !in e.message.orEmpty()) throw e
+                        say("camera ${cam.id}: ${e.message}, once more", Tone.WARN)
+                        Thread.sleep(PROVIDER_MS)
+                        awaitService(context, cam.id)
+                        run()
+                    }
                     say("camera ${cam.id}: tests done", Tone.OK)
+                    runCatching { journal?.add("$what of camera ${cam.id}") }
                 }
             } catch (e: CancellationException) { throw e } catch (e: Throwable) {
                 say("camera ${cam.id}: ${e.message ?: e}", Tone.FAIL)
@@ -547,15 +1093,20 @@ internal object ProbeSession {
         say("open: trying each camera directly and through its logical camera", Tone.HEAD)
         val manager = context.getSystemService(android.hardware.camera2.CameraManager::class.java)
         val out = LinkedHashMap<String, SensorModeProbe.Reach>()
+        val listed = cameras.filter { it.isPublic }.map { it.id to it.device.facing }
+        val doors = leftOutParents(context)
+        if (doors.isNotEmpty() && cameras.any { !it.isPublic })
+            say("camera ${doors.joinToString { it.first }}: left out, used only as the way in to hidden cameras")
         usingCamera = true
         try {
             // A public camera must open: one that did not gets a second chance once the others are done.
             for ((cam, again) in cameras.map { it to false } + cameras.filter { it.isPublic }.map { it to true }) {
                 if (cancelled) break
                 if (cam.device.rawSizes.isEmpty() || again && out[cam.id]?.baseline != null) continue
+                rest(context)
                 if (again) { say("camera ${cam.id}: is public and should open, trying again"); Thread.sleep(3000) }
                 val declared = cameras.filter { cam.id in it.device.physicalIds }.sortedBy { !it.isPublic }.map { it.id }
-                val guess = cameras.filter { it.isPublic && it.id != cam.id && it.device.facing == cam.device.facing }.map { it.id }.take(1)
+                val guess = CameraApiScan.likelyParent(cam.id, cam.device.facing, listed, doors)
                 val parents = if (cam.isPublic && declared.isEmpty() || cam.device.physicalIds.isNotEmpty()) emptyList()
                     else (declared + guess).distinct().take(2)
                 val routes = SensorModeProbe.routesTo(cam.id, parents) { id -> try { manager.getCameraCharacteristics(id); true } catch (_: Throwable) { false } }
@@ -571,7 +1122,7 @@ internal object ProbeSession {
                 out[cam.id]?.baseline?.let { b ->
                     if (b.company) say("camera ${cam.id}: gives RAW only beside a running preview, tested that way")
                     if (cam.device.rawHidden) say("camera ${cam.id}: lists no RAW, but delivers it (${cam.device.rawSizes.first()})" +
-                        if (SamsungRawCompatibility.enabled) ". RawLens uses it by itself" else "", Tone.OK)
+                        if (SamsungRawCompatibility.takesHidden) ". RawLens uses it by itself" else "", Tone.OK)
                     val white = runCatching { manager.getCameraCharacteristics(cam.id).get(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL) }.getOrNull() ?: 1023
                     if (b.view?.picture != true || b.levels.let { it != null && it.max - it.min < white / 4 }) dim += cam.id else dim -= cam.id
                 }
@@ -580,6 +1131,31 @@ internal object ProbeSession {
         } finally { usingCamera = false }
         if (dim.isNotEmpty()) say("camera ${dim.joinToString()}: little light, point the phone at something bright with detail", Tone.WARN)
         return out
+    }
+
+    /**
+     * Public cameras left out by choice, with the side they face: not tested, but still the way to a hidden lens. On a Galaxy S26
+     * Ultra (2026-12-25) the main and both tele lenses were ticked, camera 0 was not, and none of them opened.
+     */
+    private fun leftOutParents(context: Context): List<Pair<String, String>> {
+        val broken = context.getSharedPreferences(CAMERAS, Context.MODE_PRIVATE).getStringSet(UNREADABLE, null).orEmpty() +
+            crashers.mapNotNull { CAMERA_STEP.matchEntire(it)?.groupValues?.get(2) }
+        val manager = context.getSystemService(android.hardware.camera2.CameraManager::class.java)
+        return (leftOut(context) - broken).filter { it in CameraApiScan.publicIds(context) }.mapNotNull { id ->
+            val side = try { manager.getCameraCharacteristics(id).get(android.hardware.camera2.CameraCharacteristics.LENS_FACING) } catch (_: Throwable) { null }
+            when (side) { 0 -> id to "FRONT"; 1 -> id to "BACK"; else -> null }
+        }
+    }
+
+    /** Without the sizes that could restart the whole phone, see [SensorModeProbe.dangerous]. */
+    private fun harmless(context: Context, all: List<SensorModeProbe.Attempt>, devices: Map<String, CameraDumpParser.Device>): List<SensorModeProbe.Attempt> {
+        val restarts = context.getSharedPreferences(CRASHERS, Context.MODE_PRIVATE).getStringSet(RESTARTS, null).orEmpty()
+        val samsung = android.os.Build.MANUFACTURER.equals("samsung", ignoreCase = true)
+        val (out, kept) = all.partition { a ->
+            SensorModeProbe.dangerous(a, devices[a.cameraId.substringAfterLast('/')]?.rawHidden == true, samsung, SamsungRawCompatibility.exynos, restarts) }
+        if (out.isNotEmpty()) say("left out, they can restart the whole phone: " +
+            out.map { "camera ${it.cameraId} ${it.size}" }.distinct().joinToString(), Tone.WARN)
+        return kept
     }
 
     /** Each hidden lens once: direct ids of single sensors before logical ones that only repeat them. */
@@ -611,11 +1187,19 @@ internal object ProbeSession {
         val outcomes = ArrayList<SensorModeProbe.Outcome>()
         if (attempts.isEmpty() || cancelled) return outcomes
         usingCamera = true
+        val before = attempts.mapNotNull { a -> journal?.checked(a)?.let { a to it } }.toMap()
+        if (before.isNotEmpty()) say("probe: up to ${before.size} of them were answered before the break")
+        // Not saved one by one, but before anything new is tried.
+        var kept = false
+        fun saveKept() { if (kept) { kept = false; runCatching { onSave(outcomes) } } }
         try {
-            SensorModeProbe.run(context, attempts, baselines, onOutcome = { raw ->
+            SensorModeProbe.run(context, attempts, baselines, earlier = { a -> if (a in before) journal?.raw(a) else null },
+                restDue = { restDue(context) }, rest = { saveKept(); rest(context) }, onOutcome = answer@{ raw ->
+                before[raw.attempt]?.let { outcomes += it; kept = true; return@answer }
                 val o = check(raw)
                 trying(null)
                 outcomes += o
+                runCatching { journal?.add(raw, o) }.onFailure { Log.w("ProbeSession", "journal", it) }
                 runCatching { onSave(outcomes) }.onFailure { say("could not save this result: $it", Tone.WARN) }
                 say("  ${o.note}", when (o.verdict) {
                     SensorModeProbe.Verdict.WORKS -> Tone.OK
@@ -623,6 +1207,7 @@ internal object ProbeSession {
                     SensorModeProbe.Verdict.FAILED -> Tone.FAIL
                 })
             }) { line ->
+                saveKept()
                 if (cancelled) throw CancellationException()
                 // "3/40 ...": the number names the attempt.
                 line.substringBefore('/').toIntOrNull()?.let { n -> attempts.getOrNull(n - 1) }?.let { trying(attemptStep(it)) }
@@ -631,9 +1216,89 @@ internal object ProbeSession {
             }
         } catch (_: CancellationException) {
         } finally {
+            saveKept()
             usingCamera = false
         }
         return outcomes
+    }
+
+    /** Apps the phone trusts with more cameras, read from the phone itself: system properties and camera config files. */
+    private fun trustedApps(job: File): List<String> {
+        val props = runCatching { ProcessBuilder("getprop").redirectErrorStream(true).start().let { p ->
+            p.inputStream.bufferedReader().readText().also { p.waitFor() } } }.getOrDefault("")
+        val files = listOf("/odm/etc/camera", "/vendor/etc/camera", "/product/etc/camera", "/system_ext/etc/camera", "/my_product/etc/camera").flatMap { dir ->
+            File(dir).walkTopDown().maxDepth(4).filter { it.isFile && it.extension in setOf("json", "xml", "txt", "cfg", "conf") && it.length() < 262_144 }.toList() }
+        // As root the same files were packed, readable or not. A tar holds them as they are.
+        val packed = File(job, "camera-config.tar").takeIf { it.isFile && it.length() < 48_000_000 }
+        return (CallerNames.inProperties(props) + (files + listOfNotNull(packed)).flatMap { f ->
+            runCatching { CallerNames.inConfig(f.readText(Charsets.ISO_8859_1)) }.getOrDefault(emptyList()) }).distinct()
+    }
+
+    /**
+     * Opens the cameras under the names of apps the phone trusts ([CallerNames]): cameras that appear or open only then, and
+     * full sizes that were refused. The name only changes what this app says about itself, until the end of this step.
+     */
+    private fun callerTries(context: Context, job: File, cameras: List<CameraApiScan.Camera>, reach: Map<String, SensorModeProbe.Reach>,
+                            attempts: List<SensorModeProbe.Attempt>, baselines: Map<String, SensorModeProbe.Baseline?>,
+                            devices: MutableMap<String, CameraDumpParser.Device>, vendorTags: Set<String>, check: (SensorModeProbe.Outcome) -> SensorModeProbe.Outcome,
+                            before: List<SensorModeProbe.Outcome>, save: (List<SensorModeProbe.Outcome>) -> Unit): List<SensorModeProbe.Outcome> {
+        say("app names: opening the cameras as an app this phone trusts", Tone.HEAD)
+        val listed = trustedApps(job)
+        say("app names: on this phone's own lists: ${listed.take(20).joinToString().ifEmpty { "none found" }}" + if (listed.size > 20) " and ${listed.size - 20} more" else "")
+        val own = context.packageManager.queryIntentActivities(android.content.Intent("android.media.action.IMAGE_CAPTURE"), 0)
+            .filter { it.activityInfo.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0 }.map { it.activityInfo.packageName }
+        val real = context.getSystemService(android.hardware.camera2.CameraManager::class.java)
+        val known = cameras.map { it.id }.toMutableSet()
+        val publicBefore = cameras.filter { it.isPublic }.map { it.id }.toSet()
+        val first = cameras.firstOrNull { it.isPublic && reach[it.id]?.baseline != null }?.id ?: return emptyList()
+        val shut = cameras.filter { it.device.physicalIds.isEmpty() && it.device.rawSizes.isNotEmpty() && reach[it.id]?.baseline == null }
+        val found = ArrayList<SensorModeProbe.Outcome>()
+        val until = SystemClock.elapsedRealtime() + CALLER_MS - restedMs
+        try {
+            for ((n, name) in CallerNames.plan(android.os.Build.MANUFACTURER, own, listed, context.packageName).withIndex()) {
+                if (cancelled) break
+                if (SystemClock.elapsedRealtime() - restedMs > until) { say("app names: out of time, the rest is left out"); break }
+                val manager = PackageSpoof.cameraManager(context, real, name)
+                if (!PackageSpoof.active(name)) { say("app names: this phone does not let an app change its name, none can be tried", Tone.FAIL); break }
+                val asOther = object : android.content.ContextWrapper(context) {
+                    override fun getSystemService(service: String): Any? = if (service == Context.CAMERA_SERVICE) manager else super.getSystemService(service)
+                }
+                usingCamera = true
+                val opens = try { guarded("opening as $name") { SensorModeProbe.reach(asOther, first, listOf(reach.getValue(first).cameraId)) {} } } finally { usingCamera = false }
+                if (opens?.baseline == null) { say("  $name: the phone refuses this name${opens?.error?.let { " ($it)" }.orEmpty()}", Tone.FAIL); continue }
+                say("  $name: the camera opens", Tone.OK)
+                val ids = CameraApiScan.publicIds(asOther) - leftOut(context)
+                (ids - publicBefore).takeIf { it.isNotEmpty() }?.let { say("  $name: now also lists camera ${it.joinToString()}", Tone.OK) }
+                val fresh = CameraApiScan.scan(asOther, ids, leftOut(context) + known, ::readingStep) {}.filter { it.id !in known }
+                known += fresh.map { it.id }
+                fresh.forEach { devices[it.id] = it.device }
+                // Marked hidden: without the name RawLens does not see them.
+                val tries = (fresh + if (n == 0) shut else emptyList()).map { CameraApiScan.Camera(it.id, false, it.chars, it.values, it.native, it.device) }
+                var bases = baselines
+                var full = emptyList<SensorModeProbe.Attempt>()
+                if (tries.isNotEmpty()) {
+                    val opened = openCameras(asOther, tries)
+                    // These cameras were not there when the full sizes were planned.
+                    full = SensorModeProbe.fullSizes(tries.filter { opened[it.id]?.baseline != null }.map { it.device }, vendorTags, opened)
+                        .filter { SensorModeProbe.offered(asOther, it) }.let { harmless(context, it, devices) }
+                    bases = baselines + opened.values.flatMap { listOfNotNull(it, it.photo) }.associate { it.cameraId to it.baseline }
+                    found += hiddenOutcomes(tries, opened).map { o -> o.copy(attempt = o.attempt.copy(
+                        route = o.attempt.route.copy(text = "${o.attempt.route.text} as $name", callerPackage = name))) }
+                    save(before + found)
+                }
+                val sizes = SensorModeProbe.asCaller(name, full, before + found) + SensorModeProbe.asCaller(name, attempts, before + found)
+                val soFar = found.toList()
+                if (sizes.isNotEmpty()) found += probe(asOther, sizes, bases, { raw ->
+                    // A camera service that restarted has forgotten the name.
+                    if (raw.note == SensorModeProbe.CRASHED) PackageSpoof.cameraManager(context, real, name)
+                    check(raw)
+                }) { save(before + soFar + it) }
+            }
+        } finally {
+            PackageSpoof.restore(context)
+            say("app names: back to this app's own name")
+        }
+        return found
     }
 
     /**
@@ -673,10 +1338,19 @@ internal object ProbeSession {
      * unconfirmed ones with a "?" in their name; null when nothing answered.
      */
     private fun lensProfile(context: Context, outcomes: List<SensorModeProbe.Outcome>, rooted: Boolean,
-                            devices: Map<String, CameraDumpParser.Device>, say: (String, Tone) -> Unit): ByteArray? {
+                            devices: Map<String, CameraDumpParser.Device>, say: (String, Tone) -> Unit): ByteArray? =
+        foundLenses(outcomes, rooted, devices, say).takeIf { it.isNotEmpty() }?.let { encodeProfile(context, it, say) }
+
+    private fun found(number: Int, o: SensorModeProbe.Outcome, mark: String, devices: Map<String, CameraDumpParser.Device>, good: Boolean): Found {
+        val focal = devices[o.attempt.cameraId.substringAfterLast('/')]?.focalMm ?: 0
+        return Found(number, o, SensorModeProbe.zoomOf(o, focal), SensorModeProbe.numbered(mark + SensorModeProbe.tagOf(o), number), focal, good)
+    }
+
+    private fun foundLenses(outcomes: List<SensorModeProbe.Outcome>, rooted: Boolean, devices: Map<String, CameraDumpParser.Device>,
+                            say: (String, Tone) -> Unit): List<Found> {
         val (store, profileOnly) = outcomes.partition(SensorModeProbe::usable)
         profileOnly.filter { it.verdict == SensorModeProbe.Verdict.WORKS }.forEach {
-            say("found, but RawLens cannot use it yet: ${SensorModeProbe.tagOf(it)} on camera ${it.attempt.cameraId}, ${it.attempt.route.text}", Tone.OK)
+            say((if (SensorModeProbe.stopped(it)) "no lens, the picture stops after ${it.frames} frame: " else "found, but RawLens cannot use it yet: ") + "${SensorModeProbe.tagOf(it)} on camera ${it.attempt.cameraId}, ${it.attempt.route.text}", Tone.OK)
         }
         val works = store.filter { it.verdict == SensorModeProbe.Verdict.WORKS }
         val found = works.ifEmpty { store.filter {
@@ -689,15 +1363,19 @@ internal object ProbeSession {
         if (found.isEmpty()) {
             say("no route answered: no lens profile for this phone" +
                 if (rooted) " (root-only switches are in the report)" else "", Tone.WARN)
-            return null
+            return emptyList()
         }
         if (works.isEmpty()) say("nothing proven: the profile holds unconfirmed lenses, marked ?", Tone.WARN)
+        return found.mapIndexed { n, o -> found(n + 1, o, if (works.isEmpty()) "?" else "", devices, true) }
+    }
+
+    private fun encodeProfile(context: Context, lenses: List<Found>, say: (String, Tone) -> Unit): ByteArray {
         // The shared stores write this app's own preferences, which exist only to be exported.
         fun prefs(store: String) = context.getSharedPreferences(store, Context.MODE_PRIVATE)
         LensProfilesBackup.stores.forEach { prefs(it).edit().clear().commit() }
-        for (o in found) {
-            val tag = (if (works.isEmpty()) "?" else "") + SensorModeProbe.tagOf(o)
-            val lens = SensorModeProbe.addLens(context, o, tag, devices[o.attempt.cameraId.substringAfterLast('/')]?.focalMm ?: 0)
+        for (f in lenses) {
+            val o = f.outcome
+            val lens = SensorModeProbe.addLens(context, o, f.tag, f.focalMm)
             say("lens ${lens.switcherLabel} on camera ${lens.baseCameraId}: ${o.attempt.size}, ${o.attempt.route.text}", Tone.OK)
         }
         // No lens selection inside: RawLens then runs its own lens setup, which knows every route.

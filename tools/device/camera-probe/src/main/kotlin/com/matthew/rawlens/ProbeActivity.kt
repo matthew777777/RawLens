@@ -3,11 +3,11 @@
 package com.matthew.rawlens
 
 import android.Manifest
-import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.text.SpannableStringBuilder
@@ -19,19 +19,33 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.AbsListView
 import android.widget.BaseAdapter
-import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
+import com.google.android.material.button.MaterialButton
+import androidx.appcompat.app.AppCompatActivity
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.progressindicator.LinearProgressIndicator
+import com.google.android.material.snackbar.Snackbar
 import com.matthew.rawlens.ProbeSession.Tone
+import com.matthew.rawlens.probe.R
 
-/** A console that fills like a Linux boot, and three buttons: run/stop and one share per ZIP. */
-class ProbeActivity : Activity() {
-    private lateinit var run: Button
-    private lateinit var shareLogs: Button
-    private lateinit var shareProfile: Button
-    private var forced: Button? = null
+/** A console that fills like a Linux boot, run/stop, one share button per ZIP, and which cameras to test. */
+// AppCompat: with a plain Activity the tick boxes of the Material lists are not drawn.
+class ProbeActivity : AppCompatActivity() {
+    private lateinit var run: MaterialButton
+    private lateinit var shareLogs: MaterialButton
+    private lateinit var shareProfile: MaterialButton
+    private var forced: MaterialButton? = null
+    private var video: MaterialButton? = null
+    private var rawLens: MaterialButton? = null
+    private lateinit var choose: MaterialButton
+    private lateinit var lenses: MaterialButton
+    private lateinit var progress: LinearProgressIndicator
     private var startForced = false
+    private var startResume = false
+    private var startVideo = false
+    private var startRawLens = false
 
     private val adapter = object : BaseAdapter() {
         override fun getCount() = ProbeSession.lines.size
@@ -44,7 +58,7 @@ class ProbeActivity : Activity() {
             val line = getItem(position)
             view.text = SpannableStringBuilder().apply {
                 add("${line.time} ", DIM)
-                add(ProbeSession.mark(line.tone), color(line.tone))
+                ProbeSession.mark(line.tone).let { if (it.isNotEmpty()) add(it, color(line.tone)) }
                 add(line.text, if (line.tone == Tone.HEAD) HEAD else TEXT)
             }
             return view
@@ -53,10 +67,14 @@ class ProbeActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val pad = (8 * resources.displayMetrics.density).toInt()
-        run = button("Run") { if (ProbeSession.running) ProbeSession.stop() else startRun() }
+        run = button("Run", primary = true) { if (ProbeSession.running) ProbeSession.stop() else askRun() }
         shareLogs = button("Share logs") { share(ProbeSession.logsZip) }
-        if (ForcedMode.offered()) forced = button("14-bit test (root)") { confirmForced() }
+        if (ForcedMode.offered() || ModeShot.deep() != null) forced = button("14-bit test") { confirmForced() }
+        else if (VivoShot.offered()) forced = button("50 MP test") { confirmVivo() }
+        if (ForcedMode.offered()) video = button("Video test") { confirmVideo() }
+        if (RawLensCheck.offered()) rawLens = button("RawLens check") { confirmRawLens() }
+        choose = button("Cameras") { chooseCameras() }
+        lenses = button("Lenses") { chooseLenses() }
         shareProfile = button("Share lens profile") { share(ProbeSession.profileZip) }
         val list = ListView(this).apply {
             adapter = this@ProbeActivity.adapter
@@ -66,19 +84,45 @@ class ProbeActivity : Activity() {
             transcriptMode = AbsListView.TRANSCRIPT_MODE_NORMAL
             emptyView = null
         }
-        val buttons = LinearLayout(this).apply {
-            listOfNotNull(run, forced, shareLogs, shareProfile).forEach { addView(it, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)) }
+        val match = ViewGroup.LayoutParams.MATCH_PARENT
+        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+        fun row(vararg of: MaterialButton?) = LinearLayout(this).apply {
+            of.filterNotNull().forEachIndexed { n, button ->
+                addView(button, LinearLayout.LayoutParams(0, match, 1f).apply { if (n > 0) marginStart = dp(8) })
+            }
         }
+        val title = TextView(this).apply {
+            text = "RawLens Probe"
+            textSize = 22f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(getColor(R.color.text_primary))
+            isAccessibilityHeading = true
+            setPadding(dp(8), dp(12), dp(8), dp(12))
+        }
+        list.background = GradientDrawable().apply {
+            cornerRadius = dp(12).toFloat()
+            setColor(getColor(R.color.surface_container))
+        }
+        list.clipToOutline = true
+        list.clipToPadding = false
+        list.setPadding(dp(12), dp(8), dp(12), dp(8))
+        progress = LinearProgressIndicator(this).apply { isIndeterminate = true; visibility = View.GONE }
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.BLACK)
-            addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-            addView(buttons)
+            setBackgroundColor(getColor(R.color.surface))
+            addView(title)
+            addView(list, LinearLayout.LayoutParams(match, 0, 1f))
+            addView(progress, LinearLayout.LayoutParams(match, wrap).apply { topMargin = dp(8) })
+            addView(row(choose, lenses), LinearLayout.LayoutParams(match, wrap).apply { topMargin = dp(8) })
+            if (forced != null || video != null || rawLens != null) addView(row(forced, video, rawLens))
+            addView(row(shareLogs, shareProfile))
+            addView(run, LinearLayout.LayoutParams(match, dp(64)))
+            val pad = dp(12)
             setOnApplyWindowInsetsListener { v, insets ->
                 if (android.os.Build.VERSION.SDK_INT >= 30) {
                     val i = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                    v.setPadding(pad + i.left, pad + i.top, pad + i.right, pad + i.bottom)
-                } else @Suppress("DEPRECATION") v.setPadding(pad + insets.systemWindowInsetLeft, pad + insets.systemWindowInsetTop,
+                    v.setPadding(pad + i.left, i.top, pad + i.right, pad + i.bottom)
+                } else @Suppress("DEPRECATION") v.setPadding(pad + insets.systemWindowInsetLeft, insets.systemWindowInsetTop,
                     pad + insets.systemWindowInsetRight, pad + insets.systemWindowInsetBottom)
                 insets
             }
@@ -97,38 +141,144 @@ class ProbeActivity : Activity() {
         super.onDestroy()
     }
 
+    private var listing = false
+
+    /** Quick list of all camera numbers; an unticked one is not touched by a run. */
+    private fun chooseCameras() {
+        listing = true; refresh()
+        Thread({
+            val found = runCatching { ProbeSession.cameraChoices(applicationContext) }
+            runOnUiThread {
+                listing = false
+                if (isDestroyed) return@runOnUiThread
+                refresh()
+                val all = found.getOrNull().orEmpty()
+                if (all.isEmpty()) { message("No camera found"); return@runOnUiThread }
+                val on = BooleanArray(all.size) { all[it].on }
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("Cameras to test")
+                    .setMultiChoiceItems(all.map { "${it.id}: ${it.text}" }.toTypedArray(), on) { _, n, checked -> on[n] = checked }
+                    .setPositiveButton("Save") { _, _ ->
+                        val (yes, no) = all.indices.partition { on[it] }
+                        if (yes.isEmpty()) message("Not saved: at least one camera is needed")
+                        else ProbeSession.choose(applicationContext, yes.map { all[it].id }.toSet(), no.map { all[it].id }.toSet())
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        }, "camera-list").start()
+    }
+
+    private val unticked = HashSet<ProbeSession.Found>()
+
+    /** The lenses of the last run: take a photo with each ticked one, then untick the bad ones and save a smaller profile. */
+    private fun chooseLenses() {
+        val all = ProbeSession.lenses
+        val on = BooleanArray(all.size) { all[it].good && all[it] !in unticked && all[it] !in ProbeSession.notFull }
+        fun picks() = all.filterIndexed { n, _ -> on[n] }.also { unticked.clear(); unticked += all.filterIndexed { n, _ -> !on[n] } }
+        fun none() = message("Tick at least one lens")
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Lenses found")
+            .setMultiChoiceItems(all.map { f ->
+                "${f.label}, camera ${f.outcome.attempt.cameraId}, ${f.outcome.attempt.size}" + if (f in ProbeSession.notFull) "\nPROBLEM: its photo was not full size" else if (f.good) "" else if (f.outcome.attempt.route.marks) "\nphoto only, RawLens cannot use it yet" else "\nnot full size, photo only"
+            }.toTypedArray(), on) { _, n, checked -> on[n] = checked }
+            .setPositiveButton("Take photos") { _, _ -> picks().let { if (it.isEmpty()) none() else ProbeSession.savePhotos(this, it) } }
+            .setNeutralButton("Save profile") { _, _ -> picks().let { p -> if (p.none { it.good }) none() else ProbeSession.saveProfile(this, p) } }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun confirmVivo() {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("50 MP test")
+            .setMessage("Point the rear cameras at something bright with detail, a few metres away, and keep the phone still, best on a table. It tries full-size " +
+                "photos on the main and tele cameras with vivo's own camera permission. No root needed. The camera software may crash and come back " +
+                "several times: that is expected. It takes about two minutes, longer if the camera software crashes. Keep the app on screen, and close other camera apps first.")
+            .setPositiveButton("Start") { _, _ -> startRun(forced = true) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun confirmRawLens() {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("RawLens check")
+            .setMessage("RawLens has ready-made lens settings for this phone. This takes a photo and a short burst with each of those lenses " +
+                "and tells which ones work. Point the phone at something bright with detail and keep it still, best on a table. The camera " +
+                "software may crash and come back: that is expected. The full photos stay in Download/RawLens, small pieces of them go into " +
+                "the log file. Keep the app on screen, and close other camera apps first.")
+            .setPositiveButton("Start") { _, _ -> startRun(rawLens = true) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun confirmVideo() {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("14-bit video test")
+            .setMessage("Point the main camera at something bright with detail and keep the phone still, best on a table. It runs the 14-bit " +
+                "modes as video for a few seconds each and counts the frames. The first one is also really recorded for 20 seconds: that needs up to " +
+                "17 GB of free storage for a moment, and the file is deleted again. No root needed, nothing on the phone is changed. The camera " +
+                "software may crash and come back: that is expected. It takes up to about four minutes and the log file is large. Keep the " +
+                "app on screen, and close other camera apps first.")
+            .setPositiveButton("Start") { _, _ -> startRun(video = true) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun confirmForced() {
-        android.app.AlertDialog.Builder(this)
+        MaterialAlertDialogBuilder(this)
             .setTitle("14-bit test")
-            .setMessage("Needs root. It switches the main camera to its 14-bit modes with a debug setting, restarts the camera " +
-                "software, looks at the picture and puts the setting back.\n\nClose other camera apps first. If the camera does " +
+            .setMessage(if (ModeShot.deep() != null) "Point the phone at something with bright and dark parts and keep it still, best on a table. It takes pictures in the " +
+                "14-bit modes of the main camera. No root needed, nothing on the phone is changed. It takes about half a minute, and the log file is large." else "Point the phone at something with bright and dark parts and keep it still, best on a table. The first part needs no root. With root it " +
+                "then switches the main camera to its other modes with a debug setting, restarts the camera software each time and puts " +
+                "the setting back. It takes about a minute and saves pictures, so the log file is large.\n\nClose other camera apps first. If the camera does " +
                 "not work afterwards, restart the phone: that clears the setting. No system file is changed.")
             .setPositiveButton("Start") { _, _ -> startRun(forced = true) }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
-    private fun startRun(forced: Boolean = false) {
-        startForced = forced
-        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) ProbeSession.start(this, forced)
+    /** After a stopped or crashed run the person decides: go on, or everything again. */
+    private fun askRun() {
+        val kept = ProbeSession.resumable(this)
+        if (kept == 0) return startRun()
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Continue the last run?")
+            .setMessage("The last run did not finish. $kept answers are saved. Continue tests only the rest and puts everything into one ZIP.")
+            .setPositiveButton("Continue") { _, _ -> startRun(resume = true) }
+            .setNegativeButton("Start over") { _, _ -> startRun() }
+            .setNeutralButton("Cancel", null)
+            .show()
+    }
+
+    private fun startRun(forced: Boolean = false, resume: Boolean = false, video: Boolean = false, rawLens: Boolean = false) {
+        startForced = forced; startResume = resume; startVideo = video; startRawLens = rawLens
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) ProbeSession.start(this, forced, resume, video, rawLens)
         else requestPermissions(arrayOf(Manifest.permission.CAMERA), 1)
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) ProbeSession.start(this, startForced)
-        else android.widget.Toast.makeText(this, "The probe needs the camera permission", android.widget.Toast.LENGTH_LONG).show()
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) ProbeSession.start(this, startForced, startResume, startVideo, startRawLens)
+        else message("The probe needs the camera permission")
     }
 
     private fun refresh() {
         adapter.notifyDataSetChanged()
         val running = ProbeSession.running
         run.text = if (running) "Stop" else "Run"
+        (if (running && !ProbeSession.resting) View.VISIBLE else View.GONE).let { if (progress.visibility != it) progress.visibility = it }
         forced?.isEnabled = !running
+        video?.isEnabled = !running
+        rawLens?.isEnabled = !running
+        choose.isEnabled = !running && !listing
+        lenses.isEnabled = !running && ProbeSession.lenses.isNotEmpty()
         shareLogs.isEnabled = !running && ProbeSession.logsZip != null
         shareProfile.isEnabled = !running && ProbeSession.profileZip != null
         if (running) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // The screen heats too: as dark as it goes during a break.
+        val light = if (running && ProbeSession.resting) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        if (window.attributes.screenBrightness != light) window.attributes = window.attributes.apply { screenBrightness = light }
     }
 
     private fun share(uri: Uri?) {
@@ -139,9 +289,20 @@ class ProbeActivity : Activity() {
         }, null))
     }
 
-    private fun button(label: String, click: () -> Unit) = Button(this).apply {
-        text = label; isAllCaps = false; setOnClickListener { click() }
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+
+    private fun button(label: String, primary: Boolean = false, click: () -> Unit) = MaterialButton(this, null,
+        if (primary) com.google.android.material.R.attr.materialButtonStyle else com.google.android.material.R.attr.materialButtonTonalStyle).apply {
+        text = label
+        // Three buttons in a row have to fit a narrow phone; longer labels take a second line.
+        setPadding(dp(8), paddingTop, dp(8), paddingBottom)
+        minHeight = dp(56)
+        maxLines = 2
+        setOnClickListener { click() }
     }
+
+    private fun message(text: String) =
+        Snackbar.make(findViewById(android.R.id.content), text, Snackbar.LENGTH_LONG).setAnchorView(run).show()
 
     private fun SpannableStringBuilder.add(text: String, color: Int) =
         append(text, ForegroundColorSpan(color), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)

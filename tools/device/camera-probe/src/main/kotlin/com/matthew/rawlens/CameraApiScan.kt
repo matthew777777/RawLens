@@ -20,7 +20,14 @@ internal object CameraApiScan {
     private const val STREAMS = "android.scaler.availableStreamConfigurations"
     /** Static vendor tags known from phone dumps that no key list mentions; read by name. */
     private val STATIC_TAGS = CameraDumpParser.OPTION_KEYS + listOf(CameraDumpParser.QCOM_MODE_TABLE, "xiaomi.scaler.availableRawStreamConfigurations",
-        "com.xiaomi.scaler.availableStreamConfigurations", "com.xiaomi.scaler.availableSuperResolutionStreamConfigurations")
+        "com.xiaomi.scaler.availableStreamConfigurations", "com.xiaomi.scaler.availableSuperResolutionStreamConfigurations",
+        // From public projects, 2026-12-25. Those named StreamConfigurations are read as sizes, the others are for the log.
+        "xiaomi.scaler.availableStreamConfigurations", "xiaomi.scaler.availableSuperResolutionStreamConfigurations",
+        "com.xiaomi.scaler.availableManualRawStreamConfigurations", "org.codeaurora.qcamera3.quadra_cfa.availableStreamConfigurations",
+        "org.codeaurora.qcamera3.quadra_cfa.is_qcfa_sensor", "org.codeaurora.qcamera3.quadra_cfa.qcfa_dimension", "com.xiaomi.qcfa.supported",
+        "com.xiaomi.qcfa.customSizes", "com.lenovo.moto.quadra_cfa.is_qcfa_sensor", "com.lenovo.moto.quadra_cfa.qcfa_dimension",
+        "com.lenovo.moto.quadra_cfa.high_resolution_sizes", "org.quic.camera.customsensormode.CustomizedSensorModeInfo",
+        "com.oplus.sensor.mode.list", "com.oplus.QCFARemosaicType", "com.oplus.sensor.qcfafactor", "com.huawei.capture.metadata.rawStreamSize")
     private val TYPES = listOf(IntArray::class.java, ByteArray::class.java, FloatArray::class.java, LongArray::class.java,
         DoubleArray::class.java, Array<android.util.Rational>::class.java)
     private val RAW_FORMATS = listOf(32, 36, 37, 38)
@@ -31,28 +38,56 @@ internal object CameraApiScan {
     fun publicIds(context: Context): Set<String> =
         runCatching { context.getSystemService(CameraManager::class.java).cameraIdList.toSet() }.getOrDefault(emptySet())
 
-    fun scan(context: Context, publicIds: Set<String>, onCamera: (Camera) -> Unit): List<Camera> {
+    /** The public camera a hidden one most likely sits behind: the lowest number on the same side, tested or not. */
+    fun likelyParent(id: String, facing: String?, tested: List<Pair<String, String?>>, leftOut: List<Pair<String, String>>): List<String> =
+        (tested + leftOut).filter { it.first != id && it.second == facing }.map { it.first }.distinct()
+            .sortedBy { it.toIntOrNull() ?: Int.MAX_VALUE }.take(1)
+
+    /** Every number worth asking: the listed ones, their parts, then a plain count. [read] = one camera, null when it must not be read. */
+    private fun ids(publicIds: Set<String>, read: (String) -> CameraCharacteristics?): Map<String, CameraCharacteristics> {
+        val found = LinkedHashMap<String, CameraCharacteristics>()
+        for (id in publicIds) read(id)?.let { found[id] = it }
+        val parts = found.values.flatMap { c -> runCatching { c.physicalCameraIds }.getOrNull().orEmpty() }
+        for (id in parts + (0..MAX_ID).map { "$it" }) if (id !in found && id !in publicIds) read(id)?.let { found[id] = it }
+        return found
+    }
+
+    /** One line per camera, for the choice of cameras: only the plain facts, nothing is opened. */
+    fun list(context: Context, skip: Set<String>, step: (String, () -> CameraCharacteristics?) -> CameraCharacteristics?): Map<String, String> {
+        val manager = context.getSystemService(CameraManager::class.java)
+        val public = publicIds(context)
+        return ids(public) { id -> if (id in skip) null else step(id) { try { manager.getCameraCharacteristics(id) } catch (_: Throwable) { null } } }.mapValues { (id, c) ->
+            listOfNotNull(if (id in public) "public" else "hidden",
+                when (read(c, CameraCharacteristics.LENS_FACING)) { 0 -> "front"; 1 -> "back"; null -> null; else -> "external" },
+                read(c, CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()?.let { "%.1f mm".format(java.util.Locale.US, it) },
+                read(c, CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)?.let { "${it.width}x${it.height}" },
+                runCatching { c.physicalCameraIds }.getOrNull()?.takeIf { it.isNotEmpty() }?.joinToString("+", "= ")).joinToString(", ")
+        }
+    }
+
+    /** [skip]: cameras left alone completely. [step] runs everything that touches one camera, and may refuse to (null). */
+    fun scan(context: Context, publicIds: Set<String>, skip: Set<String> = emptySet(), step: (String, () -> Any?) -> Any? = { _, body -> body() },
+             onCamera: (Camera) -> Unit): List<Camera> {
         val manager = context.getSystemService(CameraManager::class.java)
         // Vendor services throw anything, Errors included, for ids they do not know.
         fun chars(id: String) = try { manager.getCameraCharacteristics(id) } catch (_: Throwable) { null }
-        val ids = LinkedHashSet(publicIds)
-        for (id in publicIds) ids += chars(id)?.let { runCatching { it.physicalCameraIds }.getOrNull() }.orEmpty()
-        for (n in 0..MAX_ID) ids += "$n"
-        val found = ids.mapNotNull { id -> chars(id)?.let { id to it } }
+        val found = ids(publicIds) { id -> if (id in skip) null else step(id) { chars(id) } as? CameraCharacteristics }.toList()
         val vendor = found.flatMap { (_, c) -> names(c) + registered(c) }.filterNot { it.startsWith("android.") }.toSet() +
             RootSensorScan.ROUTE_TAGS + STATIC_TAGS
-        return found.map { (id, c) ->
+        return found.mapNotNull { (id, c) -> step(id) {
             val values = values(c, vendor)
             // A copy of its own: the NDK rewrites the stream lists of the block it is given, and Java then finds no sizes in it.
             val native = chars(id)?.let(NativeTags::of)
             val device = CameraDumpParser.device(id, values).let { d ->
                 if (d.sensorModes.isEmpty() && native != null) d.copy(sensorModes = NativeTags.modeTable(native)) else d
             }.let { d ->
+                if (native == null) d else d.copy(vendorRawSizes = NativeTags.rawSizes(native).filterKeys { it !in d.rawSizes } + d.vendorRawSizes)
+            }.let { d ->
                 val hidden = if (d.rawSizes.isEmpty()) SensorModeProbe.hiddenRaw(c) else null
                 if (hidden == null) d else d.copy(rawSizes = setOf(MtkImgsensorElf.Size(hidden.width, hidden.height)), rawHidden = true)
             }
             Camera(id, id in publicIds, c, values, native, device).also(onCamera)
-        }
+        } as? Camera }
     }
 
     fun dump(cameras: List<Camera>): CameraDumpParser.Dump {
@@ -160,7 +195,10 @@ internal object CameraApiScan {
         is FloatArray -> v.map(Float::toString)
         is DoubleArray -> v.map(Double::toString)
         is BooleanArray -> v.map(Boolean::toString)
-        is Array<*> -> v.map(Any?::toString)
-        else -> listOf(v.toString())
+        is Array<*> -> v.map(::text)
+        else -> listOf(text(v))
     }
+
+    /** OPPO's Android 17 lists a private format that makes the stream map throw when it is only printed (CPH2841). */
+    private fun text(v: Any?): String = try { v.toString() } catch (e: RuntimeException) { "not readable: ${e.message}" }
 }

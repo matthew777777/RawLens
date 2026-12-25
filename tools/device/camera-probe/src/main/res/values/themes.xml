@@ -1,0 +1,26 @@
+<!-- The colours and Material 3 Expressive look of RawLens's own Settings pages. -->
+<resources>
+    <color name="surface">#070809</color>
+    <color name="surface_container">#121417</color>
+    <color name="surface_container_high">#1B1F24</color>
+    <color name="secondary_container">#30353B</color>
+    <color name="text_primary">#F7F8F4</color>
+    <color name="text_secondary">#9DA4A8</color>
+    <color name="accent">#DDC08D</color>
+    <color name="accent_dark">#241B0C</color>
+
+    <style name="Theme.RawLensProbe" parent="Theme.Material3Expressive.Dark.NoActionBar">
+        <item name="colorPrimary">@color/accent</item>
+        <item name="colorOnPrimary">@color/accent_dark</item>
+        <item name="colorSecondary">@color/accent</item>
+        <item name="colorSecondaryContainer">@color/secondary_container</item>
+        <item name="colorOnSecondaryContainer">@color/text_primary</item>
+        <item name="colorSurface">@color/surface</item>
+        <item name="colorSurfaceContainer">@color/surface_container</item>
+        <item name="colorSurfaceContainerHigh">@color/surface_container_high</item>
+        <item name="colorOnSurface">@color/text_primary</item>
+        <item name="colorOnSurfaceVariant">@color/text_secondary</item>
+        <item name="android:colorBackground">@color/surface</item>
+        <item name="android:windowBackground">@color/surface</item>
+    </style>
+</resources>
