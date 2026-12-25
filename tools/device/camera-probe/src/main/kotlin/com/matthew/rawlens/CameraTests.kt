@@ -11,6 +11,7 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
@@ -52,8 +53,12 @@ internal class CameraTests(private val context: Context, private val cam: Camera
     private fun quickFacts() = opened {
         step("request templates") { templates() }
         step("stream combinations") { combinations() }
+        step("hidden sizes") { hiddenSizes() }
         step("live frames") { live() }
     }
+
+    /** Only the photo sizes the camera hides, for a device test. */
+    fun runHiddenSizes() = opened { step("hidden sizes") { hiddenSizes() } }
 
     /** Burst depth: slow, and no lens depends on it, so it comes last. */
     fun runBuffers() = opened {
@@ -155,14 +160,127 @@ internal class CameraTests(private val context: Context, private val cam: Camera
         for (s in hidden.filter { it !in cam.device.rawSizes }) ask("hidden RAW $s", listOf(Size(s.width, s.height) to ImageFormat.RAW_SENSOR), s in cam.device.maxResRawSizes)
     }
 
-    private fun session(readers: List<ImageReader>): CameraCaptureSession? {
+    /** Real sessions, nothing is taken: which part of a full-size photo does the camera refuse? The question above answers "yes" to everything. */
+    private fun hiddenSizes() {
+        val s = cam.device.vendorRawSizes.keys.filter { it !in cam.device.rawSizes }.maxByOrNull { it.width.toLong() * it.height } ?: return
+        val full = Size(s.width, s.height)
+        val normal = largest(ImageFormat.RAW_SENSOR) ?: return
+        val marks = SamsungOutput.available
+        note("outputs can carry Samsung's marks: ${if (marks) "yes" else "no"}")
+        val screenSize = Size(1440, 1080); val thumb = Size(320, 240)
+        val yuv = ImageFormat.YUV_420_888; val raw = ImageFormat.RAW_SENSOR; val jpeg = ImageFormat.JPEG
+        // Without marks: only what is accepted. With them: the outputs of Samsung's own 64 MP mode, read from a dump of it (Galaxy S21+).
+        // cameraClient 4 is what opened such a session for other apps there.
+        val client = VendorKeyProfile(listOf(VendorKeyScope.SESSION, VendorKeyScope.REQUEST).map { VendorKeyEntry("samsung.android.control.cameraClient", VendorKeyType.INT, it, "4") }, 0)
+        class Setup(val label: String, val outputs: List<Pair<Size, Int>>, /** Taken in the photo; all when null. */ val shot: List<Pair<Size, Int>>? = null,
+            /** See [fullShot]. */ val fullSensor: Boolean = false, /** The preview stops before the photo. */ val still: Boolean = false)
+        val jpegFull = full to jpeg; val yuvFull = full to yuv; val small = thumb to yuv; val rawNormal = normal to raw; val rawFull = full to raw
+        // Without it a Galaxy S21+ takes 16 MP and enlarges it ("Binning Shot" in its log); 8 was found by trying values on one (lab phone, 2026-12-24).
+        // Its driver has room for two pictures of such a photo: a third one is written past the end and the RAW is lost.
+        // It looks for the key only when a JPEG or YUV of that size is taken too, and even then the driver cancels the RAW itself ("Equal to flush").
+        val fullShot = VendorKeyProfile(listOf(VendorKeyEntry("samsung.android.control.dynamicShotHint", VendorKeyType.INT, VendorKeyScope.REQUEST, "8")), 0)
+        val setups = if (!marks) listOf(Setup("RAW $normal", listOf(rawNormal)), Setup("JPEG $full", listOf(jpegFull)), Setup("RAW $full", listOf(full to raw)),
+            Setup("JPEG + RAW $full", listOf(jpegFull, full to raw)))
+        else listOf(
+            Setup("as Samsung", listOf(jpegFull, yuvFull, small), listOf(jpegFull, small)),
+            Setup("RAW $normal", listOf(rawNormal)),
+            Setup("as Samsung, full sensor", listOf(jpegFull, yuvFull, small), listOf(jpegFull, small), fullSensor = true),
+            Setup("as Samsung, full sensor, YUV $full taken", listOf(jpegFull, yuvFull, small), listOf(yuvFull, small), fullSensor = true),
+            // The S21+ driver cancels every one of these RAWs itself; another Galaxy may not.
+            Setup("full sensor, RAW $full + JPEG taken, preview stopped", listOf(jpegFull, yuvFull, small, rawFull), listOf(jpegFull, rawFull), fullSensor = true, still = true))
+        for (setup in setups) {
+            check()
+            val readers = ArrayList<ImageReader>()
+            var stuck = false
+            try {
+                val screen = ImageReader.newInstance(screenSize.width, screenSize.height, ImageFormat.PRIVATE, 4, android.hardware.HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE).also(readers::add)
+                val readable = if (!marks) null else ImageReader.newInstance(screenSize.width, screenSize.height, yuv, 3).also(readers::add)
+                readable?.setOnImageAvailableListener({ r -> while (true) (runCatching { r.acquireNextImage() }.getOrNull() ?: break).close() }, handler)
+                val pictures = setup.outputs.associateWith { (size, format) ->
+                    (if (format == raw) reader(size, format, 1) else ImageReader.newInstance(size.width, size.height, format, 2)).also(readers::add) }
+                val answer = runCatching {
+                    val configs = readers.map { r -> if (!marks) OutputConfiguration(r.surface) else SamsungOutput.of(r.surface,
+                        when { r === screen || r === readable -> SamsungOutput.PREVIEW; r.width == thumb.width -> SamsungOutput.THUMBNAIL; else -> SamsungOutput.PICTURE }) }
+                    val parameters = if (!marks) null else VendorKeyApply.buildSessionParameters(device, client, chars, {}).first ?: return@runCatching "the key is not taken"
+                    session(configs, parameters)?.let { open ->
+                        try {
+                            if (!marks) "accepted" else photo(open, screen, pictures.filterKeys { setup.shot == null || it in setup.shot }.values.toList(), client, readable, if (setup.fullSensor) fullShot else null, setup.still)
+                                .let { stuck = it.split(" arrived").size - 1 < (setup.shot ?: setup.outputs).size; "accepted, $it" }
+                        } finally { runCatching { open.close() } }
+                    } ?: "refused"
+                }.getOrElse { stuck = true; "error (${it.message})" }
+                note("session ${setup.label}: $answer", if (answer.startsWith("accepted") && !stuck) ProbeSession.Tone.OK else ProbeSession.Tone.PLAIN)
+            } finally { SensorModeProbe.closeReaders(handler, *readers.toTypedArray()) }
+            // A camera that hangs takes nothing more, whatever is asked.
+            if (stuck) reopen()
+        }
+    }
+
+    private fun reopen() {
+        runCatching { device.close() }
+        for (wait in listOf(1500L, 4000L, 8000L)) {
+            Thread.sleep(wait); check(); lost = null
+            runCatching { open() }.onSuccess { device = it; return }
+        }
+        lost = lost ?: "it did not open again after hanging"
+        error("the camera did not open again")
+    }
+
+    /** One photo to all of [targets] beside the preview: what arrives within 8 seconds? */
+    private fun photo(session: CameraCaptureSession, screen: ImageReader, targets: List<ImageReader>, keys: VendorKeyProfile, readable: ImageReader? = null, extra: VendorKeyProfile? = null, stopPreview: Boolean = false): String {
+        val events = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val previews = java.util.concurrent.atomic.AtomicInteger()
+        val arrived = CountDownLatch(targets.size)
+        screen.setOnImageAvailableListener({ r -> while (true) { (runCatching { r.acquireNextImage() }.getOrNull() ?: break).close(); previews.incrementAndGet() } }, handler)
+        targets.forEach { it.setOnImageAvailableListener({ r ->
+            runCatching { r.acquireNextImage() }.getOrNull()?.use { img ->
+                val pixels = runCatching { img.planes[0].buffer }.getOrNull()
+                events += "${name(img.format)} ${img.width}x${img.height} arrived (${pixels?.remaining() ?: "unreadable,"} bytes)"
+                // Goes into the logs ZIP: the only way to see whether the size is real.
+                if (img.format == ImageFormat.JPEG && pixels != null) runCatching {
+                    val bytes = ByteArray(pixels.remaining()).also(pixels::get)
+                    File(dir, "camera-${cam.id}-${img.width}x${img.height}${if (extra == null) "" else "-full"}.jpg").writeBytes(bytes)
+                }
+                if (img.format == ImageFormat.RAW_SENSOR && pixels != null && extra != null) runCatching {
+                    val file = File(dir, "camera-${cam.id}-${img.width}x${img.height}.raw16")
+                    if (!file.exists()) java.io.FileOutputStream(file).channel.use { it.write(pixels.duplicate()) }
+                }
+                if (img.format == ImageFormat.RAW_SENSOR && pixels != null) events += "RAW content: " + runCatching { describe(img) }.getOrElse { "$it" }
+                arrived.countDown()
+            }
+        }, handler) }
+        fun request(template: Int, to: List<ImageReader>) = device.createCaptureRequest(template).apply {
+            to.forEach { addTarget(it.surface) }
+            VendorKeyApply.applyRequestKeys(this, keys, chars, null) {}
+            if (extra != null && template == CameraDevice.TEMPLATE_STILL_CAPTURE) VendorKeyApply.applyRequestKeys(this, extra, chars, null) {}
+        }.build()
+        session.setRepeatingRequest(request(CameraDevice.TEMPLATE_PREVIEW, listOfNotNull(screen, readable)), null, handler)
+        Thread.sleep(1200)
+        if (stopPreview) { session.stopRepeating(); Thread.sleep(400) }
+        session.capture(request(CameraDevice.TEMPLATE_STILL_CAPTURE, targets), object : CameraCaptureSession.CaptureCallback() {
+            override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, result: android.hardware.camera2.TotalCaptureResult) { events += "photo result came (ISO ${result.get(CaptureResult.SENSOR_SENSITIVITY)}, ${(result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L) / 1_000_000} ms)" }
+            override fun onCaptureFailed(s: CameraCaptureSession, r: CaptureRequest, failure: android.hardware.camera2.CaptureFailure) {
+                events += "photo failed, reason ${failure.reason}"; repeat(targets.size) { arrived.countDown() }
+            }
+            override fun onCaptureBufferLost(s: CameraCaptureSession, r: CaptureRequest, target: android.view.Surface, frame: Long) { events += "a buffer was lost" }
+        }, handler)
+        arrived.await(8, TimeUnit.SECONDS)
+        runCatching { session.stopRepeating() }
+        Thread.sleep(150)
+        return "preview images ${previews.get()}, ${events.distinct().joinToString().ifEmpty { STUCK }}"
+    }
+
+    private fun session(readers: List<ImageReader>): CameraCaptureSession? = session(readers.map { OutputConfiguration(it.surface) })
+
+    @JvmName("sessionOf")
+    private fun session(outputs: List<OutputConfiguration>, parameters: CaptureRequest? = null): CameraCaptureSession? {
         val ready = CountDownLatch(1)
         val session = AtomicReference<CameraCaptureSession>()
-        device.createCaptureSession(SessionConfiguration(SessionConfiguration.SESSION_REGULAR, readers.map { OutputConfiguration(it.surface) },
+        device.createCaptureSession(SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs,
             { handler.post(it) }, object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(s: CameraCaptureSession) { session.set(s); ready.countDown() }
                 override fun onConfigureFailed(s: CameraCaptureSession) { ready.countDown() }
-            }))
+            }).apply { parameters?.let(::setSessionParameters) })
         ready.await(5, TimeUnit.SECONDS)
         return session.get()
     }
@@ -258,12 +376,12 @@ internal class CameraTests(private val context: Context, private val cam: Camera
         val bytes = size.width.toLong() * size.height * ImageFormat.getBitsPerPixel(format) / 8
         fun affordable(): Int {
             val m = ActivityManager.MemoryInfo().also { context.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }
-            return ((m.availMem / 2 - m.threshold) / bytes).coerceIn(0, 60).toInt()
+            return fitting(m.availMem, m.threshold, bytes)
         }
         // Asked only for what fits: a HAL that reserves every buffer at once can take the whole phone down (Galaxy, 1.23).
         val hidden = format == ImageFormat.RAW_SENSOR && hiddenRaw != null
         val top = minOf(affordable(), if (hidden) HIDDEN_IMAGES else MAX_IMAGES)
-        if (top < 3) { note("${name(format)} $size: memory allows only $top images, not tested"); return }
+        if (top < 3) { note("${name(format)} $size: memory allows only $top images, not tested (${freeMb()} MB free)"); return }
         var works = 0; var fails = top + 1
         while (fails - works > 1) {
             check()
@@ -318,9 +436,16 @@ internal class CameraTests(private val context: Context, private val cam: Camera
         }
     }
 
-    private fun name(format: Int) = when (format) { ImageFormat.RAW_SENSOR -> "RAW"; ImageFormat.RAW10 -> "RAW10"; else -> "YUV" }
+    private fun name(format: Int) = when (format) { ImageFormat.RAW_SENSOR -> "RAW"; ImageFormat.RAW10 -> "RAW10"; ImageFormat.JPEG -> "JPEG"
+        ImageFormat.RAW12 -> "RAW12"; ImageFormat.RAW_PRIVATE -> "maker's RAW"; else -> "YUV" }
 
-    private companion object {
+    private fun freeMb() = ActivityManager.MemoryInfo().also { context.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }.availMem shr 20
+
+    internal companion object {
+        /** Images of [bytes] that fit in half of the free memory, staying half above the level where Android starts closing apps. */
+        fun fitting(free: Long, low: Long, bytes: Long): Int = (minOf(free / 2, free - low * 3 / 2) / bytes).coerceIn(0, 60).toInt()
+
+        private const val STUCK = "nothing at all from the photo"
         const val MAX_IMAGES = 60
         /** RAW the phone does not list goes past Android's own checks: no deep buffers there. */
         const val HIDDEN_IMAGES = 12

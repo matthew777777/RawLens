@@ -80,6 +80,29 @@ lens profile are saved after every answer. When a run did not finish, opening th
 results, log, Android's exit reasons, native tombstone on Android 12+) and `...-interrupted-lens-profile.zip`. `trying.txt` names the step that
 ran; the next run leaves it out until the app is updated. Update over the old version: uninstalling deletes all of this.
 
+## From a Xiaomi 14 run (1.29)
+
+A mode that gives a picture and then stops is not saved as a lens. `pixels:` also names the black and white level the phone
+reports for those frames; a 10-bit mode still labelled with 14-bit levels gets its own in the lens profile. A camera that the
+phone closed gets its burst test once more. Full sizes that work already are not asked for again under other app names.
+
+## Fewer false finds (1.27)
+
+A mode listed as 60 fps that runs at 30 is not proven by its number alone. A combined camera that repeats another lens is not
+saved as a lens. Hidden cameras that never opened get no burst test. The burst test uses more of a nearly full memory and says how
+much was free. Qualcomm phones other than Xiaomi and vivo also try full size with the mode set on the photo alone.
+
+## A second DCG session type (1.28)
+
+Xiaomi's CamX opcode table lists 0x8031 behind the same HDR/DCG check as the known 0x9203. The main-camera DCG modes are now
+tried in 0x8031 too, after 0x9203, so a Xiaomi whose DCG does not answer on 0x9203 still gets a second chance.
+
+## Opening the camera as another app (1.27)
+
+Some phones give lenses and sizes only to their own camera app or to apps on a list. After the normal search the probe reads those
+lists from the phone (system properties, camera config files; with root all of them), then opens the cameras under up to six such
+names and tries what was refused before. A find carries the name (`callerPackage`), and RawLens uses it for that lens only.
+
 ## Sizes that restart the phone (1.26)
 
 A Galaxy M35 restarted completely at a guessed 8160x6120 RAW, alone (1.23) and beside a preview (1.24). Guessed sizes are no longer
@@ -159,16 +182,213 @@ routes were never tried. The camera is now asked by name. Runs of 1.14 and older
 The ZIP states how each lens takes its picture (`LensRecipe` in RawLens), so Quad zoom and full-size photo lenses work after the
 import. An older RawLens does not show those lenses; the others import as before.
 
-## 14-bit test (1.13, Motorola Signature only)
+## Slow full-size modes (1.62)
 
-A normal run changes nothing on that phone. This button, shown only on that phone, sets one non-persistent debug property as
-root, restarts the camera provider and looks at the main camera. A helper outside the app puts the property back when the
-test ends, when the app is gone or after two minutes. See `ForcedMode.kt`.
+Some full-size modes run at 10 fps at most, such as the 50 MP mode of the Xiaomi 15 ultra-wide. The frame rate now goes into the session
+itself, and the exposure is set by hand, as the two apps that get these photos do. Until 1.60 only the photo named the frame rate: the
+sensor changed to the 50 MP mode, but no picture came.
+
+## RawLens check (1.61)
+
+The button shows up on phones RawLens has ready-made lens settings for. It uses the same settings file as RawLens and asks the camera for
+the same things in the same order: viewfinder, focus, photo session, photo. Every lens takes a photo and a short burst.
+
+A lens passes only when all photos arrive, are filled to the edges, have the expected colour pattern and fit the black and white level
+RawLens would use. The full photos go to `Download/RawLens/…-rawlens-check-photos/`, the centre of each one into the log ZIP, next to
+`rawlens-check.txt`.
+
+What it cannot tell: it does not run RawLens itself, so its recovery steps, merging and developing are not tested. Colours and sharpness
+need a look at the photos.
+
+## 14-bit video test (1.35, Motorola Signature)
+
+"Video test", no root: can the 14-bit DCG modes run as video? First 8000x6000 with mode 4 (4:3, known from photos), then 16:9 at 30 fps
+(mode 5) and at 60 fps (mode 8) in several sessions. Each session starts without a mode number, to see which pair the phone prepared;
+a mode outside that pair crashes the camera service, so it is asked for only once per frame rate, when no session prepared it. Each try
+counts frames for 5 s and then copies every frame to memory for 5 s. Works = right mode, 14-bit codes, 97 % of the rate, at most 1 %
+lost, both times. `video-modes.txt` lists every try, with one DNG each. See `ModeVideo.kt`.
+
+Since 1.64 the first try is also really recorded for 20 s, as RawLens would: RawLens's own lossless encoder (CRAW Live, three threads) and
+one thread writing to storage. Works = nothing lost, every frame in a whole file, and no 5 s slower than 97 % of the rate. The file is
+deleted afterwards. Less than about 6 GB of free storage leaves the recording out. See `ModeRecord.kt`.
+
+## Hidden OPPO cameras and named zoom (1.66)
+
+Cameras that appear only under another app's name are now also tried in their other sensor modes of the normal size (OPPO, OnePlus, realme). When
+the picture is too dark to show an in-sensor zoom, the phone's own mode data decides, and the result says so.
+
+## 50 MP test on vivo (1.34, 1.36)
+
+Own button on phones with vivo's camera permission. The 1.34 run of an X300 Pro: the X300 Ultra way as RawLens takes it (reader usage
+GPU_DATA_BUFFER, normal RAW in the same session, a decision frame before the photo) gives full-size photos on the main (50 MP) and tele
+(50 and 200 MP) in which every pixel is 0; `forceSensorMode` 0, 1, 4, 13 and plain full size on the photo alone crash the camera service,
+and on the ultra-wide everything does. Since 1.36 `VivoShot.kt` tries only that one way, on the main and tele, with other reader usages
+(0x100000 first, which gives 50 MP on the front camera) and once without the ProRaw key, three photos each. A teleconverter entry (same
+sensor) is not tried. Works = buffer full and the same view as the normal photo. The DNGs hold the centre 2048x2048 of a photo and the
+same part of the normal one; `full-size.txt` lists every try.
+
+## 64 MP on the Galaxy S21+: JPEG comes, RAW hangs (1.50)
+
+With Samsung's outputs and `cameraClient` 4 the S21+ gave another app its 9248x6936 JPEG. With a RAW of that size in the session the photo
+never came and the camera hung, which spoiled the later lines of 1.49. 1.50 opens the camera again after a hang, tries the other RAW formats
+and the normal RAW beside the JPEG, and keeps the JPEG in the logs ZIP (`camera2/camera-50-9248x6936.jpg`).
+
+## The Galaxy S21+ 64 MP session opens (1.49)
+
+`samsung.android.control.cameraClient` 4 is the first setting with which that phone accepts a session with RAW 9248x6936, but no photo
+came within 6 seconds. 1.49 builds on it: the key on the preview too, a longer wait, a JPEG taken along. A failed photo
+now tells what did arrive. A dump of Samsung's own camera in its 64 MP mode shows a normal session with five marked outputs: preview
+1440x1080 for the screen and as YUV, JPEG and YUV 9248x6936, YUV 320x240 as thumbnail. The same set is tried, with the RAW added or in
+place of one of them. Samsung itself takes no RAW there. The `session ...` lines take a photo too when the session opens with that key.
+
+## Samsung's output marks (1.48)
+
+The class list of 1.47 showed that Samsung's Android can mark an output as preview or picture (`semCreateOutputConfiguration`). The 64 MP
+tries now come with those marks too. RawLens cannot use such a route yet, so a find is offered as a photo, not as a lens.
+For each camera with sizes only on the maker's list, `camera: session ...` lines tell which part of a full-size photo is refused.
+
+## Refused sessions (1.47)
+
+A session refused once is not asked for again. The comparison left out the preview's kind and the full-size JPEG, so on the Galaxy S21+
+1.45 and 1.46 skipped five of the new ways to 64 MP. Session types 0x8000 to 0x801f are tried there too, and `system/camera-classes.txt`
+lists the members of Android's camera classes, with whatever the maker added to them.
+
+## Photos and a choice of lenses (1.46)
+
+After a run, "Lenses" lists what was found. "Take photos" saves one DNG per ticked lens in `Download/RawLens/probe/<run>-photos/`; file and
+lens carry the same number (`07_23mm_50MP_cam2_8192x6144.dng` = `23mm · 50MP 7`). "Save profile" writes a profile with the ticked lenses only.
+Every photo is checked: when part of it is empty, its name ends in `_NOT-FULL` and its lens is marked PROBLEM and unticked. A photo that fails is tried up to 3 times.
+Since 1.65 it waits up to 3 s for focus, and for the phone's own data about the photo; without that data the brightness levels follow the pixels.
+Big frames that were only partly filled are listed unticked: they can be photographed to see for oneself, but never become lenses.
+The list is gone when the app is closed. Lenses that need vivo's own permission are left to the "50 MP test".
+
+## Samsung's own size list (1.45)
+
+Camera 50 of a Galaxy S21+ lists RAW 9248x6936 only in a vendor tag without a name. The probe now reads such lists, and asks for the
+size in many kinds of session: beside a screen preview, with a full-size JPEG, without Qualcomm's cost check, and in every shooting mode.
+
+## Samsung name (1.44)
+
+`-PsamsungName` builds the same probe as `com.samsung.rawlens.probe`, installed beside the normal one. A Galaxy S21+ (Android 14) hid
+cameras 20, 21, 23, 50 and 52 from the normal probe, while an app called `com.samsung.rawr` had used 52. Android also refused the
+probe's own name change there and the log still said the camera opened under Samsung's name; both are fixed, and a refused change is now named.
+
+## 64 MP sensors (1.43)
+
+9248x6936, 9248x6944 and 9216x6912 are tried where the normal RAW is half as wide and high. A camera that only shows up under another
+app's name (Samsung's own camera app) is now asked for its full size too, not only for a normal photo. Exynos Galaxies still get no guesses.
+
+## Xiaomi 14-bit modes on the sensor itself (1.42)
+
+Xiaomi's 14-bit session types were only tried on the camera id that gave ordinary RAW, on a 15 Ultra 0/2, and refused there. The rawr
+utalpt fork runs one of them on camera 2 opened directly. The probe now tries them there too.
+
+## Video test at 60 fps (1.41)
+
+The Signature's own exposure control went to 30 ms at 60 fps in the 14-bit mode 8, so the test counted 33 fps and blamed the mode. The test
+now sets a shutter time that fits the frame rate. New first try for 16:9 at 30 fps: mode 8 in a 60 fps session, slowed down to 30 fps.
+
+## Sizes listed for the maximum resolution only (1.40)
+
+A size in the phone's maximum-resolution list was left out when the phone also has a sensor mode table: a Sharp SH-51D lists 7936x5952 and
+was never asked for it. It is now tried the standard Android way, on the camera that lists it.
+
+## Galaxies with a 200 MP sensor (1.39)
+
+The 1.38 run of an S24 Ultra called its 200 MP photo a working lens, but half of its columns were 0. Such a frame now fails, and the same
+photo is tried as RAW10. The check of 1.39 looked for empty odd columns and missed the real pattern, 8 empty ones in every 16 (as found by
+the rawr Galaxy fork); 1.40 looks at 16 neighbouring columns, also in RAW10. The 50 MP mode of a 200 MP sensor gets all full-size ways too; before, only
+the largest mode did, so the S24 Ultra's main 50 MP was never tried.
+
+## Exynos Galaxies (1.38)
+
+Guessed RAW sizes are never tried there: 8160x6120 restarted a whole Galaxy M35 and a Galaxy S24, and every other guess was refused. On
+any phone a size that restarted it is left out on all cameras, since several ids can lead to one sensor (S24: 0 and 0/5).
+
+## Cooling breaks (1.37, only when warm since 1.56)
+
+A cool phone gets none. Once the battery reaches 40 °C or Android reports heat level 2 (or the phone hides its temperature), after every
+5 minutes: at least one minute with every camera closed and the screen dark, between two tests (`CoolDown.kt`).
+After 1 minute already when Android reports heat level 3 or the battery reaches 43 °C, and longer, up to 3 minutes, until it is at most 41 °C. The log
+names both. Stop works during a break; leaving the app still ends the run, and Continue goes on from there.
+
+## Continue a stopped run (1.33)
+
+Every answer is written to a journal (`RunJournal.kt`) at once. After Stop, a crash or a phone restart, Run offers Continue or Start over.
+Continue reads the cameras again (short), takes the known answers as they are and tries only the rest; the ZIP also holds the earlier
+run's texts in `before-<time>/`. It needs the same probe version and the same phone software. A finished run leaves nothing to continue.
+
+## Choose cameras (1.33)
+
+"Cameras" lists every camera number with tick boxes, without opening any. A run does not touch an unticked one. A number that ends the
+app while it is read is noted on disk first, so the next list or run leaves it out by itself; ticking it tries it again.
+
+Since 1.54 an unticked public camera is still used as the way in to hidden cameras on the same side (0 for "0/5"), but is not tested.
+On a Galaxy S26 Ultra camera 0 was unticked, and the main and both tele lenses behind it never opened.
+
+## Makers' own full-size keys (1.57)
+
+Added from public projects: Xiaomi session types 0x900E / 0x9007 / 0x9004 with stream use cases 0x80103 / 0x80106 and `isSuperRemosaic`
+([OpenCamSilicon](https://github.com/bitz010/OpenCamSilicon)), Motorola `do_remosaic` with `session_mode` 2
+([xpeng device tree](https://github.com/Davi0293/android_device_motorola_xpeng)), Huawei `professionalMode` and `cameraSaveRawMode`
+([FreeDcam](https://github.com/KillerInk/FreeDcam)). Names and numbers only, no code.
+
+For every other maker the probe goes by name: a key on the phone that sounds like a full-size switch (remosaic, quad CFA, high pixel ...) is
+set to 1 for a full-size photo, at most 12 of them. Keys that only state a fact (supported, sizes, status ...) are left alone. The value 1 is
+a guess, so "no change" does not prove that such a key is useless.
+
+Since 1.58 the same goes for sensor features at the normal size: DCG, LOFIC, HDR, low noise, bit depth, sensor zoom (with 2x zoom) and mode
+numbers, at most 16 tries per camera. Only the picture proves them (deeper codes, a zoomed view, another mode number), never the key alone.
+
+Since 1.59 a Xiaomi full-size photo is also asked for the way two other apps get it from a Xiaomi 15 ultra-wide. 1.59 copied them wrongly; 1.60
+follows their public sources: the full-size RAW as a running stream with a small preview and a full-size JPEG output next to it, 15 fps
+(Unspektrawesome), and a photo after the normal RAW at 10 fps (rawr). These two, and one plain photo, are sent without Xiaomi's own app name,
+which every other Xiaomi try carries. RawLens cannot take the running-stream way yet, so it is reported but not saved as a lens. Lenses that list no RAW are asked for their sensor's own size (not on Samsung), and
+Huawei phones without a professionalMode key still get their cameraSaveRawMode tried.
+
+## Full size on MediaTek phones (1.55)
+
+A full-size request alone can come back with the normal picture in a corner, because the sensor kept its mode. 1.55 asks for the size and
+the mode together: "full cell", remosaic, mode numbers 1-15, and MediaTek scenarios 1-5 on both the session and the photo.
+
+## 14-bit test on the Xiaomi 14 (1.30)
+
+Same button, no root: its main camera takes `current_mode` 5, 20 (4096x3072), 14 and 27 (4096x2304) by plain request. Each gives a
+DNG and a dark frame next to the normal mode, plus Qualcomm's `capability` number, to see which modes are DCG and really cleaner.
+
+## 14-bit test (1.13, 1.29, Motorola Signature)
+
+Part 3 (1.32), last because it may crash the camera service: without root, a 36 MP picture (mode 9) and 8000x6000 with `current_mode` 0,
+both beside a 1080p video stream. That 8000x6000 session already runs the sensor's 8000-wide mode 9, so mode 0 may be allowed there.
+
+Part 1 needs no root. An ordinary 4000x3000 session is prepared for the 10-bit modes 1 and 2, so asking it for mode 3 or 4
+crashes the camera service. An 8000x6000 session is prepared for the 14-bit modes 3 and 4: the test asks for mode 4 (DCG) there.
+
+Part 2 sets one non-persistent debug property as root, restarts the camera provider and looks at modes 4, 3, 5 and 0. A helper
+outside the app puts the property back when the test ends, when the app is gone or after four minutes. See `ForcedMode.kt`.
+
+Every mode gives a picture (DNG, except mode 3) and a dark frame at the same ISO: the shortest exposure stands in for a
+covered lens. `forced-modes.txt` lists per colour: min, 0.1 %, <middle>, 99.9 %, max. See `ModeShot.kt`.
 
 ## What the pixels look like (1.12)
 
 `probe-results.txt` has a `pixels:` line for every try, also for fake sizes: code range, colour blocks, and whether a big
 buffer is full or holds a small frame. Shots beside a video stream wait for the exposure first.
+
+## Xiaomi: 50 MP beside the normal RAW, and raw pixels (1.68)
+
+Two more ways to a full-size photo on Xiaomi phones. Session type 0x80F3 (33011) runs the normal RAW and the full-size photo together, so
+focus keeps working; the number comes from the public Rawr X14U fork (apos-fandango, GPL-3.0), which credits the Unspektrawesome app. The
+second way asks for the full-size sensor modes other than 0 inside that session and inside 0x9007, with the remosaic off. In the 14 Ultra's
+sensor files those modes exist on the main camera (47, 52, 53), the 3.2x (8, 10) and the 5x (12, 14), but not on the ultra-wide. The 3.2x has
+no in-sensor zoom mode; the main camera (6, 8) and the 5x (3, 16) have one.
+
+## Quad photos saved as Bayer (1.72)
+
+Some sensor modes, such as the 2x zoom of the Motorola Signature, give 2x2 pixels of one colour next to each other. Photo programs do not
+know that layout and showed wrong colours. The probe now swaps neighbouring pixels so the DNG is ordinary Bayer. No value is changed, but
+fine edges can look a little jagged; RawLens uses a better conversion. The DNG's description says "colour blocks rearranged to Bayer", and
+`PlainDng.bayerFrom` tells where each pixel came from.
 
 ## Xiaomi 14 Ultra sensor files (1.11)
 

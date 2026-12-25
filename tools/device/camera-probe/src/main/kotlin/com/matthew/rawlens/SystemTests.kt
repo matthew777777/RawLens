@@ -25,6 +25,7 @@ internal object SystemTests {
         "camera-service" to { service(context, cameras) },
         "extensions" to { limited(EXTENSIONS_S) { extensions(context, cameras) } },
         "camera1" to ::camera1,
+        "camera-classes" to ::cameraClasses,
     )
 
     private fun hardware(context: Context) = buildString {
@@ -40,6 +41,24 @@ internal object SystemTests {
         }
         context.packageManager.systemAvailableFeatures.map { f -> f.name?.let { if (f.version != 0) "$it ${f.version}" else it } ?: "gles ${f.glEsVersion}" }
             .sorted().forEach { appendLine("feature $it") }
+    }
+
+    /** Makers add their own switches to Android's camera classes (Samsung's "sem..." members). Names, types and constants only; nothing is called. */
+    private fun cameraClasses() = buildString {
+        appendLine("hidden members readable: ${PackageSpoof.unlock()}")
+        val base = "android.hardware.camera2."
+        for (name in listOf("params.OutputConfiguration", "params.SessionConfiguration", "CameraDevice", "impl.CameraDeviceImpl", "CameraManager",
+            "CameraCaptureSession", "CaptureRequest", "CaptureRequest\$Builder", "CameraCharacteristics", "params.StreamConfigurationMap", "ICameraDeviceUser")) {
+            appendLine("\n== $name")
+            val c = runCatching { Class.forName(base + name) }.getOrElse { appendLine("$it"); null } ?: continue
+            runCatching { c.declaredFields.sortedBy { it.name } }.getOrDefault(emptyList()).forEach { f ->
+                val value = if (java.lang.reflect.Modifier.isStatic(f.modifiers) && (f.type.isPrimitive || f.type == String::class.java))
+                    runCatching { f.isAccessible = true; " = ${f.get(null)}" }.getOrDefault("") else ""
+                appendLine("${f.type.simpleName} ${f.name}$value")
+            }
+            runCatching { c.declaredMethods.sortedBy { it.name } }.getOrDefault(emptyList()).forEach { m ->
+                appendLine("${m.returnType.simpleName} ${m.name}(${m.parameterTypes.joinToString { it.simpleName }})") }
+        }
     }
 
     private fun gpu(): String {
