@@ -5,15 +5,16 @@
 // The difference companion - reference is split into a soft part (blur over 6x6 quads) and the fine rest (hp_fine).
 // Each part has a power that noise alone predicts; a part joins the sum only while its power stays near that.
 // hp_output -DFUSE divides by the weight that really joined, so a rejected frame costs no extra noise.
-// The soft part has no detail finer than two quads, so it lives on a grid of half the size: 9 fetches per quad and
-// no shared memory, which phones keep in ordinary memory behind the L1 cache.
+// The soft part has no detail finer than two quads, so it lives on a grid of half the size, and is
+// made from the 2x2 means hp_join leaves on the way.
 // -DREF: the reference's level for the noise model, blurred the same way.
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 1, rgba16f) writeonly uniform highp image2D blurred;
 #ifdef REF
 layout(set = 0, binding = 0) uniform highp usampler2D src;
 #else
-layout(set = 0, binding = 0) uniform highp sampler2D src;       // aligned companion - reference (hp_warp -DCHANGE)
+layout(set = 0, binding = 0) uniform highp sampler2D src;       // means of 2x2 quads of the aligned companion - reference (hp_join -DCHANGE)
+layout(set = 0, binding = 5) uniform highp sampler2D power;     // ... and their mean power
 layout(set = 0, binding = 2) uniform highp sampler2D level;     // hp_soft -DREF
 layout(set = 0, binding = 3, rgba16f) uniform highp image2D sum;
 layout(set = 0, binding = 4, rgba16f) uniform highp image2D weights;  // joined soft, joined fine, this frame's fine
@@ -29,7 +30,7 @@ layout(push_constant) uniform P {
 
 // Power over noise where a part starts to fade out / is gone (soft, fine). PARITY.md has the sweep.
 const vec2 FULL = vec2(2.0, 1.3), GONE = vec2(4.0, 3.0);
-const float W[6] = float[6](0.125, 0.125, 0.25, 0.25, 0.125, 0.125);  // 1 2 1 over pairs of quads
+const float W[3] = float[3](0.25, 0.5, 0.25);  // over pairs of quads
 const float K = 0.03515625;  // power that white noise keeps after the blur
 
 void main() {
@@ -37,28 +38,25 @@ void main() {
     if (any(greaterThanEqual(2 * h, p.cells))) return;
     vec4 m = vec4(0.0);
     float e = 0.0, n = 0.0;
-#ifndef REF  // every frame passes here: worth its own unrolled path
-    bool inside = all(greaterThan(h, ivec2(0))) && all(lessThan(2 * h + 3, p.cells));
-    if (inside) {
-        n = 1.0;
-        [[unroll]] for (int y = 0; y < 6; ++y)
-            [[unroll]] for (int x = 0; x < 6; ++x) {
-                vec4 v = vec4(texelFetch(src, 2 * h - 2 + ivec2(x, y), 0));
-                m += (W[x] * W[y]) * v;
-                e += (W[x] * W[y]) * dot(v, v);
-            }
-    } else
-#endif
-    {
-        for (int i = 0; i < 36; ++i) {
-            ivec2 d = ivec2(i % 6, i / 6), q = 2 * h - 2 + d;
-            if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, p.cells))) continue;
-            float w = W[d.x] * W[d.y];
-            vec4 v = vec4(texelFetch(src, q, 0));
-            m += w * v;
-            e += w * dot(v, v);
-            n += w;
+    // Pairs of quads carry the same weight, so 3x3 blocks of 2x2 quads give the same sums as 6x6 quads.
+    [[unroll]] for (int i = 0; i < 9; ++i) {
+        ivec2 b = h - 1 + ivec2(i % 3, i / 3);
+        if (any(lessThan(b, ivec2(0))) || any(greaterThanEqual(2 * b, p.cells))) continue;
+        // Blocks half outside the frame count for what is inside.
+        vec2 part = vec2(min(p.cells - 2 * b, ivec2(2))) * 0.5;
+        float w = W[i % 3] * W[i / 3] * part.x * part.y;
+#ifdef REF
+        vec4 t = vec4(0.0);
+        [[unroll]] for (int k = 0; k < 4; ++k) {
+            ivec2 q = 2 * b + ivec2(k & 1, k >> 1);
+            if (all(lessThan(q, p.cells))) t += vec4(texelFetch(src, q, 0));
         }
+        m += w * t / (4.0 * part.x * part.y);
+#else
+        m += w * texelFetch(src, b, 0);
+        e += w * texelFetch(power, b, 0).x;
+#endif
+        n += w;
     }
     m /= n;
 #ifdef REF

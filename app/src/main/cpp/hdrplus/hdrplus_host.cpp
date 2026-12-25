@@ -21,18 +21,18 @@ constexpr VkDescriptorType kBuf = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
 constexpr VkDescriptorType kTex = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 
 const BindingInfo kLoad[] = {{0, kBuf}, {1, kImg}};
-const BindingInfo kWarpRaw[] = {{0, kBuf}, {1, kImg}, {2, kBuf}};
-const BindingInfo kWarpChangeRaw[] = {{0, kBuf}, {1, kImg}, {2, kBuf}, {3, kTex}};
-const BindingInfo kWarpChange[] = {{0, kTex}, {1, kImg}, {2, kBuf}, {3, kTex}};
+const BindingInfo kJoin[] = {{0, kTex}, {1, kImg}, {2, kBuf}, {3, kTex}, {4, kBuf}, {5, kBuf}};
+const BindingInfo kJoinRaw[] = {{0, kBuf}, {1, kImg}, {2, kBuf}, {3, kTex}, {4, kBuf}, {5, kBuf}};
+const BindingInfo kJoinChange[] = {{0, kTex}, {1, kImg}, {2, kBuf}, {3, kTex}, {4, kImg}, {5, kImg}};
+const BindingInfo kJoinChangeRaw[] = {{0, kBuf}, {1, kImg}, {2, kBuf}, {3, kTex}, {4, kImg}, {5, kImg}};
 const BindingInfo kLevel[] = {{0, kTex}, {1, kImg}};
 const BindingInfo kAlign[] = {{0, kTex}, {1, kTex}, {2, kBuf}, {3, kBuf}};
 const BindingInfo kWarp[] = {{0, kTex}, {1, kImg}, {2, kBuf}};
 const BindingInfo kWarpDiff[] = {{0, kTex}, {1, kImg}, {2, kBuf}, {3, kTex}, {4, kBuf}};
 const BindingInfo kMismatch[] = {{0, kBuf}, {1, kBuf}, {2, kBuf}};
 const BindingInfo kRms[] = {{0, kTex}, {1, kBuf}, {2, kBuf}};
-const BindingInfo kBlocks[] = {{0, kTex}, {1, kTex}, {2, kBuf}, {3, kBuf}};
-const BindingInfo kInverse[] = {{0, kImg}, {1, kTex}, {2, kBuf}, {3, kBuf}};
-const BindingInfo kOutputDelta[] = {{0, kTex}, {1, kBuf}, {2, kTex}, {3, kTex}, {4, kTex}, {5, kTex}};
+const BindingInfo kInverse[] = {{0, kImg}, {1, kTex}, {2, kBuf}, {3, kBuf}, {4, kTex}};
+const BindingInfo kOutputDelta[] = {{0, kTex}, {1, kBuf}, {2, kTex}};
 const BindingInfo kMoved[] = {{0, kBuf}, {1, kBuf}, {2, kBuf}, {3, kBuf}, {4, kBuf}};
 const BindingInfo kMean[] = {{0, kBuf}, {1, kBuf}};
 const BindingInfo kRef[] = {{0, kTex}, {1, kImg}, {2, kBuf}, {3, kBuf}};
@@ -45,7 +45,7 @@ const BindingInfo kBlurRef[] = {{0, kTex}, {1, kImg}, {2, kBuf}};
 const BindingInfo kBlurWeight[] = {{0, kTex}, {1, kTex}, {2, kImg}, {3, kBuf}, {4, kBuf}};
 const BindingInfo kAccum[] = {{0, kTex}, {1, kTex}, {2, kTex}, {3, kImg}};
 const BindingInfo kOutput[] = {{0, kImg}, {1, kBuf}};
-const BindingInfo kSoft[] = {{0, kTex}, {1, kImg}, {2, kTex}, {3, kImg}, {4, kImg}};
+const BindingInfo kSoft[] = {{0, kTex}, {1, kImg}, {2, kTex}, {3, kImg}, {4, kImg}, {5, kTex}};
 const BindingInfo kFine[] = {{0, kTex}, {1, kTex, true}, {2, kTex, true}, {3, kImg}};
 const BindingInfo kOutputFuse[] = {{0, kTex}, {1, kBuf}, {2, kTex, true}, {3, kTex}, {4, kTex, true}};
 
@@ -56,15 +56,15 @@ const char* kAssetNames[kShaderCount] = {
     "hp_load",     "hp_hot",   "hp_level0", "hp_down",     "hp_align",       "hp_align_ev",
     "hp_warp",     "hp_warp_diff", "hp_mismatch", "hp_mean", "hp_ref",       "hp_merge",
     "hp_merge_ev", "hp_finish", "hp_blur_ref", "hp_blur_weight", "hp_accum", "hp_output",
-    "hp_rms", "hp_blocks", "hp_moved", "hp_wiener", "hp_inverse", "hp_output_delta", "hp_soft", "hp_soft_ref", "hp_fine", "hp_output_fuse",
-    "hp_align_quick", "hp_align_finest", "hp_level0_raw", "hp_warp_raw", "hp_warp_change", "hp_warp_change_raw"};
+    "hp_rms", "hp_moved", "hp_wiener", "hp_inverse", "hp_output_delta", "hp_soft", "hp_soft_ref", "hp_fine", "hp_output_fuse",
+    "hp_align_quick", "hp_align_finest", "hp_level0_raw", "hp_join", "hp_join_raw", "hp_join_change", "hp_join_change_raw"};
 
 const ProgramLayout kLayouts[kShaderCount] = {
     LAYOUT(Load),  LAYOUT(Load),     LAYOUT(Level),    LAYOUT(Level),      LAYOUT(Align), LAYOUT(Align),
     LAYOUT(Warp),  LAYOUT(WarpDiff), LAYOUT(Mismatch), LAYOUT(Mean),       LAYOUT(Ref),   LAYOUT(Merge),
     LAYOUT(Merge), LAYOUT(Finish),   LAYOUT(BlurRef),  LAYOUT(BlurWeight), LAYOUT(Accum), LAYOUT(Output),
-    LAYOUT(Rms), LAYOUT(Blocks), LAYOUT(Moved), LAYOUT(Wiener), LAYOUT(Inverse), LAYOUT(OutputDelta), LAYOUT(Soft), LAYOUT(Level), LAYOUT(Fine), LAYOUT(OutputFuse),
-    LAYOUT(Align), LAYOUT(Align), LAYOUT(Load), LAYOUT(WarpRaw), LAYOUT(WarpChange), LAYOUT(WarpChangeRaw)};
+    LAYOUT(Rms), LAYOUT(Moved), LAYOUT(Wiener), LAYOUT(Inverse), LAYOUT(OutputDelta), LAYOUT(Soft), LAYOUT(Level), LAYOUT(Fine), LAYOUT(OutputFuse),
+    LAYOUT(Align), LAYOUT(Align), LAYOUT(Load), LAYOUT(Join), LAYOUT(JoinRaw), LAYOUT(JoinChange), LAYOUT(JoinChangeRaw)};
 
 bool find_memory_type(VkPhysicalDevice physical, std::uint32_t bits, VkMemoryPropertyFlags want,
                       std::uint32_t* index) {
@@ -95,7 +95,13 @@ void arena_note_free(VkDeviceSize bytes) noexcept { gArenaLive.fetch_sub(bytes);
 void arena_reset_peak() noexcept { gArenaPeak.store(gArenaLive.load()); }
 VkDeviceSize arena_peak_bytes() noexcept { return gArenaPeak.load(); }
 
-const char* shader_asset_name(Shader s, bool halfLevels, bool subgroups) {
+const char* shader_asset_name(Shader s, bool halfLevels, bool subgroups, bool fullPrecision) {
+    if (fullPrecision) {
+        if (s == Shader::Wiener) return subgroups ? "hp_wiener_s_f" : "hp_wiener_f";
+        if (s == Shader::Inverse) return "hp_inverse_f";
+        if (s == Shader::AlignQuick) return "hp_align_quick_f";
+        if (s == Shader::AlignFinest) return "hp_align_finest_f";
+    }
     if (subgroups && s == Shader::Wiener) return "hp_wiener_s";
     if (halfLevels && s == Shader::Level0) return "hp_level0_h";
     if (halfLevels && s == Shader::Down) return "hp_down_h";
@@ -105,14 +111,14 @@ const char* shader_asset_name(Shader s, bool halfLevels, bool subgroups) {
 
 const ProgramLayout& shader_layout(Shader s) { return kLayouts[static_cast<std::uint32_t>(s)]; }
 
-GpuImage* RunArena::image(VkFormat format, std::uint32_t w, std::uint32_t h, std::string& err) {
+GpuImage* RunArena::image(VkFormat format, std::uint32_t w, std::uint32_t h, std::string& err, std::uint32_t layers) {
     VkImageCreateInfo ci{};
     ci.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     ci.imageType = VK_IMAGE_TYPE_2D;
     ci.format = format;
     ci.extent = {w, h, 1};
     ci.mipLevels = 1;
-    ci.arrayLayers = 1;
+    ci.arrayLayers = std::max(layers, 1u);
     ci.samples = VK_SAMPLE_COUNT_1_BIT;
     ci.tiling = VK_IMAGE_TILING_OPTIMAL;
     ci.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -148,9 +154,9 @@ GpuImage* RunArena::image(VkFormat format, std::uint32_t w, std::uint32_t h, std
     VkImageViewCreateInfo vi{};
     vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     vi.image = img.image;
-    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.viewType = layers ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
     vi.format = format;
-    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, VK_REMAINING_ARRAY_LAYERS};
     if (vkCreateImageView(device_, &vi, nullptr, &img.view) != VK_SUCCESS) {
         err = "hdrplus: vkCreateImageView failed";
         vkFreeMemory(device_, img.memory, nullptr);
@@ -255,7 +261,7 @@ void RunArena::transition_all_to_general(VkCommandBuffer cmd) {
         b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         b.image = img.image;
-        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, VK_REMAINING_ARRAY_LAYERS};
         barriers.push_back(b);
     }
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
@@ -525,6 +531,8 @@ HdrPlusContext* hdrplus_create(char* errmsg, size_t errmsg_len) {
     if (props.apiVersion >= VK_API_VERSION_1_1) vkGetPhysicalDeviceProperties2(chosen, &more);
     ctx->subgroups = (sub.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0u &&
                      (sub.supportedOperations & VK_SUBGROUP_FEATURE_ARITHMETIC_BIT) != 0u && sub.subgroupSize >= 16u;
+    // Qualcomm drivers of the 600 and 700 series got 16-bit arithmetic wrong in another merge (MFSRv2), so not there.
+    ctx->full_precision = props.vendorID == 0x5143u;
     want.shaderStorageImageExtendedFormats = have.shaderStorageImageExtendedFormats;
     dci.pEnabledFeatures = &want;
     ctx->storage_range = props.limits.maxStorageBufferRange;
@@ -586,7 +594,7 @@ int hdrplus_load_shaders(HdrPlusContext* ctx, void* assetMgr, char* errmsg, size
         }
     }
     for (std::uint32_t i = 0; i < rawlens::hdrplus::kShaderCount; ++i) {
-        const char* name = rawlens::hdrplus::shader_asset_name(static_cast<rawlens::hdrplus::Shader>(i), ctx->half_levels, ctx->subgroups);
+        const char* name = rawlens::hdrplus::shader_asset_name(static_cast<rawlens::hdrplus::Shader>(i), ctx->half_levels, ctx->subgroups, ctx->full_precision);
         std::string path = std::string("spirv/hdrplus/") + name + ".spv";
 #ifdef HDRPLUS_ASSET_MANAGER
         AAsset* asset = AAssetManager_open(mgr, path.c_str(), AASSET_MODE_BUFFER);

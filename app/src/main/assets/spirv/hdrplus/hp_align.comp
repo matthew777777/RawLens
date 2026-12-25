@@ -20,8 +20,13 @@
 #define LANES 80  // 16
 #endif
 layout(local_size_x = LANES) in;
-layout(set = 0, binding = 0) uniform highp sampler2D refLevel;
-layout(set = 0, binding = 1) uniform highp sampler2D compLevel;
+#ifdef QUICK  // the levels are halves, so their differences may be, too
+#define LEVEL mediump
+#else
+#define LEVEL highp
+#endif
+layout(set = 0, binding = 0) uniform LEVEL sampler2D refLevel;
+layout(set = 0, binding = 1) uniform LEVEL sampler2D compLevel;
 layout(std430, set = 0, binding = 2) readonly buffer Prev { ivec2 v[]; } prev;
 layout(std430, set = 0, binding = 3) writeonly buffer Cur { ivec2 v[]; } cur;
 layout(push_constant) uniform P {
@@ -34,7 +39,11 @@ layout(push_constant) uniform P {
     int ssd;        // L2 cost (every level but the finest)
 } p;
 
+#ifdef QUICK
+const float OUTSIDE = -32768.0;
+#else
 const float OUTSIDE = -131008.0;  // upstream: 2 * the lowest half
+#endif
 const float INF = 1e30;           // upstream: half overflow, any sample outside loses
 shared vec4 sPart[LANES];
 #ifndef FINEST
@@ -44,16 +53,29 @@ shared vec2 sBest[5];             // best cost of a vertical displacement, its h
 #endif
 shared ivec2 sBase;
 #ifdef BRACKET
+#define RATIO(c) ratio.c
+#else
+#define RATIO(c) 1.0
+#endif
+#ifdef BRACKET
 shared float sRowV[400];
 shared float sRatio[25];
 shared vec3 sCandRatio;
 #endif
 
-vec4 block(highp sampler2D t, ivec2 c, vec2 inv) { return textureGather(t, (vec2(c) + 1.0) * inv, 0).wzxy; }
+LEVEL vec4 block(LEVEL sampler2D t, ivec2 c, vec2 inv) { return textureGather(t, (vec2(c) + 1.0) * inv, 0).wzxy; }
+#ifdef QUICK  // one build per kind of cost: the finest level takes absolute, the others squared differences
+#ifdef FINEST
+float cost(LEVEL vec4 d) { highp vec4 v = abs(d); return v.x + v.y + v.z + v.w; }
+#else
+float cost(LEVEL vec4 d) { highp vec4 v = d; return dot(v, v); }
+#endif
+#else
 float cost(vec4 d) { return p.ssd != 0 ? dot(d, d) : dot(abs(d), vec4(1.0)); }
+#endif
 // Block with upstream's penalty for samples outside the level.
-vec4 guarded(ivec2 c, vec2 inv, bool inside, float outside) {
-    vec4 v = block(compLevel, c, inv);
+LEVEL vec4 guarded(ivec2 c, vec2 inv, bool inside, float outside) {
+    LEVEL vec4 v = block(compLevel, c, inv);
     if (inside) return v;
     bvec2 x = bvec2(c.x >= 0 && c.x < p.size.x, c.x + 1 >= 0 && c.x + 1 < p.size.x);
     bvec2 y = bvec2(c.y >= 0 && c.y < p.size.y, c.y + 1 >= 0 && c.y + 1 < p.size.y);
@@ -122,10 +144,10 @@ void main() {
         vec3 part = vec3(0.0);
         for (int i = lane; i < half_ * rows; i += LANES) {
             ivec2 b = 2 * ivec2(i % half_, i / half_ * skip);
-            vec4 r = block(refLevel, t0 + b, inv);
-            part.x += cost(r - ratio.x * block(compLevel, o0 + b, inv));
-            part.y += cost(r - ratio.y * block(compLevel, o1 + b, inv));
-            part.z += cost(r - ratio.z * block(compLevel, o2 + b, inv));
+            LEVEL vec4 r = block(refLevel, t0 + b, inv);
+            part.x += cost(r - RATIO(x) * block(compLevel, o0 + b, inv));
+            part.y += cost(r - RATIO(y) * block(compLevel, o1 + b, inv));
+            part.z += cost(r - RATIO(z) * block(compLevel, o2 + b, inv));
         }
         sPart[lane] = vec4(part, 0.0);
         barrier();
@@ -146,9 +168,9 @@ void main() {
         bool inside = all(greaterThanEqual(w0, ivec2(0))) && all(lessThanEqual(w0 + p.tile + 2, p.size));
         vec3 near = vec3(0.0);
         ivec2 c = w0 + ivec2(0, 2 * row * skip + oy);
-        vec4 left = guarded(c, inv, inside, OUTSIDE);
+        LEVEL vec4 left = guarded(c, inv, inside, OUTSIDE);
         for (int x = 0; x < p.tile; x += 2) {
-            vec4 right = guarded(c + ivec2(x + 2, 0), inv, inside, OUTSIDE), r = block(refLevel, t0 + ivec2(x, 2 * row * skip), inv);
+            LEVEL vec4 right = guarded(c + ivec2(x + 2, 0), inv, inside, OUTSIDE), r = block(refLevel, t0 + ivec2(x, 2 * row * skip), inv);
             near += vec3(cost(r - left), cost(r - vec4(left.y, right.x, left.w, right.z)), cost(r - right));
             left = right;
         }
@@ -219,15 +241,15 @@ void main() {
     if (oy < 5) {
         float acc[5] = float[5](0.0, 0.0, 0.0, 0.0, 0.0);
         ivec2 c = w0 + ivec2(0, 2 * row * skip + oy);
-        vec4 a = SAMPLE(c), b = SAMPLE(c + ivec2(2, 0));
+        LEVEL vec4 a = SAMPLE(c), b = SAMPLE(c + ivec2(2, 0));
 #ifdef BRACKET
         float k0 = K(0), k1 = K(1), k2 = K(2), k3 = K(3), k4 = K(4);
 #else
         const float k0 = 1.0, k1 = 1.0, k2 = 1.0, k3 = 1.0, k4 = 1.0;
 #endif
         for (int x = 0; x < p.tile; x += 2) {
-            vec4 d = SAMPLE(c + ivec2(x + 4, 0));
-            vec4 r = REF(block(refLevel, t0 + ivec2(x, 2 * row * skip), inv));
+            LEVEL vec4 d = SAMPLE(c + ivec2(x + 4, 0));
+            LEVEL vec4 r = REF(block(refLevel, t0 + ivec2(x, 2 * row * skip), inv));
             acc[0] += cost(r - k0 * a);
             acc[1] += cost(r - k1 * vec4(a.y, b.x, a.w, b.z));
             acc[2] += cost(r - k2 * b);

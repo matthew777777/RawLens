@@ -2,100 +2,127 @@
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_control_flow_attributes : enable
 // SPDX-License-Identifier: GPL-3.0-or-later
-// HQ by measured noise, end of a pass, in place: spectrum of the changes (hp_wiener) -> what the pass changes in each
-// quad. The reference's spectrum is added for Burst Photo's deconvolute_frequency_domain and
-// reduce_artifacts_tile_border, and the windowed reference taken off again. hp_output -DDELTA sums the four passes.
-layout(local_size_x = 8, local_size_y = 8) in;
-layout(set = 0, binding = 0, rgba16f) uniform highp image2D delta;
+// HQ by measured noise, end of the four passes, in place: spectrum of the changes (hp_wiener) -> what a pass changes in
+// each quad. The reference's spectrum takes part in Burst Photo's deconvolute_frequency_domain. hp_output -DDELTA does
+// reduce_artifacts_tile_border and sums the four passes.
+// 16 lanes take two passes of a tile, eight each. Shared memory is kept to 1 KB: Mali has it in the L1 cache, with many
+// workgroups at once. Halves hold what differs from the tile's mean; the mean's own spectrum is known (the window is a
+// raised cosine) and is added where a bin's power counts.
+layout(local_size_x = 16) in;
+layout(set = 0, binding = 0, rgba16f) writeonly uniform highp image2DArray delta;  // a layer per pass
+layout(set = 0, binding = 4) uniform highp sampler2DArray change;                  // the same image
 layout(set = 0, binding = 1) uniform highp usampler2D ref;
 layout(std430, set = 0, binding = 2) readonly buffer Total { float v[]; } total;
 layout(std430, set = 0, binding = 3) readonly buffer Rms { vec4 v[]; } rms;
 layout(push_constant) uniform P {
-    vec4 black;     // integer black levels like upstream
     ivec2 tiles;
-    ivec2 offset;
+    ivec2 offset;   // frame cell of cell 0 in the pass shifted both ways
     ivec2 cells;
     float scale;
     float slope, offsetNoise;  // variance of a raw sample over the frame count
     float level;               // mean black
 } p;
 const float SHRINK = 0.15;
+const float STORED = 1.0 / 32.0;  // of a 16-bit code, see hp_wiener
+#define CHANNELS mediump vec2
 #include "hp_fft8.glsl"
 const float CW[8] = float[8](0.00, 0.02, 0.04, 0.08, 0.04, 0.08, 0.04, 0.02);
-shared vec4 sV[64];
+// Transform of the window: only the mean and the first frequency.
+vec2 windowBin(int k) { return k == 0 ? vec2(4.0, 0.0) : k == 1 ? vec2(-1.8477591, -0.76536686) : k == 7 ? vec2(-1.8477591, 0.76536686) : vec2(0.0); }
+shared uvec2 sV[128];  // [pass of the two][n * 8 + m]: re.xy, im.xy as halves
 
-vec4 reference(ivec2 q) {
-    ivec2 c = q + p.offset;
-    return any(lessThan(c, ivec2(0))) || any(greaterThanEqual(c, p.cells)) ? vec4(0.0) : vec4(texelFetch(ref, c, 0)) / p.scale;
+uvec2 pack(mediump vec2 re, mediump vec2 im) { return uvec2(packHalf2x16(re), packHalf2x16(im)); }
+vec4 unpack(uvec2 v) { return vec4(unpackHalf2x16(v.x), unpackHalf2x16(v.y)); }
+
+vec4 reference(ivec2 q, int pass) {  // 16-bit codes
+    ivec2 c = q + p.offset + ivec2((pass & 1) == 0 ? 4 : 0, pass >= 2 ? 4 : 0);
+    return (c.x < 0 || c.y < 0 || c.x >= p.cells.x || c.y >= p.cells.y ? 0.0 : 1.0) * vec4(texelFetch(ref, clamp(c, ivec2(0), p.cells - 1), 0));
 }
-void columns(int lane, bool inverse) {
-    vec2 r[8], i[8];
-    [[unroll]] for (int n = 0; n < 8; ++n) {
-        vec4 a = sV[n * 8 + lane];
-        r[n] = a.xy;
-        i[n] = a.zw;
+vec4 levelSpectrum(vec4 mean4, ivec2 k) {  // of the tile's mean, as channels 0,1 + i * channels 2,3
+    vec2 a = windowBin(k.x), b = windowBin(k.y), w = STORED * vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
+    return vec4(w.x * mean4.xy - w.y * mean4.zw, w.x * mean4.zw + w.y * mean4.xy);
+}
+// What the end of a pass does to bin k: z, y = its value and its mirror's, zero = size of the mean's bin.
+float factor(vec4 z, vec4 y, ivec2 k, float mm, float zero, vec4 noise) {
+    if (k == ivec2(0)) return 1.0;
+    // Power of the four channels' H from Z(k) and Z(-k).
+    vec4 re = 0.5 * vec4(z.xy + y.xy, z.zw + y.zw), im = 0.5 * vec4(z.zw - y.zw, y.xy - z.xy);
+    vec4 power = re * re + im * im;
+    float boost = 1.0;
+    if (mm < 0.3) {
+        float t = clamp(1.0 - 10.0 * (mm - 0.2), 0.0, 1.0) * clamp(1.25 - 25.0 * dot(sqrt(power), vec4(1.0)) / zero, 0.0, 1.0);
+        boost = (1.0 + t * CW[k.x]) * (1.0 + t * CW[k.y]);
     }
-    fft8(r, i);
-    [[unroll]] for (int n = 0; n < 8; ++n) sV[n * 8 + lane] = inverse ? vec4(i[n], r[n]) : vec4(r[n], i[n]);
+    // Bins at the level of the noise that is left carry little.
+    return boost * (1.0 - SHRINK * dot(noise, vec4(1.0)) / (dot(power + noise, vec4(1.0)) + 1e-12));
+}
+
+// The 34 bins that are not a mirror of another: columns 1..3, then rows 0..4 of columns 0 and 4. x < 0: none left.
+ivec2 binOf(int j) {
+    if (j < 24) return ivec2(1 + (j >> 3), j & 7);
+    if (j < 29) return ivec2(0, j - 24);
+    return j < 34 ? ivec2(4, j - 29) : ivec2(-1);
 }
 
 void main() {
-    ivec2 t = ivec2(gl_WorkGroupID.xy), l = ivec2(gl_LocalInvocationID.xy);
-    int lane = int(gl_LocalInvocationIndex);
-    ivec2 q = t * 8 + l;
-    if (lane < 8) {
-        vec2 r[8], i[8];
-        [[unroll]] for (int x = 0; x < 8; ++x) {
-            vec4 a = (WINDOW[lane] * WINDOW[x]) * reference(t * 8 + ivec2(x, lane));
-            r[x] = a.xy;
-            i[x] = a.zw;
+    int line = int(gl_LocalInvocationIndex) & 7, upper = int(gl_LocalInvocationIndex) >> 3, base = upper * 64;
+    int pass = int(gl_WorkGroupID.x & 1u) * 2 + upper;
+    ivec2 t = ivec2(gl_WorkGroupID.x >> 1, gl_WorkGroupID.y);
+    int at = (pass * p.tiles.y + t.y) * p.tiles.x + t.x;
+    vec4 rms4 = rms.v[at], mean4 = 4.0 * p.scale * rms4;
+    float code = STORED * p.scale;  // stored value of a raw code
+    mediump vec2 r[8], i[8];
+    [[unroll]] for (int x = 0; x < 8; ++x) {
+        mediump vec4 u = (STORED * WINDOW[line] * WINDOW[x]) * (reference(t * 8 + ivec2(x, line), pass) - mean4);
+        r[x] = u.xy;
+        i[x] = u.zw;
+    }
+    fft8(r, i);
+    [[unroll]] for (int m = 0; m < 8; ++m) sV[base + line * 8 + m] = pack(r[m], i[m]);
+    barrier();
+    [[unroll]] for (int n = 0; n < 8; ++n) {
+        mediump vec4 z = unpack(sV[base + n * 8 + line]);
+        r[n] = z.xy;
+        i[n] = z.zw;
+    }
+    fft8(r, i);
+    [[unroll]] for (int n = 0; n < 8; ++n) sV[base + n * 8 + line] = pack(r[n], i[n]);
+    barrier();
+    {
+        vec4 noise = 9.0 * code * code * (p.slope * max(4.0 * rms4 - p.level, vec4(0.0)) + p.offsetNoise);  // window: sum of squares 9
+        float mm = total.v[at];
+        float zero = dot(abs(unpack(sV[base]) + code * texelFetch(change, ivec3(t * 8, pass), 0) + levelSpectrum(mean4, ivec2(0))), vec4(1.0));
+        barrier();  // the first lane overwrites that bin
+        // A bin and its mirror have one factor: a lane does both, in place.
+        [[dont_unroll]] for (int j = line; j < 34; j += 8) {
+            ivec2 k = binOf(j), o = (8 - k) & 7;
+            int own = base + k.y * 8 + k.x, mate = base + o.y * 8 + o.x;
+            vec4 d = code * texelFetch(change, ivec3(t * 8 + k, pass), 0), e = code * texelFetch(change, ivec3(t * 8 + o, pass), 0);
+            vec4 z = unpack(sV[own]) + d + levelSpectrum(mean4, k), y = unpack(sV[mate]) + e + levelSpectrum(mean4, o);
+            float g = factor(z, y, k, mm, zero, noise) - 1.0;
+            // Minus the reference's spectrum: only the change goes back, which is small.
+            z = g * z + d;
+            y = g * y + e;
+            // Inverse = forward with real and imaginary parts exchanged.
+            sV[own] = pack(z.zw, z.xy);
+            sV[mate] = pack(y.zw, y.xy);
         }
-        fft8(r, i);
-        [[unroll]] for (int m = 0; m < 8; ++m) sV[lane * 8 + m] = vec4(r[m], i[m]);
     }
     barrier();
-    if (lane < 8) columns(lane, false);
-    barrier();
-    vec4 z = sV[lane] + imageLoad(delta, q);
-    barrier();
-    sV[lane] = z;
-    barrier();
-    int ti = t.y * p.tiles.x + t.x;
-    float mm = total.v[ti];
-    if (lane > 0) {
-        vec4 y = sV[((8 - l.y) & 7) * 8 + ((8 - l.x) & 7)];
-        // Power of the four channels' H from Z(k) and Z(-k).
-        vec4 re = 0.5 * vec4(z.xy + y.xy, z.zw + y.zw), im = 0.5 * vec4(z.zw - y.zw, y.xy - z.xy);
-        vec4 power = re * re + im * im;
-        float boost = 1.0;
-        if (mm < 0.3) {
-            float zero = dot(abs(sV[0]), vec4(1.0));
-            float k = clamp(1.0 - 10.0 * (mm - 0.2), 0.0, 1.0) * clamp(1.25 - 25.0 * dot(sqrt(power), vec4(1.0)) / zero, 0.0, 1.0);
-            boost = (1.0 + k * CW[l.x]) * (1.0 + k * CW[l.y]);
-        }
-        // What is left of the noise once every frame joined (window: sum of squares 9); bins at that level carry little.
-        vec4 noise = 9.0 * (p.slope * max(4.0 * rms.v[ti] - p.level, vec4(0.0)) + p.offsetNoise);
-        z *= boost * (1.0 - SHRINK * dot(noise, vec4(1.0)) / (dot(power + noise, vec4(1.0)) + 1e-12));
+    [[unroll]] for (int n = 0; n < 8; ++n) {
+        mediump vec4 z = unpack(sV[base + n * 8 + line]);
+        r[n] = z.xy;
+        i[n] = z.zw;
     }
+    fft8(r, i);
+    [[unroll]] for (int n = 0; n < 8; ++n) sV[base + n * 8 + line] = pack(r[n], i[n]);
     barrier();
-    sV[lane] = z;
-    barrier();
-    // Inverse = forward with real and imaginary parts exchanged.
-    if (lane < 8) {
-        vec2 r[8], i[8];
-        [[unroll]] for (int m = 0; m < 8; ++m) {
-            vec4 a = sV[lane * 8 + m];
-            r[m] = a.zw;
-            i[m] = a.xy;
-        }
-        fft8(r, i);
-        [[unroll]] for (int x = 0; x < 8; ++x) sV[lane * 8 + x] = vec4(r[x], i[x]);
+    [[unroll]] for (int m = 0; m < 8; ++m) {
+        mediump vec4 z = unpack(sV[base + line * 8 + m]);
+        r[m] = z.xy;
+        i[m] = z.zw;
     }
-    barrier();
-    if (lane < 8) columns(lane, true);
-    barrier();
-    float w = WINDOW[l.x] * WINDOW[l.y];
-    vec4 v = clamp(sV[lane] / 64.0, w * (p.black - 1.0), vec4(65535.0)) - w * reference(q);
-    if (l.x == 0 || l.x == 7 || l.y == 0 || l.y == 7) v *= 0.5;
-    imageStore(delta, q, v);
+    fft8(r, i);
+    float back = 1.0 / (64.0 * code);
+    [[unroll]] for (int x = 0; x < 8; ++x) imageStore(delta, ivec3(t * 8 + ivec2(x, line), pass), back * vec4(i[x], r[x]));
 }

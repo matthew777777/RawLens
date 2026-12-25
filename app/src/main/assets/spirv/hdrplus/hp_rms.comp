@@ -10,16 +10,17 @@ layout(std430, set = 0, binding = 2) writeonly buffer Total { float v[]; } total
 layout(push_constant) uniform P { ivec2 tiles; ivec2 offset; ivec2 cells; float scale; } p;
 
 void main() {
-    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 t = ivec2(gl_GlobalInvocationID.x >> 2, gl_GlobalInvocationID.y);  // the four shifted passes side by side
+    int pass = int(gl_GlobalInvocationID.x & 3u);
     if (any(greaterThanEqual(t, p.tiles))) return;
     vec4 s = vec4(0.0);
     for (int i = 0; i < 64; ++i) {
-        ivec2 c = t * 8 + ivec2(i & 7, i >> 3) + p.offset;
+        ivec2 c = t * 8 + ivec2(i & 7, i >> 3) + p.offset + ivec2((pass & 1) == 0 ? 4 : 0, pass >= 2 ? 4 : 0);
         if (any(lessThan(c, ivec2(0))) || any(greaterThanEqual(c, p.cells))) continue;
         vec4 v = vec4(texelFetch(ref, c, 0)) / p.scale;
         s += v * v;
     }
-    int i = t.y * p.tiles.x + t.x;
+    int i = (pass * p.tiles.y + t.y) * p.tiles.x + t.x;
     rms.v[i] = 0.25 * sqrt(s) / 8.0;
     total.v[i] = 0.0;
 }

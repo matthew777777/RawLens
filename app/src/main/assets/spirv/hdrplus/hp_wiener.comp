@@ -5,116 +5,124 @@
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #endif
 // SPDX-License-Identifier: GPL-3.0-only
-// HQ by measured noise: one companion into one pass' running spectrum. Burst Photo's frequency merge with rawr's noise
-// term and motion gate (hdrq_merge.comp, commit 882e1132, GPL-3.0-only), laid out for phones:
+// HQ by measured noise: one companion into the running spectra of the four half-tile shifted passes. Burst Photo's
+// frequency merge with rawr's noise term and motion gate (hdrq_merge.comp, commit 882e1132, GPL-3.0-only), laid out for phones:
 //  - One complex transform of ref + i * aligned gives both spectra; each 8-point transform stays in registers.
-//  - 16 lanes per tile and 1.3 KB of shared memory (halves, the tile's mean taken off first). On Mali shared memory
-//    lives in the L1 cache, and four tiles of floats per workgroup took 1.7 x as long.
+//  - The four passes of a tile are neighbouring workgroups, so they share their frame reads through the cache.
+//  - 16 lanes per tile and 1.3 KB of shared memory (halves, the tile's mean taken off first), which Mali keeps in the L1
+//    cache. Accesses count there, whatever their width, so each moves four channels (16 bytes): eight lanes transform,
+//    all sixteen do the bins. Slower on a Mali-G615: subgroup shuffles instead of shared memory (2 x), three companions
+//    at once (1.1 x).
 //  - The sub-pixel shift is the least-squares slope of the phase difference (one sum) instead of 7x7 trials.
 //  - Shifts use signed frequencies, so a bin's mirror is its conjugate: 34 of the 64 bins are computed.
 //  - Only what the companion changes (merged - reference) is summed; it is small, so half floats hold it.
 layout(local_size_x = 16) in;
 layout(set = 0, binding = 0) uniform highp usampler2D ref;
 layout(set = 0, binding = 1) uniform highp usampler2D aligned;
-layout(set = 0, binding = 2, rgba16f) uniform highp image2D delta;
-layout(set = 0, binding = 8) uniform highp sampler2D sofar;  // the same image: phones fetch faster than they load
+layout(set = 0, binding = 2, rgba16f) writeonly uniform highp image2DArray delta;  // a layer per pass
+layout(set = 0, binding = 8) uniform highp sampler2DArray sofar;  // the same image: phones fetch faster than they load
+// Per tile, one pass after the other.
 layout(std430, set = 0, binding = 3) readonly buffer Rms { vec4 v[]; } rms;
 layout(std430, set = 0, binding = 4) readonly buffer Mismatch { float v[]; } mismatch;
-layout(std430, set = 0, binding = 5) readonly buffer Mean { float v; } mean;
+layout(std430, set = 0, binding = 5) readonly buffer Mean { float v[]; } mean;
 layout(std430, set = 0, binding = 6) buffer Total { float v[]; } total;
 layout(std430, set = 0, binding = 7) readonly buffer Gate { float v[]; } gate;
 layout(push_constant) uniform P {
     ivec2 tiles;
-    ivec2 offset;  // frame cell of rgba cell 0
+    ivec2 offset;  // frame cell of rgba cell 0 in the pass shifted both ways
     ivec2 cells;
     float scale;
     float frames;
     float slope, offsetNoise;  // variance of a raw sample = slope * (code - black) + offset
     float maxMotionNorm;
-    float gain;                // of the companion, to the reference's exposure
     float black;
+    float gain;                // of the companion, to the reference's exposure
     int first;                 // the image holds nothing yet
 } p;
 const float RIDGE = 1000.0;
 const float STORED = 1.0 / 32.0;  // of a 16-bit code: sixteen full-range samples still fit a half
-shared uvec2 sZ[128];  // [channel pair][n * 8 + m]: re.xy, im.xy as halves
+shared uvec4 sZ[64];  // [n * 8 + m]: re, im of four channels as halves
 shared vec4 sN[16];    // normal equations of the shift: xx, xy, yy, x
 shared float sNy[16]; //                                y
+#define CHANNELS mediump vec4
 #include "hp_fft8.glsl"
 
-uvec2 pack(vec2 a, vec2 b) { return uvec2(packHalf2x16(a), packHalf2x16(b)); }
-vec4 unpack(uvec2 v) { return vec4(unpackHalf2x16(v.x), unpackHalf2x16(v.y)); }
-struct Bin { vec4 refRe, refIm, alRe, alIm; };
+uvec4 pack(mediump vec4 re, mediump vec4 im) {
+    return uvec4(packHalf2x16(re.xy), packHalf2x16(re.zw), packHalf2x16(im.xy), packHalf2x16(im.zw));
+}
+mediump vec4 unpack(uvec2 v) { return vec4(unpackHalf2x16(v.x), unpackHalf2x16(v.y)); }
 // The k-th bin of a lane: 24 of columns 1..3, then rows 0..4 of columns 0 and 4. x < 0: none left.
 ivec2 binOf(int j) {
     if (j < 24) return ivec2(1 + (j >> 3), j & 7);
     if (j < 29) return ivec2(0, j - 24);
     return j < 34 ? ivec2(4, j - 29) : ivec2(-1);
 }
-Bin load(ivec2 k) {
-    int at = k.y * 8 + k.x, mate = ((8 - k.y) & 7) * 8 + ((8 - k.x) & 7);
-    vec4 z0 = unpack(sZ[at]), z1 = unpack(sZ[64 + at]), m0 = unpack(sZ[mate]), m1 = unpack(sZ[64 + mate]);
-    float back = 1.0 / (STORED * p.scale);
-    z0 *= back;
-    z1 *= back;
-    m0 *= back;
-    m1 *= back;
-    vec4 re = vec4(z0.xy, z1.xy), im = vec4(z0.zw, z1.zw), mr = vec4(m0.xy, m1.xy), mi = vec4(m0.zw, m1.zw);
-    return Bin(0.5 * (re + mr), 0.5 * (im - mi), 0.5 * (im + mi), 0.5 * (mr - re));
+// The spectra of the reference and the companion at bin k. Still halves and times STORED; the callers scale.
+void load(ivec2 k, out mediump vec4 aRe, out mediump vec4 aIm, out mediump vec4 bRe, out mediump vec4 bIm) {
+    uvec4 z = sZ[k.y * 8 + k.x], m = sZ[((8 - k.y) & 7) * 8 + ((8 - k.x) & 7)];
+    mediump vec4 re = unpack(z.xy), im = unpack(z.zw), mr = unpack(m.xy), mi = unpack(m.zw);
+    aRe = 0.5 * re + 0.5 * mr;
+    aIm = 0.5 * im - 0.5 * mi;
+    bRe = 0.5 * im + 0.5 * mi;
+    bIm = 0.5 * mr - 0.5 * re;
 }
 float middle(vec4 v) {  // mean of the two middle values
     return clamp(0.5 * (v.x + v.y + v.z + v.w - min(min(v.x, v.y), min(v.z, v.w)) - max(max(v.x, v.y), max(v.z, v.w))), 0.0, 1.0);
 }
 
 void main() {
-    int id = int(gl_LocalInvocationIndex);
-    ivec2 t = ivec2(gl_WorkGroupID.xy);
-    int ti = t.y * p.tiles.x + t.x;
-    vec4 mean4 = 4.0 * p.scale * rms.v[ti];  // off both frames: halves then hold what differs
-    int line = id & 7, pair = id >> 3;
-    {
-        vec2 r[8], i[8];
+    int id = int(gl_LocalInvocationIndex), pass = int(gl_WorkGroupID.x & 3u);
+    ivec2 t = ivec2(gl_WorkGroupID.x >> 2, gl_WorkGroupID.y);
+    ivec2 offset = p.offset + ivec2((pass & 1) == 0 ? 4 : 0, pass >= 2 ? 4 : 0);
+    int all_ = p.tiles.x * p.tiles.y, ti = pass * all_ + t.y * p.tiles.x + t.x;
+    vec4 rms4 = rms.v[ti], mean4 = 4.0 * p.scale * rms4;  // off every frame: halves then hold what differs
+    int line = id & 7;
+    if (id < 8) {
+        mediump vec4 r[8], i[8];
         float wy = WINDOW[line] * STORED;
         [[unroll]] for (int x = 0; x < 8; ++x) {
-            ivec2 c = t * 8 + ivec2(x, line) + p.offset;
-            vec4 a = -mean4, b = -mean4;
+            ivec2 c = t * 8 + ivec2(x, line) + offset;
+            vec4 a = vec4(0.0), b = vec4(0.0);
             if (all(greaterThanEqual(c, ivec2(0))) && all(lessThan(c, p.cells))) {
-                a += vec4(texelFetch(ref, c, 0));
-                b += vec4(texelFetch(aligned, c, 0));
+                a = vec4(texelFetch(ref, c, 0));
+                b = vec4(texelFetch(aligned, c, 0));
             }
-            r[x] = (wy * WINDOW[x]) * (pair == 0 ? a.xy : a.zw);
-            i[x] = (wy * WINDOW[x]) * (pair == 0 ? b.xy : b.zw);
+            r[x] = (wy * WINDOW[x]) * (a - mean4);
+            i[x] = (wy * WINDOW[x]) * (b - mean4);
         }
         fft8(r, i);
-        [[unroll]] for (int m = 0; m < 8; ++m) sZ[pair * 64 + line * 8 + m] = pack(r[m], i[m]);
+        [[unroll]] for (int m = 0; m < 8; ++m) sZ[line * 8 + m] = pack(r[m], i[m]);
     }
     barrier();
-    {
-        vec2 r[8], i[8];
+    if (id < 8) {
+        mediump vec4 r[8], i[8];
         [[unroll]] for (int n = 0; n < 8; ++n) {
-            vec4 z = unpack(sZ[pair * 64 + n * 8 + line]);
-            r[n] = z.xy;
-            i[n] = z.zw;
+            uvec4 z = sZ[n * 8 + line];
+            r[n] = unpack(z.xy);
+            i[n] = unpack(z.zw);
         }
         fft8(r, i);
-        [[unroll]] for (int n = 0; n < 8; ++n) sZ[pair * 64 + n * 8 + line] = pack(r[n], i[n]);
+        [[unroll]] for (int n = 0; n < 8; ++n) sZ[n * 8 + line] = pack(r[n], i[n]);
     }
     barrier();
-    // Two frames through the window (sum of squares 9) at the tile's level (rms is a quarter of it).
-    vec4 level = max(4.0 * rms.v[ti] - p.black, vec4(0.0));
+    const float back = 1.0 / (STORED * p.scale);
+    vec4 level = max(4.0 * rms4 - p.black, vec4(0.0));  // the tile's (rms is a quarter of it)
+    // Two frames through the window (sum of squares 9).
     vec4 binNoise = 9.0 * ((1.0 + p.gain) * p.slope * level + (1.0 + p.gain * p.gain) * p.offsetNoise);
+    mediump vec4 re0, im0, re1, im1;
     // One bin a lane, the lowest 16: columns 1 and 2 of rows -2..2, column 3 of rows -1..1, rows 1..3 of column 0.
     vec4 s = vec4(0.0);
     float sy = 0.0;
     {
         ivec2 k = id < 10 ? ivec2(1 + id / 5, (id % 5 + 6) & 7) : id < 13 ? ivec2(3, (id - 3) & 7) : ivec2(0, id - 12);
-        Bin b = load(k);
-        vec2 c = vec2(dot(b.refRe, b.alRe) + dot(b.refIm, b.alIm), dot(b.refIm, b.alRe) - dot(b.refRe, b.alIm));
+        load(k, re0, im0, re1, im1);
+        vec4 a = re0, b = im0, c = re1, d = im1;
+        vec2 z = (back * back) * vec2(dot(a, c) + dot(b, d), dot(b, c) - dot(a, d));
         vec2 f = vec2(k.x, k.y > 4 ? k.y - 8 : k.y);
-        float w = length(c);
-        vec2 g = (w > 0.0 ? w * atan(c.y, c.x) : 0.0) * f;
-        s += vec4(w * f.x * f.x, w * f.x * f.y, w * f.y * f.y, g.x);
-        sy += g.y;
+        float w = length(z);
+        vec2 g = (w > 0.0 ? w * atan(z.y, z.x) : 0.0) * f;
+        s = vec4(w * f.x * f.x, w * f.x * f.y, w * f.y * f.y, g.x);
+        sy = g.y;
     }
 #ifdef SUBGROUP
     if (gl_NumSubgroups == 1u) {
@@ -144,38 +152,39 @@ void main() {
     u = vec2(s.z * u.x - s.y * u.y, s.x * u.y - s.y * u.x) / max(s.x * s.z - s.y * s.y, 1e-20);
     u = clamp(u, vec2(-0.5 * EIGHTH), vec2(0.5 * EIGHTH));
 
-    float mm = clamp(mismatch.v[ti] * (0.12 / (mean.v + 1e-12)), 0.0, 1.0), moved = gate.v[ti];
+    float mm = clamp(mismatch.v[ti] * (0.12 / (mean.v[pass] + 1e-12)), 0.0, 1.0), moved = gate.v[ti];
     if (id == 0) total.v[ti] += mm / p.frames;
     float mismatchWeight = clamp(1.0 - 10.0 * (mm - 0.2), 0.0, 1.0);
-    vec4 noise = 16.0 * clamp(p.maxMotionNorm - (mm - 0.02) * (p.maxMotionNorm - 1.0) / 0.15, 1.0, p.maxMotionNorm) * binNoise;
-    float share = 1.0;
+    float strict = 16.0 * clamp(p.maxMotionNorm - (mm - 0.02) * (p.maxMotionNorm - 1.0) / 0.15, 1.0, p.maxMotionNorm);
+    float share = 1.0 / p.frames;
     if (p.gain > 1.0)  // a brightened (shorter) companion counts by its own noise against the reference's
-        share = min(dot(p.slope * level + p.offsetNoise, vec4(1.0)) /
-                    max(dot(p.gain * (p.slope * level + p.gain * p.offsetNoise), vec4(1.0)), 1e-12), 1.0);
+        share *= min(dot(p.slope * level + p.offsetNoise, vec4(1.0)) /
+                     max(dot(p.gain * (p.slope * level + p.gain * p.offsetNoise), vec4(1.0)), 1e-12), 1.0);
     for (int j = 0; j < (id < 2 ? 3 : 2); ++j) {
         ivec2 k = binOf(id + 16 * j);
         if (k.x < 0) continue;
-        Bin b = load(k);
+        load(k, re0, im0, re1, im1);
+        vec4 refRe = back * re0, refIm = back * im0, alRe = back * re1, alIm = back * im1;
         // Nyquist: the mean of both signs.
         vec2 f = vec2(k.x == 4 ? 0 : k.x, k.y == 4 ? 0 : k.y > 4 ? k.y - 8 : k.y);
         float a = dot(f, u), n = (k.x == 4 ? cos(4.0 * u.x) : 1.0) * (k.y == 4 ? cos(4.0 * u.y) : 1.0);
         vec2 e = n * vec2(cos(a), sin(a));
-        vec4 sr = e.x * b.alRe - e.y * b.alIm, si = e.y * b.alRe + e.x * b.alIm;
+        vec4 sr = e.x * alRe - e.y * alIm, si = e.y * alRe + e.x * alIm;
         float magnitudeNorm = 1.0;
         if (k != ivec2(0) && mm < 0.3) {
             vec4 one = vec4(1.0);
-            float q = dot(sqrt(sr * sr + si * si), one) / dot(sqrt(b.refRe * b.refRe + b.refIm * b.refIm), one);
+            float q = dot(sqrt(sr * sr + si * si), one) / dot(sqrt(refRe * refRe + refIm * refIm), one);
             magnitudeNorm = mismatchWeight * clamp(q * q * q * q, 0.5, 3.0);
         }
-        vec4 dr = sr - b.refRe, di = si - b.refIm, w = dr * dr + di * di;
+        vec4 dr = sr - refRe, di = si - refIm, w = dr * dr + di * di;
         // How much of the reference stays; in a moved tile a bin merges only within 2 x the noise power.
-        float keep = middle(w / (w + magnitudeNorm * noise + 1e-12));
+        float keep = middle(w / (w + magnitudeNorm * strict * binNoise + 1e-12));
         if (moved > 0.0) keep = mix(keep, max(keep, middle(w / (w + 2.0 * binNoise + 1e-12))), moved);
-        float join = (1.0 - keep) * share / p.frames;
+        float join = (1.0 - keep) * share;
         dr *= join;
         di *= join;
         // Channels 0,1 + i * channels 2,3 (hp_fft8.glsl), at the bin and at its mirror.
-        ivec2 q = t * 8 + k, m = t * 8 + ((8 - k) & 7);
+        ivec3 q = ivec3(t * 8 + k, pass), m = ivec3(t * 8 + ((8 - k) & 7), pass);
         imageStore(delta, q, (p.first != 0 ? vec4(0.0) : texelFetch(sofar, q, 0)) + vec4(dr.xy - di.zw, di.xy + dr.zw));
         if (m != q) imageStore(delta, m, (p.first != 0 ? vec4(0.0) : texelFetch(sofar, m, 0)) + vec4(dr.xy + di.zw, dr.zw - di.xy));
     }

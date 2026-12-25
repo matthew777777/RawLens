@@ -1,6 +1,6 @@
 #version 450
 // SPDX-License-Identifier: GPL-3.0-only
-// HQ by measured noise, one pass: blocks of hp_blocks -> Burst Photo's mismatch of each tile (16x16 quads around
+// HQ by measured noise, the four passes side by side: blocks of hp_join -> Burst Photo's mismatch of each tile (16x16 quads around
 // it), and how far the companion moved there, 0 (noise only) .. 1.
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(std430, set = 0, binding = 0) readonly buffer Blocks { vec4 v[]; } blocks;
@@ -8,21 +8,22 @@ layout(std430, set = 0, binding = 1) readonly buffer Rms { vec4 v[]; } rms;
 layout(std430, set = 0, binding = 2) writeonly buffer Mismatch { float v[]; } mismatch;
 layout(std430, set = 0, binding = 3) readonly buffer Displacement { float v[]; } displacement;
 layout(std430, set = 0, binding = 4) writeonly buffer Gate { float v[]; } gate;
-layout(push_constant) uniform P { ivec2 tiles; ivec2 blocks; ivec2 first; } p;  // first: block of this pass' cell 0
+layout(push_constant) uniform P { ivec2 tiles; ivec2 blocks; } p;
 
 void main() {
-    ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 g = ivec2(gl_GlobalInvocationID.x >> 2, gl_GlobalInvocationID.y);
+    int pass = int(gl_GlobalInvocationID.x & 3u);
     if (any(greaterThanEqual(g, p.tiles))) return;
     vec4 d = vec4(0.0);
     float z = 0.0, n = 0.0;
-    ivec2 b0 = 2 * g + p.first;
+    ivec2 b0 = 2 * g + ivec2((pass & 1) == 0 ? 1 : 0, pass >> 1);  // block of this pass' tile
     for (int y = max(b0.y - 1, 0); y <= min(b0.y + 2, p.blocks.y - 1); ++y)
         for (int x = max(b0.x - 1, 0); x <= min(b0.x + 2, p.blocks.x - 1); ++x) {
             d += blocks.v[y * p.blocks.x + x];
             z += displacement.v[y * p.blocks.x + x];
             n += 16.0;
         }
-    int i = g.y * p.tiles.x + g.x;
+    int i = (pass * p.tiles.y + g.y) * p.tiles.x + g.x;
     mismatch.v[i] = dot(d / sqrt(rms.v[i] + 1.0), vec4(0.25)) / n;
     gate.v[i] = smoothstep(1.6, 2.6, z / 16.0);
 }
