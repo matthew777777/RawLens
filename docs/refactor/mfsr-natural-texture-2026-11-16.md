@@ -36,5 +36,4 @@ Validation:
 - Full-frame before/after runs were stopped after taking excessively long;
   validation used crops instead. No complete new-burst full DNG was generated.
 
-Also removed 4.25 GiB of disposable earlier experiment outputs from /tmp at
-owner request, retaining the latest grain DNGs and current validation crops.
+Also removed 4.25 GiB of disposable earlier experiment outputs from /tmp retaining the latest grain DNGs and current validation crops.

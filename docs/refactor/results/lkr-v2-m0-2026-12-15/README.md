@@ -155,7 +155,7 @@ Mali-G615 MC2 (Redmi lapis) numbers:
   by name" is wrong. Kompute is built with 10 local patches (`esd4d/cmake/kompute-*.patch`). RawLens
   has **no Kompute today** (no CMake/gradle reference). So RawLens-module hosting = vendoring
   `framework/kompute` + patched Kompute + tuning codegen; fork-side hosting = the nodes live in the
-  fork and RawLens consumes them. Decision left to the owner.
+  fork and RawLens consumes them. Decision left to the maintainer.
 - **S2 motion solve:** current Lite already uses option (b): affine GN sums on GPU (`jac.comp`),
   host `solve6` (`lkrl_solver.cpp:484,2159`) per tile, latency hidden by 3 workers; the local
   field is solved on GPU (`solveblk.comp`, no readback). The fork's `runAll` has no async hook, so
@@ -674,7 +674,7 @@ permissively licensed images (Open Images, CC BY) are the next lever, and needed
 (Zurich is that benchmark's source).
 
 ## Training data + device (2026-12-15 night)
-- Scene pools: Zurich Canon 168 (MS 4, half decode) + Open Images 10k (owner's ID list, official anonymous-S3
+- Scene pools: Zurich Canon 168 (MS 4, half decode) + Open Images 10k (maintainer's ID list, official anonymous-S3
   downloader; ~1024 px, so MS 2 = no upscaling). Screen (`~/RawLens-prior/v2pp/scripts/oi_screen.py`):
   Immerkær noise σ on flat pixels ≤ 1.2 (8-bit), ≥ 0.1 (graphics), min side ≥ 600. Same synthesis + our noise
   for both (sRGB → linear, WB / exposure / HDR, motion + local layers, CFA, shot + read noise, ±10 % fitted noise).
@@ -923,7 +923,7 @@ Homebrew's); same image to 1.2e-4 rms. Select with VK_DRIVER_FILES=.../icd.d/lib
 and reports no errors or warnings on one real 2x tile (no NPU, no field). p14's gates stay on MoltenVK, to compare with earlier numbers.
 
 ## Motion + prior pass (2026-12-16 evening, phone, synthetic categories s902, 512 crop, one tile, p13)
-Release checklist from the owner: plan §0.15. Scores whole / moving dB; Lite = same tool, same crop.
+Release checklist from the maintainer: plan §0.15. Scores whole / moving dB; Lite = same tool, same crop.
 - Real tiles' local fields: of 27k moved 16 px blocks, ~8 % jump > 4 px from every neighbour; with the field applied a
   third still do not explain the data (chi2 > 2). Bad matches are real, but they are not what costs v2 the motion scenes:
 - Truth tests (diagnostic switches LKRV2_ORACLE_Z = truth image for the weights, LKRV2_ORACLE_MOTION = truth motion per

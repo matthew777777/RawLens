@@ -1,6 +1,6 @@
 # Pooled polynomial reconstruction: initial study
 
-The owner requests an organic DSLR appearance: suppress chroma noise and
+The goal is a natural look, like a DSLR: suppress chroma noise and
 bleeding, remove most luminance noise but preserve fine grain and actual HF
 texture, and reduce the painted appearance of Wronski-style averaging.
 This work is experimental. It does not establish a production 2.0 upgrade or
@@ -70,7 +70,7 @@ polynomial right.
 
 Direct cached Kotlin compilation and JNI DNG I/O work in the execution session.
 Gradle initialization fails on its local lock socket, and MoltenVK initialization
-reports Metal unavailable from this session. The owner confirms the normal
+reports Metal as unavailable in that test environment. The maintainer confirms the normal
 terminal Vulkan launcher works; no GPU hardware failure is inferred.
 
 The broader direct-JUnit run discovers 279 tests with four failures: two kernel
@@ -88,7 +88,7 @@ resets preceding overrides. The reported command's stretch 3 / shrink 2 values
 are already the current app defaults; the output folder name does not select
 stretch 2.5.
 
-## Work stopped at owner request
+## Where the work stopped
 
 The full-frame render was cancelled on 2026-11-18; no full polynomial DNG was
 delivered. Removed the experiment temporary directory and its 1.16 GiB of

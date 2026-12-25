@@ -70,4 +70,4 @@ GitHub debug APK builds successfully, including native JNI. Relevant session,
 logging and processing-service tests pass. An initial full unit suite failed in
 ProgramAeLoopTest.startAppliesTheTargetAtOnce (outside the changed code).
 No ADB device was connected, so on-device export and background-speed validation
-remain outstanding. Changes are uncommitted; no push was performed.
+remain outstanding. 

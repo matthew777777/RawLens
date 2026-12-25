@@ -73,7 +73,7 @@ v2 gives the meter the frame's absolute level, EV100.
   light, so the model learned to ignore taps.
 * `night(E) = −0.75·smoothstep((8 − E)/10)`: nothing changes at EV100 ≥ 8,
   −0.75 at EV100 ≤ −2 (rawr / Night Sight intent). It was −1.5 until the
-  real-photo check showed the user lifts night shots more (below).
+  real-photo check showed the maintainer lifts night shots more (below).
 * `Ō` is the mean overshoot in stops above diffuse white (scene-linear 1.0)
   of every non-point-emitter pixel (sky and windows included). Broad skies
   pull exposure down, while lamps, the sun and neon may clip. Pixels **the
@@ -159,11 +159,11 @@ Iteration log, each round found by a test:
 4. Flat frames were non-monotonic. Switched to the residual target and
    added plain_surface.
 
-## Real-photo check against the user's own edits (2026-12-08)
+## Real-photo check against the maintainer's own edits (2026-12-08)
 
 `tools/models/scene-ae`: `eval_all.py` measured 1,538 real captures on the Mac
 (Redmi Note 15 Pro, iPhone 11, Pixel 4a, Galaxy S8, HDR+ set, RawLens
-bursts), one frame each. Labels come from the user's darktable work. The
+bursts), one frame each. Labels come from the maintainer's darktable work. The
 `.dng.xmp` sidecars (`xmp_labels.py`) list each edit, and darktable-cli
 renders it small. `dt_labels.py` then finds the correction EV at which the
 app's default Sigmoid curve (`app_sigmoid_curve.tsv`, from
@@ -184,7 +184,7 @@ Scored with whole folders held out (`train.py --real ... --real-folds 5`):
 | **shipped**: ETTR-aware data + all of the above | 0.76 | 23 % | 0.68 |
 
 Findings, each fixed in the data:
-* **Night:** the user lifts night shots +1.8 EV, and the −1.5 EV night key
+* **Night:** the maintainer lifts night shots +1.8 EV, and the −1.5 EV night key
   left them 1.0 EV darker. Halved to −0.75; night error is now −0.19.
 * **Labels alone teach the net to ignore exposure.** A user label is a
   final brightness, not a capture level. `real_aug.py` adds each labelled
@@ -196,13 +196,13 @@ Findings, each fixed in the data:
   low-contrast ETTR frames were missing from the data.
 * Final: night error −0.12 EV (old −0.21). The bright plain-frame glitch is
   gone; plain frames now get steadily less lift as they get brighter.
-  Bright day frames still come out +0.52 EV brighter than the user's edits.
+  Bright day frames still come out +0.52 EV brighter than the maintainer's edits.
 * Taste differences that held across folders still remain. Bright day
-  frames (EV100 ≥ 13) come out +0.5 EV brighter than the user's edits, the
+  frames (EV100 ≥ 13) come out +0.5 EV brighter than the maintainer's edits, the
   same as the old meter. Low-contrast frames come out brighter too. A
   4-parameter taste calibration did not generalise across held-out folders.
 
-The user chose (2026-12-08) to ship the learned meter retrained with these
+The decision (2026-12-08) was to ship the learned meter retrained with these
 labels, not the old meter or a 50/50 blend (blend MAE 0.69, Android 0.59).
 
 ### Highlight threshold sweep (rejected, 2026-12-08)
@@ -211,7 +211,7 @@ The DCG palm frame 133858 (bright clouds over grass) gets +0.46 EV; by
 eye, +1.0…+1.3 looks right. The idea tested: let broad highlights cost
 only above 1.5× or 2× diffuse white, since the Sigmoid still renders
 detail there. The same scenes were relabelled (`gen.py` `yw` columns,
-`train.py --label-col`) and scored against the user's edits with folders
+`train.py --label-col`) and scored against the maintainer's edits with folders
 held out:
 
 | white threshold | real MAE | \|err\| > 1 EV | palm 133858 |
@@ -220,5 +220,5 @@ held out:
 | 1.5× | 0.80 | 33 % | +0.60 |
 | 2.0× | 0.79 | 32 % | +0.66 |
 
-Both match the user's edits worse and fix the palm by only +0.2 EV, so 1.0
+Both match the maintainer's edits worse and fix the palm by only +0.2 EV, so 1.0
 stays. The palm miss lies elsewhere; it is still open.

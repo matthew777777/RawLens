@@ -1,7 +1,7 @@
 # MFSR C9: reference parity chain (CUDA -> CPU port -> RawLens), 2026-11-14
 
 Checklist §M C9 ("dim-burst divergence vs the Python reference, 70.5 dB").
-Question asked by the owner: is the CPU port of the reference
+Question: is the CPU port of the reference
 (matthew777777/Handheld-Multi-Frame-Super-Resolution, commit 0b4371c, Numba
 njit + PyTorch CPU) faithful to the original Numba-CUDA code (Jamy-L
 upstream, its parent 27c4655), and is RawLens' sr-pipeline faithful to it?
@@ -110,8 +110,7 @@ use half-away and their comments claim that is CUDA `round()` semantics,
 which is false (`corr.comp` correctly uses half-even for torch `.round()`).
 Impact on real crops is precision-level except border pixels with exact .5
 warp positions (flow exactly an odd integer, e.g. ICA-skipped flat tiles on
-the frame edge). Changing it changes app output, so it is left for the
-owner (see checklist C9).
+the frame edge). Changing it changes app output, so it is left for the maintainer (see checklist C9).
 
 ## Leg 3: code vs Wronski et al. 2019 (paper + supplement S.1-S.3)
 
@@ -157,7 +156,7 @@ S.3.
 Verdict: the merge, kernel and robustness structure (Eq. 1-9) and every
 supplement constant except four are 1:1 with the paper. The four differences
 (A formula, k-hat law, Dth/Dtr units, s1/s2 order) are IPOL design choices
-already in the reference; RawLens follows IPOL, as decided by the owner.
+already in the reference; RawLens follows IPOL.
 
 ## Benchmark: IPOL (current) vs paper (2026-11-14)
 
@@ -189,7 +188,7 @@ Result: keep IPOL for items 1-3. The paper law loses 0.7-1.4 dB and most
 of the detail band at every noise level. The paper's Dth/Dtr without GAT
 loses 2.4 dB in the dim case. The paper's s1/s2 order gains 0.03-0.21 dB on
 static scenes but ghosts more on motion (-0.44 dB in the disc), the
-trade-off the owner already rejected on the sea burst. No engine or app
+trade-off was already rejected on the sea burst. No engine or app
 default changes.
 
 ## C9a done (2026-11-14)

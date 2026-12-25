@@ -3,11 +3,11 @@
 > Historical report: the video RCD implementation described here was removed on 2026-11-01. These measurements do not describe the current MHC/Super pixel video path.
 
 
-Priority agreed with the user on 2026-10-27: achieve a sustained 33.3 ms frame interval in Encoded Video RCD recording (30 fps), including the complete recording pipeline.
+Priority set on 2026-10-27: achieve a sustained 33.3 ms frame interval in Encoded Video RCD recording (30 fps), including the complete recording pipeline.
 
-The user subsequently specified stable 24 fps as the minimum acceptable result, with 30 fps preferred. Evaluate cadence as well as the overall average; do not manufacture throughput by duplicating frames or changing sensor-relative RCD timestamps.
+The target was later set to stable 24 fps as the minimum acceptable result, with 30 fps preferred. Evaluate cadence as well as the overall average; do not manufacture throughput by duplicating frames or changing sensor-relative RCD timestamps.
 
-The user reports approximately 16–17 fps regardless of selected resolution. Investigate a shared scheduling, synchronization, camera delivery, buffer-copy, or encoder bottleneck before assuming demosaic cost alone explains the limit. Confirm the actual sensor crop and dispatch dimensions for every output resolution; a smaller encoded output may still process a full-size RAW crop.
+Reports give approximately 16–17 fps regardless of selected resolution. Investigate a shared scheduling, synchronization, camera delivery, buffer-copy, or encoder bottleneck before assuming demosaic cost alone explains the limit. Confirm the actual sensor crop and dispatch dimensions for every output resolution; a smaller encoded output may still process a full-size RAW crop.
 
 Measured so far:
 
@@ -36,7 +36,7 @@ Android's `Image.getHardwareBuffer()` does not support MediaCodec input Images; 
 
 ## Longer cadence verification
 
-One early 30-second 24 fps run failed cadence checks (20.5 fps average, 18–24 frames in complete seconds), despite thermal status zero. This variability motivated foreground testing with the real monitor attached; do not treat the short initial test as a stability guarantee.
+One early 30-second 24 fps run failed cadence checks (20.5 fps average, 18–24 frames in complete seconds), despite thermal status zero. This variability motivated foreground testing with the real monitor attached; the short first test does not prove stability.
 
 The next 30-second 24 fps repeat passed: 705 frames, 24.0 muxed fps, exactly 24 frames in each of 27 complete steady-state seconds; p95 gap 41667 µs, maximum steady gap 41778 µs. No drops, starves, degraded frames, or CPU pixel copies. Main10, audio, decode, and publication passed.
 

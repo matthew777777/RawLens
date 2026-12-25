@@ -1,33 +1,28 @@
-# Lapis root camera investigation — paused 2026-11-11
+# Hidden camera modes on the Redmi Note 15 Pro 5G
 
-## Latest stop — 2026-11-11 around 12:38 device time
+This phone (code name `lapis`, MediaTek MT6878) has a 200 MP main sensor, but its normal camera interface offers apps only 12.5 MP RAW10. These are the working notes on how the other sensor modes were reached with temporary root, written between 11 and 24 November 2026. They are kept in the order the work happened, so early conclusions are sometimes corrected further down.
 
-User explicitly said **"okay stop for now"**. Stop all further feature experiments until requested again.
+## What came out of it
 
-- USB returned without a phone reboot; uptime was about 1h19m and root worker PID 19578 was still available.
-- Installed the corrected paired-session/bit-diagnostics test APK successfully. The installed isolated test package is now the corrected build described below.
-- Retrieved `rawlens-camera-metastore.tar.gz`, which includes `libmtkcam_metastore.so`, custom metadata/provider libraries, and prior kernel camera-hang logs. This collection is now complete (the earlier disconnected attempt was not).
-- Newly found metastore properties, **not changed/tested**: `vendor.debug.camera.enablefullraw`, `vendor.debug.camera.enablelogicalraw`, `vendor.debug.camera.enableRaw10`. These are promising leads for exposing full-size RAW stream metadata.
-- Started `dcg9-pair-fps10` with paired `[0,9]`, session parameters, fixed 10 fps and **no debug-property override**. It did not produce frames while the existing camera HAL was stuck. **Do not treat this as a valid rejection of the paired-tag configuration.**
-- Actual camera process was PID 7944, a zombie `[camerahalserver]`; `pidof camerahalserver` did not report it, so the earlier TERM recovery had not recovered that process. The real executable path is `/vendor/bin/hw/mt6878/camerahalserver`.
-- Saved kernel log from the previous hang ends after `common_feature_control: lock setting work queue +` and a successful HPE sensor ID read, with no matching completion in the selected log excerpt. This suggests a driver/worker stall, but a definitive stack diagnosis was not obtained.
-- A root thread-diagnostic script was submitted, but broad `/proc/*/cmdline` scanning was slow/stuck. Avoid repeating broad proc scans; inspect known HAL PID/tasks directly. The diagnostic root queue may have been waiting on that script before reboot.
-- Reboot command was sent to recover the camera stack **just before** the user asked to stop. No further root exploit or mode testing was started afterward. USB returned as transport 46. Post-reboot security/property state was checked separately.
-- Final post-reboot check: boot complete (`sys.boot_completed=1`), SELinux **Enforcing**, bootloader locked (`1`), no KernelSU module in `/proc/modules`, all three experimental properties empty. Temporary root and diagnostic workers ended with the reboot.
-- Next resume: confirm boot is complete, stock RAW captures work, root is absent/available as expected, and camera HAL is healthy; then test the already-installed paired session tag on a clean camera stack. No need to rebuild/reinstall unless source changes again.
+| Mode | Result |
+|---|---|
+| 14-bit DCG and DSG | Works, at 30 fps |
+| 50 MP | Works, real full-resolution capture |
+| 4× crop from the 200 MP sensor | Works, in the app |
+| 2×, also with DSG | Works |
+| 60 fps in 16:9 | Runs, but frames are still lost |
+| 200 MP | The buffer arrives; the app saves it as 50 MP |
 
-## Resume attempt, 2026-11-11 around 12:04–12:15 device time
+What made the difference:
 
-User resumed the goal: actual 14-bit DCG/DSG, ISZ, 50 MP and 200 MP RAW, all headless. **No new mode has yet produced verified frames.**
+- The camera software expects **pairs** of sensor number and mode in its session settings, not a single number.
+- The list of picture sizes had to be changed inside the camera service, without touching any file on the phone.
+- A mode is proven only by a captured frame. A setting that is accepted and echoed back proves nothing: several of them changed nothing at all.
+- Forcing a mode through the debug property `vendor.debug.cameng.force_sensormode` can hang the camera until the phone is restarted.
 
-- Restored the diagnostic root channel using the final `u:r:ksu:s0` handoff. Latest worker PID was 19578; channel directories were reset to shell-owned 0700. KernelSU stayed loaded, SELinux was Enforcing.
-- Ran the previously planned `vendor.debug.cameng.force_sensormode=9` + fixed 10 fps session experiment. Camera configuration hung rather than returning frames. Host timeout was 100 s. The experiment's `finally` restored the property to its previous empty value and reported **Enforcing**.
-- Root recovery collected camera-process logs and selected kernel messages into `/data/local/tmp/rawlens-camera-hang/`, force-stopped only the isolated probe package, and sent TERM to `camerahalserver` for init-managed restart. Recovery reported Enforcing.
-- Shortly afterward the phone disappeared from ADB. Cause is unknown (USB disconnect/restart not established). Repeated `adb devices -l` returned no devices. An asynchronous question was sent asking the user to check/reconnect the phone. No further hardware experiments or vendor changes occurred after loss of connection.
-- Do **not** assume the worker was stopped: connection was unavailable before it could be closed. It is local/temporary, reachable only through ADB shell files; it has no network listener. Check and clean it on reconnect. If the phone rebooted, temporary root will be gone.
-- A metastore library collection was prepared but failed before it could run because ADB had no device. Do not claim those additional libraries were retrieved.
+Every change was undone after each test, SELinux stayed enforcing and the bootloader stayed locked. Root disappears when the phone restarts.
 
-### New binary finding: paired session tags
+## First finding: paired session tags
 
 Disassembly of the actual stock `libmtkcam_hal_core_featurepolicy.so` shows its configuration parser expects **even-length sensor-ID/mode pairs** for these tags:
 
@@ -38,7 +33,7 @@ This is stronger evidence than the earlier scalar request echoes. The corrected 
 
 The driver header also confirms `HDR_RAW_DCG_COMPOSE = 1 << 6` (64), while `HDR_SUPPORT_DCG = 1 << 7` (128). Do not confuse a support mask with the actual mode value.
 
-### Corrected probe prepared locally
+### The corrected test
 
 `SensorModeProbeInstrumentedTest.kt` additionally supports:
 
@@ -50,9 +45,9 @@ The driver header also confirms `HDR_RAW_DCG_COMPOSE = 1 << 6` (64), while `HDR_
 
 The capture path now writes the plane via a file channel rather than allocating a second entire frame byte array; uses maxImages=2 above 50 MP; records sampled pixel bitwise OR plus dynamic white/black level, frame duration, crop and zoom. `rootFeatureProbe` now throws if no real frame was captured, so JUnit OK cannot mask its logged FAIL as before.
 
-Build: `./gradlew :app:assembleGithubDeviceTestAndroidTest -PfreezeVersion -PphotoRcdHeadless`. The updated probe APK was **built but not installed** because the phone is absent. Normal RawLens remains untouched.
+Build: `./gradlew :app:assembleGithubDeviceTestAndroidTest -PfreezeVersion -PphotoRcdHeadless`. 
 
-Suggested first test on reconnect, after checking stock camera/security/root:
+The first test to run:
 
 ```sh
 adb shell am instrument -w -r \
@@ -66,22 +61,7 @@ Try this **without a global debug override first**, then the HDR mode/session de
 
 New helper `experiment.py` saves a named experiment, snapshots debug properties, applies them via the root channel, runs headless instrumentation, and restores originals in `finally`. Timeout raises rather than producing a success report. Current outputs are under `experiments/dcg9-fps10/`. Saved disassembly `featurepolicy.disasm` contains the paired-tag parser. Sources and outputs are copied into the ignored durable evidence directory.
 
-User requested hidden MediaTek DCG/DSG, ISZ, full-resolution and quad-Bayer camera modes, including vendor configuration/library changes if necessary. **All investigation must remain headless.** User explicitly stopped work to go out; resume only when requested.
-
-## State when stopped
-
-- No hidden feature has yet been enabled and validated for normal RawLens use.
-- Stock RAW capture recovered and produced three 4080×3060 frames after the first property experiments were reverted.
-- All three properties actually changed during this investigation were restored to their original empty values:
-  - `vendor.debug.camera.support3rdISZ`
-  - `vendor.debug.camera.seamlessen`
-  - `vendor.debug.cameng.force_sensormode`
-- Final device check: SELinux **Enforcing**, bootloader locked (`ro.boot.flash.locked=1`), KernelSU module still loaded. No reboot at stop, no camera libraries/configuration patched or mounted over stock files.
-- Temporary diagnostic root workers were stopped. Latest worker PID 23674 is a zombie, not an active root command server. Some earlier exploit victim processes park indefinitely; do not mistake those for a usable shell.
-- Normal RawLens package was not replaced. Only the existing isolated instrumentation package `com.matthew.rawlens.rcdcheck.test` was updated. No activity/UI was used for this camera investigation.
-- One tracked source change remains: `app/src/androidTest/java/com/matthew/rawlens/probe/SensorModeProbeInstrumentedTest.kt`. No commits made.
-
-## Durable local evidence
+## Where the evidence is
 
 Everything important from the temporary investigation directory was copied to the ignored workspace directory:
 
@@ -110,7 +90,7 @@ Key artifacts:
 - Android 16, security patch 2026-09-01, firmware `OS3.0.303.0.WPPEUXM`.
 - Exact kernel: `6.1.138-android14-11-g51f8c580613d-ab13911623`.
 - Root is temporary, supplied by GhostLock plus KernelSU v3.3.1 (32680). KernelSU disappears on reboot until GhostLock runs again.
-- KernelSU being loaded does **not** grant ADB shell root. Plain `su` is absent for ungranted shell, and `ksud debug su` from UID 2000 is denied. Do not claim the shell is rooted just because the module is listed.
+- KernelSU being loaded does **not** grant ADB shell root. Plain `su` is absent for ungranted shell, and `ksud debug su` from UID 2000 is denied. A listed module does not mean that the shell is rooted.
 - Current KernelSU root SELinux domain is **`u:r:ksu:s0`**, not `u:r:su:s0`. The latter exists but was not a usable enforcing diagnostic context. Confirmed against upstream v3.3.1 `kernel/selinux/selinux.h`.
 
 ### Working headless root handoff
@@ -211,7 +191,7 @@ Captured abort reason:
 
 Origin: `TryBuildParamGeneratorPerf.cpp`, `updateTryBuildResult`, line 371. HAL process was `camerahalserver`; Android restarted it. This is a pipeline/resource limitation, not proof the sensor lacks the modes.
 
-## Headless probe changes and exact next step
+## Changes to the probe, and the next step
 
 `SensorModeProbeInstrumentedTest.kt` now has `rootFeatureProbe` plus optional session parameter application in `Route`.
 
@@ -232,7 +212,7 @@ Build (successful):
 ./gradlew :app:assembleGithubDeviceTestAndroidTest -PfreezeVersion -PphotoRcdHeadless --console=plain
 ```
 
-Explicit flavor required: `assembleDeviceTestAndroidTest` alone is ambiguous. `-PfreezeVersion` prevents a version bump; the application target is `com.matthew.rawlens.rcdcheck`, not the user's normal camera app.
+Explicit flavor required: `assembleDeviceTestAndroidTest` alone is ambiguous. `-PfreezeVersion` prevents a version bump; the application target is `com.matthew.rawlens.rcdcheck`, not the normal camera app.
 
 Updated test APK was installed successfully through the root channel:
 
@@ -253,30 +233,29 @@ Pull report from:
 
 Other promising, untested directions: correct HDR session declaration (`com.mediatek.hdrfeature.SessionParamhdrMode`, `hdrMode`; advertised CHDR modes include 64), constrain reserved seamless scenario list, trace resource-policy hardware-mode selection, then consider a narrowly scoped reversible HAL/configuration patch. No permanent library change is justified yet. Full-resolution RAW exposure needs the stream-table/framework side addressed separately from driver mode selection.
 
-## Resume constraints
+## Rules for further tests
 
-- User wants autonomous root-level investigation and explicitly headless operation.
-- Do not open manager/camera UIs or ask them to keep an app foreground.
+- Test without a screen: no camera app or root manager has to be open.
 - Keep originals and a rollback for every property/config/library experiment.
 - Restore failed overrides immediately; confirm stock captures and Enforcing before ending.
 - Avoid more broad request-value sweeps: available keys and physical sensor modes are already recorded.
-- No features should be described as working until real frames and the correct mode are verified.
+- A mode counts as working only when real frames arrive in the correct mode.
 
 
-## Resume 15:25–16:40: clean probes and a root camera client
+## 15:25–16:40: clean probes and a root camera client
 
 - Clean baseline, correctly shaped forceSensorMode `[0,9]`, HDR session value 64, and startup forceSensorMode=9 still produced scenario 0 / RAW10 when they captured. None verifies DCG.
 - enablefullraw=1 + enablelogicalraw=1 with a provider restart did not expose larger main-sensor RAW sizes. Both properties were restored.
-- Earlier force camera-engine scenario 9 at 10 fps hung the sensor worker, requiring the authorized reboot. Do not repeat this blindly.
+- Earlier force camera-engine scenario 9 at 10 fps hung the sensor worker, and the phone had to be restarted.
 - Root RPC remains available in SELinux ksu context; Enforcing. ADB shell itself cannot su.
 - Built `/tmp/rawlens-root-camera-research/RootRawProbe.java`, a DEX app_process client running as UID 0. No activity/UI. Prepare ActivityThread on the main thread, run its Looper, and perform capture work on another thread. The Android 16 DesktopModeFlags settings lookup rejects this unregistered process; set only this diagnostic process's sCachedToggleOverride to enum OVERRIDE_UNSET. Metadata uses private getCameraCharacteristics(String,int); openCameraImpl uses neutral integer arguments 0,0,false.
 - Root client captured a real 4080x3060 frame, 8160-byte row stride, 24,969,600 bytes, ISO400, 20 ms, white1023/black64, scenario0/streammode0/ISZstatus0. Root does not automatically expose extra modes.
 - Vendor `availableSuperResolutionStreamConfigurations` explicitly contains RAW_SENSOR 16320x12240, but root capture using sessionMode=0x9007 (ManualSuperHD) fails cameraserver roundBufferDimensionNearest size validation before HAL configure. `/odm/etc/camera/xiaomi/mivivendorstreamconfig.json` defines 0x9007 and 0x9004 with remosaic RAW16 internal streams.
-- Stock package com.android.camera is absent. Do not assume it can be opened or used for package-context routing.
+- Stock package com.android.camera is absent. It cannot be used for package-context routing.
 - `configSensorScenarios` (0x801e0007) native layout is [sensorID, numberOfModes, modes...], confirmed in updateStreamConfiguration_Sensor around 0xca294. [0,1,9] alone captures scenario0; adding hdr=1 + SessionHdr=64 caused endConfigure Broken pipe and provider restarted. No DCG verified.
-- User explicitly requires information-bearing precision, not RAW10 expanded into a 14-bit container. A bpp setting, white16383, nonzero low bits, or CSI RAW14 alone is insufficient. Correlate actual driver mode, CSI format, gain mode, pixel quantization/exposure series and dynamic-range response.
+- The goal is real extra precision, not RAW10 expanded into a 14-bit container. A bpp setting, white16383, nonzero low bits, or CSI RAW14 alone is insufficient. Correlate actual driver mode, CSI format, gain mode, pixel quantization/exposure series and dynamic-range response.
 
-### Temporary metadata patch experiment (in progress)
+### Temporary metadata patch experiment
 
 Original /vendor/lib64/mt6878/libmtkcam_metastore.so SHA256 `95eded2eef1767fdb07f74d31a4ef1a9b40668e6d5984d30444e0165a489a7dc`.
 Offline ARM64 wrapper calls the original main HPE PROJECT constructor, then appends RAW16 8160x6120 and 16320x12240 plus minimum/stall duration entries. It does not change bit depth or active array. Entry hook VA0x60d50; original first instruction reproduced in trampoline. Wrapper occupies 792 bytes at unused IMX989LITE CUSTOM constructor VA0x509a0 (not an installed sensor); no active HPE/bokeh constructor is overwritten. All external BL targets were checked after linking; assembler absolute .equ operands initially generated wrong targets and were corrected with linker --defsym before any upload.
@@ -286,7 +265,7 @@ First bind test left public RAW sizes unchanged. Normal unmount returned EBUSY; 
 Scripts, logs, source, ELF/bin, original and patched copies are in /tmp/rawlens-root-camera-research; preserve in ignored .local evidence directory before ending. Goal remains incomplete.
 
 
-### User-supplied Wyroczen modules examined (16:45)
+### Wyroczen modules examined (16:45)
 
 Read-only inspection of Downloads/RedmiNote10ProGW3_RullResRaw_Wyroczen_{1.4,1.5,1.6,1.7,1.8,2.0}.zip; no installer executed and none of their files installed on lapis. Extracted relevant payloads under /tmp/rawlens-root-camera-research/wyroczen.
 
@@ -306,31 +285,31 @@ The v6 reversible patch hooks setStaticDataXiaoMi VA0x87240, appending RAW_SENSO
 This verifies exposure only, not real capture. A single50MP capture test is in progress, with trap removing the mount and restarting provider+cameraserver on completion. First test uses ordinary sessionMode0 at10fps, no forced sensor mode. Preserve this working patch and source. Bit depth/white level unchanged.
 
 
-###50MP container is NOT full-resolution capture (16:49)
+### 50MP container is NOT full-resolution capture (16:49)
 
 Patched stream table allowed configuring and capturing an8160x6120 RAW16 buffer (99,878,400bytes), but result scenario0/streammode0/ISZ0 and white1023. Pulled pixels verify precisely4080nonzero samples per row through row3059, zeros across columns4080..8159 and rows3060..6119. This is the binned4080x3060 image in the top-left quarter of the larger allocation, not real50MP. Do not count this as feature success or upscaling. Current follow-up: actual driver scenario12 via temporary cameng override at10fps, same validated stream exposure patch, with automatic property/mount rollback.
 
 
-###Actual50MP sensor capture verified16:50–16:51
+### Actual50MP sensor capture verified16:50–16:51
 
 Combining the v6 metadata patch with temporary vendor.debug.cameng.force_sensormode=12 at10fps produced a full8160x6120 RAW16 buffer. Sampled rows0,100,2000,3059,3060,4000,6119 each contain8160nonzero samples; all four horizontal quarters show scene signal. No zero-padded bottom/right region. Stronger repeated test queries V4L2 while the camera session remains open: **DRIVER ACTIVE code=0x100c300e size=8160x6120**, matching driver scenario12 RAW10. File99,878,400bytes, stride16320, white1023 black64 ISO400/20ms. This is real50MP sensor output; optical resolving power/remosaic CFA and DNG calibration remain to validate. Vendor result sensorScenario and streaming.sensormode still report0, so these are not reliable mode evidence under cameng forcing. Driver query plus populated full frame is required.
 
-Both tests detached metadata bind and restored original sensor override/provider+cameraserver, Enforcing.50MP is an experimental headless capture path, not yet integrated plug-and-play UI. Current test: same route scenario11,16320x12240,5fps for200MP. Do not claim14-bit from50MP RAW10.
+Both tests detached metadata bind and restored original sensor override/provider+cameraserver, Enforcing.50MP is an experimental headless capture path, not yet integrated plug-and-play UI. Current test: same route scenario11,16320x12240,5fps for200MP. 50 MP RAW10 is not 14-bit.
 
 
-###200MP first actual-mode attempt rejected16:51
+### 200MP first actual-mode attempt rejected16:51
 
 Stream exposure patch + cameng scenario11,16320x12240 at5fps reached native sensor-mode policy but aborted at SensorModeHelper.cpp evaluateConfiguration line273: checkConfigSensorMode failed. Not the earlier framework size rejection. No200MP frame produced. Overrides and mount restored, Enforcing. Need decode checkConfigSensorMode constraints and declare the remosaic/full-cell session route; do not simply bypass this assertion. Current2x crop test uses actual scenario7 at10fps without metadata patch, requesting normal4080x3060 RAW, and queries driver while open.
 
 
-###2x and remaining session-type gate16:53–16:56
+### 2x and remaining session-type gate16:53–16:56
 
-Root capture with cameng7 at10fps returned4080x3060 RAW and in-session driverACTIVE code0x1007301a,4080x3060, matching the driver's2x crop mode7 and RAW14 sensor bus. Delivered RAW still white1023/black64;14-bit information preservation remains unverified. Do not treat CSI RAW14 as proof of14-bit output.
+Root capture with cameng7 at10fps returned4080x3060 RAW and in-session driverACTIVE code0x1007301a,4080x3060, matching the driver's2x crop mode7 and RAW14 sensor bus. Delivered RAW still white1023/black64;14-bit information preservation remains unverified. CSI RAW14 alone does not prove 14-bit output.
 
 Modes8(4x),9(DCG),11(200MP) fail sensor-mode helper configuration in this root ordinary-RAW session.200MP cellFull=true/configScenario11 and4x cellCrop=true/configScenario8 did not resolve it. Debug logs reveal exact4x failure: config scenario{kBinMode|kBayerPattern|->8}, sensor_mode8 is not kBinMode, SensorModeHelper.cpp1026, thenabort273. Correct session scenario classification is needed, rather than suppressing the check.4x E2E alternate sensor mode15 is being tested. All failed tests have restored sensor override and Enforcing.
 
 
-###Latest checkpoint16:59
+### Latest checkpoint16:59
 
 4x E2E alternate scenario15 fails the same kBinMode check as8. Full-cell declaration plus companion16320x12240 JPEG stream and patched JPEG/RAW tables still did not configure200MP. None bypasses the mode-helper assertion; this remains a session-scenario registration issue, with no200MP,4x,orDCG frame.
 
@@ -363,7 +342,7 @@ These tests exercise the real public Camera2/ZSL/burst and production merge comp
 
 Killed-worker acceptance `killedWorkerRestoresSensor`, lapisKillWorker=true: PASS, 41.982s. Deliberately SIGKILLed only the active 2× root worker, stopped app heartbeats, waited for the independent watchdog, then verified no active lease, original vendor SHA256, original sensor property and Enforcing. A failed close retains the lease reference for subsequent recovery instead of discarding unknown state. `/tmp/rawlens-lapis-killed-worker.log`.
 
-The main-app update was rejected with INSTALL_FAILED_UPDATE_INCOMPATIBLE. User explicitly requested a different APK/app name and said signing did not matter. Added opt-in `-PlapisStandalone` release build: application ID `com.matthew.rawlens.redmi`, label **RawLens Redmi**, version2.2.50/code2252. Installed successfully beside the original. Granted CAMERA/notifications and the specific app's KernelSU root profile (UID10323, verified allow_su=1). Enabled the exact-firmware Redmi profile, initial50MP selection, and completed basic onboarding headlessly. Other old-app preferences were not copied. No Activity launched.
+The main-app update was rejected with INSTALL_FAILED_UPDATE_INCOMPATIBLE. A separate app name solved this. Added opt-in `-PlapisStandalone` release build: application ID `com.matthew.rawlens.redmi`, label **RawLens Redmi**, version2.2.50/code2252. Installed successfully beside the original. Granted CAMERA/notifications and the specific app's KernelSU root profile (UID10323, verified allow_su=1). Enabled the exact-firmware Redmi profile, initial50MP selection, and completed basic onboarding headlessly. Other old-app preferences were not copied. No Activity launched.
 
 Additional4× controls tested with the bounded root probe:
 - `vendor.debug.camera.start.forceSensorMode=8`, no cameng forcing: captures but driver remains0x1000300e/4080×3060, ordinary1×RAW10. Not4×.
@@ -431,7 +410,7 @@ Temporary root restored headlessly on identical kernel/firmware. Fresh hashes ma
 
 Successful 4× recipe: both helper patches temporarily bound at /vendor/lib64 and /vendor/lib64/mt6878 aliases; cameng8, startup logical4, no startup forced mode; request/session configSensorScenarios=[0,1,4], configCellCropSensorIds=[0], forceSensorMode=[0,8], per-frame sensorScenario=[0,5], zoom4. 30-frame AE ON test measured10.1405fps, in-session DRIVER ACTIVE0x1008301a,4080×3060, populated RAW. Repeated90frames at30.1057582fps, same actual driver. RAW14 app-format patch produced white16383/black1024 but **all sampled Bayer phases lie on the left-shifted10-bit lattice**; no14-bit precision claim. Stock app-format selector, manual AE OFF ISO400/20ms also passed10frames with actual driver8, white1023/black64. This stock RAW10 path is selected for app integration.
 
-200MP progress: ConfigIn mode11 needs full+Bayer0x802. This passes initial sensor-mode checks, then kernel RAW-resource allocation rejects the pipeline. Both on-the-fly and direct-coupled paths tested; requesting1fps does not reduce the kernel resource calculation's sensor-native5fps. Kernel logs show one available RAW engine (mask0x2). Explicit two-engine request rejected by ResourceEvaluator: max possible raw for one sensor1, budget1. No200MP frame. User explicitly deferred200MP and requested app integration of4×. All200MP properties/binds restored, normal RAW baseline passed, actual driver0x1000300e, Enforcing.
+200MP progress: ConfigIn mode11 needs full+Bayer0x802. This passes initial sensor-mode checks, then kernel RAW-resource allocation rejects the pipeline. Both on-the-fly and direct-coupled paths tested; requesting1fps does not reduce the kernel resource calculation's sensor-native5fps. Kernel logs show one available RAW engine (mask0x2). Explicit two-engine request rejected by ResourceEvaluator: max possible raw for one sensor1, budget1. No200MP frame. 200 MP was postponed and 4× went into the app first. All200MP properties/binds restored, normal RAW baseline passed, actual driver0x1000300e, Enforcing.
 
 4× app integration and headless acceptance recorded below when complete. No app UI launched. Experimental evidence remains in ignored .local/lapis-root-camera-2026-11-11 and /tmp/rawlens-root-camera-research.
 
@@ -529,7 +508,7 @@ Rootblock:ADBUID2000,suunavailableafteruserreportedrecovery;oldrcdchecktargetapp
 
 ### 2026-11-16: 2× DSG integrated and verified headlessly
 
-Root restored as ADB UID0 / KernelSU, SELinux Enforcing. Mode13 produced illuminated 4080×2304 RAW at 29.923 fps (actual driver code 0x100d301a); subsequent mode9 recovery passed. Earlier dark experimental samples were taken with the lens covered, as clarified by the user. Mode16 failed the unmodified sensor-mode-helper binning validation and is not exposed in the app.
+Root restored as ADB UID0 / KernelSU, SELinux Enforcing. Mode13 produced illuminated 4080×2304 RAW at 29.923 fps (actual driver code 0x100d301a); subsequent mode9 recovery passed. Earlier dark experimental samples were taken with the lens covered. Mode16 failed the unmodified sensor-mode-helper binning validation and is not exposed in the app.
 
 Added a separate `2xdsg14` / “2× DSG · Auto AE” lens route, retaining plain 2× and DCG14. Uses mode13, HDR configuration2/runtime64, Auto AE, 30fps, RAW14 unpacking, and a separate owned metadata wrapper advertising 4080×2304. The exact-firmware lease/watchdog restores both metadata and core library bind mounts, HDR properties and sensor override; cameraserver stream metadata is refreshed on entry/exit and handoff. No proprietary library payload is shipped. Video UI recognizes this route; shared DCG metadata, CRAW bit depth and automatic-exposure restrictions apply.
 
@@ -541,7 +520,7 @@ Production app headless test `twoXDsgNativePipeline` passed: hardware-verified 4
 
 User logcat logcat-20261116_130950_653 (1).txt shows encoded-video startup rejecting `DCG14 RAW size 4080x2304 unavailable`, after reporting only stock4080x3060. This is distinct from the passing CRAW recorder test. EncodedVideoRecorder now resolves sensor sizes from the active root lease when present, matching photo capture's existing approach. Normal devices/lenses retain Camera2 stream-size discovery and the existing resolution ladder. Output codec dimensions remain independent from sensor readout dimensions. Live root-driver verification and pixel validation remain enforced.
 
-Added headless MP4 capture tests for2×DSG at720p,1080p,4K; tests inspect video track dimensions and require >=20 encoded frames. Phone disconnected before installing this follow-up; user requested finishing builds for now. These new tests are compiled but NOT yet device-validated; fix is NOT yet installed. Earlier CRAW/ZSL tests remain valid only for their tested paths.
+Added headless MP4 capture tests for2×DSG at720p,1080p,4K; tests inspect video track dimensions and require >=20 encoded frames. Phone disconnected before installing this follow-up; only the builds were finished. These new tests are compiled but NOT yet device-validated; fix is NOT yet installed. Earlier CRAW/ZSL tests remain valid only for their tested paths.
 
 User DNG IMG_20261116_131028_304.dng metadata checked:4080x2304,GBRG,16-bit storage,white15424,black1024,four GainMap opcodes. User v7.1 report finds all four CFA planes on a strict4DN lattice, not8DN: about11.913 bits across the nominal stored range. Therefore this sample demonstrates roughly12-bit stored-code granularity in a14-bit nominal range, NOT full14-bit code precision. It does not establish physicalADC depth, noise-limited precision or dynamic range. Heuristic11.2931 score is not measured sensor bit depth. Do not call this sample true14-bit precision merely because its format isRAW14.
 
@@ -549,7 +528,7 @@ Follow-up validation: Github release and isolated device-test APK builds succeed
 
 ### 2026-11-16: 60 fps mode4 investigated; delivery gaps remain
 
-User requested60fps investigation. Phone reconnected; ADB UID0/KernelSU, Enforcing, no production root lease. Matching source mode4/slim declares4080×2304,full-width16:9,binned from16320×12288,max_framerate600,CSI datatype0x2b RAW10. Clock1760000000/(7296*4020)=60.00698fps. This is ordinary single-exposure RAW10, not DCG/DSG or RAW14.
+Phone reconnected; ADB UID0/KernelSU, Enforcing, no production root lease. Matching source mode4/slim declares4080×2304,full-width16:9,binned from16320×12288,max_framerate600,CSI datatype0x2b RAW10. Clock1760000000/(7296*4020)=60.00698fps. This is ordinary single-exposure RAW10, not DCG/DSG or RAW14.
 
 Added bounded research/test-raw60-recover.sh, preserving sensor/HDR/startup/raw-policy props, original core+metadata hashguards, EXIT rollback, and actual DCG9 capture before and after each trial. Exposes4080×2304 using the previously tested owned video metadata wrapper; no helper assertion bypass or permanent vendor write. RootRawProbe gains configurable reader queue and pixel format, packedRAW10 sample inspection, optional640×480YUVpreview, configurable bounded image timeout, frame-duration and interval/steady-cadence diagnostics. Defaults remain the earlier probe behavior.
 
@@ -567,7 +546,7 @@ All completed experiments, including failed diagnostic timeout, restored origina
 
 ### 2026-11-16: app-wide FPS options and mode4 app integration
 
-User explicitly requested24/30/60fps choices in both RAW and encoded video, app-wide rather than restricted to root. Encoded settings/quick control now persist and cycle24→30→60; recorder accepts60 and uses it for encoder/CFR timing and manual exposure budget. RAW picker always exposes24/30/60 alongside Default and other advertised rates; its per-lens selection now drives RawVideoRecorder requests, manual frame budget, CRAW nominal metadata, sensor-info text and timecode (previously recorder used hardcoded30). General routes retain advertised range selection/capability checks: exact fixed ranges when available, containing advertised ranges otherwise; UI labels actual AE ranges or unadvertised status. These options do not unlock unsupported sensor or encoder modes on other phones.
+The app now offers 24, 30 and 60 fps in both RAW and encoded video, app-wide rather than restricted to root. Encoded settings/quick control now persist and cycle24→30→60; recorder accepts60 and uses it for encoder/CFR timing and manual exposure budget. RAW picker always exposes24/30/60 alongside Default and other advertised rates; its per-lens selection now drives RawVideoRecorder requests, manual frame budget, CRAW nominal metadata, sensor-info text and timecode (previously recorder used hardcoded30). General routes retain advertised range selection/capability checks: exact fixed ranges when available, containing advertised ranges otherwise; UI labels actual AE ranges or unadvertised status. These options do not unlock unsupported sensor or encoder modes on other phones.
 
 Separate exact-firmware `video60` route added to lens switcher as main1×·60FPS: mode4,4080×2304 RAW10, metadata-only temporary bind, no RAW14 core patch. Spec supports fixed24–24,30–30,60–60 requests, frame-duration budgets and HDRoff;24/30 step-down operates in mode4 rather than silently switching sensor modes. RAW per-lens selection also updates the preview rate via root profile and serialized lease refresh. Root video lease transfers to either recorder; mode-specific driver verification/pixel checks remain. Both recorders attach640×480YUV companion stream only for this mode, closing it during teardown, as supported by throughput experiments. Generic devices retain their previous stream topology. Existing DCG/DSG readouts keep their fixed30fps restriction. Recording FPS is separate from sensor dimensions and encoded output dimensions.
 
@@ -648,7 +627,7 @@ Replacing one-shot seven-second sleep with readiness polling exposed Xiaomi's
 root-desktop characteristics-query behavior: public query timed out, restoration
 passed. Poll now follows captureHexadeca's desktop-override unset and explicit
 getCameraCharacteristics(id,flags=0) route; this follow-up still needs a successful
-200MP capture check. Do not describe the one-shot speedup as verified yet.
+200MP capture check. The one-shot speedup is not verified yet.
 
 User log logcat-20261124_181900_911.txt shows extended manual still requests
 4,800,600,172ns at18:20:17.924 and18:20:38.834, watchdogs at18:20:30.726 and
@@ -659,8 +638,8 @@ long forward still, targets RAW only, and selects lowest advertised fixed FPS fo
 that still. Full still exposure/frame duration retained. Exposure unit checks and
 compilation passed. Fresh non-root single-shot4.8s RAW again delivered matched
 metadata; the external preview-transition diagnostic hit CAMERA_ERROR4 before
-stopRepeating, so a real in-app DNG/JPEG save remains unverified. Do not claim the
-save regression resolved until that end-to-end test passes.
+stopRepeating, so a real in-app DNG/JPEG save remains unverified. The save problem counts
+as open until that end-to-end test passes.
 
 
 Follow-up: corrected one-shot provider query tested successfully using the unminified
@@ -668,4 +647,4 @@ Follow-up: corrected one-shot provider query tested successfully using the unmin
 99,886,264 bytes; 17×17 shading map max4.2264404; conversion1289ms; write359ms;
 restored=true. Evidence /data/local/tmp/rawlens-fast-hexa-fixed/report.json.
 This supersedes the pending one-shot readiness check above. Long-still app save
-validation remains pending; do not conflate root-startup success with that issue.
+validation remains pending; the faster root startup does not settle that.

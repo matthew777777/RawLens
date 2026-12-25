@@ -2,7 +2,7 @@
 
 ## Inputs and evidence
 
-Examined both original uncompressed 4000×3000 RGGB DNGs supplied by the user,
+Examined both original uncompressed 4000×3000 RGGB DNGs from the report,
 reading the TIFF directory and all 3000 strip offsets/counts and uint16 pixels.
 The JPEG examples show severe green/clipped output and a milder purple cast.
 The files are different captures, not byte-matched RAW/JPEG pairs.

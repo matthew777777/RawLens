@@ -67,7 +67,7 @@ behaviour surface last; A3/A6 need a study first).
   5-15-line helpers (retire/close, drain, GPU-reader trial verdict), not
   ~329 lines; it stays with the session code, no separate class.
 - A2 part 1 done: `EttrLoop` (state + solve). Part 2 (PROGRAM loop) waits on
-  the reference audit in `exposure-audit.md` (owner request 2026-10-22: check
+  the reference audit in `exposure-audit.md` (requested 2026-10-22: check
   ETTR/PROGRAM for unreferenced heuristics before moving more of them).
 - A2 part 2 done: `ProgramAeLoop` (applied pair, limit flags, EMA, targets,
   fast start; one sample step returning FAST_START/GLIDE/HOLD and one glide

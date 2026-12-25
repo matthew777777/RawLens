@@ -38,7 +38,7 @@ can supply the mask independently of HDR radiance. JNI validates mask capacity,
 even dimensions and the Kotlin facade validates matching dimensions/phase.
 The host uploads, transitions and binds the mask to unchanged RAWR shaders.
 
-Sharpening defaults **off**, as explicitly requested by the user on 2026-11-03.
+Sharpening defaults **off**, a decision made on 2026-11-03.
 The enabled Low/Medium/Sharp/Sharpest presets remain RAWR's 2/3/4/6 iterations.
 Existing saved preferences are respected. This off default intentionally
 supersedes RAWR's default-on setting and the historical table below.

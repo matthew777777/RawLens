@@ -31,7 +31,7 @@ The required outcome is defensible reviewed provenance/licensing plus sustained
 1080p30, 1440p30 and 4K24 without duplicated frames, reduced detail or retiming.
 The recommended next task is research milestone M1: provenance, independent
 host oracle and numerical contract. Android device tests remain deferred until
-the user requests them. Later performance acceptance still requires real devices.
+they are planned. Later performance acceptance still requires real devices.
 
 ## Operating constraints
 
@@ -120,7 +120,7 @@ Exit gate: targeted JVM/native/device checks pass and actual replacement recordi
 
 ## Phase 6 — Performance validation
 
-Required release gates, confirmed by the user on 2026-11-01: stable 3840×2160 at 24 fps and stable 2560×1440 / 1920×1080 at 30 fps. These are mandatory, not optional targets. 4K30 is outside required scope. Follow the explicit stability/provenance acceptance contract in `rcd-replacement/research-2026-11-01.md`. Do not promise performance before measurement or legal clearance without qualified review.
+Required release gates, set on 2026-11-01: stable 3840×2160 at 24 fps and stable 2560×1440 / 1920×1080 at 30 fps. These are mandatory, not optional targets. 4K30 is outside required scope. Follow the explicit stability/provenance acceptance contract in `rcd-replacement/research-2026-11-01.md`. Do not promise performance before measurement or legal clearance without qualified review.
 
 Record release build hash, device/driver, input/crop/output sizes, profile, LUT, preview, precision, battery/thermal conditions and run duration. Measure warm GPU stage median/p95, memory, camera cadence, waits/copies, encoder throughput, muxed PTS, duplicate/missing frames and p95/max gaps. Distinguish overlapping stages from serial costs.
 
@@ -140,7 +140,7 @@ Exit gate: a fresh replacement release build has no disputed code or binaries in
 
 Prepare a concrete inventory of affected branches/tags/releases/APKs/source archives/CI artifacts and issue attachments. Specify what can be replaced, removed or remains outside our control. A new implementation does not remove earlier copies or settle the claim.
 
-Prepare reviewable release notes, cleanup commands, replacement artifact hashes and proposed issue response, without executing remote publication, messaging, deletion or history rewriting. Obtain explicit authorization for those actions. Given the existing ownership dispute, recommend legal review of the process and any claim of resolution. Do not claim the project is legally cleared.
+Prepare reviewable release notes, cleanup commands, replacement artifact hashes and proposed issue response, without executing remote publication, messaging, deletion or history rewriting. Obtain explicit authorization for those actions. Given the existing ownership dispute, recommend legal review of the process and any claim of resolution. None of this amounts to legal clearance.
 
 ## Deliverables and completion checklist
 

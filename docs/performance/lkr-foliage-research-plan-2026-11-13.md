@@ -85,7 +85,7 @@ Compare this with candidate 2 independently and then together. Do not blend the 
 - Verify known motion without new ghosts, finite outputs, unchanged off-path bytes, DC/color preservation, no tile seams or clipped-highlight ringing. Use the same saved geometry for causal ablations, then test normal refinement end to end.
 - Only after a desktop candidate passes, run full sensor before/after reconstruction on every source burst in both requested collections, adding this windy burst. Render every final 1× DNG with the matched profile and native crops; validate decoder compatibility. Then measure the phone, including cool-device timing and memory. The rollback is not evidence that the requested high-support/static-detail goal has been met.
 
-## Rollback verification completed this turn
+## Rollback verification completed
 
 Built host tools and passed `lkr_robust_check`. For foliage, building, car and pedestrian crops at both scales (eight cases), the restored default is byte-identical to explicit `--guide 0`; explicit `--guide 2` remains byte-identical to the preserved pre-change executable. Completed fresh full-sensor windy-burst before/after runs at 1× and 2× and rendered all ten crop/full-frame pairs (20 DNGs) at their native dimensions with matched RawTherapee processing.
 

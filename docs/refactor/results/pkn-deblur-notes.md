@@ -23,7 +23,7 @@ negative / non-finite values, Lite the same). Preview now dims over-range pixels
 
 User 2026-12-18 (after the fixed preview): base stays 0.6; 0.9 is the look to aim for, but only where the network finds it safe (not too much everywhere).
 
-## 2026-12-19: network, lens profile, GPU (uncommitted)
+## 2026-12-19: network, lens profile, GPU
 - v2's own softness vs truth (18 test scenes, 2x, luma Gaussian fit): median sigma 0.55 output px (0.4-0.7; the two HDR scenes read 2.0 = level mismatch).
 - python/lkr/v2/deblur_train.py: PKN 4.2 polynomial, B = Gaussian 0.9, b/c/d in [-8, 8] (the sigma-0.6 start needs -5.6, 6.6, -2.8: least-squares fit
   of 4 - 6g + 4g^2 - g^3, g = sigma 0.6), luma only, 3 x 3 halo clamp + 3 %. Inputs: half-res luma / block mean, noise std / mean, r, cos, sin, lens sigma

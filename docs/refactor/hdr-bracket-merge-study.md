@@ -1,6 +1,6 @@
 # HDR 3-bracket merge: study (2026-10-22, in progress)
 
-Reported (owner): blockiness, smear, square blocks around moving cars.
+Reported: blockiness, smear, square blocks around moving cars.
 
 ## Current pipeline (HdrBracketSaveJob -> HdrRawMerge), ~2,960 lines
 - Alignment: global translation (HdrBracketAligner) + **FlowNet** dense flow

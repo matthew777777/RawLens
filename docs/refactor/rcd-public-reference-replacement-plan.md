@@ -50,7 +50,7 @@ Run at least 30-second foreground/preview recordings for each target, then a lon
 
 ## 5. Distribution cleanup and completion evidence
 
-Inventory affected local and remote branches, tags, releases, APKs, source archives, CI artifacts and the archive attachment in the issue reply. A new commit does not remove old distributed code. Prepare a concrete ref/artifact cleanup list and coordinated history/release procedure before any destructive remote rewrite or release deletion. Preserve necessary provenance evidence separately from distributed source; do not claim third-party copies can be erased.
+Inventory affected local and remote branches, tags, releases, APKs, source archives, CI artifacts and the archive attachment in the issue reply. A new commit does not remove old distributed code. Prepare a concrete ref/artifact cleanup list and coordinated history/release procedure before any destructive remote rewrite or release deletion. Preserve necessary provenance evidence separately from distributed source; copies held by others cannot be erased.
 
 Rebuild all supported release variants from the cleaned tree; inspect APK assets and native symbols; publish replacement artifacts and update affected download metadata. No issue comments or external changes are authorized by this planning document.
 

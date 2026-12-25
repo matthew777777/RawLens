@@ -1,7 +1,6 @@
 # Vendor keys: source audit and gap fixes (2026-10-27)
 
-The initial audit identified V1–V12. The owner subsequently authorized filling
-those gaps. This document describes the resulting implementation. Source
+The initial audit identified V1–V12. Those gaps were then filled. This document describes the resulting implementation. Source
 agreement is distinct from evidence of sensor effects on a particular device.
 
 Scope: vendor model, JSON, storage, Android key resolution/discovery,
@@ -177,6 +176,6 @@ these sources or one phone. The validation below states exactly what ran.
 ## Exclusions
 
 HDR+, MFSR/SR, AMaZE, HL, Galosh, wavelet, FlowNet and RawNIND processing were
-not changed by this task. [AUDIT.md](AUDIT.md#excluded-components-untouched-parity-already-demonstrated)
+not changed. [AUDIT.md](AUDIT.md#excluded-components-untouched-parity-already-demonstrated)
 lists existing evidence and limits; exclusion does not imply AMaZE/HL parity.
-Unrelated working-tree modifications present before this task remain in place.
+

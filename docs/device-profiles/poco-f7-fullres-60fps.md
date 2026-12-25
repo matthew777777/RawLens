@@ -1,5 +1,7 @@
 # POCO F7 (onyx) full-resolution and 60 fps modes
 
+**Not tested on a phone yet.** Whether the camera accepts these modes still has to be proven with real captures.
+
 Input: `f7_cam0_values.txt`, a cam0 `CameraCharacteristics` dump from a POCO F7.
 
 Sources read for the unlock recipe: MiCode `vendor_qcom_opensource_camera-kernel`

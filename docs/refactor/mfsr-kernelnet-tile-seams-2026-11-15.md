@@ -51,7 +51,7 @@ hardware and unrelated burst scenes were not exercised in this change.
 
 ## Follow-up: residual boxy contours
 
-The owner still saw boxy contours after the flow interpolation fix. A
+Review still showed boxy contours after the flow interpolation fix. A
 controlled crop experiment interpolating the robustness warp and S-map
 produced almost no change (pavement x/y differences 27.66/23.72 versus
 27.66/23.72 code units). That experiment was discarded; no robustness or
@@ -90,7 +90,7 @@ The second full-frame result is written separately to
 
 ## Second owner rejection: investigate the actual rectangles
 
-The owner confirmed opening `fixed_v2` and supplied another screenshot with
+The maintainer confirmed opening `fixed_v2` and supplied another screenshot with
 large rectangular patches still present. The preceding gradient scores and
 small-window improvements did **not** establish that the reported problem
 was fixed. Treat those as intermediate observations, not acceptance evidence.
@@ -157,14 +157,14 @@ Validation of this candidate:
 
 Candidate: `/tmp/IMG_20210228_133623_continuous_motion/merged.dng`.
 Comparison against v2: `/tmp/srp-continuous-comparison.png`.
-Owner review of the exact patch is requested; do not claim that all visible
+The patch still needs a visual review; it is not certain that all visible
 boxes are eliminated solely from passing these tests. Android hardware was
 not tested in this follow-up. Unrelated app work in the shared checkout was
 not modified by this investigation.
 
-## Owner: close, residual zipper and a small shoe tile
+## Review: close, residual zipper and a small shoe tile
 
-The owner reported that the continuous-motion result was close, with
+Review showed that the continuous-motion result was close, with
 remaining zipper and a small tile on the grey shoe, and supplied crops of
 both pedestrians. This narrows the remaining acceptance target.
 

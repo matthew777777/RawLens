@@ -22,7 +22,7 @@ Artifacts (ignored): `.local/lapis-50mp-softness/overview.jpg`, `neutral-full.jp
 
 ## Remosaic / RAW pipeline investigation
 
-Temporary root restored using the existing same-firmware headless helper. Two bounded50MP captures were made before the user requested analysis only; no captures after that request. Both used actual sensor12 (driver0x100c300e),8160×6120,ISO400/20ms,manual focus0diopters. Default CaptureResult noise/edge modes1/1; explicit OFF result0/0. Both produced populated RAW10 withwhite1023/black64. The phone was aimed at an almost-black scene, so these tests prove request acceptance and routing, not improved resolving power or noise suppression. Do not claim OFF improved the image.
+Temporary root restored using the existing same-firmware headless helper. Two bounded50MP captures were made; the rest of this note is analysis only. Both used actual sensor12 (driver0x100c300e),8160×6120,ISO400/20ms,manual focus0diopters. Default CaptureResult noise/edge modes1/1; explicit OFF result0/0. Both produced populated RAW10 withwhite1023/black64. The phone was aimed at an almost-black scene, so these tests prove request acceptance and routing, not improved resolving power or noise suppression. Do not claim OFF improved the image.
 
 Decisive current-route log evidence (lapis-50mp-remosaic-route.log):
 - setupFunctionTableLocked: useP1DirectAppRaw.
@@ -45,7 +45,7 @@ Pure RAW is a concrete alternative to investigate:
 
 Other controls found in libcam.halisp.imp.v4l2.so: vendor.isp.rnr_r1.disable/rnr_r2/rnr_r3/rnr_t1, snr_d1.disable, tnr_d1.disable, etc. These are leads, not validated RAW improvements. Static HwBlockSNR(img_snr_d1)::isBelongedToPass1 returnsfalse; isBelongedtoDip returnstrue, so a broad NR switch sweep would mix unrelated stages. No ISP-disable properties or remosaic tuning bytes were changed.
 
-Next controlled test: fixed detailed scene/focus bracket, then default versus processRaw disabled at the best focus; verify P1/DMA route and calibration before assessing detail. Only then test relevant first-pass blocks individually. User requested analysis only for now; no app processing changes installed.
+Next controlled test: fixed detailed scene/focus bracket, then default versus processRaw disabled at the best focus; verify P1/DMA route and calibration before assessing detail. Only then test relevant first-pass blocks individually. No changes were made to how the app processes photos.
 
 Final restore: original metastoreSHA25695eded2e…a7dc, no metastore bind, sensor override blank, no active root-camera lease, SELinuxEnforcing. Temporary KernelSU root remains loaded. Evidence in ignored .local/lapis-50mp-softness/remosaic-research.
 

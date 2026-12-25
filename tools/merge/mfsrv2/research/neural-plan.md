@@ -1,4 +1,4 @@
-# Plan: small networks for MFSRv2 (owner request 2026-12-22)
+# Plan: small networks for MFSRv2 (2026-12-22)
 
 Start after the checker / zipper work (D112) is settled. One network at a time; each replaces a hand rule and ships only if it passes its gate.
 
@@ -36,7 +36,7 @@ Start after the checker / zipper work (D112) is settled. One network at a time; 
 
 - Truth: mean not lower, no scene class worse than -0.1 dB, 1x and 2x, day / dusk / night, with and without a long frame.
 - Real bursts (33TJ, car plate and mirror, grass, sea, balcony): checker not higher, fine detail >= 1.0 and flat grain >= 0.9 of today's.
-- Side by side with rawr and PhotonCamera, judged by the owner.
+- Side by side with rawr and PhotonCamera, judged by the maintainer.
 - Whole merge still under the 4 s goal (car, 16 frames, Mali-G615).
 
 Order: 1 -> 2 + 3 -> 5 -> 4. Motion comes before the denoiser, because a denoiser trained on misaligned merges would learn to hide the checker.

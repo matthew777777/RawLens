@@ -12,7 +12,7 @@ This is a new MHC-family candidate, **not an exact RCD implementation**. Its gre
 
 The supplied frame is 4080x2040 GBRG, black 64, white 1023. The independent oracle is built from the pinned, checksum-verified RawTherapee RCD source in `tools/demosaic/photo-rcd`. `tools/demosaic/mhc-highlights/compare_reconstruction.py INPUT.dng ORACLE OUTPUT` applies identical WB/CCM/709 development to standard MHC, the candidate, and RCD; no additional neutralization or creative look is used. It excludes crop borders from numeric comparisons.
 
-In the water crop, normalized RGB mean absolute difference from RCD falls from 0.00356339 for standard MHC to 0.00180171 for coherent-green differences. This is reference agreement, not an objective ground-truth quality score. The attached `coherent-green-difference-vs-RCD.png` shows candidate left and RCD right, at identical coordinates and magnification. The screenshot supplied by the user was a qualitative target, not used as numerical pixel ground truth.
+In the water crop, normalized RGB mean absolute difference from RCD falls from 0.00356339 for standard MHC to 0.00180171 for coherent-green differences. This is reference agreement, not an objective ground-truth quality score. The attached `coherent-green-difference-vs-RCD.png` shows candidate left and RCD right, at identical coordinates and magnification. The screenshot  from the report was a qualitative target, not used as numerical pixel ground truth.
 
 ## Validation
 

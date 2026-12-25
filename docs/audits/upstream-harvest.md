@@ -5,7 +5,7 @@
 # Upstream harvest — P0.1 exposure/focus monitoring (IN PROGRESS, paused)
 
 Source: https://github.com/adityawarmanfw/rawr @ f41e6c2 (cloned to /tmp/rawr).
-Both repos GPL-3.0 — ports keep upstream notices. HDR+/Wroński/multiframe excluded per user.
+Both repos GPL-3.0 — ports keep upstream notices. HDR+/Wroński/multiframe left out by decision.
 
 ## What was decided
 

@@ -1,6 +1,6 @@
 # Wall reconstruction: LK-R versus SR-pipeline — unresolved
 
-The owner's comparison is that MFSR (`tools/merge/sr-pipeline`) renders the wall
+Side by side, MFSR (`tools/merge/sr-pipeline`) renders the wall
 correctly while LK-R Lite loses fine wall texture and produces waviness.
 The target is `IMG_20261112_125318_179`, native resolution, especially sensor
 rectangle x=2100..2700, y=260..800. Do not substitute the car zipper issue.
@@ -48,7 +48,7 @@ post-G flow, hold geometry fixed during the reconstruction comparison, then
 isolate reference-based rejection and hybrid combination. Do not change all
 three together or accept blur as a geometry correction.
 
-## Runtime limitation in this session
+## Limits of these tests
 
 Fresh 768x768 wall-crop attempts with both engines failed before GPU work.
 The SR-pipeline loader reports `nativeCreate failed`; explicit MoltenVK

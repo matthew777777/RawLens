@@ -11,7 +11,7 @@ See `denoise-source-reaudit-2026-11-02.md` for the implementation follow-up.
 
 Reference: https://github.com/adityawarmanfw/rawr at
 `537852ec0e109f78fb4ed54bc6a692d9c7cfca92`.
-Scope: existing photo denoiser, as confirmed by the user; video is excluded.
+Scope: existing photo denoiser, only; video is excluded.
 
 ## Camera2 integration correction (2026-11-01)
 

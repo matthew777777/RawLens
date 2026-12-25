@@ -1,6 +1,6 @@
 # Prior recording work: processing time versus delivered cadence
 
-The user clarified that our earlier work took the imported backend from roughly
+Our earlier work took the imported backend from roughly
 16 fps recording to stable 30 fps; achieving roughly 33.3 ms processing was an
 intermediate result, not the completed recording fix. That application pipeline
 work should inform this replacement. The source is a
@@ -44,6 +44,6 @@ recording hashes.
 
 The next implementation priority is to recover the independently audited
 application pipeline benefits, with per-frame traces from capture through mux,
-while reducing reconstruction cost in parallel. The user permits a separate
+while reducing reconstruction cost in parallel. We can use a separate
 approximate RCD mode, but reduced detail is not yet accepted quality and does not
 make a failed cadence result a pass.

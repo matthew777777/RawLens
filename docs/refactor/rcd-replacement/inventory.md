@@ -1,7 +1,7 @@
 # Current dependency inventory and replacement boundary
 
 2026-11-01. Completed removal is recorded in ../issue1-removal.md and its package
-and history reports. Do not repeat it or consult removed artifacts. No current
+and history reports.  No current
 runtime replacement is integrated by M1.
 
 | Dependency | Classification / action |

@@ -1,7 +1,7 @@
 # MFSRv2 M1 report (2026-12-17)
 
 The Python reference is complete: RAW burst in, linear RGB out at 1x or 2x, with a permanent paper mode (`--analytic-wronski`).
-The owner approved the move to M2 (Vulkan) on 2026-12-17, before this report was written.
+The maintainer approved the move to M2 (Vulkan) on 2026-12-17, before this report was written.
 
 ## Exit checklist
 

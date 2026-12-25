@@ -3,7 +3,7 @@
 **H1 and H2 closed 2026-10-26.** Source/host checks, ADB GPU/RAW/JPEG tests
 and the final stationary bright-window comparison pass on Xiaomi 25080RABDG,
 Android 16, camera 0, RAW 4080x3060, deviceTest build 1.0.424 (versionCode 511).
-Existing unrelated workspace edits remain. Closure covers the implemented
+ Closure covers the implemented
 behaviour and this acceptance set; the release-wide E22 device/performance
 matrix remains separate.
 
@@ -151,11 +151,11 @@ After the fix the full SPOT capture/develop succeeds.
 The first completed expanded comparison was too dark: every case hit ISO
 6400 and 66,666,666 ns, with zero clipping. It demonstrates the sensor-limit
 path and progressively stronger shadow lift, not highlight protection.
-The owner then prepared a bright monitor scene, but the phone moved during
+We then set up a bright monitor scene, but the phone moved during
 the run: CENTER's image shows the monitor; later images show a hand and then
 darkness. Its changing exposure/clipping statistics are excluded from scene
 acceptance. No grey-card calibration or comparable bright-scene result is
-claimed from either run. The owner requested another pause before the next
+claimed from either run. Testing paused before the next
 stationary comparison.
 
 Evidence: [host results](https://github.com/matthew777777/RawLens/blob/16f1a03acc51a9246e905f1a5bbf320316f670e0/docs/refactor/results/h1-h2-2026-10-25/host-tests.txt),
@@ -167,7 +167,7 @@ in the repository.
 
 ## Final stationary-scene acceptance, 2026-10-26
 
-The owner supplied a stationary bright window with a dark interior and bedding.
+The next test scene was a stationary bright window with a dark interior and bedding.
 All twelve JPEGs were captured, retrieved and the baseline/H1 Extra High/ETTR
 Extra High images visually inspected; their framing remains comparable.
 Instrumentation passes **2 tests in 75.805 s**. The 112 host regressions pass.

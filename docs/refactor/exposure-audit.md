@@ -49,8 +49,7 @@ EttrLoop) checked against non-AI references.
    single total-exposure filter (speed 0.2, sqrt near target, startup
    frames at 1.0, desaturate x0.4), and its Y-target + q0.98-1.0 highlight
    constraint instead of HIGHLIGHT_GUARD 0.9. Default target from the
-   reference (0.16-0.17 Y), i.e. drop the +0.5 EV default bias unless the
-   owner wants it as a look.
+   reference (0.16-0.17 Y), i.e. drop the +0.5 EV default bias unless the maintainer wants it as a look.
 2. PROGRAM: add flicker-period rounding (libcamera divideUpExposure).
 3. ETTR: Magic Lantern target clamp (<= -0.5 EV), the multi-percentile
    overexposure extrapolation (E2), single-shot correction, and the
@@ -59,7 +58,7 @@ EttrLoop) checked against non-AI references.
    cadence back-off.
 
 ## Done: PROGRAM on libcamera RPi AGC (A1, 2026-10-22)
-Owner: no +0.5 EV default (the profile default was already 0.0; only a
+Decision: no +0.5 EV default (the profile default was already 0.0; only a
 stale doc said +0.5). `ProgramAgc` ports computeGain (Y target 0.16,
 8 iterations, x10 cap, saturation modelled on the frame green histogram),
 the constraint modes (NORMAL default: lower bound q0.98-1.0 >= 0.3;

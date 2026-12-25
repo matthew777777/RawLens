@@ -8,7 +8,7 @@ Six real 30-second recordings fully decoded with actual RCD and no MHC frames,
 but all failed cadence: full-source 0.55–0.69 fps; approximate 960×540 reconstruction
 6.51–7.96 fps. Neither mobile performance nor approximate quality is accepted.
 
-The user authorized reduced geometry/equation experiments, then directed review
+Experiments with reduced geometry and equations came first, followed by a review
 of our earlier 16-to-30 fps recording work. That review found the current recorder
 forces encoder GPU-writer delivery off, and the new RCD route also performs a
 synchronous RGB readback/copy. Recovering the application scheduling/encoder
@@ -23,7 +23,7 @@ needed for that work. See [integration results](requirements-recording-integrati
 The FP32 shared-CFA, cell-packed route completed 30-second recordings at each
 requested mode on Xiaomi 25080RABDG. All files fully decoded; Main10/audio and
 actual RCD use are recorded in per-run metadata. These are explicitly diagnostic,
-with competing phone workload uncontrolled at the user's request.
+while other apps were running on the phone.
 
 | Requested mode | Distinct queued fps | Median reconstruction | Cadence gate |
 | --- | ---: | ---: | --- |
@@ -154,7 +154,7 @@ hashes are recorded separately and are not publication artifacts.
 
 ## 200 ms recording candidate preparation — 2026-11-01
 
-User selected the preserved 200 ms photo RCD as the priority main recording candidate. Added a hash-pinned, race-free FP32 adaptation generator and an explicit native integration contract. Compilation and Vulkan 1.1 SPIR-V validation passed. This is preparation, not a default-backend switch or a numerical/performance pass. Elevated ADB listed no devices. Android tests and real recordings are authorized, but unavailable in this turn. Historical 200.7 ms covers demosaic only. All mandatory 1080p30/1440p30/4K24 gates remain unmet; previous failed recordings remain evidence. See [candidate preparation](recording-candidate.md) and [validation manifest](recording-candidate-preparation.json).
+User selected the preserved 200 ms photo RCD as the priority main recording candidate. Added a hash-pinned, race-free FP32 adaptation generator and an explicit native integration contract. Compilation and Vulkan 1.1 SPIR-V validation passed. This is preparation, not a default-backend switch or a numerical/performance pass. Elevated ADB listed no devices. Android tests and real recordings could not run without a phone. Historical 200.7 ms covers demosaic only. All mandatory 1080p30/1440p30/4K24 gates remain unmet; previous failed recordings remain evidence. See [candidate preparation](recording-candidate.md) and [validation manifest](recording-candidate-preparation.json).
 
 ## Recording candidate continuation
 
@@ -230,7 +230,7 @@ combined guide/green/opposite storage from 1806528 to 752720 bytes per canonical
 tile, retaining full-resolution FP32 reconstruction. It still does not reproduce
 the historical 200.7 ms demosaic timing or meet any mandatory recording target.
 
-The user explicitly chose to keep testing as diagnostics with the phone workload
+We kept the tests as diagnostics with the phone workload
 uncontrolled. GPU frequency/governor reads were denied by Android; no clocks or
 phone settings were modified. The observed power snapshot was Awake/interactive,
 USB-powered, battery 80%; it is not a frequency or thermal-performance measurement.
@@ -250,14 +250,14 @@ See [gpu-input-implementation.md](gpu-input-implementation.md). Added GPU RAW16 
 
 ## Stopped — full-source phone tests, 2026-11-01
 
-Stopped at the user request. Six headless correctness tests passed, including
+Testing stopped here. Six headless correctness tests passed, including
 32 nonuniform chroma cases with zero code error. Three full-source shared/cached
 30-second diagnostic takes completed; none establishes 1080p30/1440p30/4K24.
 Native render remains roughly 0.44 seconds. See full-source-phone-stop-status.json
 for exact per-mode results and analysis coverage. Remaining analysis/build jobs
 were stopped; fresh final release/package validation remains incomplete.
 
-The user correctly identified an order-of-magnitude gap: 444ms is about 10.7x
+There is an order-of-magnitude gap: 444ms is about 10.7x
 the 24fps frame budget, or 13.3x the 30fps budget. Further small cache changes
 are insufficient as a strategy. Next work should redesign the GPU-resident
 video RCD execution around tile-local intermediates, supported GPU RGB handoff

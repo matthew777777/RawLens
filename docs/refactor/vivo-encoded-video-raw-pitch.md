@@ -65,8 +65,8 @@ import layout or encoder input handling.
 
 ## Follow-up: corruption persists on Vivo
 
-The user reported unchanged video corruption and supplied
-`logcat-20261031_185252_731 (1).txt`. The user also confirmed that the idle
+The report describes unchanged video corruption and supplied
+`logcat-20261031_185252_731 (1).txt`. The reporter also confirmed that the idle
 RAW viewfinder is clean and the recording preview is corrupted. The
 stride candidate therefore did not resolve the reported problem.
 

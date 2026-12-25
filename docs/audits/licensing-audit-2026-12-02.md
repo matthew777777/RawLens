@@ -1,6 +1,6 @@
 # Licensing compliance audit: phase 1 findings (2026-12-02)
 
-Status (phase 2, same day): fixes applied, uncommitted. See "Phase 2 changes" at the end.
+Status (phase 2, same day): fixes applied. See "Phase 2 changes" at the end.
 
 ## Inventory
 - 1841 tracked source files (not counting libjxl): 1250 have SPDX headers, 23 have a copyright line only, 568 have no header.

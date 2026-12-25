@@ -22,7 +22,7 @@ Three labeled 16-frame synthetic configurations were scored at both scales for b
 
 The guide is therefore a useful experiment, not sufficient evidence to change production defaults. More accepted frames alone do not demonstrate restored detail. The next research step is to close the static-oracle gap while preserving independently verified motion rejection, using these frozen inputs and comparisons.
 
-The handoff's alleged person behind railings is a bicycle/static balcony detail. That interpretation and the blue-strength “solidity” metric were invalid. Genuine motion was verified in source frames: pedestrian/taxis in `33TJ_20150612_201525_012` and the car in `IMG_20260919_184641_979`. Invalid early renders from a stale residual experiment are isolated and excluded; see `CORRECTIONS.md` in the artifact root.
+The earlier note's alleged person behind railings is a bicycle/static balcony detail. That interpretation and the blue-strength “solidity” metric were invalid. Genuine motion was verified in source frames: pedestrian/taxis in `33TJ_20150612_201525_012` and the car in `IMG_20260919_184641_979`. Invalid early renders from a stale residual experiment are isolated and excluded; see `CORRECTIONS.md` in the artifact root.
 
 ## DNG compatibility correction
 

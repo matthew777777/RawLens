@@ -30,7 +30,7 @@ The replacement:
 
 [Headless results and raw measurements](results/peaking-2026-10-31/README.md).
 
-After the user's headless-only instruction, testing used no Activity, TextureView, screenshots, or input injection. Camera2 captured RAW-only buffers directly, with exact timestamp-matched metadata. The suite covered:
+Testing used no Activity, TextureView, screenshots, or input injection. Camera2 captured RAW-only buffers directly, with exact timestamp-matched metadata. The suite covered:
 
 - Smooth planes/ramps, weak sharp axis/diagonal edges, broad blurred edges, clipped edges, 400 noise patches and an isolated hot sample.
 - Native/Kotlin equivalence across four CFA patterns and RAW16/10/12, including padding, nonzero buffer origin and truncated-buffer rejection.

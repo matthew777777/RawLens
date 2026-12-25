@@ -19,7 +19,7 @@ Each shipped weight file gets a data manifest (pools + IDs).
 | Zurich RAW-to-RGB | real sensor statistics | `RawLens-prior/data/zurich`, 168 full-res Canon JPG (6720×4480), 2.0 GB; *not* the 48k RAW/RGB patch set | CC BY-NC-SA 4.0 (per PyNET-PyTorch README; no primary page found) | research only, pending owner |
 | DIV2K / Flickr2K | simulator HR content | not downloaded | "academic research only", copyright with owners | research only, pending owner |
 | MFIR deep-rep (Bhat ICCV'21) teacher | offline oracle | not downloaded | © Huawei, CC BY-NC-SA 4.0, academic only | evaluation only; distillation blocked pending owner |
-| Own RawLens bursts | holdout self-supervision, gate slices | `~/Downloads/...` (gate set: 20 bursts in `gate-set/manifest.json`) | owner's own | yes |
+| Own RawLens bursts | holdout self-supervision, gate slices | `~/Downloads/...` (gate set: 20 bursts in `gate-set/manifest.json`) | maintainer's own | yes |
 
 ## 2. Measured quality
 
@@ -56,7 +56,7 @@ at M3 before training).
   ~5.4k images. Stratify by hf_frac tercile so flat content is not under-represented: KernelNet must learn the
   k_denoise regime too. Plus own bursts, through holdout self-supervision.
 - **Research-only pools (labelled as such in every result):** Zurich ×2 area-downscaled, DIV2K. They are used to
-  measure whether the shipping pool loses quality, never to train shipped weights unless the owner rules otherwise.
+  measure whether the shipping pool loses quality, never to train shipped weights unless the maintainer rules otherwise.
 - **Simulator (M1.2b defines it; M3 uses it):** aperture-integrated box sampling at the LR pixel, a continuous
   random flow (gyro-like trajectory + local-motion objects), Bayer mosaic, Poisson–Gaussian noise drawn from **our**
   model family (σ²=a·y+b over the a,b range of the learned RawLens model), clipping, ±exposure jitter. NN

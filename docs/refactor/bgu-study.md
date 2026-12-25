@@ -2,8 +2,7 @@
 
 Status: **CLOSED 2026-10-26** after source/refactor checks, the encoded-guide
 haze regression, 17 device tests, 78 host tests and a guarded smoke run of the
-R8-minified 1.0.468 release. The owner requested closure after finishing these
-checks. This audit covers A5 on the connected Xiaomi 25080RABDG; it does not
+R8-minified 1.0.468 release. The item was closed after these checks. This audit covers A5 on the connected Xiaomi 25080RABDG; it does not
 claim that every supported GPU or the whole application has been verified.
 
 ## Reference versions and algorithm choice

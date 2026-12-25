@@ -1,7 +1,7 @@
 # Dark-wall geometry follow-up
 
 The earlier identical reruns established repeatability, not preservation of
-geometry or detail against the reference. The user correctly identified
+geometry or detail against the reference. A closer look showed
 remaining soft/wavy wall texture in `IMG_20261112_125318_179` at 1x.
 
 ## Root cause and correction

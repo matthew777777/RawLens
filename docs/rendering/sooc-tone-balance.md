@@ -49,7 +49,7 @@ default controls and maximum recovery/lift, and all four ABI archives are
 regenerated.
 
 The original personal DNG/JPEG paths under Downloads/images are no longer
-present in this session; the earlier review JPEGs remain under /tmp. No claim is
+available then; the earlier review JPEGs remain under /tmp. No claim is
 made that the revised response was re-rendered against those unavailable RAWs.
 
 Final revision validation: 2,077 JVM tests, zero failures/errors, 10 skipped

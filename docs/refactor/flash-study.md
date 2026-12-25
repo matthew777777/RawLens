@@ -18,7 +18,7 @@ states STATE_WAITING_PRECAPTURE_START / _DONE (lines ~7250, ~8211).
 ## Move
 No verbatim extraction now: the remaining code is capture/session
 orchestration; the precapture wait is extracted in its corrected form in
-the rewrite batch (owner: rewrites after the remaining moves).
+the rewrite batch (decision: rewrites after the remaining moves).
 
 ## Done (A3, 2026-10-22)
 `FlashPrecapture` is Open Camera's two-phase wait (enter PRECAPTURE <= 2 s,
@@ -49,7 +49,7 @@ the still (F1). 4 JVM tests. Device verification pending.
 On Redmi 25080RABDG / Android 16, the final real-controller probe passed:
 OFF did not fire; ordinary forced ON and AUTO when FLASH_REQUIRED reported
 FIRED; explicit manual, PROGRAM and ETTR forced ON reported FIRED with AE_OFF.
-The owner also confirmed seeing the LED pulse. Tests check Auto suppression,
+The LED pulse was also seen by eye. Tests check Auto suppression,
 selection reset, and cleanup. **91 focused unit tests passed** in isolated
 reports. The tested minified release **1.0.434** was installed on the phone.
 Device traces, test result and release hash (kept in Git history).

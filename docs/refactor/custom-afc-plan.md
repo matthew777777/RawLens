@@ -1,6 +1,6 @@
 # Custom RawLens continuous autofocus: research and staged plan
 
-Date: 2026-11-02. Status: design only; no AF behavior changes in this task.
+Date: 2026-11-02. Status: design only; autofocus itself is unchanged.
 
 ## Broader review update
 
