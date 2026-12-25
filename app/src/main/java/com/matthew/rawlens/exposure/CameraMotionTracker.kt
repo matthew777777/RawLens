@@ -103,6 +103,31 @@ internal class CameraMotionTracker(context: Context) : SensorEventListener {
         return if (count > 0) total / count else null
     }
 
+    /**
+     * How much the pan and tilt rates vary over the last 0.3 s (rad/s): a smooth pan and a gyroscope that is always a bit
+     * off do not count. 0 without fresh readings. After RawLUX R2.0.
+     */
+    fun jitter(nowNanos: Long): Float = synchronized(samples) {
+        val newest = samples.lastOrNull()?.timestampNanos ?: return 0f
+        if (nowNanos - newest !in 0L..JITTER_FRESH_NANOS) return 0f
+        var n = 0
+        var sx = 0.0
+        var sy = 0.0
+        var squares = 0.0
+        var oldest = newest
+        for (i in samples.indices.reversed()) {
+            val s = samples[i]
+            if (newest - s.timestampNanos > JITTER_WINDOW_NANOS) break
+            sx += s.x
+            sy += s.y
+            squares += s.x.toDouble() * s.x + s.y.toDouble() * s.y
+            oldest = s.timestampNanos
+            n++
+        }
+        if (n < 5 || newest - oldest < JITTER_WINDOW_NANOS / 2) return 0f
+        sqrt(((squares - (sx * sx + sy * sy) / n) / n).coerceAtLeast(0.0)).toFloat()
+    }
+
     /** Diagnostics for sidecar skip logging: is the sensor listener alive? */
     fun isRunning(): Boolean = running
 
@@ -209,5 +234,7 @@ internal class CameraMotionTracker(context: Context) : SensorEventListener {
         const val SHAKINESS_FK = 0.8f
         const val STEADY_NANOS = 1_000_000_000L
         const val HISTORY_NANOS = 3_000_000_000L
+        const val JITTER_WINDOW_NANOS = 300_000_000L
+        const val JITTER_FRESH_NANOS = 160_000_000L
     }
 }

@@ -156,6 +156,15 @@ internal fun MainActivity.showGeneralSettings(p: SettingsPage) {
             }
         })
         content.addView(sectionDesc("Holds the picture still while you frame a photo at 55 mm or longer, digital zoom included. Photos do not change; the viewfinder shows 5% less than the photo. Uses more battery. Works with the RAW viewfinder."))
+        content.addView(SettingsSwitch(this).apply {
+            text = "Shake hint on long lenses"
+            isChecked = lensPreferences().getBoolean(ShakeHint.PREF, true)
+            setOnCheckedChangeListener { _, enabled ->
+                lensPreferences().edit().putBoolean(ShakeHint.PREF, enabled).apply()
+                controller.shakeHintEnabled = enabled
+            }
+        })
+        content.addView(sectionDesc("Shows \"Hold steady\" when your hand shakes too much for the shutter time at 55 mm or longer."))
         content.addView(Button(this).apply {
             fun refresh() { text = "RAW camera streams: ${controller.rawStreamMode().label}" }
             refresh()
