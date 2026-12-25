@@ -52,8 +52,18 @@ import android.os.SystemClock
 
 class MainActivity : Activity() {
     /** Same UI geometry at every system display-size / font-size setting. */
-    override fun attachBaseContext(newBase: android.content.Context) =
+    override fun attachBaseContext(newBase: android.content.Context) {
+        settingsTurn.created(newBase.resources.configuration)
         super.attachBaseContext(StableUiScale.wrap(newBase))
+    }
+
+    /** Settings turns with the phone; this screen stays portrait. */
+    internal val settingsTurn = SettingsTurn(this)
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        settingsTurn.configurationChanged(newConfig)
+    }
 
     internal lateinit var controller: RawCameraController
     private lateinit var status: TextView

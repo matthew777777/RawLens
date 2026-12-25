@@ -112,7 +112,9 @@ internal fun MainActivity.showSettings(initialTab: Int = SETTINGS_ROOT) {
     val search = EditText(this).apply {
         hint = "Search settings"
         setSingleLine()
-        imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+        // On its side the keyboard would otherwise cover the results with its own text field.
+        imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH or
+            android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
         setTextColor(getColor(R.color.text_primary))
         setHintTextColor(getColor(R.color.text_muted))
         textSize = 16f
@@ -123,10 +125,20 @@ internal fun MainActivity.showSettings(initialTab: Int = SETTINGS_ROOT) {
         setPadding(dp(20), dp(12), dp(20), dp(12))
         minimumHeight = dp(52)
     }
-    container.addView(search, LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-        setMargins(dp(4), dp(4), dp(4), dp(4))
-    })
+    /** Upright under the title; on its side, where height is short, beside it. */
+    fun placeSearch(wide: Boolean) {
+        val place = if (wide) header else container
+        if (search.parent === place) return
+        val focused = search.hasFocus()
+        (search.parent as? ViewGroup)?.removeView(search)
+        header.setPadding(0, dp(if (wide) 4 else 12), 0, dp(4))
+        val params = if (wide) LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f)
+            else LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        params.setMargins(dp(4), dp(4), dp(4), dp(4))
+        place.addView(search, if (wide) header.childCount else 1, params)
+        if (focused) search.requestFocus()
+    }
+    placeSearch(false)
 
     // Name and one-line summary per page, in page-index order.
     val pageInfo = listOf(
@@ -403,12 +415,15 @@ internal fun MainActivity.showSettings(initialTab: Int = SETTINGS_ROOT) {
     // Settings covers the viewfinder, so close the camera while it is open (battery).
     // A recording keeps the camera: the recorder owns it.
     pauseCameraForSettings()
+    // A take keeps the window still.
+    if (!videoRecording && videoRecorder == null && encodedVideoRecorder == null) settingsTurn.settingsOpened()
     dialog.setOnDismissListener {
         rawZslSettingsStatus = null
         sidecarSettingsStatus = null
         // A replacement Settings (reopen) keeps the camera closed.
         if (settingsDialog === dialog) {
             settingsDialog = null
+            settingsTurn.settingsClosed()
             startCameraWhenReady()
         }
     }
@@ -419,6 +434,9 @@ internal fun MainActivity.showSettings(initialTab: Int = SETTINGS_ROOT) {
         addView(SettingsMaxWidthFrame(context).apply {
             addView(container, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         }, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+    swipeHost.addOnLayoutChangeListener { v, l, t, r, b, ol, ot, or_, ob ->
+        if (r - l != or_ - ol || b - t != ob - ot) v.post { placeSearch(v.width > v.height * 5 / 4) }
     }
     RawLensUi.showFullscreen(dialog, swipeHost)
     if (initialTab == SETTINGS_LENSES_TAB) goTab(SETTINGS_LENSES_TAB)
