@@ -36,8 +36,10 @@ internal fun MainActivity.bindTopInfoStack() {
     info.onSlot = ::togglePhotoStrip
     info.onSlotHeld = { slot -> (slot == TopInfoSlot.FORMAT).also { if (it) toggleDevelopedFormat(info) } }
     findViewById<HudOptionStrip>(R.id.photoStrip).onClosed = {
-        photoStripSlot = null
+        topStripOwner = null
         info.markOpen(null)
+        markOpenTool(null)
+        stack.translationZ = 0f
     }
     pill.setOnClickListener { togglePhotoStrip(TopInfoSlot.FORMAT) }
     pill.setOnLongClickListener { toggleDevelopedFormat(it); true }
@@ -56,15 +58,32 @@ internal fun MainActivity.bindTopInfoStack() {
 }
 
 /** Opens the choices of a photo cell, or closes them on a second tap. */
-private fun MainActivity.togglePhotoStrip(slot: TopInfoSlot) {
-    val again = photoStripSlot == slot
+private fun MainActivity.togglePhotoStrip(slot: TopInfoSlot) = toggleTopStrip(slot) {
+    if (isVideoMode) emptyList() else if (slot == TopInfoSlot.FORMAT) photoFormatOptions() else photoMergeOptions()
+}
+
+/** The guide lines, from the GRID tool or its quick tile, in photo and video. */
+internal fun MainActivity.toggleGuideStrip() = toggleTopStrip(HudTool.GRID) {
+    fun icon(guide: CompositionGuide?) = { GuideIcon(guide, deviceOrientationDegreesForUi(), resources.displayMetrics.density) }
+    listOf(HudOption("Off", !gridEnabled, icon(null)) { selectGuide(null) }) + CompositionGuide.entries.map { guide ->
+        HudOption(guide.shortLabel, gridEnabled && guide == compositionGuide, icon(guide), guide.label) { selectGuide(guide) }
+    }
+}
+
+/** [owner] is the button: a [TopInfoSlot] or a [HudTool]. */
+private fun MainActivity.toggleTopStrip(owner: Enum<*>, choices: () -> List<HudOption>) {
+    val again = topStripOwner == owner
     closePhotoStrip()
-    if (again || isVideoMode) return
-    val options = if (slot == TopInfoSlot.FORMAT) photoFormatOptions() else photoMergeOptions()
+    if (again) return
+    val options = choices()
     if (options.isEmpty()) return
     closeFloatingPanels()
-    photoStripSlot = slot
-    findViewById<TopInfoView>(R.id.topInfo).markOpen(slot)
+    if (isVideoMode) closeVideoStrip()
+    topStripOwner = owner
+    findViewById<TopInfoView>(R.id.topInfo).markOpen(owner as? TopInfoSlot)
+    markOpenTool(owner as? HudTool)
+    // Over the scope, which otherwise lies above this stack.
+    findViewById<View>(R.id.vfTopStack).translationZ = 1f
     findViewById<HudOptionStrip>(R.id.photoStrip).open(options)
 }
 
@@ -138,7 +157,7 @@ internal fun MainActivity.placeTopInfoStack() {
     val pill = findViewById<TextView>(R.id.infoPill)
     // Video: the HUD already carries the same info and turns with the phone, so the cells and
     // the pill stay away (user 2026-12-09); status messages sit below the HUD's top bar.
-    if (isVideoMode) closePhotoStrip()
+    if (isVideoMode && topStripOwner is TopInfoSlot) closePhotoStrip()
     val inBar = placeTopInfo(degrees, !isVideoMode)
     val laidOut = findViewById<View>(R.id.topBar).width > 0
     val pillVisibility = if (laidOut && !inBar && !isVideoMode && !pill?.text.isNullOrEmpty()) View.VISIBLE else View.GONE

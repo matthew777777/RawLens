@@ -11,24 +11,25 @@ import kotlin.math.sqrt
 
 /**
  * Composition guides drawn over the viewfinder, matching the common sets in darktable and
- * RawTherapee. [label] names the guide in the picker, [tileLabel] on the quick-control tile.
+ * RawTherapee. [label] is the full name, [tileLabel] the one on the
+ * quick-control tile, [shortLabel] the one in the option strip.
  */
-enum class CompositionGuide(val label: String, val tileLabel: String) {
-    THIRDS("Rule of thirds (3×3)", "THIRDS"),
-    GRID_4X4("Grid 4×4", "4×4"),
-    GRID_6X6("Grid 6×6", "6×6"),
-    GRID_8X8("Grid 8×8", "8×8"),
-    CROSSHAIR("Centre cross", "CENTRE"),
-    SQUARE("Centred square", "SQUARE"),
-    GOLDEN_SECTIONS("Golden ratio", "GOLDEN"),
-    DIAGONALS("Diagonals", "DIAGONALS"),
-    DIAGONAL_METHOD("Diagonal method (45°)", "45°"),
-    TRIANGLES_1("Golden triangles 1", "TRIANGLE 1"),
-    TRIANGLES_2("Golden triangles 2", "TRIANGLE 2"),
-    SPIRAL_1("Golden spiral 1", "SPIRAL 1"),
-    SPIRAL_2("Golden spiral 2", "SPIRAL 2"),
-    SPIRAL_3("Golden spiral 3", "SPIRAL 3"),
-    SPIRAL_4("Golden spiral 4", "SPIRAL 4");
+enum class CompositionGuide(val label: String, val tileLabel: String, val shortLabel: String) {
+    THIRDS("Rule of thirds (3×3)", "THIRDS", "Thirds"),
+    GRID_4X4("Grid 4×4", "4×4", "4×4"),
+    GRID_6X6("Grid 6×6", "6×6", "6×6"),
+    GRID_8X8("Grid 8×8", "8×8", "8×8"),
+    CROSSHAIR("Centre cross", "CENTRE", "Centre"),
+    SQUARE("Centred square", "SQUARE", "Square"),
+    GOLDEN_SECTIONS("Golden ratio", "GOLDEN", "Golden"),
+    DIAGONALS("Diagonals", "DIAGONALS", "Diagonals"),
+    DIAGONAL_METHOD("Diagonal method (45°)", "45°", "45°"),
+    TRIANGLES_1("Golden triangles 1", "TRIANGLE 1", "Triangle 1"),
+    TRIANGLES_2("Golden triangles 2", "TRIANGLE 2", "Triangle 2"),
+    SPIRAL_1("Golden spiral 1", "SPIRAL 1", "Spiral 1"),
+    SPIRAL_2("Golden spiral 2", "SPIRAL 2", "Spiral 2"),
+    SPIRAL_3("Golden spiral 3", "SPIRAL 3", "Spiral 3"),
+    SPIRAL_4("Golden spiral 4", "SPIRAL 4", "Spiral 4");
 
     /** Polylines (x0, y0, x1, y1, ...) for a [w] x [h] frame with its origin at the top left. */
     fun polylines(w: Float, h: Float): List<FloatArray> {

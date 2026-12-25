@@ -32,6 +32,7 @@ internal fun MainActivity.bindVideoHud() {
         if (videoIdle()) videoHudOptions(slot) else { setStatus("SAVING THE LAST TAKE…"); emptyList() }
     }
     hud.onStripChanged = { open ->
+        if (open) closePhotoStrip()
         // The strip opens where status messages sit.
         findViewById<View>(R.id.vfTopStack).alpha = if (open) 0f else 1f
         placeTopInfoStack()
@@ -95,6 +96,12 @@ private fun MainActivity.toggleHudTool(tool: HudTool) {
             setStatus(if (next == StabOutputMode.LIVE) "STABILIZED WHILE RECORDING" else "STABILIZATION OFF")
         }
     }
+}
+
+/** Marks the tool whose choices are open; null = none. */
+internal fun MainActivity.markOpenTool(tool: HudTool?) {
+    val rail = toolRail()
+    for (i in 0 until rail.childCount) (rail.getChildAt(i) as? HudToolView)?.let { it.open = it.tool == tool }
 }
 
 /** Tool states follow the quick tiles; called from updateQuickControls too. */
@@ -370,6 +377,8 @@ internal fun MainActivity.placeVideoHud() {
     val reserve = if (scope.visibility == View.VISIBLE) maxOf(scope.width, scope.height) + dp(8) else 0
     hud.setInsets(VideoHudModel.insets(degrees, floating), VideoHudModel.scopeReserve(degrees, reserve))
 }
+
+internal fun MainActivity.closeVideoStrip() = videoHud.closeStrip()
 
 /** Room the HUD takes on the user's top edge; status messages start below it. */
 internal fun MainActivity.videoHudTopPx(): Int = if (isVideoMode) videoHud.topHeightPx else 0

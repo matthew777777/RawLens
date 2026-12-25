@@ -51,6 +51,10 @@ internal class HudToolView(context: Context, val tool: HudTool) : View(context),
         textSize = 9f * density
     }
     private var caption = tool.caption
+    private val mark = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = context.getColor(R.color.accent) }
+    /** Its choices are open: marked like an open cell. */
+    var open = false
+        set(value) { if (field != value) { field = value; invalidate() } }
 
     init {
         isClickable = true
@@ -82,6 +86,8 @@ internal class HudToolView(context: Context, val tool: HudTool) : View(context),
         text.color = if (isSelected) color else context.getColor(R.color.text_secondary)
         canvas.drawTranslated(caption, width / 2f, height / 2f + 17f * density, text, width - 2f * density)
         canvas.restore()
+        if (open) canvas.drawRoundRect(width / 2f - 9f * density, height - 2f * density, width / 2f + 9f * density,
+            height.toFloat(), density, density, mark)
     }
 }
 

@@ -131,8 +131,8 @@ class MainActivity : Activity() {
     private lateinit var lightQuick: TextView
     internal lateinit var modeButton: CaptureModeDial
     internal lateinit var rawBadge: TextView
-    /** Photo cell whose choices are open (TopInfoStack). */
-    internal var photoStripSlot: TopInfoSlot? = null
+    /** Top bar button whose choices are open (TopInfoStack). */
+    internal var topStripOwner: Enum<*>? = null
     internal var captureFormat = CaptureFormat.DNG_ONLY
     internal var developedFormat = DevelopedFormat.JPEG
     private var vfPreviewMode = VfPreviewMode.FOLLOW
@@ -143,7 +143,7 @@ class MainActivity : Activity() {
     /** The open Settings screen, if any; reopening replaces it instead of stacking. */
     internal var settingsDialog: android.app.Dialog? = null
     internal var gridEnabled = true
-    private var compositionGuide = CompositionGuide.THIRDS
+    internal var compositionGuide = CompositionGuide.THIRDS
     internal var histogramEnabled = true
     internal var levelEnabled = false
     internal lateinit var levelOverlay: LevelOverlayView
@@ -988,14 +988,11 @@ class MainActivity : Activity() {
             }
         }
         gridQuick.setOnClickListener {
-            gridEnabled = !gridEnabled
-            guideOverlay.gridEnabled = gridEnabled
-            lensPreferences().edit().putBoolean(KEY_GRID, gridEnabled).apply()
-            updateQuickControls()
+            selectGuide(if (gridEnabled) null else compositionGuide)
         }
         gridQuick.setOnLongClickListener { tile ->
             tile.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-            chooseCompositionGuide()
+            toggleGuideStrip()
             true
         }
         histogramQuick.setOnClickListener {
@@ -5206,25 +5203,17 @@ class MainActivity : Activity() {
         updateQuickControls()
     }
 
-    /** Picks the viewfinder guide and turns it on. */
-    private fun chooseCompositionGuide() {
-        val guides = CompositionGuide.entries
-        RawLensDialogBuilder(this)
-            .setTitle("Viewfinder guide")
-            .setSingleChoiceItems(guides.map { it.label }.toTypedArray(), guides.indexOf(compositionGuide)) { dialog, selected ->
-                compositionGuide = guides[selected]
-                gridEnabled = true
-                guideOverlay.guide = compositionGuide
-                guideOverlay.gridEnabled = true
-                lensPreferences().edit()
-                    .putString(KEY_GUIDE, compositionGuide.name)
-                    .putBoolean(KEY_GRID, true)
-                    .apply()
-                updateQuickControls()
-                dialog.dismiss()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+    /** Turns [guide] on over the viewfinder; null = no guide, the last one is remembered. */
+    internal fun selectGuide(guide: CompositionGuide?) {
+        guide?.let { compositionGuide = it }
+        gridEnabled = guide != null
+        guideOverlay.guide = compositionGuide
+        guideOverlay.gridEnabled = gridEnabled
+        lensPreferences().edit()
+            .putString(KEY_GUIDE, compositionGuide.name)
+            .putBoolean(KEY_GRID, gridEnabled)
+            .apply()
+        updateQuickControls()
     }
 
     internal fun updateQuickControls() {
