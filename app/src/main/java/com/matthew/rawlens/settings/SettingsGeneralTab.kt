@@ -146,7 +146,7 @@ internal fun MainActivity.showGeneralSettings(p: SettingsPage) {
             isChecked = chromeBlurEnabled()
             setOnCheckedChangeListener { _, enabled -> setChromeBlur(enabled) }
         })
-        content.addView(sectionDesc("Shows a soft live blur of the picture behind the top bar, the bottom controls and the quick controls. Uses a little more battery. The bars turn solid while recording video."))
+        content.addView(sectionDesc("Shows a soft live blur of the picture behind the top bar, the bottom controls, the quick controls and the look panel. Uses a little more battery. The bars turn solid while recording video."))
         content.addView(SettingsSwitch(this).apply {
             text = "Steady viewfinder on long lenses"
             isChecked = lensPreferences().getBoolean(SteadyView.PREF, false)

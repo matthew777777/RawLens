@@ -24,6 +24,7 @@ Draft: [release notes](docs/releases/2.4.69-draft.md).
 - LK-R zoom and crop mode: the RAW viewfinder is sharper, because it now samples only the part you see instead of enlarging the finished preview. The BGU and ISP viewfinders are still enlarged. Not tried on a phone yet.
 - New switch "Steady viewfinder on long lenses" (off by default): holds the preview still at 55 mm or longer while you frame a photo. Photos do not change. Not tried on a phone yet.
 - New "Hold steady" hint on long lenses when your hand shakes too much for the shutter time; it can be turned off in Settings. Not tried on a phone yet.
+- The look panel (Tone, Style, LUTs, Frame) has the same blurred background as the other bars. Not tried on a phone yet.
 - A settings import that fails halfway puts the old settings back.
 - Focus peaking and the focus loupe are now drawn by the GPU as part of the viewfinder picture, so they no longer trail behind when you move. This works in the RAW and BGU viewfinders; the plain ISP preview and the Encoded Video monitor still use the separate layer. Compared with the old lines on a Mac; not tried on a phone yet.
 - LK-R: fewer coloured dots in very dark parts of exposure brackets, and impossible pixel values are replaced from the reference frame.

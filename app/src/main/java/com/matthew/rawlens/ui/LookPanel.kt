@@ -222,6 +222,10 @@ internal class LookPanel(private val activity: MainActivity) {
     private val panel: LinearLayout = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         setBackgroundResource(R.drawable.control_panel)
+        activity.chromeBlur?.let {
+            background = ChromeBlurDrawable(it, this, background, line = Gravity.TOP)
+            it.addTarget(this)
+        }
         isClickable = true // Nothing reaches the covered controls.
         visibility = View.GONE
         setPadding(0, 0, 0, dp(8))
@@ -275,6 +279,8 @@ internal class LookPanel(private val activity: MainActivity) {
         root.addView(toneTouch, root.indexOfChild(activity.findViewById(R.id.focusMeteringOverlay)) + 1,
             FrameLayout.LayoutParams(0, 0))
         root.addView(panel, root.indexOfChild(controls) + 1, FrameLayout.LayoutParams(match, 0, Gravity.BOTTOM))
+        // The blur is drawn for one place on screen: draw it again while the panel slides.
+        panel.animate().setUpdateListener { panel.invalidate() }
     }
 
     private fun handleShape() = GradientDrawable().apply {
