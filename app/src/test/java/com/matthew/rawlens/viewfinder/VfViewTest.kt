@@ -51,6 +51,18 @@ class VfViewTest {
         }
     }
 
+    @Test fun steadyShiftStaysInsideTheFrame() {
+        val full = VfQuadGeometry(0, 0, 1020, 768, 4)
+        val bound = 0.5f - 0.5f / SteadyView.ZOOM
+        for (zoom in listOf(1f, 2f)) for (sign in listOf(-1f, 1f)) {
+            val view = VfView.of(full, geometry(full, zoom, 1440), zoom * SteadyView.ZOOM, sign * bound / zoom, sign * bound / zoom)
+            for (x in listOf(0f, 1f)) {
+                assertTrue(view.frameU(view.u(x)) in -1e-4f..1.0001f)
+                assertTrue(view.frameV(view.v(x)) in -1e-4f..1.0001f)
+            }
+        }
+    }
+
     @Test fun overlaysFollowTheZoom() {
         val cover = floatArrayOf(-10f, 0f, 110f, 200f)
         assertEquals(cover.toList(), VfView.onScreen(cover, 1f, 0f, 0f).toList())
@@ -72,5 +84,11 @@ class VfViewTest {
         assertTrue(load.allows(10_000))
         repeat(5) { load.drawn(10_000, 50) }
         assertFalse(load.allows(29_999))
+    }
+
+    @Test fun focalLengthNeedsBothSizes() {
+        assertEquals(24f, VfLensFocal.equivalent(6f, 9f)!!, 1e-4f)
+        assertEquals(null, VfLensFocal.equivalent(6f, 0f))
+        assertEquals(null, VfLensFocal.equivalent(null, 9f))
     }
 }

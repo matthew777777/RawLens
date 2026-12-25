@@ -22,6 +22,7 @@ Draft: [release notes](docs/releases/2.4.69-draft.md).
 - The merge notification has a Cancel button. It asks first, then drops waiting merges and stops a running LK-R merge at its next tile. Photos already being saved are finished. Not tried on a phone yet.
 - LK-R exposure bracketing also works without ZSL: On always, Auto in P mode when the light meter sees blown highlights. Not tried on a phone yet.
 - LK-R zoom and crop mode: the RAW viewfinder is sharper, because it now samples only the part you see instead of enlarging the finished preview. The BGU and ISP viewfinders are still enlarged. Not tried on a phone yet.
+- New switch "Steady viewfinder on long lenses" (off by default): holds the preview still at 55 mm or longer while you frame a photo. Photos do not change. Not tried on a phone yet.
 - A settings import that fails halfway puts the old settings back.
 - LK-R: fewer coloured dots in very dark parts of exposure brackets, and impossible pixel values are replaced from the reference frame.
 - Night mode on the Photo / Video / Night switcher; learned exposure and white balance.
