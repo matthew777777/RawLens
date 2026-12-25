@@ -4,7 +4,9 @@
 // the gyro predicts. Gyro-guided pyramidal Lucas-Kanade (inverse compositional,
 // gain/offset free) on a grid of points, then one robust similarity (shift,
 // roll, scale) over all of them, so a person walking through the picture does
-// not steer the camera path. No Android dependency (host-testable).
+// not steer the camera path. Grid cells that kept disagreeing with the last
+// fits (near ground while walking) count less, so the fit stays on one layer of
+// the scene instead of hopping between near and far. No Android dependency (host-testable).
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -19,6 +21,7 @@ constexpr int kLevels = 3;
 constexpr int kHalf = 10;          // LK window half size, every level
 constexpr int kTargetW = 640;      // luma width the tracker works at
 constexpr int kMinInliers = 12;
+constexpr float kMemoryRate = 0.2f;  // per frame: ~5 frames of memory
 
 struct Fit {
     float tx = 0, ty = 0, roll = 0, scale = 0;  // luma px, rad (x' = x - roll*y), log
@@ -78,6 +81,7 @@ public:
     // is not trackable (dark, blurred, flat).
     bool match(const float* pred, Fit* out) {
         float px[kPoints], py[kPoints], rx[kPoints], ry[kPoints], q[kPoints];
+        int cell[kPoints];
         int n = 0;
         for (int k = 0; k < kPoints; ++k) {
             float x, y, p[2], e;
@@ -87,17 +91,25 @@ public:
             if (!track(x, y, &dx, &dy, &e)) continue;
             px[n] = x - 0.5f * w_[0]; py[n] = y - 0.5f * h_[0];
             rx[n] = dx - p[0]; ry[n] = dy - p[1];
-            q[n] = e; ++n;
+            q[n] = std::sqrt(e * e + misfit_[k]); cell[n] = k; ++n;
         }
         *out = Fit{};
         out->tracked = n;
         if (n < kMinInliers) return false;
-        return fit(px, py, rx, ry, q, n, out);
+        if (!fit(px, py, rx, ry, q, n, out)) return false;
+        for (int i = 0; i < n; ++i) {
+            const float ex = out->tx + out->scale * px[i] - out->roll * py[i] - rx[i];
+            const float ey = out->ty + out->scale * py[i] + out->roll * px[i] - ry[i];
+            float& m = misfit_[cell[i]];
+            m += kMemoryRate * (std::min(ex * ex + ey * ey, 4.f) - m);
+        }
+        return true;
     }
 
 private:
     int step_ = 1, srcW_ = 0, srcH_ = 0, w_[kLevels]{}, h_[kLevels]{}, cur_ = 0;
     std::vector<float> pyr_[2][kLevels];
+    float misfit_[kPoints]{};  // running squared residual per grid cell, luma px^2
 
     // Prediction between grid points (bilinear, linear past the outer ones).
     void predAt(const float* pred, float x, float y, float* o) const {
