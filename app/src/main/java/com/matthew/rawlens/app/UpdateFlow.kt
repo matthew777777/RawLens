@@ -157,8 +157,8 @@ class UpdateFlow(
         dialog.setContentView(column)
         dialog.window?.apply {
             setBackgroundDrawableResource(R.drawable.dialog_surface)
-            val metrics = activity.resources.displayMetrics
-            setLayout(minOf(metrics.widthPixels - dp(24), dp(560)), (metrics.heightPixels * .85f).toInt())
+            val size = RawLensUi.windowSize(activity)
+            setLayout(minOf(size.x - dp(24), dp(560)), (size.y * .85f).toInt())
         }
         dialog.show()
         dialog.window?.decorView?.let { StableUiScale.followSystemText(it) }

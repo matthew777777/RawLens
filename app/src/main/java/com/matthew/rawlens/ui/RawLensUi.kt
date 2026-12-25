@@ -189,9 +189,7 @@ internal object RawLensUi {
         // Dialogs rely on platform resize behavior when the keyboard opens.
         @Suppress("DEPRECATION")
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        val metrics = context.resources.displayMetrics
-        val width = minOf(metrics.widthPixels - dp(context, 24), dp(context, 560))
-        window.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
+        window.setLayout(minOf(windowSize(context).x - dp(context, 24), dp(context, 560)), ViewGroup.LayoutParams.WRAP_CONTENT)
         fun polish(view: View) {
             view.isVerticalScrollBarEnabled = false
             view.isHorizontalScrollBarEnabled = false
@@ -254,8 +252,45 @@ internal object RawLensUi {
                 }
             }
         }
+        fitDialog(dialog)
+        // Settings turns with the phone, also under an open dialog.
+        val host = activityOf(context)?.window?.peekDecorView() ?: return
+        val refit = View.OnLayoutChangeListener { v, l, t, r, b, ol, ot, or, ob ->
+            if ((r - l != or - ol || b - t != ob - ot) && dialog.isShowing) v.post { if (dialog.isShowing) fitDialog(dialog) }
+        }
+        window.decorView.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) = host.addOnLayoutChangeListener(refit)
+            override fun onViewDetachedFromWindow(v: View) = host.removeOnLayoutChangeListener(refit)
+        })
+    }
+
+    private tailrec fun activityOf(context: Context?): android.app.Activity? = when (context) {
+        is android.app.Activity -> context
+        is android.content.ContextWrapper -> activityOf(context.baseContext)
+        else -> null
+    }
+
+    /**
+     * Window size in px. The pinned resources ([StableUiScale]) keep the size the activity started
+     * with, so once the window has turned its own view is asked.
+     */
+    fun windowSize(context: Context): android.graphics.Point {
+        val metrics = context.resources.displayMetrics
+        val decor = activityOf(context)?.window?.peekDecorView()
+        val turned = decor != null && decor.width > 0 && decor.height > 0 &&
+            (decor.width > decor.height) != (metrics.widthPixels > metrics.heightPixels)
+        return if (turned) android.graphics.Point(decor!!.width, decor.height)
+            else android.graphics.Point(metrics.widthPixels, metrics.heightPixels)
+    }
+
+    /** Sizes a floating dialog to its content, within the window. Full-screen pages are left alone. */
+    private fun fitDialog(dialog: AlertDialog) {
+        val window = dialog.window ?: return
+        if (window.attributes.width == ViewGroup.LayoutParams.MATCH_PARENT) return
+        val size = windowSize(dialog.context)
+        val width = minOf(size.x - dp(dialog.context, 24), dp(dialog.context, 560))
         // Measure the final styled content before attaching a visible window.
-        val maxHeight = (metrics.heightPixels * .85f).toInt()
+        val maxHeight = (size.y * if (size.x > size.y) .94f else .85f).toInt()
         window.decorView.measure(
             View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(maxHeight, View.MeasureSpec.AT_MOST)
