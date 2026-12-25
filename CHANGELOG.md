@@ -52,6 +52,7 @@ Draft: [release notes](docs/releases/2.4.69-draft.md).
 - "Open camera as": on newer Android versions a name of another length than RawLens's own could be refused; fixed, not tried on a phone yet.
 - vivo X100 Ultra: new profile with ultra-wide, main, 3.7x and front, and the in-sensor zoom lenses 2x and 7.4x; not tried in RawLens on the phone yet.
 - vivo X200 Ultra: 2x in-sensor zoom lenses Z28, Z70 and Z170 at 30 fps, and 50 MP front photos (HSELF); not tried in RawLens on the phone yet.
+- Xiaomi 17 Ultra: the ultra-wide's 0.6D lens keeps its bright parts (12-bit white level). F4.3 (200 MP) is hidden on Android 17, where it stops the phone's camera service.
 - Xiaomi 14 Ultra: new 10x lens, the 2x in-sensor zoom of the 5x tele; not tried in RawLens on the phone yet.
 - realme 14 Pro+ profile: 16, 24 and 73 mm, front, 2x in-sensor zoom at 48 mm, 50 MP rear and 32 MP front photos, no root; not tried in RawLens on the phone yet.
 - Honor Magic8 Pro profile: 13, 23 and 85 mm, front, and in-sensor zoom at 46, 170 and 340 mm, no root; not tried in RawLens on the phone yet.

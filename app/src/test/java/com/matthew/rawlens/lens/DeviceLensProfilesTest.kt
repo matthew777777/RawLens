@@ -429,6 +429,13 @@ class DeviceLensProfilesTest {
         assertNull(DeviceLensProfiles.recipe("3", "3", model, null))
     }
 
+    /** RawLens check 20261225_182135: codes to 4095 on the ultra-wide's D mode; the 200 MP session crashes Android 17's camera service. */
+    @Test fun xiaomi17UltraAfterItsCheck() {
+        fun lenses(sdk: Int) = DeviceLensProfiles.matching("25128PNA1C", "nezha", sdk = sdk).single().lenses
+        assertEquals(256.0 to 4095.0, lenses(37).single { it.name == "0.6D" }.let { it.black to it.white })
+        assertEquals(listOf("F4.3"), lenses(36).map { it.name } - lenses(37).map { it.name }.toSet())
+    }
+
     /** Probe run 20261225_175417. */
     @Test fun sharpTakesItsFullSizePhotoAndroidsOwnWay() {
         val lenses = DeviceLensProfiles.matching("SH-51D", "SH-51D").single().lenses

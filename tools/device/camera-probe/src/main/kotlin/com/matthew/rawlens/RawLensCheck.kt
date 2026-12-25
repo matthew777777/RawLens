@@ -70,6 +70,8 @@ internal object RawLensCheck {
     fun darkTry(n: Int, e: ModeShot.Exposure): ModeShot.Exposure =
         if (n < 2 || e.iso <= DARK_ISO) e else ModeShot.Exposure(minOf(e.ns * e.iso / DARK_ISO, 500_000_000L).coerceAtLeast(e.ns), DARK_ISO)
     private const val DARK_ISO = 400
+    private val AE_RESULTS = setOf(CaptureResult.CONTROL_AE_STATE_CONVERGED, CaptureResult.CONTROL_AE_STATE_LOCKED,
+        CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED, CaptureResult.CONTROL_AE_STATE_PRECAPTURE)
 
     /** 16-bit codes of a frame. */
     class Pixels(val data: ByteBuffer, val stride: Int, val width: Int, val height: Int)
@@ -91,9 +93,23 @@ internal object RawLensCheck {
         if (s.block == 1 && lens.quad && lens.entries.any { it.name == VendorSensorModePolicy.ZOOM_RATIO }) add("$NO_ZOOM: colour blocks 1x1, the same picture as without zoom")
         if (s.middle < s.black * 0.9) add("black level ${"%.0f".format(java.util.Locale.US, s.black)} is above the picture (middle code ${s.middle}): it would come out black")
         if (s.high > s.white * 1.02) add("codes up to ${s.high}, but the white level is ${"%.0f".format(java.util.Locale.US, s.white)}: bright parts would be cut off")
+        else if (s.clippedAt != null && s.clippedAt > s.white * 1.02) add("bright parts end at ${s.clippedAt}, but the white level is ${"%.0f".format(java.util.Locale.US, s.white)}: they would be cut off")
         if (s.clippedAt != null && s.clippedAt < s.white * 0.5) add("bright parts end at ${s.clippedAt}, but the white level is ${"%.0f".format(java.util.Locale.US, s.white)}: the photo would come out dark")
+        if (s.high > s.black * 0.9 && s.middle - s.black < (s.white - s.black) * 0.01 && s.high - s.black < (s.white - s.black) * 0.05)
+            add("the photo is almost black (codes ${s.low}..${s.high}, black is ${"%.0f".format(java.util.Locale.US, s.black)})")
         if (photo != null && s.crop > 1) add("the photo shows only the centre of the viewfinder, ${s.crop}x")
     }
+
+    /** Pure: [e] made [factor] times brighter (or darker): time first, up to 1/30 s, then ISO. */
+    fun brighter(e: ModeShot.Exposure, factor: Double, iso: IntRange): ModeShot.Exposure {
+        val light = e.ns.toDouble() * e.iso * factor
+        val ns = (light / iso.first).toLong().coerceIn(100_000L, 33_333_333L)
+        return e.copy(ns = ns, iso = (light / ns).toInt().coerceIn(iso.first, iso.last))
+    }
+
+    /** Pure: how much brighter the next picture must be, from the [middle] code of this one; the middle belongs at a tenth of the range. */
+    fun missingLight(middle: Int, black: Double, white: Double): Double =
+        ((white - black) * 0.1 / maxOf(0.5, middle - black)).coerceIn(1.0 / 16, 16.0)
 
     /** Pure: black and white RawLens uses: the photo's own, the lens's, what the phone says for this frame, what it says for the camera. */
     fun levels(lens: DeviceLensProfiles.Lens, frame: Pair<Double, Double>?, camera: Pair<Double, Double>): Pair<Double, Double> {
@@ -199,6 +215,8 @@ internal object RawLensCheck {
         private var focusLocked = false
         private var saved = false
         private var company = false
+        /** Exposure measured from the RAW, on a phone whose own exposure does not run here. */
+        private var measured: ModeShot.Exposure? = null
 
         init {
             val manager = context.getSystemService(CameraManager::class.java)
@@ -333,7 +351,15 @@ internal object RawLensCheck {
             if (opened.operatingMode != wanted) note("viewfinder: session type $wanted refused, runs as an ordinary session")
             if (parameters != null && !opened.parameters) note("viewfinder: the session keys were refused")
             val watch = Watch(); viewfinder = watch
-            fun repeat(started: Boolean) {
+            // RawCameraController.noteHalAeVerdict's rule: an exposure that moves or reports a result is alive.
+            val pairs = ConcurrentHashMap.newKeySet<Pair<Long, Int>>(); val states = ConcurrentHashMap.newKeySet<Int>()
+            watch.each = { r ->
+                if (of(r, CaptureResult.CONTROL_AE_MODE) != CaptureResult.CONTROL_AE_MODE_OFF) {
+                    of(r, CaptureResult.SENSOR_EXPOSURE_TIME)?.let { t -> of(r, CaptureResult.SENSOR_SENSITIVITY)?.let { pairs += t to it } }
+                    of(r, CaptureResult.CONTROL_AE_STATE)?.let { states += it }
+                }
+            }
+            fun repeat(started: Boolean, fixed: ModeShot.Exposure? = null) {
                 val use = VendorSensorModePolicy.startupProfile(keys, started)
                 session!!.setRepeatingRequest(device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                     targets.forEach(::addTarget)
@@ -341,6 +367,11 @@ internal object RawLensCheck {
                     set(CaptureRequest.CONTROL_AF_MODE, continuousAf())
                     if (lens.rawPreviewFps > 0) chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
                         ?.filter { it.upper == lens.rawPreviewFps }?.maxByOrNull { it.lower }?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+                    fixed?.let {
+                        set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+                        set(CaptureRequest.SENSOR_EXPOSURE_TIME, it.ns); set(CaptureRequest.SENSOR_SENSITIVITY, it.iso)
+                        set(CaptureRequest.SENSOR_FRAME_DURATION, 33_333_333L)
+                    }
                     VendorKeyApply.applyRequestKeys(this, use, chars, physical, ::log)
                 }.build(), watch, handler)
             }
@@ -366,6 +397,32 @@ internal object RawLensCheck {
             }
             val r = watch.newest.get() ?: return "the viewfinder reports nothing"
             exposure = ModeShot.Exposure(of(r, CaptureResult.SENSOR_EXPOSURE_TIME) ?: return "no exposure time reported", of(r, CaptureResult.SENSOR_SENSITIVITY) ?: 100)
+            val alive = pairs.size > 1 || states.any { it in AE_RESULTS }
+            if (first && frames != null) {
+                note("exposure: ${exposure.ns / 1000} us, ISO ${exposure.iso}, " + (if (pairs.size > 1) "it moved" else "it never moved") +
+                    ", states ${states.sorted().joinToString("/").ifEmpty { "not said" }}")
+                if (!alive && manualSensor()) {
+                    note("the phone's own exposure does not run beside this RAW. RawLens then measures the light from the RAW, so this check does too")
+                    var e = exposure
+                    for (n in 1..5) {
+                        repeat(true, e)
+                        val end = SystemClock.elapsedRealtime() + 500L
+                        while (SystemClock.elapsedRealtime() < end && !stopped()) frames.newest(100)?.close()
+                        val middle = frames.newest(FIRST_FRAME_MS)?.use { img ->
+                            val p = pixels(img); ModeShot.stats(p.data, p.stride, p.width, p.height).cell.maxOf { it.middle } } ?: break
+                        val black = lens.black ?: chars.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)?.let { b -> IntArray(4).also { b.copyTo(it, 0) }.average() } ?: 64.0
+                        val factor = missingLight(middle, black, lens.white ?: chars.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL)?.toDouble() ?: 1023.0)
+                        if (factor in 0.7..1.4 || stopped()) break
+                        val iso = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+                        val next = brighter(e, factor, (iso?.lower ?: 100)..(iso?.upper ?: 3200))
+                        if (next == e) break
+                        e = next
+                    }
+                    measured = e
+                    note("measured from the RAW: ${e.ns / 1000} us, ISO ${e.iso}")
+                }
+            }
+            measured?.let { exposure = it }
             focus = of(r, CaptureResult.LENS_FOCUS_DISTANCE)?.takeIf { it.isFinite() && manualSensor() }
             return null
         }

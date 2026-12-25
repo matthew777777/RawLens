@@ -929,6 +929,8 @@ internal object DeviceLensProfiles {
         ),
         // rawr utalpt fork 13f4868 xiaomi_17_ultra v3 (verified on 25128PNA1G there). Left out: 50>25 "half"
         // outputs, LOFIC (custom stream layout), front mirror, phase fit.
+        // RawLens check 1.77 on a 25128PNA1C (Android 17, HyperOS 4), 2026-12-25: 15 of 16 work. 0.6D is 12-bit (codes to 4095) while the
+        // phone names white 1023. F4.3's session is refused there and takes the camera service down.
         Profile(
             id = "xiaomi_17_ultra",
             name = "Xiaomi 17 Ultra",
@@ -938,7 +940,7 @@ internal object DeviceLensProfiles {
             devices = setOf("nezha"),
             lenses = listOf(
                 Lens("0.6x", "3"),
-                Lens("0.6D", "3", entries = listOf(xiaomiMode(3))),
+                Lens("0.6D", "3", black = 256.0, white = 4095.0, entries = listOf(xiaomiMode(3))),
                 Lens("H0.6", "3", rawSize = "4096x3072", photo = xiaomiPhoto(8192, 6144, 0, remosaic = true)),
                 Lens("1x", "2"),
                 Lens("1xD", "2", black = 1024.0, white = 16383.0, entries = listOf(xiaomiMode(4))),
@@ -956,7 +958,7 @@ internal object DeviceLensProfiles {
                     companion = XIAOMI_17U_200_COMPANION,
                     entries = XIAOMI_17U_TELE + VendorKeyEntry(XIAOMI_REMOSAIC, VendorKeyType.BYTE, VendorKeyScope.REQUEST, "0"),
                     photo = xiaomiPhoto(16320, 12288, null, remosaic = true, block = 4,
-                        format = android.graphics.ImageFormat.RAW10)),
+                        format = android.graphics.ImageFormat.RAW10), maxSdk = 36),
                 Lens("4.3IZ", "4", quad = true, entries = listOf(xiaomiMode(9)) + XIAOMI_17U_TELE),
                 Lens("SELF", "1", "RAW10"),
                 Lens("SELFD", "1", rawSize = "4096x2304", black = 1024.0, white = 16383.0, entries = listOf(xiaomiMode(3))),

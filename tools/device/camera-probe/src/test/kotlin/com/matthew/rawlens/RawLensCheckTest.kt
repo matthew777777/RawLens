@@ -25,6 +25,25 @@ class RawLensCheckTest {
     }
 
     /** Motorola Signature, 2026-12-25: the 6x lens passed the check although it showed the 3x picture. */
+    /** Xiaomi 17 Ultra 0.6D, 1.77: few bright spots, so only the very highest codes showed 12 bits. */
+    @Test fun fewBrightSpotsAboveWhiteAreAFault() = assertEquals(listOf("bright parts end at 4095, but the white level is 1023: they would be cut off"),
+        RawLensCheck.faults(plain, good.copy(low = 245, middle = 275, high = 821, clippedAt = 4095, black = 256.0)))
+
+    /** Sharp SH-51D, 1.77: codes 63..71 at 269 us, ISO 50 were called a working photo. */
+    @Test fun anAlmostBlackPhotoIsAFault() {
+        val dark = RawLensCheck.faults(plain, good.copy(low = 63, middle = 65, high = 71)).single()
+        assertEquals("the photo is almost black (codes 63..71, black is 64)", dark)
+        assertEquals(emptyList<String>(), RawLensCheck.faults(plain, good.copy(low = 63, middle = 80, high = 300)))
+    }
+
+    @Test fun theLightIsMeasuredFromTheRaw() {
+        assertEquals(16.0, RawLensCheck.missingLight(65, 64.0, 1023.0), 1e-9)
+        assertEquals(1.0, RawLensCheck.missingLight(160, 64.0, 1024.0), 1e-9)
+        assertEquals(ModeShot.Exposure(4_304_000L, 50), RawLensCheck.brighter(ModeShot.Exposure(269_000L, 50), 16.0, 50..12800))
+        val night = RawLensCheck.brighter(ModeShot.Exposure(33_333_333L, 100), 8.0, 50..12800)
+        assertEquals(33_333_333L, night.ns); assertEquals(800.0, night.iso.toDouble(), 1.0)
+    }
+
     @Test fun aZoomThatNeverStartedIsAFault() {
         val six = DeviceLensProfiles.matching("motorola signature", "vantage").single().lenses.single { it.name == "6x" }
         assertTrue("did not start" in RawLensCheck.faults(six, good).single())
