@@ -57,16 +57,18 @@ float* merge(const Job& j) {
     opt.pipelineCachePath = j.cache;
     if (j.warm) opt.priority = -1;
     Gpu gpu(opt, "");
+    struct Release { Fixture& f; ~Release() { f.aligner.reset(), f.net.reset(), f.track.reset(); if (f.meanRaw.valid()) f.meanRaw.wait(); } } release{f};   // images go before the GPU does, after a failure too
     say("%s\n", gpu.ctx.describe().c_str());
     runNoiseFit(f, j.dir, j.dir, true, &gpu);
     runNoise(f, j.dir, true);
     runAlign<float>(f, j.dir, j.dir, &gpu);
     std::unique_ptr<float, void (*)(void*)> out(nullptr, std::free);
-    resultSink = [&](const Pixels& v, int w, int h, bool clean) {
+    resultSink = [&](const Pixels& v, int w, int h, bool clean, int first, int end) {
         const int n = clean ? 1 : 3;
-        out.reset(static_cast<float*>(std::malloc((size_t)w * h * n * sizeof(float))));
+        if (!first) out.reset(static_cast<float*>(std::malloc((size_t)w * h * n * sizeof(float))));
         if (!out) fatal(1, "no memory for the %d x %d result", w, h);
-        cpu::rows(h, [&](int y) {
+        cpu::rows(end - first, [&](int r) {
+            const int y = first + r;
             float* d = out.get() + (size_t)(j.flipY ? h - 1 - y : y) * w * n;
             for (int x = 0; x < w; ++x) {
                 float t[3];
@@ -149,6 +151,13 @@ extern "C" JNIEXPORT jobject JNICALL Java_com_matthew_rawlens_Mfsrv2Bridge_nativ
     jobject r = env->NewDirectByteBuffer(out, values * 4);
     if (!r) std::free(out);
     return r;
+}
+
+// The noise of the last merge: "fit" (measured, worth keeping), "known" (MFSRV2_KNOWN_NOISE was used) or "weak", then a and b of R, G, B and
+// log(flat patches / noise). Empty after a failure.
+extern "C" JNIEXPORT jstring JNICALL Java_com_matthew_rawlens_Mfsrv2Bridge_nativeNoiseReport(JNIEnv* env, jclass) {
+    std::lock_guard<std::mutex> l(oneAtATime);
+    return env->NewStringUTF(lastError.empty() ? noiseReport.c_str() : "");
 }
 
 extern "C" JNIEXPORT jstring JNICALL Java_com_matthew_rawlens_Mfsrv2Bridge_nativeLastError(JNIEnv* env, jclass) {

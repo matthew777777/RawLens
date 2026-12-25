@@ -1,0 +1,6 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+// Strip merge: RAW rows ry .. ry + rh -> quads (exact counts) and the variance-stabilised quad grey (N6, as gat_quad), FP32.
+#extension GL_GOOGLE_include_directive : require
+#define GREY
+#include "fm_front.glsl"

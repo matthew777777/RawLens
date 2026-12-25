@@ -17,7 +17,7 @@ void hrow(ivec2 p, vec4 X, out vec2 r0, out vec2 r1) {      // as fa_ica
 }
 void main() {
     TILE(t);
-    int i = int(gl_LocalInvocationIndex), id = t.y * pc.NX + t.x;
+    int i = LANE, id = t.y * pc.NX + t.x;
     bool skip = pc.r != 0 && start[2 * id] == startN[2 * id] && start[2 * id + 1] == startN[2 * id + 1];
     ivec4 tr = tileRect(t);
     vec2 v0 = 2.0 * vec2(flow[2 * id], flow[2 * id + 1]), v = v0;

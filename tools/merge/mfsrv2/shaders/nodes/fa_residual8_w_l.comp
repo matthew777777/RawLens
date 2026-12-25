@@ -1,0 +1,6 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+#define WIDE
+#define LIST 7
+#extension GL_GOOGLE_include_directive : require
+#include "fa_residual8.glsl"

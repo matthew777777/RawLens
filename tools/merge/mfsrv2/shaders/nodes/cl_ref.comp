@@ -10,6 +10,7 @@ layout(binding = 1, rgba16) writeonly uniform image2D cq;
 layout(binding = 2, rgba16f) writeonly uniform image2D gx;
 layout(binding = 3, rgba16f) writeonly uniform image2D gy;
 layout(binding = 4, rgba32f) writeonly uniform image2D pr;       // xx, xy, yy, grey
+layout(binding = 5, r16) writeonly uniform image2D cg;            // brightness of cq (greyCode)
 vec4 at(ivec2 q) { q = clamp(q, ivec2(0), QN() - 1); return texelFetch(refQ, ivec2(q.x, clamp(q.y - (pc.ry >> 1), 0, (pc.rh >> 1) - 1)), 0); }
 void main() {
     ivec2 h = ivec2(gl_GlobalInvocationID.xy);
@@ -17,7 +18,7 @@ void main() {
     ivec2 q = 2 * h + ivec2(0, pc.sy >> 1);
     vec4 c[4];
     float g[4];
-    for (int i = 0; i < 4; ++i) { ivec2 o = ivec2(i & 1, i >> 1); c[i] = at(q + o), g[i] = greyOf(c[i]); imageStore(cq, 2 * h + o, c[i]); }
+    for (int i = 0; i < 4; ++i) { ivec2 o = ivec2(i & 1, i >> 1); c[i] = at(q + o), g[i] = greyOf(c[i]); imageStore(cq, 2 * h + o, c[i]), imageStore(cg, 2 * h + o, vec4(greyCode(c[i]))); }
     vec2 l = vec2(greyOf(at(q + ivec2(-1, 0))), greyOf(at(q + ivec2(-1, 1)))), r = vec2(greyOf(at(q + ivec2(2, 0))), greyOf(at(q + ivec2(2, 1))));
     vec2 t = vec2(greyOf(at(q + ivec2(0, -1))), greyOf(at(q + ivec2(1, -1)))), b = vec2(greyOf(at(q + ivec2(0, 2))), greyOf(at(q + ivec2(1, 2))));
     vec4 x = 0.5 * vec4(g[1] - l.x, r.x - g[0], g[3] - l.y, r.y - g[2]), y = 0.5 * vec4(g[2] - t.x, g[3] - t.y, b.x - g[0], b.y - g[1]);

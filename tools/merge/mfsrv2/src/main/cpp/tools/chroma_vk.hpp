@@ -30,7 +30,7 @@ static_assert(sizeof(ChromaPush) <= 128);
 
 class ChromaDenoiser {
 public:
-    static constexpr int kWide = 10, kFine = 3, kStrip = 256;   // radii in raw px (x s); strip core rows
+    static constexpr int kWide = 10, kFine = 3, kStrip1 = 512, kStrip2 = 256;   // radii in raw px (x s); strip core rows at 1x and 2x (512 at 2x: 2 % faster, GPU peak 818 -> 997 MiB)
     static constexpr float kStrength = 2.0f, kWideLimit = 3.0f, kFineLimit = 1.5f, kWideFrames = 3.0f, kNoisyLo = 0.05f, kNoisyHi = 0.25f;
     double ms = 0;
     std::map<std::string, double> passMs;   // GPU ms per pass (where timestamps work)
@@ -65,17 +65,18 @@ public:
     void diffLowpass(Gpu& g, Pixels& rgb, int OW, int OH, int s, float wbR, float wbB) {
         ChromaPush p{};
         p.W = OW, p.H = OH, p.s = s, p.wbR = wbR, p.wbB = wbB;
-        chain(g, rgb, nullptr, p, true, false);
+        chain(g, rgb, rgb, nullptr, p, true, false);
     }
 
-    void run(Gpu& g, Pixels& rgb, const std::vector<float>& Rc, int OW, int OH, int s, const float a[3], const float b[3], float wbR, float wbB) {
+    // src: the image before (may be rgb itself)
+    void run(Gpu& g, Pixels& rgb, const Pixels& src, const std::vector<float>& Rc, int OW, int OH, int s, const float a[3], const float b[3], float wbR, float wbB) {
         ChromaPush p{};
         p.W = OW, p.H = OH, p.s = s, p.wbR = wbR, p.wbB = wbB, p.strength = std::getenv("MFSRV2_CD_STRENGTH") ? (float)std::atof(std::getenv("MFSRV2_CD_STRENGTH")) : kStrength, p.wideFrames = kWideFrames, p.noisyLo = kNoisyLo, p.noisyHi = kNoisyHi;
         if (std::getenv("MFSRV2_NO_NOISY_WIDE")) p.noisyLo = p.noisyHi = 0;
         for (int i = 0; i < 3; ++i) p.a[i] = a[i], p.b[i] = b[i];
-        baseWeights(rgb, a, b, wbR, wbB, p.om);
+        baseWeights(src, a, b, wbR, wbB, p.om);
         p.rel = std::getenv("MFSRV2_ADDITIVE_CHROMA") ? 0 : 1;
-        chain(g, rgb, &Rc, p, !std::getenv("MFSRV2_NO_DIFFLP"), true);
+        chain(g, rgb, src, &Rc, p, !std::getenv("MFSRV2_NO_DIFFLP"), true);
     }
 
 private:
@@ -87,8 +88,8 @@ private:
     }
 
     // low: colour-difference low-pass (D81); guided: the wide and the fine pass (D66)
-    void chain(Gpu& g, Pixels& rgb, const std::vector<float>* Rc, const ChromaPush& p0, bool low, bool guided) {
-        const int OW = p0.W, OH = p0.H, s = p0.s;
+    void chain(Gpu& g, Pixels& rgb, const Pixels& src, const std::vector<float>* Rc, const ChromaPush& p0, bool low, bool guided) {
+        const int OW = p0.W, OH = p0.H, s = p0.s, kStrip = s == 1 ? kStrip1 : kStrip2;
         auto rad = [&](float sg) { return (int)(4.0f * sg * s + 0.5f); };
         struct Stage { int kind, halo; };                                               // kind 0 = low-pass, 1 = wide, 2 = fine
         std::vector<Stage> st;
@@ -102,34 +103,39 @@ private:
         for (size_t i = 0; i < st.size(); ++i) behind += i ? st[i].halo : 0, maxRows = std::max(maxRows, kStrip + behind + 2 * st[i].halo);
         maxRows = std::min(maxRows, OH + 1);
         const int ring = std::min(kStrip + lagAll + 2 * kWide * 2 * s, OH);              // rows a stage still needs + the new ones
+        const int ringCpu = std::min(ring + kStrip, OH);                                 // first and last ring: the CPU is a strip ahead or behind there
         const size_t row = (size_t)OW * 3;
         std::vector<std::unique_ptr<Buffer>> io;
-        for (size_t i = 0; i <= st.size(); ++i) io.push_back(g.buf(ring * row, "cd rows", true));
+        for (size_t i = 0; i <= st.size(); ++i) io.push_back(g.buf((i == 0 || i == st.size() ? ringCpu : ring) * row, "cd rows", true));
         auto tex = [&](VkFormat f, const char* n) { return g.img(OW, maxRows, f, n); };
         constexpr VkFormat k16 = VK_FORMAT_R16G16B16A16_SFLOAT, k32 = VK_FORMAT_R32G32B32A32_SFLOAT;
         auto t0 = tex(k16, "cd t0"), t1 = tex(k16, "cd t1"), t2 = tex(k16, "cd t2"), t3 = tex(k16, "cd t3");
+        std::unique_ptr<Image> n1, n3;                                                   // colour edge: two values and one value per pixel
+        if (low) n1 = tex(VK_FORMAT_R16G16_SFLOAT, "cd n1"), n3 = tex(VK_FORMAT_R16_SFLOAT, "cd n3");
         std::unique_ptr<Image> s0, s1;                                                   // sums of squares: FP32
-        std::unique_ptr<Buffer> rc[2];
+        std::unique_ptr<Buffer> rcs[2][2];
         if (guided) {
             s0 = tex(k32, "cd s0"), s1 = tex(k32, "cd s1");
-            for (auto& r : rc) r = g.buf((size_t)(maxRows / s + 2) * (OW / s), "cd Rc");
+            for (auto& t : rcs) for (auto& r : t) r = g.buf((size_t)(maxRows / s + 2) * (OW / s), "cd Rc");
         }
         std::vector<int> done(st.size(), 0);                                             // rows finished per stage
         int loaded = 0;
         auto sto = [](auto& t) { return Res{t.get(), Res::kStore}; };
         auto nr = [](auto& t) { return Res{t.get(), Res::kNearest}; };
+        StripPair pair(g);
+        pair.pass = [&](const std::string& k, double t) { passMs[k] += t; };
         while (done.back() < OH) {
+            auto& rc = rcs[pair.slot()];
             const int first = std::min(done[0] + kStrip, OH), need = std::min(first + st[0].halo, OH);
-            ringPut(rgb, *io[0], ring, row, loaded, need), loaded = need;
-            Sequence q(g.ctx);
-            q.begin();
+            ringPut(src, *io[0], ringCpu, row, loaded, need), loaded = need;
+            Sequence& q = pair.begin();
             const int out0 = done.back();
             for (size_t i = 0; i < st.size(); ++i) {
                 ChromaPush p = p0;
                 const int c0 = done[i], have = i ? done[i - 1] : first, c1 = i ? (have == OH ? OH : have - st[i].halo) : first;
                 if (c1 <= c0) continue;
                 const int y0 = std::max(c0 - st[i].halo, 0) / 2 * 2, y1 = std::min(c1 + st[i].halo, OH);
-                p.y0 = y0, p.rows = y1 - y0, p.out0 = c0, p.out1 = c1, p.ringIn = p.ringOut = ring;
+                p.y0 = y0, p.rows = y1 - y0, p.out0 = c0, p.out1 = c1, p.ringIn = i ? ring : ringCpu, p.ringOut = i + 1 == st.size() ? ringCpu : ring;
                 done[i] = c1;
                 Buffer *in = io[i].get(), *out = io[i + 1].get();
                 const char* tag = i || guided ? (st[i].kind == 0 ? "dl:" : st[i].kind == 1 ? "wide:" : "fine:") : "dl:";
@@ -140,12 +146,12 @@ private:
                     auto gs = [&](const char* sh, auto& a, auto& b, int dir, float A, float B) { ChromaPush pp = p; pp.dir = dir, pp.sigA = A * s, pp.sigB = B * s; go(sh, {nr(a), sto(b)}, pp); };
                     go("dl_prep", {in, sto(t0)}, p);
                     gs("dl_gauss", t0, t1, 0, kEdgeSigma, kDiffSigma), gs("dl_gauss", t1, t2, 1, kEdgeSigma, kDiffSigma);   // t2: q (.xy), blurred differences (.zw)
-                    gs("dl_gaussx", t2, t1, 0, kEdgeNorm, 0);
+                    gs("dl_gaussx", t2, n1, 0, kEdgeNorm, 0);
                     ChromaPush e = p, f = p;
                     e.sigA = kEdgeNorm * s, f.sigA = kEdgeBlur * s;
-                    go("dl_edge", {nr(t2), nr(t1), sto(t3)}, e);
-                    gs("dl_gaussx", t3, t1, 0, kEdgeBlur, 0);
-                    go("dl_final", {in, nr(t2), nr(t1), out}, f);
+                    go("dl_edge", {nr(t2), nr(n1), sto(n3)}, e);
+                    gs("dl_gaussx", n3, n1, 0, kEdgeBlur, 0);
+                    go("dl_final", {in, nr(t2), nr(n1), out}, f);
                     continue;
                 }
                 const bool wide = st[i].kind == 1;
@@ -171,11 +177,9 @@ private:
                     go("cd_finaly", {in, nr(t0), nr(t1), nr(t3), out}, p);
                 }
             }
-            q.end();
-            ms += q.submitAndWait();
-            for (auto& t : q.scopeTimes()) passMs[t.first] += t.second;
-            ringGet(rgb, *io[st.size()], ring, row, out0, done.back());
+            pair.submit([&, out0, out1 = done.back()] { ringGet(rgb, *io[st.size()], ringCpu, row, out0, out1); });
         }
+        pair.finish(), ms += pair.ms;
         h0.reset(), h1.reset(), h2.reset(), h3.reset();
     }
     std::unique_ptr<Image> h0, h1, h2, h3;                                               // half grid of the wide pass

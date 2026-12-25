@@ -44,8 +44,9 @@ int robOpening = 0;   // --rob-open N: robustness morphology in fm_rfinal (0 = 5
 bool fast = false;    // --fast: the speed work (ledger D50+), measured against the M2 freeze
 bool rgbOnly = false;  // --rgb-only: with --no-dump, still write rgb.npy
 bool noDump = false;  // --no-dump: timing runs write no intermediate arrays
-std::function<void(const Pixels&, int, int, bool)> resultSink;   // the app library takes the image (true: the clean Bayer candidate as RGB) instead of rgb.npy
+std::function<void(const Pixels&, int, int, bool, int, int)> resultSink;   // the app library takes the image (true: the clean Bayer candidate as RGB) instead of rgb.npy, rows [first, end)
 bool wantClean = false;        // CFA RAW: only the clean candidate, no selector, no colour steps
+std::string noiseReport;  // of the last runNoiseFit: "fit" or "known" or "weak" (not worth keeping), a and b of R, G, B, log(flat patches / fit)
 cpu::Learned learned;  // --learned-noise a,b[,samples[,spread_a,spread_b]]: learned per-device green prior at this ISO (D90)
 
 struct Fixture {
@@ -59,6 +60,10 @@ struct Fixture {
     bool perChannel = true;
     int mcL = 500, mcTrials = 4000;
     double floor = 0;
+    std::shared_ptr<KernelNet> net;                     // D122: started beside the alignment
+    std::shared_ptr<VkAligner> aligner;                 // made while the CPU finishes the noise fit
+    std::vector<cpu::Img<float>> motion;                // f.flow for the fast merge
+    std::future<double> meanRaw;                        // mean of the reference frame, for its SNR
     std::shared_ptr<TrackVk> track;                     // D110: brightness images made while the frames are on the GPU for the alignment
 };
 
@@ -166,6 +171,13 @@ void runCpu(const Fixture& f, const std::string& out) {
 }
 
 // ---------------------------------------------------------------- alignment alone (grey.npy, if given, replaces N6)
+const char* kernelNetWeights(const Fixture& f) {   // null: no learned kernels for this burst
+    const char* w = std::getenv("MFSRV2_KERNELNET");
+    return w && *w && !std::getenv("MFSRV2_NO_KERNELNET") && (!noDump || rgbOnly) && f.perChannel && f.F > 2 && !std::getenv("MFSRV2_NO_DEMOSAIC") && !wantClean &&
+           f.a[0] + f.a[1] + f.a[2] > 0 ? w : nullptr;                              // no rise of noise with brightness = the noise fit failed (nothing flat in the scene)
+}
+
+constexpr int kNetLate = 3;                        // strips of the kernel network kept for the end of the alignment
 template <class R>
 void runAlign(Fixture& f, const std::string& dir, const std::string& out, Gpu* gpu) {  // writes the flow and puts it into f
     using I = cpu::Img<R>;
@@ -188,10 +200,16 @@ void runAlign(Fixture& f, const std::string& dir, const std::string& out, Gpu* g
     if (!noDump && !direct) save(out, "align_grey_0", grey[0]), save(out, "align_grey_1", grey[1]);
     std::vector<cpu::FrameFlow> flows;
     auto t0 = std::chrono::steady_clock::now();
-    std::unique_ptr<VkAligner> vk;
+    std::shared_ptr<VkAligner> vk;
     if constexpr (std::is_same_v<R, float>)
         if (gpu) {
-            vk = std::make_unique<VkAligner>(*gpu, f.align, f.H, f.W, fast);
+            if (const char* w = direct ? kernelNetWeights(f) : nullptr) {      // needs the reference and the noise alone: strips of it fill the gaps of the alignment
+                f.net = std::make_shared<KernelNet>();
+                if (f.net->load(w, f.S)) f.net->start(*gpu, StripMerger::pushOf(f.push, f.black, f.white), f.raw.data());
+                else f.net.reset();
+            }
+            if (f.aligner && f.aligner->tile() == f.align.T) vk = std::move(f.aligner), vk->noiseModel(f.align.a, f.align.b);
+            else f.aligner.reset(), vk = std::make_shared<VkAligner>(*gpu, f.align, f.H, f.W, fast);
             vk->deferConsensus = direct;
             if (direct && f.perChannel && f.F > 2 && !std::getenv("MFSRV2_NO_TRACK") && !std::getenv("MFSRV2_TRACK_CPU") && !std::getenv("MFSRV2_TRACK_LATE")) {
                 f.track = std::make_shared<TrackVk>();
@@ -199,25 +217,33 @@ void runAlign(Fixture& f, const std::string& dir, const std::string& out, Gpu* g
                     t->grey(*gpu, q, raw, n, f.H, f.W, gain, (float)f.black[0], (float)f.white, (f.a[0] + 2 * f.a[1] + f.a[2]) / 4, (f.b[0] + 2 * f.b[1] + f.b[2]) / 4);
                 };
             }
-            std::vector<std::future<void>> smooth;      // D43 of frame n on the CPU while the GPU aligns n + 1
-            flows.reserve((size_t)f.F);
-            auto b = gpu->buf(direct ? 1 : N, "grey in");
-            for (int n = 0; n < f.F; ++n) {
-                if (direct) {
-                    const uint16_t* r = f.raw.data() + (size_t)n * N;
-                    if (n) {                       // overlap: frame n returns n - 1 (its camera-motion fit ran beside n's start)
-                        auto done = vk->frameOverlap(r, rawOf(f), n + 1 < f.F ? r + N : nullptr);
-                        if (done) flows.push_back(std::move(*done)), smooth.push_back(std::async(std::launch::async, [&, i = flows.size() - 1] { vk->finish(flows[i]); }));
-                    } else vk->reference(r, rawOf(f));
-                    if (n == f.F - 1)
-                        if (auto done = vk->flush()) flows.push_back(std::move(*done)), smooth.push_back(std::async(std::launch::async, [&, i = flows.size() - 1] { vk->finish(flows[i]); }));
-                    continue;
+            std::vector<std::future<void>> smooth;      // D43 of a finished frame on the CPU while the GPU aligns the others
+            if (direct) {
+                flows.resize((size_t)f.F - 1), f.motion.clear(), f.motion.resize((size_t)f.F - 1);
+                auto beside = [&f] { if (f.net && f.net->left() > kNetLate) f.net->step(); };   // the last strips run while the CPU smooths the last frames
+                vk->reference(f.raw.data(), rawOf(f));
+                beside();
+                vk->frames([&](int n) { return f.raw.data() + (size_t)n * N; }, f.F - 1, rawOf(f), beside, [&](int n, cpu::FrameFlow&& a) {
+                    flows[(size_t)n - 1] = std::move(a), smooth.push_back(std::async(std::launch::async, [&, i = (size_t)n - 1] {
+                        vk->finish(flows[i]);
+                        const auto& v = flows[i].flow;
+                        cpu::Img<float> m(v.ny, v.nx, 2);
+                        for (size_t k = 0; k < v.v.size(); ++k) m.v[2 * k] = (float)v.v[k].x, m.v[2 * k + 1] = (float)v.v[k].y;
+                        f.motion[i] = std::move(m);
+                    }));
+                });
+            } else {
+                auto b = gpu->buf(N, "grey in");
+                for (int n = 0; n < f.F; ++n) {
+                    b->upload(grey[(size_t)n].v.data(), N * 4);
+                    if (n) flows.push_back(vk->frame(*b));
+                    else vk->reference(*b);
                 }
-                b->upload(grey[(size_t)n].v.data(), N * 4);
-                if (n) flows.push_back(vk->frame(*b));
-                else vk->reference(*b);
             }
-            for (auto& t : smooth) t.get();
+            for (auto& t : smooth) {
+                while (f.net && t.wait_for(std::chrono::microseconds(500)) != std::future_status::ready) f.net->step();
+                t.get();
+            }
         }
     if (!gpu) {
         cpu::RefAlign<R> ref(grey[0], f.align);
@@ -232,6 +258,11 @@ void runAlign(Fixture& f, const std::string& dir, const std::string& out, Gpu* g
     }
     say("\n");
     std::vector<double> bm, ic, fl, gain;
+    if (!f.motion.empty() && noDump) {                                              // the merge reads the motion from memory
+        for (auto& a : flows) gain.push_back(a.gain);
+        f.gain = {{gain.size()}, "f8", std::vector<char>((const char*)gain.data(), (const char*)(gain.data() + gain.size()))};
+        return;
+    }
     for (auto& a : flows) {
         for (size_t i = 0; i < a.flow.v.size(); ++i) {
             bm.insert(bm.end(), {(double)a.bm.v[i].x, (double)a.bm.v[i].y});
@@ -247,8 +278,69 @@ void runAlign(Fixture& f, const std::string& dir, const std::string& out, Gpu* g
 
 // ---------------------------------------------------------------- N3: the burst's noise model (noise_area.npy if given: the wider
 // area real crops are measured on, else the burst itself). With apply it replaces the fixture's model (pure mode: one mosaic model).
+double meanOf(const Fixture& f) {
+    double mean = 0;
+    for (int y = 0; y < f.H; ++y) {
+        const uint16_t* r = f.raw.data() + (size_t)y * f.W;
+        const double *b = f.black + 2 * (y & 1), s0 = f.white - b[0], s1 = f.white - b[1];
+        for (int x = 0; x < f.W; ++x) mean += x & 1 ? ((double)r[x] - b[1]) / s1 : ((double)r[x] - b[0]) / s0;
+    }
+    return mean / ((double)f.H * f.W);
+}
+
+// MFSRV2_KNOWN_NOISE = a_r,a_g,a_b,b_r,b_g,b_b,ratio,spread
+cpu::Known knownNoise() {
+    cpu::Known k;
+    const char* e = std::getenv("MFSRV2_KNOWN_NOISE");
+    double* const v[8] = {k.m.a, k.m.a + 1, k.m.a + 2, k.m.b, k.m.b + 1, k.m.b + 2, &k.ratio, &k.spread};
+    for (int i = 0; e && i < 8; ++i) {
+        char* end = nullptr;
+        *v[i] = std::strtod(e, &end);
+        if (end == e || !std::isfinite(*v[i]) || (i != 6 && !(*v[i] > 0)) || (i < 7 && *end != ',')) return {};
+        e = end + 1, k.on = i == 7;
+    }
+    k.m.source = "known from earlier bursts";
+    return k;
+}
+
 void runNoiseFit(Fixture& f, const std::string& dir, const std::string& out, bool apply, Gpu* gpu = nullptr) {
     auto t0 = std::chrono::steady_clock::now();
+    noiseReport.clear();
+    if (gpu && fast && apply) {
+        gpu->ahead((uint64_t)f.H * f.W * (uint64_t)(40 + f.F));                    // what the alignment and the tracker hold; the strip merge needs a little more
+        f.meanRaw = std::async(std::launch::async, [&f] { return meanOf(f); });
+    }
+    // The flat patches of the first two frames of each band, read in place: the check of a noise known from earlier bursts. Its reading is kept with every fit.
+    const bool banded = fast && !std::ifstream(dir + "/noise_area.npy").good() && (size_t)f.H * f.W > (size_t)2048 * 2048 && !std::getenv("MFSRV2_NOISE_FULL");
+    const int bandH = std::min((int)(2048 * 2048 / 4 / f.W) / 32 * 32, f.H / 4 / 32 * 32);
+    auto bandRow = [&](int a) { return (int)((a + 0.5) * f.H / 4 - bandH / 2) & ~1; };
+    auto look = [&] {
+        const int bands = banded ? 4 : 1, bh = banded ? bandH : f.H;
+        std::vector<cpu::nf::Frame> two((size_t)bands * 2);
+        cpu::rows((int)two.size(), [&](int i) {
+            two[(size_t)i] = cpu::frameOf(f.raw.data() + ((size_t)(i & 1) * f.H + (banded ? bandRow(i / 2) : 0)) * f.W, bh, f.W, f.black, f.white);
+        });
+        const double mu = cpu::noiseLevel(two, (size_t)bands);
+        cpu::NoiseFit r;
+        try {
+            r = cpu::fitBurst(two, f.floor);
+        } catch (const std::runtime_error&) { r.b[0] = NAN; }                         // nothing to compare with: the known noise is not used, the fit not kept
+        return std::pair(r, mu);
+    };
+    const cpu::Known known = gpu && fast ? knownNoise() : cpu::Known{};
+    auto ahead = [&] {
+        if (!gpu || !apply || !f.perChannel || f.aligner) return;
+        cpu::AlignOptions o = f.align;
+        o.T = 16;                                                                     // 16 px tiles whatever the noise (D69)
+        f.aligner = std::make_shared<VkAligner>(*gpu, o, f.H, f.W, true);
+    };
+    std::pair<cpu::NoiseFit, double> seen;
+    bool kept = false;
+    if (known.on) {
+        auto check = std::async(std::launch::async, look);
+        ahead(), seen = check.get(), kept = known.agrees(seen.first, seen.second, f.floor);
+        if (!kept) say("noise known from earlier bursts does not fit this one\n");
+    }
     std::vector<uint16_t> area;
     int n = f.F, h = f.H, w = f.W;
     if (std::ifstream(dir + "/noise_area.npy").good()) {
@@ -256,36 +348,49 @@ void runNoiseFit(Fixture& f, const std::string& dir, const std::string& out, boo
         area = a.as<uint16_t>(), n = (int)a.shape[0], h = (int)a.shape[1], w = (int)a.shape[2];
     }
     int areas = 1;
-    if (fast && area.empty() && (size_t)h * w > (size_t)2048 * 2048 && !std::getenv("MFSRV2_NOISE_FULL")) {
+    if (banded && !kept) {
         // a large frame is sampled in four full-width bands spread over its height: the centre alone was up to 14 % off (F40)
-        const int bh = std::min((int)(2048 * 2048 / 4 / w) / 32 * 32, h / 4 / 32 * 32);
+        const int bh = bandH;
         n = std::min(n, 6), areas = 4;
         area.resize((size_t)areas * n * bh * w);
         for (int a = 0; a < areas; ++a) {
-            const int y0 = (int)((a + 0.5) * h / areas - bh / 2) & ~1;
-            for (int k = 0; k < n; ++k) std::copy_n(f.raw.data() + ((size_t)k * h + y0) * w, (size_t)bh * w, area.data() + ((size_t)a * n + k) * bh * w);
+            const int y0 = bandRow(a);
+            cpu::rows(n, [&](int k) { std::copy_n(f.raw.data() + ((size_t)k * h + y0) * w, (size_t)bh * w, area.data() + ((size_t)a * n + k) * bh * w); });
         }
         h = bh;
     }
     const uint16_t* src = area.empty() ? f.raw.data() : area.data();
-    std::vector<cpu::nf::Frame> F;
-    F.resize((size_t)areas * std::min(n, 6));
-    cpu::rows((int)F.size(), [&](int k) { F[(size_t)k] = cpu::frameOf(src + (size_t)k * h * w, h, w, f.black, f.white); });
+    std::vector<cpu::nf::Frame> F(kept ? 0 : (size_t)areas * std::min(n, 6));
+    auto masks = [&] { cpu::rows((int)F.size(), [&](int k) { F[(size_t)k] = cpu::frameOf(src + (size_t)k * h * w, h, w, f.black, f.white); }); };
     cpu::NoiseTrace tr;
     cpu::FlowFn flowFn = cpu::cpuFlow;
-    if (gpu && fast)
-        flowFn = [&](const std::vector<cpu::nf::Frame>& F, const cpu::AlignOptions& o) {
-            VkAligner vk(*gpu, o, h, w, true);
+    cpu::NoiseFit m;
+    if (kept) m = known.m, tr.first = seen.first;
+    else if (gpu && fast && F.size() / areas > 1) {                                       // the flat patches of single frames on the CPU while the GPU aligns the frames
+        auto single = std::async(std::launch::async, [&] {
+            masks();
+            const cpu::NoiseFit r = cpu::fitBurst(F, f.floor);
+            const double mu = cpu::noiseLevel(F, (size_t)areas);
+            if (!known.on) seen = look();
+            return std::pair(r, mu);
+        });
+        {
+            VkAligner vk(*gpu, cpu::noiseAlign(), h, w, true);
             vk.icaOnly = true;
-            std::vector<cpu::Grid<cpu::V2>> flow;
             const size_t N = (size_t)h * w, per = F.size() / areas;
             for (size_t k = 0; k < F.size(); k += per) {
                 vk.reference(src + k * N, rawOf(f));
-                for (auto& q : vk.icaBatch(src + (k + 1) * N, N, (int)per - 1, rawOf(f))) flow.push_back(std::move(q.ica));
+                for (auto& q : vk.icaBatch(src + (k + 1) * N, N, (int)per - 1, rawOf(f))) tr.flow.push_back(std::move(q.ica));
             }
-            return flow;
-        };
-    else if (gpu)  // the GPU aligner (FP32); the flow decides which frame pairs count as whole-pixel shifts
+        }
+        const auto one = single.get();
+        tr.first = one.first;
+        auto pairs = std::async(std::launch::async, [&] { return cpu::chooseNoise(F, f.floor, (size_t)areas, one.first, tr.flow, one.second); });
+        ahead(), m = pairs.get();
+        m = cpu::resolveLearned(m, learned);
+    } else {
+        masks();
+        if (gpu)  // the GPU aligner (FP32); the flow decides which frame pairs count as whole-pixel shifts
         flowFn = [gpu](const std::vector<cpu::nf::Frame>& F, const cpu::AlignOptions& o) {
             const int H = F[0].h, W = F[0].w;
             VkAligner vk(*gpu, o, H, W);
@@ -301,17 +406,26 @@ void runNoiseFit(Fixture& f, const std::string& dir, const std::string& out, boo
             }
             return flow;
         };
-    cpu::NoiseFit m = cpu::resolveLearned(cpu::estimateNoise(std::move(F), f.floor, 6, &tr, flowFn, (size_t)areas), learned);
-    saveNpy(out + "/noise_first.npy", {2, 3}, std::vector<double>{tr.first.a[0], tr.first.a[1], tr.first.a[2], tr.first.b[0], tr.first.b[1], tr.first.b[2]});
+        m = cpu::resolveLearned(cpu::estimateNoise(std::move(F), f.floor, 6, &tr, flowFn, (size_t)areas), learned);
+    }
+    if (gpu && fast) {                                                                // for the caller's store
+        bool good = !kept && m.source.find("0.0625") != std::string::npos;            // enough pairs a whole pixel apart, a line that rises in every colour
+        for (int c = 0; c < 3; ++c) good = good && m.a[c] > 0 && m.b[c] > 0;
+        const double r = std::log(cpu::noiseAt(seen.first, seen.second, f.floor) / cpu::noiseAt(m, seen.second, f.floor));
+        char b[256];
+        std::snprintf(b, sizeof b, "%s %.9g %.9g %.9g %.9g %.9g %.9g %.6g", kept ? "known" : good && std::isfinite(r) ? "fit" : "weak", m.a[0], m.a[1], m.a[2], m.b[0], m.b[1], m.b[2], r);
+        noiseReport = b;
+        say("noise report: %s, at %.4f\n", b, seen.second);
+    }
+    if (!noDump) saveNpy(out + "/noise_first.npy", {2, 3}, std::vector<double>{tr.first.a[0], tr.first.a[1], tr.first.a[2], tr.first.b[0], tr.first.b[1], tr.first.b[2]});
     std::vector<double> fl;
     for (auto& g : tr.flow) for (auto& v : g.v) fl.insert(fl.end(), {v.x, v.y});
-    if (!tr.flow.empty()) saveNpy(out + "/noise_flow.npy", {tr.flow.size(), (size_t)tr.flow[0].ny, (size_t)tr.flow[0].nx, 2}, fl);
+    if (!noDump && !tr.flow.empty()) saveNpy(out + "/noise_flow.npy", {tr.flow.size(), (size_t)tr.flow[0].ny, (size_t)tr.flow[0].nx, 2}, fl);
     if (!f.perChannel) {
         const double a = 0.25 * m.a[0] + 0.5 * m.a[1] + 0.25 * m.a[2], b = 0.25 * m.b[0] + 0.5 * m.b[1] + 0.25 * m.b[2];
         for (int c = 0; c < 3; ++c) m.a[c] = a, m.b[c] = b;
     }
-    say("noise fit ms: %.1f (spatial %.1f, align %.1f, temporal %.1f), %s\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(),
-                tr.msSpatial, tr.msAlign, tr.msTemporal, m.source.c_str());
+    say("noise fit ms: %.1f, %s\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), m.source.c_str());
     saveNpy(out + "/noise_a.npy", {3}, std::vector<double>(m.a, m.a + 3)), saveNpy(out + "/noise_b.npy", {3}, std::vector<double>(m.b, m.b + 3));
     if (!apply) return;
     for (int c = 0; c < 3; ++c) f.a[c] = m.a[c], f.b[c] = m.b[c], f.push.a[c] = (float)m.a[c], f.push.b[c] = (float)m.b[c];
@@ -328,14 +442,8 @@ void runNoise(Fixture& f, const std::string& out, bool apply) {
     };
     cpu::McCurve mos = table(am, bm, 0, 1), g[3];
     for (int c = 0; c < 3; ++c) g[c] = table(f.a[c], f.b[c], (uint64_t)c, c == 1 && f.perChannel ? 2 : 1);
-    const size_t N = (size_t)f.H * f.W, n1 = (size_t)f.mcL + 1;
-    double mean = 0;
-    for (size_t i = 0; i < N; ++i) {
-        const int y = (int)(i / f.W), x = (int)(i % f.W);
-        const double b = f.black[2 * (y & 1) + (x & 1)];
-        mean += ((double)f.raw[i] - b) / (f.white - b);
-    }
-    mean /= (double)N;
+    const size_t n1 = (size_t)f.mcL + 1;
+    const double mean = f.meanRaw.valid() ? f.meanRaw.get() : meanOf(f);
     double snr = mean / cpu::interp(mos.sigma, mean);
     say("reference SNR %.1f\n", snr);
     if (f.perChannel && !std::getenv("MFSRV2_IPOL_SCHEDULE")) snr *= std::sqrt((double)f.F);   // D73: kernels from the merged image's noise
@@ -491,11 +599,11 @@ void runVk(const Fixture& f, const std::string& out, Gpu& g, bool dump) {
 }
 
 // The fast merge (strip_vk.hpp). Writes rgb.npy unless --no-dump without --rgb-only.
-void runStrips(const Fixture& f, const std::string& out, Gpu& g) {
+void runStrips(Fixture& f, const std::string& out, Gpu& g) {
     const size_t N = (size_t)f.H * f.W;
     const int OH = f.H * f.S, OW = f.W * f.S;
-    std::vector<cpu::Img<float>> flow;
-    for (int n = 1; n < f.F; ++n) flow.push_back(flowOf<float>(f, n));
+    std::vector<cpu::Img<float>> flow = std::move(f.motion);
+    for (int n = 1; n < f.F && (int)flow.size() < f.F - 1; ++n) flow.push_back(flowOf<float>(f, n));
     if (f.perChannel && f.F > 2) {                                      // D110: motion followed through the burst, off in paper mode
         auto go = [&](auto&& f1) {
             f1([&](int n) { return f.raw.data() + (size_t)n * N; }, f.F, f.H, f.W, f.gain.as<float>().data(), (float)f.black[0], (float)f.white,
@@ -534,14 +642,15 @@ void runStrips(const Fixture& f, const std::string& out, Gpu& g) {
     m.exposureWeight = f.perChannel && !std::getenv("MFSRV2_NO_EXPOSURE_WEIGHT");   // D72, off in paper mode
     if (const char* e = std::getenv("MFSRV2_ROB_OPEN")) m.opening = std::atoi(e);
     const bool keep = !noDump || rgbOnly;
-    KernelNet net;                                                                  // D122: MFSRV2_KERNELNET = weights (train/pkn_export.py)
-    const char* netW = std::getenv("MFSRV2_KERNELNET");
-    const bool learnt = netW && *netW && !std::getenv("MFSRV2_NO_KERNELNET") && keep && f.perChannel && f.F > 2 && m.demosaic && !wantClean &&
-                        f.a[0] + f.a[1] + f.a[2] > 0;                               // no rise of noise with brightness = the noise fit failed (nothing flat in the scene)
+    KernelNet late;                                                                  // D122: MFSRV2_KERNELNET = weights (train/pkn_export.py)
+    const std::shared_ptr<KernelNet> begun = std::move(f.net);                      // its images must go before the GPU does
+    KernelNet& net = begun ? *begun : late;
+    const char* netW = kernelNetWeights(f);
+    const bool learnt = netW != nullptr;
     if (learnt) {
-        if (!net.load(netW, f.S)) throw std::runtime_error(std::string("KernelNet: cannot read weights ") + netW);
-        StripPush q = m.push();
-        net.run(g, q, f.raw.data());
+        if (begun) net.finish();                                                    // started beside the alignment
+        else if (!net.load(netW, f.S)) throw std::runtime_error(std::string("KernelNet: cannot read weights ") + netW);
+        if (!begun) net.run(g, m.push(), f.raw.data());
         if (std::getenv("MFSRV2_KERNELNET_DUMP"))                                    // checks: the network's two maps
             saveNpy(out + "/kn_m.npy", {net.M->height(), net.M->width(), 4}, g.read(*net.M)), saveNpy(out + "/kn_u.npy", {net.U->height(), net.U->width(), 4}, g.read(*net.U));
         if (!std::getenv("MFSRV2_KERNELNET_NO_KERNEL")) m.netM = net.M.get();
@@ -598,7 +707,7 @@ void runStrips(const Fixture& f, const std::string& out, Gpu& g) {
         wbR = med[1] / std::max(med[0], 1e-6f), wbB = med[1] / std::max(med[2], 1e-6f);
     }
     lap("white balance");
-    if (select && wantClean && resultSink) { resultSink(clean, f.W, f.H, true); return; }
+    if (select && wantClean && resultSink) { resultSink(clean, f.W, f.H, true, 0, f.H); return; }
     if (select && std::getenv("MFSRV2_SELECT_DUMP")) {                               // checks: the selector's inputs
         savePx("sl_o", rgb, OH, OW), savePx("sl_c", clean, f.H, f.W);
         std::vector<float> e(evidence.size() * 2);
@@ -616,9 +725,10 @@ void runStrips(const Fixture& f, const std::string& out, Gpu& g) {
         for (auto& [k, t] : sl.passMs) say(" %s %.1f", k.c_str(), t);
         say("\n");
         if (std::getenv("MFSRV2_SELECT_DUMP")) savePx("sl_out", rgb, OH, OW);
-        clean = Pixels(), std::vector<uint32_t>().swap(evidence);
+        std::vector<uint32_t>().swap(evidence);
     }
     lap("selector");
+    bool handed = false;                                                           // the texture step already gave the rows to resultSink
     Pixels smooth;                                                                 // the image before the texture step
     auto sharpen = [&] {
         if (!learnt || !net.sharpens() || std::getenv("MFSRV2_KERNELNET_NO_SHARPEN")) return;
@@ -636,10 +746,16 @@ void runStrips(const Fixture& f, const std::string& out, Gpu& g) {
         for (int c = 0; c < 3; ++c) a[c] = (float)f.a[c], b[c] = (float)f.b[c];
         const bool texture = !std::getenv("MFSRV2_NO_TEXTURE");              // D111
         const bool night = std::getenv("MFSRV2_NIGHT");                      // D131: opt-in until the real bursts are approved
-        const Pixels before = texture || night ? rgb : Pixels();
-        lap("copy");
+        const bool two = texture || night;                                   // the image before is needed later: the result goes to other memory
+        Pixels before;
+        if (two) {
+            before.v.swap(rgb.v), rgb.v.swap(clean.v);                       // the selector is done with the clean candidate: the same size at 1x
+            if (rgb.v.size() != before.v.size()) std::vector<uint16_t>().swap(rgb.v), rgb.v.resize(before.v.size());
+        }
+        clean = Pixels();
+        lap("swap");
         ChromaDenoiser cd;
-        cd.run(g, rgb, rc.v, OW, OH, f.S, a, b, wbR, wbB);
+        cd.run(g, rgb, two ? before : rgb, rc.v, OW, OH, f.S, a, b, wbR, wbB);
         lap("colour");
         say("colour denoise %.1f ms:", cd.ms);
         for (auto& t : cd.passMs) say(" %s %.1f", t.first.c_str(), t.second);
@@ -654,6 +770,8 @@ void runStrips(const Fixture& f, const std::string& out, Gpu& g) {
                 say("texture CPU %.1f ms\n", tk.ms);
             } else {
                 TextureVk tk;
+                if (resultSink && !night && !gate && !std::getenv("MFSRV2_LUMA") && !(learnt && net.sharpens()))
+                    handed = true, tk.rows = [&](int y0, int y1) { resultSink(rgb, OW, OH, false, y0, y1); };
                 tk.run(g, rgb, before, rc.v, OW, OH, f.S, a, b, wbR, wbB);
                 lap("texture");
                 say("texture GPU %.1f ms:", tk.ms);
@@ -714,7 +832,7 @@ void runStrips(const Fixture& f, const std::string& out, Gpu& g) {
         say("\n");
     }
 
-    if (resultSink) resultSink(rgb, OW, OH, false);
+    if (resultSink) { if (!handed) resultSink(rgb, OW, OH, false, 0, OH); }
     else if (keep) savePx("rgb", rgb, OH, OW), save(out, "Rc", rc);
     lap("files");
     say("wall ms:%s\n", walls.c_str());
@@ -729,6 +847,7 @@ void runStrips(const Fixture& f, const std::string& out, Gpu& g) {
 
 #ifndef MFSRV2_LIBRARY
 int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IOLBF, 1 << 16);          // a log cut short still shows the last step
     std::string fix, out, backend = "cpu64", spv;
     bool own = false, native = false, warm = false;
     std::vector<uint16_t> warmRaw;
@@ -787,7 +906,7 @@ int main(int argc, char** argv) {
     if (nice) setpriority(PRIO_PROCESS, 0, nice);  // the merge's CPU threads inherit it
     std::unique_ptr<Gpu> gpu;
     if (backend == "vk" || backend == "alignvk" || backend == "noisefitvk") gpu = std::make_unique<Gpu>(opt, spv);
-    if (gpu && fast) say("gpu priority %s, submissions %s\n", gpu->ctx.priority() < 0 ? "low" : "default", gpu->ctx.sliceMs() > 0 ? "cut to about 4 ms" : "whole");
+    if (gpu && fast) say("gpu priority %s, submissions %s\n", gpu->ctx.priority() < 0 ? "low" : "default", gpu->ctx.sliceMs() > 0 ? ("cut to about " + std::to_string((int)gpu->ctx.sliceMs()) + " ms").c_str() : "whole");
     if (gpu) say("gpu start ms: %.1f\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     if (backend == "noisefitvk") return runNoiseFit(f, fix, out, false, gpu.get()), 0;
     if (native) {

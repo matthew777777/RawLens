@@ -2,7 +2,7 @@
 // D135: fa_match for 16 x 16 tiles on the half-size level (norm 2, noise gate on, radius R = 1 or 2), same decisions: a group of 16 threads in one
 // subgroup, 4 x 4 pixels each; no shared memory, no barriers.
 const int N = 2 * R + 1, K = N * N, M = 2 * R + 2;
-layout(local_size_x = 16) in;
+#include "lanes.glsl"
 #include "align.glsl"
 layout(binding = 0) uniform sampler2D ref;
 layout(binding = 1) uniform sampler2D mov;
@@ -51,14 +51,15 @@ void window(ivec4 tr, ivec2 p0, ivec2 u0) {                          // sums of 
         }
     }
     for (int k = 0; k + 3 < K; k += 4) {
-        vec4 s = subgroupAdd(vec4(D[k], D[k + 1], D[k + 2], D[k + 3]));
+        vec4 s = SUM16(vec4(D[k], D[k + 1], D[k + 2], D[k + 3]));
         D[k] = s.x, D[k + 1] = s.y, D[k + 2] = s.z, D[k + 3] = s.w;
     }
-    D[K - 1] = subgroupAdd(D[K - 1]);
+    D[K - 1] = SUM16(D[K - 1]);
 }
 void main() {
-    ivec2 t = ivec2(gl_WorkGroupID.xy), c, b;
-    int i = int(gl_LocalInvocationIndex), id = t.y * pc.NX + t.x;
+    TILE(t);
+    ivec2 c, b;
+    int i = LANE, id = t.y * pc.NX + t.x;
     coarse(t.x, pc.PNX, c.x, b.x);
     coarse(t.y, pc.PNY, c.y, b.y);
     int t0 = c.y * pc.PNX + c.x, t1 = b.y * pc.PNX + c.x, t2 = c.y * pc.PNX + b.x;
@@ -77,7 +78,7 @@ void main() {
             vec4 w = maskOf(p, q), g = gat(ref, p);
             s += vec3(dot(w, abs(gat(mov, p + a0) - g)), dot(w, abs(gat(mov, p + a1) - g)), dot(w, abs(gat(mov, p + a2) - g)));
         }
-        s = subgroupAdd(s);
+        s = SUM16(s);
         float nn = float(max(area(q), 1)), var = pc.corr * nn * 2.0 * nz.x;
         float sub = 0.7978845608 * (nz.y / 12.0) / max(sqrt(2.0 * nz.x + nz.y / 12.0 / nn) + sqrt(2.0 * nz.x), 1e-20);
         float lim = min(min(s.x, s.y), s.z) + sub + pc.q3 * sqrt(var);

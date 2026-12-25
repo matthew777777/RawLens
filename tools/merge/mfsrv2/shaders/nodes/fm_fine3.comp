@@ -6,6 +6,7 @@
 // reference samples (and gradients) of its blocks with one block around: 10 x 10 vec4. Sums x 4 keep fm_fine2's thresholds. T == 16.
 // Output (x, y, span, 0) raw px per block of batch layer pc.oh, block rows of this strip only.
 #extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 #include "strip.glsl"
 layout(binding = 0) uniform sampler2D refG;                       // reference grey (fm_greyy), rows from oy
@@ -16,7 +17,7 @@ layout(binding = 3, rgba32f) writeonly uniform image2D blk;       // blocks of t
 const float CHANGE_SIGMA = 3.0, SWITCH_SPAN = 0.25, PRIOR = 0.25, STEP = 1.0, WIN = 12.0;
 const int G = 10;
 shared vec4 sR[G * G], sGx[G * G], sGy[G * G];                     // blocks -1 .. 8 of the group; samples (0,0) (2,0) (0,2) (2,2) px
-shared float sS[4][36];                                            // block sums per tile: 6 x 6 blocks (tile + ring)
+shared vec4 sS[4][36];                                            // block sums per tile: 6 x 6 blocks (tile + ring)
 int nxb() { return pc.W >> 2; }
 int nyb() { return pc.H >> 2; }
 float refGrey(ivec2 q) {
@@ -61,24 +62,41 @@ void main() {
         float nv = max((0.25 * pc.a0 + 0.5 * pc.a1 + 0.25 * pc.a2) * max(m, 0.0) + (0.25 * pc.b0 + 0.5 * pc.b1 + 0.25 * pc.b2), 1e-12) * FIR_NOISE_GAIN;
         float least = CHANGE_SIGMA * 2.0 * nv * sqrt(2.0) * WIN;
         vec2 best = own.xy;
-        for (int k = 0; k < 9; ++k) {                                  // k = 0: own vector, then the eight neighbours
-            int kk = k == 0 ? 4 : (k <= 4 ? k - 1 : k);
-            ivec2 u = clamp(t + ivec2(kk % 3 - 1, kk / 3 - 1), ivec2(0), last);
-            vec2 v = flow[f0 + u.y * pc.NX + u.x].xy;
+        // k = 0: own vector, then the eight neighbours; four at a time (0-3, 4-7, 8), so that a window reads each shared block sum once for four
+        [[dont_unroll]] for (int r = 0; r < 3; ++r) {
+            vec2 v[4];
+            for (int j = 0; j < 4; ++j) {
+                int k = min(4 * r + j, 8), kk = k == 0 ? 4 : (k <= 4 ? k - 1 : k);
+                ivec2 u = clamp(t + ivec2(kk % 3 - 1, kk / 3 - 1), ivec2(0), last);
+                v[j] = flow[f0 + u.y * pc.NX + u.x].xy;
+            }
             if (work)
-                for (int i = li; i < 36; i += 16) {
+                [[dont_unroll]] for (int i = li; i < 36; i += 16) {
                     ivec2 q = tl * 4 + ivec2(i % 6, i / 6);            // block of the shared 10 x 10
-                    vec4 d = mov4(vec2((g0 + q - 1) * 4) + v, one) - sR[q.y * G + q.x];
-                    sS[ti][i] = 4.0 * dot(d, d);
+                    vec2 x = vec2((g0 + q - 1) * 4);
+                    vec4 s0 = sR[q.y * G + q.x], c;
+                    vec4 d = mov4(x + v[0], one) - s0;
+                    c = vec4(4.0 * dot(d, d));
+                    if (r < 2) {
+                        d = mov4(x + v[1], one) - s0, c.y = 4.0 * dot(d, d);
+                        d = mov4(x + v[2], one) - s0, c.z = 4.0 * dot(d, d);
+                        d = mov4(x + v[3], one) - s0, c.w = 4.0 * dot(d, d);
+                    }
+                    sS[ti][i] = c;
                 }
             barrier();
             if (work) {
-                float c = 0.0;
+                vec4 c = vec4(0.0);
                 for (int i = 0; i < 9; ++i) c += sS[ti][(bl.y + i / 3) * 6 + bl.x + i % 3];
-                if (k == 0) c0 = cb = c;
-                else if (c < cb) cb = c, best = v;
+                if (r == 0) c0 = cb = c.x;
+                else if (c.x < cb) cb = c.x, best = v[0];
+                if (r < 2) {
+                    if (c.y < cb) cb = c.y, best = v[1];
+                    if (c.z < cb) cb = c.z, best = v[2];
+                    if (c.w < cb) cb = c.w, best = v[3];
+                }
             }
-            barrier();
+            if (r < 2) barrier();
         }
         if (work) {
             bool switched = c0 - cb > least;

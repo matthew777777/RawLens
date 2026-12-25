@@ -28,3 +28,7 @@ void toQuad(ivec2 p, vec2 o, out ivec2 q, out vec2 f) {
 // Sums of r (Rc): one value per quad (D116, bit 20 of opening) or per raw pixel (rows of (W + 3) / 4 * 4); p inside the strip
 bool perQuad() { return (pc.opening & 1048576) != 0; }
 int rcAt(ivec2 p) { return perQuad() ? (p.y >> 1) * (pc.W >> 1) + (p.x >> 1) : p.y * ((pc.W + 3) & ~3) + p.x; }
+// Brightness of a quad as one 16-bit value: the sum of its four counts times the largest whole factor that fits, so it is exact up to 14-bit RAW.
+float greyScale() { float k = 16383.75 / pc.white; return k >= 1.0 ? floor(k) : k; }
+float greyCode(vec4 q) { return min(dot(q, vec4(1.0)) * greyScale(), 1.0); }
+float greyNorm(float t) { float b = pc.bl0 + pc.bl1 + pc.bl2 + pc.bl3; return (t * (65535.0 / greyScale()) - b) / (4.0 * pc.white - b); }

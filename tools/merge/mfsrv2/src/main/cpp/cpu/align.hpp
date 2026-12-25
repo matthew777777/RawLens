@@ -563,9 +563,40 @@ inline Grid<V2> consensus(const Grid<V2>& v0, const Grid<M2>& A, double smooth =
                 }
             v.at(y, x) = solve2(m, q);
         }
+    // Inside the picture the eight neighbours' weights are computed together (the compiler makes vectors of them); sums keep their order, so
+    // the result is the plain loop's. cc: the constant part of agree().
+    const bool gated = gate > 0;
+    std::vector<double> cc(gated ? v0.v.size() : 0);
+    for (size_t i = 0; i < cc.size(); ++i) cc[i] = 1 / (1 + gate * gate * (A.v[i].xx + A.v[i].yy));
+    const ptrdiff_t at8[8] = {-nx - 1, -nx, -nx + 1, -1, 1, nx - 1, nx, nx + 1};
+    const double ss = smooth * smooth, s9 = 9 * smooth * smooth;
+    auto inside = [&](size_t i) {
+        const M2 a = A.v[i];
+        const V2 c = v.v[i], o = v0.v[i];
+        double ux[8], uy[8], w[8];
+        for (int e = 0; e < 8; ++e) ux[e] = v.v[(size_t)((ptrdiff_t)i + at8[e])].x, uy[e] = v.v[(size_t)((ptrdiff_t)i + at8[e])].y;
+        for (int e = 0; e < 8; ++e) {
+            double d2 = (ux[e] - c.x) * (ux[e] - c.x) + (uy[e] - c.y) * (uy[e] - c.y);
+            w[e] = 1 / (ss * (1 + d2 / s9));
+        }
+        if (gated) {
+            const double g = cc[i];
+            for (int e = 0; e < 8; ++e) {
+                const double dx = ux[e] - o.x, dy = uy[e] - o.y, f = g * (a.xx * dx * dx + 2 * a.xy * dx * dy + a.yy * dy * dy) / 9;
+                w[e] *= 1 / (1 + f * f);
+            }
+        }
+        M2 m = a;
+        m.xx += k, m.yy += k;
+        V2 q = b.v[i];
+        for (int e = 0; e < 8; ++e) m.xx += w[e], m.yy += w[e], q.x += w[e] * ux[e], q.y += w[e] * uy[e];
+        V2 s = solve2(m, q);
+        n.v[i] = {0.5 * c.x + 0.5 * s.x, 0.5 * c.y + 0.5 * s.y};
+    };
     for (int it = 0; it < iters; ++it) {
         for (int y = 0; y < ny; ++y)
             for (int x = 0; x < nx; ++x) {
+                if (y && x && y + 1 < ny && x + 1 < nx) { inside((size_t)y * nx + x); continue; }
                 M2 m = A.at(y, x);
                 m.xx += k, m.yy += k;
                 V2 q = b.at(y, x), c = v.at(y, x);

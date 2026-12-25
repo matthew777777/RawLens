@@ -8,6 +8,7 @@ Notable changes to RawLens are documented here. The project follows [Semantic Ve
 
 Draft: [release notes](docs/releases/2.4.69-draft.md).
 
+- MFSRv2 merge: faster on Mali and Adreno; on older Snapdragon phones (Adreno 600 and 700 series) it no longer hangs, gives a broken picture or uses a wrong 1x kernel. Tested with a test program on those phones, not yet in the app.
 - Night mode on the Photo / Video / Night switcher; learned exposure and white balance.
 - CRAW Dense (codec 5), CRAW Auto (default) and CRAW Live VL (codec 6, visually lossless).
 - CRAW Auto: low-end phones always record Live; Dense workers use all fast cores instead of only the prime core on 1+3+4 chips; Auto changes to Live when frames take too long to encode, before the camera skips many, and stays there longer each time. Checked on one phone with its CPU slowed down, not on a low-end phone.

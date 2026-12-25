@@ -7,7 +7,7 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(std430, binding = 0) readonly buffer A { float before[]; };
 layout(std430, binding = 1) readonly buffer B { float rgb[]; };
 layout(std430, binding = 2) readonly buffer C { float Rc[]; };
-layout(binding = 3, rgba32f) writeonly uniform image2D o;
+layout(binding = 3, rgba16f) writeonly uniform image2D o;
 void main() {
     ivec2 t = ivec2(gl_GlobalInvocationID.xy);
     if (outside(t)) return;

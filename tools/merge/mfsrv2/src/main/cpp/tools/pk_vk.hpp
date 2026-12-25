@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <future>
 #include <string>
 #include <vector>
 
@@ -42,47 +43,94 @@ public:
     bool sharpens() const { return w[10] > 0; }                            // false: kernels only (1x)
 
     // p: push constants of the merge (noise, kernel law, black, white); raw: the reference frame
-    void run(Gpu& g, StripPush p, const uint16_t* raw) {
+    // start(), then step() until done(): one strip per call, submitted and not waited for (the first call of the next one does), so that
+    // the network can run beside other work. finish() = the rest.
+    void run(Gpu& g, StripPush p, const uint16_t* raw) { start(g, p, raw), finish(); }
+    bool started() const { return M != nullptr; }
+    void step() { if (work && (!work->busy || work->sq.finished())) advance(); }
+    void finish() { while (work) advance(); }
+    int left() const { return work ? std::max(work->p.H / 2 - work->c0 + kStrip - 1, 0) / kStrip : 0; }   // strips not submitted yet
+    void start(Gpu& g, StripPush p, const uint16_t* raw) {
         // Receptive field above and below, in quads: 2 context law, 3 local mean, 1 + 1 first layers, 4 coarse layers of 2
-        constexpr int kStrip = 256, kHalo = 24;
         const int W = p.W, H = p.H, QW = W / 2, QH = H / 2, R = std::min(kStrip + 2 * kHalo, QH), HW = (QW + 1) / 2, HR = (R + 1) / 2;
         const VkFormat f16 = VK_FORMAT_R16G16B16A16_SFLOAT;
         a = 0.25f * p.a[0] + 0.5f * p.a[1] + 0.25f * p.a[2], b = std::max(0.25f * p.b[0] + 0.5f * p.b[1] + 0.25f * p.b[2], 0.0f);
+        snr = std::async(std::launch::async, [p, raw, W, QW, QH, a = a, b = b] {      // beside the alignment's first submission
         double s = 0;
-        size_t cnt = 0;
-        for (int y = 0; y < QH; y += 2)
-            for (int x = 0; x < QW; x += 2, ++cnt) {                       // mean of the log SNR feature over the image
+        const int nx = (QW + 1) / 2, ny = (QH + 1) / 2;
+        const size_t cnt = (size_t)nx * ny;
+        std::vector<double> logs(cnt);
+        cpu::rows(ny, [&](int j) {
+            const int y = 2 * j;
+            for (int x = 0; x < QW; x += 2) {                       // mean of the log SNR feature over the image
                 const uint16_t *r0 = raw + (size_t)(2 * y) * W + 2 * x, *r1 = r0 + W;
                 float l = 0;
                 const uint16_t v[4] = {r0[0], r0[1], r1[0], r1[1]};
                 for (int k = 0; k < 4; ++k) l += 0.25f * ((float)v[k] - p.black[k]) / (p.white - p.black[k]);
-                s += std::log(std::max(l, 1e-4f) / std::sqrt(std::max(a * std::max(l, 0.0f) + b, 1e-20f))) / 3.0;
+                logs[(size_t)j * nx + x / 2] = std::log(std::max(l, 1e-4f) / std::sqrt(std::max(a * std::max(l, 0.0f) + b, 1e-20f))) / 3.0;
             }
-        meanSnr = (float)(s / (double)std::max<size_t>(cnt, 1));
+        });
+        for (double v : logs) s += v;                                       // summed in the order of the picture
+            return (float)(s / (double)std::max<size_t>(cnt, 1));
+        });
         M = g.img(QW, QH, f16, "pk kernel change"), U = g.img(QW, QH, f16, "pk sharpening head");
-        using Tex = std::unique_ptr<Image>;
-        Tex q = g.img(QW, R, VK_FORMAT_R16G16B16A16_UNORM, "pk quads"), z = g.img(QW, R, VK_FORMAT_R32_SFLOAT, "pk grey"), F0 = g.img(QW, R, f16, "pk features"), F1 = g.img(QW, R, f16, "pk features 2");
-        Tex A[6], h[3][6];
+        work = std::make_unique<Work>(g, p, raw);
+        Tex &q = work->q, &z = work->z, &F0 = work->F0, &F1 = work->F1;
+        Tex (&A)[6] = work->A, (&h)[3][6] = work->h;
+        q = g.img(QW, R, VK_FORMAT_R16G16B16A16_UNORM, "pk quads"), z = g.img(QW, R, VK_FORMAT_R32_SFLOAT, "pk grey"), F0 = g.img(QW, R, f16, "pk features"), F1 = g.img(QW, R, f16, "pk features 2");
         for (auto& t : A) t = g.img(QW, R, f16, "pk layer 1");
         for (auto& l : h) for (auto& t : l) t = g.img(HW, HR, f16, "pk coarse layer");
-        auto rb = g.buf((size_t)R * W, "pk raw");
-        p.first = 1, p.S = 1;                                              // context law (D56)
+        work->rb = g.buf((size_t)R * W, "pk raw");
+        work->p.first = 1, work->p.S = 1;                                              // context law (D56)
         // blocks of weights per pass: a 24 -> 24 convolution runs as two passes of 12 outputs
         const float* v = w.data() + kHead;
-        const float* in = v;
+        work->in = v;
         v += 6 * C * 9 + C;
-        std::vector<float> half[5][2];
-        for (auto& l : half) {
+        for (auto& l : work->half) {
             for (int k = 0; k < 2; ++k) l[k].assign(v + k * 12 * C * 9, v + (k + 1) * 12 * C * 9), l[k].insert(l[k].end(), v + C * C * 9 + 12 * k, v + C * C * 9 + 12 * (k + 1));
             v += C * C * 9 + C;
         }
-        const float* tail = v;
+        work->tail = v;
+    }
+
+private:
+    using Tex = std::unique_ptr<Image>;
+    static constexpr int kStrip = 256, kHalo = 24;                         // quads; the receptive field above and below: see start()
+    struct Work {
+        Work(Gpu& gpu, const StripPush& push, const uint16_t* r) : g(gpu), p(push), raw(r), sq(gpu.ctx) {}
+        Gpu& g;
+        StripPush p;
+        const uint16_t* raw;
+        Sequence sq;
+        bool busy = false;
+        int c0 = 0;
+        Tex q, z, F0, F1, A[6], h[3][6];
+        std::unique_ptr<Buffer> rb;
+        const float *in, *tail;
+        std::vector<float> half[5][2];
+    };
+    std::unique_ptr<Work> work;
+    std::future<float> snr;
+    void advance() {                                                       // take in the submitted strip, submit the next
+        Work& k_ = *work;
+        if (k_.busy) ms += k_.sq.wait(), add(k_.sq), k_.busy = false;
+        const int W = k_.p.W, QW = W / 2, QH = k_.p.H / 2, HW = (QW + 1) / 2, c0 = k_.c0;
+        if (c0 >= QH) { work.reset(); return; }
+        if (snr.valid()) meanSnr = snr.get();
+        k_.c0 += kStrip;
+        Gpu& g = k_.g;
+        StripPush& p = k_.p;
+        const uint16_t* raw = k_.raw;
+        Tex &q = k_.q, &z = k_.z, &F0 = k_.F0, &F1 = k_.F1, (&A)[6] = k_.A, (&h)[3][6] = k_.h;
+        auto& rb = k_.rb;
+        auto& half = k_.half;
+        const float *in = k_.in, *tail = k_.tail;
         const int nTail = (2 * C * C + C) + 2 * (3 * C + 3);
-        for (int c0 = 0; c0 < QH; c0 += kStrip) {
+        {
             const int y0 = std::max(c0 - kHalo, 0), y1 = std::min(std::min(c0 + kStrip, QH) + kHalo, QH), rows = y1 - y0;
             rb->upload(raw + (size_t)y0 * 2 * W, (size_t)rows * 2 * W * 2);
             p.ry = 2 * y0, p.rh = 2 * rows;
-            Sequence sq(g.ctx);
+            Sequence& sq = k_.sq;
             sq.begin();
             auto st = [](const Tex& t) { return Res{t.get(), Res::kStore}; };
             auto nr = [](const Tex& t) { return Res{t.get(), Res::kNearest}; };
@@ -112,11 +160,13 @@ public:
             for (auto& t : A) rs.push_back(nr(t));
             for (auto& t : h[0]) rs.push_back(nr(t));
             rs.push_back(st(M)), rs.push_back(st(U));
-            go("pk_out", rs, &o, sizeof o, QW, rows, tail, nTail);
+            go(g.ctx.caps().vendorId == 0x5143 && !std::getenv("MFSRV2_PK_FP16") ? "pk_out_h" : "pk_out", rs, &o, sizeof o, QW, rows, tail, nTail);
             sq.end();
-            ms += sq.submitAndWait(), add(sq);
+            sq.submit(), k_.busy = true;
         }
     }
+
+public:
 
     // The network may widen a kernel 2.5 x (standard deviation); at that strength three noisy bursts lost 4 - 14 % of their real detail (D125).
     static constexpr float kWide = 1.25f, kShare = 1.0f;

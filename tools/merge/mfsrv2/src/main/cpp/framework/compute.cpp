@@ -56,6 +56,7 @@ Buffer::Buffer(Context& ctx, size_t bytes, const char* name, bool cpuReads) : ct
 }
 
 Buffer::~Buffer() {
+    if (ctx_.dead) return;
     vkDestroyBuffer(ctx_.device(), buf_, nullptr);
     ctx_.memory().give(block_);
 }
@@ -115,6 +116,26 @@ void Buffer::staged(void* host, size_t bytes, size_t offset, bool up) {
 }
 
 // ---------------------------------------------------------------- Image
+// The layout changes of the images made since the last submission, submitted ahead of it. The command buffer goes with the context's pool.
+static void prepareImages(Context& ctx) {
+    if (ctx.newImages.empty()) return;
+    VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    ca.commandPool = ctx.commandPool();
+    ca.commandBufferCount = 1;
+    VkCommandBuffer cmd;
+    MFSRV2_VK(vkAllocateCommandBuffers(ctx.device(), &ca, &cmd));
+    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(cmd, &bi);
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, (uint32_t)ctx.newImages.size(), ctx.newImages.data());
+    vkEndCommandBuffer(cmd);
+    ctx.newImages.clear();
+    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &cmd;
+    MFSRV2_VK(vkQueueSubmit(ctx.queue(), 1, &si, VK_NULL_HANDLE));
+}
+
 Image::Image(Context& ctx, uint32_t w, uint32_t h, VkFormat format, const char* name, uint32_t layers) : ctx_(ctx), w_(w), h_(h) {
     VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ii.imageType = VK_IMAGE_TYPE_2D;
@@ -125,6 +146,9 @@ Image::Image(Context& ctx, uint32_t w, uint32_t h, VkFormat format, const char* 
     ii.samples = VK_SAMPLE_COUNT_1_BIT;
     ii.tiling = VK_IMAGE_TILING_OPTIMAL;
     ii.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    // Adreno keeps images compressed; on the 660 (device ids 0x06......: the 600 series) a pass then reads stale texels in spite of the barrier: wrong motion, NaN pictures (D146).
+    // An image whose format may be reinterpreted is not compressed. No slower on the 650 and 660; the 740 seemed slower and does not need it.
+    if (ctx.caps().vendorId == 0x5143 && ctx.caps().deviceId >> 24 == 6) ii.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
     if ((format == VK_FORMAT_R16_UNORM && ctx.caps().blockMatchR16) || (format == VK_FORMAT_R8_UNORM && ctx.caps().blockMatch8))
         ii.usage |= VK_IMAGE_USAGE_SAMPLE_BLOCK_MATCH_BIT_QCOM;   // fa_match_qcom reads these in the texture unit
     MFSRV2_VK(vkCreateImage(ctx.device(), &ii, nullptr, &img_));
@@ -145,32 +169,21 @@ Image::Image(Context& ctx, uint32_t w, uint32_t h, VkFormat format, const char* 
     if (layers > 1) vi.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
     vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, layers};
     MFSRV2_VK(vkCreateImageView(ctx.device(), &vi, nullptr, &view_));
-    VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-    ca.commandPool = ctx.commandPool();
-    ca.commandBufferCount = 1;
-    VkCommandBuffer cmd;
-    MFSRV2_VK(vkAllocateCommandBuffers(ctx.device(), &ca, &cmd));
-    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(cmd, &bi);
     VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;            // of whatever used this memory before
     b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
     b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     b.image = img_;
     b.subresourceRange = vi.subresourceRange;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
-    vkEndCommandBuffer(cmd);
-    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    si.commandBufferCount = 1;
-    si.pCommandBuffers = &cmd;
-    MFSRV2_VK(vkQueueSubmit(ctx.queue(), 1, &si, VK_NULL_HANDLE));
-    vkQueueWaitIdle(ctx.queue());
-    vkFreeCommandBuffers(ctx.device(), ctx.commandPool(), 1, &cmd);
+    ctx.newImages.push_back(b);                              // goes to the GPU with the next submission; one of its own took 1-3 ms, more next to a busy GPU
 }
 
 Image::~Image() {
+    if (ctx_.dead) return;
+    auto& fresh = ctx_.newImages;
+    fresh.erase(std::remove_if(fresh.begin(), fresh.end(), [&](const VkImageMemoryBarrier& b) { return b.image == img_; }), fresh.end());
     vkDestroyImageView(ctx_.device(), view_, nullptr);
     for (auto v : layerViews_) vkDestroyImageView(ctx_.device(), v, nullptr);
     vkDestroyImage(ctx_.device(), img_, nullptr);
@@ -229,6 +242,7 @@ Pipeline::Pipeline(Context& ctx, const std::string& spvPath, uint32_t bindings, 
 }
 
 Pipeline::~Pipeline() {
+    if (ctx_.dead) return;
     vkDestroyPipeline(ctx_.device(), pipe_, nullptr);
     vkDestroyPipelineLayout(ctx_.device(), layout_, nullptr);
     vkDestroyDescriptorSetLayout(ctx_.device(), dsl_, nullptr);
@@ -279,6 +293,7 @@ Sequence::Sequence(Context& ctx, uint32_t maxDispatches, uint32_t maxScopes)
 }
 
 Sequence::~Sequence() {
+    if (ctx_.dead) return;
     vkDestroyFence(ctx_.device(), fence_, nullptr);
     for (auto s : samplers_) if (s) vkDestroySampler(ctx_.device(), s, nullptr);
     if (qpool_) vkDestroyQueryPool(ctx_.device(), qpool_, nullptr);
@@ -314,6 +329,7 @@ void Sequence::open() {
 // Barriers recorded later still cover this part: both are on one queue, and barriers work in submission order.
 void Sequence::flush() {
     MFSRV2_VK(vkEndCommandBuffer(cmd_));
+    prepareImages(ctx_);
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cmd_;
@@ -417,6 +433,7 @@ double Sequence::submitAndWait() { return submit(), wait(); }
 
 void Sequence::submit() {
     submitted_ = std::chrono::steady_clock::now();
+    prepareImages(ctx_);
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cmd_;
@@ -424,9 +441,30 @@ void Sequence::submit() {
     MFSRV2_VK(vkQueueSubmit(ctx_.queue(), 1, &si, fence_));
 }
 
+bool Sequence::finished() const {
+    const VkResult r = vkGetFenceStatus(ctx_.device(), fence_);
+    if (r == VK_NOT_READY && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - submitted_).count() > Context::kStuckMs) stuck(VK_TIMEOUT);
+    if (r != VK_SUCCESS && r != VK_NOT_READY) stuck(r);
+    return r == VK_SUCCESS;
+}
+
+void Sequence::stuck(VkResult r) const {
+    ctx_.dead = true;
+    std::string at;
+    if (qpool_ && !scopeNames_.empty()) {
+        std::vector<uint64_t> t(scopeNames_.size() * 4);     // value, available
+        vkGetQueryPoolResults(ctx_.device(), qpool_, 0, (uint32_t)scopeNames_.size() * 2, t.size() * 8, t.data(), 16, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+        for (size_t i = 0; i < scopeNames_.size() && at.empty(); ++i)
+            if (!t[4 * i + 3]) at = scopeNames_[i] + (t[4 * i + 1] ? " (started)" : " (not started)");
+        if (at.empty()) at = "after " + scopeNames_.back();
+    }
+    fatal(4, "GPU %s after %.1f s: %u passes, %s", r == VK_ERROR_DEVICE_LOST ? "lost" : r == VK_TIMEOUT ? "stuck" : "error",
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - submitted_).count(), dispatches_, at.empty() ? "place unknown" : at.c_str());
+}
+
 double Sequence::wait() {
     const auto t0 = submitted_;
-    MFSRV2_VK(vkWaitForFences(ctx_.device(), 1, &fence_, VK_TRUE, UINT64_MAX));
+    if (const VkResult r = vkWaitForFences(ctx_.device(), 1, &fence_, VK_TRUE, (uint64_t)(Context::kStuckMs * 1e6)); r != VK_SUCCESS) stuck(r);
     if (ctx_.sliceMs() > 0) {  // learn the cost of every pipeline that had a scope of its own; the lowest recent value, since a
         auto t = scopeTimes(); // scope also contains whatever else ran on the GPU in between
         for (size_t i = 0; i < t.size() && i < costs_.size(); ++i)

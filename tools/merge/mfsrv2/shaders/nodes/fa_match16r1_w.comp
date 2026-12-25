@@ -1,0 +1,7 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0
+#extension GL_GOOGLE_include_directive : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#define WIDE
+const int R = 1;
+#include "fa_match16.glsl"

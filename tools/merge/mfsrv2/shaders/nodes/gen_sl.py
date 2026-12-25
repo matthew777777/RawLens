@@ -54,6 +54,12 @@ def inp(IN=IN):                                             # 24 inputs at 2x: +
     return s + '}\n'
 
 
+def half(s):                                                # FP16 where the GPU has it (Mali, Adreno): the activations are stored as FP16 anyway; sl_body -48 % on a G615
+    for a, b in (('const float w', 'const mediump float w'), ('uniform sampler2D I', 'uniform mediump sampler2D I'), ('    vec4 ', '    mediump vec4 ')):
+        s = s.replace(a, b)
+    return s
+
+
 def body():
     w = lambda o, i, ky, kx: 'w%d' % (((o * C + i) * 3 + ky) * 3 + kx)      # bias at 2304 + o
     s = HEAD % 'D112 selector 5: residual layer x + ReLU(3x3 convolution 16 -> 16, dilation 1, 2, 4, 1); zero padding at the image.'
@@ -95,5 +101,5 @@ def out(N=4):                                               # 6 heads at 2x: 3 p
 
 if __name__ == '__main__':
     here = os.path.dirname(os.path.abspath(__file__))
-    for n, f in (('sl_in', inp), ('sl_body', body), ('sl_net', out), ('s2_in', lambda: inp(24)), ('s2_net', lambda: out(6))):
+    for n, f in (('sl_in', inp), ('sl_body', lambda: half(body())), ('sl_net', lambda: half(out())), ('s2_in', lambda: inp(24)), ('s2_net', lambda: half(out(6)))):
         open(os.path.join(here, n + '.comp'), 'w').write(f())

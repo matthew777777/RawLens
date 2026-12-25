@@ -40,6 +40,10 @@ def conv(what, ins, outs, chans, residual):                 # block: W[o][i][ky]
     return s + '}\n'
 
 
+def out32():                                                # D146: some Adreno compilers (6xx, 7xx) break the FP16 pass: garbage that changes from run to run
+    return out().replace('mediump ', '').replace('// D122 KernelNet, last', '// D146, pk_out in FP32 for Adreno. D122 KernelNet, last')
+
+
 def out():                                                  # block: mid W[24][48], mid b[24], out W[3][24], b[3], head W[3][24], b[3]
     n, m = 2 * C * C + C, 3 * C + 3
     s = HEAD % 'D122 KernelNet, last layers: ReLU(1x1, 48 -> 24) of the quad layer and the coarse layer; M (log m11, m21, log m22) and the sharpening head u.'
@@ -68,5 +72,5 @@ def out():                                                  # block: mid W[24][4
 if __name__ == '__main__':
     here = os.path.dirname(os.path.abspath(__file__))
     for n, f in (('pk_in', lambda: conv('D122 KernelNet, first layer: ReLU(3x3 convolution 6 -> 24) of the quad features.', 6, 24, 6, False)),
-                 ('pk_conv', lambda: conv('D122 KernelNet: half of a 3x3 convolution 24 -> 24, stride 1 or 2; ReLU, or + the residual input.', 24, 12, 24, True)), ('pk_out', out)):
+                 ('pk_conv', lambda: conv('D122 KernelNet: half of a 3x3 convolution 24 -> 24, stride 1 or 2; ReLU, or + the residual input.', 24, 12, 24, True)), ('pk_out', out), ('pk_out_h', out32)):
         open(os.path.join(here, n + '.comp'), 'w').write(f())

@@ -5,7 +5,7 @@
 // the reference on the fly (no gradient image). A group of 16 threads per tile, each owns pc.f of the 2 x 2 blocks in its 4 x 4 pixels.
 #extension GL_GOOGLE_include_directive : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
-layout(local_size_x = 16) in;
+#include "lanes.glsl"
 #define LIST 5
 #include "align.glsl"
 layout(binding = 0) uniform sampler2D ref;
@@ -14,5 +14,5 @@ layout(std430, binding = 2) readonly buffer D { int start[]; };
 layout(std430, binding = 3) buffer E { float flow[]; };             // half-size pixels, in and out
 layout(std430, binding = 4) readonly buffer F { int startN[]; };
 #include "fa_tex.glsl"
-#define SUM(x) subgroupAdd(x)
+#define SUM(x) SUM16(x)
 #include "fa_last.glsl"
