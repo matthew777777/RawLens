@@ -21,6 +21,7 @@ Draft: [release notes](docs/releases/2.4.69-draft.md).
 - A second tap during a merge burst ends it early and takes the next photo. It works when "Save burst as" is Off, "keep source burst" is off, ZSL is off, and the exposure is 1/16 s or shorter; not in Night, HDR or with flash. Not tried on a phone yet.
 - The merge notification has a Cancel button. It asks first, then drops waiting merges and stops a running LK-R merge at its next tile. Photos already being saved are finished. Not tried on a phone yet.
 - LK-R exposure bracketing also works without ZSL: On always, Auto in P mode when the light meter sees blown highlights. Not tried on a phone yet.
+- A settings import that fails halfway puts the old settings back.
 - LK-R: fewer coloured dots in very dark parts of exposure brackets, and impossible pixel values are replaced from the reference frame.
 - Night mode on the Photo / Video / Night switcher; learned exposure and white balance.
 - CRAW Dense (codec 5), CRAW Auto (default) and CRAW Live VL (codec 6, visually lossless).

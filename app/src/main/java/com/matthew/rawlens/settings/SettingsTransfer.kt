@@ -145,52 +145,42 @@ class SettingsTransfer(
 
     /**
      * Replaces every known store with the backup contents. Synchronous commit:
-     * the restart prompt must never outrun the write. Returns the restored
-     * value count. Names come from [SettingsBackup], never the file, so no
+     * the restart prompt must never outrun the write. If one store cannot be
+     * written, all keep their old values. Returns the restored value count. Names come from [SettingsBackup], never the file, so no
      * crafted backup can touch another preferences file.
      */
     private fun apply(stores: Map<String, Map<String, Any>>): Int {
-        if (!lensProfiles) return writeStores(stores)
-        val original = LensProfilesBackup.stores.associateWith { name ->
-            activity.getSharedPreferences(name, Context.MODE_PRIVATE).all
-                .filterValues { it != null }.mapValues { it.value!! }
-                .filterKeys { name != SettingsBackup.STORE_MAIN || it in LensProfilesBackup.selectionKeys }
-        }
-        return try {
-            writeStores(stores)
-        } catch (failure: Exception) {
-            try { writeStores(original) } catch (rollback: Exception) { failure.addSuppressed(rollback) }
-            throw failure
-        }
+        val known = if (lensProfiles) LensProfilesBackup.stores else SettingsBackup.KNOWN_STORES
+        return StoreSwap.replace(stores.filterKeys { it in known }, ::readStore, ::writeStore)
     }
 
-    private fun writeStores(stores: Map<String, Map<String, Any>>): Int {
-        var count = 0
-        for ((name, entries) in stores) {
-            if (name !in (if (lensProfiles) LensProfilesBackup.stores else SettingsBackup.KNOWN_STORES)) continue
-            val prefs = activity.getSharedPreferences(name, Context.MODE_PRIVATE)
-            val editor = prefs.edit()
-            if (lensProfiles && name == SettingsBackup.STORE_MAIN) {
-                LensProfilesBackup.selectionKeys.forEach { editor.remove(it) }
-            } else editor.clear()
-            for ((key, value) in entries) {
-                when (value) {
-                    is Boolean -> editor.putBoolean(key, value)
-                    is Int -> editor.putInt(key, value)
-                    is Long -> editor.putLong(key, value)
-                    is Float -> editor.putFloat(key, value)
-                    is String -> editor.putString(key, value)
-                    is Set<*> -> {
-                        @Suppress("UNCHECKED_CAST")
-                        editor.putStringSet(key, value as Set<String>)
-                    }
-                    else -> throw IllegalArgumentException("cannot restore \"$key\"")
+    /** The part of a store that [writeStore] replaces. */
+    private fun readStore(name: String): Map<String, Any> =
+        activity.getSharedPreferences(name, Context.MODE_PRIVATE).all
+            .filter { (key, value) -> value != null && (!onlySelection(name) || key in LensProfilesBackup.selectionKeys) }
+            .mapValues { it.value!! }
+
+    private fun onlySelection(name: String) = lensProfiles && name == SettingsBackup.STORE_MAIN
+
+    private fun writeStore(name: String, entries: Map<String, Any>): Int {
+        val editor = activity.getSharedPreferences(name, Context.MODE_PRIVATE).edit()
+        if (onlySelection(name)) LensProfilesBackup.selectionKeys.forEach { editor.remove(it) } else editor.clear()
+        for ((key, value) in entries) {
+            when (value) {
+                is Boolean -> editor.putBoolean(key, value)
+                is Int -> editor.putInt(key, value)
+                is Long -> editor.putLong(key, value)
+                is Float -> editor.putFloat(key, value)
+                is String -> editor.putString(key, value)
+                is Set<*> -> {
+                    @Suppress("UNCHECKED_CAST")
+                    editor.putStringSet(key, value as Set<String>)
                 }
-                count++
+                else -> throw IllegalArgumentException("cannot restore \"$key\"")
             }
-            if (!editor.commit()) throw IOException("cannot save settings")
         }
-        return count
+        if (!editor.commit()) throw IOException("cannot save settings")
+        return entries.size
     }
 
     /**

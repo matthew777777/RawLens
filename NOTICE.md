@@ -491,3 +491,4 @@ Also from R2.0 (GPL-3.0-or-later): the idea and waits of the watch on a camera t
 (`focus_peaking_jni.cpp`), adapted to RawLens; ending a merge burst with a second tap (`BurstWindow.kt`),
 cancelling merges (`MergeCancel.kt`), short frames from the light meter's reading (`HighlightFrames.kt`), and,
 under Apache-2.0, the limits in `lkrl_lfc.cpp` and the check for impossible values (`lkrl_range_check.h`).
+Also adapted from R2.0 (GPL-3.0-or-later): the idea of taking back a settings import that fails halfway (`StoreSwap.kt`).
