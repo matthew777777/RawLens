@@ -450,4 +450,14 @@ class SensorModeProbeTest {
         assertTrue(CallerNames.plan("nubia", listOf("me.x"), emptyList(), "me.x").let { "me.x" !in it && it.size == 3 })
         assertTrue(CallerNames.inConfig("").isEmpty())
     }
+
+    /** POCO X8 Pro, 1.79: its 50 MP photo was taken right after opening and burnt out. */
+    @Test fun aListedFullSizePhotoWaitsForTheExposure() {
+        val plain = RootSensorScan.Route("open camera 2 directly")
+        assertTrue(SensorModeProbe.warmsUpAlone(photo = true, beside = false, unlisted = false, route = plain))
+        assertFalse(SensorModeProbe.warmsUpAlone(photo = false, beside = false, unlisted = false, route = plain))
+        assertFalse(SensorModeProbe.warmsUpAlone(photo = true, beside = true, unlisted = false, route = plain))
+        assertFalse(SensorModeProbe.warmsUpAlone(photo = true, beside = false, unlisted = true, route = plain))
+        assertFalse(SensorModeProbe.warmsUpAlone(photo = true, beside = false, unlisted = false, route = plain.copy(maxRes = true)))
+    }
 }

@@ -57,6 +57,19 @@ class RawLensCheckTest {
         assertEquals(e.copy(iso = 200), RawLensCheck.darkTry(2, e.copy(iso = 200)))
     }
 
+    @Test fun aMissingPhotoIsTriedAsInTheLensSearchFirst() {
+        val all = RawLensCheck.Way.entries.toSet()
+        RawLensCheck.nextRetry(emptyList())!!.let { assertEquals(all, it.ways); assertTrue(it.alone) }
+        RawLensCheck.nextRetry(listOf(true))!!.let { assertEquals(all, it.ways); assertEquals(false, it.alone) }
+        // Never came, or only without a viewfinder before it: single differences tell nothing.
+        assertEquals(null, RawLensCheck.nextRetry(listOf(false)))
+        assertEquals(null, RawLensCheck.nextRetry(listOf(true, false)))
+        val came = arrayListOf(true, true)
+        for (way in RawLensCheck.Way.entries) { assertEquals(setOf(way), RawLensCheck.nextRetry(came)!!.ways); came += false }
+        assertEquals(null, RawLensCheck.nextRetry(came))
+        assertEquals(null, RawLensCheck.nextRetry(listOf(true, true, true)))
+    }
+
     @Test fun lensLevelsWinOverThePhones() {
         assertEquals(64.0 to 1023.0, RawLensCheck.levels(plain.copy(black = 64.0, white = 1023.0), 256.0 to 4095.0, 1.0 to 2.0))
         assertEquals(256.0 to 4095.0, RawLensCheck.levels(plain, 256.0 to 4095.0, 1.0 to 2.0))

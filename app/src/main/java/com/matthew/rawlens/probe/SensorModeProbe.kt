@@ -659,6 +659,8 @@ internal object SensorModeProbe {
             var block = 0
             var filled: String? = null
             var copy: Copy? = null
+            // The same RAW stream runs before the photo; its pictures are thrown away.
+            val warming = java.util.concurrent.atomic.AtomicBoolean(warmsUpAlone(onPicture != null && (still || route.keys.isEmpty() && zoom <= 1f), side != null, unlisted, route))
             val lastResult = java.util.concurrent.atomic.AtomicReference<TotalCaptureResult>()
             val white = chars.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL) ?: Int.MAX_VALUE
             val wanted = when { !still -> Int.MAX_VALUE; route.beside -> 1; else -> STILLS }
@@ -673,7 +675,7 @@ internal object SensorModeProbe {
                 while (true) {
                     val img = runCatching { r.acquireNextImage() }.getOrNull() ?: break
                     try {
-                        synchronized(frames) {
+                        if (!warming.get()) synchronized(frames) {
                             frames += img.timestamp
                             got = MtkImgsensorElf.Size(img.width, img.height)
                             levels = levels(img, white)
@@ -736,6 +738,7 @@ internal object SensorModeProbe {
                 }
             }
             val configured = CountDownLatch(1)
+            val idle = java.util.concurrent.atomic.AtomicReference<CountDownLatch>()
             var configError: String? = null
             val keyChars = if (physical == null) chars else manager.getCameraCharacteristics(open)
             val (sessionParams, sessionReport) = VendorKeyApply.buildSessionParameters(cam,
@@ -770,6 +773,7 @@ internal object SensorModeProbe {
                 Executor { handler.post(it) }, object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(s: CameraCaptureSession) { session = s; configured.countDown() }
                     override fun onConfigureFailed(s: CameraCaptureSession) { configError = REFUSED; configured.countDown() }
+                    override fun onReady(s: CameraCaptureSession) { idle.get()?.countDown() }
                 })
             sessionParams?.let(config::setSessionParameters)
             try { cam.createCaptureSession(config) } catch (e: IllegalArgumentException) { Log.i(TAG, "session: $e"); throw IllegalStateException(REFUSED) }
@@ -782,6 +786,22 @@ internal object SensorModeProbe {
                 if (route.previewKeys) VendorKeyApply.applyRequestKeys(preview, start, keyChars, null) { Log.d(TAG, it) }
                 s.setRepeatingRequest(preview.build(), settle, handler)
                 ae.await(if (onPicture == null) SETTLE_MS else FOCUS_MS, TimeUnit.MILLISECONDS)
+            }
+            if (warming.get()) {
+                // Taken first thing after opening, the photo was burnt out (POCO X8 Pro 50 MP).
+                val run = cam.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply { addTarget(reader.surface) }
+                fpsRange(chars, fps)?.let { run.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+                VendorKeyApply.applyRequestKeys(run, start, keyChars, null) { Log.d(TAG, it) }
+                s.setRepeatingRequest(run.build(), settle, handler)
+                val ready = ae.await(FOCUS_MS, TimeUnit.MILLISECONDS)
+                Log.i(TAG, "exposure ${if (ready) "ready" else "not reported ready"}: ${metered.get()?.get(CaptureResult.SENSOR_EXPOSURE_TIME)} ns, ISO ${metered.get()?.get(CaptureResult.SENSOR_SENSITIVITY)}")
+                val empty = CountDownLatch(1)
+                idle.set(empty)
+                s.stopRepeating()
+                // Late pictures of the stream must not be taken for the photo.
+                empty.await(2, TimeUnit.SECONDS)
+                Thread.sleep(200)
+                warming.set(false)
             }
             if (route.live) Thread.sleep(500) // the author's start delay
             // Both apps that get these photos set the exposure themselves.
@@ -1025,6 +1045,13 @@ internal object SensorModeProbe {
     /** Taken as a photo of its own: too big for a live view, or beside another stream. */
     internal fun isPhoto(a: Attempt): Boolean = (!a.route.maxRes || a.route.beside || a.route.video) &&
         (a.route.beside || a.route.video || a.size.width.toLong() * a.size.height >= STILL_ONLY_PIXELS)
+
+    /**
+     * Pure: a [photo] somebody looks at, with no preview beside it: its own RAW stream runs until exposure and focus are ready.
+     * Only a size the phone lists itself; an unlisted one may not survive running.
+     */
+    internal fun warmsUpAlone(photo: Boolean, beside: Boolean, unlisted: Boolean, route: RootSensorScan.Route): Boolean =
+        photo && !beside && !unlisted && !route.maxRes && !route.live && !route.vivoGate && route.slowFps == 0
 
     /** RawLens can use this route: a stream use case only on photos so far, Samsung's marks and maximum resolution beside a video not at all yet. */
     internal fun usable(a: Attempt): Boolean = a.route.size == null && !(a.route.maxRes && a.route.video) && !a.route.marks && !a.route.previewKeys && !a.route.shared && if (isPhoto(a)) !onlyFaster(a) else a.route.useCase == 0L && !a.route.vivoGate
