@@ -1,27 +1,44 @@
-# RawLens privacy statement
+# Privacy
 
-> See [current repository state](docs/CURRENT_STATE.md) for app integration, current merge names, build requirements and the scope of historical evidence.
+Last changed: 25 December 2026
 
-Effective date: 2026-10-29
+**RawLens does not collect anything about you.** There are no accounts, no ads and no analytics. Everything the app does with your photos happens on your phone. The only thing it can use the internet for is checking for a new version, and only if you allow that.
 
-RawLens processes camera preview frames, RAW images, camera metadata, microphone audio while a video is recording, and—when RAW ZSL, video, or the level guide is in use—sensor motion samples locally on the user's device. Optional adaptive RAW development analyzes luminance locally before JPEG output; these statistics are not transmitted or stored as a separate database. It does not include analytics, advertising, or user accounts, and it does not collect or transmit personal information. Camera and lens preferences, including JPEG/AgX, adaptive-exposure, denoise, video, and per-camera DNG calibration settings, and any `.cube` LUTs the user imports, are stored locally in Android app preferences. The only network communication is the optional in-app update check described below.
+## What each permission is for
 
-## Permissions and files
+| Permission | Why RawLens asks | If you say no |
+|---|---|---|
+| Camera | To show the picture and take photos and videos | The app can't work |
+| Microphone | Sound in videos. It listens only while you record | Videos have no sound |
+| Location | To store where a photo or video was taken. Off unless you turn it on | Your files hold no location |
+| Photo folder | To save motion data next to a burst | The motion data goes to the Download folder |
+| Media access | To show your earlier RawLens photos inside the app | Only new photos are shown |
+| Do Not Disturb | To keep messages off the screen while you record | Notifications appear as usual |
 
-RawLens requests camera permission so it can display the viewfinder and capture photographs and video. Photos, `.craw` RAW video, Encoded Video, and burst sidecars are saved at the user's request through Android `MediaStore`, normally under `DCIM/RawLens`, and remain under the user's control. Media read permission is used only to show the user's earlier RawLens captures in the in-app gallery seat.
+## What is stored, and where
 
-Microphone permission is requested the first time a video is recorded; audio is captured only while recording and is stored inside the user's video file. Denying it records silent video.
+**Photos and videos** go to your phone's shared storage, normally `DCIM/RawLens` for photos and `Downloads/RawLens` for videos, or a folder you choose. They belong to you, and stay when you remove the app.
 
-The optional level guide uses the device rotation sensor. RAW ZSL uses gyroscope samples to score buffered frames for motion. RAW video stores gyroscope and accelerometer samples inside the `.craw` file for desktop stabilization, and optional burst gyro sidecars are written next to the user's DNGs. Motion samples are never written into a separate RawLens database or transmitted.
+**Camera details**, such as lens, ISO and shutter time, are written into your files, as every camera does.
 
-Location is off by default. Enabling "Save GPS location (photos + MP4 video)" requests Android location permission and embeds the current fix (latitude, longitude, altitude when available, and UTC fix time) as EXIF GPS tags in saved JPEG and JPEG XL files and as GPS tags in saved DNGs. MP4 recordings store the latitude and longitude of the fix available when recording starts; stabilized MP4 output retains that position. Location updates run only while the app is in the foreground with the option enabled. Every fix expires after two minutes using the device's monotonic clock, and the cached fix is cleared when collection stops or location access changes. Photos and recordings started without a fresh fix carry no location tags. Location data never leaves the device except inside the user's own media files.
+**Motion data.** RawLens reads the gyroscope to judge how still you hold the phone, to steady videos and to draw the level. Raw videos and saved bursts contain these measurements, because desktop programs need them. They are not kept anywhere else.
 
-Android or the device manufacturer may provide system services used by the camera and media APIs. Their behavior is governed by the device and operating-system provider, not RawLens.
+**Location.** If you turn on **Save GPS location**, photos and DNG files get the latitude, longitude, altitude (if known) and time. MP4 videos get the latitude and longitude from the start of the recording. The app looks for your position only while it is open. A position older than two minutes is not used. Remember that anyone you send such a file to can see where it was taken.
 
-## Update checks
+**Settings** and the LUTs you import stay in the app's private storage. If you export a backup, you decide where that file goes.
 
-GitHub builds can compare the installed version against the latest RawLens release on GitHub: the first launch asks with an on/off switch, and only an opt-in enables the automatic check (at most once every 24 hours; the choice can be flipped anytime under Settings → About). Off means fully offline — the app makes no network connections on its own. A manual "Check for updates" button on the same screen is always an explicit per-tap decision. The check fetches only the public release metadata (tag, notes, APK link) over HTTPS; choosing to update downloads the release APK and hands it to the system installer. Nothing is uploaded, and no identifiers, telemetry, or analytics are sent — GitHub inevitably observes the request the way any web server observes a page view. Builds distributed through F-Droid disable the update check entirely, so they never contact the network for it.
+**Logs** help to find the cause of a problem. They are on from the start and hold technical details about your phone, the camera and your shots. RawLens keeps the newest five, in its own storage and in `Download/RawLens/logs`. They never leave your phone unless you share them. To stop them, turn off **Save app logs** in **Settings → Advanced**.
 
-## Changes
+## Checking for updates
 
-If a future version adds network services, telemetry, or other data handling, this statement and the release notes must be updated before that version is distributed.
+This applies only to the version from GitHub. After a few launches it asks whether it may look for updates. If you agree, it reads the public release page on GitHub, at most once a day. If you choose to update, it downloads the new version and hands it to Android to install.
+
+RawLens sends nothing about you. GitHub does see that someone asked for the page, including the internet address, as any website would. You can change your choice in **Settings → About**.
+
+The F-Droid version has no update check and no permission to use the internet.
+
+## Other parties
+
+Android and your phone's maker supply the camera software RawLens talks to. What that software does is up to them.
+
+If RawLens ever starts handling data differently, this page and the release notes will say so before that version is released.

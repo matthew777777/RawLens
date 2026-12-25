@@ -1,31 +1,28 @@
 # Documentation
 
-## Using RawLens
+## I use RawLens
 
-- [User guide](user-guide/user-guide.md): capture, development, merges and video.
-- [Feature reference](FEATURES.md): supported controls and camera-dependent limits.
-- [Current source state](CURRENT_STATE.md): app integration and build requirements.
-- [Release history](../CHANGELOG.md) and [release notes](releases/).
+- [User guide](user-guide/user-guide.md): how to take photos and videos, from the first shot to the advanced settings.
+- [Feature list](FEATURES.md): every option in one place, with its limits.
+- [How burst merging works](BURST_RECONSTRUCTION.md): what MFSR v2 and LK-R v2 do with your photos.
+- [What's new](../CHANGELOG.md) and [release notes](releases/).
+- [Privacy](../PRIVACY.md).
 
-## Developing RawLens
+## I want to change the code
 
-- [Development guide](DEVELOPMENT.md) and [contribution guide](../CONTRIBUTING.md).
-- [F-Droid builds](fdroid.md).
-- [Tools index](../tools/README.md): app build inputs, desktop launchers and manual checks.
-- [Rendering](rendering/), [device profiles](device-profiles/) and
-  [performance studies](performance/).
+- [Development guide](DEVELOPMENT.md): build, find your way around, test, release.
+- [Contributing](../CONTRIBUTING.md): what to check before you send a change.
+- [How the app is put together](CURRENT_STATE.md): which parts do what, and which choices are the default.
+- [Tools](../tools/README.md): command-line versions of the merges, shader checks, training scripts.
+- [Building for F-Droid](fdroid.md) and [source code for releases](release-source.md).
+- [Translating the app](../tools/i18n/README.md).
 
-## Audits
+## I want to know why it works this way
 
-[Dated audits](audits/README.md) check one area each: colour, metadata, video, viewfinder, licences.
+These are working notes. They are dated, they can be long and technical, and they describe the code as it was on that day. Some describe ideas that failed, so nobody has to try them again. When a note disagrees with the guides above, trust the guides.
 
-## Historical research
-
-[Refactor studies](refactor/README.md) retain algorithm decisions, attribution,
-failed experiments and measured results. They describe their original revision;
-use the current source and user guide for today's behavior.
-
-Generated build logs, recording telemetry, screenshots and one-off session
-handoffs removed during repository cleanup remain available in Git history.
-See the [archive guide](refactor/README.md) for the exact revision and retrieval
-commands. New local reports belong under ignored `build/` or `output/` directories.
+- [Audits](audits/README.md): one area checked at a time, such as colour, metadata or licences.
+- [Studies](refactor/README.md): how a method was chosen, what was compared, what was measured.
+- [Speed and quality tests](performance/), mostly of the burst merges.
+- [Tone mapping and rendering](rendering/).
+- [Notes on single phones](device-profiles/).

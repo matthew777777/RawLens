@@ -1,22 +1,58 @@
-# Development and release guide
+# Development guide
 
-See the [README](../README.md) for a quick start and [current repository state](CURRENT_STATE.md) for recent changes.
+This guide takes you from a fresh copy of the code to a tested build. Read [how the app is put together](CURRENT_STATE.md) first if you want the big picture.
 
-## Requirements
+## What you need
 
-- Android 10 or newer (minSdk 29; GPU video record needs Android 13+ for half-float buffers, the Android APV encoder Android 16+)
-- A Camera2 camera advertising `REQUEST_AVAILABLE_CAPABILITIES_RAW`
-- JDK 27 for the pinned Gradle daemon (the project compiles to Java 21), Android SDK 37 (compileSdk 37, targetSdk 37), NDK 30.0.16248370, CMake 4.4.5
-- Gradle 9.9.4 (wrapper), AGP 9.5.3, Kotlin 2.5.0
+| Tool | Version |
+|---|---|
+| JDK | 27 runs Gradle; the app itself is compiled for Java 21 |
+| Android SDK | 37 |
+| NDK | 30.0.16248370 |
+| CMake | 4.4.5 |
+| Python | 3, for scripts that run during the build |
 
-The application requests camera permission, microphone permission on the first video record (mic-less devices record silent video), location only when geotagging is enabled, and one photo-folder grant (asked on first install, re-grantable from Burst settings). Stills and bursts are written through `MediaStore` to `DCIM/RawLens/<stem>`, and gyro sidecars (`burst.json` + `gyro/` CSVs) land next to the DNGs — falling back to `Download/RawLens/<stem>` only until the folder is granted. Copy any split sidecars next to the DNGs before desktop `import`.
-See [PRIVACY.md](../PRIVACY.md) for the project's privacy statement.
+Gradle 9.9.4, the Android plugin 9.5.3 and Kotlin 2.5.0 are downloaded for you.
+
+You can build and run the unit tests without a phone. To work on the camera you need a real one that offers raw data. The app runs on Android 10 (API 29) and newer.
+
+## Build
+
+```bash
+git clone --recurse-submodules https://github.com/matthew777777/RawLens.git
+cd RawLens
+./gradlew assembleGithubDebug -PfreezeVersion
+```
+
+The APK is in `app/build/outputs/apk/github/debug/`. If you already have a copy without submodules, run `git submodule update --init --recursive`.
+
+The first build takes a while, because it also compiles the native libraries and shaders.
+
+| Option | What it does |
+|---|---|
+| `-PfreezeVersion` | Keeps the version number. Without it, every build raises the number in `app/version.properties` |
+| `-Parm64Only` | Builds only for 64-bit ARM phones, which is quicker for testing |
+| `-PdisableJxl` | Leaves out JPEG XL, for quicker or offline builds |
+| `-PjxlSourceDir=<folder>` | Uses your own copy of libjxl |
+
+There are two editions. `github` can check for updates. `fdroid` is built only from source and never uses the internet; see [Building for F-Droid](fdroid.md).
+
+## Test
+
+```bash
+./gradlew :app:testGithubDebugUnitTest -PfreezeVersion     # app logic, no phone needed
+./gradlew :tools:sr-pipeline:test                          # the desktop merge tool
+```
+
+On a brand-new copy, run the app tests twice. The first run builds a helper library that a few DNG tests need, and only the second run finds it.
+
+Tests in `app/src/androidTest` need a connected phone. After a change to the camera, GPU code or video, also try these by hand: AUTO, PROGRAM and MANUAL photos, a burst, ZSL if the phone has it, and both kinds of video.
 
 ## Source layout
 
-Kotlin lives in `app/src/main/java/com/matthew/rawlens/`, one folder per area. All files share the
-package `com.matthew.rawlens`: folders group files for reading and do not change names, JNI symbols
-or visibility. Put a test in the same folder as the class it tests.
+The Kotlin code is in `app/src/main/java/com/matthew/rawlens/`, with one folder for each area. The
+folders are only there to help you find things: every file has the same package,
+`com.matthew.rawlens`. Put a test in the same folder as the class it tests.
 
 | Folder | Contents |
 |---|---|
@@ -53,65 +89,33 @@ package path.
 Native code in `app/src/main/cpp/` follows the same idea: one folder per library or engine, with
 shared helpers in `common/`. Engines that also run on a desktop live under [`tools/`](../tools/README.md).
 
-## Build from source
+## Where to start reading
 
-Clone with submodules (libjxl v0.12.0 lives at `third_party/libjxl`):
-
-```bash
-git clone --recurse-submodules https://github.com/matthew777777/RawLens.git
-# or, in an existing checkout:
-git submodule update --init --recursive
-./gradlew assembleGithubDebug
-```
-
-The debug APK is generated at `app/build/outputs/apk/github/debug/`.
-
-Build flavors (dimension `distribution`):
-
-| Flavor | Channel |
+| If you want to change | Start with |
 |---|---|
-| `github` (default) | GitHub releases: in-app updater, vendored ncnn (GPU) and Halide filters |
-| `fdroid` | F-Droid: source-only native code, no updater and no `INTERNET` permission, version frozen, one universal APK. See [docs/fdroid.md](../docs/fdroid.md) |
+| The camera screen | `app/MainActivity.kt`, then `ui/` |
+| A settings page | `settings/`, one file for each page |
+| How the camera is opened | `camera/RawCameraController.kt`, `camera/SessionLadder.kt` |
+| Automatic exposure | `exposure/ProgramAeLoop.kt`, `exposure/EttrLoop.kt`, `exposure/NightExposure.kt` |
+| How a photo is developed | `develop/RawDevelopmentCoordinator.kt` |
+| DNG files | `dng/DngSaver.kt`, `dng/TinyDngImageWriter.kt` |
+| Burst merging | `merge/BurstMergeRunner.kt`, then `merge/hdrplus/`, `merge/mfsr/` or `merge/lkr/` |
+| RAW Video | `video/RawVideoRecorder.kt`, `craw/CrawWriter.kt` |
+| Encoded Video | `video/EncodedVideoRecorder.kt` |
+| Texts and translations | [Translating RawLens](../tools/i18n/README.md) |
 
-Build properties:
+The merges also run on a computer, which is the fastest way to try an idea: see [tools](../tools/README.md).
 
-| Property | Effect |
-|---|---|
-| `-PfreezeVersion` | Build at exactly the committed `app/version.properties` (tagged releases). Without it, every `assemble`/`bundle` advances the patch number and `versionCode` |
-| `-PjxlSourceDir=<libjxl checkout>` | Use a specific libjxl checkout; otherwise the submodule is used, or GitHub builds fetch the same pin |
-| `-PdisableJxl` | Build without JPEG XL (JPEG / DNG still work; JXL reports "not bundled") |
+Two libraries are kept as copies in this repository. DNG files are written by TinyDNG ([details](tinydng-integration.md)). The `.craw` code comes from Cinematic RAW Studio and is refreshed with `tools/video/sync_craw.sh`.
 
-DNG output uses Android DngCreator or the checked-in C11 TinyDNG v3 writer. The TinyDNG backend owns TIFF layout, checked metadata fields, EXIF/GPS directories, lens-shading opcode transport and optional native lossless JPEG XL encoding. RawLens supplies frozen Camera2 metadata and RAW pixels through a small JNI bridge. Host tests detect installed libjxl and libjxl_threads >=0.8 through pkg-config; custom installations use `PKG_CONFIG_PATH`. TinyDNG's standalone CMake option is `TINYDNG_ENABLE_JXL=ON`. See [integration and verification](../docs/tinydng-integration.md) for details.
+## Making a release
 
-The `.craw` encoder and decoder are vendored from the Apache-2.0 Cinematic RAW Studio repositories under `third_party/craw`; `tools/video/sync_craw.sh` refreshes them.
-
-Release builds are shrunk with R8; the mapping for each version is archived under `release-mappings/`. To create a distributable release, configure your own Android signing key and build a signed release APK or App Bundle. Signing credentials and keystores must never be committed.
-
-## Desktop super-resolution (no device)
-
-`tools/merge/sr-pipeline` is the desktop JVM CLI for the MFSR engine (DNG burst directory in, `merged.dng` out) on Linux and macOS (Apple Silicon included), with CPU and Vulkan backends. Start at [tools/merge/sr-pipeline/README.md](../tools/merge/sr-pipeline/README.md):
-
-```bash
-./gradlew :tools:sr-pipeline:installDist
-./gradlew :tools:sr-pipeline:test
-```
-
-Other host tools (shader builders, parity oracles, DNG and LUT checks) are listed in [tools/README.md](../tools/README.md).
-
-## GitHub release checklist
-
-1. Set the release version in `app/version.properties` (`VERSION_NAME`, `VERSION_CODE`) and build with `-PfreezeVersion` so it is not auto-bumped.
-2. Update `CHANGELOG.md`, the release notes, and `fastlane/metadata/android/en-US/changelogs/<VERSION_CODE>.txt`, and verify they describe the actual build.
-3. Run `./gradlew clean test assembleGithubDebug assembleFdroidRelease` and perform capture tests on at least one RAW-capable device in AUTO, PROGRAM, MANUAL, burst, ZSL (when supported), RAW Video and Encoded Video. The full 2.0 checklist is in [docs/refactor/release-2.0-checklist.md](../docs/refactor/release-2.0-checklist.md).
-4. Build and sign the release artifact (`assembleGithubRelease -PfreezeVersion`) with your private signing configuration; keep the R8 mapping.
-5. Create a plain version tag, for example `2.0.0`, from the exact source used for the binary.
-6. Publish the signed artifact, R8 mapping, checksums, release notes, and corresponding source from that tag together.
-
-## Current architecture
-
-`MainActivity` owns the viewfinder UI and persisted preferences; the settings pages (`Settings*Tab`, `PhotoSettingsTab`), quick/manual controls, overlays and lens discovery are split into separate files. `RawCameraController` owns Camera2 capture and delegates to focused units: `SessionLadder` (session/stream fallback), `FramePairing`, `ZslStreamHealth` / `RawZslBuffer`, `StillChain`, save jobs (`RawFrameSaveJob`, `HdrBracketSaveJob`, `ZslMergeSaveJobs`), `TouchFocus`, and the `ProgramAeLoop` / `EttrLoop` exposure loops.
-
-`RawDevelopmentCoordinator` performs normalized RAW validation, highlight reconstruction, corrected pre-demosaic processing, adaptive exposure analysis, demosaicing, and development; `Gles31JpegOutputProcessor` / `Gles31JxlOutputProcessor` apply AgX and optional Ultra HDR gain maps. Merges live in `HdrPlusMerge`, `MfsrMerge` (SABRE 2.0, learned KernelNet kernels), `LkrMerge` (LK-R Lite with the learned UNet and rejection network), `HdrSeqMerge` and `BurstMergeRunner`; full-size LK-R bursts can be queued to storage and merged in the background. Night stills follow `NightExposure`; `AwbNet` and `SceneExposureModel` supply learned white balance and exposure. `DngSaver` combines each selected `RAW_SENSOR` image with its frozen capture metadata and streams to Android DngCreator or TinyDNG; `TinyDngImageWriter` also serializes merged, linear RGB and float-CFA output. Video is recorded by `RawVideoRecorder` (`.craw` via `CrawWriter`; `CrawNoiseTracker` measures noise for CRAW Live VL) and `EncodedVideoRecorder` (own Vulkan device, DualGreen / MHC / Super pixel demosaic, optional 3D LUT; HEVC, H.264 or APV through `ApvVideoEncoder`). All sources are under `app/src/main/java/com/matthew/rawlens`; native code is under `app/src/main/cpp`.
+1. Set `VERSION_NAME` and `VERSION_CODE` in `app/version.properties`. Use `-PfreezeVersion` from now on.
+2. Update `CHANGELOG.md`, the release notes and `fastlane/metadata/android/en-US/changelogs/<VERSION_CODE>.txt`. Check that they describe what is really in the build.
+3. Run `./gradlew clean test assembleGithubDebug assembleFdroidRelease` and try the app on at least one phone.
+4. Build with `./gradlew assembleGithubRelease -PfreezeVersion` and sign it with your own key. Never commit a key or password.
+5. Tag the exact commit you built, for example `3.0.0`.
+6. Publish the APK, its checksum, the R8 mapping file, the release notes and the source together. [Source code for releases](release-source.md) explains what the licence asks for.
 
 ## License and acknowledgements
 

@@ -1,35 +1,42 @@
 # Contributing to RawLens
 
-> See [current repository state](docs/CURRENT_STATE.md) for app integration, current merge names, build requirements and the scope of historical evidence.
+Thank you for wanting to help. You don't have to write code: a clear bug report, a test on a phone we don't have, or a translation is just as useful.
 
-Thank you for helping improve RawLens. By submitting a contribution, you agree that it may be distributed under the project's GPL-3.0-or-later license.
+## Reporting a problem
 
-## Development setup
+Open an issue on [GitHub](https://github.com/matthew777777/RawLens/issues) and tell us:
 
-Use JDK 27 for the pinned Gradle daemon (Java 21 compilation target) and install Android SDK 37, NDK 30.0.16248370 and CMake 4.4.5. Check out the libjxl submodule, then build from the repository root:
+- your phone model, Android version and RawLens version,
+- the lens and mode you used. Settings → Lenses → **Copy lens report** gives the technical details,
+- the steps to make it happen again, what you expected and what you got.
 
-```bash
-git submodule update --init --recursive
-./gradlew assembleGithubDebug -PfreezeVersion
-```
+A log helps: repeat the problem, then tap **Share latest log** in Settings → Advanced. Read it before you post it, because it contains details about your phone and photos.
 
-Camera behavior varies significantly across Android devices, so camera-pipeline changes should also be tested on physical RAW-capable hardware.
+## Translating
 
-The current activity is portrait-locked in the source manifest. Preview and control positioning still account for sensor/display rotation, but contributions should not assume that the activity can rotate into a separate landscape layout.
+You need only a text editor. See [Translating RawLens](tools/i18n/README.md).
 
-The app currently supports AUTO, PROGRAM (libcamera AGC port), shutter priority, ZSL, MANUAL and Night exposure modes with ETTR and Active D-Lighting; single-frame and six-frame forward capture; optional 1–59-frame ZSL output targeting up to 30 FPS; MFSR (SABRE 2.0), LK-R, HDR+, HDR bracket, background 50 MP and offline burst merges; JPEG, JPEG XL, Ultra HDR and (optionally JXL-compressed) DNG output; `.craw` RAW video (codecs 3, 5 and 6) and Encoded Video (HEVC, H.264, APV) with user LUTs; GPU RAW denoise and learned LK-R denoise; per-lens PROGRAM AE profiles and vendor keys; and per-camera DNG metadata overrides. Changes to these behaviors should update current-state documentation and include the relevant fallback behavior.
+## Changing the code
 
-## Pull requests
+Set up the build with the [development guide](docs/DEVELOPMENT.md). Then:
 
-- Keep changes focused and explain the user-visible behavior.
-- Preserve existing copyright, attribution, and SPDX notices.
-- Identify copied or adapted third-party code and confirm that its license is GPLv3-compatible.
-- Update all affected project documentation (`README.md`, `CHANGELOG.md`, `PRIVACY.md`, `NOTICE.md`, and `references/README.md`) when behavior, requirements, data handling, or research references change.
-- Do not commit keystores, signing passwords, local SDK paths, captured DNG files, or device logs containing personal data.
-- Include device model, Android version, Camera2 ID, and reproduction steps for camera-specific fixes.
+- **Keep each change small.** One pull request, one topic. Say what a user will notice.
+- **Try it on a real phone** if you touch the camera, the GPU code or video. Phones differ a lot here, and an emulator proves nothing. Tell us which phone you used.
+- **Think about phones that can't do it.** If a feature needs something special from the camera, RawLens must still take a photo when that is missing.
+- **Add a test** when the logic can be tested without a phone. Put it in the same folder as the class it tests.
+- **Update the documents** when behaviour changes: the [user guide](docs/user-guide/user-guide.md), the [feature list](docs/FEATURES.md) and the [changelog](CHANGELOG.md). If the change affects what data the app stores or sends, update [Privacy](PRIVACY.md) too.
 
-## Commit and release hygiene
+The app is locked to portrait. Buttons and previews turn with the phone, but there is no separate landscape layout.
 
-A released APK must correspond to a reproducible source tag. Build scripts and other material required to produce the application are part of the GPL Corresponding Source and should remain in the repository.
+### Code from other projects
 
-Keep current behavior in [docs/CURRENT_STATE.md](docs/CURRENT_STATE.md) and the user-facing guides. Preserve dated research and release evidence as history. Do not put the current generated app version in the README; use `app/version.properties` and release metadata. Documentation-only changes do not require an APK build.
+Tell us where it comes from. Check that its licence works with GPL version 3, keep the original copyright lines, and add it to [NOTICE.md](NOTICE.md).
+
+### Please don't commit
+
+- signing keys or passwords,
+- paths from your own computer,
+- photos, videos or logs with personal details,
+- build output and large test results. Put those in `build/` or `output/`, which Git ignores.
+
+Changes you send are published under the project's licence, GPL-3.0-or-later.
