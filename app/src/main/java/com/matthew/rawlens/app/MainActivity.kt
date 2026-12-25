@@ -501,6 +501,7 @@ class MainActivity : Activity() {
             focusPreviewSources.firstOrNull { it.isShown && it.holder.surface.isValid }
         }
         bindChromeBlur { focusPreviewSources.firstOrNull { it.isShown && it.holder.surface.isValid } }
+        focusPeakingOverlay.pictureIsCopied = { lookPanel?.isOpen == true }
         // Gyro age gate: drop masks the picture has already moved past.
         focusPeakingOverlay.motionSource = { from, to -> controllerIfReady?.meanShakeRadPerSec(from, to) }
         focusPeakingOverlay.focalPerSensorWidth = { controllerIfReady?.focalPerSensorWidth() ?: 0f }

@@ -493,4 +493,4 @@ cancelling merges (`MergeCancel.kt`), short frames from the light meter's readin
 under Apache-2.0, the limits in `lkrl_lfc.cpp` and the check for impossible values (`lkrl_range_check.h`).
 Also adapted from R2.0 (GPL-3.0-or-later): the steady viewfinder (`SteadyView.kt`, from `LuxSteadyPreview.kt`), the shake hint
 (`ShakeHint.kt` and `CameraMotionTracker.jitter`, from `LuxShakeNotice.kt`), and the ideas of sampling a zoomed viewfinder from
-the RAW frame (`VfView.kt`) and of taking back a settings import that fails halfway (`StoreSwap.kt`).
+the RAW frame (`VfView.kt`), of drawing focus peaking in the viewfinder's own picture (`SurfacePeaking.kt`) and of taking back a settings import that fails halfway (`StoreSwap.kt`).

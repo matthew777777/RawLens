@@ -907,7 +907,7 @@ internal class LookPanel(private val activity: MainActivity) {
                     if (isOpen && tab == Tab.LUTS) buildCards()
                 }
             }
-        }, if (graded) LUT_OFF_MS else 0L)
+        }, if (graded || activity.focusPeakingOverlay.isShown) LUT_OFF_MS else 0L)   // focus lines leave the picture first
     }
 
     /** Cards grade the S-Log3 picture, so the viewfinder shows it unassisted while it is copied. */

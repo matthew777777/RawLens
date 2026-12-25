@@ -124,6 +124,7 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
             maskPaint.colorFilter = PorterDuffColorFilter(value.argb, PorterDuff.Mode.SRC_IN)
             contentDescription = "Focus peaking ${value.label.lowercase()}"
             invalidate()
+            scheduleKick(0)
         }
 
     /**
@@ -139,6 +140,8 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
         }
 
     internal var previewSource: (() -> SurfaceView?)? = null
+    /** True while someone copies the viewfinder's picture and must not get the lines: this view draws them then. */
+    internal var pictureIsCopied: (() -> Boolean)? = null
 
     /** Mean gyro rate (rad/s) over [from, to] elapsedRealtime nanos, or null. */
     internal var motionSource: ((Long, Long) -> Float?)? = null
@@ -154,7 +157,7 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
         }
 
     /** True while the focus loupe is drawn over the preview. */
-    internal val loupeShowing: Boolean get() = magnifierEnabled && loupeMask != null && isShown
+    internal val loupeShowing: Boolean get() = magnifierEnabled && (loupeMask != null || surfaceLoupe) && isShown
 
     private val density = resources.displayMetrics.density
     private val handler = Handler(Looper.getMainLooper())
@@ -187,6 +190,8 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
     private var spareLoupeMask: Bitmap? = null
     private val previewBounds = RectF()
     private var currentSource: SurfaceView? = null
+    /** The viewfinder draws the loupe itself; this view adds only the frames around it. */
+    private var surfaceLoupe = false
     private var copyPending = false
     private var copyGeneration = 0
     private var loupeGeneration = 0
@@ -235,14 +240,17 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
         removeCallbacks(expirePreview)
         removeCallbacks(kick)
         previewMask = null
+        (currentSource as? PeakingSurface)?.peaking = null
         currentSource = null
         clearLoupe()
+        scheduleKick(0)
     }
 
     private fun clearLoupe() {
         loupeGeneration++
         removeCallbacks(expireLoupe)
         loupeMask = null
+        surfaceLoupe = false
         invalidate()
     }
 
@@ -267,6 +275,7 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
         override fun run() {
             if (!isShown || windowVisibility != VISIBLE) return
             if (!MergeGpuQuiet.active && !MergeGpuQuiet.light) update()
+            else if (surfaceLoupe) clearLoupe()
             postDelayed(this, LiveScopes.FOCUS_PEAKING_INTERVAL_MS)
         }
     }
@@ -286,7 +295,7 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
         val offsetX = sourceLocation[0] - overlayLocation[0]
         val offsetY = sourceLocation[1] - overlayLocation[1]
         val visible = RectF(offsetX.toFloat(), offsetY.toFloat(),
-            (offsetX + source.width).toFloat(), (offsetY + source.height).toFloat())
+            offsetX + source.width * source.scaleX, offsetY + source.height * source.scaleY)   // a zoomed view is drawn larger than its size
         clipBounds?.let { if (!visible.intersect(RectF(it))) return null }
         if (!visible.intersect(0f, 0f, width.toFloat(), height.toFloat())) return null
         return visible
@@ -311,6 +320,11 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
             currentSource = source
         }
         if (source == null) return
+        if (source is PeakingSurface) {
+            if (source.drawsPeaking && pictureIsCopied?.invoke() != true) return askSurface(source, source)
+            source.peaking = null
+            surfaceLoupe = false
+        }
         // The loupe has its own copy in flight: never let a busy full-frame
         // copy starve it (that coupled both to the slower copy's cadence).
         if (copyPending && (!magnifierEnabled || loupePending)) return
@@ -321,8 +335,8 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
         val offsetX = sourceLocation[0] - overlayLocation[0]
         val offsetY = sourceLocation[1] - overlayLocation[1]
 
-        val scaleX = surfaceFrame.width().toFloat() / source.width
-        val scaleY = surfaceFrame.height().toFloat() / source.height
+        val scaleX = surfaceFrame.width() / (source.width * source.scaleX)
+        val scaleY = surfaceFrame.height() / (source.height * source.scaleY)
         fun surfaceRect(area: RectF) = Rect(
             ((area.left - offsetX) * scaleX).roundToInt().coerceIn(0, surfaceFrame.width()),
             ((area.top - offsetY) * scaleY).roundToInt().coerceIn(0, surfaceFrame.height()),
@@ -368,6 +382,41 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
         if (magnifierEnabled) requestLoupe(source, visible, offsetX.toFloat(), offsetY.toFloat(), ::surfaceRect)
     }
 
+    /** The viewfinder draws lines and loupe into its own picture, so neither trails behind it. */
+    private fun askSurface(source: SurfaceView, surface: PeakingSurface) {
+        val frame = source.holder.surfaceFrame
+        val visible = visibleRect(source) ?: return
+        val left = (sourceLocation[0] - overlayLocation[0]).toFloat()
+        val top = (sourceLocation[1] - overlayLocation[1]).toFloat()
+        val scaleX = frame.width() / (source.width * source.scaleX)
+        val scaleY = frame.height() / (source.height * source.scaleY)
+        val placing = if (magnifierEnabled) placeLoupe(source, visible, left, top) else null
+        val loupe = placing?.let { (crop, at) ->
+            val x = ((crop.left - left) * scaleX).roundToInt()
+            val y = ((crop.top - top) * scaleY).roundToInt()
+            val dx = ((at.left - left) * scaleX).roundToInt()
+            val dy = ((at.top - top) * scaleY).roundToInt()
+            PeakingRequest.Loupe(x, y, (crop.width * scaleX).roundToInt().coerceAtMost(frame.width() - x),
+                (crop.height * scaleY).roundToInt().coerceAtMost(frame.height() - y), dx, dy,
+                (at.width * scaleX).roundToInt().coerceAtMost(frame.width() - dx),
+                (at.height * scaleY).roundToInt().coerceAtMost(frame.height() - dy), LOUPE_RADIUS_DP * density * scaleX)
+        }?.takeIf { it.fits(frame.width(), frame.height()) }
+        surface.peaking = PeakingRequest(peakingColor.argb and 0xffffff, loupe)
+        val before = RectF(inset)
+        val sampledBefore = RectF(sampledArea)
+        val shownBefore = surfaceLoupe
+        surfaceLoupe = loupe != null
+        if (placing != null && loupe != null) {
+            sampledArea.set(placing.crop.left, placing.crop.top, placing.crop.right, placing.crop.bottom)
+            inset.set(placing.destination.left, placing.destination.top, placing.destination.right, placing.destination.bottom)
+        }
+        if (previewMask != null || loupeMask != null || shownBefore != surfaceLoupe || before != inset || sampledBefore != sampledArea) {
+            previewMask = null
+            loupeMask = null
+            invalidate()
+        }
+    }
+
     /** [FocusPeakingMotionGate] for a copy requested at [requestedNanos]. */
     private fun maskOutrun(requestedNanos: Long, viewWidth: Float, maskWidth: Int): Boolean {
         val motion = motionSource ?: return false
@@ -390,25 +439,7 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
         surfaceRect: (RectF) -> Rect
     ) {
         if (loupePending) return
-        // Resolve the stored fraction against the tapped view's live rect
-        // (falls back to the preview surface when none was given).
-        var originX = offsetX
-        var originY = offsetY
-        var spanX = source.width.toFloat()
-        var spanY = source.height.toFloat()
-        targetView?.takeIf { it.width > 0 && it.height > 0 }?.let { tapped ->
-            tapped.getLocationInWindow(targetLocation)
-            originX = (targetLocation[0] - overlayLocation[0]).toFloat()
-            originY = (targetLocation[1] - overlayLocation[1]).toFloat()
-            spanX = tapped.width.toFloat()
-            spanY = tapped.height.toFloat()
-        }
-        val tx = if (targetX.isNaN()) Float.NaN else originX + targetX * spanX
-        val ty = if (targetY.isNaN()) Float.NaN else originY + targetY * spanY
-        val placing = FocusPeakingLoupeGeometry.loupe(
-            FocusPeakingLoupeGeometry.Box(visible.left, visible.top, visible.right, visible.bottom),
-            tx, ty, density
-        ) ?: return
+        val placing = placeLoupe(source, visible, offsetX, offsetY) ?: return
         val crop = RectF(placing.crop.left, placing.crop.top, placing.crop.right, placing.crop.bottom)
         val sourceRect = surfaceRect(crop)
         if (sourceRect.isEmpty) return
@@ -438,6 +469,29 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
             scheduleKick(REFRESH_INTERVAL_MS)
         }
         if (!accepted) loupePending = false
+    }
+
+    /** Where the loupe looks and where it is drawn, in this view's pixels. */
+    private fun placeLoupe(source: SurfaceView, visible: RectF, offsetX: Float, offsetY: Float): FocusPeakingLoupeGeometry.Placing? {
+        // Resolve the stored fraction against the tapped view's live rect
+        // (falls back to the preview surface when none was given).
+        var originX = offsetX
+        var originY = offsetY
+        var spanX = source.width.toFloat()
+        var spanY = source.height.toFloat()
+        targetView?.takeIf { it.width > 0 && it.height > 0 }?.let { tapped ->
+            tapped.getLocationInWindow(targetLocation)
+            originX = (targetLocation[0] - overlayLocation[0]).toFloat()
+            originY = (targetLocation[1] - overlayLocation[1]).toFloat()
+            spanX = tapped.width.toFloat()
+            spanY = tapped.height.toFloat()
+        }
+        val tx = if (targetX.isNaN()) Float.NaN else originX + targetX * spanX
+        val ty = if (targetY.isNaN()) Float.NaN else originY + targetY * spanY
+        return FocusPeakingLoupeGeometry.loupe(
+            FocusPeakingLoupeGeometry.Box(visible.left, visible.top, visible.right, visible.bottom),
+            tx, ty, density
+        )
     }
 
     private fun copyPreview(
@@ -480,13 +534,18 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
     }
 
     private fun drawInset(canvas: Canvas) {
-        val image = insetBitmap ?: return
-        val mask = loupeMask ?: return
+        val image = insetBitmap
+        val mask = loupeMask
+        if (!surfaceLoupe && (image == null || mask == null)) return
         uiPaint.color = Color.WHITE
         uiPaint.style = Paint.Style.STROKE
         uiPaint.strokeWidth = 1.5f * density
         canvas.drawRect(sampledArea, uiPaint)
-        val radius = 8f * density
+        val radius = LOUPE_RADIUS_DP * density
+        if (surfaceLoupe || image == null || mask == null) {
+            canvas.drawRoundRect(inset, radius, radius, uiPaint)
+            return
+        }
         insetClip.rewind()
         insetClip.addRoundRect(inset, radius, radius, Path.Direction.CW)
         val saved = canvas.save()
@@ -505,6 +564,7 @@ class FocusPeakingOverlayView @JvmOverloads constructor(
     private companion object {
         const val MAX_PREVIEW_EDGE = 640
         const val MAX_LOUPE_EDGE = 144
+        const val LOUPE_RADIUS_DP = 8f
         /**
          * Delay after a copy completes before the next refresh (see [kick]):
          * one vsync, so the mask just delivered is drawn before its old
