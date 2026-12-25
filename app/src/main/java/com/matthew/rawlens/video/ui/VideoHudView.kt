@@ -22,9 +22,6 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 
-/** One choice in a HUD cell's option strip. */
-internal class HudOption(val label: String, val selected: Boolean, val apply: () -> Unit)
-
 /** The cells of the HUD, in reading order. */
 internal enum class HudSlot(val title: String) {
     MODE("FORMAT"), SIZE("SIZE"), FPS("FPS"), CODEC("CODEC"), LOOK("LOOK"), CROP("FRAME")
@@ -364,13 +361,11 @@ internal class VideoHudView @JvmOverloads constructor(context: Context, attrs: A
     private val leftCells = LinearLayout(context)
     private val rightCells = LinearLayout(context)
     private val topRow = LinearLayout(context)
-    private val strip = LinearLayout(context).apply {
-        visibility = GONE
-        setPadding(px(4), px(4), px(4), px(4))
-        background = GradientDrawable().apply {
-            cornerRadius = 14f * density
-            setColor(0xF2121417.toInt())
-            setStroke(px(1), context.getColor(R.color.outline))
+    private val strip = HudOptionStrip(context).apply {
+        onClosed = {
+            openSlot?.let { cells.getValue(it).isSelected = false }
+            openSlot = null
+            onStripChanged(false)
         }
     }
     private val topShade = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0xA6000000.toInt(), 0x66000000, 0))
@@ -397,7 +392,6 @@ internal class VideoHudView @JvmOverloads constructor(context: Context, attrs: A
     private var anchorAt = 0L
     private var fps = 30
     private var levels: () -> FloatArray? = { null }
-    private val closeLater = Runnable { closeStrip() }
 
     /** Clock and meters run at 10 Hz during a take only; everything else follows the slow HUD tick. */
     private val fastTick = object : Runnable {
@@ -426,9 +420,7 @@ internal class VideoHudView @JvmOverloads constructor(context: Context, attrs: A
 
     private fun px(dp: Int) = (dp * density + 0.5f).toInt()
 
-    private fun ripple(): Drawable = android.graphics.drawable.RippleDrawable(
-        android.content.res.ColorStateList.valueOf(context.getColor(R.color.accent_soft)), null,
-        GradientDrawable().apply { cornerRadius = 12f * density; setColor(-1) })
+    private fun ripple(): Drawable = hudRipple(context)
 
     /** Height the bars take at the user's top edge; status messages sit below it. */
     val topHeightPx: Int get() = px(BAR_DP)
@@ -569,55 +561,19 @@ internal class VideoHudView @JvmOverloads constructor(context: Context, attrs: A
         if (options.isEmpty()) return
         openSlot = slot
         cells.getValue(slot).isSelected = true
-        strip.removeAllViews()
-        for (option in options) strip.addView(chip(option), LinearLayout.LayoutParams(0, px(44), 1f))
-        strip.alpha = 0f
-        strip.translationY = -4f * density
-        strip.visibility = VISIBLE
-        strip.animate().alpha(1f).translationY(0f).setDuration(140L).start()
-        postDelayed(closeLater, STRIP_TIMEOUT_MS)
+        strip.open(options)
         onStripChanged(true)
     }
 
-    private fun chip(option: HudOption) = TextView(context).apply {
-        text = option.label
-        gravity = Gravity.CENTER
-        maxLines = 1
-        setAutoSizeTextTypeUniformWithConfiguration(8, 14, 1, android.util.TypedValue.COMPLEX_UNIT_DIP)
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        setPadding(px(4), px(10), px(4), px(10))
-        isSelected = option.selected
-        setTextColor(context.getColor(if (option.selected) R.color.accent_dark else R.color.text_primary))
-        background = if (option.selected) GradientDrawable().apply {
-            cornerRadius = 10f * density
-            setColor(context.getColor(R.color.accent))
-        } else ripple()
-        setOnClickListener {
-            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-            closeStrip()
-            if (!option.selected) option.apply()
-        }
-    }
-
-    fun closeStrip() {
-        removeCallbacks(closeLater)
-        val slot = openSlot ?: return
-        openSlot = null
-        cells.getValue(slot).isSelected = false
-        strip.animate().cancel()
-        strip.visibility = GONE
-        onStripChanged(false)
-    }
+    fun closeStrip() = strip.close()
 
     override fun onDetachedFromWindow() {
         removeCallbacks(fastTick)
-        removeCallbacks(closeLater)
         super.onDetachedFromWindow()
     }
 
     companion object {
         const val BAR_DP = 48
         private const val FAST_TICK_MS = 100L
-        private const val STRIP_TIMEOUT_MS = 6_000L
     }
 }

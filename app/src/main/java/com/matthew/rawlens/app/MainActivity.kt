@@ -121,7 +121,8 @@ class MainActivity : Activity() {
     private lateinit var lightQuick: TextView
     internal lateinit var modeButton: CaptureModeDial
     internal lateinit var rawBadge: TextView
-    private lateinit var rawStatusGroup: View
+    /** Photo cell whose choices are open (TopInfoStack). */
+    internal var photoStripSlot: TopInfoSlot? = null
     internal var captureFormat = CaptureFormat.DNG_ONLY
     internal var developedFormat = DevelopedFormat.JPEG
     private var vfPreviewMode = VfPreviewMode.FOLLOW
@@ -479,7 +480,6 @@ class MainActivity : Activity() {
         lightQuick = findViewById(R.id.lightQuick)
         modeButton = findViewById(R.id.modeButton)
         rawBadge = findViewById(R.id.rawBadge)
-        rawStatusGroup = findViewById(R.id.rawStatusGroup)
         refreshCaptureFormatControl()
         gridEnabled = lensPreferences().getBoolean(KEY_GRID, true)
         compositionGuide = CompositionGuide.fromPreference(lensPreferences().getString(KEY_GUIDE, null))
@@ -607,8 +607,6 @@ class MainActivity : Activity() {
                     val effective = enabled || isVideoMode || controller.canTapAgain()
                     shutter.isEnabled = effective
                     shutter.alpha = if (effective) 1f else 0.45f
-                    rawStatusGroup.isEnabled = enabled
-                    rawStatusGroup.alpha = if (enabled) 1f else 0.6f
                 }
             },
             { iso, shutterSpeed, wb, _, ev, _, flash, flashEnabled ->
@@ -920,8 +918,6 @@ class MainActivity : Activity() {
             if (isVideoMode) toggleVideoTorch() else controller.toggleTorch()
         }
         featureTags.setOnClickListener { toggleQuickControls() }
-        rawStatusGroup.setOnClickListener { cycleCaptureFormat() }
-        rawStatusGroup.setOnLongClickListener { toggleDevelopedFormat(it); true }
         findViewById<View>(R.id.formatQuick).apply {
             setOnClickListener { cycleCaptureFormat() }
             setOnLongClickListener { toggleDevelopedFormat(it); true }
@@ -3931,7 +3927,7 @@ class MainActivity : Activity() {
     // Future SR hook: toggleRawSuperResolution() here (exclusive tile: SR takes
     // the ring from HDR+, plus the HDR bracket shutter).
 
-    private fun toggleHdrPlus() {
+    internal fun toggleHdrPlus() {
         val pair = HdrShutterExclusivity.plusToggled(
             hdrEnabled, hdrPlusSettings.enabled)
         val enabled = pair.second
@@ -3944,7 +3940,13 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun toggleSharpMerge(which: MfsrEngine) {
+    /** Plain single photos: whichever merge is on turns off. */
+    internal fun turnMergesOff() {
+        if (hdrPlusSettings.enabled) toggleHdrPlus()
+        if (mfsrSettings.enabled) toggleSharpMerge(mfsrSettings.engine)
+    }
+
+    internal fun toggleSharpMerge(which: MfsrEngine) {
         // Own tile per engine: tapping an active tile turns the sharp merge off;
         // tapping the other engine's tile switches the shared path over to it.
         val next = if (mfsrSettings.isOn(which)) mfsrSettings.copy(enabled = false)
@@ -4137,19 +4139,25 @@ class MainActivity : Activity() {
     }
 
     private fun cycleCaptureFormat() {
-        val selected = captureFormat.next()
-        if (!controller.setCaptureFormat(selected)) {
+        if (selectPhotoFormat(captureFormat.next(), developedFormat))
+            findViewById<View>(R.id.formatQuick).performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+    }
+
+    /** Files of the next photos: [format], with [developed] as the finished picture. False while a photo is saving. */
+    internal fun selectPhotoFormat(format: CaptureFormat, developed: DevelopedFormat): Boolean {
+        if ((developed != developedFormat && !controller.setDevelopedFormat(developed)) || !controller.setCaptureFormat(format)) {
             setStatus("LOCKED • SAVING")
-            return
+            return false
         }
-        captureFormat = selected
-        lensPreferences().edit().putString(KEY_CAPTURE_FORMAT, selected.name).apply()
-        rawStatusGroup.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        developedFormat = developed
+        captureFormat = format
+        lensPreferences().edit().putString(KEY_CAPTURE_FORMAT, format.name).putString(KEY_DEVELOPED_FORMAT, developed.name).apply()
         applyScopeSource()
         refreshCaptureFormatControl()
         // FOLLOW tonemap follows the format inside the controller (setCaptureFormat pushes
         // the render state); just refresh the badge label here.
         setStatus(captureStatusLabel())
+        return true
     }
 
     /** Hold on the format label, pill or tile: JPEG <-> JXL, keeping the DNG pairing. */
@@ -4323,7 +4331,6 @@ class MainActivity : Activity() {
                 else if (videoRecording) "● RAW Video" else "RAW Video"
             rawBadge.setTextColor(getColor(if (videoRecording) R.color.danger else R.color.text_primary))
             rawBadge.contentDescription = null
-            rawStatusGroup.contentDescription = null
             return
         }
         rawBadge.text = captureBadgeLabel()
@@ -4334,10 +4341,7 @@ class MainActivity : Activity() {
             RawZslState.ACTIVE -> "ZSL active"
             RawZslState.FALLBACK -> "ZSL unavailable"
         }
-        val description =
-            "Capture format ${captureBadgeLabel()}. $zslLabel. Tap to change format, hold to switch JPEG and JXL. ${rawZslStatus.detail}"
-        rawBadge.contentDescription = description
-        rawStatusGroup.contentDescription = description
+        rawBadge.contentDescription = "Capture format ${captureBadgeLabel()}. $zslLabel. ${rawZslStatus.detail}"
     }
 
     internal fun applyCaptureExposureMode(mode: CaptureExposureMode) {

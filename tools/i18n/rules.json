@@ -8,6 +8,7 @@
   "QuickControlTileView.kt",
   "ProgramPanel.kt",
   "TopInfoStack.kt",
+  "TopInfoView.kt",
   "CaptureStatusPill.kt",
   "StatusText.kt",
   "NightModeUi.kt",

@@ -101,6 +101,7 @@ internal fun MainActivity.cycleAeMeteringMode() {
 }
 
 internal fun MainActivity.closeFloatingPanels() {
+    closePhotoStrip()
     hideManualControl()
     hideQuickControls()
 }

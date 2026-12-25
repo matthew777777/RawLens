@@ -10,7 +10,8 @@ import android.widget.TextView
 
 /**
  * The viewfinder's top stack holds the status pill on the user's top edge of the viewfinder
- * and turns with the phone. The capture info itself ([TopInfoView]: format, size, special mode)
+ * and turns with the phone. The capture info itself ([TopInfoView]: format and merge, each a button
+ * that opens its choices at the top of this stack)
  * sits in the top bar in every orientation; the info pill ("LK-R • JPEG • 50 MP • 4:3") only
  * shows when the bar has no room for it.
  *
@@ -31,8 +32,14 @@ internal fun MainActivity.bindTopInfoStack() {
     listOf(R.id.rawBadge, R.id.featureTags, R.id.sensorInfo, R.id.dngInfo).forEach {
         findViewById<TextView>(it)?.addTextChangedListener(watcher)
     }
-    // Tapping the pill does what tapping the old badge did: switch capture format.
-    pill.setOnClickListener { findViewById<View>(R.id.rawStatusGroup)?.performClick() }
+    val info = findViewById<TopInfoView>(R.id.topInfo)
+    info.onSlot = ::togglePhotoStrip
+    info.onSlotHeld = { slot -> (slot == TopInfoSlot.FORMAT).also { if (it) toggleDevelopedFormat(info) } }
+    findViewById<HudOptionStrip>(R.id.photoStrip).onClosed = {
+        photoStripSlot = null
+        info.markOpen(null)
+    }
+    pill.setOnClickListener { togglePhotoStrip(TopInfoSlot.FORMAT) }
     pill.setOnLongClickListener { toggleDevelopedFormat(it); true }
     val relayout = View.OnLayoutChangeListener { _, l, t, r, b, ol, ot, or_, ob ->
         if (l != ol || t != ot || r != or_ || b != ob) stack.post { placeTopInfoStack() }
@@ -48,6 +55,48 @@ internal fun MainActivity.bindTopInfoStack() {
     refreshInfoPill()
 }
 
+/** Opens the choices of a photo cell, or closes them on a second tap. */
+private fun MainActivity.togglePhotoStrip(slot: TopInfoSlot) {
+    val again = photoStripSlot == slot
+    closePhotoStrip()
+    if (again || isVideoMode) return
+    val options = if (slot == TopInfoSlot.FORMAT) photoFormatOptions() else photoMergeOptions()
+    if (options.isEmpty()) return
+    closeFloatingPanels()
+    photoStripSlot = slot
+    findViewById<TopInfoView>(R.id.topInfo).markOpen(slot)
+    findViewById<HudOptionStrip>(R.id.photoStrip).open(options)
+}
+
+internal fun MainActivity.closePhotoStrip() = findViewById<HudOptionStrip>(R.id.photoStrip).close()
+
+private fun MainActivity.photoFormatOptions(): List<HudOption> {
+    val choices = DevelopedFormat.entries.flatMap { developed ->
+        listOf(CaptureFormat.JPEG to developed, CaptureFormat.JPEG_DNG to developed)
+    }.map { (format, developed) ->
+        HudOption(developed.badgeLabel(format.includesDng).replace(" + ", "+"),
+            captureFormat == format && developedFormat == developed) { selectPhotoFormat(format, developed) }
+    }
+    return choices + HudOption("DNG", captureFormat == CaptureFormat.DNG_ONLY) {
+        selectPhotoFormat(CaptureFormat.DNG_ONLY, developedFormat)
+    }
+}
+
+private fun MainActivity.photoMergeOptions(): List<HudOption> {
+    val hdrPlus = hdrPlusSettings.enabled
+    val sharp = mfsrSettings.enabled
+    // Same rule as the quick tiles: the dual RAW test takes the shutter, a merge can only be turned off.
+    if (dualRawEnabled && !hdrPlus && !sharp) {
+        setStatus("MERGES UNAVAILABLE")
+        return emptyList()
+    }
+    return listOf(HudOption("Off", !hdrPlus && !sharp) { turnMergesOff() }) +
+        if (dualRawEnabled) emptyList() else listOf(
+            HudOption("HDR+", hdrPlus) { toggleHdrPlus() },
+            HudOption(MfsrSettings.SHORT_NAME, mfsrSettings.isOn(MfsrEngine.MFSR)) { toggleSharpMerge(MfsrEngine.MFSR) },
+            HudOption(MfsrSettings.LKR_SHORT_NAME, mfsrSettings.isOn(MfsrEngine.LKR)) { toggleSharpMerge(MfsrEngine.LKR) })
+}
+
 internal fun MainActivity.refreshInfoPill() {
     val pill = findViewById<TextView>(R.id.infoPill) ?: return
     fun text(id: Int) = findViewById<TextView>(id)?.text?.toString().orEmpty()
@@ -61,9 +110,9 @@ internal fun MainActivity.refreshInfoPill() {
     val shown = parts.joinToString(" • ")
     if (pill.text.toString() != shown) pill.text = shown
     findViewById<TopInfoView>(R.id.topInfo)?.show(
-        TopInfoCells.of(text(R.id.rawBadge), text(R.id.sensorInfo), text(R.id.featureTags)), shown)
+        TopInfoCells.of(text(R.id.rawBadge), text(R.id.featureTags)))
     placeTopInfoStack()
-    pill.contentDescription = "$shown. Tap to change capture format, hold to switch JPEG and JXL"
+    pill.contentDescription = "$shown. Tap to choose the capture format, hold to switch JPEG and JXL"
 }
 
 /**
@@ -89,6 +138,7 @@ internal fun MainActivity.placeTopInfoStack() {
     val pill = findViewById<TextView>(R.id.infoPill)
     // Video: the HUD already carries the same info and turns with the phone, so the cells and
     // the pill stay away (user 2026-12-09); status messages sit below the HUD's top bar.
+    if (isVideoMode) closePhotoStrip()
     val inBar = placeTopInfo(degrees, !isVideoMode)
     val laidOut = findViewById<View>(R.id.topBar).width > 0
     val pillVisibility = if (laidOut && !inBar && !isVideoMode && !pill?.text.isNullOrEmpty()) View.VISIBLE else View.GONE
