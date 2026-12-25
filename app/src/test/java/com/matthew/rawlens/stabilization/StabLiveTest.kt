@@ -159,6 +159,17 @@ class StabLiveTest {
         }
     }
 
+    /** The crop pays for 307 px each way; limits that fit all axes at their worst together stopped at 118. */
+    @Test fun `a wide sway may use the whole crop`() {
+        val amp = 180 / f
+        val w = 2 * PI * 0.5
+        val o = run(360, 30) { t -> doubleArrayOf(0.0, if (t < 0) 0.0 else amp * w * kotlin.math.cos(w * t), 0.0) }
+        assertInside(o)
+        val path = yawPath(o) { t -> amp * sin(w * t) }.drop(180).dropLast(30)
+        val left = (path.max() - path.min()) / 2
+        assertTrue("$left of 180 px left", left < 0.4 * 180)
+    }
+
     @Test fun `a pan that stops does not swing past its end`() {
         for (look in listOf(30, 22, 15)) {
             val w = 1200 / f // 1200 px in one second

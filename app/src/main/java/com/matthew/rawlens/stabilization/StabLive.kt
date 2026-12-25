@@ -22,7 +22,7 @@ import kotlin.math.sqrt
  *
  * Path planning. Receding horizon: over the window minimise
  *   Σ w1·|D1 s|² + w2·|D2 s|² + w3·|D3 s|² + λ(s − p)·|s − p|²,  s − p inside
- * the crop's box, with the last three emitted frames fixed as the past. Only
+ * the room the crop has left ([Room]), with the last three emitted frames fixed as the past. Only
  * the first frame is used, then the window moves on. λ is almost nothing while
  * the correction is small against the box and grows as the crop runs out: the
  * view holds still as long as it can and follows only a camera that really
@@ -30,6 +30,12 @@ import kotlin.math.sqrt
  * and swung 5 % past the end of every pan; with the shake gone, that slow
  * swing was the first thing seen. Quadratic per pass, so a few reweighted
  * solves replace the thousands of steps of the L1 [StabPathSolver].
+ *
+ * The room is shared, not split: near the border of a wide lens a yaw also
+ * eats height, and so do roll and zoom. Fixed limits that always fit together
+ * left 59 of 154 px sideways and 40 of 86 px up/down at 1080p. So each axis is
+ * solved with what the others really use at every frame of the window (one
+ * round per frame, starting from the previous plan).
  *
  * Output per frame is a mesh of source positions ([MESH] px cells) with
  * rolling shutter and lens distortion, for `vf_stablive.comp`. Every mesh is
@@ -52,7 +58,6 @@ internal class StabLive(private val c: Config) {
         /** Gyro timestamp shift ([StabPlanner.Calibration.gyroOffsetNs]). */
         val gyroOffsetNs: Long = 0L,
         val borderPx: Double = 2.0,
-        val rollShare: Double = 0.4,
         /** Follow the camera more in frames smeared by their own exposure (0 = off). */
         val blurRefPx: Double = 0.01 * encodeW,
     )
@@ -63,7 +68,9 @@ internal class StabLive(private val c: Config) {
     private class Frame(val seq: Long, val ts: Long, val exp: Long, val skew: Long) {
         /** Picture motion beyond the gyro since the previous frame: body rotation + log scale. */
         var extra: DoubleArray? = null
-        var box: DoubleArray? = null
+        var room: Room? = null
+        /** Latest planned correction (pitch, yaw, roll, log zoom). */
+        val plan = DoubleArray(AXES)
         var blur = 0.0
         val centre: Long get() = ts + exp / 2 + skew / 2
     }
@@ -182,7 +189,12 @@ internal class StabLive(private val c: Config) {
     /** The next frame's warp once enough future is known ([flush] = the take ended: use what is there). */
     @Synchronized fun next(flush: Boolean = false): Out? {
         val n = min(frames.size, c.lookahead + 1)
-        if (n == 0 || (!flush && frames.size <= c.lookahead)) return null
+        if (n == 0 || (!flush && frames.size <= c.lookahead)) {
+            // Measure frames as they come: left to the first plan, a whole
+            // window at once took 30-65 ms on the camera thread.
+            for (f in frames) if (f.room == null) measureRoom(f)
+            return null
+        }
         // Offset changes glide: 0.1 ms per frame moves the picture by well under a pixel.
         offsetNs += (offsetTarget - offsetNs).coerceIn(-OFFSET_STEP_NS, OFFSET_STEP_NS)
 
@@ -204,7 +216,7 @@ internal class StabLive(private val c: Config) {
             }
             cam[j] = cur
             for (a in 0 until AXES) p[a][j] = acc[a]
-            if (f.box == null) measureBox(f)
+            if (f.room == null) measureRoom(f)
             prev = f
         }
 
@@ -230,19 +242,27 @@ internal class StabLive(private val c: Config) {
             if (c.blurRefPx <= 0) 1.0 else 1.0 + (frames[j].blur / c.blurRefPx).let { it * it }
         }
         val d = DoubleArray(AXES)
-        for (a in 0 until AXES) {
-            val box = DoubleArray(n) { j -> if (a < 3) frames[j].box!![a] else c.zoomRange }
-            d[a] = solveFirst(p[a], box, s0[a], lam, c.lookahead) - p[a][0]
+        val lo = DoubleArray(n)
+        val hi = DoubleArray(n)
+        for (a in ORDER) {
+            for (j in 0 until n) {
+                val f = frames[j]
+                lo[j] = f.room!!.limit(f.plan, a, 0)
+                hi[j] = f.room!!.limit(f.plan, a, 1)
+            }
+            val s = solve(p[a], lo, hi, s0[a], lam, c.lookahead)
+            for (j in 0 until n) frames[j].plan[a] = s[j] - p[a][j]
+            d[a] = frames[0].plan[a]
         }
 
         val f = frames.first()
         fillRel(f)
         var alpha = 1.0
         if (!fits(d, 1.0)) {
-            var lo = 0.0
-            var hi = 1.0
-            repeat(10) { val m = 0.5 * (lo + hi); if (fits(d, m)) lo = m else hi = m }
-            alpha = lo
+            var ok = 0.0
+            var no = 1.0
+            repeat(10) { val m = 0.5 * (ok + no); if (fits(d, m)) ok = m else no = m }
+            alpha = ok
             fits(d, alpha)
         }
         val focal = fo * exp(alpha * d[3])
@@ -291,15 +311,15 @@ internal class StabLive(private val c: Config) {
         }
     }
 
+    /** Half the crop per axis (rad, log zoom), where [measureRoom] takes its slopes. */
+    private val reach = doubleArrayOf(
+        0.5 * c.cropMargin * c.encodeH / fye, 0.6 * c.cropMargin * c.encodeW / fxe, 0.02, c.zoomRange)
+    /** Most a correction may ever be, whatever room there is: a tilted horizon and a breathing zoom show. */
+    private val cap = doubleArrayOf(0.3, 0.3, ROLL_MAX, c.zoomRange)
+
     /** Border test of correction [d]·[k] on the frame last given to [fillRel]; leaves [bands] set for it. */
     private fun fits(d: DoubleArray, k: Double, focal: Double = fo * exp(k * d[3])): Boolean {
-        val v = StabPlanner.Quat.toMat(StabPlanner.Quat.exp(doubleArrayOf(k * d[0], k * d[1], k * d[2])))
-        for (b in bands.indices) {
-            val r = rel[b]
-            val o = bands[b]
-            for (i in 0 until 3) for (j in 0 until 3)
-                o[i * 3 + j] = r[i * 3] * v[j] + r[i * 3 + 1] * v[3 + j] + r[i * 3 + 2] * v[6 + j]
-        }
+        setBands(d, k)
         val w = c.encodeW.toDouble()
         val h = c.encodeH.toDouble()
         for (side in 0 until 4) for (i in 0 until BORDER) {
@@ -312,50 +332,79 @@ internal class StabLive(private val c: Config) {
         return true
     }
 
+    private fun setBands(d: DoubleArray, k: Double) {
+        val v = StabPlanner.Quat.toMat(StabPlanner.Quat.exp(doubleArrayOf(k * d[0], k * d[1], k * d[2])))
+        for (b in bands.indices) {
+            val r = rel[b]
+            val o = bands[b]
+            for (i in 0 until 3) for (j in 0 until 3)
+                o[i * 3 + j] = r[i * 3] * v[j] + r[i * 3 + 1] * v[3 + j] + r[i * 3 + 2] * v[6 + j]
+        }
+    }
+
     private fun project(x: Double, y: Double, focal: Double): Boolean = StabPlanner.projectBands(
         bands, c.lens, focal, c.encodeW.toDouble(), c.encodeH.toDouble(),
         c.cropLeft, c.cropTop, sx, sy, c.sensorH, x, y, pt,
     )
 
-    /** Correction room of a frame per axis (largest box whose corners all stay inside), and its motion smear. */
-    private fun measureBox(f: Frame) {
-        fillRel(f)
-        val focal = fo * exp(-c.zoomRange)
-        val lim = DoubleArray(3)
-        val d = DoubleArray(4)
-        for (a in 0 until 3) {
-            var best = Double.MAX_VALUE
-            for (sign in intArrayOf(1, -1)) {
-                var lo = 0.0
-                var hi = 0.3
-                repeat(9) {
-                    val m = 0.5 * (lo + hi)
-                    d.fill(0.0); d[a] = sign * m
-                    if (fits(d, 1.0, focal)) lo = m else hi = m
+    /**
+     * What is left between the source border and the output border of one
+     * frame. Per border point: [slack] px at zero correction and [cost] px
+     * used per unit of each axis and sign, so a correction d fits while
+     * Σ cost·|d| ≤ slack at every point.
+     */
+    private class Room(private val slack: DoubleArray, private val cost: DoubleArray, private val cap: DoubleArray, private val keep: Double) {
+        /**
+         * How far [axis] may go to the [side] (0 = negative, 1 = positive) with
+         * the other axes where [d] has them. Yaw always leaves pitch [keep]
+         * both ways: a pan fills the width for seconds and would let every
+         * step through meanwhile.
+         */
+        fun limit(d: DoubleArray, axis: Int, side: Int): Double {
+            var best = cap[axis]
+            for (k in slack.indices) {
+                val own = cost[k * 2 * AXES + 2 * axis + side]
+                if (own <= 0) continue
+                var left = slack[k]
+                for (a in 0 until AXES) if (a != axis) {
+                    val at = k * 2 * AXES + 2 * a
+                    var use = cost[at + (if (d[a] > 0) 1 else 0)] * abs(d[a])
+                    if (axis == 1 && a == 0) use = max(use, keep * max(cost[at], cost[at + 1]))
+                    left -= use
                 }
-                best = min(best, lo)
+                best = min(best, left / own)
             }
-            lim[a] = best
+            return max(best, 1e-6)
         }
-        lim[2] *= c.rollShare
-        // All axes at their limit together must still fit. The short side runs
-        // out first, so yaw then gets the room only it can use.
-        fun corners(m: Double, yaw: Double): Boolean {
-            for (k in 0 until 8) {
-                for (a in 0 until 3) d[a] = lim[a] * (if (a == 1) yaw else m) * (if ((k shr a) and 1 == 0) 1 else -1)
-                if (!fits(d, 1.0, focal)) return false
+    }
+
+    /** Correction [Room] of a frame, and its motion smear. */
+    private fun measureRoom(f: Frame) {
+        fillRel(f)
+        val w = c.encodeW.toDouble()
+        val h = c.encodeH.toDouble()
+        val slack = DoubleArray(4 * (BORDER + 1))
+        val cost = DoubleArray(slack.size * 2 * AXES)
+        val d = DoubleArray(AXES)
+        // Secants over the usual reach of each axis: right where it matters, at the limit.
+        fun margins(out: (Int, Double) -> Unit) {
+            setBands(d, 1.0)
+            val focal = fo * exp(d[3])
+            for (side in 0 until 4) for (i in 0..BORDER) {
+                val t = i.toDouble() / BORDER
+                val ok = project(if (side == 1) w else if (side == 3) 0.0 else t * w, if (side == 0) 0.0 else if (side == 2) h else t * h, focal)
+                out(side * (BORDER + 1) + i, if (!ok) 0.0 else when (side) {
+                    0 -> pt[1]; 1 -> w - pt[0]; 2 -> h - pt[1]; else -> pt[0]
+                } - c.borderPx)
             }
-            return true
         }
-        fun largest(from: Double, ok: (Double) -> Boolean): Double {
-            var lo = from
-            var hi = 1.0
-            repeat(7) { val m = 0.5 * (lo + hi); if (ok(m)) lo = m else hi = m }
-            return lo
+        margins { k, m -> slack[k] = max(0.0, m) }
+        for (a in 0 until AXES) for (side in 0..1) {
+            d.fill(0.0)
+            d[a] = if (side == 1) reach[a] else -reach[a]
+            margins { k, m -> cost[k * 2 * AXES + 2 * a + side] = (slack[k] - m) / reach[a] }
         }
-        val all = largest(0.0) { corners(it, it) }
-        val yaw = largest(all) { corners(all, it) }
-        f.box = DoubleArray(3) { max(lim[it] * (if (it == 1) yaw else all), 1e-6) }
+        f.room = Room(slack, cost, cap, PITCH_KEEP * c.cropMargin * c.encodeH / fye)
         if (f.exp > 0) {
             val t = f.ts + f.skew / 2
             val r = StabPlanner.Quat.log(StabPlanner.Quat.mul(StabPlanner.Quat.conj(orient(f, t)), orient(f, t + f.exp)))
@@ -415,6 +464,11 @@ internal class StabLive(private val c: Config) {
         /** Crop per side that pays for the correction. */
         const val CROP_MARGIN = 0.08
         private const val AXES = 4
+        /** Planning order: the small axes first, yaw takes what is left. */
+        private val ORDER = intArrayOf(3, 2, 0, 1)
+        private const val ROLL_MAX = 0.03
+        /** Share of the crop's height yaw may not take from pitch. */
+        private const val PITCH_KEEP = 0.4
         private const val BORDER = 6
         private const val MAX_SHIFT = 0.02
         private const val SYNC_FRAMES = 300.0
@@ -423,30 +477,31 @@ internal class StabLive(private val c: Config) {
         private const val OFFSET_STEP_NS = 100_000L
         private const val TRIM_NS = 1_000_000_000L
         private const val REF_LOOKAHEAD = 30.0
-        private val W = doubleArrayOf(500.0, 3e3, 1e3)
+        private val W = doubleArrayOf(1e3, 3e3, 1e3)
         /** Pull to the camera with the correction at zero and at the crop limit. */
         private const val PULL_MIN = 0.03
-        private const val PULL_MAX = 3.0
+        private const val PULL_MAX = 10.0
         private const val REWEIGHTS = 3
         /** ADMM step weight, near the stiffness of the path terms: ~8x fewer steps than 1. */
         private const val RHO = 30.0
         private val D = arrayOf(doubleArrayOf(-1.0, 1.0), doubleArrayOf(1.0, -2.0, 1.0), doubleArrayOf(-1.0, 3.0, -3.0, 1.0))
 
         /**
-         * First sample of the smoothed path over [p] (window), corrections
-         * inside ±[box], continuing from the three values in [s0]. [ease] =
+         * Smoothed path over [p] (window), corrections between -[lo] and
+         * +[hi], continuing from the three values in [s0]. [ease] =
          * extra pull to the camera per frame (1 = none). The weights are set
          * for a 30-frame look-ahead; a shorter one shortens the filter with it
          * (w_k ∝ L^k), else it plans further than it can see and overshoots.
          */
-        internal fun solveFirst(p: DoubleArray, box: DoubleArray, s0: DoubleArray, ease: DoubleArray, lookahead: Int): Double {
+        internal fun solve(p: DoubleArray, lo: DoubleArray, hi: DoubleArray, s0: DoubleArray, ease: DoubleArray, lookahead: Int): DoubleArray {
             val n = p.size
-            val scale = box.sorted()[n / 2].coerceAtLeast(1e-9)
+            val scale = (DoubleArray(n) { 0.5 * (lo[it] + hi[it]) }.also { it.sort() })[n / 2].coerceAtLeast(1e-9)
             val r = lookahead.coerceIn(2, 60) / REF_LOOKAHEAD
             val base = Array(n) { DoubleArray(n) }
             val lin = DoubleArray(n)
             val q = DoubleArray(n) { (p[it] - p[0]) / scale }
-            val lim = DoubleArray(n) { box[it].coerceAtLeast(1e-9) / scale }
+            val bot = DoubleArray(n) { q[it] - lo[it] / scale }
+            val top = DoubleArray(n) { q[it] + hi[it] / scale }
             val old = DoubleArray(3) { (s0[it] - p[0]) / scale }
             for (o in 0 until 3) {
                 val w = W[o] * r.pow(o + 1)
@@ -471,34 +526,35 @@ internal class StabLive(private val c: Config) {
             repeat(REWEIGHTS) {
                 over = false
                 for (j in 0 until n) {
-                    val use = min(1.0, abs(x[j] - q[j]) / lim[j])
+                    val e = x[j] - q[j]
+                    val use = min(1.0, if (e > 0) e / (top[j] - q[j]) else e / (bot[j] - q[j]))
                     lam[j] = ease[j] * (PULL_MIN + (PULL_MAX - PULL_MIN) * use * use * use * use)
                     g[j] = lin[j] + lam[j] * q[j]
                 }
                 factor(base, lam, 0.0, h)
-                solve(h, g, x)
-                for (j in 0 until n) if (abs(x[j] - q[j]) > lim[j]) over = true
+                backSolve(h, g, x)
+                for (j in 0 until n) if (x[j] > top[j] || x[j] < bot[j]) over = true
             }
-            if (!over) return x[0] * scale + p[0]
+            if (!over) return DoubleArray(n) { x[it] * scale + p[0] }
             // The crop limit binds: ADMM from the free solution.
             factor(base, lam, RHO, h)
-            val u = DoubleArray(n) { x[it].coerceIn(q[it] - lim[it], q[it] + lim[it]) }
+            val u = DoubleArray(n) { x[it].coerceIn(bot[it], top[it]) }
             val v = DoubleArray(n)
             val y = DoubleArray(n)
             for (it in 0 until 300) {
                 for (j in 0 until n) y[j] = g[j] + RHO * (u[j] - v[j])
-                solve(h, y, x)
+                backSolve(h, y, x)
                 var err = 0.0
                 for (j in 0 until n) {
                     val m = 1.6 * x[j] - 0.6 * u[j] + v[j]
-                    val z = m.coerceIn(q[j] - lim[j], q[j] + lim[j])
+                    val z = m.coerceIn(bot[j], top[j])
                     v[j] = m - z
                     err = max(err, max(abs(z - u[j]), abs(x[j] - z)))
                     u[j] = z
                 }
                 if (err < 1e-4) break
             }
-            return u[0] * scale + p[0]
+            return DoubleArray(n) { u[it] * scale + p[0] }
         }
 
         /** Cholesky of [a] + diag([d] + [add]) into the lower half of [h] (dense: n ≤ 61). */
@@ -511,7 +567,7 @@ internal class StabLive(private val c: Config) {
             }
         }
 
-        private fun solve(h: Array<DoubleArray>, b: DoubleArray, x: DoubleArray) {
+        private fun backSolve(h: Array<DoubleArray>, b: DoubleArray, x: DoubleArray) {
             val n = b.size
             for (j in 0 until n) {
                 var y = b[j]
