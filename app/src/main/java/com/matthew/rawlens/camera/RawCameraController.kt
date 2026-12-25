@@ -7859,12 +7859,32 @@ class RawCameraController(
             analogIsoMax = LapisRootSession.analogIsoMax(c) ?: 0,
             quality = exposureConditions(profile, flicker)
         ) ?: return
+        logProgramSplit(limits, flicker)
         if (step == ProgramAeLoop.Step.START) {
             programRampTick()
             Log.i(LOG_TAG, "PROGRAM start ISO ${program.iso} EXP ${program.shutterNanos?.let(::formatExposure)}")
         } else if (programRampCallback == null) {
             scheduleProgramRampTick()
         }
+    }
+
+    private var programSplitLogMs = 0L
+
+    /** Why the shutter is what it is, every 2 s: for "ISO too high" / "blurred" reports. */
+    private fun logProgramSplit(limits: ExposureBalanceLimits, flickerPeriodNanos: Long) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - programSplitLogMs < PROGRAM_SPLIT_LOG_MS) return
+        programSplitLogMs = now
+        val motion = nightMotion.predictedRadPerSec(SystemClock.elapsedRealtimeNanos())
+        Log.i(LOG_TAG, String.format(java.util.Locale.US,
+            "PROGRAM split target ISO %d %.1fms cap=%s motion=%s (flow %.3f gyro %.3f rad/s) " +
+                "shakeLimit=%.1fms lensLimit=%.1fms lamp=%.1fms ois=%b smart=%b",
+            program.targetIso ?: 0, (program.targetShutterNanos ?: 0L) / 1e6,
+            program.shutterCapNanos?.let { "%.1fms".format(java.util.Locale.US, it / 1e6) } ?: "none",
+            motion?.let { "%.3f".format(java.util.Locale.US, it) } ?: "none",
+            nightMotion.lastFlowRad, nightMotion.lastGyroRad,
+            limits.shutterMaxNanos / 1e6, limits.darkShutterNanos / 1e6, flickerPeriodNanos / 1e6,
+            stabiliserRuns(), smartExposureActive()))
     }
 
     /** Camera2 scene flicker (50/60 Hz) period for the AGC, 0 when none or unknown. */
@@ -8668,8 +8688,13 @@ class RawCameraController(
             nightMotionLastNanos else now - NightMotionMeter.INTERVAL_NANOS
         nightMotionLastNanos = now
         val gyro = motionTracker.meanMotion(from, now) ?: motionTracker.currentMotion()
-        nightMotion.record(now, flowRad, gyro, lensHasOis())
+        // Only a stabiliser that runs takes shake away; a lens that merely has one does not.
+        nightMotion.record(now, flowRad, gyro, stabiliserRuns())
     }
+
+    /** "Auto" sends nothing and some phones then leave OIS off (Redmi log 2026-12-25): believe the results there. */
+    private fun stabiliserRuns(): Boolean = isOisEnabled() && (oisActiveInResults ||
+        oisMode.sendMode(nightTripodDetected()) == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)
 
     /** Focal length in pixels of a frame [imageWidth] wide (sensor active width). */
     private fun nightFocalPx(imageWidth: Int): Double {
@@ -14134,6 +14159,7 @@ class RawCameraController(
         /** While the exposure moves or a change awaits its second reading (whole 50 and 60 Hz lamp periods). */
         private const val PROGRAM_MOVING_INTERVAL_MS = 100L
         private const val PROGRAM_NOISE_INTERVAL_MS = 1_000L
+        private const val PROGRAM_SPLIT_LOG_MS = 2_000L
         /** Relaxed metering once ETTR has converged; any correction snaps back. */
         private const val ETTR_CONVERGED_INTERVAL_MS = 1000L
         private const val MIN_WB_KELVIN = 2000

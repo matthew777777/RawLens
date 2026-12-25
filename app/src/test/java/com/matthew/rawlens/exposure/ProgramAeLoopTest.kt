@@ -201,6 +201,19 @@ class ProgramAeLoopTest {
         }
     }
 
+    @Test fun aMeasuredStillSceneKeepsTheLongShutterInAShakyHand() {
+        val shaking = limits.copy(shutterMaxNanos = 14_000_000L, shutterStartNanos = 7_000_000L, darkShutterNanos = 66_666_666L)
+        fun run(l: ExposureBalanceLimits, speed: Double?) = ProgramAeLoop().also {
+            it.onSample(sample(0.01f), profile, l, 400, 10_000_000L, 10_000_000L, quality = quality(speed))
+            it.tick(1)
+        }
+        val loop = run(shaking, 0.0)
+        assertEquals(60_000_000L, loop.shutterNanos)
+        assertTrue(!loop.shutterShortened)
+        assertTrue(run(shaking, 0.6).shutterNanos!! <= 10_000_000L)
+        assertTrue(run(shaking, null).shutterNanos!! <= 14_000_000L)
+    }
+
     @Test fun aLampReadingThatDropsOutDoesNotMoveTheShutter() {
         val loop = startedStill()
         val shutter = loop.shutterNanos!!
