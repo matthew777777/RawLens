@@ -429,6 +429,15 @@ class DeviceLensProfilesTest {
         assertNull(DeviceLensProfiles.recipe("3", "3", model, null))
     }
 
+    /** Probe run 20261225_175417. */
+    @Test fun sharpTakesItsFullSizePhotoAndroidsOwnWay() {
+        val lenses = DeviceLensProfiles.matching("SH-51D", "SH-51D").single().lenses
+        assertEquals(mapOf("1x" to "0", "H1x" to "0"), lenses.associate { it.name to it.cameraId })
+        val recipe = LensRecipe(photo = lenses.single { it.name == "H1x" }.photo)
+        assertTrue(recipe.photo!!.let { it.maxResolution && it.separateSession && it.preview != null && it.stillEntries.isEmpty() })
+        assertEquals(mapOf("x" to recipe), LensRecipe.parse(LensRecipe.toJson(mapOf("x" to recipe)), strict = true))
+    }
+
     /** Probe runs 20261224_082937 and _085608: normal lenses by camera, zoom by vivo's sensor-mode key. */
     @Test fun vivoX100UltraHasTheLensesTheProbeFound() {
         for (model in listOf("V2366HA", "V2366GA")) {

@@ -524,6 +524,20 @@ internal object DeviceLensProfiles {
                 Lens("SELF", "1", rawSize = "4080x3072"),
             ),
         ),
+        // RawLens Probe 1.76 on an SH-51D (Android 16), 2026-12-25: a full 7936x5952 Bayer frame in sensor mode 0 by Android's own way,
+        // only after a running preview. Front without RAW, no other mode answers.
+        Profile(
+            id = "sharp_aquos_r8_pro",
+            name = "Sharp AQUOS R8 pro",
+            description = "Main camera, and H1x = 47 MP single photos. No root needed. Still being tested.",
+            models = setOf("SH-51D"),
+            lenses = listOf(
+                Lens("1x", "0", rawSize = "3968x2976"),
+                Lens("H1x", "0", rawSize = "3968x2976", photo = Photo(7936, 5952, separateSession = true, buffers = 2, vivoStill = false,
+                    binnedGuard = true, cpuUsage = true, settleMs = 1200L, maxResolution = true,
+                    preview = PrivateStream(640, 480, 0L, android.graphics.ImageFormat.YUV_420_888))),
+            ),
+        ),
         // RawLens Probe 1.26, 2026-12-24. The front camera has no RAW. 50 and 200 MP gave no picture.
         Profile(
             id = "vivo_x200_pro",

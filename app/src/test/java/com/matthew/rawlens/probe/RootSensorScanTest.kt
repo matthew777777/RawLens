@@ -118,10 +118,20 @@ class RootSensorScanTest {
             sensorModes = modes).let { d -> SensorModeProbe.plan(RootSensorScan.candidates(RootSensorScan.Inputs(emptyList(), emptyMap(),
                 CameraDumpParser.Dump(listOf(d), 0, emptyList(), emptySet()), setOf("0"), emptyList(), emptyList(), emptyList(), "", emptyList())), setOf("0")) }
         val asked = plan(setOf(big)).filter { it.route.maxRes }
-        // Android's own way, and the same with the session type that picks mode 0.
-        assertEquals(listOf(big, big), asked.map { it.size })
+        // Android's own way beside a preview and alone, and the same with the session type that picks mode 0.
+        assertEquals(listOf(big, big, big), asked.map { it.size })
         assertEquals(setOf(0, 0x10000), asked.map { it.route.operatingMode }.toSet())
         assertEquals("0", SensorModeProbe.Reach("2/0", null, null).idFor(asked.first()))
+        // The third run (2026-12-25) sent the photo before the exposure had settled: a preview comes first now.
+        assertTrue(asked.first().route.beside)
+        assertTrue(asked.any { !it.route.beside && !it.route.video })
+        assertTrue(asked.filter { it.route.video }.none { SensorModeProbe.usable(it) })
+        // Fourth run: one full frame. It is a photo and becomes a lens; only the photo itself carries the pixel mode.
+        val works = SensorModeProbe.Outcome(asked.first(), SensorModeProbe.Verdict.WORKS, "", frames = 1)
+        assertTrue(SensorModeProbe.isPhoto(works.attempt) && SensorModeProbe.usable(works))
+        val photo = SensorModeProbe.recipeOf(works)!!.photo!!
+        assertTrue(photo.maxResolution && photo.separateSession && photo.cpuUsage && !photo.vendorUsage && photo.preview != null)
+        assertTrue(photo.stillEntries.none { it.name == "android.sensor.pixelMode" })
         assertTrue(plan(emptySet()).none { it.route.maxRes })
     }
 
