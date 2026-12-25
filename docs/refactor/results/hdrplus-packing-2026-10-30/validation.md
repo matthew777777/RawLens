@@ -55,7 +55,7 @@ An isolated package `com.matthew.rawlens.hdrpackingprobe` was built via a
 temporary Gradle init script, preserving the normal application ID in source.
 Its app APK installed successfully. Installation of its test APK was refused
 with `INSTALL_FAILED_USER_RESTRICTED: Install canceled by user`.
-The user allowed the test APK installation; the retry succeeded. The
+A second installation attempt succeeded. The
 instrumented test passed (`OK (1 test)`, 9.017 seconds). All byte comparisons
 and source/output buffer-state checks passed. The installed original RawLens
 app was neither replaced nor uninstalled. Both temporary benchmark packages

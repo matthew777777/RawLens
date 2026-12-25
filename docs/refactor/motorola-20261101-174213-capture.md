@@ -40,4 +40,4 @@ saved settings, plus vendor-key/FPS tests and APK compilation. Need Motorola
 hardware confirmation: cold start, live 60 FPS, single DNG, then pause/resume.
 If still capture fails with [60,60] explicitly logged, the next investigation is
 TEMPLATE_STILL_CAPTURE / capture-intent compatibility or a stream-preserving
-capture path; do not claim this patch confirms DCG or fixes every HAL constraint.
+capture path; this patch does not prove DCG or fix every HAL constraint.

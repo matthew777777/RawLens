@@ -58,7 +58,7 @@ Parked from the rev-1 session (M2 material, untouched since):
 - Source licence: **Apache-2.0** (`tools/merge/mfsrv2/NOTICE`).
 - M0 approved; M1 started.
 
-## Open questions for the owner (as asked)
+## Open questions for the maintainer (as asked)
 
 1. **Training-data licence:** may weights that ship be trained on Zurich / DIV2K (NC) data, or on MFIR-teacher
    (CC BY-NC-SA) labels? Default until you decide: Open Images CC BY + own bursts only.

@@ -2,16 +2,16 @@
 
 Research date: 2026-11-13. Local HEAD: `99ce5172ec06f3dd26a7487c59b59fed7ebc4965`.
 
-**Correction from direct frame inspection during implementation:** the handoff's
+**Correction from direct frame inspection during implementation:** the earlier note's
 `080720` x1420–1720 / y540–840 region shows a bicycle behind balcony railings,
-not a person. The eight source-frame crops confirm this. The handoff's
+not a person. The eight source-frame crops confirm this. The earlier note's
 railing/person test and blue-strength/solidity metric
 must not be used as motion rejection evidence. A decrease
 in blue there may be removal of static false color. Re-evaluate the previously
 rejected approaches on verified moving subjects. Evidence:
 `/tmp/lkr-rejection-validation-20261113/080720-individual-frames.png`.
 
-This is a focused literature and source-code review, not an exhaustive claim to have read every burst-SR paper. No reconstruction experiments or phone tests were run for this review. Results quoted from the handoff are earlier measurements, not new verification. Alignment remains fixed in the proposed first experiments because the handoff identified rejection as the detail-loss mechanism.
+This is a focused literature and source-code review, not an exhaustive claim to have read every burst-SR paper. No reconstruction experiments or phone tests were run for this review. Results quoted from the earlier note are earlier measurements, not new verification. Alignment remains fixed in the proposed first experiments because the earlier note identified rejection as the detail-loss mechanism.
 
 Existing uncommitted changes in `lkr_solver.cpp`, `lkr_solver.h`, and `lkr_full_run.cpp` implement the optional fallback-chroma experiment. They were read and left untouched.
 
@@ -28,13 +28,13 @@ A learned confidence module is a well-supported architectural direction in the r
 | Image formation | `shaders/resid.comp`, `lkr_common.glsl::subPos` | Projects RGB estimate z into each RAW frame, selecting the CFA channel, integrating s-by-s subpositions with bilinear taps. Residual is U_k z minus y_k. |
 | Residual normalization | `shaders/weight_e.comp` | e = r² / [a max(y,0) + b + tau² max(same-color gradient energy, range²/16)]. The added tolerance describes local sensitivity, not an explicit aliasing model. |
 | Initial robust weight | `shaders/weight.comp` | Averages normalized squared residual over a 3-by-3 RAW neighborhood, then w = 1/[1+(mean(e)/k²)^p]. Frame zero always has weight one. |
-| Temporal evidence | `weight_th.comp`, `weight_tdet.comp`, `weight_t.comp` | Tests against the fixed reference-only initial image z0; includes common-detail tolerance and a wider dark-region test. The handoff's supposed railing-person failure actually concerns static bicycle/railing detail. |
+| Temporal evidence | `weight_th.comp`, `weight_tdet.comp`, `weight_t.comp` | Tests against the fixed reference-only initial image z0; includes common-detail tolerance and a wider dark-region test. The earlier note's supposed railing-person failure actually concerns static bicycle/railing detail. |
 | Rejection spread | `weight_minh.comp`, `weight_min.comp` | Takes a neighborhood minimum of raw robust and temporal weights. Default solver radius is three LR pixels. Alias-induced low weights can spread to neighboring samples. |
 | Iteration | `lkr_solver.cpp::data_step` | Recomputes weights on the first data step of an outer iteration; later data steps reuse them when spread is enabled. Rejection starts at iteration zero by default. |
 | Daylight curve | `lkr_full.h`, `lkr_full.cpp` | Auto look uses daylight k=2, p=2, rather than the standalone SolveParams defaults k=3, p=1. Record effective parameters in every comparison. |
 | Prior/finishing | `lkr_solver.cpp` | Reduced weighted coverage can increase prior noise scale; Bayer-period cleanup and finishing can further affect apparent detail. Trace final_z, final_x, final_look separately. |
 
-The causal concern is a feedback loop: incomplete HR texture produces residuals; residuals suppress the observations needed to reconstruct it; the reference remains fully weighted. Spatial spreading and coverage-dependent processing can amplify that loss. The handoff supports this explanation, but it does not distinguish all contributions from model mismatch, phase coverage, prior suppression, and reference bias.
+The causal concern is a feedback loop: incomplete HR texture produces residuals; residuals suppress the observations needed to reconstruct it; the reference remains fully weighted. Spatial spreading and coverage-dependent processing can amplify that loss. The earlier note supports this explanation, but it does not distinguish all contributions from model mismatch, phase coverage, prior suppression, and reference bias.
 
 Important comparison correction: `lkr_full.cpp`'s paper-parity block also changes prior gain, initialization, local motion, clipping, mean preservation, grain, notching, shadow processing and scheduling. `--paper 1` is useful as a visual baseline, but cannot by itself isolate rejection. Toggle rejection in an otherwise identical pipeline and freeze recorded geometry.
 
@@ -66,7 +66,7 @@ Source inspected at commit `27c4655ae4752898e0ae6e9737697c4d89c95226`, especiall
 
 The current code forms half-resolution RGB guides using sqrt(max(raw,0)), computes local means/variances before warping statistics, applies noise-LUT correction, uses RGB mean distance and summed variance, penalizes irregular flow, then applies a local minimum. The README explicitly says the current implementation diverges from the IPOL demo. Its September 2026 robustness changes matter when comparing to older experiments.
 
-A controlled current-code guide baseline is worthwhile: the handoff's scalar d/sigma approximation is not automatically an exact reproduction of this RGB/transformed/noise-corrected path. However, this is a bounded baseline, not a reason to repeat unconstrained parameter searches. Color aliases may still fool it; verified moving pedestrians and cars remain mandatory.
+A controlled current-code guide baseline is worthwhile: the earlier note's scalar d/sigma approximation is not automatically an exact reproduction of this RGB/transformed/noise-corrected path. However, this is a bounded baseline, not a reason to repeat unconstrained parameter searches. Color aliases may still fool it; verified moving pedestrians and cars remain mandatory.
 
 ### High Dynamic Range and Super-Resolution from Raw Image Bursts, Lecouat et al., SIGGRAPH 2022
 
@@ -128,7 +128,7 @@ A classifier does not resolve every ambiguity. Mixed layers within one sensor fo
 
 ### 4. Change spatial spreading only after changing evidence
 
-Apply spreading to evidence of changed visibility, rather than to every large reconstruction residual. Compare mask dilation with projection-footprint-aware exclusion and guided spatial propagation. Preserve common decisions across CFA colors to avoid the known magenta/green moving-edge failure. Do not simply reduce spread radius globally: the handoff already records ghosts from that tradeoff.
+Apply spreading to evidence of changed visibility, rather than to every large reconstruction residual. Compare mask dilation with projection-footprint-aware exclusion and guided spatial propagation. Preserve common decisions across CFA colors to avoid the known magenta/green moving-edge failure. Do not simply reduce spread radius globally: the earlier note already records ghosts from that tradeoff.
 
 If phase-dependent errors persist in known static regions at 2x, test forward-model calibration with independent data: pixel integration, PSF, exposure normalization and prediction uncertainty. Add an uncertainty term to the denominator only if measured on independent known-static samples; a free texture-dependent tolerance would repeat the failed tau experiments.
 

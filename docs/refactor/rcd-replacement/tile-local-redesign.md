@@ -1,8 +1,7 @@
 # Tile-local full-source RCD redesign
 
 Resumed 2026-11-01, HEAD 28977494032f743742eafbbf77ff437317544554,
-branch refactor/2.0. Unrelated working-tree changes preserved. No AGENTS.md was
-found. The Xiaomi was initially disconnected and subsequently reconnected.
+branch refactor/2.0. The Xiaomi was initially disconnected and subsequently reconnected.
 No disputed shader/archive/expected pixels were used.
 
 The new source is `tools/demosaic/photo-rcd/tile_local.py`, generated from the approved

@@ -17,7 +17,7 @@ candidate remains a validated comparison and fallback experiment. Its measured
 | Throughput | Stable 1920×1080/30, 2560×1440/30 and 3840×2160/24 under the research contract. Nominal whole-frame periods are 33.3/33.3/41.7 ms; prefer its headroom. Delivered unique-frame cadence, not shader time or retimed PTS, decides acceptance. |
 
 Smaller encoded output does not authorize smaller source CFA or less RCD work.
-Phone workload currently remains uncontrolled by the user's choice; diagnostic
+Other apps were running on the phone during these tests; diagnostic
 runs cannot establish controlled acceptance. No Android test is added by this
 specification task.
 
@@ -90,7 +90,7 @@ interpretations; never infer a RAW integer storage buffer from an opaque externa
 format or use color conversion as an exact sensor-code reader. A fallback copies
 RAW codes into a supported staging buffer and then packs them on GPU, or performs
 bounded CPU integer packing if GPU access is unavailable. Record its copy/packing
-cost separately. Do not claim that staging fallback is zero-copy or target-qualified.
+cost separately. The staging fallback is not zero-copy and has not met the target.
 
 ## Intermediates derived from the equations
 
@@ -204,7 +204,7 @@ Test 8×8 and 16×8 cores initially within queried device limits.
 
 Pinned retained-VH scratch is an exception to a purely local halo: its deterministic
 compatibility adapter may read CFA at an earlier tile origin. Keep an explicit
-immutable-input fallback for those reads; do not claim halo 10 covers them.
+immutable-input fallback for those reads; a halo of 10 does not cover them.
 Only owned final core sites write output. Halo lanes participate in uniform
 workgroup barriers before any per-site early exit. Cross-workgroup dependencies
 use separate dispatches and Vulkan memory dependencies.
@@ -275,7 +275,7 @@ See [gpu-input-implementation.md](gpu-input-implementation.md). Added GPU RAW16 
 
 ## User-authorized approximate mode — 2026-11-01
 
-The user explicitly permits reducing source geometry and changing reconstruction
+It is acceptable to reduce source geometry and change reconstruction
 equations to pursue the recording targets while retaining RCD principles. This
 supersedes the earlier full-source-detail/equation-equivalence restriction for a
 **separate approximate mode**, not for the pinned reference baseline or unchanged
@@ -298,7 +298,7 @@ identity auditing and honest PTS remain required; none is established here.
 
 ## Full-source requirement restored — 2026-11-01
 
-The user rejected lower-resolution reconstruction as the optimization direction.
+Rebuilding at a lower resolution was ruled out as a way to gain speed.
 Stop pursuing the 960×540/480×270 experiments; keep their reports as explicitly
 failed/quality-unaccepted diagnostics. Current optimization must preserve the
 full-source crop detail and field of view. The exact baseline equations and

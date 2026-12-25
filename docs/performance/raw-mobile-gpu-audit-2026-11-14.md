@@ -1,7 +1,7 @@
 # RAW viewfinder and ISP mobile GPU audit
 
 Research of the current working tree, 2026-11-14. No runtime code changed.
-Existing uncommitted changes were included in the inspection and left intact.
+
 The connected lapis phone was detected; the selected existing logcat tags had
 no output. No fresh frame benchmark was run. All timings below are historical
 repository evidence, not measurements of a new optimization.

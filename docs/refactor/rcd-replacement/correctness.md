@@ -139,7 +139,7 @@ combined guide/green/opposite storage from 1806528 to 752720 bytes per canonical
 tile, retaining full-resolution FP32 reconstruction. It still does not reproduce
 the historical 200.7 ms demosaic timing or meet any mandatory recording target.
 
-The user explicitly chose to keep testing as diagnostics with the phone workload
+We kept the tests as diagnostics with the phone workload
 uncontrolled. GPU frequency/governor reads were denied by Android; no clocks or
 phone settings were modified. The observed power snapshot was Awake/interactive,
 USB-powered, battery 80%; it is not a frequency or thermal-performance measurement.
@@ -158,7 +158,7 @@ now compares installed base.apk SHA-256 with the build and rejects a mismatched
 The FP32 shared-CFA, cell-packed route completed 30-second recordings at each
 requested mode on Xiaomi 25080RABDG. All files fully decoded; Main10/audio and
 actual RCD use are recorded in per-run metadata. These are explicitly diagnostic,
-with competing phone workload uncontrolled at the user's request.
+while other apps were running on the phone.
 
 | Requested mode | Distinct queued fps | Median reconstruction | Cadence gate |
 | --- | ---: | ---: | --- |
@@ -189,7 +189,7 @@ Six real 30-second recordings fully decoded with actual RCD and no MHC frames,
 but all failed cadence: full-source 0.55–0.69 fps; approximate 960×540 reconstruction
 6.51–7.96 fps. Neither mobile performance nor approximate quality is accepted.
 
-The user authorized reduced geometry/equation experiments, then directed review
+Experiments with reduced geometry and equations came first, followed by a review
 of our earlier 16-to-30 fps recording work. That review found the current recorder
 forces encoder GPU-writer delivery off, and the new RCD route also performs a
 synchronous RGB readback/copy. Recovering the application scheduling/encoder

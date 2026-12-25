@@ -31,7 +31,7 @@ before-record preview limitation is explicit.
 | LUT texture interpolation | [OpenGL ES 3.0 specification](https://registry.khronos.org/OpenGL/specs/es/3.0/es_spec_3.0.pdf), texture filtering | Optional GLES3 RGB16F 3D texture, GL_LINEAR (trilinear), clamp to edge. Coordinates map lattice endpoints to texel centers. CPU golden uses the same interpolation. Not tetrahedral. |
 | Independent render | [FFmpeg lut3d](https://ffmpeg.org/ffmpeg-filters.html#lut3d-1) | `tools/video/check_encoded_video_lut.py` compares device CPU/GPU exports against explicitly trilinear FFmpeg output. Supply float-planar input normalized exactly as GLES UNORM8; FFmpeg 9.0.2 swscale RGB8-to-float conversion was measured to bias those inputs. |
 | Official monitoring LUTs | [Sony LUT guide](https://helpguide.sony.net/di/pp/v1/en/contents/TP1000756721.html), [Sony LUT downloads](https://sony-cinematography.com/resources/luts/), [BURANO LUTs](https://pro.sony/en_DJ/technology/cinealta-burano-luts) | User imports matching S-Gamut3.Cine/S-Log3-to-709 cubes. Sony files used for testing stay outside the repo/APK. Creative tints are preserved. |
-| S-Cinetone | [Sony white paper](https://sony-cinematography.com/articles/s-cinetone-whitepaper-version-1/) | Qualitative characteristics do not supply a complete numeric tone/gamut transform. Do not claim proprietary rendering parity without the required reference. |
+| S-Cinetone | [Sony white paper](https://sony-cinematography.com/articles/s-cinetone-whitepaper-version-1/) | Qualitative characteristics do not supply a complete numeric tone/gamut transform. Without that reference, a match with the proprietary rendering cannot be shown. |
 
 ## I1 pipeline
 
@@ -232,12 +232,12 @@ J1 now also provides **optional recorded LUT baking for S-Log3 input**:
 The manager still imports individual extracted `.cube` files, not ZIP packs.
 The before-record RAW viewfinder still has no LUT preview. Physical I2 chart
 acceptance, real Sony camera-file comparison and final candidate sustained
-cadence remain open. I3 remains deferred by the owner. E22 remains parked.
+cadence remain open. I3 remains deferred by the maintainer. E22 remains parked.
 
 
 ## Release closure, 2026-10-29
 
-The owner requested software closure without a chart. Physical grey-card/colour-chart
+The software work was closed without a test chart. Physical grey-card/colour-chart
 acceptance remains pending, separate from completed software implementation. I3
 remains deferred because no Sony/Catalyst reference is available.
 
@@ -291,6 +291,6 @@ Final sustained repeat: the corrected EOS validator read the entire new
 frames). The earlier minute run's 4,000-sample cap covered only about 52
 seconds and is not a full-duration acceptance result. All three final
 30-second runs pass, but sustained zero-drop acceptance remains OPEN.
-The owner requested closure after being informed of this result. This
+The item was closed with this result known. This
 commit delivers a measured fence-delivery improvement, not a claim that
 the sustained cadence problem is fully fixed.

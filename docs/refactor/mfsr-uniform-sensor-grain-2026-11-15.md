@@ -2,7 +2,7 @@
 
 The continuous green reconstruction fixed the strong Bayer-phase edge zipper,
 but averaging every green frame suppressed the original sensor texture too much.
-The owner requested original grain throughout buildings, trees, plants and flats,
+The goal was to keep the original grain throughout buildings, trees, plants and flats,
 with no generated grain and no flat-area-only mask.
 
 KernelNet colour-difference merges now use six source frames for luminance,

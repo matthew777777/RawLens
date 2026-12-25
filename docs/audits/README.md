@@ -1,7 +1,6 @@
 # Audits
 
-Each file checks one area at a given date. They explain why the code looks the way it does;
-the [current source state](../CURRENT_STATE.md) describes the app today.
+Each of these notes takes one part of the app and checks it closely, often against the project it was based on. They help you understand why the code looks the way it does. They were true on the day they were written; [how the app is put together](../CURRENT_STATE.md) describes it today.
 
 | File | Subject |
 |---|---|

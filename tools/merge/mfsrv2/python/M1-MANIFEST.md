@@ -1,4 +1,4 @@
-# MFSRv2 M1 manifest (prepared at M0.6, 2026-12-16; becomes binding when the owner approves M0)
+# MFSRv2 M1 manifest (prepared at M0.6, 2026-12-16; becomes binding when the maintainer approves M0)
 
 M1 = complete NumPy reference, float64, LK-R style (full drafts + `benchmark_*` harnesses + labelled generator).
 Mac only. Clean room: sources are only the Wroński v1/v2 text, IPOL'23 text, plan §16, and our own notes.
@@ -155,4 +155,4 @@ Verdict rule: the base wins unless an alternative lowers seam energy ≥ 10 % wi
 - B7/B8/B9 results (win/lose, numbers).
 - Fixtures frozen with hashes.
 - `DEVIATIONS.md` has no untagged rows.
-- Then the owner approves.
+- Then the maintainer approves.

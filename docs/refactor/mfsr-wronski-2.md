@@ -1,6 +1,6 @@
-# MFSR "Wronski 2.0" (owner goal, 2026-10-22)
+# MFSR "Wronski 2.0" (started 2026-10-22)
 
-Owner: dig deep and improve MFSR beyond the paper ("fix Wronski itself"),
+Goal: improve MFSR beyond the paper ("fix Wronski itself"),
 not only match it. Starting point: the softness investigation below.
 
 Status 2026-10-23: this is checklist section M, item C13 in
@@ -312,7 +312,7 @@ edges; stretching along edges only reduces it.
 1. KernelNet minor-axis std: p5 0.28-0.29 px, p25 0.49-0.66 (Wronski p5
    0.13). Its one-sample share is 0.6 % (Wronski 1.4-1.6 %), yet its R/B
    edge site ratio is as high or higher (1.48-1.50 vs 1.40-1.45). This
-   matches the owner report that KernelNet zippers too.
+   matches the finding that KernelNet zippers too.
 2. Kernel floor (minor std >= s), all channels or R/B only, s 0.5-1.0:
    one-sample pixels -> 0-0.26 %, but the edge site ratio barely moves
    (1.22-1.58), at a cost of 2-9 % sharpness. **The floor alone does not

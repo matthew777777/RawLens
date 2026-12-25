@@ -39,7 +39,7 @@ learned noise prior, preview load and OEM scheduling are not reproduced here.
 | 12mp16 | 16739, 16432, 18561 | 16213, 15862, 16188 | 16.739s | 16.188s | 3.3% |
 | 50mp24 | 62025, 68345, 83677 | 55127, 60545, 67650 | 68.345s | 60.545s | 11.4% |
 
-The 1× gain is small. The 2× runs show a repeatable relative benefit in each pair, but large desktop timing drift; these are three-pair measurements, not a precise cross-device prediction. The last runs completed before work was stopped at the user’s request.
+The 1× gain is small. The 2× runs show a repeatable relative benefit in each pair, but large desktop timing drift; these are three-pair measurements, not a precise cross-device prediction. The last runs completed before work stopped.
 
 
 ## Ranked costs

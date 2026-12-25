@@ -30,7 +30,7 @@ correction now also in the app (in-app Monte Carlo LUT, NoiseLutGen).
    more bursts.
 5. Verify the handling of tiles whose alignment fails outright.
 
-## Decided: IPOL-vs-paper settings (2026-10-22, owner: keep IPOL, closed)
+## Decided: IPOL-vs-paper settings (2026-10-22, decision: keep IPOL, closed)
 Desktop A/B, full-frame 12 MP, 8 frames, CLI `--s1/--s2`, `--kernel-gat`
 (commit b065b46); files kept in ~/Desktop/mfsr_ab.
 - s1/s2 (s1 where the flow varies, s2 elsewhere). IPOL 2/12 vs paper S.2

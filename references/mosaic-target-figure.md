@@ -1,6 +1,6 @@
 # Mosaic target figure (T3 reference — do not implement yet)
 
-User-supplied concept figure for the mosaic SR path (2026-09-23). Filed here
+Concept figure for the mosaic SR path (2026-09-23). Filed here
 so the T3 audit can check our reconstruction against it pixel-path by pixel-path.
 
 ## What the figure shows

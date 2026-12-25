@@ -1,7 +1,7 @@
 # Table 1 parity: status 2026-12-16
 
 Target (Wroński 2019, Table 1): Kodak 42.86 dB / 0.996, McMaster 41.26 dB / 0.993, within ±0.3 dB on both.
-**Not met; gap accepted by the owner 2026-12-16** (new gate: plan §11). Seed 1 only so far; `python/bench/table1_parity.py`, protocol pins P1–P6, headline = whole image.
+**Not met; gap accepted by the maintainer 2026-12-16** (new gate: plan §11). Seed 1 only so far; `python/bench/table1_parity.py`, protocol pins P1–P6, headline = whole image.
 
 | 42 images, seed 1 | Kodak, whole image | Kodak, 8 px border off | McMaster, whole image | McMaster, 8 px border off |
 |---|---|---|---|---|

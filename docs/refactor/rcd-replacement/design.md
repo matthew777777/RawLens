@@ -231,7 +231,7 @@ the same safe sensor-edge adapter. Its performance is device-dependent.
 
 ## Requirements-derived design revision
 
-The next layout and execution contract is [requirements-derived-design.md](requirements-derived-design.md). It starts with packed RAW16 input (the current guide-packed experiment still uploads normalized FP32 CFA), compact public-algorithm intermediates, dependency-derived halos and explicit video-buffer lifetimes. The integer layout/ownership model passed 84 cases across four CFA phases and seven invalid inputs; see requirements-layout-validation.json. No Android tests, runtime promotion, changed interpolation tolerance or performance pass is claimed by this revision. HEAD remains 28977494032f743742eafbbf77ff437317544554 on refactor/2.0; unrelated working-tree edits were preserved. Xiaomi 25080RABDG is available; no device tests were needed for this specification step.
+The next layout and execution contract is [requirements-derived-design.md](requirements-derived-design.md). It starts with packed RAW16 input (the current guide-packed experiment still uploads normalized FP32 CFA), compact public-algorithm intermediates, dependency-derived halos and explicit video-buffer lifetimes. The integer layout/ownership model passed 84 cases across four CFA phases and seven invalid inputs; see requirements-layout-validation.json. No Android tests, runtime promotion, changed interpolation tolerance or performance pass is claimed by this revision. HEAD remains 28977494032f743742eafbbf77ff437317544554 on refactor/2.0; Xiaomi 25080RABDG is available; no device tests were needed for this specification step.
 
 ## GPU requirements prototype — implemented
 
@@ -247,7 +247,7 @@ Six real 30-second recordings fully decoded with actual RCD and no MHC frames,
 but all failed cadence: full-source 0.55–0.69 fps; approximate 960×540 reconstruction
 6.51–7.96 fps. Neither mobile performance nor approximate quality is accepted.
 
-The user authorized reduced geometry/equation experiments, then directed review
+Experiments with reduced geometry and equations came first, followed by a review
 of our earlier 16-to-30 fps recording work. That review found the current recorder
 forces encoder GPU-writer delivery off, and the new RCD route also performs a
 synchronous RGB readback/copy. Recovering the application scheduling/encoder

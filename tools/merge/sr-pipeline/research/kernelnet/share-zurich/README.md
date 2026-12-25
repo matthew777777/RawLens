@@ -1,8 +1,7 @@
 # Zurich synthetic bursts for KernelNet / LK-R training
 
-A shareable recipe: the synthetic-burst generator, **not** the images — same deal as the
-OpenImages-10k gift (an ID list + downloader). You download the dataset yourself, then
-generate labelled RAW bursts on the fly.
+This folder makes artificial raw bursts for training from the Zurich photo dataset. The photos
+are not included: you download them yourself, and the bursts are made while you train.
 
 ## Provenance & license
 

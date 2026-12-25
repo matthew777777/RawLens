@@ -1,6 +1,6 @@
 # Guide foliage: notch feasibility probe
 
-The handoff proposes residual-gated cleanup instead of reducing accepted support. Before adding a solver map, tested the existing FinishLook notch offline on its saved native-resolution `sw/guide/{f1,f2,t1,t2}.dng.f32` outputs. These are finished images; this is an additional postprocess probe, not a replay of the complete solver or a validated production feature.
+The earlier note proposes residual-gated cleanup instead of reducing accepted support. Before adding a solver map, tested the existing FinishLook notch offline on its saved native-resolution `sw/guide/{f1,f2,t1,t2}.dng.f32` outputs. These are finished images; this is an additional postprocess probe, not a replay of the complete solver or a validated production feature.
 
 Reproducer: `tools/lkr-pipeline/host/lkr_notch_feasibility.py INPUT OUTPUT`.
 
@@ -8,7 +8,7 @@ INPUT used: the saved `sw/guide` outputs of the guide sweep (not kept).
 
 OUTPUT: `/tmp/lkr-notch-feasibility-20261113`, containing JSON measurements, float outputs, and native central 320px crop triptychs (guide / diagonal-only / all three modes). Display exposure is shared within each triptych. Inputs are not modified.
 
-The filter uses camera white balance from each DNG, FinishLook's weighted luma and B3 kernel, and adds the luma correction to RGB divided by WB. Scores use arithmetic RGB luma, matching the handoff.
+The filter uses camera white balance from each DNG, FinishLook's weighted luma and B3 kernel, and adds the luma correction to RGB divided by WB. Scores use arithmetic RGB luma, matching the earlier note.
 
 | 2× result | Guide | Diagonal notch | Existing three-mode notch |
 |---|---:|---:|---:|

@@ -21,7 +21,7 @@ first lossy-decoded picture differ and cannot serve as a bit-exact oracle;
 the sparse first-frame comparison is archived without treating it as proof
 of a particular processing-stage failure.
 
-The user reported a clean idle viewfinder and corruption in the recording
+The report describes a clean idle viewfinder and corruption in the recording
 preview. MHC has not yet been tested on this phone with matching settings.
 RCD processing is therefore a strong lead, not an established root cause.
 

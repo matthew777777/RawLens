@@ -93,4 +93,4 @@ at 3840×2160/30 HLG with `rawlensF12Audit=true`, `f12Width=3840`,
 average plus zebras/false colour, and surrounding disabled baselines, including
 crop delivery, clipping counts, zero stale callbacks and lease cleanup.
 Retrieve the on-device RAW accuracy report and final screenshots/reports,
-then record the results here. Do not claim recording acceptance until it passes.
+then record the results here. Recording is not accepted until it passes.

@@ -1,7 +1,7 @@
 # Reconstruction update instability — source correction, real-burst validation pending
 
 This establishes a defect in `shaders/zupd.comp`. It does **not** establish
-that the owner's remaining car-burst maze is eliminated. No accepted maze-free
+that the maintainer's remaining car-burst maze is eliminated. No accepted maze-free
 full car output, Android runtime result, or release has been produced for this change.
 
 ## Trace from samples to the unstable update
@@ -93,7 +93,7 @@ Matched 512x512 car-tile captures at sensor (1792,512), 2x, same eight frames,
 same fixed noise model, demonstrate the correction's limited scope: the bound
 changes 1,381 of 3,145,728 divisor entries. MHC seed and aligned average are
 identical; final hybrid camera-RGB RMS difference is 9.57e-7. This does not
-account for the broad ridge/foliage maze. The owner reports the `_2x_3.dng`
+account for the broad ridge/foliage maze. Review showed that the `_2x_3.dng`
 output still has the artifact, with two screenshots showing foliage and rocks.
 
 A fresh ridge capture at sensor (1280,1536), 512x512, traces seed/J1/J4/J8/
@@ -118,7 +118,7 @@ control have since been executed, as recorded above.
 A follow-up probe calling Metal directly, without Vulkan, reports zero
 devices from `MTLCopyAllDevices()` and no default device from
 `MTLCreateSystemDefaultDevice()` in the tool's command environment. This
-does not imply that the owner's GPU is broken or unavailable to normal
+does not imply that the maintainer's GPU is broken or unavailable to normal
 applications. The eight DNG source files at the supplied burst path are
 present. A direct `lkrl_full_run` crop attempt also exits before reconstruction.
 ADB starts successfully but currently lists no attached Android devices.

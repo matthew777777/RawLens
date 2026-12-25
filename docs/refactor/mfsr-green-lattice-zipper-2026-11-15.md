@@ -28,7 +28,7 @@ The shader needs no additional resident images, JNI arguments or host stages. It
 - Independent numerical reproduction: final contour RMS approximately 0.0424 at 1x and 0.0326 at 2x, versus 0.0580 and 0.1352 for narrow splatting. These are contour measurements on sampled images; even the sampled ground truth has nonzero interpolated-contour error.
 - Native-backed pipeline suite: 268 tests, 76 skipped, 192 executed, zero failures/errors. Forced rerun after shader optimization; a normal Gradle invocation alone can reuse results because an external SPIR-V file changing at the same property path is not a declared test input.
 - Original 20-frame `IMG_20210228_133623` burst: inspected the two moving people and static roof/rail/window crops, plus generated full 4032x3024 and 8064x6048 RGB DNGs. The moving-subject diagonal teeth are visibly reduced. Full outputs retain strong roof edges relative to the LK-R Lite comparison; that local measurement is not a general image-quality score.
-- Full host Vulkan runs: 20.3 seconds at 1x, 27.2 seconds at 2x on this Mac. Android performance and visual acceptance have not been checked in this task.
+- Full host Vulkan runs: 20.3 seconds at 1x, 27.2 seconds at 2x on this Mac. Android performance and visual acceptance have not been checked.
 
 Review files:
 

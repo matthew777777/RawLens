@@ -54,7 +54,7 @@ the open retries (`scheduleOpenRejectionRetry`, `retryOpenForTransientRoute`).
 4. `SessionLadder` (combo index, alt-route flag, failed / unopenable /
    opened-once IDs, retry budgets) as a pure policy with JVM tests, like
    `ZslStreamHealth`; the controller keeps every restart and status action.
-5. S1 only after the owner decides.
+5. S1 only after the maintainer decides.
 
 ## Done
 

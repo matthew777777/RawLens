@@ -1,8 +1,7 @@
 # Full-source optimization investigation
 
 2026-11-01. HEAD 28977494032f743742eafbbf77ff437317544554, refactor/2.0.
-Unrelated working-tree edits preserved; Xiaomi 25080RABDG connected. The user
-rejected reducing reconstruction resolution: all new measurements here use the
+Unrelated working-tree edits preserved; Xiaomi 25080RABDG connected. Reducing the reconstruction resolution was ruled out: all new measurements here use the
 full 3840×2160 crop of 4080×3060 RAW input, preserving detail and field of view.
 Approximate reduced-resolution reports remain historical failures, not candidates
 for acceptance. No excluded algorithm source or reference data was consulted.
@@ -75,14 +74,14 @@ must decide whether it is useful; do not promote it from host tests alone.
 
 ## Stopped — full-source phone tests, 2026-11-01
 
-Stopped at the user request. Six headless correctness tests passed, including
+Testing stopped here. Six headless correctness tests passed, including
 32 nonuniform chroma cases with zero code error. Three full-source shared/cached
 30-second diagnostic takes completed; none establishes 1080p30/1440p30/4K24.
 Native render remains roughly 0.44 seconds. See full-source-phone-stop-status.json
 for exact per-mode results and analysis coverage. Remaining analysis/build jobs
 were stopped; fresh final release/package validation remains incomplete.
 
-The user correctly identified an order-of-magnitude gap: 444ms is about 10.7x
+There is an order-of-magnitude gap: 444ms is about 10.7x
 the 24fps frame budget, or 13.3x the 30fps budget. Further small cache changes
 are insufficient as a strategy. Next work should redesign the GPU-resident
 video RCD execution around tile-local intermediates, supported GPU RGB handoff

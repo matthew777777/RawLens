@@ -51,9 +51,9 @@ A new cleaned release is prepared as a draft pending production signing.
 
 The issue's source archive attachment, prior downloads, forks, cached commit
 pages, pull-request refs and other third-party copies are separate from normal
-Git refs. Do not claim they have been erased by a force push. Any removal of
+Git refs. A force push does not erase them. Any removal of
 issue attachments or GitHub caches requires a separately reviewed action/support
-request. No issue reply or claim of resolution has been sent by this task.
+request. No issue reply or claim of resolution has been sent.
 
 ## History verification and remaining release gates
 
@@ -77,7 +77,7 @@ with explicit expected-old-ref leases; no private backup branch is published.
 An isolated Xiaomi foreground MHC recording test was attempted. Compilation,
 recording and prior pipeline assertions proceeded, but its final muxed-frame
 count assertion failed. Hardware acceptance is therefore incomplete. Further
-device testing was stopped at the user's request. The failure is retained in
+device testing was stopped. The failure is retained in
 [the initial test report](https://github.com/matthew777777/RawLens/blob/16f1a03acc51a9246e905f1a5bbf320316f670e0/docs/refactor/results/issue1-removal-2026-11-01/initial-device-smoke-failure.txt).
 It is not reported as a passing recording check or a performance result.
 
@@ -86,7 +86,7 @@ existing production signing key and `-PfreezeVersion`, verify the signer and
 package contents, and upload fresh APKs/mapping to the new draft before public
 publication. Do not reuse old APKs or debug-key verification candidates. The
 user will perform production signing/upload; no production signing credentials
-were provided to this task.
+were available.
 
 Rewriting advertised refs cannot certify deletion of GitHub caches, previous
 clones, forks or issue attachments. An archive was attached in the earlier

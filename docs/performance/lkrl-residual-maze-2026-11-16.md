@@ -1,8 +1,7 @@
 # Car 2x residual maze investigation — unresolved
 
-The owner still sees a repeated maze / zigzag in foliage, rocks, the car,
-lamps and road after the colour-guide correction. Do not describe that
-correction or the investigation below as a complete zipper fix.
+Review still showed a repeated maze / zigzag in foliage, rocks, the car,
+lamps and road after the colour-guide correction. Neither that correction nor the work below fixes it completely.
 
 Subsequent source audit: [update instability](lkrl-update-stability-2026-11-16.md)
 reproduces divergent reconstruction on noiseless low-motion inputs and adds
@@ -12,8 +11,7 @@ maze issue remains unresolved.
 
 Input burst: `IMG_20260919_184641_979`, eight 4080x3060 frames. Full-frame
 host outputs use `--s 2 --prior 0`. The supplied original RGB DNG matches
-`/tmp/lkrl-wall-geometry/car-fixed-2x.dng.f32` to RGB16 quantisation. The
-owner's later `IMG_20260919_184641_979_2x_2.dng` matches the chromaticity-guide
+`/tmp/lkrl-wall-geometry/car-fixed-2x.dng.f32` to RGB16 quantisation. The maintainer's later `IMG_20260919_184641_979_2x_2.dng` matches the chromaticity-guide
 candidate to RGB16 quantisation (sampled camera-RGB MAE 3.81e-6).
 
 ## Confirmed, limited correction
@@ -71,8 +69,7 @@ An isolated extraction of the old LK-R engine at `baea2432^` and Lite at
 `1dd3daae` was built and run on the same full burst. Current DNG I/O was linked
 for these host comparisons; they are engine baselines, not complete historical
 APK reproductions. Both differ in sharpness, colour and artifacts from the
-current output, so rollback is not a demonstrated solution preserving the
-owner's requested detail and current rejection behaviour.
+current output, so rollback is not a demonstrated solution preserving the maintainer's requested detail and current rejection behaviour.
 
 Useful retained files under `/tmp/lkrl-zipper/` include `old-lkr-2x.dng`,
 `old-lite-2x.dng`, `*-git.png`, logs, the isolated engine sources/builds, and
@@ -81,7 +78,7 @@ quality scores: real fine texture contributes to the measured bands too.
 
 ## Disk cleanup
 
-At the owner's request, generated temporary buffers / rendered outputs,
+Generated temporary buffers / rendered outputs,
 Android build output, disposable Gradle caches and selected user application
 caches were removed. The report recorded 45.36 GiB removed without errors.
 Source projects, input photos, signing material, Android SDKs, downloaded

@@ -27,7 +27,7 @@ evidence. "Device-unverified" means no on-device run yet.
 |---|---|---|---|---|
 | 8150aed | Remove agent session leftovers | — | n/a | none |
 | 56edf98 | Gradle 9.8.2, AGP 9.4.0, compileSdk 37, JVM 21, KGP 2.4.21 | [AGP 9.0 notes](https://developer.android.com/build/releases/agp-9-0-0-release-notes), [built-in Kotlin](https://developer.android.com/build/migrate-to-built-in-kotlin), [AGP compat](https://developer.android.com/build/releases/gradle-plugin) | 1489/0/2 = baseline; sr-pipeline 196 pass | targetSdk 35, NDK 27.0.12077973, core 1.9.0 unchanged. KGP 2.4.21 officially tested to Gradle 9.7.0/AGP 9.3.1 ([table](https://kotlinlang.org/docs/gradle-configure-project.html)); newer allowed with possible warnings |
-| cce76b2 | Commit owner's pre-refactor WIP | — | in baseline | none |
+| cce76b2 | Commit maintainer's pre-refactor WIP | — | in baseline | none |
 | d922b3b | `UpdateFlow` extracted from `MainActivity` | — | normalized diff identical; 1489/0 | device-unverified (UI dialog) |
 | 922988c | `SettingsTransfer` extracted from `MainActivity` | [SAF](https://developer.android.com/training/data-storage/shared/documents-files) | 1489/0 | device-unverified (pickers) |
 | 0562fce | `Camera2Names` from `RawCameraController`; gap filled: AE modes 5 `ON_EXTERNAL_FLASH`, 6 `ON_LOW_LIGHT_BOOST_BRIGHTNESS_PRIORITY` printed UNKNOWN | API 37 `android.jar` via `javap -constants`; [CameraMetadata](https://developer.android.com/reference/android/hardware/camera2/CameraMetadata) | 1492/0 (+3 new) | debug text only |
@@ -70,7 +70,7 @@ No frame failed or lost a buffer in these runs, so the new C3/C4 branches did no
 | 90e7973 | **R1 (owner-approved, default on after phone soak):** multi-frame forward captures submitted with `captureBurst`; any lost frame / abort / timeout / submit failure in a pipelined burst falls back to the serialized chain and persists the verdict (`still_burst/pipelined_refused`). **W4 (owner-approved):** seven save settings frozen at shutter time | AOSP `CameraCaptureSession.captureBurst`; PhotonCamera `captureBurst` | phone: 20/20 pipelined bursts, frame gap 33.3 ms (was 166.6), 6-frame span 167 ms (was ~833), no fallback; 6 burst DNGs distinct (MD5) and valid; ZSL 5/5, hybrid top-up ×8 5/5, AUTO 5/5, refactor checks 4/4; JVM 1540/0 | **behaviour change**: bursts ~5× faster on this device |
 | 938f762 | W3: single-frame save job moved from `saveRawFrame` into `RawFrameSaveJob` + `RawFrameSaveInput` (shutter-time snapshot) behind `RawFrameSaveJob.Host`; `formatSaveOutcome` now uses the shutter-time developed format (W4) | — | body identical to the old lambda after mapping substitutions (only addition: format argument); JVM 1540/0; phone DNG, JPEG, JPEG+DNG, ZSL, burst, refactor checks all pass | device JPEG ~10.5 s/frame, **not baseline-compared** (development code unchanged) |
 | 09cc8ad | Device settings snapshot test (9 tabs, accessibility tree) | — | baseline 314 controls; two runs identical except live logcat line | test-only |
-| bfb2c69 | MainActivity: `SettingsKit` (shared settings helpers, verbatim) + Settings → Photo tab moved to `PhotoSettingsTab` (522 lines) behind a Host. MainActivity paused here at owner request | AndroidX Preference is Google's settings guidance (PhotonCamera uses it); not adopted: UI rewrite, not parity | JVM 1540/0; phone snapshot identical to baseline (314 lines). Snapshot proves rendering, not control interaction | none expected |
+| bfb2c69 | MainActivity: `SettingsKit` (shared settings helpers, verbatim) + Settings → Photo tab moved to `PhotoSettingsTab` (522 lines) behind a Host. MainActivity paused here | AndroidX Preference is Google's settings guidance (PhotonCamera uses it); not adopted: UI rewrite, not parity | JVM 1540/0; phone snapshot identical to baseline (314 lines). Snapshot proves rendering, not control interaction | none expected |
 | f26bd3e | `ProgramAeSolver`: PROGRAM limits, locked values and glide step out of the controller (verbatim; Range args → numbers). Exposure study: PhotonCamera 1/30 s & 1/15 s claims verified; ETTR checked against Magic Lantern (E1/E2 owner decisions) | PhotonCamera `IsoExpoSelector`; Magic Lantern `modules/ettr/ettr.c` | limits/locked bodies identical; JVM 1545/0, no baseline class lost tests; phone PROGRAM 5/5 with `PROGRAM fast-start ISO 2166 EXP 1/15` | none |
 | a23f9c2 | Scopes: AgX scope LUT cached per JPEG look (`ScopeLutCache`; LUT is a pure function of a data class, samplers read-only, camera thread only). Soak test: pins developed format JPEG; `-e agxScope true` | — | JVM 1547/0, no baseline class lost tests. Phone A/B, AgX scopes, same test ×2 per build: LUT 4.16/4.54 → 0.17/0.16 ms, scan 8.64/7.99 → 9.84/9.49 ms, **total 12.80/12.53 → 10.01/9.66 ms per sample (~−22 %)**; linear-RAW scopes unaffected | camera-thread time ↓ |
 | b49a8fe | Viewfinder control: RAW-stream selection (ZSL / histogram / ETTR / PROGRAM / RAW VF) moved verbatim out of `updateRepeatingRequest` into `RawStreamPlan` (6 JVM tests); duplicated FPS-range set merged (same key, same value). Verified: `CONTROL_CAPTURE_INTENT_ZERO_SHUTTER_LAG` semantics ("stream full-resolution images … final capture"); recovery decisions already pure + tested, left in place | AOSP `control.captureIntent` | JVM 1553/0, no baseline class lost tests. Phone: AUTO 5/5, PROGRAM 5/5, burst 3/3, refactor checks 4/4. **ZSL soak: 15/16 on this build** (1 failure "shutter remained disabled after save", first run after install, log lost, not reproduced in 15 reruns) vs 6/6 on the previous build. Logic equivalent (three pure reads now evaluated eagerly) | watch: rare ZSL rearm failure |
@@ -93,7 +93,7 @@ No frame failed or lost a buffer in these runs, so the new C3/C4 branches did no
 - APK comparison: assets identical (plus generated `sr_spv/`, present only
   where the desktop SPV build exists); all 25 native libraries have
   byte-identical `.text` sections (differences are build paths/IDs only).
-- Pre-existing failures (owner's backlog, not refactor scope): Galosh shader
+- Pre-existing failures (maintainer's backlog, not refactor scope): Galosh shader
   count 43 vs 44; FlowNet identity fallback; histogram AgX bins 48 vs 64;
   Linear RGB DNG white level 65535 vs 912; MediaStore rejects
   `video/x-crs`; scene-linear negative clipping; Ultra HDR Exif rewrite
@@ -101,7 +101,7 @@ No frame failed or lost a buffer in these runs, so the new C3/C4 branches did no
 - Targeted refactor checks (`RefactorDeviceChecksTest`): 4/4 (touch focus,
   settings round trip, S1 opmode 37379 applied, update check).
 
-## Open decisions for the owner
+## Open decisions for the maintainer
 
 - **E1/E2** (ETTR): 0.3 EV default headroom vs Magic Lantern's ≥0.5 EV; slow recovery from clipped frames. See `exposure-study.md`.
 
@@ -134,8 +134,8 @@ No frame failed or lost a buffer in these runs, so the new C3/C4 branches did no
 |---|---|---|
 | HDR+ | `HdrPlus*`, `HdrPools`, `cpp/hdrplus/`, `spirv/hdrplus/` | `cpp/hdrplus/PARITY.md`: ~80 dB vs Metal, bit-exact vs intermediate port |
 | MFSR / SR | `Mfsr*`, `BurstMerge*`, `BurstReferenceSelection`, `tools/merge/sr-pipeline` | `docs/sr-paper-parity-traceability.md` (only rows with a named passing test) |
-| AMaZE | `*Amaze*`, `RawTherapeeAmaze`, `Rt*`, `shaders/amaze/` | **Excluded at owner's request, but parity is NOT established**: `docs/audits/amaze-rawtherapee-audit.md` says "RawTherapee-identical output is not established" |
-| HL | `Hl*`, `RtHighlightMap` | excluded at owner's request |
+| AMaZE | `*Amaze*`, `RawTherapeeAmaze`, `Rt*`, `shaders/amaze/` | **Excluded but parity is NOT established**: `docs/audits/amaze-rawtherapee-audit.md` says "RawTherapee-identical output is not established" |
+| HL | `Hl*`, `RtHighlightMap` | left out by decision |
 | Galosh | `Galosh*`, `cpp/galosh/`, `spirv/galosh/` | `docs/galosh-phase2-parity.md`: PASS ≥69 dB on Mali-G615 |
 | Wavelet | `Wavelet*`, `cpp/wavelet/`, `spirv/wavelet/` | `spirv/wavelet/UPSTREAM.md`: vendored bit-identical (rawr / darktable) |
 | ML (FlowNet, RawNIND) | `HdrFlowNetAligner`, `RawNind*`, `cpp/flownet/` | vendored PhotonCamera sources (`cpp/flownet/UPSTREAM.md`) |

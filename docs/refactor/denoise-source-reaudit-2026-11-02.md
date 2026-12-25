@@ -15,7 +15,7 @@ References fetched from GitHub:
 
 ## Implementation follow-up — explicit RAWR behavior requested
 
-The user subsequently requested the same RAWR integration. The Kotlin adapter
+It was then decided to match the RAWR integration. The Kotlin adapter
 now matches `GreenNoiseToNormalized`: CFA green selection, cast-before-average
 float arithmetic, range conversion, black-dependent offset, and acceptance
 rules (including zero profiles, finite negative offsets and infinite white).

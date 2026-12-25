@@ -189,8 +189,8 @@ Open (logged, not changed):
 
 ## Future: Encoded Video stabilization rewrite (owner, 2026-10-21)
 
-Owner reports the stabilization does not work and wants a sourced
-rewrite, deferred. Starting references: Karpenko, Jacobs, Baek, Levoy,
+The stabilization was reported as not working. A rewrite based on
+published sources is planned for later. Starting references: Karpenko, Jacobs, Baek, Levoy,
 "Digital Video Stabilization and Rolling Shutter Correction using
 Gyroscopes" (Stanford CSTR 2011-03); Gyroflow (github.com/gyroflow/
 gyroflow: gyro/frame sync, lens profiles, smoothing); Android

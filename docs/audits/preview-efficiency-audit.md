@@ -3,7 +3,7 @@
 The initial changes remove repeated work without changing capture cadence,
 preview resolution, color math, or image ownership and GPU fence rules. The
 later rendering change below intentionally reduces preview presentation
-resolution, with the user's authorization to trade preview quality for cost.
+resolution, accepting lower preview quality for lower cost.
 They do not establish a battery-current improvement. Initial validation was on
 the host; the follow-up below also uses the connected MT6878 phone.
 

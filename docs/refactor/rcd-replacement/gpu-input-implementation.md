@@ -60,7 +60,7 @@ not historical packed expected pixels.
 
 ## Packing-overhead diagnostic
 
-Xiaomi 25080RABDG / Mali-G615 MC2, driver 184553472. The user requested continuing
+Xiaomi 25080RABDG / Mali-G615 MC2, driver 184553472. Testing continued
 with an uncontrolled phone workload, so this is a diagnostic microbenchmark.
 A 4080×3060 RAW16 source is uploaded once per process into ordinary Vulkan storage.
 Twelve packing dispatches reuse the same allocations; the first two are explicitly

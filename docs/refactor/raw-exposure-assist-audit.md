@@ -13,7 +13,7 @@ Retained source excerpts are in `upstream/magiclantern-raw-exposure-reference.c`
 | Source | RawLens implementation and adaptation |
 | --- | --- |
 | `src/raw.c:1769–1813`, RAW EV conversion | `MagicLanternRawExposure`: black-subtracted, white-normalized log2 with one-code floor. Camera2 per-phase black/white calibration replaces Canon calibration; Canon ExpSim workaround is omitted. |
-| `src/zebra.c:622–685,802–857,923–940`, RAW zebra classification | `RawExposureAssistSampler`: per-channel clipping and green under-floor classification, preserving the ported mask switch. Renderer uses mask coverage with black/white diagonal bands, as requested by the owner’s Sony-camera reference. |
+| `src/zebra.c:622–685,802–857,923–940`, RAW zebra classification | `RawExposureAssistSampler`: per-channel clipping and green under-floor classification, preserving the ported mask switch. Renderer uses mask coverage with black/white diagonal bands, as requested by the Sony camera used as a reference. |
 | `src/zebra.c:2452–2484,2531–2547`, RAW spot meter | Arithmetic mean of the complete small RAW ROI before logarithm; one decimal EV relative to clipping. Android rotation/mirroring maps the photo AE target into sensor coordinates. |
 | `src/raw.c:2374–2380`, ten-stop RAW preview window | Hottest CFA channel maps into a ten-stop RAW EV display window for false colour. This is an adaptation, not ML’s YUV false-colour implementation or an IRE/skin-tone scale. |
 | Google Turbo polynomial, revision `f0b77bf03aa5fce5a3ebe25988fef36ec43f5096` | `TurboColormap`: polynomial sampled into a 256-entry ARGB table. [Original source](https://gist.github.com/mikhailov-work/0d177465a8151eb6ede1768d51d476c7). |

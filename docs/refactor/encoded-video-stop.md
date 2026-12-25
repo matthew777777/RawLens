@@ -2,7 +2,7 @@
 
 ## Vivo confirmation
 
-The user confirmed clean RCD and MHC output after the Qualcomm compatibility
+The reporter confirmed clean RCD and MHC output after the Qualcomm compatibility
 change. The follow-up files `IMG_20261031_223421_098_LOG709.mp4` and
 `IMG_20261031_223440_483_LOG709.mp4` are HEVC Main 10, 3840x1920, 30 fps,
 with 67 and 47 video frames respectively. Decoded sample frames show clean

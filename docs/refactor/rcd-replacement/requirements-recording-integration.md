@@ -44,7 +44,7 @@ this pipeline's render time or delivered recording cadence.
 
 ## Authorized geometry experiment
 
-The user subsequently authorized reduced source geometry and possible equation
+Later experiments allowed reduced source geometry and possible equation
 changes. A separate, explicit `reconstructionScale` diagnostic was implemented;
 scale 1 remains the reference-compatible path. Scales greater than one average
 same-color CFA samples over source-cell blocks before reconstruction. The crop
@@ -89,7 +89,7 @@ none was a long thermal/cadence soak. Scaled quality is separately unaccepted.
 The latest correctness retry passed all five tests, including 36 reference-mode
 and 28 reduced-geometry adapter cases (scales 2/3/4/8). A transient ADB failure
 is retained in `android-requirements-scale8-adapter/initial-adb-interruption.txt`.
-Scale-8 recording was not started; the user redirected work to reviewing our
+Scale-8 recording was not started; work moved on to reviewing our
 previous scheduling/encoder improvements. See `prior-recording-session-review.md`.
 
 Current shared native baseline regression: 267 exact host comparisons. Two fresh

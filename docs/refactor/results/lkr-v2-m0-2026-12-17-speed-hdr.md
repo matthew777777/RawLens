@@ -1,6 +1,6 @@
 # LK-R Lite v2: under 12 s, exact gather, HDR brackets, audit closed (2026-12-17, later)
 
-Uncommitted. Builds on `lkr-v2-m0-2026-12-17-ghost3.md`. v2 stays opt-in.
+Builds on `lkr-v2-m0-2026-12-17-ghost3.md`. v2 stays opt-in.
 
 ## Phone time (lapis, car, 8 frames, 2x, 35 tiles, 3 workers)
 Alternating runs of the same session: before 12.14 / 12.09 / 12.55 / 12.39 s, after **10.65 / 10.73 / 12.19 / 11.09 s** (median 12.3 -> 10.9; limit 12).
@@ -59,7 +59,7 @@ throw out noisy samples, which no real method can know. Sign of it: still scenes
 Ground stays 0.5 dB behind Lite; the legitimate gain there is the static samples the strict check rejects (no rejection at all: 50.00, with ghosts elsewhere).
 Data deleted; regenerate with ~/RawLens-prior/rejv2/gen.sh (networks and scripts kept).
 
-## Against the 2022 paper and the desktop repo: false rejection on fine static detail (OPEN, found by the user)
+## Against the 2022 paper and the desktop repo: false rejection on fine static detail (OPEN, found while reviewing)
 133623 perforated panel (20 frames, 2x): v2 shows blue / yellow blotches the paper does not. Cause: static frames partly rejected. CORRECTION: the audit's
 "rescue: own" was wrong. Numbers (hole contrast / false colour): v2 0.148 / 0.048, Lite 0.192 / 0.034, desktop 0.126 / 0.089, no rejection 0.207 / 0.013,
 legacy (no check, no fine alignment) 0.211 / 0.020. ghost2.py cannot see this fault: add a panel score to the gates.
@@ -109,7 +109,7 @@ legacy (no check, no fine alignment) 0.211 / 0.020. ghost2.py cannot see this fa
 - Gather registers: 64 even with a trivial inner loop (outer cell/search state); < 32 needs a two-pass split (not done).
 - Full frame 2x = 51 s (4x the 2x-mode crop, expected); full frame 1x runs Lite (v2 has no 1x network yet).
 
-## 2026-12-19 early: v2 in the app (plan step 8, uncommitted)
+## 2026-12-19 early: v2 in the app (plan step 8)
 
 Wiring: `tools/merge/lkr-v2/app.cmake` builds `lkrv2_core` into `liblkrpipeline.so` (both ABIs); shader generation moved to
 `tools/merge/lkr-v2/shaders.cmake` (shared with the CLI build). `LkrBridge.nativeSetV2(model, tflite)` -> `lkrv2::Install`

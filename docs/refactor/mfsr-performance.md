@@ -84,7 +84,7 @@ Lessons (measured): the first fused L2 kept the reference order and ran
 native timing, reference tile in shared memory and SHIFT-major thread
 layout (row-block-major put neighbours 64 floats apart: one shared bank,
 dispatch 260-350 -> 88 ms). A persistent FIR scratch changed nothing.
-The phone was shared with an LK-R Lite job during part of this session:
+The phone was shared with an LK-R Lite job during part of the test:
 runs taken while it ran are discarded.
 Extra GPU memory for residency: grey + scratch + levels + band, ~140 MB at
 12.5 MP. 64-px tiles (SNR <= 14 dB) keep the split L2 path (shared memory).

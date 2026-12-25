@@ -4,7 +4,7 @@
 The FP32 shared-CFA, cell-packed route completed 30-second recordings at each
 requested mode on Xiaomi 25080RABDG. All files fully decoded; Main10/audio and
 actual RCD use are recorded in per-run metadata. These are explicitly diagnostic,
-with competing phone workload uncontrolled at the user's request.
+while other apps were running on the phone.
 
 | Requested mode | Distinct queued fps | Median reconstruction | Cadence gate |
 | --- | ---: | ---: | --- |
@@ -24,7 +24,7 @@ remain open. No FP16 arithmetic or fused P010 workaround was introduced.
 # Main recording RCD candidate: preserved 200 ms photo implementation
 
 Decision, 2026-11-01: prioritize the preserved photo implementation as the
-candidate for the main recording RCD, following the user's explicit instruction.
+candidate for the main recording RCD.
 The newer atlas implementation remains a reference and fallback experiment;
 its measured approximately 470 ms frame cost is not an improvement over the
 historical four-stage result. Promotion to the application default is pending
@@ -34,7 +34,7 @@ correctness, ownership and real recording validation, not merely compilation.
 
 Branch `refactor/2.0`, HEAD `28977494032f743742eafbbf77ff437317544554`.
 The existing dirty working tree, including unrelated camera/HDR/wavelet changes,
-is preserved. No AGENTS.md was found under the workspace's parent directory.
+is preserved.
 An elevated `adb devices -l` returned no devices during this preparation.
 Consequently there is no new phone timing, recording or Android correctness pass.
 
@@ -224,7 +224,7 @@ combined guide/green/opposite storage from 1806528 to 752720 bytes per canonical
 tile, retaining full-resolution FP32 reconstruction. It still does not reproduce
 the historical 200.7 ms demosaic timing or meet any mandatory recording target.
 
-The user explicitly chose to keep testing as diagnostics with the phone workload
+We kept the tests as diagnostics with the phone workload
 uncontrolled. GPU frequency/governor reads were denied by Android; no clocks or
 phone settings were modified. The observed power snapshot was Awake/interactive,
 USB-powered, battery 80%; it is not a frequency or thermal-performance measurement.

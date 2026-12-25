@@ -6,7 +6,7 @@ Source review began on 2026-10-25; connected-device acceptance was performed
 on 2026-10-25/26. The measurements below cover the connected Redmi 25080RABDG,
 Android 16 / API 36, camera 0, RAW16 4080x3060. They do not establish support
 or performance on untested devices, or pixel parity with Magic Lantern.
-Existing unrelated working-tree edits were preserved.
+
 
 ## Pinned source
 
@@ -63,7 +63,7 @@ ML thresholds. No monitor shader behavior was changed in this audit.
 | Full correction, no generic +/-2 EV clamp | EttrLoop -> RawEttrMeter.solve | Keep; sensor ranges, ISO ceiling and gyro shutter ceiling can bind. Convergence tolerance controls cadence only. |
 | Canon dual-ISO DR combination, black-offset correction, linked recovery ISO, lens register stepping | Not ported | Named exclusion: this is Camera2 single-ISO ETTR; RawLens dual captures are not ML alternating-row dual ISO. No Canon registers or recovery-ISO table apply. |
 | Canon LiveView/non-LV polling, shutter limit and ISO adjustment | RAW repeat sample baseline + shutter-first/ISO-second solver, gyro safety | Intentional platform integration. Cadence/safety behavior retained; not an ML timing port. |
-| Owner: min channels retain slope when G clips | New minChannelHistogram over min(R,Gr,Gb,B); Memory.diffFromMin | Extension beyond ML, which switches projections but does not use minimum CFA. On a good frame, anchor MAX highlight to each MIN lower percentile. On a clipped frame use MIN lower values plus remembered offsets. MAX still controls target/clipping and SNR; MIN cannot silently change the exposure target. |
+| Decision: min channels retain slope when G clips | New minChannelHistogram over min(R,Gr,Gb,B); Memory.diffFromMin | Extension beyond ML, which switches projections but does not use minimum CFA. On a good frame, anchor MAX highlight to each MIN lower percentile. On a clipped frame use MIN lower values plus remembered offsets. MAX still controls target/clipping and SNR; MIN cannot silently change the exposure target. |
 | Develop compensation (A6 closed 2026-10-26) | AdaptiveDevelopmentExposure.analyzeSamples common display rule; ETTR-only residual cap and save parameter removed | ML ETTR concerns capture, not JPEG placement. Following darktable's scene-referred separation, use the shared middle-grey/display highlight rules. Paired AUTO/PROGRAM/ETTR window scene: fixed ETTR within 0.11 EV of PROGRAM / 0.14 EV of AUTO; original RAW hashes unchanged; highlight detail retained. Existing adaptive Off/strength controls remain. [A6 source audit and evidence](ettr-development-audit.md). |
 
 MIN channels use the already black/white-normalized sensor values, without WB.
@@ -192,7 +192,7 @@ HDR+, HDR bracket merge, MFSR, AMaZE and highlight reconstruction were not
 re-certified by this work; their checklist status is unchanged by F14/F15.
 
 
-Final follow-up: release 1.0.434 carries the F14/F15 changes and the owner's
+Final follow-up: release 1.0.434 carries the F14/F15 changes and the maintainer's
 Off/On-only flash policy for PROGRAM/ETTR. Its six-path flash probe passed,
 including AE_OFF preservation for those modes; 91 combined focused unit tests
 passed. See [flash follow-up](flash-study.md). F14/F15 remain closed.

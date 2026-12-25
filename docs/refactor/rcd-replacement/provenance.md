@@ -62,7 +62,7 @@ not a legal opinion about the existing dispute.
 
 ## Preserved photo candidate audit and corrected port
 
-The user's subsequent selection of the 200 ms photo candidate prompted a direct
+Choosing the 200 ms photo candidate prompted a direct
 source-history comparison, without archive access. The saved candidate differs
 from photo shader `bf16f46c3d35d86e6cc0253c8a3e9fe1fd3b2243` only in a recording-name
 comment and omission of the tiny-dimension reflection and odd-width initialization

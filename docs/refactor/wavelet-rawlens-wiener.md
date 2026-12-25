@@ -315,7 +315,7 @@ removed-noise vs edges. ESD3D2 outputs are cached.
   correction semantics: parity check pending.
 
 ## Step 6: edge-steered luma + uniform film-like grain (2026-11-03, Mac-verified)
-User goal: a natural, unified grain floor (film-like), and beating ESD3D2 on
+Goal: a natural, unified grain floor (film-like), and beating ESD3D2 on
 every image.
 - Grain used to be per-band `keep x removed noise`, so it showed only where
   the Wiener filter judged an area flat: patchy. Now (neutral >= 10) the

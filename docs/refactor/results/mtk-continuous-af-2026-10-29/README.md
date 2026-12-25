@@ -2,10 +2,10 @@
 
 Local branch: `fix/mtk-continuous-picture-tap-focus`.
 Device connected over ADB: model `25080RABDG`, device `lapis`, camera `0`.
-Do not treat earlier Xiaomi 14T Pro comments in the app as evidence about this device.
+Comments in the app about the Xiaomi 14T Pro do not apply to this phone.
 
 The requested objective is a tap that makes continuous-picture AF refocus without
-holding `AF_MODE_AUTO`. Existing uncommitted application changes were preserved.
+holding `AF_MODE_AUTO`.
 
 ## Research
 

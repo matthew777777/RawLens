@@ -1,8 +1,8 @@
 # KernelNet softness at 1x and 2x
 
-The owner compared sr-pipeline with LK-R Lite on roof edges, railings and
+We compared sr-pipeline with LK-R Lite on roof edges, railings and
 foliage in IMG_20210228_133623 and reported an excessive filtered appearance.
-The owner explicitly required the correction at both 1x and 2x.
+The correction was needed at both 1x and 2x.
 
 The retained correction changes the sampling bandwidth during reconstruction;
 it does not apply an unsharp mask or a post-processing contrast boost.

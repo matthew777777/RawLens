@@ -1,9 +1,9 @@
  # RawLens 2.0.0: remaining work (2026-10-22, cut revised 2026-10-25)
 
 Proposed cut: **[2.0]** must land before the 2.0.0 release; **[2.0.x]**
-can follow. Owner may move items.
+can follow. Items can still move.
 
-Owner cut 2026-10-25: only A5, A6, all of B, D15 (Wavelet Vulkan per-pass
+Cut of 2026-10-25: only A5, A6, all of B, D15 (Wavelet Vulkan per-pass
 study only), F1, F2, F14, F15, H1, H2 stay [2.0]; everything else open
 moves to [2.0.x]. Release mechanics (E19, E22-E24) kept [2.0] because the
 2.0.0 release cannot happen without them.
@@ -11,10 +11,10 @@ moves to [2.0.x]. Release mechanics (E19, E22-E24) kept [2.0] because the
 ## A. Rewrite batch (after the controller moves, owner 2026-10-22)
 - [x] A1 [2.0] (done 113a004; device 2026-10-27: 5-press PROGRAM soak OK, no crash; convergence not judged - scene dark, held at ISO 12800 1/15 cap; recheck in light) PROGRAM AE on libcamera RPi AGC: one total-exposure filter,
       Y-target + q0.98-1.0 highlight constraint, flicker rounding
-      (exposure-audit.md). Owner: no +0.5 EV default.
+      (exposure-audit.md). Decision: no +0.5 EV default.
 - [x] A2 [2.0] (done 15dee6b; device 2026-10-27: 5-press AUTO+ETTR soak OK, no crash; ETTR has no log line, so its decisions need a lit-scene check) ETTR on Magic Lantern: target <= -0.5 EV, overshoot
       extrapolation (E2), single-shot correction, midtone/shadow SNR limits.
-      Owner: yes, Magic Lantern rules.
+      Decision: yes, Magic Lantern rules.
 - [x] A3 [2.0] (done 78f5637; device 2026-10-27: FlashCaptureDeviceTest OK, flash fired in forced-auto and manual) Flash precapture as Open Camera's two-phase wait (flash-study F1/F2).
       Flash follow-up 2026-10-26: forced ON / hardware AUTO / manual verified
       on device; PROGRAM/ETTR preserve their own pairs and offer Off/On only
@@ -58,7 +58,7 @@ moves to [2.0.x]. Release mechanics (E19, E22-E24) kept [2.0] because the
       mismatch 0.74 s, forward DFT 0.72 s; further gains mostly need float
       reordering, which the bit-parity rule forbids.
 - [ ] B8 [2.0.x] 3-bracket HDR merge on B5/B6, delete deghost/FlowNet route
-      (hdr-bracket-merge-study.md). Owner: bracket DNGs with moving cars.
+      (hdr-bracket-merge-study.md). Still needed: bracket DNGs with moving cars.
 
 ## D. Other open items
 - [ ] D13 [2.0.x] ZSL copy-out pool (needs measurements).
@@ -257,7 +257,7 @@ sustained zero-drop acceptance remains OPEN. See the audit for retained evidence
         internal working log or make it Sony-exact.
 - [ ] I2 [2.0.x] **Official Sony LUT acceptance gate** (depends on the
       `.cube` parser half of J1, now implemented): official s709 and all four
-      SG3C LUTs in the owner's BURANO ZIP pass device/independent FFmpeg
+      SG3C LUTs in the maintainer's BURANO ZIP pass device/independent FFmpeg
       trilinear comparisons within one RGB8 code/channel on synthetic
       ramps/patches. Physical chart/grey-ramp take and reference render
       still pending. Vendor creative tints are preserved, not neutralized.
@@ -343,7 +343,7 @@ sustained zero-drop acceptance remains OPEN. See the audit for retained evidence
       R8 mapping (release-mappings/) to the GitHub release; F-Droid recipe
       supplies libjxl source (else JXL is "not bundled").
 
-## M. MFSR (moved last, owner 2026-10-22: after everything else; whole programme [2.0.x] per owner cut 2026-10-25)
+## M. MFSR (moved last, owner 2026-10-22: after everything else; whole programme [2.0.x] per the cut of 2026-10-25)
 - GOAL (owner 2026-11-03): **MFSR 2.0 = proper multi-frame super-resolution
   at 2x output**: real added detail beyond a single-frame demosaic + 2x
   upscale (not just denoise at 1x), no zipper, no hallucination. Every M item
@@ -352,7 +352,7 @@ sustained zero-drop acceptance remains OPEN. See the audit for retained evidence
   2x in PSNR and in MTF above the 1x Nyquist; real burst crops: visible
   extra detail at 2x, Z1-clean; app: 2x fits the 512 MB heap (output in
   native memory / tiled) at acceptable time on the Mali G615 phone.
-- [ ] C13 [2.0.x] MFSR "Wronski 2.0" (owner goal: improve beyond the paper;
+- [ ] C13 [2.0.x] MFSR "Wronski 2.0" (goal: improve beyond the paper;
       Z1 and C9-C12 merged into this item 2026-10-23 - the zipper, the
       dim-burst divergence and the core reconstruction are one programme,
       diagnosed together below before any fix):

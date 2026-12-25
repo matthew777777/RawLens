@@ -1,6 +1,6 @@
 # Xiaomi 14 Ultra DCG16 comparison
 
-Source: user-provided `Xiaomi 14 Ultra Full Settings (1).zip`, MCPro lens profile exports. These are test configurations, not hardware-verified RawLens fixes.
+Source: `Xiaomi 14 Ultra Full Settings (1).zip`, MCPro lens profile exports. These are test configurations, not hardware-verified RawLens fixes.
 
 Both f/1.6 profiles select route `0/2`, RAW16, 4096×2304, operating mode 0, and vendor priority mode in MCPro. RawLens has no corresponding vendor-priority switch; copying tags does not establish equivalent backend behavior.
 
@@ -18,10 +18,10 @@ The archive contains no RawLens camera failure log. Remaining verification needs
 
 ## Field logs, 2026-10-31
 
-Source: `logcat-20261031_104233_732 (1).txt` and `(2).txt`, supplied by the user. The first file is an exact prefix of the second, so these are overlapping exports of the same run, not independent trials. Device header: Xiaomi 24030PN60G, Android 14/API 34.
+Source: `logcat-20261031_104233_732 (1).txt` and `(2).txt` from the report. The first file is an exact prefix of the second, so these are overlapping exports of the same run, not independent trials. Device header: Xiaomi 24030PN60G, Android 14/API 34.
 
 - Every RAW session in these exports uses 4096x3072 and a requested [30,30] FPS range. No session or first RAW image confirms 4096x2304. EncodedVideo's size listing includes 4096x2304, proving advertisement, not selection.
-- At 10:50:17.620 the applied request-key list starts including current_mode. Subsequent camera-0 opens deliver no first RAW image and report device error 4. The user's supplied profile identifies the value as 23; the old log records key names, not values.
+- At 10:50:17.620 the applied request-key list starts including current_mode. Subsequent camera-0 opens deliver no first RAW image and report device error 4. The lens profile from the report identifies the value as 23; the old log records key names, not values.
 - At 10:51:37.594 current_mode disappears from the applied list; the first RAW image follows at 10:51:38.244. Its size remains 4096x3072. This supports a failing sensor-mode/request configuration, not a Vulkan-only display failure. It does not establish whether mode 23 works at its intended size and 60 FPS on the newer build.
 - RAW viewfinder metadata reports black 1024 and white 16383 on the working streams. RAW_SENSOR uses a 16-bit storage container; container width and a profile name cannot confirm dual conversion gain operation. Do not force white to 65535 just to label the stream DCG16.
 
@@ -40,4 +40,4 @@ A RAW-video attempt did start at 19:31:34 (audio started and RawVideoRecorder re
 
 The 60 FPS selection logs `range=null`. Steady preview telemetry still reports approximately 30 rendered FPS and a 33ms camera interval. Neither the selected setting nor the 16.64ms advertised minimum frame duration proves 60 FPS delivery or DCG16. Working crop frames still report black=1024 and white=16383.
 
-Validation: 27 SessionStreamCombo tests and four CaptureQueueCapacity tests passed. No ADB devices were connected for a physical shutter/video test. Retest an ordinary single photo first; if RAW video still fails, export the new log containing `frame failed at ...` and its full stack trace. Do not treat the video failure-handling change as evidence that video encoding now works.
+Validation: 27 SessionStreamCombo tests and four CaptureQueueCapacity tests passed. No ADB devices were connected for a physical shutter/video test. Retest an ordinary single photo first; if RAW video still fails, export the new log containing `frame failed at ...` and its full stack trace. The change in failure handling does not prove that video encoding works.

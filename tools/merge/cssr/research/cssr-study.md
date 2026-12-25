@@ -149,7 +149,7 @@ and compares with the true-flow upper bound.
 
 ## 7. Ground-truth check of MFSRv2 itself + first flow estimate (2026-12-20)
 
-Owner: "mfsrv2 may be wrong, check it against ground truths". `python/p0/baselines.py` (independent code, no MFSRv2
+Question: could MFSRv2 itself be wrong? It was checked against ground truth. `python/p0/baselines.py` (independent code, no MFSRv2
 merge), log `python/p0/out/baselines.txt`, absolute PSNR vs ground truth, wind 0.4 px / corr 3, 1x:
 
 - MFSRv2 is a sound reference on these scenes: with the same flow it beats a plain Gaussian shift-and-add by

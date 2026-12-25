@@ -25,7 +25,7 @@ The timer defaults to Never. Focus marks are activity-local and reset on a lens 
 
 ## Focus-panel UI revision
 
-Removed the permanent second capture-panel row at the user's request. A/B marks and pull duration now share the existing focus slider header with Auto and appear only when the video focus slider is open. Preview sleep moved to the existing video Quick controls row; the settings timer remains available. Pulls leave the slider open and postpone its automatic dismissal until completion.
+Removed the permanent second capture-panel row. A/B marks and pull duration now share the existing focus slider header with Auto and appear only when the video focus slider is open. Preview sleep moved to the existing video Quick controls row; the settings timer remains available. Pulls leave the slider open and postpone its automatic dismissal until completion.
 
 The revised app and instrumentation APKs built successfully (`/tmp/rawlens-focus-panel-build.log`, `/tmp/rawlens-focus-panel-test-build.log`). XML hierarchy checks confirm that the capture panel contains no recording-tools row, the focus tools belong to the floating manual slider, and preview sleep belongs to Quick controls. The updated instrumentation test asserts equal photo/video capture-panel bounds, but the phone disconnected during installation, so this UI revision has not yet completed device validation. The earlier recording-continuity results above apply to the prior UI arrangement.
 
