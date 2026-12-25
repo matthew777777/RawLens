@@ -3,6 +3,8 @@
 // Better start: the average of all frames where they agree with the reference's demosaic (Cauchy, k = 2), that demosaic where they do not
 // reach. Own submission; TileState::mean = mean of the result. Keeps the reference's demosaic for the pull of ImageStep.
 #pragma once
+#include <memory>
+
 #include "camera_model.h"
 
 namespace lkrv2 {
@@ -19,7 +21,7 @@ class SeedAverage : public Node {
   CameraModel& camera_;
   MotionField& motion_;
   Pass weigh_, average_, mean_, mean_coverage_;
-  std::unique_ptr<Pass> weigh_means_;   // CameraModel::MeanForm
+  std::unique_ptr<Pass> weigh_means_, weigh_block_;   // CameraModel::MeanForm
   GpuBuffer coverage_mean_, image_mean_;
 };
 }  // namespace lkrv2

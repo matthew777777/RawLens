@@ -21,11 +21,16 @@ layout(push_constant) uniform DemosaicParams {   // same block in the C++ host: 
   int raw_w;
   int step;   // 0 pack, 1 head, 2 block, 3 tail
   int pad;   // cells
-  float unused0;
+  int row;   // v2q_hgfq.comp: cells from one row of the feature planes to the next (>= w)
   float unused1;
   float unused2;
   float unused3;
 } pc;
+#if defined(MODE) && MODE == 5   // 4 with the convolution's reads through the texture unit: the load unit is this pass's limit (Mali-G615, 2026-12-25)
+#undef MODE
+#define MODE 4
+#define TEXF
+#endif
 #if defined(MODE) && MODE == 4
 layout(local_size_x = 96) in;   // 6 groups x 16 blocks of 4 x 2 cells
 #else
@@ -33,13 +38,19 @@ layout(local_size_x = 8, local_size_y = 8) in;
 #endif
 layout(std430, binding = 0) readonly buffer WB { f16vec4 wt[]; };
 layout(std430, binding = 1) readonly buffer VB { float view[]; };
+#ifdef TEXF
+layout(binding = 2) uniform mediump sampler2D srcT;   // the source planes: row x (6 h), one cell per texel
+#else
 layout(std430, binding = 2) buffer IB { f16vec4 inp[]; };
+#endif
 layout(std430, binding = 3) buffer XA { f16vec4 xa[]; };
 layout(std430, binding = 4) buffer XB { f16vec4 xb[]; };
 layout(std430, binding = 5) writeonly buffer OB { float rgb[]; };
 #if MODE >= 3
 layout(std430, binding = 0) readonly buffer WB2 { uvec4 wtp[]; };
+#ifndef TEXF
 layout(std430, binding = 2) readonly buffer IB2 { uvec4 srcp[]; };
+#endif
 layout(std430, binding = 3) readonly buffer XA2 { uvec4 xap[]; };
 layout(std430, binding = 4) writeonly buffer XB2 { uvec4 dstp[]; };
 mediump vec4 lo(uvec4 v) { return vec4(unpackHalf2x16(v.x), unpackHalf2x16(v.y)); }
@@ -62,8 +73,12 @@ int mir(int i, int m) { if (i < 0) i = -i; return i >= m ? 2 * (m - 1) - i : i; 
 mediump mat4 M(int i) { return mat4(vec4(wt[i]), vec4(wt[i + 1]), vec4(wt[i + 2]), vec4(wt[i + 3])); }
 mediump vec4 ld(int buf, int g, int Y, int X) {   // zero outside the padded grid
   if (Y < 0 || X < 0 || Y >= pc.h || X >= pc.w) return vec4(0.0);
-  int q = (g * pc.h + Y) * pc.w + X;
+#ifdef TEXF
+  return texelFetch(srcT, ivec2(X, g * pc.h + Y), 0);
+#else
+  int q = (g * pc.h + Y) * pc.row + X;
   return buf == 0 ? vec4(inp[q]) : (buf == 1 ? vec4(xa[q]) : vec4(xb[q]));
+#endif
 }
 mediump vec4 gate(mediump vec4 a, mediump vec4 s) { return max(a, 0.0) + min(a, 0.0) * s; }
 
@@ -90,8 +105,8 @@ void main() {
   [[unroll]] for (int c = 0; c < NC; c += 2) tg[g * TG + t0 + (c / CX) * TW + (c % CX) / 2] = pk(u[c], u[c + 1]);
   barrier();
   if (X >= pc.w || Y >= pc.h) return;
-  int n0 = ((g * pc.h + Y) * pc.w + X) >> 1;
-  [[unroll]] for (int c = 0; c < NC; c += 2) { uvec4 v = xap[n0 + (c / CX) * (pc.w >> 1) + (c % CX) / 2]; u[c] = lo(v); u[c + 1] = hi(v); }
+  int n0 = ((g * pc.h + Y) * pc.row + X) >> 1;
+  [[unroll]] for (int c = 0; c < NC; c += 2) { uvec4 v = xap[n0 + (c / CX) * (pc.row >> 1) + (c % CX) / 2]; u[c] = lo(v); u[c + 1] = hi(v); }
   [[dont_unroll]] for (int gi = 0; gi < NG; ++gi) {
     int wo = (om + (g * G + gi) * 4) >> 1;
     uvec4 w0 = wtp[wo], w1 = wtp[wo + 1];
@@ -101,7 +116,7 @@ void main() {
   uvec4 gv = wtp[(og + g) >> 1];
   mediump vec4 gt = ((og + g) & 1) == 0 ? lo(gv) : hi(gv);
   [[unroll]] for (int c = 0; c < NC; c += 2)
-    if (X + c % CX < pc.w && Y + c / CX < pc.h) dstp[n0 + (c / CX) * (pc.w >> 1) + (c % CX) / 2] = pk(gate(u[c], gt), gate(u[c + 1], gt));
+    if (X + c % CX < pc.w && Y + c / CX < pc.h) dstp[n0 + (c / CX) * (pc.row >> 1) + (c % CX) / 2] = pk(gate(u[c], gt), gate(u[c + 1], gt));
 }
 #else
 void main() {
@@ -110,7 +125,7 @@ void main() {
   X *= CX; Y *= CY;
 #endif
   if (X >= pc.w || Y >= pc.h) return;
-  int n = pc.h * pc.w, q = Y * pc.w + X, P = pc.pad, h0 = pc.raw_h, w0 = pc.raw_w;
+  int n = pc.h * pc.row, q = Y * pc.row + X, P = pc.pad, h0 = pc.raw_h, w0 = pc.raw_w;
   // offsets in vec4 units
   int oHg = G * 9 * 4, oBlk = oHg + G, blkSz = G * 9 * 4 + G * G * 4 + G;
   if (pc.step == 0) {
@@ -146,13 +161,13 @@ void main() {
     // Mali-G615, the bandwidth limit)
     [[dont_unroll]] for (g = 0; g < G; ++g) {
     mediump vec4 u[NC];
-    [[unroll]] for (int c = 0; c < NC; c += 2) { uvec4 v = srcp[((g * pc.h + Y + c / CX) * pc.w + X + c % CX) >> 1]; u[c] = lo(v); u[c + 1] = hi(v); }
+    [[unroll]] for (int c = 0; c < NC; c += 2) { uvec4 v = srcp[((g * pc.h + Y + c / CX) * pc.row + X + c % CX) >> 1]; u[c] = lo(v); u[c + 1] = hi(v); }
     [[dont_unroll]] for (int gi = 0; gi < NG; ++gi) {
       int wo = (om + (g * G + gi) * 4) >> 1;
       uvec4 w0 = wtp[wo], w1 = wtp[wo + 1];
       mediump mat4 m = mat4(lo(w0), hi(w0), lo(w1), hi(w1));
       [[unroll]] for (int c = 0; c < NC; c += 2) {
-        uvec4 v = xap[((gi * pc.h + Y + c / CX) * pc.w + X + c % CX) >> 1];
+        uvec4 v = xap[((gi * pc.h + Y + c / CX) * pc.row + X + c % CX) >> 1];
         u[c] += m * lo(v); u[c + 1] += m * hi(v);
       }
     }
@@ -161,13 +176,13 @@ void main() {
     [[unroll]] for (int c = 0; c < NC; ++c) u[c] = gate(u[c], gt);
     [[unroll]] for (int c = 0; c < NC; c += 2)
       if (X + c % CX < pc.w && Y + c / CX < pc.h)
-        dstp[((g * pc.h + Y + c / CX) * pc.w + X + c % CX) >> 1] = uvec4(packHalf2x16(u[c].xy), packHalf2x16(u[c].zw), packHalf2x16(u[c + 1].xy), packHalf2x16(u[c + 1].zw));
+        dstp[((g * pc.h + Y + c / CX) * pc.row + X + c % CX) >> 1] = uvec4(packHalf2x16(u[c].xy), packHalf2x16(u[c].zw), packHalf2x16(u[c + 1].xy), packHalf2x16(u[c + 1].zw));
     }
     return;
 #endif
 #if MODE == 2
     [[unroll]] for (int c = 0; c < NC; ++c)
-      if (X + c % CX < pc.w && Y + c / CX < pc.h) xb[(g * pc.h + Y + c / CX) * pc.w + X + c % CX] = f16vec4(u[c]);
+      if (X + c % CX < pc.w && Y + c / CX < pc.h) xb[(g * pc.h + Y + c / CX) * pc.row + X + c % CX] = f16vec4(u[c]);
     return;
 #endif
   }

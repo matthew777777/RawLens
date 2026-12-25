@@ -14,6 +14,12 @@ inline std::atomic<int>& tile_progress() {
   return percent;
 }
 
+// Set from any thread: the running merge returns "cancelled" at its next tile. The app clears it before a merge.
+inline std::atomic<bool>& merge_stop() {
+  static std::atomic<bool> stop{false};
+  return stop;
+}
+
 struct TileProgressScope {
   TileProgressScope() { tile_progress().store(0, std::memory_order_relaxed); }
   ~TileProgressScope() { tile_progress().store(-1, std::memory_order_relaxed); }

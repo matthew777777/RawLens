@@ -31,7 +31,10 @@ bool SeedAverage::Run(TileState& t) {
   q.robust_k = 2.0f; q.noise_a = t.noise_a; q.noise_b = t.noise_b;
   const bool means = camera_.MeanForm() && camera_.Textured();
   if (means && !weigh_means_) weigh_means_ = std::make_unique<Pass>(t, name, "data2t", 7, 48, 0, 1u << 2);
-  camera_.PerSample(means ? *weigh_means_ : weigh_, {&t.cells, &t.gain, means ? &camera_.StartTex(t) : &t.image, &t.raw, &t.weight, &t.weighted_residual, &t.weight_g2}, q);
+  if (t.half && camera_.BlockForm() && t.cfg.plane_textures && camera_.Textured()) {   // 1x: 4 x 2 samples per thread
+    if (!weigh_block_) weigh_block_ = std::make_unique<Pass>(t, name, "datav2t", 7, 48, 0, 1u << 2);
+    camera_.PerSampleBlock(*weigh_block_, {&t.cells, &t.gain, &camera_.StartTex(t), &t.raw, &t.weight, &t.weighted_residual, &t.weight_g2}, q);
+  } else camera_.PerSample(means ? *weigh_means_ : weigh_, {&t.cells, &t.gain, means ? &camera_.StartTex(t) : &t.image, &t.raw, &t.weight, &t.weighted_residual, &t.weight_g2}, q);
   camera_.Transpose(t.weighted_residual, t.previous, t.weight_g2, t.coverage);
   Mean(t, mean_coverage_, t.coverage, coverage_mean_);
   auto u = t.Params<SeedAvgParams>();

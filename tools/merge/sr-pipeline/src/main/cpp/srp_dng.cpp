@@ -2,6 +2,7 @@
 // Unified linear-RGB DNG writer over TinyDNG v3 (desktop + Android).
 
 #include "srp_dng.h"
+#include "srp_pixel_colour.h"
 
 #include <algorithm>
 #include <cmath>
@@ -255,6 +256,11 @@ DngReadStatus SrpReadDngMeta(const char* path, SrpDngMeta* out) {
   if (img->exif.model != nullptr) {
     std::strncpy(out->model, img->exif.model, sizeof(out->model) - 1);
   }
+  if (out->color_matrix_present) {
+    RepairPixelColour(img->exif.model, img->raw.forward_matrix1,
+                      img->raw.camera_calibration_present ? img->raw.camera_calibration1 : nullptr,
+                      img->raw.calibration_illuminant1, out->color_matrix1);
+  }
   return DngReadStatus::kOk;
 }
 
@@ -279,6 +285,11 @@ DngReadStatus SrpReadDngColorMeta(const char* path, SrpDngMeta* out) {
   }
   if (img->exif.model != nullptr) {
     std::strncpy(out->model, img->exif.model, sizeof(out->model) - 1);
+  }
+  if (out->color_matrix_present) {
+    RepairPixelColour(img->exif.model, img->raw.forward_matrix1,
+                      img->raw.camera_calibration_present ? img->raw.camera_calibration1 : nullptr,
+                      img->raw.calibration_illuminant1, out->color_matrix1);
   }
   return DngReadStatus::kOk;
 }

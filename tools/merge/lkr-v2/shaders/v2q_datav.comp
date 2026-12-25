@@ -24,7 +24,7 @@ layout(push_constant) uniform DataParams {   // same block in the C++ host: v2_p
 #if VAR >= 10   // 10, 13 = VAR 0, 3 with the images read through the texture unit
 #define TEXZ
 #endif
-#define VARN (VAR % 10)   // 4 = 3 for v2q_conss.comp: only the residuals; prediction = raw + residual, the weights follow there
+#define VARN (VAR % 10)   // 2 = the seed average's sums (v2q_data.comp VAR 2); 4 = 3 for v2q_conss.comp: only the residuals; prediction = raw + residual, the weights follow there
 #define MODE_KEEPR 8388608
 layout(local_size_x = 8, local_size_y = 8) in;
 #ifdef TEXZ
@@ -37,6 +37,9 @@ layout(std430, binding = 3) readonly buffer YB { LR4 y[]; };
 #if VARN == 0
 layout(std430, binding = 4) readonly buffer WB { LR4 wsq[]; };
 layout(std430, binding = 5) writeonly buffer RO { LR4 R[]; };
+#elif VARN == 2
+layout(std430, binding = 5) writeonly buffer RO { LR4 R[]; };
+layout(std430, binding = 6) writeonly buffer GO { LR4 Gw[]; };
 #else
 #if VARN == 3
 layout(std430, binding = 4) writeonly buffer WB { LR4 wsq[]; };
@@ -73,13 +76,23 @@ void main() {
   Cell cl = cellLoad(k, cellId(vec2(j, i) + 0.5));
   float g = gainOf(k);
   int W4 = pc.w >> 2, n = (k * pc.h + i) * W4 + (j >> 2), q = lrQuad(k, i, j);
-  vec4 up = vec4(0.0);   // the upper row's result until its quads are complete
+  vec4 up = vec4(0.0), upG = vec4(0.0);   // the upper row's result until its quads are complete
   // row by row: both rows at once spill registers on Mali
   [[dont_unroll]] for (int t = 0; t < 2; ++t) {
     vec4 v, e;
     bvec4 in4;
     [[unroll]] for (int s = 0; s < 4; ++s) { bool ok; v[s] = g * forward(cl, i + t, j + s, ok); in4[s] = ok; }
     vec4 yy = vec4(y[n + t * W4]);
+#if VARN == 2
+    vec4 var = pc.noise_a * max(v, 0.0) + pc.noise_b, r = v - yy;
+    r = mix(r, max(r, 0.0), greaterThanEqual(v, vec4(0.97 * g)));
+    vec4 tt = r / (pc.robust_k * sqrt(var)), ww = mix(vec4(0.0), 1.0 / (1.0 + tt * tt), in4) * vec4(lessThan(yy, vec4(1.0)));
+    e = g * yy * ww; ww *= g * g;
+    if (t == 0) { up = e; upG = ww; continue; }
+    R[q] = LR4(vec4(up.xy, e.xy)); R[q + 1] = LR4(vec4(up.zw, e.zw));
+    Gw[q] = LR4(vec4(upG.xy, ww.xy)); Gw[q + 1] = LR4(vec4(upG.zw, ww.zw));
+    continue;
+#endif
     e = mix(vec4(0.0), v - yy, in4);
 #if VARN == 4
     // 0 = outside the image. EXACT0 (v2q_common.glsl) = the image meets the sample exactly (blown out areas: both 1): it keeps its weight

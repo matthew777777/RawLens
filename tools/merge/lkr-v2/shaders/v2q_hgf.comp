@@ -19,7 +19,7 @@ layout(push_constant) uniform DemosaicParams {   // same block in the C++ host: 
   int raw_w;
   int step;   // 0 pack, 1 head, 2 block, 3 tail
   int pad;   // cells
-  float unused0;
+  int row;   // v2q_hgfq.comp: cells from one row of the feature planes to the next (>= w)
   float unused1;
   float unused2;
   float unused3;
