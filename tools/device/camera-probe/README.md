@@ -383,6 +383,17 @@ second way asks for the full-size sensor modes other than 0 inside that session 
 sensor files those modes exist on the main camera (47, 52, 53), the 3.2x (8, 10) and the 5x (12, 14), but not on the ultra-wide. The 3.2x has
 no in-sensor zoom mode; the main camera (6, 8) and the 5x (3, 16) have one.
 
+## "RawLens check" looks for the reason itself (1.81)
+
+On a Xiaomi 15 the 14 mm 50 MP photo and the 32 MP front photo came in "Run", but not in "RawLens check". Both cameras have a fixed focus. When
+a full-size photo with a session of its own never arrives, the check now takes it once exactly as "Run" does. If that works, it changes one
+thing at a time, to find which difference matters. The verdict of the lens stays "FAILED"; the report lists the tries as "another way".
+
+## Full-size photos wait for the exposure (1.80)
+
+On a POCO X8 Pro the 50 MP DNG from "Lenses" was burnt out: it was taken right after the camera opened. The RAW stream now runs first, and the
+photo follows when exposure and focus are ready. This is for sizes the phone lists itself and that have no preview beside them.
+
 ## "RawLens check" measures the light (1.78)
 
 On the Sharp AQUOS R8 pro the check said "WORKS", but its photos were almost black: exposure stood at 269 us, ISO 50. The check now writes
