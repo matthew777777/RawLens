@@ -23,7 +23,7 @@ internal object LkrMergeOutput {
                 merged.rgb.rewind()
                 val developed = developer.developMfsrJpeg(merged.rgb, merged.width, merged.height,
                     merged.refMetadata, development, jpeg,
-                    hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f)
+                    hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f, highlightsRebuilt = merged.highlightsRebuilt)
                 try {
                     out += JpegSaver(context).save(developed, merged.refMetadata, null,
                         captureTimeMillis = captureTime, typeSuffix = typeSuffix, gps = null,

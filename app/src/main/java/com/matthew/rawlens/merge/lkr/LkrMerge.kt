@@ -346,7 +346,11 @@ internal object LkrMerge {
         // Lite's networks and denoisers are not used by v2: always off (they would only touch the Lite fallback).
         LkrBridge.nativeSetPrior(false)
         LkrBridge.nativeSetNpuDenoise(settings.npuDenoise, settings.noPrior)
+        // The merge works tile by tile and cannot see the edge of a large highlight: it leaves clipped pixels alone and
+        // the whole picture is rebuilt afterwards.
+        val wholePicture = settings.highlightRecovery && HighlightNet.load(context)
         LkrBridge.nativeSetHighlightRecovery(settings.highlightRecovery)
+        LkrBridge.nativeSetHighlightLater(wholePicture)
         // Follows the phone's own Battery Saver, read at the start of each merge.
         val batterySaver = context.getSystemService(android.os.PowerManager::class.java)?.isPowerSaveMode == true
         LkrBridge.nativeSetBatterySaver(batterySaver)
@@ -390,8 +394,9 @@ internal object LkrMerge {
         rgb.order(ByteOrder.nativeOrder())
         val ow = stats[LkrBridge.STAT_OUT_W].toInt()
         // > 1: HDR bracket merge, or highlight reconstruction rebuilt clipped channels above the clip.
-        val hdrWhite = stats[LkrBridge.STAT_HDR_WHITE].takeIf { it.isFinite() && it > 1f } ?: 1f
+        val mergeWhite = stats[LkrBridge.STAT_HDR_WHITE].takeIf { it.isFinite() && it > 1f } ?: 1f
         val oh = stats[LkrBridge.STAT_OUT_H].toInt()
+        val rebuilt = wholePicture && HighlightNet.rgb(rgb, ow, oh, wb, MfsrMerge.HIGHLIGHT_CLIP * mergeWhite) != null
         // Lens shading on the merged RGB, as MFSR does (sensor-resolution maps); blown highlights stay white
         // through the gains (the merge made them neutral; see MfsrMerge.shadePixel).
         // Zoomed output maps each pixel back to its sensor position in the crop.
@@ -404,9 +409,10 @@ internal object LkrMerge {
             Log.i(LOG_TAG, "lkr lens shading: origin $ox,$oy scale $k buffer ${w}x$h active ${metadata.activeArray?.width}x${metadata.activeArray?.height}")
             MfsrMerge.applyShadingMapped(rgb.asFloatBuffer(), ow, oh, it,
                 ox + (region[0] * k).toInt(), oy + (region[1] * k).toInt(),
-                region[2] * k / ow, region[3] * k / oh, highlightWb = wb, white = hdrWhite)
+                region[2] * k / ow, region[3] * k / oh, highlightWb = wb.takeUnless { rebuilt }, white = mergeWhite)
         }
         rgb.rewind()
+        val hdrWhite = if (rebuilt) maxOf(mergeWhite, HighlightNet.whiteOf(rgb.asFloatBuffer(), ow * oh * 3)) else mergeWhite
         Log.i(LOG_TAG, "lkr ${ow}x$oh s=${settings.scale} K=${buffers.size} tiles=${stats[LkrBridge.STAT_TILES].toInt()} " +
             "sigma=%.5f merge %d ms (coarse %.0f tiles %.0f gpu %.0f prior %.0f)".format(
                 stats[LkrBridge.STAT_SIGMA], mergeMs, stats[LkrBridge.STAT_MS_COARSE],
@@ -424,6 +430,6 @@ internal object LkrMerge {
                 append("- GPU: ${stats[LkrBridge.STAT_MS_GPU]} ms\n")
                 append("- Prior time: ${stats[LkrBridge.STAT_MS_PRIOR]} ms\n")
                 if (hdrWhite > 1f) append("- HDR white (bracket / highlight reconstruction): ${"%.2f".format(hdrWhite)}x the reference clip\n")
-            }, hdrWhite = hdrWhite, hdrBracket = exposures != null)
+            }, hdrWhite = hdrWhite, highlightsRebuilt = rebuilt, hdrBracket = exposures != null)
     }
 }

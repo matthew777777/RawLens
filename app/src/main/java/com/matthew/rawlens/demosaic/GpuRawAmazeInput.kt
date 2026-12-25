@@ -23,7 +23,9 @@ data class GpuRawAmazeInput(
      * One-step HGF-U ([JpegOutputSettings.quadDirect]): the network's own RGB of the whole [layout] frame, one 32-bit
      * word per pixel (cpp/hgfu/hgfu.h). It replaces the demosaic; [buffer] still serves metering and highlights.
      */
-    val networkRgb: ByteBuffer? = null
+    val networkRgb: ByteBuffer? = null,
+    /** With [opposedBalance]: the highlight network's answer, used instead of the opposed rule. */
+    val highlightGuide: HighlightNet.Guide? = null
 ) {
     val width: Int get() = crop.width
     val height: Int get() = crop.height

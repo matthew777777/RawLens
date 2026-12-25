@@ -262,7 +262,7 @@ internal object VfGpuImport {
     // the baked [VfToneLut]; only per-frame values stay uniforms.
     private const val AGX_UNIFORMS =
         "uniform int u_jpeg; uniform float u_exposureEv;" +
-            "uniform mat3 u_camToAces; uniform vec3 u_cameraWhite;" +
+            "uniform mat3 u_camToAces; uniform vec3 u_cameraWhite; uniform float u_hl;" +
             // u_jpeg == 3, Encoded Video: saturation, vibrance, profile wire id; applyTone's vec3.
             "uniform vec4 u_video; uniform vec3 u_videoTone;"
 
@@ -273,6 +273,18 @@ internal object VfGpuImport {
      * shared tail applies +1 EV (×2.0) in RAW mode only. JPEG/AgX keeps its own
      * adaptive preview EV and is untouched. */
     const val RAW_VF_EV_GAIN = 2.0f
+
+    /**
+     * Cheap preview of the photo's highlight recovery ([HighlightNet]): the same rule per pixel, but a clipped channel gets the level of
+     * the surviving ones as if the light were neutral, so no network, no extra pass and no extra texture. [r]: camera RGB over the
+     * white point, [code]: sensor value, 1 = clip.
+     */
+    private const val HIGHLIGHT_PREVIEW =
+        "vec3 vfHl(vec3 r, vec3 code) {" +
+            " vec3 m = smoothstep(vec3(0.97), vec3(0.987), code); vec3 s = vec3(1.0) - m;" +
+            " vec3 z = (s.yxx * r.yxx + s.zzy * r.zzy) / (s.yxx + s.zzy + vec3(1e-4));" +
+            " vec3 t = vec3(1.0) - (vec3(1.0) - s.yxx) * (vec3(1.0) - s.zzy);" +
+            " return r + m * max(mix(vec3(max(r.x, max(r.y, r.z))), z, t) - r, vec3(0.0)); }"
 
     private const val TONEMAP_TAIL_TEMPLATE =
         " VFHP vec3 enc;" +
@@ -285,6 +297,7 @@ internal object VfGpuImport {
             "  vec3 hB = smoothstep(vec3(0.70), vec3(0.99), c3);" +
             "  vec3 wbc = mix(vec3(bg.r, (bg.g + bg.b) * 0.5, bg.a), vec3(min(g3.r, min(g3.g, g3.b)))," +
             "   max(hB.r, max(hB.g, hB.b)));" +
+            "  if (u_hl > 0.5 && u_jpeg == 0) wbc = vfHl(vec3(bg.r, (bg.g + bg.b) * 0.5, bg.a), c3);" +
             "  vec3 rgb = color * wbc;" +
             "  if (u_jpeg == 3) enc = vfVideo(rgb * exp2(u_exposureEv));" +
             "  else {" +
@@ -297,7 +310,8 @@ internal object VfGpuImport {
             "  vec3 cam = max(vec3(b.r, (b.g + b.b) * 0.5, b.a), vec3(0.0));" +
             "  vec3 whiteB = smoothstep(vec3(0.70), vec3(0.99), cam);" +
             "  float whiteBlend = max(whiteB.r, max(whiteB.g, whiteB.b));" +
-            "  cam = mix(cam, u_cameraWhite, whiteBlend);" +
+            "  if (u_hl > 0.5) cam = vfHl(cam / u_cameraWhite, vec3(bc.r, (bc.g + bc.b) * 0.5, bc.a)) * u_cameraWhite;" +
+            "  else cam = mix(cam, u_cameraWhite, whiteBlend);" +
             "  cam *= exp2(u_exposureEv);" +
             "  VFHP vec3 sceneAces = u_camToAces * cam;" +
             // Local tone mapping (ES3): u_jpeg 2 = scene-linear pre-pass for the LTM grid.
@@ -439,7 +453,7 @@ internal object VfGpuImport {
     fun cpuFragmentShader(es3: Boolean = false): String = if (es3) {
         "#version 300 es\n#define VFHP highp\nprecision highp float;\n" +
             "in highp vec2 tex; out vec4 fragColor; uniform highp sampler2D raw; uniform vec4 gains; uniform mat3 color;" +
-            AGX_UNIFORMS + LENS_UNIFORMS_COMMON + TONEMAP_HELPERS + VIDEO_GRADE +
+            AGX_UNIFORMS + LENS_UNIFORMS_COMMON + TONEMAP_HELPERS + HIGHLIGHT_PREVIEW + VIDEO_GRADE +
             "\n#define VF_TEX texture\n" + VfToneLut.glsl + "\n" + PhotoLutGl.glsl + "\n" + LTM_ES3 +
             LENS_GAIN_ES3 +
             "void main() { vec4 b = texture(raw, tex); vec4 bc = b; b *= vfLensGain(tex);" +
@@ -450,7 +464,7 @@ internal object VfGpuImport {
             "varying VFHP vec2 tex; uniform VFHP sampler2D raw; uniform vec4 gains; uniform mat3 color;" +
             AGX_UNIFORMS +
             LENS_UNIFORMS_COMMON +
-            TONEMAP_HELPERS + VIDEO_GRADE + "\n#define VF_TEX texture2D\n" + VfToneLut.glsl + "\n" +
+            TONEMAP_HELPERS + HIGHLIGHT_PREVIEW + VIDEO_GRADE + "\n#define VF_TEX texture2D\n" + VfToneLut.glsl + "\n" +
             "vec3 photoCube(vec3 encoded) { return encoded; }\n" + LENS_GAIN_ES1 +
             "void main() { vec4 b = texture2D(raw, tex); vec4 bc = b; b *= vfLensGain(tex);" +
             TONEMAP_TAIL_TEMPLATE.replace("@OUT@", "gl_FragColor")
@@ -485,7 +499,7 @@ internal object VfGpuImport {
             "uniform vec4 gains; uniform mat3 color;" +
             AGX_UNIFORMS +
             "in highp vec2 tex; out vec4 fragColor;" +
-            TONEMAP_HELPERS + VIDEO_GRADE + "\n#define VF_TEX texture\n" + VfToneLut.glsl + "\n" + PhotoLutGl.glsl + "\n" + LTM_ES3 +
+            TONEMAP_HELPERS + HIGHLIGHT_PREVIEW + VIDEO_GRADE + "\n#define VF_TEX texture\n" + VfToneLut.glsl + "\n" + PhotoLutGl.glsl + "\n" + LTM_ES3 +
             LENS_GAIN_ES3 +
             (if (fromBuffer) RAW_BUFFER_MAIN else RAW_TEXTURE_MAIN) +
             " highp vec4 bf = n;" +

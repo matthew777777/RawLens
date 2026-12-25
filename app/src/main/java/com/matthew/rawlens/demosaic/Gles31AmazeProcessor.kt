@@ -660,6 +660,8 @@ class Gles31AmazeProcessor(
         cameraLinear: Boolean = false,
         /** LK-R HDR merge: level of the sensor clip in [rgb] (> 1); 1 for normal merges. */
         whiteScale: Float = 1f,
+        /** The clipped channels are rebuilt: no fade to white near the clip, as for a rebuilt Bayer frame. */
+        keepHighlights: Boolean = false,
         consume: (AmazeGpuOutput) -> T
     ): T {
         require(width >= 2 && height >= 2) { "Sharp RGB needs positive dimensions" }
@@ -721,7 +723,8 @@ class Gles31AmazeProcessor(
                             check(it >= 0) { "rcd_final uniform 'u_camera_white_normalized' is missing" }
                         }, cameraWhiteNormalized[0], cameraWhiteNormalized[1], cameraWhiteNormalized[2]
                     )
-                    GLES31.glUniform2f(GLES31.glGetUniformLocation(program, "u_white_window"), 0.70f, 0.99f)
+                    val window = if (keepHighlights) SceneLinearColorProcessor.WHITE_WINDOW_OFF else floatArrayOf(0.70f, 0.99f)
+                    GLES31.glUniform2f(GLES31.glGetUniformLocation(program, "u_white_window"), window[0], window[1])
                     GLES31.glUniform1f(GLES31.glGetUniformLocation(program, "u_white_scale"), whiteScale)
                     GLES31.glUniform1i(
                         GLES31.glGetUniformLocation(program, "u_camera_linear").also {
@@ -1311,9 +1314,45 @@ class Gles31AmazeProcessor(
                 image(0, destination, GLES30.GL_R32F)
                 dispatch(raw.width, raw.height)
             }
-            raw.opposedBalance?.let { opposedRaw(raw, codes, gains, localBlack, active, it, destination) }
+            raw.opposedBalance?.let {
+                val guide = raw.highlightGuide
+                if (guide == null) opposedRaw(raw, codes, gains, localBlack, active, it, destination)
+                else if (guide.rgba.isNotEmpty()) guidedHighlights(raw, guide, codes, gains, localBlack, active, it, destination)
+            }
             releaseTexture(codes)
             releaseTexture(gains)
+        }
+
+        /** [HighlightNet]'s answer applied in place on the shaded CFA [destination]. */
+        private fun guidedHighlights(
+            raw: GpuRawAmazeInput, guide: HighlightNet.Guide, codes: GlTexture, gains: GlTexture, black: FloatArray,
+            active: IntRectSnapshot, balance: FloatArray, destination: GlTexture
+        ) {
+            val field = texture(guide.width, guide.height, GLES30.GL_RGBA32F)
+            try {
+                field.uploadRgba32f(guide.rgba, uploadBuffers)
+                val model = raw.lensShading
+                BoundProgram(programs.get("raw/highlight_net.glsl")).apply {
+                    unsignedSampler("u_raw", codes)
+                    sampler("u_lens", gains)
+                    sampler("u_guide", field)
+                    ivec2("u_guide_size", guide.width, guide.height)
+                    float("u_block", guide.block.toFloat())
+                    ivec2("u_size", raw.width, raw.height)
+                    ivec2("u_sensor_origin", raw.sensorCropLeft, raw.sensorCropTop)
+                    ivec4("u_fc", cfaUniform)
+                    vec4("u_black", black)
+                    float("u_white", raw.normalization.whiteLevel)
+                    ivec2("u_lens_size", model?.columns ?: 1, model?.rows ?: 1)
+                    ivec4("u_active", intArrayOf(active.left, active.top, active.right, active.bottom))
+                    integer("u_apply_lens", if (model != null && !model.alreadyApplied) 1 else 0)
+                    vec3("u_balance", balance)
+                    imageReadWrite(0, destination, GLES30.GL_R32F)
+                    dispatch(raw.width, raw.height)
+                }
+            } finally {
+                releaseTexture(field)
+            }
         }
 
         /**

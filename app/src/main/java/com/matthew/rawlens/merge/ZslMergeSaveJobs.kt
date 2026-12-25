@@ -515,7 +515,7 @@ internal class MfsrZslSaveJob(private val context: Context, private val host: Hd
                 if (developedFormat == DevelopedFormat.JXL) {
                     val developed = developer.developMfsrJxl(merged.rgb, merged.width, merged.height,
                         merged.refMetadata, development,
-                        look = outputSettings, jxl = jxlSettings, hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f)
+                        look = outputSettings, jxl = jxlSettings, hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f, highlightsRebuilt = merged.highlightsRebuilt)
                     host.publishDevelopedJxlScope(developed)
                     JxlSaver(context).save(developed, merged.refMetadata, merged.refResult,
                         captureTimeMillis = captureTimeMillis,
@@ -523,7 +523,7 @@ internal class MfsrZslSaveJob(private val context: Context, private val host: Hd
                     host.reportSaveState(if (referenceDng != null) "${settings.label} MERGED+DNG • JXL" else "${settings.label} MERGED • JXL")
                 } else {
                     val developed = developer.developMfsrJpeg(merged.rgb, merged.width, merged.height,
-                        merged.refMetadata, development, outputSettings, hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f)
+                        merged.refMetadata, development, outputSettings, hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f, highlightsRebuilt = merged.highlightsRebuilt)
                     try {
                         JpegSaver(context).save(developed, merged.refMetadata,
                             merged.refResult, captureTimeMillis = captureTimeMillis,

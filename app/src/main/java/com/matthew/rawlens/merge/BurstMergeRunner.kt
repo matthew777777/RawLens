@@ -241,13 +241,13 @@ internal class BurstMergeRunner(private val appContext: Context) {
                 if (inputs.developedFormat == DevelopedFormat.JXL) {
                     val developed = developer.developMfsrJxl(merged.rgb, merged.width, merged.height,
                         outputMetadata, inputs.mergedRgbDevelopment(),
-                        look = inputs.jpeg, jxl = inputs.jxl, hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f)
+                        look = inputs.jpeg, jxl = inputs.jxl, hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f, highlightsRebuilt = merged.highlightsRebuilt)
                     outputs += JxlSaver(appContext).save(developed, outputMetadata, null,
                         captureTimeMillis = captureId,
                         typeSuffix = suffix)
                 } else {
                     val developed = developer.developMfsrJpeg(merged.rgb, merged.width, merged.height,
-                        outputMetadata, inputs.mergedRgbDevelopment(), inputs.jpeg, hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f)
+                        outputMetadata, inputs.mergedRgbDevelopment(), inputs.jpeg, hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f, highlightsRebuilt = merged.highlightsRebuilt)
                     try {
                         outputs += JpegSaver(appContext).save(developed, outputMetadata, null,
                             captureTimeMillis = captureId,
@@ -306,12 +306,12 @@ internal class BurstMergeRunner(private val appContext: Context) {
                 if (inputs.developedFormat == DevelopedFormat.JXL) {
                     val developed = developer.developMfsrJxl(merged.rgb, merged.width, merged.height,
                         outputMetadata, inputs.mergedRgbDevelopment(),
-                        look = inputs.jpeg, jxl = inputs.jxl, hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f)
+                        look = inputs.jpeg, jxl = inputs.jxl, hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f, highlightsRebuilt = merged.highlightsRebuilt)
                     outputs += JxlSaver(appContext).save(developed, outputMetadata, null,
                         captureTimeMillis = captureId, typeSuffix = CaptureFileNames.TYPE_LKR)
                 } else {
                     val developed = developer.developMfsrJpeg(merged.rgb, merged.width, merged.height,
-                        outputMetadata, inputs.mergedRgbDevelopment(), inputs.jpeg, hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f)
+                        outputMetadata, inputs.mergedRgbDevelopment(), inputs.jpeg, hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f, highlightsRebuilt = merged.highlightsRebuilt)
                     try {
                         outputs += JpegSaver(appContext).save(developed, outputMetadata, null,
                             captureTimeMillis = captureId, typeSuffix = CaptureFileNames.TYPE_LKR, gps = null,

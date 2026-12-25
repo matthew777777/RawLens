@@ -244,7 +244,7 @@ internal class JpegLookSettingsSection(
         }
         kit.content.addView(kit.sectionTitle("Processing"))
         kit.content.addView(SettingsSwitch(activity).apply {
-            text = "Highlight reconstruction (inpaint opposed)"
+            text = "Highlight reconstruction"
             setTextColor(activity.getColor(R.color.text_primary))
             isChecked = currentJpegSettings.hlReconstruction
             setOnCheckedChangeListener { button, enabled ->

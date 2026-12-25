@@ -1268,7 +1268,7 @@
  "Frame style": "Frame style",
  "Title (empty = phone name)": "Title (empty = phone name)",
  "Border or info card on the saved JPEG / JXL, never the DNG. Size, dark frame, date and location are in the Look panel (swipe up > Frame).": "Border or info card on the saved JPEG / JXL, never the DNG. Size, dark frame, date and location are in the Look panel (swipe up > Frame).",
- "Highlight reconstruction (inpaint opposed)": "Highlight reconstruction (inpaint opposed)",
+ "Highlight reconstruction": "Highlight reconstruction",
  "JPEG chroma subsampling": "JPEG chroma subsampling",
  "JPEG CHROMA": "JPEG CHROMA",
  "JPEG DEMOSAIC": "JPEG DEMOSAIC",

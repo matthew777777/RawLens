@@ -327,4 +327,15 @@ class VfGpuImportTest {
         for (unknown in listOf("Adreno (TM) 619", "Adreno (TM) 730", "Mali-G78", "Mali-G68", "Samsung Xclipse 940", "PowerVR D-Series DXT-48-1536"))
             org.junit.Assert.assertFalse(unknown, VfGpuImport.onePassSafe(unknown, unproven = false))
     }
+
+    @Test
+    fun `highlight preview is switchable and leaves the old fade in place`() {
+        for (shader in listOf(VfGpuImport.cpuFragmentShader(es3 = false), VfGpuImport.cpuFragmentShader(es3 = true))) {
+            assertTrue(shader.contains("uniform float u_hl;"))
+            assertEquals(1, Regex.fromLiteral("vec3 vfHl(vec3 r, vec3 code)").findAll(shader).count())
+            // One call for the photo look, one for the plain RAW look; video keeps matching its recording.
+            assertEquals(2, Regex.fromLiteral("= vfHl(").findAll(shader).count())
+            assertTrue(shader.contains("else cam = mix(cam, u_cameraWhite, whiteBlend);"))
+        }
+    }
 }

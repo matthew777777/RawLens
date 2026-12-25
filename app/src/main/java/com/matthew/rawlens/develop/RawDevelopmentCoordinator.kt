@@ -222,6 +222,7 @@ class RawDevelopmentCoordinator(context: Context) {
         val neutral = SceneLinearColorProcessor.resolve(SceneLinearColorMetadata.from(metadata), 0.0)
             .glslCameraWhiteNormalized()
         val balance = FloatArray(3) { 1f / neutral[it] }
+        rebuildWithNetwork(cfa, clipping, metadata, balance)?.let { return it }
         val started = SystemClock.elapsedRealtime()
         return try {
             opposedSession().run(cfa, RawPreDemosaicPipeline.lensShadingModel(metadata), owned, balance).cfa.also {
@@ -230,6 +231,45 @@ class RawDevelopmentCoordinator(context: Context) {
         } catch (failure: Exception) {
             Log.w(LOG_TAG, "Opposed Vulkan failed; using Bayer CPU reference", failure)
             OpposedHighlights.cpu(cfa, RawPreDemosaicPipeline.lensShadingModel(metadata), balance)
+        }
+    }
+
+    /** [HighlightNet] on a shaded CFA; only clipped sites change. Null: library, weights or memory missing, the opposed method follows. */
+    private fun rebuildWithNetwork(cfa: UnpackedRawCfa, clipping: CfaHighlightClipping?, metadata: RawFrameMetadata, balance: FloatArray): UnpackedRawCfa? {
+        if (!HighlightNet.load(appContext)) return null
+        return try {
+            val w = cfa.width
+            val shading = RawPreDemosaicPipeline.lensShadingModel(metadata)?.takeUnless { it.alreadyApplied }
+            val values = cfa.values.copyOf()
+            fun scale(forward: Boolean) {
+                if (shading == null) return
+                val columns = IntArray(w) { cfa.sensorCropLeft + it }
+                ShardWorkers.forEachShard(cfa.height) { a, b ->
+                    val gains = shading.RowGains(columns)
+                    for (y in a until b) {
+                        val sy = cfa.sensorCropTop + y
+                        gains.seek(sy)
+                        for (x in 0 until w) {
+                            val channel = when (cfa.pattern.colorAt(x, y)) { CfaColor.RED -> 0; CfaColor.BLUE -> 3; CfaColor.GREEN -> if (sy and 1 == 0) 1 else 2 }
+                            val g = gains.at(x, channel); val i = y * w + x
+                            if (forward) values[i] /= g else values[i] *= g
+                        }
+                    }
+                }
+            }
+            scale(true)
+            val wb = floatArrayOf(balance[0] / balance[1], 1f, balance[2] / balance[1])
+            val done = HighlightNet.bayer(values, w, cfa.height, OpposedHighlights.cells(cfa), wb, 1f, clipping) ?: return null
+            if (!done.changed) return cfa
+            scale(false)
+            // The measured samples keep their exact bits.
+            ShardWorkers.forEachShard(cfa.height) { a, b ->
+                for (i in a * w until b * w) if (!(values[i] > cfa.values[i] * 1.0001f)) values[i] = cfa.values[i]
+            }
+            cfa.copy(values = values)
+        } catch (failure: OutOfMemoryError) {
+            Log.w(LOG_TAG, "highlight network: no memory for ${cfa.width}x${cfa.height}, using opposed", failure)
+            null
         }
     }
 
@@ -436,6 +476,17 @@ class RawDevelopmentCoordinator(context: Context) {
         val tapWhiteWindow = if (opposedEnabled) SceneLinearColorProcessor.WHITE_WINDOW_OFF
         else floatArrayOf(SceneLinearColorProcessor.WHITE_WINDOW_LDR_START,
             SceneLinearColorProcessor.WHITE_WINDOW_LDR_END)
+        val highlightGuide by lazy {
+            val plane = requireNotNull(layout)
+            val crop = geometry.processingCrop
+            if (!rawPlane.isDirect || !HighlightNet.load(appContext)) null
+            else HighlightNet.look(rawPlane, rawPlane.position().toLong() + crop.top.toLong() * plane.rowStride + crop.left * 2L, plane.rowStride,
+                crop.width, crop.height,
+                FloatArray(4) { normalization.blackAt(plane.sensorOriginX + crop.left + (it and 1), plane.sensorOriginY + crop.top + (it shr 1)) },
+                normalization.whiteLevel,
+                normalization.sensorPattern.shifted(plane.sensorOriginX + crop.left, plane.sensorOriginY + crop.top).let { p -> IntArray(4) { p.colorOrdinalAt(it and 1, it shr 1) } },
+                opposedBalance(metadata).let { floatArrayOf(it[0] / it[1], 1f, it[2] / it[1]) }, 1f)
+        }
         fun runAmaze(hgf: Boolean = false, oneStep: Boolean = false): T {
             return if (directGpu) {
                 // directGpu needs pixelStride 2, which packed planes never
@@ -443,7 +494,8 @@ class RawDevelopmentCoordinator(context: Context) {
                 val gpuInput = GpuRawAmazeInput(
                     rawPlane, requireNotNull(layout), geometry.processingCrop, normalization, lensModel,
                     opposedBalance = if (gpuOpposed) opposedBalance(metadata) else null,
-                    networkRgb = if (oneStep) networkRgb else null
+                    networkRgb = if (oneStep) networkRgb else null,
+                    highlightGuide = if (gpuOpposed) highlightGuide else null
                 )
                 amaze.processRaw(
                     gpuInput,
@@ -1077,7 +1129,9 @@ class RawDevelopmentCoordinator(context: Context) {
         settings: RawDevelopmentSettings = RawDevelopmentSettings(),
         outputSettings: JpegOutputSettings = JpegOutputSettings(),
         /** LK-R HDR merge: level of the sensor clip in [rgb] (MfsrResult.hdrWhite); 1 otherwise. */
-        hdrWhite: Float = 1f
+        hdrWhite: Float = 1f,
+        /** [MfsrMerge.MfsrResult.highlightsRebuilt] */
+        highlightsRebuilt: Boolean = false
     ): DevelopedJpeg {
         amaze.chromaCleanup = outputSettings.chromaCleanup
         setLensDistortion(metadata)
@@ -1098,7 +1152,8 @@ class RawDevelopmentCoordinator(context: Context) {
             transform.glslColumnMajorMatrix(),
             transform.glslCameraWhiteNormalized(),
             cameraLinear = settings.denoise.captureSharpening.enabled,
-            whiteScale = hdrWhite
+            whiteScale = hdrWhite,
+            keepHighlights = highlightsRebuilt
         ) { output ->
             consumeCaptureSharpened(output, transform,
                 capturePattern(metadata),
@@ -1478,7 +1533,9 @@ class RawDevelopmentCoordinator(context: Context) {
         settings: RawDevelopmentSettings = RawDevelopmentSettings(),
         look: JpegOutputSettings = JpegOutputSettings(),
         jxl: JxlOutputSettings = JxlOutputSettings(),
-        hdrWhite: Float = 1f
+        hdrWhite: Float = 1f,
+        /** [MfsrMerge.MfsrResult.highlightsRebuilt] */
+        highlightsRebuilt: Boolean = false
     ): DevelopedJxl {
         amaze.chromaCleanup = look.chromaCleanup
         MemoryLeakDiagnostics.stillCapture()
@@ -1493,7 +1550,8 @@ class RawDevelopmentCoordinator(context: Context) {
             transform.glslColumnMajorMatrix(),
             transform.glslCameraWhiteNormalized(),
             cameraLinear = settings.denoise.captureSharpening.enabled,
-            whiteScale = hdrWhite
+            whiteScale = hdrWhite,
+            keepHighlights = highlightsRebuilt
         ) { output ->
             consumeCaptureSharpened(output, transform,
                 capturePattern(metadata),
