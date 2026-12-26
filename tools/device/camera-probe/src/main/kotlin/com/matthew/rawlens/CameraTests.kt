@@ -55,6 +55,8 @@ internal class CameraTests(private val context: Context, private val cam: Camera
         step("stream combinations") { combinations() }
         step("hidden sizes") { hiddenSizes() }
         step("live frames") { live() }
+        step("black level") { blackLevel() }
+        if (Build.MANUFACTURER.equals("Sony", true)) { step("sensor name") { sensorName() }; step("long shutter") { longShutter() } }
     }
 
     /** Only the photo sizes the camera hides, for a device test. */
@@ -345,6 +347,81 @@ internal class CameraTests(private val context: Context, private val cam: Camera
         }
     }
 
+    /** RAW photos beside a small preview, once the exposure has settled. [body] takes one: keys, exposure and ISO in; frame codes and the result out. */
+    private fun shots(body: (exposure: Long?, iso: Int, shoot: (List<VendorKeyEntry>, Long, Int) -> Pair<ModeShot.Stats, TotalCaptureResult>?) -> Unit) {
+        val size = preview() ?: return
+        val full = largest(ImageFormat.RAW_SENSOR) ?: return
+        val yuv = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 4)
+        val raw = reader(full, ImageFormat.RAW_SENSOR, 2)
+        yuv.setOnImageAvailableListener({ r -> runCatching { r.acquireLatestImage()?.close() } }, handler)
+        val s = session(listOf(yuv, raw))
+        try {
+            if (s == null) return note("preview + RAW session refused", ProbeSession.Tone.WARN)
+            val seen = AtomicReference<TotalCaptureResult>()
+            s.setRepeatingRequest(request(CameraDevice.TEMPLATE_PREVIEW, yuv), object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureCompleted(c: CameraCaptureSession, q: CaptureRequest, r: TotalCaptureResult) { seen.set(r) }
+            }, handler)
+            Thread.sleep(1000)
+            s.stopRepeating()
+            body(seen.get()?.get(CaptureResult.SENSOR_EXPOSURE_TIME), seen.get()?.get(CaptureResult.SENSOR_SENSITIVITY) ?: 100) { keys, ns, iso ->
+                val stats = AtomicReference<ModeShot.Stats>(); val result = AtomicReference<TotalCaptureResult>(); val done = CountDownLatch(2)
+                raw.setOnImageAvailableListener({ r ->
+                    runCatching { r.acquireNextImage()?.use { img -> stats.set(ModeShot.stats(img.planes[0].buffer, img.planes[0].rowStride, img.width, img.height)) } }
+                    done.countDown()
+                }, handler)
+                val q = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                    addTarget(raw.surface)
+                    set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+                    set(CaptureRequest.SENSOR_EXPOSURE_TIME, ns); set(CaptureRequest.SENSOR_SENSITIVITY, iso)
+                    set(CaptureRequest.SENSOR_FRAME_DURATION, maxOf(33_333_333L, ns))
+                    if (keys.isNotEmpty()) VendorKeyApply.applyRequestKeys(this, VendorKeyProfile(keys), chars, null) { Log.d("CameraTests", it) }
+                }
+                s.capture(q.build(), object : CameraCaptureSession.CaptureCallback() {
+                    override fun onCaptureCompleted(c: CameraCaptureSession, q: CaptureRequest, r: TotalCaptureResult) { result.set(r); done.countDown() }
+                    override fun onCaptureFailed(c: CameraCaptureSession, q: CaptureRequest, f: android.hardware.camera2.CaptureFailure) { done.countDown(); done.countDown() }
+                }, handler)
+                done.await(6 + ns / 1_000_000_000L, TimeUnit.SECONDS)
+                stats.get()?.let { a -> result.get()?.let { a to it } }
+            }
+        } finally {
+            runCatching { s?.close() }; Thread.sleep(200); SensorModeProbe.closeReaders(handler, yuv, raw)
+        }
+    }
+
+    /** Phones can name a wrong black level (an Xperia 1 V lists 0): the shortest exposure shows the real one without covering the lens. */
+    private fun blackLevel() = shots { exposure, iso, shoot ->
+        val shortest = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.lower ?: return@shots note("black level: no shutter range, not measured")
+        val ns = exposure?.takeIf { it > shortest * 4 } ?: return@shots note("black level: too bright to measure, or no exposure time")
+        val light = shoot(emptyList(), ns, iso); val dark = shoot(emptyList(), shortest, iso)
+        if (light == null || dark == null) return@shots note("black level: no RAW frame", ProbeSession.Tone.WARN)
+        val real = ModeShot.blackOf(light.first, light.second.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: ns, dark.first, dark.second.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: shortest)
+        val told = dark.second.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)?.toList()
+            ?: chars.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)?.let { p -> List(4) { p.getOffsetForIndex(it % 2, it / 2).toFloat() } }
+        val white = chars.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL) ?: 1023
+        val wrong = blackIsWrong(real, told, white)
+        note("black level measured ${real.joinToString("/")}, the phone says ${told?.joinToString("/") { "%.0f".format(java.util.Locale.US, it) } ?: "nothing"}, white $white" +
+            if (wrong) ": they do not agree" else "", if (wrong) ProbeSession.Tone.WARN else ProbeSession.Tone.PLAIN)
+    }
+
+    private fun sensorName() {
+        for (k in chars.keys) if (k.name.endsWith("sensorName")) (runCatching { chars.get(k) }.getOrNull() as? ByteArray)?.let {
+            note("sensor ${String(it, Charsets.US_ASCII).trim { c -> c <= ' ' }}") }
+    }
+
+    /** Sony's own list names 30 s where Android's says 1 s or less: is a longer shutter taken, the normal way or with Sony's own key? */
+    private fun longShutter() = shots { _, _, shoot ->
+        val range = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return@shots
+        val iso = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.lower ?: 100
+        note("long shutter: Android's limit here is ${range.upper / 1_000_000} ms")
+        for (ms in listOf(500L, 2000L)) for (own in listOf(false, true)) {
+            check()
+            val keys = if (own) listOf(VendorKeyEntry("com.sonymobile.sensor.exposureTimeHint", VendorKeyType.LONG, VendorKeyScope.REQUEST, "${ms * 1_000_000}")) else emptyList()
+            val got = shoot(keys, ms * 1_000_000, iso)
+            note("long shutter $ms ms${if (own) " with Sony's key" else ""}: " + if (got == null) "no photo" else
+                "the phone says ${(got.second.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L) / 1_000_000} ms, middle codes ${got.first.cell.joinToString("/") { "${it.middle}" }}")
+        }
+    }
+
     private fun result(r: TotalCaptureResult, label: String) {
         val keys = SensorModeProbe.keysOf(r, chars)
         val listed = keys.count { !it.name.startsWith("android.") }
@@ -464,6 +541,10 @@ internal class CameraTests(private val context: Context, private val cam: Camera
     internal companion object {
         /** Images of [bytes] that fit in half of the free memory, staying half above the level where Android starts closing apps. */
         fun fitting(free: Long, low: Long, bytes: Long): Int = (minOf(free / 2, free - low * 3 / 2) / bytes).coerceIn(0, 60).toInt()
+
+        /** Pure: a level off by more than 1/64 of the range tints dark parts visibly. */
+        fun blackIsWrong(measured: List<Int>, told: List<Float>?, white: Int): Boolean =
+            told != null && measured.zip(told).any { (a, b) -> kotlin.math.abs(a - b) > white / 64f }
 
         private const val STUCK = "nothing at all from the photo"
         const val MAX_IMAGES = 60

@@ -66,6 +66,11 @@ class VivoShotTest {
         assertTrue(VivoShot.recordedWays(4).isEmpty())
     }
 
+    @Test fun aWrongBlackLevelIsNoticed() {
+        fun wrong(real: Int, told: Float?, white: Int) = CameraTests.blackIsWrong(List(4) { real }, told?.let { t -> List(4) { t } }, white)
+        assertTrue(wrong(64, 0f, 1023)); assertTrue(!wrong(66, 64f, 1023)); assertTrue(!wrong(1030, 1024f, 16383)); assertTrue(!wrong(64, null, 1023))
+    }
+
     @Test fun onlyMainAndTeleAreTried() {
         val s = android.util.Size(4096, 3072)
         fun mm(value: Int) = VivoShot.worthTrying(VivoShot.Rear("2", s, value, "x"))
