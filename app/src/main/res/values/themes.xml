@@ -49,6 +49,13 @@
         <item name="android:colorBackground">@color/surface</item>
         <item name="android:fontFamily">sans-serif</item>
         <item name="sliderStyle">@style/Widget.RawLens.SettingsSlider</item>
+        <!-- Material's own styles need MaterialButton; our plain Activities inflate a Button and crashed on their padding attribute. -->
+        <item name="snackbarButtonStyle">@style/Widget.RawLens.SnackbarButton</item>
+        <item name="snackbarCloseButtonStyle">@style/Widget.RawLens.SnackbarButton</item>
+    </style>
+    <style name="Widget.RawLens.SnackbarButton" parent="@android:style/Widget.Material.Button.Borderless">
+        <item name="android:textColor">@color/accent</item>
+        <item name="android:textAllCaps">false</item>
     </style>
     <style name="Widget.RawLens.SettingsSlider" parent="Widget.Material3Expressive.Slider.Xsmall">
         <item name="labelBehavior">floating</item>
