@@ -455,16 +455,16 @@ class MainActivity : Activity() {
         }
         refreshRawExposureToggle()
         guideOverlay = findViewById(R.id.guideOverlay)
+        guideOverlay.onRecordedFrameChanged = {
+            if (::controller.isInitialized) controller.setScopeFrame(guideOverlay.recorded())
+            seatScopeSlot()
+        }
         levelOverlay = findViewById(R.id.levelOverlay)
         // WYSIWYG aspect-fit: the engines letterbox the frame into their
         // surface and report the fitted picture; overlays align to it.
         // Only the visible engine applies (the hidden one sends nothing, but
         // the guard makes a route-switch race harmless).
         val rawVfView = findViewById<RawViewfinder>(R.id.rawViewfinder)
-        guideOverlay.onRecordedFrameChanged = {
-            if (::controller.isInitialized) controller.setScopeFrame(guideOverlay.recorded())
-            seatScopeSlot()
-        }
         val bguVfView = findViewById<BguViewfinder>(R.id.bguViewfinder)
         rawVfView?.onContentRectChanged = { geo -> onVfContentGeometry(rawVfView, geo) }
         bguVfView?.onContentRectChanged = { geo -> onVfContentGeometry(bguVfView, geo) }
@@ -2019,15 +2019,13 @@ class MainActivity : Activity() {
 
     /**
      * Seats the shared histogram/waveform slot above the capture panel.
-     * Unconditional: orientation events can land before layout (or right
-     * after GONE -> VISIBLE) when width/height are still 0, and skipping the
-     * seat then parks a quarter-turned scope behind the panel until the next
-     * rotation. Pre-layout passes fall back to the fixed layout slot, and a
-     * single deferred pass corrects with real measurements after layout.
+     * Size and place come from the picture, never from the measured scope, so a hidden or not yet
+     * laid out scope is seated right too. Before the first layout there is no picture: its overlay
+     * calls back once it has a size.
      */
-    internal fun seatScopeSlot(deferred: Boolean = false) {
+    internal fun seatScopeSlot() {
         if (window.decorView.isInLayout) {
-            window.decorView.post { if (!isFinishing && !isDestroyed) seatScopeSlot(deferred) }
+            window.decorView.post { if (!isFinishing && !isDestroyed) seatScopeSlot() }
             return
         }
         if (!::histogramView.isInitialized || !::waveformView.isInitialized ||
@@ -2060,42 +2058,48 @@ class MainActivity : Activity() {
                 }
             }
         }
+        placeVideoHud()
         val scope = activeScopeView()
-        val widthPx = ScopeSlot.sizePx(scope.width, scope.layoutParams.width)
-        val heightPx = ScopeSlot.sizePx(scope.height, scope.layoutParams.height)
-        // Both scope views share one slot and size: compute once, apply to both.
-        // Idempotent: recompute from the base every time instead of adding to
-        // the previous margin, so repeated rotations never drift.
-        // In video the scope stays inside the recorded picture, clear of the crop bars.
+        // The scope fills the thirds cell of the picture in its corner, clear of the grid lines, the crop
+        // bars and, sideways in video, the HUD's bottom bar. Computed from scratch every time, so
+        // repeated rotations never drift.
         val root = scope.parent as? View
-        val picture = guideOverlay.visibleRecordedFrame()?.takeIf { root != null && root.width > 0 && root.height > 0 }
-        val besidePanel = maxOf(baseBottomMargin,
-            if (picture == null) 0 else root!!.height - guideOverlay.top - picture[3].toInt() + dp(SCOPE_GAP_DP))
-        val bottomMargin = ScopeSlot.bottomMarginPx(quarterTurn, widthPx, heightPx, besidePanel)
-        val barStart = if (picture == null) 0 else guideOverlay.left + picture[0].toInt()
-        val barEnd = if (picture == null) 0 else root!!.width - guideOverlay.left - picture[2].toInt()
-        val startMargin = ScopeSlot.sideMarginPx(quarterTurn, widthPx, heightPx, barStart, dp(SCOPE_EDGE_DP), 0)
-        val endMargin = ScopeSlot.sideMarginPx(quarterTurn, widthPx, heightPx, barEnd, dp(SCOPE_EDGE_DP), squareRailPx)
+        if (root == null || root.width <= 0 || guideOverlay.width <= 0 || guideOverlay.height <= 0) return // onSizeChanged seats it
+        val picture = guideOverlay.gridFrame()
+        val viewWidth = guideOverlay.width
+        val viewHeight = guideOverlay.height
+        val hudBar = if (proVideoHudActive()) videoHudTopPx() else 0
+        val left = maxOf(picture[0].toInt(), hudBar)
+        val right = minOf(picture[2].toInt(), viewWidth - hudBar)
+        val bottom = minOf(picture[3].toInt(), viewHeight)
+        val column = (picture[2] - picture[0]) / 3f
+        val row = (picture[3] - picture[1]) / 3f
         // Video landscape: the stats strip owns the user-top edge, so the
         // scope yields to the opposite edge (90° only — at 270° the strip is
         // already opposite). Photo mode always keeps START.
         val yieldEnd = isVideoMode && deviceOrientationDegrees == 90
+        val clearance = (ScopeStyle.GRID_CLEARANCE_DP * resources.displayMetrics.density).toInt()
+        val across = (if (yieldEnd) right - (picture[2] - column).toInt() else (picture[0] + column).toInt() - left) -
+            dp(SCOPE_EDGE_DP) - clearance
+        val down = bottom - (picture[3] - row).toInt() - dp(SCOPE_GAP_DP) - clearance
+        val (widthPx, heightPx) = if (quarterTurn) ScopeSlot.size(down, across)
+            else ScopeSlot.size(across, down)
+        val abovePanel = maxOf(baseBottomMargin, root.height - guideOverlay.top - bottom + dp(SCOPE_GAP_DP))
+        val bottomMargin = ScopeSlot.bottomMarginPx(quarterTurn, widthPx, heightPx, abovePanel)
+        val edge = dp(SCOPE_EDGE_DP) + if (yieldEnd) root.width - guideOverlay.left - right else guideOverlay.left + left
+        val sideMargin = ScopeSlot.sideMarginPx(quarterTurn, widthPx, heightPx, edge)
         scopeViews().forEach { view ->
             (view.layoutParams as? FrameLayout.LayoutParams)?.let { params ->
+                params.width = widthPx
+                params.height = heightPx
                 params.gravity = Gravity.BOTTOM or (if (yieldEnd) Gravity.END else Gravity.START)
-                params.marginStart = if (yieldEnd) 0 else startMargin
-                params.marginEnd = if (yieldEnd) endMargin else 0
+                params.marginStart = if (yieldEnd) 0 else sideMargin
+                params.marginEnd = if (yieldEnd) sideMargin else 0
                 params.bottomMargin = bottomMargin
                 view.layoutParams = params
             }
             view.translationX = 0f
             view.translationY = 0f
-        }
-        placeVideoHud()
-        if (!deferred && scope.visibility == View.VISIBLE &&
-            (scope.width <= 0 || scope.height <= 0)
-        ) {
-            scope.post { if (!isFinishing && !isDestroyed) seatScopeSlot(deferred = true) }
         }
     }
 

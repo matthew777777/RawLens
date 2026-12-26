@@ -36,7 +36,7 @@ class VideoHudRenderTest {
         meter.setSound(true)
         media.set("1h42", "MEDIA"); battery.set("84%", "BATTERY")
         health.visibility = View.GONE
-        setInsets(VideoHudModel.insets(270, 0), VideoHudModel.scopeReserve(270, px(133)))
+        setInsets(VideoHudModel.insets(270, 0))
         optionsFor = { listOf("H.264", "HEVC 8", "HEVC 10", "APV", "APV HW").map { o -> HudOption(o, o == "HEVC 10") {} } }
     }
 
@@ -59,7 +59,7 @@ class VideoHudRenderTest {
             for (i in 0 until (getChildAt(0) as LinearLayout).childCount)
                 (getChildAt(0) as LinearLayout).getChildAt(i).apply { animate().cancel(); alpha = 1f; translationY = 0f }
         }, width, height, "codec")
-        save(hud().apply { setInsets(VideoHudModel.insets(270, px(64)), VideoHudModel.scopeReserve(270, px(133))) },
+        save(hud().apply { setInsets(VideoHudModel.insets(270, px(64))) },
             px(480), px(360), "small_ruler")
         save(hud().apply { setUpright(true) }, px(393), px(525), "upright")
         save(hud().apply {

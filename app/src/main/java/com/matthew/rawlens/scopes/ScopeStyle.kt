@@ -27,19 +27,8 @@ object ScopeStyle {
     /** Dashes of the waveform's level lines at every quarter, like RawTherapee's. */
     const val DASH_DP = 2.5f
 
-    /** Gap kept between the scope and the first vertical thirds line. */
+    /** Gap kept between the scope and the thirds lines. */
     const val GRID_CLEARANCE_DP = 4f
-
-    /** Scope height as a share of its width. */
-    const val ASPECT = 0.5f
-
-    /**
-     * Scope width that fits the bottom-left thirds cell of a [parentPx]-wide
-     * viewfinder: a third of the width minus the start margin and
-     * [GRID_CLEARANCE_DP], so the scope never covers a grid line.
-     */
-    fun slotWidthPx(parentPx: Int, marginStartPx: Int, density: Float): Int =
-        (parentPx / 3 - marginStartPx - (GRID_CLEARANCE_DP * density).toInt()).coerceAtLeast(0)
 
     /** PhotonCamera's colours, with a lighter blue: its own is too dark for daylight. */
     const val RED = 0xFFFF0700.toInt()

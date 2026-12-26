@@ -52,7 +52,5 @@ class VideoHudModelTest {
         assertEquals(Hud.Insets(0, 0, 60, 0), Hud.insets(270, 60))
         assertEquals(Hud.Insets(0, 0, 0, 0), Hud.insets(0, 60))
         assertEquals(Hud.Insets(0, 60, 0, 0), Hud.insets(180, 60))
-        assertEquals(0 to 130, Hud.scopeReserve(270, 130))
-        assertEquals(130 to 0, Hud.scopeReserve(90, 130))
     }
 }
