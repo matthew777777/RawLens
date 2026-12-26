@@ -63,6 +63,23 @@ class RawLensCheckTest {
         assertEquals(false, RawLensCheck.darkRoom(ModeShot.Exposure(50_000_000L, 700)))
     }
 
+    /** vivo X100 Ultra, check 1.91: 9999 us, ISO 1305 in daylight, called ready by the phone and "WORKS" by us. */
+    @Test fun aWhitePhotoFromAnExposureThatNeverMovedIsAFault() {
+        val white = good.copy(low = 344, middle = 1023, high = 1023, clippedAt = 1023)
+        assertTrue("never moved" in RawLensCheck.faults(plain, white, still = true).single())
+        assertEquals(emptyList<String>(), RawLensCheck.faults(plain, white))
+        assertEquals(emptyList<String>(), RawLensCheck.faults(plain, good, still = true))
+    }
+
+    /** Sharp SH-51D, check 1.89: 269 us, ISO 50 in a dark room with a lamp, called "WORKS". */
+    @Test fun aLampDoesNotHideAnExposureThatNeverSettled() {
+        val lamp = good.copy(low = 63, middle = 64, high = 338)
+        assertTrue("never settled" in RawLensCheck.faults(plain, lamp, searching = true).single())
+        assertEquals(emptyList<String>(), RawLensCheck.faults(plain, lamp))
+        assertEquals(emptyList<String>(), RawLensCheck.faults(plain, lamp, dark = true, searching = true))
+        assertEquals(emptyList<String>(), RawLensCheck.faults(plain, good, searching = true))
+    }
+
     @Test fun onlyAViewfinderThatStaysAwayStartsTheWaysBack() {
         assertTrue(RawLensCheck.returnFailed("after photo 1 the viewfinder did not come back: the viewfinder session was refused"))
         assertEquals(false, RawLensCheck.returnFailed("photo 1 did not arrive")); assertEquals(false, RawLensCheck.returnFailed(null))

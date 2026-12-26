@@ -383,6 +383,50 @@ second way asks for the full-size sensor modes other than 0 inside that session 
 sensor files those modes exist on the main camera (47, 52, 53), the 3.2x (8, 10) and the 5x (12, 14), but not on the ultra-wide. The 3.2x has
 no in-sensor zoom mode; the main camera (6, 8) and the 5x (3, 16) have one.
 
+## vivo X100 Ultra: without Q3.7 (1.96)
+
+Check 1.92 found all 12 lenses right, the white photos gone. Q3.7 was H3.7 with more grain and is no lens any more.
+
+## Galaxy M35: RawLens check with the 50 MP lens (1.95)
+
+The 50 MP test gave 10 of 10 photos on an SM-M356B, five under a Samsung name and five without. RawLens now has the lens (H1x), and
+"RawLens check" takes three photos with the same code (`SamsungShot.kt`), the RAW viewfinder back in between: that change is what the test did
+not cover. Passed on 2026-12-26: 0.6x 5 of 5, 1x 5 of 5, H1x 3 of 3.
+
+## Galaxy M35: 50 MP test (1.94)
+
+Own button on the SM-M356 only, because it can restart the phone. It repeats the one request that gave a real 8160x6120 RAW: camera 0,
+Samsung's marked outputs, `cameraClient` 4, `dynamicShotHint` 8, preview stopped, RAW and JPEG in one photo. Five photos, and it stops at the first
+failure. If the phone restarts, the test is never offered a second try there. Use the normal APK first: RawLens has no
+Samsung name either. The first RAW is in the logs ZIP as `camera2/camera-0-8160x6120.raw16`.
+
+## Galaxy M35: no more full-size RAW beside a JPEG (1.93)
+
+The camera tests asked every Galaxy for a full-size RAW together with a JPEG. On a Galaxy M35 that gave a real 8160x6120 RAW on camera 0, but
+the same request on camera 23 restarted the whole phone. Galaxies with Samsung's own chip are no longer asked.
+
+## vivo X100 Ultra: white photos (1.92)
+
+While only RAW is running, this phone keeps one exposure and still reports it as ready. In daylight its six normal lenses came out white. The
+profile now keeps a small preview running for them, as on the Sharp. "RawLens check" also reports a fault now when a photo
+is mostly white and the exposure never moved.
+
+## Galaxy S24 Ultra: tele modes by the right camera (1.91)
+
+Under a Samsung app name the phone also opens its tele cameras as 52 and 54, but there they refuse the 60 fps and 12-bit modes. The profile now
+always takes these modes from 0/6 and 0/7, where they work.
+
+## vivo X100 Ultra: 50 MP and 14-bit (1.91)
+
+A full run found real 50 MP photos on all four cameras and a 14-bit mode on the main one. They are in the phone's profile now, so "RawLens check"
+tries them and saves a DNG of each.
+
+## Sharp: a preview keeps running (1.90)
+
+On the Sharp AQUOS R8 pro the phone does not measure the light while only RAW is running: every check ended at 269 us, ISO 50.
+Its profile now keeps a small preview running beside the RAW. "RawLens check" also stops calling such photos good:
+if the exposure never settles and most of the picture is black, the lens gets a fault, even with a bright lamp in view.
+
 ## More key names and size lists (1.89)
 
 Two gaps found by reading public camera projects (Fasticamera, PhotonCamera, FreeDcam). Neither is proven to open a new phone yet.
