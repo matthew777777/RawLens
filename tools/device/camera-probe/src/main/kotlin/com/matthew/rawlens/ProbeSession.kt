@@ -149,7 +149,7 @@ internal object ProbeSession {
         val app = context.applicationContext
         Thread({
             var failed: Throwable? = null
-            try { if (rawLens) rawLensCheck(app) else if (video) deepVideo(app) else if (forced && VivoShot.offered()) vivoFullSize(app) else if (forced) forcedModes(app) else run(app, resume) } catch (e: Throwable) {
+            try { if (rawLens) rawLensCheck(app) else if (video) deepVideo(app) else if (forced && VivoShot.offered()) vivoFullSize(app) else if (forced && FullRaw.offered()) fullRaw(app) else if (forced) forcedModes(app) else run(app, resume) } catch (e: Throwable) {
                 failed = e
                 Log.e("ProbeSession", "run failed", e)
                 say("run failed: $e", Tone.FAIL)
@@ -881,6 +881,55 @@ internal object ProbeSession {
         say("result", Tone.HEAD)
         found.forEach { note(it, if (it.endsWith("nothing worked")) Tone.WARN else Tone.OK) }
         if (cancelled) say("stopped early: not everything was tried", Tone.WARN)
+        say("$DIR$name-logs.zip", Tone.OK)
+        say("done", Tone.OK)
+        console?.close(); console = null
+        trying(null)
+        addSessionLogs(context, job)
+        val uri = exportLogs(context, job, name)
+        File(job, FINISHED).createNewFile()
+        live?.close(); live = null
+        dropLiveCopy(context, job)
+        main.post { logsZip = uri }
+    }
+
+    /** See [FullRaw]. */
+    private fun fullRaw(context: Context) {
+        started = SystemClock.elapsedRealtimeNanos()
+        val root = File(context.noBackupFilesDir, "probe")
+        recoverUnfinished(context)
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val job = File(root, stamp).apply { mkdirs() }
+        consoleFile = File(job, "console.txt").outputStream()
+        console = consoleFile!!.bufferedWriter()
+        tryingFile = File(job, TRYING)
+        write(File(job, BOOTS), "${boots(context)}".toByteArray())
+        val name = "${model()}-$stamp-50mp"
+        live = LiveCopy(context, job, name)
+        banner(context, stamp)
+        // Kept across updates of the probe, unlike the other steps.
+        val restarted = FullRaw.STEP in context.getSharedPreferences(CRASHERS, Context.MODE_PRIVATE).getStringSet(RESTARTS, null).orEmpty()
+        if (restarted) say("this test restarted the phone before, it does not run again", Tone.FAIL)
+        else {
+            crashers = emptySet()
+            say("up to ${FullRaw.PHOTOS} full-size RAW photos with camera ${FullRaw.CAMERA}. Keep the phone still", Tone.HEAD)
+            val others = (0..199).map { "$it" }.toSet() - FullRaw.CAMERA
+            val cam = CameraApiScan.scan(context, setOf(FullRaw.CAMERA), others) {}.firstOrNull { it.id == FullRaw.CAMERA }
+            if (cam == null) say("camera ${FullRaw.CAMERA} could not be read", Tone.FAIL)
+            else {
+                val dir = File(job, "camera2").apply { mkdirs() }
+                CameraApiScan.write(listOf(cam), dir)
+                usingCamera = true
+                try {
+                    val came = guarded(FullRaw.STEP) {
+                        awaitService(context, cam.id)
+                        CameraTests(context, cam, dir, ::say) { if (cancelled) throw CancellationException() }.runFullRaw(FullRaw.PHOTOS)
+                    } ?: 0
+                    say("result", Tone.HEAD)
+                    say("50 MP RAW, camera ${cam.id}: ${FullRaw.verdict(came)}", if (came >= FullRaw.PHOTOS) Tone.OK else Tone.FAIL)
+                } catch (_: CancellationException) { say("stopped early", Tone.WARN) } finally { usingCamera = false }
+            }
+        }
         say("$DIR$name-logs.zip", Tone.OK)
         say("done", Tone.OK)
         console?.close(); console = null

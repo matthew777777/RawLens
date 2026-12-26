@@ -60,6 +60,19 @@ internal class CameraTests(private val context: Context, private val cam: Camera
     /** Only the photo sizes the camera hides, for a device test. */
     fun runHiddenSizes() = opened { step("hidden sizes") { hiddenSizes() } }
 
+    /** Only [FullRaw]'s request, up to [times] photos; stops at the first one without a RAW. Returns how many RAW photos came. */
+    fun runFullRaw(times: Int): Int {
+        var came = 0
+        opened { step("full-size RAW") {
+            while (came < times) {
+                note("photo ${came + 1} of $times")
+                if (!hiddenSizes(fullRaw = true)) break
+                came++
+            }
+        } }
+        return came
+    }
+
     /** Burst depth: slow, and no lens depends on it, so it comes last. */
     fun runBuffers() = opened {
         for (format in listOf(ImageFormat.RAW_SENSOR, ImageFormat.RAW10, ImageFormat.YUV_420_888))
@@ -161,12 +174,14 @@ internal class CameraTests(private val context: Context, private val cam: Camera
     }
 
     /** Real sessions, nothing is taken: which part of a full-size photo does the camera refuse? The question above answers "yes" to everything. */
-    private fun hiddenSizes() {
-        val s = cam.device.vendorRawSizes.keys.filter { it !in cam.device.rawSizes }.maxByOrNull { it.width.toLong() * it.height } ?: return
+    private fun hiddenSizes(/** Only the full-size RAW beside a JPEG, also where it is risky. */ fullRaw: Boolean = false): Boolean {
+        var rawCame = false
+        val s = cam.device.vendorRawSizes.keys.filter { it !in cam.device.rawSizes }.maxByOrNull { it.width.toLong() * it.height } ?: return false
         val full = Size(s.width, s.height)
-        val normal = largest(ImageFormat.RAW_SENSOR) ?: return
+        val normal = largest(ImageFormat.RAW_SENSOR) ?: return false
         val marks = SamsungOutput.available
-        note("outputs can carry Samsung's marks: ${if (marks) "yes" else "no"}")
+        if (!fullRaw) note("outputs can carry Samsung's marks: ${if (marks) "yes" else "no"}")
+        else if (!marks) { note("this phone does not let the app mark its outputs, the request cannot be made", ProbeSession.Tone.FAIL); return false }
         val screenSize = Size(1440, 1080); val thumb = Size(320, 240)
         val yuv = ImageFormat.YUV_420_888; val raw = ImageFormat.RAW_SENSOR; val jpeg = ImageFormat.JPEG
         // Without marks: only what is accepted. With them: the outputs of Samsung's own 64 MP mode, read from a dump of it (Galaxy S21+).
@@ -188,7 +203,10 @@ internal class CameraTests(private val context: Context, private val cam: Camera
             Setup("as Samsung, full sensor, YUV $full taken", listOf(jpegFull, yuvFull, small), listOf(yuvFull, small), fullSensor = true),
             // The S21+ driver cancels every one of these RAWs itself; another Galaxy may not.
             Setup("full sensor, RAW $full + JPEG taken, preview stopped", listOf(jpegFull, yuvFull, small, rawFull), listOf(jpegFull, rawFull), fullSensor = true, still = true))
-        for (setup in setups) {
+        // Galaxy M35, 2026-12-26: the last one gave a real 50 MP RAW on camera 0 and restarted the whole phone on camera 23.
+        val risky = if (fullRaw) setups.dropLast(1) else if (SamsungRawCompatibility.exynos) setups.filter { rawFull in it.outputs } else emptyList()
+        if (risky.isNotEmpty() && !fullRaw) note("RAW $full is not asked for: it can restart the whole phone on Galaxies with Samsung's own chip")
+        for (setup in setups - risky.toSet()) {
             check()
             val readers = ArrayList<ImageReader>()
             var stuck = false
@@ -209,11 +227,13 @@ internal class CameraTests(private val context: Context, private val cam: Camera
                         } finally { runCatching { open.close() } }
                     } ?: "refused"
                 }.getOrElse { stuck = true; "error (${it.message})" }
+                if (rawFull in setup.outputs && "RAW $full arrived" in answer) rawCame = true
                 note("session ${setup.label}: $answer", if (answer.startsWith("accepted") && !stuck) ProbeSession.Tone.OK else ProbeSession.Tone.PLAIN)
             } finally { SensorModeProbe.closeReaders(handler, *readers.toTypedArray()) }
             // A camera that hangs takes nothing more, whatever is asked.
             if (stuck) reopen()
         }
+        return rawCame
     }
 
     private fun reopen() {

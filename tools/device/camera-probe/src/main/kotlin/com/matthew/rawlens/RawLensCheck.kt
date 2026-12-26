@@ -131,8 +131,11 @@ internal object RawLensCheck {
     fun almostBlack(s: Seen): Boolean =
         s.high > s.black * 0.9 && s.middle - s.black < (s.white - s.black) * 0.01 && s.high - s.black < (s.white - s.black) * 0.05
 
-    /** Pure: what is wrong with a photo RawLens would save as [lens]'s; empty = nothing. [dark]: see [darkRoom]. */
-    fun faults(lens: DeviceLensProfiles.Lens, s: Seen, dark: Boolean = false): List<String> = buildList {
+    /** Pure: most of the picture is at black, however bright a lamp in it is. */
+    fun mostlyBlack(s: Seen): Boolean = s.high > s.black * 0.9 && s.middle - s.black < (s.white - s.black) * 0.01
+
+    /** Pure: what is wrong with a photo RawLens would save as [lens]'s; empty = nothing. [dark]: see [darkRoom]; [searching]: the phone's exposure never settled; [still]: it never changed. */
+    fun faults(lens: DeviceLensProfiles.Lens, s: Seen, dark: Boolean = false, searching: Boolean = false, still: Boolean = false): List<String> = buildList {
         val photo = lens.photo
         if (s.high == 0) { add("the photo is empty, every pixel is 0"); return@buildList }
         if (s.fill != "buffer full") add("$NOT_FULL: ${s.fill}")
@@ -145,6 +148,10 @@ internal object RawLensCheck {
         if (s.clippedAt != null && s.clippedAt < s.white * 0.5) add("bright parts end at ${s.clippedAt}, but the white level is ${"%.0f".format(java.util.Locale.US, s.white)}: the photo would come out dark")
         if (almostBlack(s) && !dark)
             add("the photo is almost black (codes ${s.low}..${s.high}, black is ${"%.0f".format(java.util.Locale.US, s.black)})")
+        else if (searching && mostlyBlack(s) && !dark)
+            add("the photo is far too dark: the phone's own exposure never settled in this viewfinder")
+        // The most exposed colour is white in half of the picture; a camera that measures the light does not do that.
+        if (still && s.middle >= s.white * 0.98) add("the photo is far too bright: the phone's own exposure never moved in this viewfinder")
         if (photo != null && s.crop > 1) add("the photo shows only the centre of the viewfinder, ${s.crop}x")
     }
 
@@ -325,6 +332,7 @@ internal object RawLensCheck {
         private var raw: ImageReader? = null
         private var photoReader: ImageReader? = null
         private var photoPreview: ImageReader? = null
+        private var samsung: SamsungShot.Streams? = null
         private var seenView: SensorModeProbe.View? = null
         private var exposure = ModeShot.Exposure(0, 0)
         private var focus: Float? = null
@@ -332,6 +340,10 @@ internal object RawLensCheck {
         private var focusLocked = false
         private var saved = false
         private var company = false
+        /** The phone's own exposure never said it was ready. */
+        private var searching = false
+        /** The phone's own exposure kept one value all the time. */
+        private var still = false
         private var ways = emptySet<Way>()
         private var wayBack: Return? = null
         /** How long each change from the photo session to the viewfinder took. */
@@ -468,7 +480,7 @@ internal object RawLensCheck {
                     company -> reader(640, 480, ImageFormat.YUV_420_888, 4, HardwareBuffer.USAGE_CPU_READ_OFTEN, drained = true).surface.also { outputs += bound(it, 0L) }
                     else -> null
                 }
-                small?.let { if (company) targets += it else startOnly = it }
+                small?.let { if (company || spec?.running == true) targets += it else startOnly = it }
                 if (photo != null) {
                     val p = photoReader ?: photoReader(photo).also { photoReader = it }
                     if (!photo.separateSession) outputs += if (photo.useCase != 0L) bound(p.surface, photo.useCase) else OutputConfiguration(p.surface)
@@ -532,6 +544,7 @@ internal object RawLensCheck {
             val r = watch.newest.get() ?: return "the viewfinder reports nothing"
             exposure = ModeShot.Exposure(of(r, CaptureResult.SENSOR_EXPOSURE_TIME) ?: return "no exposure time reported", of(r, CaptureResult.SENSOR_SENSITIVITY) ?: 100)
             val alive = pairs.size > 1 || states.any { it in AE_RESULTS }
+            if (first) { searching = states.isNotEmpty() && states.none { it in AE_RESULTS }; still = pairs.size == 1 }
             if (first && frames != null) {
                 note("exposure: ${exposure.ns / 1000} us, ISO ${exposure.iso}, " + (if (pairs.size > 1) "it moved" else "it never moved") +
                     ", states ${states.sorted().joinToString("/").ifEmpty { "not said" }}")
@@ -552,7 +565,7 @@ internal object RawLensCheck {
                         if (next == e) break
                         e = next
                     }
-                    measured = e
+                    measured = e; searching = false; still = false
                     note("measured from the RAW: ${e.ns / 1000} us, ISO ${e.iso}")
                 }
             }
@@ -741,6 +754,7 @@ internal object RawLensCheck {
 
         /** Opens the photo's own session and waits until RawLens would take the photo. */
         private fun photoSession(p: LensPhoto): String? {
+            if (p.samsungShot) return samsungSession(p)
             val held = if (p.holdFocus && Way.NO_FOCUS !in ways) focus else null
             sessionFocus = held
             val outputs = mutableListOf(bound(photoReader!!.surface, p.useCase).also {
@@ -785,6 +799,26 @@ internal object RawLensCheck {
             return null
         }
 
+        /** [RawCameraController]'s openSamsungShot. */
+        private fun samsungSession(p: LensPhoto): String? {
+            if (!SamsungOutput.available) return "this phone does not let an app mark its outputs"
+            // The last session is closed by now and the viewfinder ran in between.
+            samsung?.close()
+            val streams = SamsungShot.Streams(p, photoReader!!.surface, handler).also { samsung = it }
+            val (parameters, report) = VendorKeyApply.buildSessionParameters(device, p.scoped(VendorKeyScope.SESSION), chars, ::log)
+            if (parameters == null || report.skipped.isNotEmpty()) return "the phone does not take the photo's session keys"
+            val s = open(streams.outputs, 0, parameters) ?: return "the photo session was refused"
+            photoOpen = true
+            s.setRepeatingRequest(device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                streams.preview.forEach(::addTarget)
+                photoKeys(this, p.scoped(VendorKeyScope.REQUEST))
+            }.build(), null, handler)
+            waitFor(SamsungShot.WARM_MS) { false }
+            s.stopRepeating()
+            waitFor(SamsungShot.REST_MS) { false }
+            return null
+        }
+
         /** [RawCameraController]'s slowPhotoRange. */
         private fun slowRange(p: LensPhoto): Range<Int>? {
             val fps = if (p.separateSession) p.slowFps else lens.rawPreviewFps
@@ -795,6 +829,10 @@ internal object RawLensCheck {
 
         /** [RawCameraController]'s fullSizeStill. */
         private fun still(p: LensPhoto): CaptureRequest {
+            if (p.samsungShot) return device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                samsung!!.still.forEach(::addTarget)
+                photoKeys(this, p.scoped(VendorKeyScope.REQUEST).mergedWith(SamsungShot.still))
+            }.build()
             val asPreview = p.previewRequests && p.separateSession
             return device.createCaptureRequest(if (asPreview) CameraDevice.TEMPLATE_PREVIEW else CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
                 addTarget(photoReader!!.surface)
@@ -897,12 +935,13 @@ internal object RawLensCheck {
                     when (chars.get(CameraCharacteristics.SENSOR_ORIENTATION)) { 90 -> 6; 180 -> 3; 270 -> 8; else -> 1 }, seen.block)) }
                     .onFailure { note("the photo could not be saved: ${it.message}"); Log.w(TAG, "save", it) }
             }
-            return faults(lens, seen, dark).takeIf { it.isNotEmpty() }?.joinToString("; ")
+            return faults(lens, seen, dark, searching, still).takeIf { it.isNotEmpty() }?.joinToString("; ")
         }
 
         override fun close() {
             runCatching { session?.close() }
             runCatching { device.close() }
+            samsung?.close()
             SensorModeProbe.closeReaders(handler, *readers.toTypedArray())
             thread.quitSafely()
         }

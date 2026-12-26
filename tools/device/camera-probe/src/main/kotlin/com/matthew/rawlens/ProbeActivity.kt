@@ -72,6 +72,7 @@ class ProbeActivity : AppCompatActivity() {
         shareLogs = button("Share logs") { share(ProbeSession.logsZip) }
         if (ForcedMode.offered() || ModeShot.deep() != null) forced = button("14-bit test") { confirmForced() }
         else if (VivoShot.offered()) forced = button("50 MP test") { confirmVivo() }
+        else if (FullRaw.offered()) forced = button("50 MP test") { confirmFullRaw() }
         if (ForcedMode.offered()) video = button("Video test") { confirmVideo() }
         if (RawLensCheck.offered()) rawLens = button("RawLens check") { confirmRawLens() }
         choose = button("Cameras") { chooseCameras() }
@@ -227,10 +228,23 @@ class ProbeActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun confirmFullRaw() {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("50 MP test")
+            .setMessage("This can restart your phone. A similar request did that once on a Galaxy M35. Save your work in other apps first.\n\n" +
+                "It takes up to ${FullRaw.PHOTOS} full-size RAW photos with the main camera and stops at the first one that fails. Point the phone at something " +
+                "bright, detailed and far away, and keep it still. If the phone restarts, open this app again: it saves the log, " +
+                "and this test will not run again on this phone.")
+            .setPositiveButton("Start") { _, _ -> startRun(forced = true) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun confirmRawLens() {
         MaterialAlertDialogBuilder(this)
             .setTitle("RawLens check")
-            .setMessage("RawLens has ready-made lens settings for this phone. This takes a photo and a short burst with each of those lenses " +
+            .setMessage((if (FullRaw.offered()) "This can restart your phone: save your work in other apps first.\n\n" else "") +
+                "RawLens has ready-made lens settings for this phone. This takes a photo and a short burst with each of those lenses " +
                 "and tells which ones work. Point the phone at something bright with detail and keep it still, best on a table. The camera " +
                 "software may crash and come back: that is expected. The full photos stay in Download/RawLens, small pieces of them go into " +
                 "the log file. Keep the app on screen, and close other camera apps first.")
