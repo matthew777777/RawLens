@@ -228,9 +228,13 @@ internal class LapisRootSession private constructor(val mode: LapisRootProfile.M
         }
         /** ISO range of the open readout: DCG stops at its real sensor gain. */
         fun isoRange(c: CameraCharacteristics?): Range<Int>? = dcgIsoMax(c)?.let { Range(DCG_ISO_MIN, it) }
-            ?: c?.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+            ?: c?.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.let { listed ->
+                isoLimits[c]?.takeIf { it in listed.lower..<listed.upper }?.let { Range(listed.lower, it) } ?: listed }
         fun analogIsoMax(c: CameraCharacteristics?): Int? = dcgIsoMax(c)
-            ?: c?.get(CameraCharacteristics.SENSOR_MAX_ANALOG_SENSITIVITY)
+            ?: c?.get(CameraCharacteristics.SENSOR_MAX_ANALOG_SENSITIVITY)?.let { minOf(it, isoLimits[c] ?: it) }
+        private val isoLimits = Collections.synchronizedMap(WeakHashMap<CameraCharacteristics, Int>())
+        /** The open lens's sensor mode stops at ISO [max]; null = the listed range. Lenses of one camera can share [c], so set it at every start. */
+        fun limitIso(c: CameraCharacteristics, max: Int?) { if (max == null) isoLimits.remove(c) else isoLimits[c] = max }
         /** The ISO the RAW was really taken at. */
         fun realIso(c: CameraCharacteristics?, reported: Int?): Int? =
             if (reported == null) null else dcgIsoMax(c)?.let { minOf(reported, it) } ?: reported

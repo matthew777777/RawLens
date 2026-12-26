@@ -292,6 +292,23 @@ class DeviceLensProfilesTest {
         assertEquals(0x80103L, lenses.single { it.name == "H59" }.photo!!.useCase)
     }
 
+    /** 3.0.0: photos of the D lenses timed out; their modes also stop at a lower ISO than the camera lists. */
+    @Test
+    fun xiaomi17UltraDualGainLensesAskForPhotosLikeTheViewfinder() {
+        val model = "25128PNA1C"
+        fun key(name: String) = VirtualLens.settingsKeyOf("dp_xiaomi_17_ultra_$name")
+        for ((name, id, iso) in listOf(Triple("0.6D", "3", 500), Triple("1xD", "2", 797), Triple("4.3D", "4", 320), Triple("SELFD", "1", 797))) {
+            assertEquals(name, iso, DeviceLensProfiles.isoMax(id, key(name), model))
+            assertTrue(name, DeviceLensProfiles.photoLikeView(id, key(name), model))
+        }
+        for ((name, id) in listOf("H1x" to "2", "1xIZ" to "2", "H4.3" to "4")) {
+            assertNull(name, DeviceLensProfiles.isoMax(id, key(name), model))
+            assertFalse(name, DeviceLensProfiles.photoLikeView(id, key(name), model))
+        }
+        assertNull(DeviceLensProfiles.isoMax("2", "2", model))
+        assertNull(DeviceLensProfiles.isoMax("2", key("1xD"), "SM-S938B"))
+    }
+
     /** The DCG mode is 2560 rows high in a 3072 row buffer. */
     @Test fun xiaomi15DcgPhotoLeavesTheEmptyRowsOut() {
         val photo = DeviceLensProfiles.matching("24129PN74G", "dada").single().lenses.single { it.name == "D23" }.photo!!

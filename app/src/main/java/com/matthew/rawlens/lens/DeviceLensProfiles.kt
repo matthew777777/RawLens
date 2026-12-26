@@ -67,6 +67,10 @@ internal object DeviceLensProfiles {
         val rows: Int = 0,
         /** Sensor mode of the recorders alone; viewfinder and photos keep the normal one. */
         val video: SensorVideoMode? = null,
+        /** Highest ISO this sensor mode really has, below what the phone lists for the camera; 0 = as listed. */
+        val isoMax: Int = 0,
+        /** Photos are asked for like viewfinder frames (preview template, same frame rate), not with the still template. */
+        val photoLikeView: Boolean = false,
     )
 
     /** Own file: a lens profile ZIP carries them too ([LensRecipe]). */
@@ -382,6 +386,14 @@ internal object DeviceLensProfiles {
 
     /** 17 Ultra 200 MP tele (rawr "200>50"): RAW10 4x4 photo, opMode 36868, private companion, remosaic still-only. */
     private val XIAOMI_17U_200_COMPANION = PrivateStream(1440, 1080, 0L)
+
+    /**
+     * 17 Ultra dual-gain modes. The camera lists ISO 12750, but the modes stop at [isoMax] and ignore more (rawr utalpt fork).
+     * With RawLens 3.0.0 photos of these lenses timed out (1xD; 4.3D did work) while their viewfinder ran. That fork never sends a
+     * still-template request here: its photos are viewfinder frames, or copies of that request. A tester's phone takes the photos
+     * with both changes (2026-12-26); which one it needed is not known.
+     */
+    private fun xiaomi17uDual(lens: Lens, isoMax: Int) = lens.copy(isoMax = isoMax, photoLikeView = true)
 
     /** Xiaomi full-resolution RAW stream use case (PhotonCamera/rawr photo streams). */
     private const val XIAOMI_FULL_RES_RAW_USE_CASE = 0x80103L
@@ -1059,16 +1071,16 @@ internal object DeviceLensProfiles {
             devices = setOf("nezha"),
             lenses = listOf(
                 Lens("0.6x", "3"),
-                Lens("0.6D", "3", black = 256.0, white = 4095.0, entries = listOf(xiaomiMode(3))),
+                xiaomi17uDual(Lens("0.6D", "3", black = 256.0, white = 4095.0, entries = listOf(xiaomiMode(3))), 500),
                 Lens("H0.6", "3", rawSize = "4096x3072", photo = xiaomiPhoto(8192, 6144, 0, remosaic = true)),
                 Lens("1x", "2"),
-                Lens("1xD", "2", black = 1024.0, white = 16383.0, entries = listOf(xiaomiMode(4))),
+                xiaomi17uDual(Lens("1xD", "2", black = 1024.0, white = 16383.0, entries = listOf(xiaomiMode(4))), 797),
                 Lens("H1x", "2", rawSize = "4096x3072", photo = xiaomiPhoto(8192, 6144, 0, remosaic = true)),
                 Lens("H1xQ", "2", rawSize = "4096x3072",
                     photo = xiaomiPhoto(8192, 6144, 11, remosaic = true, block = 2)),
                 Lens("1xIZ", "2", rawSize = "4096x3072", quad = true, entries = listOf(xiaomiMode(2))),
                 Lens("4.3x", "4", entries = XIAOMI_17U_TELE),
-                Lens("4.3D", "4", black = 1024.0, white = 16383.0, entries = listOf(xiaomiMode(6)) + XIAOMI_17U_TELE),
+                xiaomi17uDual(Lens("4.3D", "4", black = 1024.0, white = 16383.0, entries = listOf(xiaomiMode(6)) + XIAOMI_17U_TELE), 320),
                 Lens("H4.3", "4", rawSize = "4080x3072", entries = XIAOMI_17U_TELE,
                     photo = xiaomiPhoto(8160, 6144, 1, remosaic = false)),
                 Lens("H4.3Q", "4", rawSize = "4080x3072", entries = XIAOMI_17U_TELE,
@@ -1080,7 +1092,7 @@ internal object DeviceLensProfiles {
                         format = android.graphics.ImageFormat.RAW10), maxSdk = 36),
                 Lens("4.3IZ", "4", quad = true, entries = listOf(xiaomiMode(9)) + XIAOMI_17U_TELE),
                 Lens("SELF", "1", "RAW10"),
-                Lens("SELFD", "1", rawSize = "4096x2304", black = 1024.0, white = 16383.0, entries = listOf(xiaomiMode(3))),
+                xiaomi17uDual(Lens("SELFD", "1", rawSize = "4096x2304", black = 1024.0, white = 16383.0, entries = listOf(xiaomiMode(3))), 797),
             ),
         ),
         // Modes from the RawLens Probe run and sensor files of 2026-12-23. The main sensor (LYT-900) obeys current_mode
@@ -1341,6 +1353,14 @@ internal object DeviceLensProfiles {
     /** Rows of a photo of this lens that hold a picture, 0 = all ([Lens.rows]). */
     fun validRows(cameraId: String?, key: String?, model: String = Build.MODEL): Int =
         (known(cameraId, key, model) ?: stored(cameraId, key))?.rows ?: 0
+
+    /** Highest ISO of this lens's sensor mode, null = what the phone lists ([Lens.isoMax]). */
+    fun isoMax(cameraId: String?, key: String?, model: String = Build.MODEL): Int? =
+        known(cameraId, key, model)?.isoMax?.takeIf { it > 0 }
+
+    /** Photos of this lens use the viewfinder's kind of request ([Lens.photoLikeView]). */
+    fun photoLikeView(cameraId: String?, key: String?, model: String = Build.MODEL): Boolean =
+        known(cameraId, key, model)?.photoLikeView == true
 
     /**
      * This lens runs in a sensor mode whose size the phone does not list. The video screen opens the camera's normal size, so the

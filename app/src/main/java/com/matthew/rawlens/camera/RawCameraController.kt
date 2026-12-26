@@ -1395,6 +1395,8 @@ class RawCameraController(
             supportsDualRaw() // refresh the cached answers for Settings
             hasManualSensorControl()
             if (id == "0") lapisSessionSpec?.let { LapisRootSession.bind(effectiveRoute.characteristics,it) }
+            LapisRootSession.limitIso(effectiveRoute.characteristics, DeviceLensProfiles.isoMax(id, activeSettingsKey())
+                .takeIf { photoControlsBeforeVideo == null })
             vendorKeyCharacteristics = if (effectiveRoute.physicalCameraId == null) effectiveRoute.characteristics
                 else runCatching { cameraManager.getCameraCharacteristics(openCameraId) }
                     .getOrDefault(effectiveRoute.characteristics)
@@ -6373,7 +6375,9 @@ class RawCameraController(
             val shortEvs = mergeExposure?.let { forwardShortEvs(frameCount, it, extendedStill) } ?: FloatArray(0)
             forwardShortFrames = shortEvs.size
             // Re-centring hidden-OIS lenses keep the preview pipeline for stills (OisIntentPolicy).
-            val stillTemplate = OisIntentPolicy.stillTemplate(hiddenOisRecentres())
+            val likeView = photoStream == null && photoControlsBeforeVideo == null &&
+                DeviceLensProfiles.photoLikeView(selectedCameraId, activeSettingsKey())
+            val stillTemplate = if (likeView) CameraDevice.TEMPLATE_PREVIEW else OisIntentPolicy.stillTemplate(hiddenOisRecentres())
             val requests = List(frameCount) { frameIndex ->
                 createSensorRequest(device, stillTemplate).apply {
                     addTarget(reader.surface)
@@ -6453,7 +6457,7 @@ class RawCameraController(
                         val auto = get(CaptureRequest.CONTROL_AE_MODE) != CaptureRequest.CONTROL_AE_MODE_OFF
                         val exposure = if (auto) lastExposureNanos else get(CaptureRequest.SENSOR_EXPOSURE_TIME) ?: 0L
                         if (!extendedStill && flashStillMode == FlashStillMode.OFF && SessionRecoveryPolicy.stillKeepsPreviewFps(
-                                fpsIsSessionKey(), auto, exposure, preview.lower, halAeMissing, preview.lower < preview.upper)) set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, preview)
+                                likeView || fpsIsSessionKey(), auto, exposure, preview.lower, halAeMissing, preview.lower < preview.upper)) set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, preview)
                     }
                     // P0: resolve still flash after HDR (brackets force manual
                     // exposure) so the builder AE state is final. Never TORCH.
