@@ -353,14 +353,20 @@ internal object DeviceLensProfiles {
      * a small preview, no root (RawLens Probe 1.59 on an unrooted phone, 2026-12-25). Plain Bayer in the normal levels, buffer
      * full, three photos in one session. Works as long as nothing has sent com.lenovo.moto.in_sensor_crop.enable 1 since the camera
      * service started: after that both cameras fill only a quarter, and a 0 does not undo it (RawLens Probe 2.04 on a phone restarted
-     * minutes before, 2026-12-26). So no lens here may send it.
+     * minutes before, 2026-12-26). So no lens here may send it. Motorola's own camera most likely does, already at 1x: after a restart
+     * all lenses worked, after a stock photo at 1x these two filled a quarter (2.06, same day). See [blockedUntilRestart].
      */
     private fun motoFullPhoto(width: Int, height: Int) = Photo(width, height, separateSession = true, buffers = 2, vivoStill = false,
         binnedGuard = true, holdFocus = true, vendorUsage = true, settleMs = 1200L, onLogicalRequest = true, burstInSession = true, plainPreview = true,
         preview = PrivateStream(640, 480, 0L, android.graphics.ImageFormat.YUV_420_888), stillEntries = listOf(
-            VendorKeyEntry("com.lenovo.moto.quadra_cfa.do_remosaic", VendorKeyType.INT, VendorKeyScope.REQUEST, "1"),
+            VendorKeyEntry(MOTO_REMOSAIC, VendorKeyType.INT, VendorKeyScope.REQUEST, "1"),
             VendorKeyEntry("com.lenovo.moto.clientapp.is_motcamera2", VendorKeyType.INT, VendorKeyScope.SESSION, "1"),
             VendorKeyEntry("com.lenovo.moto.clientapp.is_motcamera2", VendorKeyType.INT, VendorKeyScope.REQUEST, "1")))
+
+    private const val MOTO_REMOSAIC = "com.lenovo.moto.quadra_cfa.do_remosaic"
+
+    /** Pure: a quarter-filled photo of this kind means another camera app blocked full size until the phone restarts, not a bad lens. */
+    fun blockedUntilRestart(photo: Photo?): Boolean = photo?.stillEntries.orEmpty().any { it.name == MOTO_REMOSAIC }
 
     private const val XIAOMI_REMOSAIC = "xiaomi.remosaic.enabled"
 

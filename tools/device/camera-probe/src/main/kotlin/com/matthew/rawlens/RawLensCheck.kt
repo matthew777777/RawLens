@@ -239,7 +239,7 @@ internal object RawLensCheck {
 
     const val MOTO_SIGNATURE = "motorola_signature"
     /** The only known reason on this phone, see DeviceLensProfiles.motoFullPhoto. */
-    const val MOTO_RESTART = "Motorola's zoom switch is on (another camera app or an older probe did that): restart the phone, then try again"
+    const val MOTO_RESTART = "Motorola's own camera, or another camera app, was open since the last restart: that blocks full size. Restart the phone and run this again before opening any other camera"
     fun quarterFull(problem: String?) = problem != null && NOT_FULL in problem
 
     /** The verdict stays as it is; this only finds out what would bring the photo. False: no way did. */

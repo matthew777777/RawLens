@@ -781,4 +781,12 @@ class DeviceLensProfilesTest {
         assertTrue(DeviceLensProfiles.seedsProgram(ProgramAeProfile.NEW_LENS))
         assertTrue(!DeviceLensProfiles.seedsProgram(ProgramAeProfile.NEW_LENS.copy(evBias = 0.3f)))
     }
+
+    /** Only 48MP and H3x are blocked by Motorola's own camera; H1x, which the message recommends, is not. */
+    @Test fun onlyTheMotorolaRemosaicLensesNeedARestart() {
+        val lenses = DeviceLensProfiles.matching("motorola signature", "vantage").single().lenses
+        assertEquals(listOf("48MP", "H3x"), lenses.filter { DeviceLensProfiles.blockedUntilRestart(it.photo) }.map { it.name })
+        assertTrue(lenses.any { it.name == "H1x" })
+        assertFalse(DeviceLensProfiles.blockedUntilRestart(null))
+    }
 }
