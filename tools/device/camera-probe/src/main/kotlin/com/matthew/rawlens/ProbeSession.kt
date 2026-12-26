@@ -811,7 +811,7 @@ internal object ProbeSession {
         val results = StringBuilder()
         fun note(line: String, tone: Tone = Tone.PLAIN) { results.appendLine(line); say(line, tone); runCatching { write(File(job, "full-size.txt"), results.toString().toByteArray()) } }
         val gate = VivoCameraGate.create(context) ?: throw java.io.IOException("this phone has no vivo camera permission")
-        var normals = emptyMap<String, SensorModeProbe.View?>()
+        var normals = emptyMap<String, VivoShot.Normal>()
         var alive = true
         /** The permission goes when the camera service restarts, and without it every size is refused. */
         fun ready(): Boolean {
@@ -858,7 +858,7 @@ internal object ProbeSession {
                 val normal = if (cancelled) VivoShot.Normal(null, "stopped") else VivoShot.normal(context, r, File(job, "camera-${r.id}-normal.dng"))
                 note("camera ${r.id}, ${r.mm} mm, ${r.raw}: ${normal.error ?: if (normal.view?.picture == true) "picture" else "too dark or plain to compare"}",
                     if (normal.view?.picture == true) Tone.OK else Tone.WARN)
-                r.id to normal.view
+                r.id to normal
             }
             say("vivo: asking for vivo's own-camera permission", Tone.HEAD)
             for (r in rear) {
