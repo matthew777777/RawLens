@@ -45,7 +45,7 @@ pinned libjpeg-turbo source tarball (SHA-256 verified in CMake).
 2. Make sure the tagged tree builds from a clean clone with submodules (clone to /tmp and run
    the command above).
 3. Tag the release with a plain version tag matching `VERSION_NAME`, e.g.
-   `2.4.69` (the in-app updater and F-Droid auto-update both expect this
+   `3.0.0` (the in-app updater and F-Droid auto-update both expect this
    scheme; never reuse or move a tag after pushing).
 4. Push the tag. `UpdateCheckMode: Tags` picks up future releases
    automatically once the metadata below is merged.
@@ -59,10 +59,10 @@ pinned libjpeg-turbo source tarball (SHA-256 verified in CMake).
 
 File: `metadata/com.matthew.rawlens.yml` in a fork of
 `https://gitlab.com/fdroid/fdroiddata`. `commit` is the full hash the
-release tag points to on GitHub (`git ls-remote --tags origin 2.4.69`; never
-the local tag). This is the recipe in the open merge request
-[!60393](https://gitlab.com/fdroid/fdroiddata/-/merge_requests/60393)
-(2.4.69, still waiting for review). `Binaries:` and
+release tag points to on GitHub (`git ls-remote --tags origin 3.0.0`; never
+the local tag). This is the recipe for the open merge request
+[!60393](https://gitlab.com/fdroid/fdroiddata/-/merge_requests/60393),
+updated for 3.0.0. `Binaries:` and
 `AllowedAPKSigningKeys:` are added back after the signed reference APK is
 uploaded (see the last section):
 
@@ -81,9 +81,9 @@ RepoType: git
 Repo: https://github.com/matthew777777/RawLens.git
 
 Builds:
-  - versionName: 2.4.69
-    versionCode: 2469
-    commit: 4573dae51c493952c29f5b1179714c912b662f74
+  - versionName: 3.0.0
+    versionCode: 3000
+    commit: 5409a7c2a25f5ff01db3e666d1582ab72d57b042
     timeout: 10800
     subdir: app
     submodules: true
@@ -97,13 +97,13 @@ Builds:
       - python
       - tools
       - third_party
-    ndk: 27.0.12077973
+    ndk: 30.0.16248370
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
 UpdateCheckData: app/version.properties|VERSION_CODE=(\d+)|.|VERSION_NAME=(.+)
-CurrentVersion: 2.4.69
-CurrentVersionCode: 2469
+CurrentVersion: 3.0.0
+CurrentVersionCode: 3000
 ```
 
 `gradle: [fdroid]` makes fdroidserver run `assembleFdroidRelease`; with
@@ -117,8 +117,9 @@ such as lcms's `.icc` test profiles, do not count).
 What the scan entries are:
 
 - `scanignore` (shipped, loaded at runtime): trained network weights (data,
-  not code) in `app/src/main/assets/models` (LK-R UNet and rejection net) and
-  the LK-R Lite prior under `tools/merge/lkr-lite`.
+  not code) in `app/src/main/assets/models` (LK-R v2, MFSR v2 and highlight
+  recovery) and the LK-R Lite prior under `tools/merge/lkr-lite`, which CMake
+  builds into the native merge library.
 - `scandelete`: binaries the scanner flags under `app/src`, `python`, `tools`
   and `third_party` that the fdroid build does not need (prebuilt archives,
   test fixtures, training data, libjxl / brotli test corpora).
@@ -157,12 +158,12 @@ listing shows release notes.
 ```bash
 git clone --recurse-submodules https://github.com/matthew777777/RawLens.git /tmp/rawlens-fdroid
 cd /tmp/rawlens-fdroid
-git checkout 2.4.69  # the release tag
+git checkout 3.0.0  # the release tag
 git submodule update --init --recursive
 ./gradlew :app:assembleFdroidRelease
 ```
 
-Expected: exactly one APK, `app/build/outputs/apk/fdroid/release/RawLens-2.4.69-release.apk`,
+Expected: exactly one APK, `app/build/outputs/apk/fdroid/release/RawLens-3.0.0-release.apk`,
 with `versionCode` equal to the tagged `VERSION_CODE`, no `INTERNET` /
 `REQUEST_INSTALL_PACKAGES` permission, `librawLensBgu.so` present (C++ filters),
 no `rawLensHdrMeter` / `rawLensScopeMeter` `.so` files.
