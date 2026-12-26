@@ -39,6 +39,8 @@ How many lenses you get, whether 50 MP works and how fast video can go depends o
 
 Download the APK from the [releases page](https://github.com/matthew777777/RawLens/releases) and open it on your phone. This version can check for updates if you allow it. The F-Droid version leaves updates to F-Droid and never goes online. The [privacy page](PRIVACY.md) explains exactly what the app does with your data.
 
+Prefer automatic updates from GitHub? Add `https://github.com/matthew777777/RawLens` to [Obtainium](https://github.com/ImranR98/Obtainium). If it asks which file you want, take `arm64-v8a`; it fits almost every phone.
+
 ## Building it yourself
 
 Install JDK 27, Android SDK 37, NDK 30.0.16248370 and CMake 4.4.5. Then:
