@@ -48,16 +48,18 @@ internal class EncoderTarget(val image: Image, val buffer: HardwareBuffer) {
         /**
          * 8-bit pictures say "JPEG colours" (BT.601, full range) by default, and encoders write that into the
          * file; ours are BT.709 limited. 10-bit ones keep the colours the encoder was configured with.
+         * [fullRange] is the tag of a full-range take, for either kind.
          */
         @RequiresApi(33)
-        fun tagged(image: Image): Image = image.apply {
-            if (format == ImageFormat.YUV_420_888) dataSpace = DataSpace.DATASPACE_BT709
+        fun tagged(image: Image, fullRange: Int? = null): Image = image.apply {
+            if (fullRange != null) dataSpace = fullRange
+            else if (format == ImageFormat.YUV_420_888) dataSpace = DataSpace.DATASPACE_BT709
         }
 
         /** Next free encoder picture, ready to be written; waits while the encoder still holds them all. */
-        fun next(writer: ImageWriter): EncoderTarget {
+        fun next(writer: ImageWriter, fullRange: Int? = null): EncoderTarget {
             if (Build.VERSION.SDK_INT < 33) error("Needs Android 13+")
-            val image = tagged(writer.dequeueInputImage())
+            val image = tagged(writer.dequeueInputImage(), fullRange)
             var buffer: HardwareBuffer? = null
             try {
                 // getHardwareBuffer does not wait for the encoder's last read; getPlanes would.
@@ -205,7 +207,8 @@ internal object ZeroCopyPlan {
 
     /** A guess for loading the right shaders early; a wrong one costs only their late loading. */
     fun expects8Bit(ctx: android.content.Context, codec: VideoCodec, force8Bit: Boolean, profile: EncodedVideoProfile,
-                    width: Int, height: Int, fps: Int, asked: Boolean? = null): Boolean {
+                    width: Int, height: Int, fps: Int, asked: Boolean? = null,
+                    direct: Boolean = true): Boolean {
         val avc = codec == VideoCodec.H264
         if (!avc && codec != VideoCodec.HEVC) return false
         if (profile != EncodedVideoProfile.BT709 && profile != EncodedVideoProfile.ACES) return false
@@ -213,6 +216,6 @@ internal object ZeroCopyPlan {
         val name = (if (avc) EncodedVideoProbe.preferredAvcEncoderAt(width, height, fps)
             else EncodedVideoProbe.preferredMain8EncoderAt(width, height, fps)) ?: return false
         return EncodedVideoProbe.writerPathAvailable() &&
-            EncodedVideoProbe.zeroCopyWanted(name, asked, EncoderMemory.failed(ctx, key(name, true)))
+            EncodedVideoProbe.zeroCopyWanted(asked, direct, EncoderMemory.failed(ctx, key(name, true)))
     }
 }

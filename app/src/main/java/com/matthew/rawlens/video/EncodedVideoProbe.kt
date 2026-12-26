@@ -131,7 +131,7 @@ object EncodedVideoProbe {
         put(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
         put(MediaFormat.KEY_BIT_RATE, t.bitrate)
         put(MediaFormat.KEY_FRAME_RATE, t.fps)
-        put(MediaFormat.KEY_I_FRAME_INTERVAL, I_FRAME_INTERVAL_S)
+        put(MediaFormat.KEY_I_FRAME_INTERVAL, t.iFrameIntervalS.toInt())
         put(MediaFormat.KEY_PROFILE, t.profile)
         put(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
         put(MediaFormat.KEY_COLOR_STANDARD, t.colorStandard)
@@ -828,13 +828,11 @@ object EncodedVideoProbe {
 
     /**
      * Should a take try to let the GPU write the encoder's own pictures?
-     * [asked] = a test's or debug switch's wish; [failedBefore] = this encoder broke on it.
-     * On by itself for MediaTek and Qualcomm, the makers it was tested on.
+     * [asked] = a test's or debug switch's wish; [direct] = the setting; [failedBefore] = this encoder
+     * failed its test or broke on it. Every maker: [EncoderMemory.proven] tests each encoder first.
      */
-    fun zeroCopyWanted(codecName: String, asked: Boolean?, failedBefore: Boolean): Boolean {
-        val name = codecName.lowercase(java.util.Locale.ROOT)
-        return asked ?: (!failedBefore && listOf("mtk", "qti", "qcom").any { name.startsWith("c2.$it.") || name.startsWith("omx.$it.") })
-    }
+    internal fun zeroCopyWanted(asked: Boolean?, direct: Boolean, failedBefore: Boolean): Boolean =
+        asked ?: (direct && !failedBefore)
 
     /**
      * Kinds of encoder pictures to try, best first. Processor access keeps them plain memory,

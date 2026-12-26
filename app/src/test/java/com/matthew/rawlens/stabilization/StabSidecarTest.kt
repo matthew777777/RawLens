@@ -41,6 +41,11 @@ class StabSidecarTest {
         }
     }
 
+    @Test fun `how the take was encoded survives`() {
+        val h = header().copy(realTiming = true, fullRange = true, keyFrameS = 0.5f)
+        assertEquals(h, StabSidecar.parse(StabSidecar.render(take().copy(header = h)))!!.header)
+    }
+
     @Test fun `render is canonical with the format header first`() {
         val json = StabSidecar.render(take())
         assertTrue(json.startsWith("{\"format\":\"rawlens-stab-sidecar\",\"formatVersion\":1,"))

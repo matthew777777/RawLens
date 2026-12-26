@@ -118,6 +118,14 @@ static bool gDualGreenGuard = true;
 // 4:2:2 chroma for the fused record pass (APV takes, VfVideoGrade.setChroma422Native):
 // sets FusedParams sDims.w bit 4; HEVC takes keep 4:2:0.
 static bool gChroma422 = false;
+// Full-range codes instead of video range (VfVideoGrade.setFullRangeNative), for the develop
+// passes that feed HEVC / H.264 and for the monitor that reads their pictures.
+static bool gFullRange = false;
+// 10-bit codes; NV12 shaders divide by four. The chroma span stops just short of everything, so
+// no code can round past the top (0.05 code off at the very edge of the gamut).
+static float yuvBlack() { return gFullRange ? 0.0f : 64.0f; }
+static float yuvLumaSpan(bool out8) { return gFullRange ? (out8 ? 1020.0f : 1023.0f) : 876.0f; }
+static float yuvChromaSpan(bool out8) { return gFullRange ? (out8 ? 1019.6f : 1022.9f) : 896.0f; }
 static int gDualGreenProp = -1;
 // DG_DELTA spec value for the fused pass: bit 0 = 1:1 takes (4K, open gate:
 // site plane), bit 1 = downscale takes (1080p, 1440p: green + site planes), as
@@ -180,12 +188,12 @@ struct GradeYuvParams {
     int32_t srcDims[2];
     float ccm[3][4];
     float misc[4];   // bypass, yStrideW, uvStrideW, uvBaseOffB
-    float misc2[4];  // fullRgb, outMode, vibrance, 0
-    float tone[4];   // shadows, highlights, contrast (applyTone), 0
+    float misc2[4];  // fullRgb, outMode, vibrance, black level
+    float tone[4];   // shadows, highlights, contrast (applyTone), chroma span
 };
 static_assert(sizeof(GradeYuvParams) == 112, "grade-yuv push layout drift");
 
-// Mirrors vf_p010preview.comp exactly (32 bytes): preview dims, encode
+// Mirrors vf_p010preview.comp exactly (48 bytes): preview dims, encode
 // (P010-domain) dims, P010 strides + downsample box. The record monitor
 // shows this INSTEAD of a separately-demosaiced viewfinder: the preview
 // IS the staged encode pixels, so no WB/CCM/grade rides along.
@@ -193,18 +201,20 @@ struct PreviewParams {
     int32_t dims[2];
     int32_t srcDims[2];
     int32_t strides[4];  // yStrideW, uvStrideW (u16), uvBaseOffB, box
+    float levels[4];     // luma black and span, chroma low and span
 };
-static_assert(sizeof(PreviewParams) == 32, "preview push layout drift");
+static_assert(sizeof(PreviewParams) == 48, "preview push layout drift");
 
-// Mirrors vf_p010torgb8.comp exactly (28 bytes): full-res out dims (==
+// Mirrors vf_p010torgb8.comp exactly (32 bytes): full-res out dims (==
 // P010 dims, no box), P010 strides. The 8-bit SDR fallback converts the
 // staged P010 1:1 instead of box-downsampling like the preview kernel.
 struct Rgb8Params {
     int32_t dims[2];
     int32_t srcDims[2];
     int32_t strides[3];  // yStrideW, uvStrideW (u16), uvBaseOffB
+    int32_t full;        // 1 = full-range codes
 };
-static_assert(sizeof(Rgb8Params) == 28, "rgb8 push layout drift");
+static_assert(sizeof(Rgb8Params) == 32, "rgb8 push layout drift");
 
 // Mirrors vf_stabwarp.comp exactly (68 bytes): encode dims (out == src),
 // tight-input P010 strides, staging-output P010 strides, UV base offsets,
@@ -296,10 +306,10 @@ struct FusedParams {
     int32_t oDims[2];
     float gGains[4];
     float gCcm[3][4];  // folded rows (shader names them gCcmR/G/B)
-    float gMisc[4];  // exposureEV, yStrideW, uvStrideW, uvBaseOffB
+    float gMisc[4];  // black level, yStrideW, uvStrideW, uvBaseOffB
     int32_t sDims[4];  // shade rows, cols, enable, outMode
     float sActive[4];    // shade active l, t, 1/w, 1/h (sensor px)
-    float gTone[4];      // shadows, highlights, contrast (applyTone), 0
+    float gTone[4];      // shadows, highlights, contrast (applyTone), chroma span
 };
 static_assert(sizeof(FusedParams) == 208, "fused params layout drift");
 

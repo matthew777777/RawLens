@@ -52,7 +52,10 @@ class EncoderZeroCopyDeviceTest {
         try {
             for (kind in Kind.entries) {
                 if (!load(kind.eightBit)) { say("RESULT $kind REFUSED no 16-bit stores"); continue }
-                for ((w, h) in listOf(3840 to 2160, 2560 to 1440, 1920 to 1080, 3840 to 1608)) {
+                for ((w, h) in listOf(3840 to 2160, 1920 to 1080, 2560 to 1440, 3840 to 1608)
+                    // -e quick true: two sizes, for phones that cost money by the minute.
+                    .take(if (InstrumentationRegistry.getArguments().getString("quick") == "true") 2 else 4)) {
+                    say("BEGIN $kind ${w}x$h")
                     val result = try { oneSize(kind, w, h) } catch (e: Throwable) { "FAILED ${e.javaClass.simpleName}: ${e.message}" }
                     say("RESULT $kind ${w}x$h $result")
                     if (result.startsWith("FAILED")) bad += "$kind ${w}x$h $result"
@@ -62,6 +65,70 @@ class EncoderZeroCopyDeviceTest {
             VfVulkan.setRecordSessionNative(false, bakeLut = false, forGpuEncoder = false)
         }
         assertTrue(bad.joinToString("; "), bad.isEmpty())
+    }
+
+    /** Full range and video range hold the same picture, and the recording monitor shows both alike. */
+    @Test fun fullRangeHoldsTheSamePicture() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("rawlensZeroCopy") == "true")
+        assumeTrue(Build.VERSION.SDK_INT >= 33)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        fun spv(name: String) = context.assets.open("shaders/vf/$name.spv").use { it.readBytes() }
+        val (w, h) = 1920 to 1080
+        val shown = VfRecordPreview.previewDims(w, h)
+        val box = VfRecordPreview.previewBox(w, h, shown[0], shown[1])
+        VfVulkan.setRecordSessionNative(true, bakeLut = false, forGpuEncoder = false)
+        try {
+            for (eight in listOf(false, true)) {
+                val nv = if (eight) "_nv12" else ""
+                check(VfVulkan.initNative(spv("vf_superpixel_linear")) == VfVulkan.OK)
+                check(VfVulkan.setRecordDepthNative(eight) == VfVulkan.OK)
+                check(VfVulkan.initF16Native(spv("vf_superpixel_f16")) == VfVulkan.OK)
+                check(VfVideoGrade.initGradeNative(spv("vf_videograde")) == VfVulkan.OK)
+                check(VfVideoGrade.initGradeYuvNative(spv("vf_gradeyuv$nv")) == VfVulkan.OK)
+                check(VfRecordPreview.initPreviewNative(spv("vf_p010preview$nv")) == VfVulkan.OK)
+                check(VfVideoGrade.gradeLutUploadNative(VfVideoGrade.bakeLut(VfVideoGrade.DEFAULT_CONTRAST)) == VfVulkan.OK)
+                val strides = if (eight) EncoderLayout.ownNv12(w, h).strides(w, h) else intArrayOf(w * 2, w * 2, w, h)
+                val codes = ArrayList<IntArray>()
+                val monitor = ArrayList<IntArray>()
+                HardwareBuffer.create(SRC, SRC, HardwareBuffer.RGBA_FP16, 1, HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or
+                    HardwareBuffer.USAGE_GPU_COLOR_OUTPUT or HardwareBuffer.USAGE_CPU_WRITE_OFTEN).use { ramp ->
+                    check(VfEglImport.fillHalfGradient(ramp, SRC, SRC, 7) > 0)
+                    val (dims, params) = VfVideoGrade.packGrade(intArrayOf(w, h), floatArrayOf(1.6f, 1f, 1.3f, 1f),
+                        VfVideoGrade.IDENTITY_CCM, 0f, false, profile = EncodedVideoProfile.BT709)
+                    for (full in listOf(false, true)) VfEglImport.createLinearP010(w, h)!!.use { own ->
+                        val rgb = HardwareBufferRef.createRgba8Any(shown[0], shown[1])
+                        try {
+                            VfVideoGrade.setFullRangeNative(full)
+                            repeat(2) { check(VfVideoGrade.gradeYuvBlockingNative(ramp, own, dims, intArrayOf(SRC, SRC), params, strides, 0, 1) == VfVulkan.OK) }
+                            check(VfRecordPreview.previewBlockingNative(own, rgb.buffer, shown, intArrayOf(w, h), strides, box, 0) == VfVulkan.OK)
+                            codes += if (eight) VfEglImport.sampleLinearNv12Grid(own, w, h, GRID, GRID)!!
+                                else VfEglImport.sampleLinearP010Grid(own, w, h, GRID, GRID)!!.map { it shr 6 }.toIntArray()
+                            val bitmap = android.graphics.Bitmap.wrapHardwareBuffer(rgb.buffer, null)!!
+                                .copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+                            monitor += IntArray(bitmap.width * bitmap.height).also { bitmap.getPixels(it, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height) }
+                        } finally { rgb.close() }
+                    }
+                }
+                val unit = if (eight) 4.0 else 1.0
+                var worst = 0.0
+                for (i in codes[0].indices) {
+                    val narrow = codes[0][i] * unit
+                    val top = if (eight) 1020 else 1023   // 255 or 1023 steps
+                    val want = if (i % 3 == 0) (narrow - 64) / 876 * top else 512 + (narrow - 512) / 896 * top
+                    worst = maxOf(worst, abs(codes[1][i] * unit - want))
+                }
+                val seen = monitor[0].indices.maxOf { i -> (0..16 step 8).maxOf { b -> abs((monitor[0][i] shr b and 255) - (monitor[1][i] shr b and 255)) } }
+                fun span(c: IntArray, plane: Int) = c.filterIndexed { i, _ -> i % 3 == plane }.let { "${it.min()}..${it.max()}" }
+                say("RANGE eight=$eight worst=${"%.2f".format(worst)}/1023 monitor=$seen/255 video Y ${span(codes[0], 0)} U ${span(codes[0], 1)} V ${span(codes[0], 2)}, " +
+                    "full Y ${span(codes[1], 0)} U ${span(codes[1], 1)} V ${span(codes[1], 2)}")
+                // Rounding once in each picture, stretched by the wider range.
+                assertTrue("codes differ by $worst", worst <= 1.3 * unit)
+                assertTrue("monitor differs by $seen", seen <= if (eight) 6 else 2)
+            }
+        } finally {
+            VfVideoGrade.setFullRangeNative(false)
+            VfVulkan.setRecordSessionNative(false, bakeLut = false, forGpuEncoder = false)
+        }
     }
 
     private enum class Kind(val eightBit: Boolean) { HEVC10(false), HEVC8(true), AVC(true) }

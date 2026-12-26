@@ -448,7 +448,7 @@ bool createYuvPipeline(Context* ctx, const uint32_t* code, size_t words) {
 }
 
 // Record-preview pipeline: STORAGE_BUFFER P010 in + STORAGE_IMAGE RGBA8
-// out + PreviewParams push (32 bytes).
+// out + PreviewParams push (48 bytes).
 bool createPreviewPipeline(Context* ctx, const uint32_t* code, size_t words) {
     VkShaderModuleCreateInfo modInfo{};
     modInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
@@ -532,7 +532,7 @@ bool createPreviewPipeline(Context* ctx, const uint32_t* code, size_t words) {
 }
 
 // 8-bit SDR fallback pipeline: STORAGE_BUFFER P010 in + STORAGE_IMAGE
-// full-res RGBA8 out + Rgb8Params push (28 bytes). Layout mirrors the
+// full-res RGBA8 out + Rgb8Params push (32 bytes). Layout mirrors the
 // preview pipeline (same bindings); only the push block is smaller.
 bool createRgb8Pipeline(Context* ctx, const uint32_t* code, size_t words) {
     VkShaderModuleCreateInfo modInfo{};

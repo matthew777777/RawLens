@@ -325,5 +325,63 @@ class PhoneStressDeviceTest {
         assertTrue("failed steps: $failed", failed.isEmpty())
     }
 
+    /** The shortest useful look at a release, about 20 s: start, photo, HDR+ photo, a video with the app's own button, photo. */
+    @Test fun releaseCheck() {
+        assumeTrue("no RAW camera", begin())
+        try {
+            step("start", 25_000)
+            fun photo(name: String, limitMs: Long) {
+                val before = files()
+                step(name, limitMs, {
+                    wait(8_000) { saved() && activity.findViewById<View>(R.id.shutter).isEnabled }
+                    ins.runOnMainSync { controller.capture() }
+                }) { files() > before && saved() }
+            }
+            ins.runOnMainSync { controller.setCaptureFormat(CaptureFormat.JPEG_DNG) }
+            photo("photo", 25_000)
+            val plus = controller.hdrPlusSettings()
+            wait(10_000) { saved() && controller.setHdrPlusSettings(plus.copy(enabled = true)) }
+            SystemClock.sleep(500)
+            photo("HDR+", 40_000)
+            wait(10_000) { saved() && controller.setHdrPlusSettings(plus.copy(enabled = false)) }
+            step("viewfinder after HDR+", 8_000)
+            val before = files()
+            step("video starts", 40_000, {
+                ins.runOnMainSync { activity.encodedVideoEnabled = true; activity.enterVideoMode() }
+                SystemClock.sleep(1500)
+                shutter()
+            }) { activity.videoRecording }
+            if (activity.videoRecording) {
+                SystemClock.sleep(3500)
+                step("video saves", 30_000, { shutter() }) { !activity.videoRecording && files() > before && newestVideoPlays() }
+            }
+            step("viewfinder after video", 20_000, { ins.runOnMainSync { activity.exitVideoMode() }; SystemClock.sleep(700) })
+            photo("photo after video", 25_000)
+            // -e merges true: about a minute more, for one phone per kind of graphics chip.
+            if (InstrumentationRegistry.getArguments().getString("merges") == "true") {
+                val rawBefore = files()
+                step("RAW video starts", 30_000, {
+                    ins.runOnMainSync { activity.encodedVideoEnabled = false; activity.enterVideoMode() }
+                    SystemClock.sleep(1500)
+                    shutter()
+                }) { activity.videoRecording }
+                if (activity.videoRecording) {
+                    SystemClock.sleep(3000)
+                    step("RAW video saves", 30_000, { shutter() }) { !activity.videoRecording && files() > rawBefore && newestVideoPlays() }
+                }
+                step("viewfinder after RAW video", 20_000, { ins.runOnMainSync { activity.exitVideoMode() }; SystemClock.sleep(700) })
+                val sharp = controller.mfsrSettings()
+                for (engine in MfsrEngine.entries) {
+                    wait(10_000) { saved() && controller.setMfsrSettings(sharp.copy(enabled = true, engine = engine)) }
+                    SystemClock.sleep(500)
+                    photo("merge $engine", 60_000)
+                }
+                wait(10_000) { saved() && controller.setMfsrSettings(sharp.copy(enabled = false)) }
+                step("viewfinder after merges", 10_000)
+            }
+        } finally { end() }
+        assertTrue("failed steps: $failed", failed.isEmpty())
+    }
+
     private companion object { const val TAG = "PhoneStress" }
 }

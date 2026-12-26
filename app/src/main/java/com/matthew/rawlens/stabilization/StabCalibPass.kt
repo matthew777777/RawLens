@@ -59,7 +59,6 @@ internal object StabCalibPass {
             val lw = w / step
             val lh = h / step
             val scale = w.toDouble() / lw // encode px per luma px
-            val fps = take.header.fps
             val frames = take.frameTimestampsNs.size
             if (vision) {
                 visionStep = maxOf(1, w / StabVision.TARGET_W)
@@ -102,7 +101,7 @@ internal object StabCalibPass {
                         val img = decoder.getOutputImage(outIdx)
                         val calib = decoded < MAX_FRAMES
                         val luma = if (calib) img?.let { lumaOf(it, lw, lh, step) } else null
-                        val idx = EncodedVideoStabilizer.frameIndexForPts(info.presentationTimeUs, fps, frames)
+                        val idx = VideoEncodingOptions.nearest(take.framePtsUs, info.presentationTimeUs)
                         meter?.let { m -> img?.let { im -> stripsOf(im, m, visionStep)?.let { m.offer(idx, it, sidesOf(im, m, visionStep)) } } }
                         img?.close()
                         decoded++

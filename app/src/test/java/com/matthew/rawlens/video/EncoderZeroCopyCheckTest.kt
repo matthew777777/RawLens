@@ -39,17 +39,15 @@ class EncoderZeroCopyCheckTest {
         }
     }
 
-    @Test fun onlyTestedMakersTryByThemselves() {
-        fun wanted(name: String, asked: Boolean? = null, failed: Boolean = false) = EncodedVideoProbe.zeroCopyWanted(name, asked, failed)
-        assertEquals(true, wanted("c2.mtk.hevc.encoder"))
-        assertEquals(false, wanted("c2.mtk.hevc.encoder", failed = true))
-        assertEquals(false, wanted("c2.mtk.hevc.encoder", asked = false))
-        assertEquals(false, wanted("c2.exynos.hevc.encoder"))
-        assertEquals(true, wanted("c2.exynos.hevc.encoder", asked = true))
-        assertEquals(true, wanted("c2.qti.hevc.encoder"))
-        assertEquals(true, wanted("OMX.qcom.video.encoder.hevc"))
-        assertEquals(false, wanted("c2.qti.hevc.encoder", failed = true))
-        assertEquals(true, wanted("c2.qti.hevc.encoder", asked = true))
+    @Test fun everyPhoneTriesUntilItsEncoderFailed() {
+        fun wanted(asked: Boolean? = null, direct: Boolean = true, failed: Boolean = false) =
+            EncodedVideoProbe.zeroCopyWanted(asked, direct, failed)
+        assertEquals(true, wanted())
+        assertEquals(false, wanted(failed = true))
+        assertEquals(false, wanted(direct = false))
+        // Tests and the debug switch overrule both.
+        assertEquals(true, wanted(asked = true, direct = false, failed = true))
+        assertEquals(false, wanted(asked = false))
     }
 
     @Test fun paddedPictureKeepsItsColourPlace() {

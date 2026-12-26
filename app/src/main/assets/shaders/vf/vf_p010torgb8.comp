@@ -8,7 +8,7 @@
 // apply here (that kernel's hbox = box/2 hits 0/0 at box=1; this kernel
 // has no hbox at all).
 //
-// Layout mirrors Rgb8Params in vf_vulkan_vf.cpp (push block, 28 bytes).
+// Layout mirrors Rgb8Params in vf_vulkan_vf.cpp (push block, 32 bytes).
 //
 // Regenerate the SPIR-V with:
 //   glslangValidator -V --target-env vulkan1.1 vf_p010torgb8.comp -o vf_p010torgb8.spv
@@ -24,6 +24,7 @@ layout(push_constant) uniform Params {
     ivec2 u_dims;      // out W/H == P010 W/H (full-res, even)
     ivec2 u_srcDims;   // P010 W/H (same as u_dims)
     ivec3 u_strides;   // yStrideW, uvStrideW (u16 units), uvBaseOffB
+    int u_full;        // 1 = full-range codes
 } p;
 
 uint yCodeAt(int ox, int oy) {
@@ -50,13 +51,15 @@ void main() {
     uvec2 uv = uvPairAt(ij.x >> 1, ij.y >> 1);
     float u = float(uv.x);
     float v = float(uv.y);
-    // Limited-range -> unorm, then the inverse of vf_gradeyuv's rgbToYuv
+    // Codes -> unorm, then the inverse of vf_gradeyuv's rgbToYuv
     // (BT.709, Kr = 0.2126, Kb = 0.0722). The P010 already holds
     // sRGB-encoded components, so this lands directly in display RGB,
     // which is what the 8-bit SDR (BT.709 container) encode carries.
-    float yn = (y - 64.0) / (940.0 - 64.0);
-    float cb = (u - 64.0) / (960.0 - 64.0) - 0.5;
-    float cr = (v - 64.0) / (960.0 - 64.0) - 0.5;
+    bool full = p.u_full != 0;
+    float yn = full ? y / 1023.0 : (y - 64.0) / (940.0 - 64.0);
+    float cs = full ? 1023.0 : 960.0 - 64.0;
+    float cb = (u - 512.0) / cs;
+    float cr = (v - 512.0) / cs;
     float r = yn + 2.0 * (1.0 - 0.2126) * cr;
     float b = yn + 2.0 * (1.0 - 0.0722) * cb;
     float g = (yn - 0.2126 * r - 0.0722 * b) / 0.7152;

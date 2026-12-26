@@ -108,6 +108,12 @@ internal object EncoderMemory {
     fun worked(ctx: Context, key: String) = get(ctx, key) == OK
     fun markFailed(ctx: Context, key: String) = put(ctx, key, FAILED)
 
+    /** The user wants the direct way tried again. */
+    fun forgetDirectFailures(ctx: Context) = prefs(ctx).edit().apply {
+        prefs(ctx).all.filter { it.key.startsWith("trial_zero_copy_") && it.value.toString().startsWith("$FAILED|") }
+            .keys.forEach { remove(it) }
+    }.apply()
+
     /** The user wants 10-bit tried again. */
     fun forgetCopyTrials(ctx: Context) = prefs(ctx).edit().apply {
         prefs(ctx).all.keys.filter { it.startsWith("trial_copy_") }.forEach { remove(it) }

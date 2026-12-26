@@ -142,6 +142,13 @@ class EncodedVideoRecordDeviceTest {
             // -e bits 8, -e codec H264.
             if (args.getString("bits") == "8") rec.force8Bit = true
             args.getString("codec")?.let { rec.videoCodec = VideoCodec.valueOf(it) }
+            // -e realTiming true, -e fullRange true, -e keyFrame 0.5, -e avcProfile MAIN, -e direct false.
+            rec.encoding = VideoEncodingOptions(
+                realTiming = args.getString("realTiming") == "true",
+                direct = args.getString("direct") != "false",
+                keyFrameS = args.getString("keyFrame")?.toFloat() ?: 1f,
+                avcProfile = AvcProfile.valueOf(args.getString("avcProfile") ?: "HIGH"),
+                fullRange = args.getString("fullRange") == "true")
             // -e dualgreen 1: force DualGreen on (1) or off (0).
             args.getString("dualgreen")?.let {
                 instrumentation.uiAutomation.executeShellCommand("setprop debug.rawlens.dualgreen $it").close()
@@ -366,7 +373,8 @@ class EncodedVideoRecordDeviceTest {
             Log.i(TAG, "SPIKE encoded_video-color std=$colorStd transfer=$colorTransfer range=$colorRange")
             if (colorStd >= 0) assertEquals("[$label] color standard", MediaFormat.COLOR_STANDARD_BT709, colorStd)
             if (colorTransfer >= 0) assertEquals("[$label] color transfer", MediaFormat.COLOR_TRANSFER_SDR_VIDEO, colorTransfer)
-            if (colorRange >= 0) assertEquals("[$label] color range", MediaFormat.COLOR_RANGE_LIMITED, colorRange)
+            if (colorRange >= 0) assertEquals("[$label] color range", if (InstrumentationRegistry.getArguments().getString("fullRange") == "true")
+                MediaFormat.COLOR_RANGE_FULL else MediaFormat.COLOR_RANGE_LIMITED, colorRange)
             assertEquals(48000, afmt.getInteger(MediaFormat.KEY_SAMPLE_RATE))
             assertEquals(2, afmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT))
             assertEquals(MediaFormat.MIMETYPE_AUDIO_AAC, afmt.getString(MediaFormat.KEY_MIME))

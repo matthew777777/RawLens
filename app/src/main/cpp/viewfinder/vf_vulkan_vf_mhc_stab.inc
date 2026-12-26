@@ -410,6 +410,12 @@ Java_com_matthew_rawlens_VfVideoGrade_setChroma422Native(JNIEnv*, jobject, jbool
     gChroma422 = on == JNI_TRUE;
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_com_matthew_rawlens_VfVideoGrade_setFullRangeNative(JNIEnv*, jobject, jboolean on) {
+    const std::lock_guard<std::mutex> vkGuard(vkMutex);
+    gFullRange = on == JNI_TRUE;
+}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_com_matthew_rawlens_VfVideoGrade_initFusedYuvNative(JNIEnv* env, jobject, jbyteArray spv) {
     const std::lock_guard<std::mutex> vkGuard(vkMutex);
@@ -513,12 +519,13 @@ Java_com_matthew_rawlens_VfVideoGrade_fusedYuvSubmitNative(
     // Spare row components hold coverage scales, avoiding per-pixel division.
     params.gCcm[0][3]=float(params.cDims[0])/float(params.oDims[0]);
     params.gCcm[1][3]=float(params.cDims[1])/float(params.oDims[1]);
-    params.gMisc[0] = gf[13];
+    params.gMisc[0] = yuvBlack();
     // gf[16] = vibrance, tone via readGradeTone; otherwise the record path
     // is direct-encode, no look. gGains.w still carries gf[16] (the
     // shader ignores it) so the SSBO layout never drifts.
     params.gGains[3] = gf[16];
     readGradeTone(env, gradeFparams, gf, params.gTone);
+    params.gTone[3] = yuvChromaSpan(g->out8);
     const float bypass = gf[14];
     if (params.cDims[0] <= 0 || params.cDims[1] <= 0 ||
         params.cDims[0] > VFVK_MAX_EDGE || params.cDims[1] > VFVK_MAX_EDGE ||

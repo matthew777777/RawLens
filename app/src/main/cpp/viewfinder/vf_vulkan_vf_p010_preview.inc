@@ -152,6 +152,8 @@ Java_com_matthew_rawlens_VfVideoGrade_gradeYuvSubmitNative(
     params.misc2[1] = (float)outMode;
     params.misc2[2] = ff[16];
     readGradeTone(env, fparams, ff, params.tone);
+    params.misc2[3] = yuvBlack();
+    params.tone[3] = yuvChromaSpan(g->out8);
     if (params.dims[0] <= 0 || params.dims[1] <= 0 ||
         params.dims[0] > VFVK_MAX_EDGE * 2 || params.dims[1] > VFVK_MAX_EDGE * 2) {
         return -VFVK_BAD_ARGUMENT;
@@ -378,6 +380,8 @@ Java_com_matthew_rawlens_VfVideoGrade_gradeYuvBlockingNative(
     params.misc2[1] = (float)outMode;
     params.misc2[2] = ff[16];
     readGradeTone(env, fparams, ff, params.tone);
+    params.misc2[3] = yuvBlack();
+    params.tone[3] = yuvChromaSpan(g->out8);
     if (params.dims[0] <= 0 || params.dims[1] <= 0 ||
         params.dims[0] > VFVK_MAX_EDGE * 2 || params.dims[1] > VFVK_MAX_EDGE * 2) {
         return VFVK_BAD_ARGUMENT;
@@ -695,6 +699,10 @@ Java_com_matthew_rawlens_VfRecordPreview_previewSubmitNative(
     params.srcDims[0] = si[0];
     params.srcDims[1] = si[1];
     params.strides[3] = box;
+    params.levels[0] = yuvBlack();
+    params.levels[1] = yuvLumaSpan(g->out8);
+    params.levels[3] = yuvChromaSpan(g->out8);
+    params.levels[2] = 512.0f - 0.5f * params.levels[3];
     if (params.dims[0] <= 0 || params.dims[1] <= 0 ||
         params.dims[0] > VFVK_MAX_EDGE || params.dims[1] > VFVK_MAX_EDGE ||
         params.srcDims[0] <= 0 || params.srcDims[1] <= 0 ||
@@ -888,6 +896,8 @@ Java_com_matthew_rawlens_VfRgb8Convert_rgb8SubmitNative(
     if (!srcBuf || !dstBuf) return -VFVK_BAD_ARGUMENT;
 
     Rgb8Params params{};
+    // A seventh stride value of 1 = full-range codes.
+    if (env->GetArrayLength(istrides) >= 7) env->GetIntArrayRegion(istrides, 6, 1, &params.full);
     jint ii[2], si[2], st[4];
     env->GetIntArrayRegion(idims, 0, 2, ii);
     env->GetIntArrayRegion(isrc, 0, 2, si);
@@ -1103,6 +1113,10 @@ Java_com_matthew_rawlens_VfRecordPreview_previewBlockingNative(
     params.srcDims[0] = si[0];
     params.srcDims[1] = si[1];
     params.strides[3] = box;
+    params.levels[0] = yuvBlack();
+    params.levels[1] = yuvLumaSpan(g->out8);
+    params.levels[3] = yuvChromaSpan(g->out8);
+    params.levels[2] = 512.0f - 0.5f * params.levels[3];
     if (params.dims[0] <= 0 || params.dims[1] <= 0 ||
         params.dims[0] > VFVK_MAX_EDGE || params.dims[1] > VFVK_MAX_EDGE ||
         params.srcDims[0] <= 0 || params.srcDims[1] <= 0 ||

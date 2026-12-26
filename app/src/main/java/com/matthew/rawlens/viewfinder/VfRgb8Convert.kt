@@ -20,7 +20,7 @@ internal object VfRgb8Convert {
     /**
      * Convert staged P010 [p010Buffer] to full-res RGBA8 [rgb8Buffer]
      * ([idims]/[isrc] both W/H of the encode; [istrides] OUR P010
-     * staging convention; [slot] 0..2 ping-pong selector).
+     * staging convention, a seventh value of 1 = full-range codes; [slot] 0..2 ping-pong selector).
      *
      * @return exportable sync fd (>= 0) gating the RGBA8 result, negative
      * on failure (same codes as the preview submit, -20 on layout
