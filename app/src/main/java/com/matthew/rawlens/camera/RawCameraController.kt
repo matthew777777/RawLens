@@ -7431,6 +7431,9 @@ class RawCameraController(
     fun setScopeMode(mode: ScopeMode) {
         if (!isOnCameraThread()) {
             cameraHandler.post { setScopeMode(mode) }
+    /** The part of the picture the scopes measure: what a video take keeps, or null for all of it. */
+    fun setScopeFrame(frame: RecordedFrame?) = scopes.setFrame(frame)
+
             return
         }
         scopes.setMode(mode)

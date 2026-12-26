@@ -29,6 +29,17 @@ internal object ScopeSampler {
     const val WAVE_ROWS = 480
     const val WAVE_ROWS_LOCAL = 240
 
+    /** The measured quads: the centred share of the picture that is kept. */
+    private class Area(val left: Int, val top: Int, val wide: Int, val high: Int) {
+        companion object {
+            fun of(quadsWide: Int, quadsHigh: Int, share: Pair<Float, Float>?): Area {
+                val wide = (quadsWide * (share?.first ?: 1f)).toInt().coerceIn(1, quadsWide)
+                val high = (quadsHigh * (share?.second ?: 1f)).toInt().coerceIn(1, quadsHigh)
+                return Area((quadsWide - wide) / 2, (quadsHigh - high) / 2, wide, high)
+            }
+        }
+    }
+
     /** Histogram counts; values are 0..1. */
     private class Counts(private val agx: Boolean) {
         private val channels = Array(3) { IntArray(BINS) }
@@ -50,7 +61,8 @@ internal object ScopeSampler {
         scopeLut: FloatArray?,
         dynamicBlack: IntArray?,
         dynamicWhite: Int?,
-        ltm: LtmLive?
+        ltm: LtmLive?,
+        frame: RecordedFrame? = null
     ): ScopeFrame? {
         val cfa = characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT) ?: return null
         val black = dynamicBlack?.takeIf { it.size == 4 }
@@ -59,10 +71,10 @@ internal object ScopeSampler {
             }
         val white = dynamicWhite?.takeIf { it > 0 }
             ?: characteristics.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL) ?: return null
-        return sample(image, cfa, black, white.coerceAtLeast(1), mode, scopeLut, ltm)
+        return sample(image, cfa, black, white.coerceAtLeast(1), mode, scopeLut, ltm, frame)
     }
 
-    /** Characteristics-free core. [scopeLut] null means linear RAW; [ltm] is used with a LUT only. */
+    /** Characteristics-free core. [scopeLut] null means linear RAW; [ltm] is used with a LUT only; [frame] limits the points to what a take keeps. */
     fun sample(
         image: Image,
         cfa: Int,
@@ -70,7 +82,8 @@ internal object ScopeSampler {
         white: Int,
         mode: ScopeMode,
         scopeLut: FloatArray?,
-        ltm: LtmLive? = null
+        ltm: LtmLive? = null,
+        frame: RecordedFrame? = null
     ): ScopeFrame? {
         if (cfa !in 0..3) return null
         val plane = image.planes?.singleOrNull() ?: return null
@@ -79,6 +92,7 @@ internal object ScopeSampler {
         val quadsWide = width / 2
         val quadsHigh = height / 2
         if (quadsWide < 1 || quadsHigh < 1) return null
+        val area = Area.of(quadsWide, quadsHigh, frame?.share(width, height))
         val rowStride = plane.rowStride
         val pixelStride = plane.pixelStride
         val buffer = plane.buffer.duplicate().order(ByteOrder.nativeOrder())
@@ -118,7 +132,7 @@ internal object ScopeSampler {
                 buffer.position(0)
                 buffer.asShortBuffer()
             } else null
-            return waveform(quadsWide, quadsHigh, sites, blacks, white, scopeLut, local) { y, line ->
+            return waveform(quadsWide, quadsHigh, area, sites, blacks, white, scopeLut, local) { y, line ->
                 when {
                     packed != null -> { packed.readRow(y, line); true }
                     y.toLong() * rowStride + (width - 1L) * pixelStride + 1 >= limit -> false
@@ -134,9 +148,9 @@ internal object ScopeSampler {
         val level = FloatArray(4)
         val rows = if (local == null) ROWS else ROWS_LOCAL
         for (row in 0 until rows) {
-            val qy = ((row + 0.5f) * quadsHigh / rows).toInt()
+            val qy = area.top + ((row + 0.5f) * area.high / rows).toInt()
             for (column in 0 until COLUMNS) {
-                val qx = ((column + 0.5f) * quadsWide / COLUMNS).toInt()
+                val qx = area.left + ((column + 0.5f) * area.wide / COLUMNS).toInt()
                 // One offset for the whole quad: grey stays grey.
                 val dither = dither(column, row)
                 var complete = true
@@ -158,7 +172,7 @@ internal object ScopeSampler {
 
     /** [readRow] copies one sensor row, false past the buffer's end. */
     private inline fun waveform(
-        quadsWide: Int, quadsHigh: Int, sites: IntArray, blacks: IntArray, white: Int,
+        quadsWide: Int, quadsHigh: Int, area: Area, sites: IntArray, blacks: IntArray, white: Int,
         lut: FloatArray?, local: ScopeLtm?, readRow: (Int, ShortArray) -> Boolean
     ): ScopeFrame {
         val out = Array(3) { IntArray(WAVE_COLUMNS * WAVE_LEVELS) }
@@ -177,11 +191,11 @@ internal object ScopeSampler {
         val blueLine = lines[sites[3] shr 1]
         val rows = if (local == null) WAVE_ROWS else WAVE_ROWS_LOCAL
         for (row in 0 until rows) {
-            val qy = ((row + 0.5f) * quadsHigh / rows).toInt()
+            val qy = area.top + ((row + 0.5f) * area.high / rows).toInt()
             if (!readRow(qy * 2, lines[0]) || !readRow(qy * 2 + 1, lines[1])) continue
             val across = across(row)
             for (column in 0 until WAVE_COLUMNS) {
-                val x = ((column + across) * quadsWide / WAVE_COLUMNS).toInt() * 2
+                val x = (area.left + ((column + across) * area.wide / WAVE_COLUMNS).toInt()) * 2
                 val r0 = maxOf((redLine[x + (sites[0] and 1)].toInt() and 0xffff) - blacks[0], 0)
                 val g1 = maxOf((greenLine1[x + (sites[1] and 1)].toInt() and 0xffff) - blacks[1], 0)
                 val g2 = maxOf((greenLine2[x + (sites[2] and 1)].toInt() and 0xffff) - blacks[2], 0)

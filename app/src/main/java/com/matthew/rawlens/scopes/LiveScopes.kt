@@ -48,7 +48,9 @@ internal class LiveScopes(
     /** AgX scope LUT reused until the JPEG look changes (camera thread). */
     private val lutCache = ScopeLutCache()
     @Volatile private var mode = initialMode
-    private var lastSampleMs = Long.MIN_VALUE
+    /** What a video take keeps of the picture; null measures all of it. */
+    @Volatile private var frame: RecordedFrame? = null
+    @Volatile private var lastSampleMs = Long.MIN_VALUE
     /** Scope cost telemetry accumulators (see noteScopeSample); one scan at a time (scanInFlight). */
     private var lutAccumNs = 0L
     private var scanAccumNs = 0L
@@ -70,6 +72,12 @@ internal class LiveScopes(
 
     fun setAgxApplied(applied: Boolean) {
         agxApplied = applied
+        lastSampleMs = Long.MIN_VALUE
+    }
+
+    /** Any thread. */
+    fun setFrame(value: RecordedFrame?) {
+        frame = value
         lastSampleMs = Long.MIN_VALUE
     }
 
@@ -164,10 +172,11 @@ internal class LiveScopes(
             ?.let { levels -> IntArray(4) { levels[it].toInt() } }
         val lutNs = System.nanoTime() - lutStartNs
         val scopeMode = mode
+        val kept = frame
         fun scan() {
             val scanStartNs = System.nanoTime()
             guard.run("scope") {
-                ScopeSampler.sample(image, cameraCharacteristics, scopeMode, lut, dynamicBlack, dynamicWhite, ltm)
+                ScopeSampler.sample(image, cameraCharacteristics, scopeMode, lut, dynamicBlack, dynamicWhite, ltm, kept)
                     ?.let(::publish)
             }
             noteScopeSample(now, lutNs, System.nanoTime() - scanStartNs)

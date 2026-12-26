@@ -38,4 +38,14 @@ object ScopeSlot {
         val inset = if (quarterTurn && widthPx > heightPx) (widthPx - heightPx) / 2 else 0
         return basePx + inset
     }
+
+    /**
+     * Side margin that keeps the scope as drawn (turned on a quarter turn) at least [edgePx] inside
+     * the recorded picture, which starts [barPx] from the screen edge. Never less than the photo
+     * margin: [edgePx] next to the tool rail ([railPx]).
+     */
+    fun sideMarginPx(quarterTurn: Boolean, widthPx: Int, heightPx: Int, barPx: Int, edgePx: Int, railPx: Int): Int {
+        val inset = if (quarterTurn && widthPx > heightPx) (widthPx - heightPx) / 2 else 0
+        return maxOf(edgePx + railPx, barPx + edgePx - inset)
+    }
 }

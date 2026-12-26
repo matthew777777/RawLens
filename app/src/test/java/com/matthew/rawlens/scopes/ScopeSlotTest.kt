@@ -72,4 +72,15 @@ class ScopeSlotTest {
         val sliderTop = 640 - 232 - 16 - 68
         assertTrue("$visualBottom <= $sliderTop", visualBottom <= sliderTop)
     }
+
+    @Test
+    fun videoScopeStaysInsideTheRecordedPicture() {
+        // Sideways: 370 x 184 drawn turned, 93 px in from its own left edge; the 16:9 picture starts at 148.
+        val side = ScopeSlot.sideMarginPx(true, 370, 184, 148, 12, 0)
+        assertEquals(160, side + (370 - 184) / 2)
+        // Upright there is no turn to make up for, and without bars the photo margin stays.
+        assertEquals(160, ScopeSlot.sideMarginPx(false, 370, 184, 148, 12, 0))
+        assertEquals(12, ScopeSlot.sideMarginPx(true, 370, 184, 0, 12, 0))
+        assertEquals(92, ScopeSlot.sideMarginPx(false, 370, 184, 80, 12, 80))
+    }
 }
