@@ -203,6 +203,7 @@ private fun MainActivity.videoHudOptions(slot: HudSlot): List<HudOption> = when 
             HudOption(rawCodecName(codec), codec == current) {
                 lensPreferences().edit().putInt(MainActivity.KEY_VIDEO_CRAW_CODEC, codec).apply()
                 if (codec == CrawWriter.CODEC_AUTO) measureCrawAuto(0L)
+                refreshVideoSensorInfo()
                 refreshVideoHud()
             }
         }
@@ -266,7 +267,7 @@ internal fun MainActivity.refreshVideoHud() {
         hud.setCell(HudSlot.LOOK, encodedVideoOutputProfileLabel())
     } else {
         val binned = lensPreferences().getBoolean(MainActivity.KEY_VIDEO_BINNING, MainActivity.VIDEO_BINNING_DEFAULT)
-        hud.setCell(HudSlot.SIZE, if (binned) "BIN" else "FULL")
+        hud.setCell(HudSlot.SIZE, if (rawCodecPref() == CrawWriter.CODEC_RAW_LITE) "CROP" else if (binned) "BIN" else "FULL")
         hud.setCell(HudSlot.CODEC, rawCodecName(rawCodecPref()))
         // RAW has no baked look.
         hud.setCell(HudSlot.LOOK, null)
