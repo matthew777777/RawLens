@@ -77,7 +77,7 @@ internal object SamsungRawCompatibility {
             ) return null
             // The sensor's own size: a Mate 50's tele is 4000x3000, its largest JPEG 4096x3072. Samsung keeps what worked there.
             if (!enabled) sensorSize(characteristics)?.takeIf { it.width.toLong() * it.height in 1..MAX_PREVIEW_PIXELS }?.let { return it }
-            sequenceOf(ImageFormat.JPEG, ImageFormat.YUV_420_888).firstNotNullOfOrNull { format ->
+            val normal = sequenceOf(ImageFormat.JPEG, ImageFormat.YUV_420_888).firstNotNullOfOrNull { format ->
                 map.getOutputSizes(format)
                     ?.filter {
                         it.width > 0 && it.height > 0 &&
@@ -85,6 +85,20 @@ internal object SamsungRawCompatibility {
                     }
                     ?.maxByOrNull { it.width.toLong() * it.height }
             }
+            val sensor = sensorSize(characteristics)
+            val slow = runCatching { map.getHighResolutionOutputSizes(ImageFormat.JPEG)?.toList() }.getOrNull().orEmpty()
+            if (sensor != null && sensorInstead(normal?.let { it.width to it.height }, sensor.width to sensor.height, slow.map { it.width to it.height }.toSet())) sensor
+            else normal
         }.getOrNull()
+    }
+
+    /**
+     * Pure: a Galaxy A13 (MediaTek, RawLens Probe, 2026-12-26) names only 2400x1080 as its largest quick picture of the 4080x3060 main
+     * camera and refuses RAW at that size; its whole sensor stands in Android's list of [slow] sizes. Nothing but the
+     * sensor's own size is taken from there, because larger ones restarted other Galaxies.
+     */
+    fun sensorInstead(normal: Pair<Int, Int>?, sensor: Pair<Int, Int>, slow: Set<Pair<Int, Int>>): Boolean {
+        fun pixels(s: Pair<Int, Int>) = s.first.toLong() * s.second
+        return sensor in slow && pixels(sensor) in 1..MAX_PREVIEW_PIXELS && (normal == null || pixels(normal) * 2 < pixels(sensor))
     }
 }
