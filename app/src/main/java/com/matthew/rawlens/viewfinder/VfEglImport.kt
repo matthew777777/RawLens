@@ -141,6 +141,9 @@ internal object VfEglImport {
     /** [yStrideBytes, uvStrideBytes, 0] from the allocator; null on failure. */
     external fun describeP010(buffer: HardwareBuffer): IntArray?
 
+    /** Byte offsets of the U and V planes from the start of the Y plane (direct buffers of one Image). */
+    external fun planeOffsets(y: java.nio.ByteBuffer, u: java.nio.ByteBuffer, v: java.nio.ByteBuffer): LongArray?
+
     /** Allocator descriptor: width, height, stride, format, layers, usage (not proof of linearity). */
     external fun describeBuffer(buffer: HardwareBuffer): LongArray?
 
