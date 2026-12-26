@@ -516,6 +516,9 @@ internal object DeviceLensProfiles {
                 Lens("D35", "3", null, "4080x3064", listOf(FORCE_MODE to 17), 1024.0, 8712.0),
                 Lens("L85", "5", "RAW10", "4080x3072", listOf(FORCE_MODE to 23)),
                 Lens("D85", "5", null, "4080x3072", listOf(FORCE_MODE to 19), 1024.0, 16383.0),
+                // 2x zoom of the two wide lenses: mode numbers from phone owners, 2026-12-26, colour blocks decided from the live frames.
+                Lens("Z28", "4", null, "4096x3072", listOf(FORCE_MODE to 21), quad = true, quadCheck = true),
+                Lens("Z70", "3", null, "4080x3064", listOf(FORCE_MODE to 10), quad = true, quadCheck = true),
                 Lens("Z170", "5", "RAW10", "4080x3072", listOf(FORCE_MODE to 31), 64.0, 1023.0),
                 Lens("Z340", "5", "RAW10", "4080x3072", listOf(FORCE_MODE to 6), 64.0, 1023.0),
                 Lens("H14", "4", null, "4096x3072", emptyList(), 64.0, 1023.0, x300Photo(8192, 6144)),
@@ -1016,7 +1019,7 @@ internal object DeviceLensProfiles {
             id = "xiaomi_14_ultra",
             name = "Xiaomi 14 Ultra",
             description = "Standard lenses, H = 50 MP photos, 1xD = finer 14-bit RAW, 1xD+ = finest 14-bit RAW in 16:9, " +
-                "2x and 10x = in-sensor zoom. The extra lenses are new and still being tested.",
+                "2x and 10x = in-sensor zoom, f2.8 and f4 = main lens with a smaller aperture. The extra lenses are new and still being tested.",
             models = setOf("24030PN60G", "24031PN0DC"),
             devices = setOf("aurora"),
             lenses = listOf(
@@ -1025,6 +1028,9 @@ internal object DeviceLensProfiles {
                 Lens("3.2x", "4"),
                 Lens("5x", "5"),
                 Lens("SELF", "1"),
+                // Owners set the f-number this way without root (2026-12-26); the main lens closes from f/1.6.
+                Lens("f2.8", "0", entries = ReportedSettings.aperture("2.8")),
+                Lens("f4", "0", entries = ReportedSettings.aperture("4.0")),
                 Lens("1xD", "0", rawSize = "4096x3072", entries = auroraMode(7)),
                 Lens("1xD+", "0", rawSize = "4096x2304", entries = auroraMode(23)),
                 Lens("2x", "0", rawSize = "4096x3072", quad = true, quadCheck = true, entries = auroraMode(6)),
@@ -1046,7 +1052,7 @@ internal object DeviceLensProfiles {
         Profile(
             id = "xiaomi_13_ultra",
             name = "Xiaomi 13 Ultra",
-            description = "Standard lenses and H = 50 MP photos on all four rear cameras. The H lenses are new and still being tested.",
+            description = "Standard lenses, H = 50 MP photos on all four rear cameras, f4 = main lens at f/4. The H lenses and f4 are new and still being tested.",
             models = setOf("2304FPN6DG", "2304FPN6DC"),
             devices = setOf("ishtar"),
             lenses = listOf(
@@ -1055,6 +1061,7 @@ internal object DeviceLensProfiles {
                 Lens("3.2x", "4"),
                 Lens("5x", "5"),
                 Lens("SELF", "1"),
+                Lens("f4", "0", entries = ReportedSettings.aperture("4.0")),
                 Lens("H0.5", "3", rawSize = "4096x3072", photo = auroraPhoto(15, levels = null)),
                 Lens("H1x", "2", rawSize = "4096x3072", photo = auroraPhoto(15, levels = null)),
                 Lens("H3.2", "4", rawSize = "4096x3072", photo = auroraPhoto(12, levels = null)),
