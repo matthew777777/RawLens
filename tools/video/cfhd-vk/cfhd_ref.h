@@ -36,8 +36,14 @@ struct PlaneBands {
 void transformPlane(const uint16_t* src, int width, int height, size_t stride,
                     const int quant[10], PlaneBands& out);
 
-// Entropy coded band body (between BAND_HEADER and BAND_TRAILER, padded to 32 bits).
-void codeBand(const int16_t* coeffs, int count, int chunk, std::vector<uint8_t>& out);
+// Coefficients per coded band row: the SDK keeps rows at a 16-byte pitch and
+// codes the gap after the last column as zeros. Decoders (SDK, ffmpeg) count on
+// it; it is only there when the frame width is not a multiple of 64.
+inline int codedRow(int w) { return (w + 7) & ~7; }
+
+// Entropy coded band body (between BAND_HEADER and BAND_TRAILER, padded to 32
+// bits) of w x h coefficients. Chunks count coded (padded) coefficients.
+void codeBand(const int16_t* coeffs, int w, int h, int chunk, std::vector<uint8_t>& out);
 
 // Band sizes of one channel (0 = Y, 1/2 = chroma): dims[sb] = {w, h}, sb 0 = lowpass.
 void bandDims(const Params& p, int channel, int dims[10][2]);

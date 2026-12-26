@@ -22,13 +22,14 @@ gen "testsrc2=s=1920x1080,format=yuv422p10le" t1080.yuv
 gen "testsrc2=s=272x200,format=yuv422p10le" e272.yuv
 gen "cellauto=s=3840x2160:rule=110,format=yuv422p10le" n4k.yuv
 gen "testsrc2=s=3840x2160,format=p210le" t4k_p210.yuv
+gen "testsrc2=s=4080x3072,format=yuv422p10le" w4080.yuv
 
 adb shell mkdir -p $D
-adb push -q "$W"/*.spv "$W/cfhd_vk_android" "$W"/t1080.yuv "$W"/e272.yuv "$W"/n4k.yuv "$W"/t4k_p210.yuv $D/
+adb push -q "$W"/*.spv "$W/cfhd_vk_android" "$W"/t1080.yuv "$W"/e272.yuv "$W"/n4k.yuv "$W"/t4k_p210.yuv "$W"/w4080.yuv $D/
 adb shell chmod +x $D/cfhd_vk_android
 
 fail=0
-cases=("t1080.yuv 1920 1080" "e272.yuv 272 200" "n4k.yuv 3840 2160")
+cases=("t1080.yuv 1920 1080" "e272.yuv 272 200" "n4k.yuv 3840 2160" "w4080.yuv 4080 3072")
 for c in "${cases[@]}"; do
   read -r f w h <<<"$c"
   for q in 1 4 6; do

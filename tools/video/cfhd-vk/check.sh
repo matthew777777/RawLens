@@ -13,12 +13,15 @@ PY=/usr/bin/python3   # needs numpy
 nice clang++ -O2 -std=c++17 "$HERE/cfhd_ref.cpp" "$HERE/cfhd_cli.cpp" -o "$W/cfhd_cli"
 fail=0
 
-frames=("testsrc2=s=1920x1080" "mandelbrot=s=1280x720" "testsrc=s=512x256" "cellauto=s=3840x2160:rule=110" "testsrc2=s=272x200")
-names=(t1080 m720 s256 n4k e272)
+frames=("testsrc2=s=1920x1080" "mandelbrot=s=1280x720" "testsrc=s=512x256" "cellauto=s=3840x2160:rule=110" "testsrc2=s=272x200"
+        "testsrc2=s=1440x1080" "mandelbrot=s=1904x1080" "mandelbrot=s=2704x1520" "testsrc2=s=4080x3072" "testsrc2=s=48x48")
+names=(t1080 m720 s256 n4k e272 w1440 w1904 w2704 w4080 e48)
+sdkNames=(t1080 m720 s256 n4k e272 w1440 w1904 w2704 w4080)
 for i in "${!frames[@]}"; do
   ffmpeg -v error -y -f lavfi -i "${frames[$i]},format=yuv422p10le" -frames:v 1 -f rawvideo "$W/${names[$i]}.yuv"
 done
-size() { case $1 in t1080) echo "1920 1080";; m720) echo "1280 720";; s256) echo "512 256";; n4k) echo "3840 2160";; e272) echo "272 200";; esac; }
+size() { case $1 in t1080) echo "1920 1080";; m720) echo "1280 720";; s256) echo "512 256";; n4k) echo "3840 2160";; e272) echo "272 200";;
+  w1440) echo "1440 1080";; w1904) echo "1904 1080";; w2704) echo "2704 1520";; w4080) echo "4080 3072";; e48) echo "48 48";; esac; }
 
 chdata() {  # print offset of the first channel marker (tag 4 = 0x1A4A)
   $PY -c "
@@ -32,9 +35,9 @@ while True:
 
 if [[ -n "${CFHD_SDK_BUILD:-}" ]]; then
   nice clang++ -arch x86_64 -O2 -std=c++17 -I"$CFHD_SDK/Common" "$HERE/sdk_tool.cpp" "$CFHD_SDK_BUILD/libCFHDCodec.a" -o "$W/sdk_tool"
-  for n in t1080 m720 s256 n4k; do
+  for n in "${sdkNames[@]}"; do
     read -r w h <<<"$(size $n)"
-    qs="1 2 3 4 5 6"; [[ $n == n4k ]] && qs="1 4 6"
+    qs="1 2 3 4 5 6"; [[ $n == n4k || $n == w* ]] && qs="1 4 6"
     for q in $qs; do
       "$W/sdk_tool" enc "$W/$n.yuv" $w $h $q "$W/sdk.cfhd" >/dev/null
       "$W/cfhd_cli" enc "$W/$n.yuv" $w $h $q 0 "$W/our.cfhd" >/dev/null
@@ -48,7 +51,8 @@ else
 fi
 
 floor=(0 45 50 52 55 58 60)
-for n in t1080 m720 s256 n4k; do
+# w*: widths whose band rows are padded (not a multiple of 64)
+for n in t1080 m720 s256 n4k w1440 w1904 w2704 w4080; do
   read -r w h <<<"$(size $n)"
   for q in 1 4 6; do
     "$W/cfhd_cli" mov "$W/$n.yuv" $w $h $q 0 1 "$W/a.mov" >/dev/null
@@ -84,7 +88,7 @@ if [[ -z "${CFHD_NO_GPU:-}" ]]; then
     done
   done
   # P210 input (the app's staging format): GPU reads it directly, CPU converts to planar
-  for f in "testsrc2=s=1920x1080" "cellauto=s=3840x2160:rule=110"; do
+  for f in "testsrc2=s=1920x1080" "cellauto=s=3840x2160:rule=110" "testsrc2=s=1904x1080"; do
     read -r w h <<<"$(echo "$f" | sed 's/.*s=\([0-9]*\)x\([0-9]*\).*/\1 \2/')"
     ffmpeg -v error -y -f lavfi -i "$f,format=p210le" -frames:v 1 -f rawvideo "$W/p210.yuv"
     for q in 1 6; do

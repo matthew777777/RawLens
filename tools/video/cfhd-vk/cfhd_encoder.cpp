@@ -331,9 +331,9 @@ private:
 
     // Band / chunk tables and buffer sizes. Bands in stream order (c * 9 + sb - 1)
     // back to back in coef, LL1, LL2, LL3 per channel in ll; all int16. Band
-    // rows are padded to an even width, planes to 8 values; LL rows to 8 values.
+    // rows are padded as they are coded (codedRow), LL rows to 8 values (uvec4 loads).
     static uint32_t pad8(uint32_t n) { return (n + 7) & ~7u; }
-    static uint32_t planeValues(int w, int h) { return pad8(uint32_t((w + 1) & ~1) * uint32_t(h)); }  // band: rows even
+    static uint32_t planeValues(int w, int h) { return uint32_t(codedRow(w)) * uint32_t(h); }
     static uint32_t llValues(int w, int h) { return pad8(uint32_t(w)) * uint32_t(h); }  // LL: rows padded to 8 (uvec4 loads)
 
     void planLayout() {
@@ -354,20 +354,19 @@ private:
             }
             for (int sb = 1; sb <= 9; ++sb) {
                 const int b = c * 9 + sb - 1;
-                const uint32_t count = uint32_t(dims_[c][sb][0]) * dims_[c][sb][1];
+                const uint32_t count = planeValues(dims_[c][sb][0], dims_[c][sb][1]);  // coded coefficients
                 const uint32_t nc = (count + kChunk - 1) / kChunk;
                 coefOff_[b] = totalCoefs_;
                 bands_[4 * b] = numChunks_;
                 bands_[4 * b + 1] = nc;
                 bands_[4 * b + 2] = uint32_t(L0.bodyOff[b]);
-                bands_[4 * b + 3] = uint32_t(dims_[c][sb][0]);
                 for (uint32_t k = 0; k < nc; ++k) {
                     const uint32_t start = k * kChunk;
                     chunks_.insert(chunks_.end(), {uint32_t(b) | (k + 1 == nc ? 256u : 0u), totalCoefs_, start,
                                                    std::min<uint32_t>(kChunk, count - start)});
                 }
                 numChunks_ += nc;
-                totalCoefs_ += planeValues(dims_[c][sb][0], dims_[c][sb][1]);
+                totalCoefs_ += count;
                 cap += (uint64_t(count) * 32 + CFHD_BAND_END_SIZE + 31) / 32 * 4;  // code <= 31 bits/coefficient
             }
         }

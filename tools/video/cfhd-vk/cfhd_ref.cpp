@@ -167,13 +167,14 @@ void transformPlane(const uint16_t* src, int width, int height, size_t stride,
     for (size_t i = 0; i < cur.size(); i++) out.band[0][i] = (int16_t)cur[i];
 }
 
-void codeBand(const int16_t* c, int count, int chunk, std::vector<uint8_t>& out) {
+void codeBand(const int16_t* c, int w, int h, int chunk, std::vector<uint8_t>& out) {
     const size_t base = out.size();
     BitWriter bw(out);
     int zeros = 0;
+    const int row = codedRow(w), count = row * h;
     for (int i = 0; i < count; i++) {
         if (chunk > 0 && i % chunk == 0 && zeros) { putRun(bw, zeros); zeros = 0; }
-        const int v = c[i];
+        const int x = i % row, v = x < w ? c[i / row * w + x] : 0;
         if (v == 0) { zeros++; continue; }
         if (zeros) { putRun(bw, zeros); zeros = 0; }
         const uint32_t e = kCfhdValue[std::clamp(v, -1023, 1023) & 2047];
@@ -314,7 +315,7 @@ std::vector<uint8_t> encodeSample(const Params& p, const uint16_t* y, size_t ySt
                        c ? cStride : yStride, quant, pb[c]);
         for (int sb = 1; sb <= 9; sb++) {
             std::vector<uint8_t>& o = body[c * 9 + sb - 1];
-            codeBand(pb[c].band[sb].data(), (int)pb[c].band[sb].size(), p.chunk, o);
+            codeBand(pb[c].band[sb].data(), pb[c].w[sb], pb[c].h[sb], p.chunk, o);
             bodyBytes[c * 9 + sb - 1] = (uint32_t)o.size();
         }
     }

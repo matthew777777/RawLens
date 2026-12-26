@@ -49,14 +49,14 @@ struct Handle {
     std::atomic<bool> importWarned{false}, importEnabled{true};
 };
 
-// Start-up self-test, once per process and input format: a synthetic 512x256
-// frame (gradients, noise, flat blocks, edges) encoded on this GPU must equal
+// Start-up self-test, once per process and input format: a synthetic 528x256
+// frame (not a multiple of 64 wide: padded band rows) (gradients, noise, flat blocks, edges) encoded on this GPU must equal
 // the CPU reference byte for byte, else the take fails loudly instead of
 // recording an undecodable file. ~50 ms (pipeline build + two tiny encodes).
 std::atomic<int> gSelfTest[2] = {{0}, {0}};  // per chroma420: 0 untested, 1 passed, -1 failed
 
 bool selfTest(const cfhd::EncoderConfig& base, bool c420, std::string* why) {
-    constexpr int W = 512, H = 256;
+    constexpr int W = 528, H = 256;
     cfhd::EncoderConfig cfg = base;
     cfg.width = W; cfg.height = H; cfg.passTimes = false;
     std::string err;

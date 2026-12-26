@@ -22,7 +22,8 @@
 // barrier per step. (A raking scan with 4 barriers was slower on Mali-G615:
 // its serial walk is latency bound.) Bit offsets are uint (< 512 MiB).
 // The host writes every tag word around the lowpass data and band bodies.
-// Coefficients are int16, two per uint, band rows padded to an even width;
+// Coefficients are int16, two per uint, band rows padded to 8 values. The
+// padding is part of the coded band (cfhd_ref.h codedRow), so it is contiguous;
 // a chunk is staged in shared memory with coalesced uvec4 loads (band
 // offsets are multiples of 8 coefficients).
 #extension GL_EXT_control_flow_attributes : require
@@ -58,10 +59,10 @@ layout(std430, binding = 2) readonly buffer LL { uint ll[]; };
 // then CHUNK + 1 entries: total bits of a zero run of length n (n <= CHUNK).
 layout(std430, binding = 3) readonly buffer Tables { uint tables[]; };
 // Per chunk: band | 256 if last chunk of its band, band offset in coef (int16
-// index, multiple of 8), first coefficient (raster index in the band), count.
+// index, multiple of 8), first coefficient (index in the coded band), count.
 layout(std430, binding = 4) readonly buffer Chunks { uvec4 chunks[]; };
 // Per band (stream order): first chunk, chunk count, body offset with empty
-// bodies (bytes), band width (rows are stored padded to an even width). Entry NBANDS: lowpass offsets with empty bodies, total.
+// bodies (bytes), unused. Entry NBANDS: lowpass offsets with empty bodies, total.
 layout(std430, binding = 5) readonly buffer Bands { uvec4 bands[]; };
 // Per chunk: bits (without band end) | trailing zero run << 17 (both < 2^17 / 2^13)
 // | 1 << 31 when MODE_COUNT left the coded chunk in place of its coefficients.
@@ -128,24 +129,8 @@ uint mine[PER / 2u];           // this thread's PER coefficients
 
 void stage(uvec4 ch) {
     const uint base = ch.y, start = ch.z, cnt = ch.w;
-    const uint w = bands[ch.x & 0xFFu].w;
-    if ((w & 1u) == 0u) {  // stride == width: the chunk is contiguous (and its count even)
-        const uint b4 = (base + start) >> 3, n4 = (cnt + 7u) >> 3;
-        for (uint p = t; p < n4; p += WG) sC4[p] = coef4[b4 + p];
-    } else {               // odd width: skip the pad column of each row
-        const uint stride = w + 1u;
-        for (uint p = t; p < (cnt + 1u) / 2u; p += WG) {
-            uint pair = 0u;
-            for (uint j = 0u; j < 2u; ++j) {
-                uint i = 2u * p + j;
-                if (i >= cnt) break;
-                uint gi = start + i, row = gi / w;
-                uint k = base + row * stride + (gi - row * w);
-                pair |= ((coef4[k >> 3][(k >> 1) & 3u] >> ((k & 1u) * 16u)) & 0xFFFFu) << (16u * j);
-            }
-            sC4[p >> 2][p & 3u] = pair;
-        }
-    }
+    const uint b4 = (base + start) >> 3, n4 = (cnt + 7u) >> 3;
+    for (uint p = t; p < n4; p += WG) sC4[p] = coef4[b4 + p];
     barrier();
     [[unroll]] for (uint q = 0u; q < PER / 8u; ++q) {
         uvec4 a = sC4[t * (PER / 8u) + q];
@@ -256,12 +241,12 @@ void main() {
     uint bits = runBits(lead) + g.inner + runBits(tail);
     uint incl = scanAdd(bits);  // sh, not shi: no barrier needed after the reads above
     // Chunk total (workgroup-uniform). The coded chunk replaces its own
-    // coefficients when it fits in their 16 bits each (contiguous chunks only:
-    // even band width); the write pass then only shifts it into place.
+    // coefficients when it fits in their 16 bits each; the write pass then only
+    // shifts it into place.
     const bool bandEnd = (ch.x & 256u) != 0u;
     const uint total = sh[SCAN_OUT][WG - 1u];
     const uint slotBits = total + (bandEnd ? BAND_END_SIZE : 0u);
-    const bool inPlace = (bands[ch.x & 0xFFu].w & 1u) == 0u && slotBits <= ch.w * 16u;
+    const bool inPlace = slotBits <= ch.w * 16u;
     if (t == WG - 1u) chunkBits[k] = incl | tail << 17 | (inPlace ? 0x80000000u : 0u);
     if (!inPlace) {
         threadInfo[k * WG + t] = (incl - bits) | lead << 17;

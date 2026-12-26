@@ -25,6 +25,13 @@ copyright + licence header on ported files and add it to the licence index.
   and its decoder is not deterministic there (first rows differ run to run):
   ffmpeg is the decode reference.
 - Sizes: width multiple of 16, height multiple of 8 for now (padding later).
+- Band rows are coded at the SDK's 16-byte pitch: ceil(w / 8) * 8 coefficients,
+  the gap after the last column as zeros (`codedRow`). Only there when the frame
+  width is not a multiple of 64. Missing until 2026-12-26: takes at such widths
+  (4080, 2704, 1904, 1440 ...) decoded sheared in the SDK and ffmpeg. The parity
+  sizes were all multiples of 64, and 272x200 was only compared GPU with CPU.
+- SDK parity checked for every multiple of 16 from 144 to 1024, and 1440 to 4080. At 64 and 128 the SDK's own
+  streams differ and decode worse than ours (32 / 40 dB against 51 / 52 dB).
 
 ## M1 state (2026-12-19, Mac / MoltenVK, Apple M1)
 
@@ -59,8 +66,8 @@ M1 GPU ms (Mac, noisy shared machine): 512x256 ~0.9, 1080p 3.4-7.6,
 
 check.sh ALL OK after every step (also P210 input 1080p/4K and the grow path).
 - Coefficients and LL planes are int16 pairs (no 16-bit storage extension,
-  like APV), rows padded to an even width, planes padded to 8 values; the
-  odd-width path (pad column) is exercised by e272.
+  like APV), rows padded to 8 values (since 2026-12-26 the padding is coded,
+  see M0; before that rows were padded to an even width).
 - Output buffer starts at 3 bytes/pixel + headers (4K noise q6 = 2.43 B/px,
   the worst content seen); a larger sample grows it to the 31-bit bound and
   the frame is encoded again (`EncoderConfig::initialCapBytes`, `CFHD_CAP`
