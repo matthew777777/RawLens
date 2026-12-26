@@ -4602,6 +4602,9 @@ class EncodedVideoRecorder internal constructor(
                 // 10-bit HEVC that dies before any output (ASUS AI2202
                 // c2.qti.hevc: P010 refused at start, ImageWriter P010 crashes
                 // on the first frame): remember it so later takes go 8-bit.
+                // A take that ends before the first picture (the camera refused its session, say)
+                // cancels this wait too. That says nothing about the encoder.
+                if (!EncoderMemory.encoderAtFault(e, draining.get(), graded.get())) break
                 if (zeroCopyTake && outBufs.get() == 0) {
                     EncoderMemory.markFailed(appContext, ZeroCopyPlan.key(activeCodecName, nv12Take))
                     failRecording(IllegalStateException("The video encoder stopped; the next take uses the safer way"))

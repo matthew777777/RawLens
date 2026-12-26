@@ -81,4 +81,13 @@ class EncoderZeroCopyCheckTest {
         assertEquals("a/x_cube.spv", VfVideoGrade.recordAsset("a/x.spv", true))
         assertEquals("a/x_cube_nv12.spv", VfVideoGrade.recordAsset("a/x.spv", true, eightBit = true))
     }
+
+    /** The camera refused its session on the first take, and every later one was copied by the processor. */
+    @Test fun aTakeWithoutPicturesDoesNotBlameTheEncoder() {
+        val cancelled = IllegalStateException("Pending dequeue output buffer request cancelled")
+        assertEquals(false, EncoderMemory.encoderAtFault(cancelled, draining = false, frames = 0))
+        assertEquals(false, EncoderMemory.encoderAtFault(cancelled, draining = true, frames = 0))
+        assertEquals(false, EncoderMemory.encoderAtFault(cancelled, draining = false, frames = 9))
+        assertEquals(true, EncoderMemory.encoderAtFault(cancelled, draining = true, frames = 9))
+    }
 }

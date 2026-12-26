@@ -108,9 +108,17 @@ internal object EncoderMemory {
     fun worked(ctx: Context, key: String) = get(ctx, key) == OK
     fun markFailed(ctx: Context, key: String) = put(ctx, key, FAILED)
 
+    /**
+     * Whether [e], thrown while waiting for the first encoded picture, is the encoder's doing. Not when
+     * the take is being taken down ([draining] off), nor before any of its [frames] was developed:
+     * a camera that refused its session once cost the direct hand-over for good.
+     */
+    fun encoderAtFault(e: Exception, draining: Boolean, frames: Int) =
+        draining && (frames > 0 || e is MediaCodec.CodecException)
+
     /** The user wants the direct way tried again. */
     fun forgetDirectFailures(ctx: Context) = prefs(ctx).edit().apply {
-        prefs(ctx).all.filter { it.key.startsWith("trial_zero_copy_") && it.value.toString().startsWith("$FAILED|") }
+        prefs(ctx).all.filter { it.key.startsWith("trial_${ZeroCopyPlan.KEY}") && it.value.toString().startsWith("$FAILED|") }
             .keys.forEach { remove(it) }
     }.apply()
 
