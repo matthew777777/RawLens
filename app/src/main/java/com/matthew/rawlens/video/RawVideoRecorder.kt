@@ -901,7 +901,7 @@ internal class RawVideoRecorder(
             tapFocus.reset()
             val startDevice = device!!
             fun recordRequest() = startDevice.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
-                addTarget(r.surface)
+                addTarget(sensorRun?.cameraSurface(r) ?: r.surface)
                 sensorPreview?.surface?.let { addTarget(it) }
                 applyVideoManualToRequest(this, charsAtStart)
             }
@@ -1181,7 +1181,7 @@ internal class RawVideoRecorder(
         val dev = device ?: return
         val sess = session ?: return
         val surf = try {
-            reader?.surface
+            reader?.let { sensorRun?.cameraSurface(it) ?: it.surface }
         } catch (_: Exception) {
             null
         } ?: return
@@ -1894,7 +1894,7 @@ internal class RawVideoRecorder(
         val config = if (Build.VERSION.SDK_INT >= 28) {
             SessionConfiguration(
                 SessionConfiguration.SESSION_REGULAR,
-                listOf(videoRoute.bind(OutputConfiguration(reader!!.surface))) + listOfNotNull(sensorPreview?.surface?.let { videoRoute.bind(OutputConfiguration(it)) }),
+                listOf(videoRoute.bind(OutputConfiguration(sensorRun?.cameraSurface(reader!!) ?: reader!!.surface))) + listOfNotNull(sensorPreview?.surface?.let { videoRoute.bind(OutputConfiguration(it)) }),
                 // Use the camera handler executor for session callbacks.
                 java.util.concurrent.Executor { handler.post(it) },
                 object : CameraCaptureSession.StateCallback() {

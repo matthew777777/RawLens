@@ -14,6 +14,7 @@ import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.Log
 import android.util.Range
+import android.view.Surface
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Collections
@@ -35,7 +36,10 @@ internal data class SensorVideoMode(
     val sensorWidth: Int = width, val sensorHeight: Int = height,
     /** The session and every request ask for [mode] at once, with the RAW stream alone: how the Galaxy S24 Ultra was measured. */
     val direct: Boolean = false,
+    /** The camera is asked for twice the size each way, alone; the picture sits packed in the first quarter of that buffer ([PackedFrames]). */
+    val packed: Boolean = false,
 ) {
+    init { require(!packed || rows == height && !direct) { "A packed picture has all its rows and is not direct" } }
     init { require(rows in 4..height && rows % 4 == 0 && (sensorHeight - rows) % 4 == 0 && (sensorWidth - width) % 4 == 0) { "Bad rows $rows of $height" } }
 
     /** Columns and rows of the full sensor area before the first pixel of the picture. */
@@ -111,10 +115,15 @@ internal class SensorVideoRun(val mode: SensorVideoMode, private val c: CameraCh
                               private val refresh: () -> Unit, private val failed: (Exception) -> Unit) : AutoCloseable {
     private val drain = HandlerThread("SensorVideoDrain").apply { start() }
     /** Own thread: a video buffer handed back late costs the camera a frame. */
-    val companion: ImageReader? = if (mode.direct) null else ImageReader.newInstance(mode.companionWidth, mode.companionHeight, ImageFormat.PRIVATE, 5,
+    val companion: ImageReader? = if (mode.direct || mode.packed) null else ImageReader.newInstance(mode.companionWidth, mode.companionHeight, ImageFormat.PRIVATE, 5,
         HardwareBuffer.USAGE_VIDEO_ENCODE).apply {
         setOnImageAvailableListener({ r -> while (true) (runCatching { r.acquireNextImage() }.getOrNull() ?: break).close() }, Handler(drain.looper))
     }
+    private var packed: PackedFrames? = null
+    /** What the camera fills in place of [reader]'s surface: that one, or the big buffer whose picture is copied into it. */
+    fun cameraSurface(reader: ImageReader): Surface = if (!mode.packed) reader.surface else
+        (packed ?: PackedFrames(mode.width, mode.height, reader.surface).also { packed = it }).surface
+
     private val framePeriod = 1_000_000_000L / mode.fps
     private val keys = VendorKeyProfile(listOf(VendorKeyEntry(VendorSensorModePolicy.CURRENT_MODE, VendorKeyType.INT, VendorKeyScope.REQUEST, "${mode.mode}")))
     @Volatile private var asked = mode.direct
@@ -237,6 +246,7 @@ internal class SensorVideoRun(val mode: SensorVideoMode, private val c: CameraCh
         ended = true
         runCatching { companion?.setOnImageAvailableListener(null, null) }
         runCatching { companion?.close() }
+        packed?.close()
         drain.quitSafely()
     }
 

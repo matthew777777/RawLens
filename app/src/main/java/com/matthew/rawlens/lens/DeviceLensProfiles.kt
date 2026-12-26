@@ -311,6 +311,12 @@ internal object DeviceLensProfiles {
      */
     private val MOTO_DCG_VIDEO = SensorVideoMode(4000, 3000, rows = 2252, fps = 60, mode = 8, partners = setOf(7), black = 64, white = 15408)
 
+    /**
+     * 14-bit DCG video of the whole sensor, 4:3 at 30 fps: mode 4 of [motoDcgPhoto] as a running stream. RawLens Probe 1.99 recorded 20 s,
+     * 600 of 600 frames (2026-12-26).
+     */
+    private val MOTO_DCG_FULL_VIDEO = SensorVideoMode(4000, 3000, rows = 3000, fps = 30, mode = 4, partners = setOf(3), black = 64, white = 15408, packed = true)
+
     /** 36 MP, 16:9 (sensor mode 9): Qualcomm picks the mode from the session type, only with a video stream beside it. */
     private fun motoWidePhoto() = Photo(8000, 4500, separateSession = true, buffers = 2, vivoStill = false, binnedGuard = true,
         holdFocus = true, vendorUsage = true, sessionMode = 0xa0000, settleMs = 1200L, onLogicalRequest = true, burstInSession = true,
@@ -1206,7 +1212,7 @@ internal object DeviceLensProfiles {
             id = "motorola_signature",
             name = "Motorola Signature",
             description = "13 / 23 / 70 mm and front, D1x = 14-bit DCG photos with cleaner shadows, H1x = 36 MP photos in 16:9, " +
-                "V1x = 14-bit DCG video in 16:9 at 60 fps, " +
+                "V1x = 14-bit DCG video in 16:9 at 60 fps, VF1x = the same of the full sensor, 4:3 at 30 fps, " +
                 "2x and 6x = in-sensor zoom, 48MP and H3x = full-size photos of the main and tele lens. No root needed. " +
                 "The extra lenses are new and still being tested.",
             models = setOf("motorola signature"),
@@ -1218,6 +1224,7 @@ internal object DeviceLensProfiles {
                 Lens("D1x", "2", rawSize = "4000x3000", photo = motoDcgPhoto()),
                 Lens("H1x", "2", rawSize = "4000x3000", photo = motoWidePhoto()),
                 Lens("V1x", "2", rawSize = "4000x3000", video = MOTO_DCG_VIDEO),
+                Lens("VF1x", "2", rawSize = "4000x3000", video = MOTO_DCG_FULL_VIDEO),
                 Lens("48MP", "2", rawSize = "4000x3000", photo = motoFullPhoto(8000, 6000)),
                 Lens("H3x", "5", rawSize = "4096x3072", photo = motoFullPhoto(8192, 6144)),
                 Lens("2x", "2", rawSize = "4000x3000", quad = true, quadCheck = true, entries = motoMode(2)),
