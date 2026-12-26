@@ -291,6 +291,14 @@ internal object SessionStreamSelection {
             maxOf(MIN_ACQUIRED_RAW_IMAGES,
                 RawCameraController.MAX_IN_FLIGHT_JPEG_SAVES + RAW_PREVIEW_RESERVED_SLOTS)
 
+    /** Does a phone that survives [readerCap] RAW buffers have room for the smallest ZSL ring? */
+    internal fun ringPossible(readerCap: Int): Boolean = clampZslCapacityForReader(Int.MAX_VALUE, readerCap) > 0
+
+    /** Most frames of one burst with [readerCap] buffers: the ring's size in ZSL, otherwise all but the viewfinder's own. */
+    internal fun frameLimit(readerCap: Int, zsl: Boolean): Int =
+        if (zsl) clampZslCapacityForReader(Int.MAX_VALUE, readerCap)
+        else (readerCap - RAW_PREVIEW_RESERVED_SLOTS).coerceAtLeast(1)
+
     /** Expand only at an idle boundary; never tear down save-owned Images. */
     internal fun needsZslReaderUpgrade(zslRequested: Boolean, ringBudget: Boolean,
                                       captureActive: Boolean, pendingSaves: Int): Boolean =

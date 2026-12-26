@@ -44,4 +44,19 @@ class CaptureQueueCapacityTest {
         assertFalse(CaptureQueueCapacity.accepts(0, 1, 6, 0, 10))
         assertFalse(CaptureQueueCapacity.accepts(0, 0, 6, 20, 10))
     }
+
+    /** Xiaomi 17 Ultra, 3.0.0: 16 buffers and a merge of 16 frames switched the shutter off for good. */
+    @Test fun aPhoneWithABufferLimitKeepsItsShutter() {
+        val reserve = SessionStreamSelection.RAW_PREVIEW_RESERVED_SLOTS
+        assertFalse(CaptureQueueCapacity.acceptsMerge(0, 0, 16, 16, reserve))
+        for (cap in listOf(16, 22)) for (zsl in listOf(false, true)) {
+            val usable = zsl && SessionStreamSelection.ringPossible(cap)
+            val frames = minOf(16, SessionStreamSelection.frameLimit(cap, usable))
+            assertTrue("$cap $zsl $frames", frames >= 6 && CaptureQueueCapacity.acceptsMerge(0, 0, frames, cap, reserve))
+            if (usable) assertTrue(CaptureQueueCapacity.ringFits(0, frames, cap, reserve))
+        }
+        assertFalse(SessionStreamSelection.ringPossible(16))
+        assertTrue(SessionStreamSelection.ringPossible(Int.MAX_VALUE))
+        for (zsl in listOf(false, true)) assertTrue(SessionStreamSelection.frameLimit(Int.MAX_VALUE, zsl) > 1000)
+    }
 }

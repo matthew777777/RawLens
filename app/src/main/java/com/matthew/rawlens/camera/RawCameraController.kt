@@ -3220,6 +3220,8 @@ class RawCameraController(
 
     private fun tryFewerBuffers(reason: String): Boolean {
         if (session == null || vendorRawReaderActive || vivoUltraStream() != null || photoStream != null) return false
+        // A lens with settings of its own may fail because of them; the limit would count for every lens.
+        if (vendorKeys(selectedCameraId).entries.isNotEmpty()) return false
         val fewer = SessionRecoveryPolicy.smallerReader(rawReaderMaxImages, rawStreamImages) ?: return false
         Log.w(LOG_TAG, "$reason after $rawStreamImages images with $rawReaderMaxImages RAW buffers; trying $fewer")
         readerCap = fewer
@@ -4866,13 +4868,13 @@ class RawCameraController(
         // the shutter, spin the 3s recovery wait with no capacity, then degrade
         // to a single that further delays the rearm. With the full reservation,
         // a busy queue fails fast with QUEUE FULL and the shutter stays free.
-        if (rawZslRequested && !xiaomiFullResRawActive && !needsFreshStillForHold) {
+        if (zslUsable() && !xiaomiFullResRawActive && !needsFreshStillForHold) {
             val need = zslSelectedFrameCount(outputFormat)
             // HDR+ merges to one artifact: reserve one slot, not the burst.
             // Future SR hook: include SR in the merge-to-one slot accounting.
             val needSlots = ZslPolicy.availabilitySlotCountFor(
                 hdrPlusSettings,
-                rawZslFrameCount, outputFormat, mfsrSettings
+                fittingFrameCount(), outputFormat, mfsrSettings
             )
             if (!beginCapture(outputFormat, requiredSaveSlots = needSlots, orientationSnapshot = orientationSnapshot)) return
             // Future SR hook: SR branch here (full consistent ring, no top-up
@@ -4985,6 +4987,9 @@ class RawCameraController(
         val inSession: Boolean get() = photo.burstInSession && residentFrames == 0
     }
     private var fullSizeBurst: FullSizeBurst? = null
+    /** Full-size stills are copied one by one, so the viewfinder's buffer limit does not count here. */
+    private fun fullSizeFrameChoice(outputFormat: CaptureFormat): Int = ZslPolicy.zslSelectedFrameCountFor(
+        hdrPlusSettings, rawZslFrameCount, outputFormat, mfsrSettings).coerceIn(2, FULL_SIZE_BURST_MAX)
     /** Full-size bursts merging or waiting for it; they hold no camera buffers. */
     private val fullSizeMerges = AtomicInteger(0)
     /** Camera thread: process memory before the first of the running bursts, and the largest merge among them. */
@@ -5010,7 +5015,7 @@ class RawCameraController(
             val free = FullSizeBurstQueue.freeBeside(runHeadroom, fullSizeMergeBytes, footprint)
             FullSizeBurstQueue.Plan(0, 0).takeIf { free >= FullSizeBurstQueue.copyBytes(px) }
         } else FullSizeBurstQueue.plan(merging, headroom, runHeadroom, fullSizeMergeBytes, footprint, px,
-            photo.block == 2, zslSelectedFrameCount(outputFormat).coerceIn(2, FULL_SIZE_BURST_MAX))
+            photo.block == 2, fullSizeFrameChoice(outputFormat))
             ?.takeIf { context.cacheDir.usableSpace >=
                 FullSizeBurstQueue.copyBytes(px) * it.frames + FullSizeBurstQueue.MIN_FREE_STORAGE }
         Log.i(LOG_TAG, "Full-size queue: merging=$merging headroom=${headroom shr 20}MB run=${runHeadroom shr 20}MB " +
@@ -5038,7 +5043,7 @@ class RawCameraController(
                 "hdrPlus=${hdrPlusSettings.enabled} block=${photo.block} -> single still")
             return 0
         }
-        val wanted = zslSelectedFrameCount(outputFormat).coerceIn(2, FULL_SIZE_BURST_MAX)
+        val wanted = fullSizeFrameChoice(outputFormat)
         val headroom = MergeMemoryBudget.systemHeadroomBytes(context) ?: return wanted
         val fits = FullSizeBurstQueue.frames(headroom, fullSizePixels(photo), photo.block == 2)
         if (fits < 2) Log.w(LOG_TAG, "Full-size LK-R burst: memory for $fits frames; single still")
@@ -5413,8 +5418,15 @@ class RawCameraController(
     private fun zslSelectedFrameCount(outputFormat: CaptureFormat): Int =
         ZslPolicy.zslSelectedFrameCountFor(
             hdrPlusSettings,
-            rawZslFrameCount, outputFormat, mfsrSettings
+            fittingFrameCount(), outputFormat, mfsrSettings
         )
+
+    /** The chosen number of frames, or what a phone with a buffer limit ([readerCap]) can hold: more would keep the shutter off for good. */
+    private fun fittingFrameCount(): Int =
+        minOf(rawZslFrameCount, SessionStreamSelection.frameLimit(readerCap, zslUsable()))
+
+    /** ZSL is chosen and the phone's buffer limit leaves room for its ring; without one the frames are taken after the press. */
+    private fun zslUsable(): Boolean = rawZslRequested && SessionStreamSelection.ringPossible(readerCap)
 
     private fun beginCapture(
         outputFormat: CaptureFormat,
@@ -11836,11 +11848,11 @@ class RawCameraController(
         // default would leave the shutter enabled through the whole save drain
         // and invite futile presses (QUEUE FULL). Gate on the full burst —
         // except merges, which save one artifact (one slot, like admission).
-        val hasCapacity = if (rawZslRequested && !xiaomiFullResRawActive && !needsFreshStillForHold) {
+        val hasCapacity = if (zslUsable() && !xiaomiFullResRawActive && !needsFreshStillForHold) {
             hasProcessingCapacity(
                 ZslPolicy.availabilitySlotCountFor(
                     hdrPlusSettings,
-                    rawZslFrameCount, captureFormat, mfsrSettings
+                    fittingFrameCount(), captureFormat, mfsrSettings
                 ),
                 captureFormat
             )
@@ -14230,7 +14242,8 @@ class RawCameraController(
          * another device via settings backup.
          */
         private const val VF_GPU_READER_PREFS = "vf_gpu_reader"
-        private const val READER_CAP_KEY = "raw_reader_max_images"
+        /** Learned again by every version: one unlucky camera error left a Xiaomi 17 Ultra with 16 buffers for good (2026-12-26). */
+        private const val READER_CAP_KEY = "raw_reader_max_images_${BuildConfig.VERSION_CODE}"
         private const val STILL_BURST_PREFS = "still_burst"
         private const val STILL_BURST_PIPELINED_REFUSED_KEY = "pipelined_refused"
         private const val VF_GPU_READER_STARVED_KEY = "starved"
