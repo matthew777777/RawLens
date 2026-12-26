@@ -69,13 +69,4 @@ internal object VideoHudModel {
         180 -> Insets(0, floating, 0, 0)
         else -> Insets(0, 0, floating, 0)
     }
-
-    /**
-     * The scope ([scopeLength] long) sits at the phone's bottom edge. Returns the room the
-     * bottom bar leaves free for it as (left, right).
-     */
-    fun scopeReserve(degrees: Int, scopeLength: Int): Pair<Int, Int> = when (degrees) {
-        90 -> scopeLength to 0
-        else -> 0 to scopeLength
-    }
 }

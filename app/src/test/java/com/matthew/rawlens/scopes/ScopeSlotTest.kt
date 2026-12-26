@@ -10,7 +10,7 @@ import org.junit.Test
  * Rotation regression: the scope reposition used to be skipped entirely when
  * the orientation event landed before layout (width/height still 0), so a
  * quarter turn parked the histogram behind the capture panel until the next
- * rotation. Seating now always runs, falling back to the fixed layout slot.
+ * rotation. The size now comes from the picture, so it never waits for a measured scope.
  */
 class ScopeSlotTest {
     @Test fun `portrait needs no rotation inset`() {
@@ -36,20 +36,6 @@ class ScopeSlotTest {
         assertEquals(278, second)
     }
 
-    @Test fun `measured size wins over layout size`() {
-        assertEquals(124, ScopeSlot.sizePx(measuredPx = 124, layoutPx = 124))
-        assertEquals(200, ScopeSlot.sizePx(measuredPx = 200, layoutPx = 124))
-    }
-
-    @Test fun `unmeasured view falls back to layout slot`() {
-        assertEquals(124, ScopeSlot.sizePx(measuredPx = 0, layoutPx = 124))
-    }
-
-    @Test fun `match-parent layout size never leaks through`() {
-        assertEquals(0, ScopeSlot.sizePx(measuredPx = 0, layoutPx = -1))
-        assertEquals(0, ScopeSlot.sizePx(measuredPx = 0, layoutPx = 0))
-    }
-
     @Test fun `seat always clears the panel`() {
         // Regression: the old fixed 150dp video override sat inside the
         // 232dp-minimum panel, hiding the scope behind it (portrait) or
@@ -73,14 +59,23 @@ class ScopeSlotTest {
         assertTrue("$visualBottom <= $sliderTop", visualBottom <= sliderTop)
     }
 
-    @Test
-    fun videoScopeStaysInsideTheRecordedPicture() {
-        // Sideways: 370 x 184 drawn turned, 93 px in from its own left edge; the 16:9 picture starts at 148.
-        val side = ScopeSlot.sideMarginPx(true, 370, 184, 148, 12, 0)
-        assertEquals(160, side + (370 - 184) / 2)
-        // Upright there is no turn to make up for, and without bars the photo margin stays.
-        assertEquals(160, ScopeSlot.sideMarginPx(false, 370, 184, 148, 12, 0))
-        assertEquals(12, ScopeSlot.sideMarginPx(true, 370, 184, 0, 12, 0))
-        assertEquals(92, ScopeSlot.sideMarginPx(false, 370, 184, 80, 12, 80))
+    @Test fun `the scope fills its cell and keeps its shape`() {
+        // 3:4 picture 1189 x 1585 at density 3: a cell is 396 x 528, less the gaps.
+        assertEquals(372 to 186, ScopeSlot.size(372, 498))
+        assertEquals(498 to 249, ScopeSlot.size(498, 372))
+        // Open gate sideways: the HUD's bottom bar takes 144 px of the cell.
+        assertEquals(456 to 228, ScopeSlot.size(498, 228))
+        // 16:9 upright and sideways, 2.39 upright and sideways.
+        assertEquals(272 to 136, ScopeSlot.size(273, 498))
+        assertEquals(498 to 249, ScopeSlot.size(498, 273))
+        assertEquals(196 to 98, ScopeSlot.size(197, 498))
+        assertEquals(394 to 197, ScopeSlot.size(498, 197))
+        assertEquals(0 to 0, ScopeSlot.size(-5, 100))
+    }
+
+    @Test fun `the drawn edge sits at the picture edge at every angle`() {
+        assertEquals(160, ScopeSlot.sideMarginPx(false, 498, 249, 160))
+        assertEquals(160, ScopeSlot.sideMarginPx(true, 498, 249, 160) + (498 - 249) / 2)
+        assertEquals(12, ScopeSlot.sideMarginPx(true, 498, 249, 12) + (498 - 249) / 2)
     }
 }

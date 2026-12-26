@@ -409,8 +409,8 @@
 
     <com.matthew.rawlens.HistogramView
         android:id="@+id/histogramView"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
         android:layout_gravity="start|bottom"
         android:layout_marginStart="4dp"
         android:layout_marginBottom="238dp"
@@ -420,8 +420,8 @@
 
     <com.matthew.rawlens.WaveformView
         android:id="@+id/waveformView"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
         android:layout_gravity="start|bottom"
         android:layout_marginStart="4dp"
         android:layout_marginBottom="238dp"

@@ -7429,6 +7429,9 @@ class RawCameraController(
         scopes.setAgxApplied(applied)
     }
 
+    /** The part of the picture the scopes measure: what a video take keeps, or null for all of it. */
+    fun setScopeFrame(frame: RecordedFrame?) = scopes.setFrame(frame)
+
     /** Histogram vs waveform parade. Both sample the same RAW stream; no session rebuild. */
     fun setScopeMode(mode: ScopeMode) {
         if (!isOnCameraThread()) {
@@ -7437,9 +7440,6 @@ class RawCameraController(
         }
         scopes.setMode(mode)
     }
-
-    /** The part of the picture the scopes measure: what a video take keeps, or null for all of it. */
-    fun setScopeFrame(frame: RecordedFrame?) = scopes.setFrame(frame)
 
     /** Focus-peaking master switch. Peaking samples the running RAW VF stream, so no session rebuild. */
     fun setFocusPeakingEnabled(enabled: Boolean) {

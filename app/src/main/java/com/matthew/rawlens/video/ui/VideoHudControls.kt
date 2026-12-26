@@ -374,9 +374,7 @@ internal fun MainActivity.placeVideoHud() {
     val angles = findViewById<LinearLayout>(R.id.shutterAngleRow)
     for (i in 0 until angles.childCount) (angles.getChildAt(i) as? RotatingContent)?.contentRotation = controlRotationDegrees
     val floating = if (manualPanel.visibility == View.VISIBLE) manualPanel.height + dp(12) else 0
-    val scope = activeScopeView()
-    val reserve = if (scope.visibility == View.VISIBLE) maxOf(scope.width, scope.height) + dp(8) else 0
-    hud.setInsets(VideoHudModel.insets(degrees, floating), VideoHudModel.scopeReserve(degrees, reserve))
+    hud.setInsets(VideoHudModel.insets(degrees, floating))
 }
 
 internal fun MainActivity.closeVideoStrip() = videoHud.closeStrip()

@@ -78,7 +78,7 @@ class CameraGuideOverlay @JvmOverloads constructor(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (videoActive) onRecordedFrameChanged?.invoke()
+        onRecordedFrameChanged?.invoke()
     }
 
     /** What the take keeps, or null outside video. */
@@ -227,8 +227,11 @@ class CameraGuideOverlay @JvmOverloads constructor(
             .also { it[1] += contentTop; it[3] += contentTop }
     }
 
+    /** The picture the grid divides, ahead of any crop mode lines: left, top, right, bottom. */
+    fun gridFrame(): FloatArray = recordedFrame() ?: photoFrame(1f)
+
     /** [recordedFrame] cut to what the view shows. */
-    fun visibleRecordedFrame(): FloatArray? = recordedFrame()?.let {
+    private fun visibleRecordedFrame(): FloatArray? = recordedFrame()?.let {
         val right = (width - contentEnd).coerceAtLeast(0f)
         val bottom = (height - contentBottom).coerceAtLeast(contentTop)
         floatArrayOf(it[0].coerceIn(0f, right), it[1].coerceIn(contentTop, bottom),

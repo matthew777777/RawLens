@@ -65,15 +65,6 @@ class HistogramView @JvmOverloads constructor(
         invalidate()
     }
 
-    // Sized to the bottom-left thirds cell (wrap_content in the layout hands
-    // the root width down as AT_MOST), so the scope never covers a grid line.
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val parentWidth = MeasureSpec.getSize(widthMeasureSpec)
-        val marginStart = (layoutParams as? android.view.ViewGroup.MarginLayoutParams)?.marginStart ?: 0
-        val w = ScopeStyle.slotWidthPx(parentWidth, marginStart, resources.displayMetrics.density)
-        setMeasuredDimension(w, (w * ScopeStyle.ASPECT).toInt())
-    }
-
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (width <= 0 || height <= 0) return

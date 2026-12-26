@@ -554,10 +554,9 @@ internal class VideoHudView @JvmOverloads constructor(context: Context, attrs: A
         bottomRow.visibility = if (upright) GONE else shown
     }
 
-    /** Keeps the bars off an open ruler and the bottom bar off the scope. */
-    fun setInsets(floating: VideoHudModel.Insets, scope: Pair<Int, Int>) {
+    /** Keeps the bars off an open ruler. */
+    fun setInsets(floating: VideoHudModel.Insets) {
         setPadding(floating.left, floating.top, floating.right, floating.bottom)
-        bottomRow.setPadding(scope.first, 0, scope.second, 0)
     }
 
     fun toggleStrip(slot: HudSlot) {
