@@ -415,7 +415,15 @@ class EncodedVideoRecorder internal constructor(
     }
     /** True when this take feeds the encoder through a P010 ImageWriter (Surface-only encoders). */
     internal var preferRcdGpuWriter = false // Compatibility test lever; GPU writer is retired.
-    private var gpuWriterMode = false
+    @Volatile private var gpuWriterMode = false
+    /** This take started with the GPU writing the encoder's own pictures (it may have fallen back since). */
+    @Volatile private var zeroCopyTake = false
+    private var encoderLayout: EncoderLayout? = null
+    /** Tests: true / false forces zero copy on or off; null = the phone's default. */
+    internal var zeroCopyOverride: Boolean? = null
+    /** Tests of the fallback: 0 = refused at the start, n = breaks after n frames, -1 = off. */
+    internal var zeroCopyFailAfter = -1
+    private val zeroCopyFrames = AtomicInteger(0)
     private var writerMode = false
     private var imageWriter: ImageWriter? = null
     private var writerSurface: Surface? = null
@@ -892,8 +900,8 @@ class EncodedVideoRecorder internal constructor(
         if (!stabEnabled || !stabLiveRequested) { ring?.close(); return }
         val raw = rawSize
         val crop = cropRect
-        // Both exceptions are validation paths whose frames never pass our staging.
-        if (raw != null && crop != null && photoRcdRenderer == null && !gpuWriterMode) {
+        // Photo RCD is a validation path whose frames never pass our staging.
+        if (raw != null && crop != null && photoRcdRenderer == null) {
             val take = StabSidecar.Take(stabHeader(raw, crop), LongArray(0), emptyList(), buildStabExtras(LongArray(0), emptyList()))
             stabLive = StabLiveStage.create(appContext, take, "${videoRoute.openCameraId}/$cameraId/${raw.width}x${raw.height}",
                 stabMotion, chroma422, ourYStrideB, ourUvStrideB, spareMemoryBytes(), ring)
@@ -947,6 +955,7 @@ class EncodedVideoRecorder internal constructor(
         shadeKey = 0L; shadeDims = null; shadeGains = null; shadeLogged = false
         true10Bit = false
         writerMode = false; imageWriter = null; writerSurface = null
+        gpuWriterMode = false; zeroCopyTake = false; zeroCopyFrames.set(0)
         eightBitMode = false; sdrEgl = null; sdrSurface = null
         sdrProgram = 0; sdrTexture = 0; sdrQuad = null
         sdrEglCurrent = false; sdrConvertFailed = false
@@ -1280,7 +1289,17 @@ class EncodedVideoRecorder internal constructor(
             val requestGpuWriter = validatePublicPhotoRcd && validatePhotoRcdGpuWriter &&
                 writerAllowed && surfaceTry != null && EncodedVideoProbe.gpuWriterStorageLayoutSupported(surfaceTry)
             var attempt: MediaCodec? = null
-            if (directTry != null && !(requestGpuWriter && writerAllowed)) {
+            // Zero copy first. Any refusal continues below as if it had never been tried.
+            if (surfaceTry != null && wantsZeroCopy(surfaceTry)) {
+                attempt = startZeroCopyEncoder(surfaceTry, colors)
+                if (attempt != null) {
+                    codecName = surfaceTry
+                    inputMode = EncodedVideoProbe.EncoderInputMode.IMAGE_WRITER
+                    encoderStarted = true
+                    zeroCopyTake = true
+                }
+            }
+            if (attempt == null && directTry != null && !(requestGpuWriter && writerAllowed)) {
                 val configured = MediaCodec.createByCodecName(directTry)
                 var directOk = false
                 try {
@@ -1451,7 +1470,7 @@ class EncodedVideoRecorder internal constructor(
                 else ""
         )
         writerMode = inputMode == EncodedVideoProbe.EncoderInputMode.IMAGE_WRITER
-        gpuWriterMode = false
+        gpuWriterMode = zeroCopyTake
         Log.i(TAG, "Video GPU writer=$gpuWriterMode codec=$codecName " +
             "delivery=${if (gpuWriterMode) "gpu-storage" else if (eightBitMode) "egl" else "plane-copy"} " +
             "nativeLayoutAllowed=${EncodedVideoProbe.gpuWriterStorageLayoutSupported(codecName)}")
@@ -1485,6 +1504,70 @@ class EncodedVideoRecorder internal constructor(
         }
         EncodedVideoBreadcrumb.mark(appContext, "codec-started")
         true10Bit = !eightBitMode
+    }
+
+    /** debug.rawlens.rec_zerocopy: 1 = also try where it is not the default, 0 = always copy. */
+    private fun zeroCopyAsked(): Boolean? =
+        zeroCopyOverride ?: when (debugProp("debug.rawlens.rec_zerocopy")) { "1" -> true; "0" -> false; else -> null }
+
+    private fun wantsZeroCopy(name: String): Boolean {
+        if (validatePublicPhotoRcd || photoRcdRenderer != null || !EncodedVideoProbe.writerPathAvailable()) return false
+        return EncodedVideoProbe.zeroCopyWanted(name, zeroCopyAsked(), ZeroCopyMemory.failed(appContext, name))
+    }
+
+    /**
+     * HEVC encoder whose own pictures the GPU writes, so no pixel is copied by the processor.
+     * Started and checked with a test picture; null (logged, everything released) = use the copy.
+     */
+    private fun startZeroCopyEncoder(name: String, colors: EncodedVideoProbe.Target): MediaCodec? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        if (zeroCopyAsked() == null && !ZeroCopyMemory.proven(appContext, name, colors)) return null
+        var encoder: MediaCodec? = null
+        var surface: Surface? = null
+        var writer: ImageWriter? = null
+        try {
+            encoder = MediaCodec.createByCodecName(name)
+            EncodedVideoProbe.configureRecording(encoder, colors, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            surface = encoder.createInputSurface()
+            writer = EncoderZeroCopyCheck.newWriter(surface, colors.width, colors.height)
+            encoder.start()
+            check(zeroCopyFailAfter != 0) { "test" }
+            encoderLayout = EncoderZeroCopyCheck.verify(writer, colors.width, colors.height)
+            imageWriter = writer
+            writerSurface = surface
+            return encoder
+        } catch (e: Exception) {
+            Log.w(TAG, "zero copy refused by $name at ${colors.width}x${colors.height}, copying instead: ${e.message}")
+            runCatching { writer?.close() }
+            runCatching { encoder?.release() }
+            runCatching { surface?.release() }
+            return null
+        }
+    }
+
+    /** Next encoder picture for the GPU; null = this frame goes through the copy. Camera thread. */
+    private fun nextEncoderTarget(): EncoderTarget? {
+        if (!gpuWriterMode) return null
+        return try {
+            check(zeroCopyFailAfter < 0 || zeroCopyFrames.get() < zeroCopyFailAfter) { "test" }
+            EncoderTarget.next(imageWriter ?: return null)
+        } catch (e: Exception) {
+            stopZeroCopy("no encoder picture: ${e.message}")
+            null
+        }
+    }
+
+    /** Where a stabilized frame goes: the encoder's picture ([taken]), or our own buffer for the copy. */
+    private fun warpTarget(s: Slot, taken: (EncoderTarget) -> Unit): Pair<android.hardware.HardwareBuffer, IntArray?> {
+        val t = nextEncoderTarget() ?: return s.p010!!.buffer to null
+        taken(t)
+        return t.buffer to encoderLayout?.strides(width, height)
+    }
+
+    /** The rest of the take is copied into the same encoder by the workers. */
+    private fun stopZeroCopy(why: String) {
+        gpuWriterMode = false
+        Log.w(TAG, "zero copy stopped after ${zeroCopyFrames.get()} frames, copying from here: $why")
     }
 
     /**
@@ -2486,6 +2569,7 @@ class EncodedVideoRecorder internal constructor(
         // storage write before the muxer and recording destination are closed.
         try { drainThread?.join() } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
         if (outBufs.get() == 0 && writeFailure == null) {
+            if (zeroCopyFrames.get() > 0) ZeroCopyMemory.markFailed(appContext, activeCodecName)
             writeFailure = java.io.IOException("Encoder produced no video samples")
         }
         val mux = muxer
@@ -2506,6 +2590,7 @@ class EncodedVideoRecorder internal constructor(
         }
         teardown()
         Log.i(TAG, "stop completed durationMs=${SystemClock.elapsedRealtime() - stopStartedMs} " +
+            "zeroCopy=${zeroCopyFrames.get()} copyMs=${"%.1f".format(copyMsAvg)} fenceMs=${"%.1f".format(fenceWaitMsAvg)} " +
             "monitor shown=${previewCount.get()} skipped=${previewSkipped.get()} throttled=${monitorThrottled.get()} " +
             "pressure=${pressure.episodes} backlog=$maxBacklogDepth reader=$readerImages drop=${dropped.get()} resultMiss=${resultMiss.get()} " +
             "stale=${staleResults.get()} slotWaits=$slotWaits avg=${"%.0f".format(slotWaitMs / slotWaits.coerceAtLeast(1))} max=${"%.0f".format(slotWaitMsMax)}ms")
@@ -2774,7 +2859,7 @@ class EncodedVideoRecorder internal constructor(
         }
         // Warm-up: the frame runs through everything but the file. The sound starts
         // with the first kept frame, so nothing moves apart.
-        val warming = timeOriginNs == Long.MIN_VALUE && !gpuWriterMode && photoRcdRenderer == null &&
+        val warming = timeOriginNs == Long.MIN_VALUE && photoRcdRenderer == null &&
             warmStart.hold(ts, result.get(CaptureResult.SENSOR_FRAME_DURATION) ?: 0L)
         if (timeOriginNs == Long.MIN_VALUE && !warming) {
             timeOriginNs = ts
@@ -2860,31 +2945,18 @@ class EncodedVideoRecorder internal constructor(
         var writerBuffer: android.hardware.HardwareBuffer? = null
         val strides: IntArray
         val p010Buf: android.hardware.HardwareBuffer
-        if (gpuWriterMode) {
-            writerImage = (imageWriter ?: error("GPU writer gone")).dequeueInputImage()
-            if (diagnoseFrameStages) writerReadyNs = SystemClock.elapsedRealtimeNanos()
-            try {
-                // getHardwareBuffer does not consume ImageWriter's acquire fence
-                // (getPlanes would). The previous encoder read must finish before
-                // Vulkan writes this recycled buffer.
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    writerImage.fence.use { fence ->
-                        check(!fence.isValid || fence.await(java.time.Duration.ofSeconds(1))) { "Encoder buffer acquire fence timed out" }
-                    }
-                } else error("GPU writer needs Android 13+")
-                if (diagnoseFrameStages) writerFencedNs = SystemClock.elapsedRealtimeNanos()
-                writerBuffer = writerImage.hardwareBuffer ?: error("Writer has no hardware buffer")
-                val layout = VfEglImport.describeP010(writerBuffer) ?: error("Writer P010 layout unavailable")
-                strides = intArrayOf(layout[0], layout[1], width, height)
-                p010Buf = writerBuffer
-            } catch (e: Exception) {
-                writerBuffer?.close()
-                writerImage.close()
-                throw e
-            }
+        val live = stabLive?.takeIf { !warming }
+        // Stabilized frames are developed into the ring; their warp writes the encoder picture (below).
+        var target = if (warming || live != null) null else nextEncoderTarget()
+        if (diagnoseFrameStages) { writerReadyNs = SystemClock.elapsedRealtimeNanos(); writerFencedNs = writerReadyNs }
+        if (target != null) {
+            writerImage = target.image
+            writerBuffer = target.buffer
+            strides = checkNotNull(encoderLayout).strides(width, height)
+            p010Buf = target.buffer
         } else {
             strides = intArrayOf(ourYStrideB, ourUvStrideB, width, height)
-            p010Buf = stabLive?.takeIf { !warming }?.target() ?: s.p010!!.buffer
+            p010Buf = live?.target() ?: s.p010!!.buffer
         }
         val f = FrameSubmit(
             hb, p010Buf, crop, pitch, levels, white, result, strides, slotIndex,
@@ -2901,6 +2973,13 @@ class EncodedVideoRecorder internal constructor(
         } catch (e: Exception) {
             writerBuffer?.close(); writerImage?.close(); throw e
         }
+        if (fd == -20 && target != null) {
+            // Refused before any GPU work: only this frame is lost.
+            target.close()
+            stopZeroCopy("picture layout changed")
+            dropped.incrementAndGet()
+            return false
+        }
         if (fd == -20) {
             error("P010 staging layout mismatch (see logcat); aborting take")
         }
@@ -2908,6 +2987,7 @@ class EncodedVideoRecorder internal constructor(
         val submittedNs = if (diagnoseFrameStages) SystemClock.elapsedRealtimeNanos() else 0L
         if (fd < 0 && !gpuComplete) {
             Log.w(TAG, "grade-yuv submit failed ($fd); dropping frame")
+            writerBuffer?.close(); writerImage?.close()
             dropped.incrementAndGet()
             return false
         }
@@ -2924,7 +3004,6 @@ class EncodedVideoRecorder internal constructor(
         // Monitor preview for this graded frame (best-effort; never
         // throws, never gates: any skip keeps an older monitor frame).
         var copyFd = fd
-        val live = stabLive?.takeIf { !warming }
         // Live stabilization: the monitor shows the newest frame, the encoder gets
         // the one whose future is now known.
         live?.submitted(ts, result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L,
@@ -2947,13 +3026,20 @@ class EncodedVideoRecorder internal constructor(
         var jobTs = ts
         var warmup = warming
         if (live != null) {
-            val due = live.warp(s.p010!!.buffer, slotIndex)
+            val due = live.warp({ warpTarget(s) { target = it } }, slotIndex)
+            writerImage = target?.image
+            writerBuffer = target?.buffer
             when {
                 due == null -> warmup = true // look-ahead still filling: the job only returns the RAW
                 due.fd < 0 -> {
                     warmup = true
                     dropped.incrementAndGet()
                     Log.w(TAG, "stabilization warp failed (${due.fd}); frame lost")
+                    if (target != null) {
+                        target?.close()
+                        writerImage = null; writerBuffer = null
+                        if (due.fd == -20) stopZeroCopy("picture layout changed")
+                    }
                 }
                 else -> {
                     // Last submit on the queue: its fd also proves the develop of this frame done.
@@ -2998,8 +3084,11 @@ class EncodedVideoRecorder internal constructor(
             val slotIndex = (frameCounter % 3).toInt()
             val s = slots[slotIndex]
             if (!s.jobDone.await(2, TimeUnit.SECONDS)) { Log.w(TAG, "stabilized tail lost: slot $slotIndex stuck"); return }
-            val due = live.warp(s.p010!!.buffer, slotIndex, flush = true) ?: return
+            var target: EncoderTarget? = null
+            val due = live.warp({ warpTarget(s) { target = it } }, slotIndex, flush = true) ?: return
             if (due.fd < 0) {
+                target?.close()
+                if (due.fd == -20 && target != null) stopZeroCopy("picture layout changed")
                 dropped.incrementAndGet()
                 Log.w(TAG, "stabilization warp failed (${due.fd}); tail frame lost")
                 continue
@@ -3008,8 +3097,9 @@ class EncodedVideoRecorder internal constructor(
             s.ptsUs = due.ptsUs
             val latch = CountDownLatch(1)
             s.jobDone = latch
-            copyQueue.put(CopyJob(s.p010!!, due.fd, due.ptsUs, latch, frameCounter++, due.sensorTsNs, AutoCloseable { },
-                if (eightBitMode) s.rgb8 else null, slotIndex))
+            copyQueue.put(CopyJob(target?.let { HardwareBufferRef(it.buffer) } ?: s.p010!!, due.fd, due.ptsUs, latch,
+                frameCounter++, due.sensorTsNs, AutoCloseable { },
+                if (eightBitMode) s.rgb8 else null, slotIndex, writerImage = target?.image))
         }
     }
 
@@ -3515,10 +3605,10 @@ class EncodedVideoRecorder internal constructor(
         // poison). The queue gate keeps the drain in submit order.
         copyPoisoned = true
         try {
-            copyThread?.join(if(gpuWriterMode) 120_000 else 10_000)
+            copyThread?.join(if(gpuWriterMode || zeroCopyTake) 120_000 else 10_000)
         } catch (_: InterruptedException) {}
         try {
-            copyThread2?.join(if(gpuWriterMode) 120_000 else 10_000)
+            copyThread2?.join(if(gpuWriterMode || zeroCopyTake) 120_000 else 10_000)
         } catch (_: InterruptedException) {}
         val stuck = copyThread?.isAlive == true || copyThread2?.isAlive == true
         if (stuck) Log.w(TAG, "copy worker stuck; tail frames lost")
@@ -3685,6 +3775,7 @@ class EncodedVideoRecorder internal constructor(
         if (job.noOutput) return null
         if (job.writerImage != null) {
             logDiagnosticImage("gpu-writer-output", job, job.writerImage)
+            zeroCopyFrames.incrementAndGet()
             return ReadyQueue(-1, null, 0, job.writerImage)
         }
         if (apvMode) return processApvJob(job, early)
@@ -4361,7 +4452,10 @@ class EncodedVideoRecorder internal constructor(
                 // 10-bit HEVC that dies before any output (ASUS AI2202
                 // c2.qti.hevc: P010 refused at start, ImageWriter P010 crashes
                 // on the first frame): remember it so later takes go 8-bit.
-                if (!eightBitMode && outBufs.get() == 0) {
+                if (zeroCopyTake && outBufs.get() == 0) {
+                    ZeroCopyMemory.markFailed(appContext, activeCodecName)
+                    failRecording(IllegalStateException("The video encoder stopped; the next take uses the safer way"))
+                } else if (!eightBitMode && outBufs.get() == 0) {
                     Hevc10Quirk.markHevc10Broken(appContext, activeCodecName)
                     hevc10FellBack = true
                     failRecording(IllegalStateException(

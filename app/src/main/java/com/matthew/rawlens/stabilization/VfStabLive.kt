@@ -12,8 +12,8 @@ internal object VfStabLive {
     /** Pipeline and scratch for one frame size; [full422] = P210 staging. Idempotent. */
     external fun initNative(spv: ByteArray, width: Int, height: Int, full422: Boolean): Int
 
-    /** Warps staging [src] into [dst] (same tight layout). Sync fd, or a negative code. */
-    external fun submitNative(src: HardwareBuffer, dst: HardwareBuffer, yStrideB: Int, uvStrideB: Int, mesh: FloatArray, slot: Int): Int
+    /** Warps staging [src] into [dst]; [dstLayout] = [EncoderLayout.strides] of an encoder picture, null = tight like [src]. Sync fd, or a negative code. */
+    external fun submitNative(src: HardwareBuffer, dst: HardwareBuffer, yStrideB: Int, uvStrideB: Int, dstLayout: IntArray?, mesh: FloatArray, slot: Int): Int
 
     /** 0 when the frame is too small to track. One thread at a time per handle. */
     external fun trackerCreate(width: Int, height: Int): Long

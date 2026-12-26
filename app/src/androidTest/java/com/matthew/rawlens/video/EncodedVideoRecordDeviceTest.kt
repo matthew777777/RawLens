@@ -136,6 +136,11 @@ class EncodedVideoRecordDeviceTest {
             args.getString("width")?.let { rec.width = it.toInt() }
             args.getString("height")?.let { rec.height = it.toInt() }
             rec.bitrate = EncodedVideoProbe.defaultBitrateFor(rec.width, rec.height)
+            // -e zeroCopy true|false: force the GPU-written encoder input on or off.
+            args.getString("zeroCopy")?.let { rec.zeroCopyOverride = it.toBoolean() }
+            args.getString("zeroCopyFailAfter")?.let { rec.zeroCopyFailAfter = it.toInt() }
+            // -e stab true: live stabilization in the take.
+            if (args.getString("stab") == "true") { rec.stabEnabled = true; rec.stabLiveRequested = true }
             rec.computeStep = step
             rec.preferMhc = fused
             rec.videoDemosaic = if (fused) VideoDemosaic.MHC else VideoDemosaic.SUPER

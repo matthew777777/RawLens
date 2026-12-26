@@ -484,7 +484,8 @@ Java_com_matthew_rawlens_VfVideoGrade_fusedYuvSubmitNative(
     }
     params.gMisc[1] = (float)(yStrideB / 2);
     params.gMisc[2] = (float)(uvStrideB / 2);
-    params.gMisc[3] = (float)((int64_t)yStrideB * fh);
+    const int64_t uvBaseB = p010UvBase(env, istrides, yStrideB, fh);
+    params.gMisc[3] = (float)uvBaseB;
     VkImageView shadeView = VK_NULL_HANDLE;
     uploadShadeMap(env, shadeDims, shadeGains, slot,
                    params.sDims, params.sActive, &shadeView);
@@ -512,7 +513,7 @@ Java_com_matthew_rawlens_VfVideoGrade_fusedYuvSubmitNative(
     // P010 bytes out (shared tight validation; -20 aborts loudly).
     ImportedBuffer dstImg;
     {
-        int r = importP010Out(g, dstBuf, yStrideB, uvStrideB, fw, fh, &dstImg);
+        int r = importP010Out(g, dstBuf, yStrideB, uvStrideB, fw, fh, &dstImg, p010Measured(env, istrides, uvBaseB));
         if (r != VFVK_OK) return (r == -20) ? -20 : -r;
     }
     const bool diffPlanes = params.cDims[0] != params.oDims[0] || params.cDims[1] != params.oDims[1];

@@ -14,6 +14,7 @@ Draft: [release notes](docs/releases/2.4.69-draft.md).
 - Merges run at normal processor priority, no longer at a low one. Speed not measured on a phone yet.
 - LK-R merges are no longer pink on phones with an Adreno 650 (Galaxy Note20 Ultra), at 1x and 2x; the older Lite solver is fixed too. Checked with a made-up colour burst on a Note20 Ultra and a Pixel 8.
 - LK-R: the same photos now always give the same picture. Before, a tile with very fine patterns could come out slightly wrong, by chance.
+- 10-bit HEVC video on MediaTek and Snapdragon phones: the graphics chip now writes straight into the encoder's own pictures, so the processor no longer copies finished frames. On a Redmi with a Mali-G615, 4K takes about half the processor time and about a fifth less battery current. Works with stabilization too. Each phone proves it once with a few test pictures; if that fails, or something breaks during a take, recording goes on the old way. Needs Android 13.
 - Pixel phones up to the 7 series: colours are no longer faded. These phones report plain sRGB as their colour matrix; RawLens now takes the real one from each frame, for the viewfinder, photos and DNGs, and repairs such DNGs when you open them. Checked on a Pixel 5 and a Pixel 6. RAW Video, saved bursts and Offline merge do the same, older recordings included; not tried on a phone yet.
 - Pixel 5: the camera works again.
 - When a merge fails, one frame of the burst is saved as a photo. Not tried on a phone yet.

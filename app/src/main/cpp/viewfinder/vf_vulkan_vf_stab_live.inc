@@ -191,7 +191,8 @@ static void stabLiveBuffer(Context* ctx, VkCommandBuffer cmd, VkBuffer buf, bool
 // develop fd of the same frame cycle.
 extern "C" JNIEXPORT jint JNICALL
 Java_com_matthew_rawlens_VfStabLive_submitNative(JNIEnv* env, jobject, jobject srcBuffer, jobject dstBuffer,
-                                                 jint yStrideB, jint uvStrideB, jfloatArray mesh, jint slot) {
+                                                 jint yStrideB, jint uvStrideB, jintArray dstLayout,
+                                                 jfloatArray mesh, jint slot) {
     const std::lock_guard<std::mutex> vkGuard(vkMutex);
     if (g == nullptr) return -VFVK_NOT_INITIALIZED;
     auto& s = g->stabLive;
@@ -206,9 +207,20 @@ Java_com_matthew_rawlens_VfStabLive_submitNative(JNIEnv* env, jobject, jobject s
     AHardwareBuffer* srcBuf = AHardwareBuffer_fromHardwareBuffer(env, srcBuffer);
     AHardwareBuffer* dstBuf = AHardwareBuffer_fromHardwareBuffer(env, dstBuffer);
     if (!srcBuf || !dstBuf || srcBuf == dstBuf) return -VFVK_BAD_ARGUMENT;
+    // Null = the same tight layout as the source; else y stride, uv stride, w, h, uv offset of an encoder picture.
+    jint st[4] = {yStrideB, uvStrideB, s.w, s.h};
+    int64_t dstUvBase = (int64_t)yStrideB * s.h;
+    if (dstLayout) {
+        if (s.full || env->GetArrayLength(dstLayout) < 4) return -VFVK_BAD_ARGUMENT;
+        env->GetIntArrayRegion(dstLayout, 0, 4, st);
+        if (env->ExceptionCheck() || st[0] < s.w * 2 || st[1] < s.w * 2 || (st[0] & 3) || (st[1] & 3) ||
+            st[2] != s.w || st[3] != s.h) return -VFVK_BAD_ARGUMENT;
+        dstUvBase = p010UvBase(env, dstLayout, st[0], s.h);
+    }
     ImportedBuffer src, dst;
     int rr = importP010Out(g, srcBuf, yStrideB, uvStrideB, s.w, s.h, &src);
-    if (rr == VFVK_OK) rr = importP010Out(g, dstBuf, yStrideB, uvStrideB, s.w, s.h, &dst);
+    if (rr == VFVK_OK) rr = importP010Out(g, dstBuf, st[0], st[1], s.w, s.h, &dst,
+                                          dstLayout ? p010Measured(env, dstLayout, dstUvBase) : 0);
     if (rr != VFVK_OK) return rr == -20 ? -20 : -rr;
     float* node = reinterpret_cast<float*>(s.meshMap + s.meshStride * slot);
     env->GetFloatArrayRegion(mesh, 0, nodes, node);
@@ -250,7 +262,7 @@ Java_com_matthew_rawlens_VfStabLive_submitNative(JNIEnv* env, jobject, jobject s
                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                       VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED);
     }
-    StabLiveParams pc{{s.w, s.h, s.meshW, s.full ? 1 : 0}, {s.w, s.w, (int32_t)(uvBase / 2), 0}};
+    StabLiveParams pc{{s.w, s.h, s.meshW, s.full ? 1 : 0}, {dstLayout ? st[0] / 2 : s.w, dstLayout ? st[1] / 2 : s.w, (int32_t)(dstUvBase / 2), 0}};
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 1, &s.sets[slot], 0, nullptr);
     vkCmdPushConstants(cmd, s.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);

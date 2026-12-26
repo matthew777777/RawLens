@@ -826,6 +826,27 @@ object EncodedVideoProbe {
             !name.startsWith("c2.qcom.")
     }
 
+    /**
+     * Should a take try to let the GPU write the encoder's own pictures?
+     * [asked] = a test's or debug switch's wish; [failedBefore] = this encoder broke on it.
+     * On by itself for MediaTek and Qualcomm, the makers it was tested on.
+     */
+    fun zeroCopyWanted(codecName: String, asked: Boolean?, failedBefore: Boolean): Boolean {
+        val name = codecName.lowercase(java.util.Locale.ROOT)
+        return asked ?: (!failedBefore && listOf("mtk", "qti", "qcom").any { name.startsWith("c2.$it.") || name.startsWith("omx.$it.") })
+    }
+
+    /**
+     * Kinds of encoder pictures to try, best first. Processor access keeps them plain memory,
+     * and serves the start check and the fallback copy. Memory allocators before gralloc 4.1
+     * (phones up to about Android 13) refuse the GPU flag on pictures; some drivers do without it.
+     */
+    val ZERO_COPY_USAGES: List<Long> = (android.hardware.HardwareBuffer.USAGE_VIDEO_ENCODE or
+        android.hardware.HardwareBuffer.USAGE_CPU_WRITE_OFTEN or
+        android.hardware.HardwareBuffer.USAGE_CPU_READ_OFTEN).let {
+        listOf(it or android.hardware.HardwareBuffer.USAGE_GPU_DATA_BUFFER, it)
+    }
+
     /** P010 ImageWriter pool depth (RAWR A/B probe uses 11; 8 bounds 4K memory). */
     const val WRITER_MAX_IMAGES = 8
 

@@ -899,6 +899,20 @@ Java_com_matthew_rawlens_VfEglImport_describeP010(JNIEnv* env, jobject, jobject 
     return out;
 }
 
+// Where Android's plane view puts U and V, in bytes from the start of Y.
+extern "C" JNIEXPORT jlongArray JNICALL
+Java_com_matthew_rawlens_VfEglImport_planeOffsets(JNIEnv* env, jobject, jobject y, jobject u, jobject v) {
+    if (!y || !u || !v) return nullptr;
+    auto* py = static_cast<uint8_t*>(env->GetDirectBufferAddress(y));
+    auto* pu = static_cast<uint8_t*>(env->GetDirectBufferAddress(u));
+    auto* pv = static_cast<uint8_t*>(env->GetDirectBufferAddress(v));
+    if (!py || !pu || !pv) return nullptr;
+    const jlong o[2] = {(jlong)(pu - py), (jlong)(pv - py)};
+    jlongArray out = env->NewLongArray(2);
+    if (out) env->SetLongArrayRegion(out, 0, 2, o);
+    return out;
+}
+
 extern "C" JNIEXPORT jlongArray JNICALL
 Java_com_matthew_rawlens_VfEglImport_describeBuffer(JNIEnv* env, jobject, jobject hardwareBuffer) {
     if (!hardwareBuffer) return nullptr;

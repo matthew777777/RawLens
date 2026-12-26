@@ -84,8 +84,8 @@ internal class StabLiveStage private constructor(
         next++
     }
 
-    /** Plans and submits the warp that is due into [dst]; null while the look-ahead fills, or when nothing is left ([flush]). */
-    fun warp(dst: HardwareBuffer, slot: Int, flush: Boolean = false): Due? {
+    /** Plans and submits the warp that is due into [dst] (picture and its layout, null = our own; asked for only then); null while the look-ahead fills, or when nothing is left ([flush]). */
+    fun warp(dst: () -> Pair<HardwareBuffer, IntArray?>, slot: Int, flush: Boolean = false): Due? {
         feedGyro()
         val t0 = System.nanoTime()
         val out = planner.next(flush) ?: return null
@@ -95,7 +95,8 @@ internal class StabLiveStage private constructor(
         planned++
         if (out.pulled) pulled++
         val e = ring[(out.seq % ring.size).toInt()]
-        val fd = VfStabLive.submitNative(e.ref.buffer, dst, yStrideB, uvStrideB, out.mesh, slot)
+        val (buffer, layout) = dst()
+        val fd = VfStabLive.submitNative(e.ref.buffer, buffer, yStrideB, uvStrideB, layout, out.mesh, slot)
         if (planned % 150 == 0) logStats("live stab")
         return Due(fd, e.ptsUs, e.ts)
     }
