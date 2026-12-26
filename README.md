@@ -1,8 +1,15 @@
 # RawLens
 
-RawLens is a free camera app for Android. It takes the data straight from the camera sensor, before the phone has sharpened, smoothed and brightened it, and lets you decide what happens next. Save it as a raw file to edit later, let RawLens develop it into a finished photo, or do both at once.
+**Redefining photography and videography on Android.**
 
-There are no ads, no accounts and no tracking. Your photos stay on your phone.
+RawLens is an open-source camera built around its own scene-referred RAW pipeline. Every photo starts with the pure sensor data, and RawLens does the rest: burst merging, learned demosaic, highlight recovery and film-like tone mapping, all running on your phone.
+
+- **Burst merging from the research labs.** LK-R v2, MFSR v2 and HDR+ turn a burst into one photo with more detail and less noise.
+- **A darkroom under your thumb.** AgX, ACES 2.0, OpenDRT and Sigmoid, your own LUTs and local tone mapping, with a live preview.
+- **Serious video.** Lossless RAW video, plus APV, CineForm and HEVC in 10-bit, with log profiles and stabilization.
+- **Full control.** Manual exposure, focus peaking, and scopes and zebras that read the sensor itself.
+
+Free and open source. No ads, no accounts, no tracking. Your photos stay on your phone.
 
 [Download](https://github.com/matthew777777/RawLens/releases) · [User guide](docs/user-guide/user-guide.md) · [Telegram group](https://t.me/RawLensDev) · [What's new](CHANGELOG.md)
 

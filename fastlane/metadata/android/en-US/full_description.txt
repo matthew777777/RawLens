@@ -1,6 +1,8 @@
-RawLens is a free camera app for people who want to decide how their photos look. It takes the data straight from the camera sensor, before the phone has sharpened, smoothed and brightened it. Save a raw file to edit later, a finished photo, or both.
+Redefining photography and videography on Android.
 
-No ads, no accounts, no tracking. Your photos stay on your phone.
+RawLens is an open-source camera built around its own scene-referred RAW pipeline. Every photo starts with the pure sensor data, and RawLens does the rest: burst merging, learned demosaic, highlight recovery and film-like tone mapping, all running on your phone.
+
+Free and open source. No ads, no accounts, no tracking. Your photos stay on your phone.
 
 Photos
 - DNG, JPEG, JPEG XL and Ultra HDR
