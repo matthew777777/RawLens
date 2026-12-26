@@ -122,14 +122,20 @@ internal object CrawWriter {
     /** CRAW Live VL: visually lossless; rounding follows the noise model of [CrawNoiseTracker]. */
     const val CODEC_LIVE_VL = 6
 
+    /** RAW Lite (experimental, [RawLiteEncoder]): frames made by the phone's video chip. No CRAW codec, so never in [recordingCodecs]. */
+    const val CODEC_RAW_LITE = 100
+
     /**
      * Codec IDs offered for recording, fastest first: the library's list
      * (craw::kCodecs), so tools/video/sync_craw.sh updates the menu.
      */
     val recordingCodecs: List<Int> by lazy { if (available) codecIds().toList() else listOf(CODEC_LIVE) }
 
-    /** [recordingCodecs] plus CRAW Auto. */
-    val menuCodecs: List<Int> get() = listOf(CODEC_AUTO) + recordingCodecs
+    /** [recordingCodecs] plus CRAW Auto, and RAW Lite where the phone can make it. */
+    val menuCodecs: List<Int> by lazy {
+        listOf(CODEC_AUTO) + recordingCodecs +
+            if (available && android.os.Build.VERSION.SDK_INT >= 33 && RawLiteEncoder.hardware != null) listOf(CODEC_RAW_LITE) else emptyList()
+    }
 
     /** A stored menu value that is still offered, else CRAW Auto. */
     fun normalizeCodec(stored: Int): Int = if (stored in menuCodecs) stored else DEFAULT_CODEC
@@ -143,7 +149,7 @@ internal object CrawWriter {
     }
 
     /** User-facing labels only; do not serialize these in place of [codecName]. */
-    fun codecDisplayName(codec: Int): String = if (available) codecLabel(codec) else "CRAW codec $codec"
+    fun codecDisplayName(codec: Int): String = if (codec == CODEC_RAW_LITE) "RAW Lite — Experimental" else if (available) codecLabel(codec) else "CRAW codec $codec"
 
     /** Bits needed for samples up to [whiteLevel] (Camera2 SENSOR_INFO_WHITE_LEVEL). */
     fun bitDepthFor(whiteLevel: Int?): Int =

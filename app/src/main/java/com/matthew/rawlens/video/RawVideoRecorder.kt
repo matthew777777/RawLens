@@ -335,6 +335,10 @@ internal class RawVideoRecorder(
     private var startRealtimeMs: Long = 0L
     private val encodeFailureStreak = java.util.concurrent.atomic.AtomicInteger()
 
+    /** RAW Lite takes only: the video chip replaces the CRAW encoder. */
+    private var lite: RawLiteEncoder? = null
+    private val liteQueueLock = Any()
+
     private data class EncodeTask(
         val seq: Long,
         val image: Image,
@@ -576,7 +580,8 @@ internal class RawVideoRecorder(
                 DngMetadataOverrides(blackLevels = lv.map { it.toDouble() }, whiteLevel = wh.toDouble())
             } else DngMetadataOverrides()
         val sensorCfa = chars.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
-        binActive = binningActive(binning, sensorCfa, frameSize.width)
+        val rawLite = takeCodec == CrawWriter.CODEC_RAW_LITE
+        binActive = !rawLite && binningActive(binning, sensorCfa, frameSize.width)
         binRgbActive = binningRgb
         binCfa = if (sensorCfa != null && sensorCfa in 0..3) sensorCfa else 0
         crawBitDepth = CrawWriter.bitDepthFor(LapisRootSession.storageWhite(chars))
@@ -604,14 +609,14 @@ internal class RawVideoRecorder(
         ).firstNotNullOfOrNull { key ->
             HotPixelMap.lookup(key)?.takeIf { it.width == frameSize.width && it.height == frameSize.height }
         }
-        noiseTracker = LapisRootSession.storageWhite(chars)?.takeIf { takeCodec == CrawWriter.CODEC_LIVE_VL }?.let {
+        noiseTracker = LapisRootSession.storageWhite(chars)?.takeIf { takeCodec == CrawWriter.CODEC_LIVE_VL || takeCodec == CrawWriter.CODEC_RAW_LITE }?.let {
             CrawNoiseTracker(
                 (0 until 4).map { i -> LapisRootSession.storageBlack(chars, i) }.average(), it,
                 binning = if (!binActive) CrawNoiseTracker.FULL
                     else if (binRgbActive) CrawNoiseTracker.BINNED_RGB else CrawNoiseTracker.BINNED_BAYER,
                 denoised = dct != null)
         }
-        if (binning && !binActive) {
+        if (binning && !binActive && !rawLite) {
             Log.w(
                 TAG, "binning off for this take: cfa=$sensorCfa " +
                     "${frameSize.width}x${frameSize.height}"
@@ -658,19 +663,30 @@ internal class RawVideoRecorder(
         }
         writerHandle = try {
             val stored = crop.resolve(frameSize.width, pictureRows, binActive)
-            val meta = CrawMetadata.container(
+            if (rawLite) {
+                val chip = if (android.os.Build.VERSION.SDK_INT >= 33) RawLiteEncoder.hardware else null
+                checkNotNull(chip) { "This phone cannot record RAW Lite" }
+                if (android.os.Build.VERSION.SDK_INT >= 33) lite = RawLiteEncoder(chip.name,
+                    RawLiteWindow.of(frameSize.width, stored.top, stored.height, chip.maxWidth, chip.maxHeight), fps,
+                    (0 until 4).map { LapisRootSession.storageBlack(chars, it) }.average().toFloat(),
+                    requireNotNull(LapisRootSession.storageWhite(chars)).toFloat(), crawBitDepth)
+            }
+            val window = lite?.window
+            val meta = CrawMetadata.withMember(CrawMetadata.container(
                 containerMetadataJson, chars, realtime, audioRate,
                 audioChannels, hasMotionStream, orientation,
                 audioFloat = audio?.isFloat == true,
-                storedWidth = if (binActive) frameSize.width / 2 else frameSize.width,
-                storedHeight = if (binActive) stored.height / 2 else stored.height,
+                storedWidth = window?.width ?: if (binActive) frameSize.width / 2 else frameSize.width,
+                storedHeight = window?.height ?: if (binActive) stored.height / 2 else stored.height,
                 cameraId = videoRoute.physicalCameraId ?: videoRoute.openCameraId, fps = fps,
                 colorTransform = CameraColorRepair.recentTransform(chars)
-            )
+            ), "raw_lite", lite?.json())
             directOutput?.let { CrawWriter.openFd(it.descriptor.fd, meta) }
                 ?: CrawWriter.open(requireNotNull(output).absolutePath, meta)
         } catch (e: Exception) {
             shutdownStreams()
+            lite?.close()
+            lite = null
             throw e
         }
 
@@ -794,8 +810,9 @@ internal class RawVideoRecorder(
                     dropped.incrementAndGet()
                     continue
                 }
-                val resolved =
-                    crop.resolve(frameSize.width, pictureRows, binActive)
+                val window = lite?.window
+                val resolved = window?.let { VideoCrop.Resolved(it.top, it.height, it.width) }
+                    ?: crop.resolve(frameSize.width, pictureRows, binActive)
                 val ts = img.timestamp
                 // Container timestamp origin: first queued frame (volatile
                 // write; the queue hands happens-before to the workers).
@@ -813,7 +830,7 @@ internal class RawVideoRecorder(
                         CrawLensShading.resample(
                             snap, cfa, active, sensorMode?.sensorWidth ?: frameSize.width, sensorMode?.sensorHeight ?: frameSize.height,
                             resolved.top + (sensorMode?.sensorTop ?: 0), resolved.height,
-                            sensorMode?.sensorLeft ?: 0, frameSize.width
+                            (sensorMode?.sensorLeft ?: 0) + (window?.left ?: 0), window?.width ?: frameSize.width
                         )
                     } else null
                 } catch (_: Exception) {
@@ -822,7 +839,7 @@ internal class RawVideoRecorder(
                 // Frame JSON carries ENCODED dimensions: the binned
                 // extent when binActive, so decoders size the payload
                 // correctly (`originalWidth`/`rowStride` derive from these).
-                val encW = if (binActive) frameSize.width / 2 else frameSize.width
+                val encW = window?.width ?: if (binActive) frameSize.width / 2 else frameSize.width
                 val encH = if (binActive) resolved.height / 2 else resolved.height
                 var dctSlot = -1
                 dct?.let { d ->
@@ -1338,8 +1355,13 @@ internal class RawVideoRecorder(
                 Log.i(TAG, "encode worker $index parked, exitting")
                 break
             }
+            val lite = lite
+            var ticket = -1L
             val item = try {
-                encodeQueue.take()
+                // Video frames build on each other: the number is drawn together with the frame.
+                if (lite == null) encodeQueue.take() else synchronized(liteQueueLock) {
+                    encodeQueue.take().also { if (it !== Poison) ticket = lite.ticket() }
+                }
             } catch (_: InterruptedException) {
                 break
             }
@@ -1390,7 +1412,8 @@ internal class RawVideoRecorder(
                     Log.w(TAG, "CRAW Auto: encoder behind, using CRAW Live until it has caught up")
                 }
                 val encodeStarted = SystemClock.elapsedRealtimeNanos()
-                val bytes = CrawWriter.encodeFrame(
+                val litePacket = lite?.encode(ticket, encSrc, encStride, encTop, buf, noise)
+                val bytes = litePacket?.bytes ?: CrawWriter.encodeFrame(
                     encSrc, encSize, task.width, encHeight, encStride,
                     encTop, task.cropHeight, buf, binActive, binCfa, crawBitDepth,
                     codec, binRgbActive, noise
@@ -1438,8 +1461,9 @@ internal class RawVideoRecorder(
                 // CRAW SPEC 2.1 / 2.2: the model behind a codec 6 step table, and the
                 // calibrated hot pixels inside this frame's crop (full-resolution takes).
                 val frameJson = CrawMetadata.withMember(
-                    CrawMetadata.withMember(baseFrameJson, "noise_model", noise?.modelJson()),
-                    "hot_pixels", if (binActive) null else hotPixelsJson(task.cropTop, task.cropHeight))
+                    CrawMetadata.withMember(CrawMetadata.withMember(baseFrameJson, "raw_lite_top", litePacket?.top?.toString()),
+                        "noise_model", noise?.modelJson()),
+                    "hot_pixels", if (binActive || lite != null) null else hotPixelsJson(task.cropTop, task.cropHeight))
                 val preview = if (previewStored) null else CrawWriter.previewPictures(
                     encSrc, encSize, task.width, encStride, encTop, task.cropHeight, binCfa,
                     videoRoute.characteristics, frameJson)
@@ -1467,6 +1491,7 @@ internal class RawVideoRecorder(
                     failRecording(java.io.IOException("RAW Video failed at $stage: ${e.message}", e))
                 }
             } finally {
+                lite?.finish(ticket)
                 releaseDct(task)
                 workerHealth.completed(index,SystemClock.elapsedRealtime()-taskStartedMs)
                 inflightSeq.set(index, -1L)
@@ -1961,6 +1986,8 @@ internal class RawVideoRecorder(
             // Workers are gone: no slot can still be read.
             dct?.close()
             dct = null
+            lite?.close()
+            lite = null
         }
         encodeThreads = emptyArray()
         commitThread = null

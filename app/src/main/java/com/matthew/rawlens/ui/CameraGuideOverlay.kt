@@ -51,6 +51,16 @@ class CameraGuideOverlay @JvmOverloads constructor(
             field = value
             invalidate()
         }
+    /**
+     * RAW Lite: the share of the sensor picture's width and height the take keeps, because the video chip limits both.
+     * Drawn as frame lines in place of the [videoCrop] bars.
+     */
+    var recordedPart: Pair<Float, Float>? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
     var videoActive: Boolean = false
         set(value) {
             field = value
@@ -171,6 +181,11 @@ class CameraGuideOverlay @JvmOverloads constructor(
     private fun drawTally(canvas: Canvas) {
         val w = width - contentEnd
         val h = height - contentBottom
+        recordedRect()?.let {
+            val half = tallyPaint.strokeWidth / 2f
+            canvas.drawRect(maxOf(it[0], 0f) + half, maxOf(it[1], contentTop) + half, minOf(it[2], w) - half, minOf(it[3], h) - half, tallyPaint)
+            return
+        }
         val bars = videoCrop?.ratio?.let {
             val frame = if (previewFrameWidth > 0 && previewFrameHeight > 0) VfAspectFit.fill(w.toInt().coerceAtLeast(1),
                 (h - contentTop).toInt().coerceAtLeast(1), previewFrameWidth, previewFrameHeight, previewRotationDegrees)
@@ -184,8 +199,34 @@ class CameraGuideOverlay @JvmOverloads constructor(
         canvas.drawRect(x, contentTop + y, w - x, h - y, tallyPaint)
     }
 
+    /** [recordedPart] in view pixels: left, top, right, bottom; edges can lie outside the view. */
+    private fun recordedRect(): FloatArray? {
+        val part = recordedPart ?: return null
+        val w = (width - contentEnd).toInt()
+        val h = (height - contentBottom - contentTop).toInt()
+        if (w <= 0 || h <= 0) return null
+        val frame = if (previewFrameWidth > 0 && previewFrameHeight > 0)
+            VfAspectFit.fill(w, h, previewFrameWidth, previewFrameHeight, previewRotationDegrees) else intArrayOf(0, 0, w, h)
+        return VideoLetterbox.part(frame, part.first, part.second, previewRotationDegrees).also { it[1] += contentTop; it[3] += contentTop }
+    }
+
+    private fun drawRecordedPart(canvas: Canvas, rect: FloatArray) {
+        val right = width - contentEnd
+        val bottom = height - contentBottom
+        val l = rect[0].coerceIn(0f, right)
+        val t = rect[1].coerceIn(contentTop, bottom)
+        val r = rect[2].coerceIn(0f, right)
+        val b = rect[3].coerceIn(contentTop, bottom)
+        canvas.drawRect(0f, contentTop, right, t, letterboxPaint)
+        canvas.drawRect(0f, b, right, bottom, letterboxPaint)
+        canvas.drawRect(0f, t, l, b, letterboxPaint)
+        canvas.drawRect(r, t, right, b, letterboxPaint)
+        canvas.drawRect(l, t, r, b, letterboxEdgePaint)
+    }
+
     /** Map the recorder's crop into the same aspect-fill frame used by the preview. */
     private fun drawVideoLetterbox(canvas: Canvas) {
+        recordedRect()?.let { drawRecordedPart(canvas, it); return }
         val ratio = (videoCrop?.ratio ?: return).toFloat()
         val right = (width - contentEnd).coerceAtLeast(0f)
         val bottom = (height - contentBottom).coerceAtLeast(contentTop)
@@ -221,6 +262,16 @@ object VideoLetterbox {
      * @param bar bar thickness in px.
      */
     data class Bars(val topBottom: Boolean, val bar: Float)
+
+    /** The centred [ofWidth] x [ofHeight] share of a sensor picture shown in [frame] (x, y, width, height). */
+    fun part(frame: IntArray, ofWidth: Float, ofHeight: Float, rotationDegrees: Int): FloatArray {
+        val turned = rotationDegrees % 180 != 0
+        val w = frame[2] * (if (turned) ofHeight else ofWidth)
+        val h = frame[3] * (if (turned) ofWidth else ofHeight)
+        val l = frame[0] + (frame[2] - w) / 2f
+        val t = frame[1] + (frame[3] - h) / 2f
+        return floatArrayOf(l, t, l + w, t + h)
+    }
 
     /**
      * Centered letterbox over a [viewW]x[viewH] full-frame preview for a crop

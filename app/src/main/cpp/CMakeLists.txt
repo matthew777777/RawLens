@@ -415,6 +415,7 @@ add_library(rawLensCraw SHARED
     ${CMAKE_CURRENT_BINARY_DIR}/craw-fd/src/Writer.cpp
     craw/craw_payload_jni.cpp
     craw/craw_preview_jni.cpp
+    craw/raw_lite_jni.cpp
     craw/craw_writer_jni.cpp)
 target_include_directories(rawLensCraw PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/craw-fd/include"
     "${CRAW_DIR}/encoder/include" "${CRAW_DIR}/encoder/src")
