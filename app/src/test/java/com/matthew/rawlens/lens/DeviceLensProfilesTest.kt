@@ -649,7 +649,9 @@ class DeviceLensProfilesTest {
         val own = photos("V2515"); val pro = photos("V2502A")
         assertEquals(mapOf("1" to 8160, "2" to 8160, "3" to 8192), own.mapValues { it.value.width })
         for ((camera, photo) in own) assertEquals(pro.getValue(camera), photo.copy(width = pro.getValue(camera).width))
-        assertEquals("vivo_x300", DeviceLensProfiles.matching("V2509A").single().id)
+        val x300 = DeviceLensProfiles.matching("V2509A").single()
+        assertEquals("vivo_x300", x300.id)
+        assertEquals("only here the exposure got stuck", listOf("H1x"), x300.lenses.filter { it.companion?.running == true }.map { it.name })
     }
 
     @Test fun vivoX300ProRearPhotosAreAskedForLikeVivosOwn() {

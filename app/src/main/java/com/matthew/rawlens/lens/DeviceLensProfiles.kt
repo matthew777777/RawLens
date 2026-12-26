@@ -565,7 +565,9 @@ internal object DeviceLensProfiles {
                 Lens("3x", "3", rawSize = "4096x3072"),
                 Lens("SELF", "1", rawSize = "4080x3060"),
                 Lens("HSELF", "1", rawSize = "4080x3060", photo = vivoFrontPhoto()),
-                Lens("H1x", "2", rawSize = "4080x3072", photo = vivoRearPhoto(8160)),
+                // "RawLens check" 2.11, twice: with vivo's permission and RAW alone this camera's exposure stays at 66 us, ISO 50 and the
+                // photo is black; 1x, without the permission, is right. A small preview helped on the X100 Ultra.
+                Lens("H1x", "2", rawSize = "4080x3072", companion = RUNNING_PREVIEW, photo = vivoRearPhoto(8160)),
                 Lens("H3x", "3", rawSize = "4096x3072", photo = vivoRearPhoto(8192)),
             ),
         ),

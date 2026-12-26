@@ -35,6 +35,24 @@ class StuckExposureTest {
         assertEquals("a large bright window", 0, looks(50, 4_000_000, 0.6f, 0.7f))
     }
 
+    /** X300 main camera with vivo's 50 MP permission: it moves, then stays at 66 us, ISO 50 and never says it is done. */
+    @Test fun anExposureThatMovedAndNeverSettledIsFoundToo() {
+        fun looks(settlesAtMs: Long): Int {
+            val s = StuckExposure().apply { start(true) }
+            var n = 0
+            for (ms in 0L..10_000L step 33L) {
+                val nanos = if (ms < 200) 10_000_000L else 66_000L
+                s.onResult(50, nanos, ms, searching = ms < settlesAtMs)
+                if (!s.due(ms)) continue
+                s.looking(ms); n++
+                if (s.onLook(0f, 0.002f, 50, nanos, 50)) return n
+            }
+            return 0
+        }
+        assertEquals(3, looks(Long.MAX_VALUE))
+        assertEquals("the phone finished: its own choice", 0, looks(500))
+    }
+
     @Test fun oneBrightLookIsNotEnoughAndAHoldStartsAgain() {
         val s = StuckExposure().apply { start(true) }
         s.onResult(400, 10_000_000, 0)

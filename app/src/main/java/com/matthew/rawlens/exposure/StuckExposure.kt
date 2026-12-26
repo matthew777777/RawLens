@@ -5,26 +5,30 @@ package com.matthew.rawlens
 /**
  * Finds a phone whose own exposure says it is ready but never moves: on a vivo X100 Ultra every photo beside RAW alone came out
  * white at one fixed value (RawLens Probe, 2026-12-26). Judged by the picture: almost white or almost black in several looks in a
- * row while the exposure has kept one value since the session began and clearly had room to go. The first change ends the watch.
+ * row while the exposure has kept one value and clearly had room to go. A change ends the watch once the phone also says it is done:
+ * a vivo X300 with the 50 MP permission went to 66 us at ISO 50 in a dim room and searched there for good (2026-12-26).
  * Camera thread only.
  */
 internal class StuckExposure {
     private var watching = false
+    private var moved = false
     private var pair: SensorExposure? = null
     private var sinceMs = 0L
     private var lookedMs = 0L
     private var bad = 0
 
-    fun start(on: Boolean) { watching = on; again() }
+    fun start(on: Boolean) { watching = on; moved = false; again() }
 
     /** The exposure is held or set by someone else for now: that says nothing. */
     fun again() { pair = null; bad = 0 }
 
-    fun onResult(iso: Int, nanos: Long, nowMs: Long) {
+    /** [searching]: the phone says its exposure is not settled yet. */
+    fun onResult(iso: Int, nanos: Long, nowMs: Long, searching: Boolean = false) {
         if (!watching || iso <= 0 || nanos <= 0L) return
         val now = SensorExposure(iso, nanos)
+        if (pair != null && pair != now) { moved = true; again() }
+        if (moved && !searching) { watching = false; return }
         if (pair == null) { pair = now; sinceMs = nowMs; lookedMs = nowMs }
-        else if (pair != now) watching = false
     }
 
     /** Time for a look at the picture? Seldom while it looks normal. */

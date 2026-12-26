@@ -3332,7 +3332,7 @@ class RawCameraController(
         if (request.get(CaptureRequest.CONTROL_AE_MODE) == CaptureRequest.CONTROL_AE_MODE_OFF || request.get(CaptureRequest.CONTROL_AE_LOCK) == true ||
             exposureHoldRequested || exposureCompensation != 0 || flashPrecapture != null || captureInProgress.get()) return stuckExposure.again()
         stuckExposure.onResult(sensor(CaptureResult.SENSOR_SENSITIVITY) ?: return, sensor(CaptureResult.SENSOR_EXPOSURE_TIME) ?: return,
-            SystemClock.elapsedRealtime())
+            SystemClock.elapsedRealtime(), searching = sensor(CaptureResult.CONTROL_AE_STATE) == CaptureResult.CONTROL_AE_STATE_SEARCHING)
     }
 
     private fun onStuckExposureLook(sample: EttrRawSample, result: CaptureResult) {
@@ -3341,7 +3341,7 @@ class RawCameraController(
         val clipped = sample.frameBins?.let(HighlightFrames::clipped) ?: HighlightFrames.clipped(sample.saturated, sample.totals)
         val lowest = LapisRootSession.isoRange(characteristics)?.lower ?: return
         if (stuckExposure.onLook(clipped, RawProgramMeter.meanBrightness(sample), iso, time, lowest))
-            rawAeTakesOver(iso, time, "HAL AE says it is ready but never moved, %.0f %% of the picture is white".format(clipped * 100))
+            rawAeTakesOver(iso, time, "HAL AE stands still on a wrong exposure, %.0f %% of the picture is white".format(clipped * 100))
     }
 
     /** AUTO/PROGRAM on a route with no HAL AE: the RAW PROGRAM loop owns exposure. */
