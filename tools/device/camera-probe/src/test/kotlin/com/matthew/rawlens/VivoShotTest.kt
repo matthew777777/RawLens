@@ -55,13 +55,17 @@ class VivoShotTest {
         val ways = VivoShot.recordedWays(2)
         assertEquals(ways.first().name, VivoShot.waysFor("V2502A", 2).first().name)
         assertEquals(android.hardware.HardwareBuffer.USAGE_CPU_READ_OFTEN, ways.first().usage)
-        for (way in ways) {
-            assertEquals(VivoShot.Outputs.RUNNING_JPEG, way.outputs)
-            val sent = (way.keys + way.stillKeys).filter { it.scope == VendorKeyScope.REQUEST }.onEach { it.validate() }.associate { it.name to it.value }
-            assertEquals(mapOf("com.vivo.current_ui_module" to "16", "vivo.control.streamsUsage" to "2,1,0", "vivo.control.echo.mode" to "1",
-                "vivo.control.session.uiSwitch_state" to "0", "vivo.control.ai_highresolution" to "1", "vivo.control.advance_fullsize" to "1"), sent)
+        val shared = mapOf("com.vivo.current_ui_module" to "16", "vivo.control.streamsUsage" to "2,1,0", "vivo.control.session.uiSwitch_state" to "0",
+            "vivo.control.ai_highresolution" to "1", "vivo.control.advance_fullsize" to "1")
+        val pro = mapOf("vivo.control.is_pro_mode" to "1", "vivo.control.isCapture" to "0", "vivo.control.currentModeEx" to "256")
+        val echo = "vivo.control.echo.mode"
+        val sent = ways.map { way ->
+            assertEquals(VivoShot.Outputs.RUNNING_JPEG, way.outputs); assertTrue(way.stillKeys.isEmpty())
+            way.keys.onEach { it.validate() }.filter { it.scope == VendorKeyScope.REQUEST }.associate { it.name to it.value }
         }
-        assertTrue(ways[1].keys.isEmpty())
+        assertEquals(listOf(shared + pro + (echo to "1"), shared + (echo to "1"), shared + pro + (echo to "1"), shared + pro + (echo to "1"),
+            shared + pro + (echo to "2") + ("vivo.control.is_ProRaw_on" to "1")), sent)
+        assertEquals(ways.size, ways.map { it.name }.toSet().size)
         // Nobody has seen its 200 MP request.
         assertTrue(VivoShot.recordedWays(4).isEmpty())
     }
@@ -69,6 +73,13 @@ class VivoShotTest {
     @Test fun aWrongBlackLevelIsNoticed() {
         fun wrong(real: Int, told: Float?, white: Int) = CameraTests.blackIsWrong(List(4) { real }, told?.let { t -> List(4) { t } }, white)
         assertTrue(wrong(64, 0f, 1023)); assertTrue(!wrong(66, 64f, 1023)); assertTrue(!wrong(1030, 1024f, 16383)); assertTrue(!wrong(64, null, 1023))
+    }
+
+    @Test fun exposuresKeepTheBrightnessAndEndWithThePhonesOwn() {
+        val own = ModeShot.Exposure(10_000_000L, 950); val all = VivoShot.exposures(own)
+        assertEquals(own, all.last()); assertEquals(100 to 95_000_000L, all.first().let { it.iso to it.ns })
+        for (e in all) assertTrue(kotlin.math.abs(e.ns * e.iso / (own.ns * own.iso).toDouble() - 1) < 0.01)
+        assertEquals(100_000_000L, VivoShot.exposures(ModeShot.Exposure(30_000_000L, 3200)).first().ns)
     }
 
     @Test fun onlyMainAndTeleAreTried() {

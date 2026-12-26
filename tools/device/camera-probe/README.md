@@ -217,6 +217,23 @@ deleted afterwards. Less than about 6 GB of free storage leaves the recording ou
 Cameras that appear only under another app's name are now also tried in their other sensor modes of the normal size (OPPO, OnePlus, realme). When
 the picture is too dark to show an in-sensor zoom, the phone's own mode data decides, and the result says so.
 
+## vivo X300 Pro: rear 50 MP works (2.01)
+
+"50 MP test" 2.00 gave the first real rear 50 MP RAWs on this phone: main 8192x6144 and tele 8160x6144, 3 of 3 each, plain Bayer, black 64,
+white 1023. It takes vivo's own request, and a photo reader without any usage flag; with CPU read the session is refused. 200 MP stays empty.
+All of them ran at 10 ms, ISO 100, whatever the light. So the test now names the exposure itself after the first photos, from ISO 100 to 6400
+at the same brightness, and logs the sensor mode of each: vivo's own camera falls back to 12 MP in the dark.
+
+RawLens has the two lenses (H1x and H3.5x, `JpegBeside`), so "RawLens check" tries them with the same outputs and keys.
+
+## vivo X300 Pro: SuperRAW recorded (2.00)
+
+A second recording of vivo's own camera, this time SuperRAW with 50 MP on the tele, twice. In a dark room (ISO 8076) the phone
+reported sensorMode 0 and saved a 4080x3072 DNG; in better light (ISO 398), with the same keys, sensorMode 1 and a real 8160x6144 DNG. So the phone
+seems to choose by the light, and this test needs a bright scene: look for sensorMode 1 in the log. Both DNGs are denoised. Android counted no picture on any of the three photo outputs, so vivo's app gets it another way that other apps
+do not see. It also showed three keys that the first recording did not watch: `is_pro_mode` 1, `isCapture` 0, `currentModeEx` 256. The
+"50 MP test" now sends them with vivo's normal 50 MP request, and tries SuperRAW once at the end.
+
 ## Settings named by phone owners (1.99)
 
 `ReportedSettings` holds settings without root that owners describe and the general search missed: Xiaomi session types 0x9008, 0x9002, 0x900b and
