@@ -426,9 +426,9 @@ class DeviceLensProfilesTest {
         assertEquals(listOf("H0.5B", "H1xB", "H3.2B", "H5xB"), older.filter { it.maxSdk == 36 }.map { it.name })
         assertTrue(older.filter { it.maxSdk == 36 }.all { it.photo!!.sessionMode == 0 && it.photo!!.binnedGuard })
         fun mode(l: DeviceLensProfiles.Lens) = l.entries.firstOrNull { it.name == VendorSensorModePolicy.CURRENT_MODE }?.value
-        assertEquals(mapOf("1xD" to "7", "1xD+" to "23", "2x" to "6", "10x" to "3"),
+        assertEquals(mapOf("1xD" to "7", "1xD+" to "23", "2x" to "6"),
             lenses.filter { mode(it) != null }.associate { it.name to mode(it) })
-        assertTrue(lenses.filter { mode(it) != null }.all { it.cameraId == if (it.name == "10x") "5" else "0" })
+        assertTrue(lenses.filter { mode(it) != null }.all { it.cameraId == "0" })
         val full = lenses.filter { it.photo != null }
         assertEquals(setOf("2", "3", "4", "5"), full.map { it.cameraId }.toSet())
         assertTrue(full.all { it.photo!!.separateSession && it.photo!!.preview == null && it.photo!!.vendorUsage })

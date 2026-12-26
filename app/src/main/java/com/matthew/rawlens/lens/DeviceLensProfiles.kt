@@ -265,8 +265,8 @@ internal object DeviceLensProfiles {
      * lenses, also as a running stream ([fps] 22 on the main, 12 on 0.5x and 3.2x, 15 on 5x), codes from 1024 although the phone
      * names 64 and 1023 on all but the main. The older way (photo alone, remosaic key on the still) fills only a quarter there.
      */
-    private fun auroraPhoto(fps: Int, levels: Pair<Int, Int>? = 1024 to 16383) = Photo(8192, 6144, separateSession = true, buffers = 3, vivoStill = false,
-        binnedGuard = true, holdFocus = true, vendorUsage = true, cpuUsage = true, leadFrames = 4, burstInSession = true,
+    private fun auroraPhoto(fps: Int, levels: Pair<Int, Int>? = 1024 to 16383, lead: Int = 4) = Photo(8192, 6144, separateSession = true, buffers = 3, vivoStill = false,
+        binnedGuard = true, holdFocus = true, vendorUsage = true, cpuUsage = true, leadFrames = lead, burstInSession = true,
         useCase = 65540L, sessionMode = 36871, minFrameNs = 1_000_000_000L / fps + 1, settleMs = 500L, levels = levels,
         idleStream = PrivateStream(1440, 1080, 0L, android.graphics.ImageFormat.YUV_420_888),
         stillEntries = listOf(VendorKeyScope.SESSION, VendorKeyScope.REQUEST).map {
@@ -1105,7 +1105,7 @@ internal object DeviceLensProfiles {
             id = "xiaomi_14_ultra",
             name = "Xiaomi 14 Ultra",
             description = "Standard lenses, H = 50 MP photos, 1xD = finer 14-bit RAW, 1xD+ = finest 14-bit RAW in 16:9, " +
-                "2x and 10x = in-sensor zoom. The extra lenses are new and still being tested.",
+                "2x = in-sensor zoom. The extra lenses are new and still being tested.",
             models = setOf("24030PN60G", "24031PN0DC"),
             devices = setOf("aurora"),
             lenses = listOf(
@@ -1118,12 +1118,12 @@ internal object DeviceLensProfiles {
                 Lens("1xD", "0", rawSize = "4096x3072", entries = auroraMode(7)),
                 Lens("1xD+", "0", rawSize = "4096x2304", entries = auroraMode(23)),
                 Lens("2x", "0", rawSize = "4096x3072", quad = true, quadCheck = true, entries = auroraMode(6)),
-                // Mode 3 in the tele's sensor file: the centre 4096x3072 of 8192x6144 at 30 fps, with focus pixels. The 3.2x has no such mode.
-                Lens("10x", "5", rawSize = "4096x3072", companion = RUNNING_PREVIEW, quad = true, quadCheck = true, entries = auroraMode(3)),
-                Lens("H0.5", "3", rawSize = "4096x3072", companion = RUNNING_PREVIEW, photo = auroraPhoto(12)),
-                Lens("H1x", "2", rawSize = "4096x3072", companion = RUNNING_PREVIEW, photo = auroraPhoto(22)),
-                Lens("H3.2", "4", rawSize = "4096x3072", companion = RUNNING_PREVIEW, photo = auroraPhoto(12)),
-                Lens("H5x", "5", rawSize = "4096x3072", companion = RUNNING_PREVIEW, photo = auroraPhoto(15)),
+                // No 10x: the tele has a 2x zoom mode (3), but it stayed in mode 1 with every request, the picture was the 5x one (2026-12-26).
+                // lead = 10: after four frames the tele lenses were still on their way to the asked distance and the photos were soft.
+                Lens("H0.5", "3", rawSize = "4096x3072", companion = RUNNING_PREVIEW, photo = auroraPhoto(12, lead = 10)),
+                Lens("H1x", "2", rawSize = "4096x3072", companion = RUNNING_PREVIEW, photo = auroraPhoto(22, lead = 10)),
+                Lens("H3.2", "4", rawSize = "4096x3072", companion = RUNNING_PREVIEW, photo = auroraPhoto(12, lead = 10)),
+                Lens("H5x", "5", rawSize = "4096x3072", companion = RUNNING_PREVIEW, photo = auroraPhoto(15, lead = 10)),
                 Lens("H0.5B", "3", rawSize = "4096x3072", photo = auroraOldPhoto(), maxSdk = 36),
                 Lens("H1xB", "2", rawSize = "4096x3072", photo = auroraOldPhoto(), maxSdk = 36),
                 Lens("H3.2B", "4", rawSize = "4096x3072", photo = auroraOldPhoto(), maxSdk = 36),
