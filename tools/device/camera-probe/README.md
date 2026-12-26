@@ -217,6 +217,11 @@ deleted afterwards. Less than about 6 GB of free storage leaves the recording ou
 Cameras that appear only under another app's name are now also tried in their other sensor modes of the normal size (OPPO, OnePlus, realme). When
 the picture is too dark to show an in-sensor zoom, the phone's own mode data decides, and the result says so.
 
+## Motorola: full size is blocked until a restart (2.10)
+
+On the Motorola Signature all 11 lenses work after a restart. Once Motorola's own camera has been open, even at 1x, 48MP and H3x fill
+only a quarter of the photo until the phone restarts. The check now says so. RawLens shows a message as well and suggests H1x (36 MP).
+
 ## vivo X100 Pro: first profile (2.08)
 
 A run of 1.89 on a V2324A found RAW on all three rear cameras (hidden ids 4, 2 and 3) and a 50 MP photo on each of them with vivo's

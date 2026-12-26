@@ -236,6 +236,8 @@ class RawCameraController(
     private val lensListStore = LensListStore(context)
     @Volatile internal var onPhotoCaptureAccepted: (() -> Unit)? = null
     private val experimentalLenses = ExperimentalLenses(context)
+    /** Another camera app blocked this lens's full size; only a restart of the phone helps ([DeviceLensProfiles.blockedUntilRestart]). */
+    @Volatile internal var onFullSizeBlocked: (() -> Unit)? = null
     /** Told the name of an experimental lens that failed; the normal one opens by itself. */
     @Volatile internal var onExperimentalLensFailed: ((name: String, normalCameraId: String) -> Unit)? = null
     /** Camera thread: the experimental lens waited for ([watchExperimentalLens]). */
@@ -11341,6 +11343,9 @@ class RawCameraController(
                 runCatching { FullSizeBinnedGuard.check(view) }.getOrNull() else null
             if (repaired != null) {
                 Log.w(LOG_TAG, "Full-size RAW holds a binned ${repaired.width}x${repaired.height} frame on lens $selectedCameraId")
+                // The lens itself is fine then: say what helps and stay on it.
+                val blocked = DeviceLensProfiles.blockedUntilRestart(photo)
+                if (blocked) onFullSizeBlocked?.invoke()
                 if (photo?.liveKeys == true) cameraHandler.post {
                     if (photoBusy) livePhotoBinned = true
                     else if (refuseLivePhoto("sensor stayed binned")) {
@@ -11352,12 +11357,12 @@ class RawCameraController(
                 if (burst != null) {
                     FullSizeRaw.free(view)
                     abortFullSizeBurst(burst, "SENSOR STAYED BINNED")
-                    if (livePhoto() == null) leaveExperimentalLens("sensor stayed binned")
+                    if (!blocked && livePhoto() == null) leaveExperimentalLens("sensor stayed binned")
                     return
                 }
                 cameraHandler.post {
                     onState("SENSOR STAYED BINNED • SAVED ${repaired.width}×${repaired.height}")
-                    if (livePhoto() == null) leaveExperimentalLens("sensor stayed binned")
+                    if (!blocked && livePhoto() == null) leaveExperimentalLens("sensor stayed binned")
                 }
                 saveRawFrame(image, result, captureLabel, CloseOnceOwner(listOf(view), FullSizeRaw::free), raw = repaired)
                 return

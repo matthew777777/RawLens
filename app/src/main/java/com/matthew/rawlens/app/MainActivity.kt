@@ -290,6 +290,12 @@ class MainActivity : Activity() {
                     Localization.text("The $failed lens is experimental and did not work. Back to the normal lens."), Toast.LENGTH_LONG).show()
             }
         }
+        controller.onFullSizeBlocked = {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) Toast.makeText(this,
+                    Localization.text("Another camera app blocked full size. Restart the phone, or use H1x (36 MP)."), Toast.LENGTH_LONG).show()
+            }
+        }
         controller.onPhotoCaptureAccepted = {
             runOnUiThread {
                 if (activityResumed && !isVideoMode) {
