@@ -539,6 +539,24 @@ internal object DeviceLensProfiles {
                 Lens("H3.5x", "3", rawSize = "4080x3072", photo = vivoRearPhoto(8160)),
             ),
         ),
+        // RawLens Probe on two V2515 (Android 17, no root), 2026-12-26: all normal lenses and the front 50 MP frame with 2.07 and 2.10; the
+        // X300 Pro's rear request gave 11 of 11 full, sharp 50 MP photos on main and tele, up to ISO 6400. 200 MP came out empty. Camera 5
+        // is the tele again, for vivo's add-on lens. V2509A is the Chinese model, not seen by us.
+        Profile(
+            id = "vivo_x300",
+            name = "vivo X300",
+            description = "Ultra-wide, main, 3× telephoto and front at full RAW16 size, H = 50 MP photos. No root needed. Still being tested.",
+            models = setOf("V2515", "V2509A"),
+            lenses = listOf(
+                Lens("UW", "4", rawSize = "4080x3060"),
+                Lens("1x", "2", rawSize = "4080x3072"),
+                Lens("3x", "3", rawSize = "4096x3072"),
+                Lens("SELF", "1", rawSize = "4080x3060"),
+                Lens("HSELF", "1", rawSize = "4080x3060", photo = vivoFrontPhoto()),
+                Lens("H1x", "2", rawSize = "4080x3072", photo = vivoRearPhoto(8160)),
+                Lens("H3x", "3", rawSize = "4096x3072", photo = vivoRearPhoto(8192)),
+            ),
+        ),
         Profile(
             id = "vivo_x300_ultra",
             name = "vivo X300 Ultra",

@@ -623,6 +623,15 @@ class DeviceLensProfilesTest {
         assertEquals(0 to 0, video.sensorLeft to video.sensorTop)
     }
 
+    /** The same requests as on the X300 Pro; main and tele have each other's width. */
+    @Test fun vivoX300TakesTheX300ProsPhotosInItsOwnSizes() {
+        fun photos(model: String) = DeviceLensProfiles.matching(model).single().lenses.filter { it.photo != null }.associate { it.cameraId to it.photo!! }
+        val own = photos("V2515"); val pro = photos("V2502A")
+        assertEquals(mapOf("1" to 8160, "2" to 8160, "3" to 8192), own.mapValues { it.value.width })
+        for ((camera, photo) in own) assertEquals(pro.getValue(camera), photo.copy(width = pro.getValue(camera).width))
+        assertEquals("vivo_x300", DeviceLensProfiles.matching("V2509A").single().id)
+    }
+
     @Test fun vivoX300ProRearPhotosAreAskedForLikeVivosOwn() {
         val lenses = DeviceLensProfiles.matching("V2502A").single().lenses.filter { it.photo?.jpegBeside == true }
         assertEquals(listOf("H1x" to "2", "H3.5x" to "3"), lenses.map { it.name to it.cameraId })
