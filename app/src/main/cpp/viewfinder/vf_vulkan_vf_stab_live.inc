@@ -151,11 +151,15 @@ static bool createStabLiveSized(Context* ctx, int w, int h, bool full) {
 }  // namespace
 
 extern "C" JNIEXPORT jint JNICALL
-Java_com_matthew_rawlens_VfStabLive_initNative(JNIEnv* env, jobject, jbyteArray spv, jint w, jint h, jboolean full) {
+Java_com_matthew_rawlens_VfStabLive_initNative(JNIEnv* env, jobject, jbyteArray spv, jint w, jint h, jboolean full,
+                                               jboolean eightBit) {
     const std::lock_guard<std::mutex> vkGuard(vkMutex);
     if (g == nullptr) return VFVK_NOT_INITIALIZED;
     if (w <= 0 || h <= 0 || w > VFVK_MAX_EDGE || h > VFVK_MAX_EDGE || w % 2 || h % 2) return VFVK_BAD_ARGUMENT;
     auto& s = g->stabLive;
+    const bool out8 = eightBit == JNI_TRUE;
+    if (out8 && (full == JNI_TRUE || !g->storage16)) return VFVK_BAD_ARGUMENT;
+    if (s.pipeline && s.out8 != out8) { vkQueueWaitIdle(g->queue); destroyStabLive(g); }
     if (s.pipeline && s.w == w && s.h == h && s.full == (full == JNI_TRUE)) return VFVK_OK;
     if (s.w) { vkQueueWaitIdle(g->queue); destroyStabLiveSized(g); }
     if (!s.pipeline) {
@@ -167,7 +171,8 @@ Java_com_matthew_rawlens_VfStabLive_initNative(JNIEnv* env, jobject, jbyteArray 
         if (!createStabLivePipeline(g, code)) { destroyStabLive(g); return VFVK_PIPELINE_FAILED; }
     }
     if (!createStabLiveSized(g, w, h, full == JNI_TRUE)) { destroyStabLive(g); return VFVK_DEVICE_FAILED; }
-    LOGI("vf-vk: live stab ready %dx%d 4:2:%d", w, h, full ? 2 : 0);
+    s.out8 = out8;
+    LOGI("vf-vk: live stab ready %dx%d 4:2:%d %d-bit", w, h, full ? 2 : 0, out8 ? 8 : 10);
     return VFVK_OK;
 }
 
@@ -210,17 +215,23 @@ Java_com_matthew_rawlens_VfStabLive_submitNative(JNIEnv* env, jobject, jobject s
     // Null = the same tight layout as the source; else y stride, uv stride, w, h, uv offset of an encoder picture.
     jint st[4] = {yStrideB, uvStrideB, s.w, s.h};
     int64_t dstUvBase = (int64_t)yStrideB * s.h;
+    const int dstB = s.out8 ? 1 : 2;
+    if (s.out8) {   // only ever a described NV12 picture
+        jint bits = 0;
+        if (dstLayout && env->GetArrayLength(dstLayout) >= 6) env->GetIntArrayRegion(dstLayout, 5, 1, &bits);
+        if (bits != 8) return -VFVK_BAD_ARGUMENT;
+    }
     if (dstLayout) {
         if (s.full || env->GetArrayLength(dstLayout) < 4) return -VFVK_BAD_ARGUMENT;
         env->GetIntArrayRegion(dstLayout, 0, 4, st);
-        if (env->ExceptionCheck() || st[0] < s.w * 2 || st[1] < s.w * 2 || (st[0] & 3) || (st[1] & 3) ||
+        if (env->ExceptionCheck() || st[0] < s.w * dstB || st[1] < s.w * dstB || (st[0] & 3) || (st[1] & 3) ||
             st[2] != s.w || st[3] != s.h) return -VFVK_BAD_ARGUMENT;
         dstUvBase = p010UvBase(env, dstLayout, st[0], s.h);
     }
     ImportedBuffer src, dst;
     int rr = importP010Out(g, srcBuf, yStrideB, uvStrideB, s.w, s.h, &src);
     if (rr == VFVK_OK) rr = importP010Out(g, dstBuf, st[0], st[1], s.w, s.h, &dst,
-                                          dstLayout ? p010Measured(env, dstLayout, dstUvBase) : 0);
+                                          dstLayout ? p010Measured(env, dstLayout, dstUvBase) : 0, dstB);
     if (rr != VFVK_OK) return rr == -20 ? -20 : -rr;
     float* node = reinterpret_cast<float*>(s.meshMap + s.meshStride * slot);
     env->GetFloatArrayRegion(mesh, 0, nodes, node);
@@ -262,7 +273,7 @@ Java_com_matthew_rawlens_VfStabLive_submitNative(JNIEnv* env, jobject, jobject s
                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                       VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED);
     }
-    StabLiveParams pc{{s.w, s.h, s.meshW, s.full ? 1 : 0}, {dstLayout ? st[0] / 2 : s.w, dstLayout ? st[1] / 2 : s.w, (int32_t)(dstUvBase / 2), 0}};
+    StabLiveParams pc{{s.w, s.h, s.meshW, s.full ? 1 : 0}, {dstLayout ? st[0] / dstB : s.w, dstLayout ? st[1] / dstB : s.w, (int32_t)(dstUvBase / dstB), 0}};
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 1, &s.sets[slot], 0, nullptr);
     vkCmdPushConstants(cmd, s.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);

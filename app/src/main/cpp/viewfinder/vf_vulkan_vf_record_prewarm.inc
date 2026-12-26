@@ -11,7 +11,8 @@
 // but the late compile that take would have had anyway.
 extern "C" JNIEXPORT jint JNICALL
 Java_com_matthew_rawlens_VfVulkan_prewarmRecordNative(JNIEnv* env, jobject, jobjectArray spvs, jboolean bakeLut,
-                                                      jintArray shape, jboolean forGpuEncoder) {
+                                                      jintArray shape, jboolean forGpuEncoder,
+                                                      jboolean eightBitDevelop, jboolean eightBitStab) {
     constexpr int kSpvs = 7, kShape = 8;
     if (!spvs || env->GetArrayLength(spvs) != kSpvs || !shape || env->GetArrayLength(shape) != kShape) return VFVK_BAD_ARGUMENT;
     jint sh[kShape];
@@ -39,7 +40,14 @@ Java_com_matthew_rawlens_VfVulkan_prewarmRecordNative(JNIEnv* env, jobject, jobj
         if (r != VFVK_OK) return r;
     }
     const bool lut = bakeLut == JNI_TRUE;
-    if (ctx->yuvPipeline != VK_NULL_HANDLE && ctx->prewarmedLut != lut) releaseSessionResources(ctx);
+    if (ctx->yuvPipeline != VK_NULL_HANDLE && (ctx->prewarmedLut != lut || ctx->out8 != (eightBitDevelop == JNI_TRUE)))
+        releaseSessionResources(ctx);
+    // Without 16-bit stores there are no NV12 shaders; the take then finds out itself.
+    if ((eightBitDevelop || eightBitStab) && !ctx->storage16) {
+        destroyContext(ctx);
+        return VFVK_NO_EXTENSION;
+    }
+    ctx->out8 = eightBitDevelop == JNI_TRUE;
     // Same order and fallbacks as the take's own init calls, which skip what exists.
     bool ok = ctx->f16Pipeline != VK_NULL_HANDLE || createLinkedPipeline(ctx, code[1].data(), code[1].size(), &ctx->f16Pipeline);
     if (ok && ctx->yuvPipeline == VK_NULL_HANDLE) {
@@ -58,12 +66,20 @@ Java_com_matthew_rawlens_VfVulkan_prewarmRecordNative(JNIEnv* env, jobject, jobj
         const int yStrideB = sh[3] * 2, uvStrideB = sh[3] * (sh[7] ? 4 : 2);  // allocateBuffers
         p.gMisc[1] = float(yStrideB / 2); p.gMisc[2] = float(uvStrideB / 2); p.gMisc[3] = float(int64_t(yStrideB) * sh[4]);
         p.sDims[3] = sh[5] | (sh[7] ? 16 : 0) | (sh[6] ? 32 : 0);
+        dgGreenPipe(ctx, 2);
         dgGreenInterior(ctx, p);
-        if (sh[1] == sh[3] && sh[2] == sh[4]) dgFusedAligned(ctx, p, sh[6] != 0);
-        else dgFusedDownscale(ctx, p);
+        const VkPipeline shape = ctx->fusedPathOverride == 0 ? VK_NULL_HANDLE
+            : sh[1] == sh[3] && sh[2] == sh[4] ? dgFusedAligned(ctx, p, sh[6] != 0)
+            : fusedDownscales(p) ? dgFusedDownscale(ctx, p) : VK_NULL_HANDLE;
+        if (shape == VK_NULL_HANDLE) dgFusedGeneric(ctx);
+    }
+    if (ok && ctx->fusedPipeline != VK_NULL_HANDLE && sh[0] < 0 && ctx->fusedPathOverride != 0) {   // MHC
+        if (sh[1] == sh[3] && sh[2] == sh[4]) { fusedPath(ctx, 1); fusedPath(ctx, 3); } else fusedPath(ctx, 2);
     }
     // Optional: without it a stabilized take builds (or refuses) it itself.
+    if (ctx->stabLive.pipeline != VK_NULL_HANDLE && ctx->stabLive.out8 != (eightBitStab == JNI_TRUE)) destroyStabLive(ctx);
     if (ok && ctx->stabLive.pipeline == VK_NULL_HANDLE && !createStabLivePipeline(ctx, code[6])) destroyStabLive(ctx);
+    ctx->stabLive.out8 = eightBitStab == JNI_TRUE;
     const std::lock_guard<std::mutex> vkGuard(vkMutex);
     if (!ok || recordSessionActive || parkedCtx != nullptr) {
         destroyContext(ctx);

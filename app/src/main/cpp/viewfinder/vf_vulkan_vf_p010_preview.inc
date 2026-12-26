@@ -43,8 +43,17 @@ static int64_t p010Measured(JNIEnv* env, jintArray istrides, int64_t uvBaseB) {
     return env->GetArrayLength(istrides) >= 5 ? uvBaseB : 0;
 }
 
+// Bytes per sample of the picture the caller describes: a sixth stride value of 8 = NV12
+// (always with a measured offset). 0 = not what the loaded shaders write.
+static int outSampleBytes(Context* ctx, JNIEnv* env, jintArray istrides) {
+    jint bits = 0;
+    if (env->GetArrayLength(istrides) >= 6) env->GetIntArrayRegion(istrides, 5, 1, &bits);
+    if ((bits == 8) != ctx->out8) { LOGW("vf-vk: %s picture for %s shaders", bits == 8 ? "NV12" : "P010", ctx->out8 ? "NV12" : "P010"); return 0; }
+    return ctx->out8 ? 1 : 2;
+}
+
 static int importP010Out(Context* ctx, AHardwareBuffer* dstBuf, int yStrideB, int uvStrideB,
-                         int fw, int fh, ImportedBuffer* out, int64_t uvBaseB = 0) {
+                         int fw, int fh, ImportedBuffer* out, int64_t uvBaseB = 0, int sampleB = 2) {
     auto it = ctx->yuvOuts.find(dstBuf);
     if (it != ctx->yuvOuts.end()) {
         *out = it->second;
@@ -74,7 +83,7 @@ static int importP010Out(Context* ctx, AHardwareBuffer* dstBuf, int yStrideB, in
         yStrideB == fw * 2 && (uvStrideB == fw * 2 || uvStrideB == fw * 4);  // fw*4: P210 row-pair view
     // Measured offset: nothing to guess, the picture only has to fit.
     const bool measured = uvBaseB > 0;
-    const uint64_t end = (uint64_t)uvBaseB + (uint64_t)uvStrideB * (uint64_t)(fh / 2 - 1) + (uint64_t)fw * 2;
+    const uint64_t end = (uint64_t)uvBaseB + (uint64_t)uvStrideB * (uint64_t)(fh / 2 - 1) + (uint64_t)fw * sampleB;
     if (measured ? (uvBaseB < (int64_t)yStrideB * fh || (uvBaseB & 3) != 0 || ahbProps.allocationSize < end)
                  : (ahbProps.allocationSize < expect || (!linear && ahbProps.allocationSize - expect > 4096))) {
         LOGW("vf-vk: yuv-out not tight P010: alloc=%llu expect=%llu (y=%d uv=%d %dx%d)",
@@ -149,16 +158,16 @@ Java_com_matthew_rawlens_VfVideoGrade_gradeYuvSubmitNative(
     }
     // OUR OWN semi-planar P010: Y rows + interleaved UV rows, tight.
     // Anything else aborts loudly (-20) rather than misplacing chroma.
-    const int yStrideB = st[0], uvStrideB = st[1];
+    const int yStrideB = st[0], uvStrideB = st[1], sampleB = outSampleBytes(g, env, istrides);
     const int fw = st[2], fh = st[3];
     if (fw <= 0 || fh <= 0 || fw != params.dims[0] || fh != params.dims[1] ||
-        (fw % 2) != 0 || (fh % 2) != 0 || yStrideB < fw * 2 || uvStrideB < fw * 2 ||
+        (fw % 2) != 0 || (fh % 2) != 0 || !sampleB || yStrideB < fw * sampleB || uvStrideB < fw * sampleB ||
         (yStrideB % 2) != 0 || (uvStrideB % 4) != 0) {
         LOGW("vf-vk: yuv strides implausible y=%d uv=%d %dx%d", yStrideB, uvStrideB, fw, fh);
         return -VFVK_BAD_ARGUMENT;
     }
-    params.misc[1] = (float)(yStrideB / 2);
-    params.misc[2] = (float)(uvStrideB / 2);
+    params.misc[1] = (float)(yStrideB / sampleB);
+    params.misc[2] = (float)(uvStrideB / sampleB);
     const int64_t uvBaseB = p010UvBase(env, istrides, yStrideB, fh);
     params.misc[3] = (float)uvBaseB;
     params.misc2[0] = (fullRgb != 0) ? 1.0f : 0.0f;
@@ -172,7 +181,7 @@ Java_com_matthew_rawlens_VfVideoGrade_gradeYuvSubmitNative(
     // layout failure aborts before any dispatch is recorded.
     ImportedBuffer dstImg;
     {
-        int rr = importP010Out(g, dstBuf, yStrideB, uvStrideB, fw, fh, &dstImg, p010Measured(env, istrides, uvBaseB));
+        int rr = importP010Out(g, dstBuf, yStrideB, uvStrideB, fw, fh, &dstImg, p010Measured(env, istrides, uvBaseB), sampleB);
         if (rr != VFVK_OK) return (rr == -20) ? -20 : -rr;
     }
 
@@ -373,16 +382,16 @@ Java_com_matthew_rawlens_VfVideoGrade_gradeYuvBlockingNative(
         params.dims[0] > VFVK_MAX_EDGE * 2 || params.dims[1] > VFVK_MAX_EDGE * 2) {
         return VFVK_BAD_ARGUMENT;
     }
-    const int yStrideB = st[0], uvStrideB = st[1];
+    const int yStrideB = st[0], uvStrideB = st[1], sampleB = outSampleBytes(g, env, istrides);
     const int fw = st[2], fh = st[3];
     if (fw <= 0 || fh <= 0 || fw != params.dims[0] || fh != params.dims[1] ||
-        (fw % 2) != 0 || (fh % 2) != 0 || yStrideB < fw * 2 || uvStrideB < fw * 2 ||
+        (fw % 2) != 0 || (fh % 2) != 0 || !sampleB || yStrideB < fw * sampleB || uvStrideB < fw * sampleB ||
         (yStrideB % 2) != 0 || (uvStrideB % 4) != 0) {
         LOGW("vf-vk: yuv strides implausible y=%d uv=%d %dx%d", yStrideB, uvStrideB, fw, fh);
         return VFVK_BAD_ARGUMENT;
     }
-    params.misc[1] = (float)(yStrideB / 2);
-    params.misc[2] = (float)(uvStrideB / 2);
+    params.misc[1] = (float)(yStrideB / sampleB);
+    params.misc[2] = (float)(uvStrideB / sampleB);
     const int64_t uvBaseB = p010UvBase(env, istrides, yStrideB, fh);
     params.misc[3] = (float)uvBaseB;
     params.misc2[0] = (fullRgb != 0) ? 1.0f : 0.0f;
@@ -392,7 +401,7 @@ Java_com_matthew_rawlens_VfVideoGrade_gradeYuvBlockingNative(
     if (r != VFVK_OK) return r;
     ImportedBuffer dstImg;
     {
-        int rr = importP010Out(g, dstBuf, yStrideB, uvStrideB, fw, fh, &dstImg, p010Measured(env, istrides, uvBaseB));
+        int rr = importP010Out(g, dstBuf, yStrideB, uvStrideB, fw, fh, &dstImg, p010Measured(env, istrides, uvBaseB), sampleB);
         if (rr != VFVK_OK) return (rr == -20) ? -20 : rr;
     }
 
@@ -702,23 +711,23 @@ Java_com_matthew_rawlens_VfRecordPreview_previewSubmitNative(
              params.srcDims[0], params.srcDims[1], params.dims[0], params.dims[1], box);
         return -VFVK_BAD_ARGUMENT;
     }
-    const int yStrideB = st[0], uvStrideB = st[1];
+    const int yStrideB = st[0], uvStrideB = st[1], sampleB = outSampleBytes(g, env, istrides);
     const int fw = st[2], fh = st[3];
-    if (yStrideB < fw * 2 || uvStrideB < fw * 2 || fw <= 0 || fh <= 0 || (fh % 2) != 0 ||
+    if (!sampleB || yStrideB < fw * sampleB || uvStrideB < fw * sampleB || fw <= 0 || fh <= 0 || (fh % 2) != 0 ||
         (yStrideB % 2) != 0 || (uvStrideB % 4) != 0 ||
         fw != params.srcDims[0] || fh != params.srcDims[1]) {
         LOGW("vf-vk: preview strides implausible y=%d uv=%d %dx%d", yStrideB, uvStrideB, fw, fh);
         return -VFVK_BAD_ARGUMENT;
     }
-    params.strides[0] = yStrideB / 2;
-    params.strides[1] = uvStrideB / 2;
+    params.strides[0] = yStrideB / sampleB;
+    params.strides[1] = uvStrideB / sampleB;
     const int64_t uvBaseB = p010UvBase(env, istrides, yStrideB, fh);
     params.strides[2] = (int32_t)uvBaseB;
 
     // P010 in (the encode submit just validated + wrote it; cache hit).
     ImportedBuffer srcImg;
     {
-        int rr = importP010Out(g, srcBuf, yStrideB, uvStrideB, fw, fh, &srcImg, p010Measured(env, istrides, uvBaseB));
+        int rr = importP010Out(g, srcBuf, yStrideB, uvStrideB, fw, fh, &srcImg, p010Measured(env, istrides, uvBaseB), sampleB);
         if (rr != VFVK_OK) return (rr == -20) ? -20 : -rr;
     }
     // RGBA8 preview out (STORAGE_IMAGE, byte-exact for EGL re-import).
@@ -898,23 +907,23 @@ Java_com_matthew_rawlens_VfRgb8Convert_rgb8SubmitNative(
              params.srcDims[0], params.srcDims[1], params.dims[0], params.dims[1]);
         return -VFVK_BAD_ARGUMENT;
     }
-    const int yStrideB = st[0], uvStrideB = st[1];
+    const int yStrideB = st[0], uvStrideB = st[1], sampleB = outSampleBytes(g, env, istrides);
     const int fw = st[2], fh = st[3];
-    if (yStrideB < fw * 2 || uvStrideB < fw * 2 || fw <= 0 || fh <= 0 || (fh % 2) != 0 ||
+    if (!sampleB || yStrideB < fw * sampleB || uvStrideB < fw * sampleB || fw <= 0 || fh <= 0 || (fh % 2) != 0 ||
         (yStrideB % 2) != 0 || (uvStrideB % 4) != 0 ||
         fw != params.srcDims[0] || fh != params.srcDims[1]) {
         LOGW("vf-vk: rgb8 strides implausible y=%d uv=%d %dx%d", yStrideB, uvStrideB, fw, fh);
         return -VFVK_BAD_ARGUMENT;
     }
-    params.strides[0] = yStrideB / 2;
-    params.strides[1] = uvStrideB / 2;
+    params.strides[0] = yStrideB / sampleB;
+    params.strides[1] = uvStrideB / sampleB;
     const int64_t uvBaseB = p010UvBase(env, istrides, yStrideB, fh);
     params.strides[2] = (int32_t)uvBaseB;
 
     // P010 in (the encode submit just validated + wrote it; cache hit).
     ImportedBuffer srcImg;
     {
-        int rr = importP010Out(g, srcBuf, yStrideB, uvStrideB, fw, fh, &srcImg, p010Measured(env, istrides, uvBaseB));
+        int rr = importP010Out(g, srcBuf, yStrideB, uvStrideB, fw, fh, &srcImg, p010Measured(env, istrides, uvBaseB), sampleB);
         if (rr != VFVK_OK) return (rr == -20) ? -20 : -rr;
     }
     // RGBA8 convert out (STORAGE_IMAGE, byte-exact for EGL re-import).
@@ -1107,22 +1116,22 @@ Java_com_matthew_rawlens_VfRecordPreview_previewBlockingNative(
              params.srcDims[0], params.srcDims[1], params.dims[0], params.dims[1], box);
         return VFVK_BAD_ARGUMENT;
     }
-    const int yStrideB = st[0], uvStrideB = st[1];
+    const int yStrideB = st[0], uvStrideB = st[1], sampleB = outSampleBytes(g, env, istrides);
     const int fw = st[2], fh = st[3];
-    if (yStrideB < fw * 2 || uvStrideB < fw * 2 || fw <= 0 || fh <= 0 || (fh % 2) != 0 ||
+    if (!sampleB || yStrideB < fw * sampleB || uvStrideB < fw * sampleB || fw <= 0 || fh <= 0 || (fh % 2) != 0 ||
         (yStrideB % 2) != 0 || (uvStrideB % 4) != 0 ||
         fw != params.srcDims[0] || fh != params.srcDims[1]) {
         LOGW("vf-vk: preview strides implausible y=%d uv=%d %dx%d", yStrideB, uvStrideB, fw, fh);
         return VFVK_BAD_ARGUMENT;
     }
-    params.strides[0] = yStrideB / 2;
-    params.strides[1] = uvStrideB / 2;
+    params.strides[0] = yStrideB / sampleB;
+    params.strides[1] = uvStrideB / sampleB;
     const int64_t uvBaseB = p010UvBase(env, istrides, yStrideB, fh);
     params.strides[2] = (int32_t)uvBaseB;
 
     ImportedBuffer srcImg;
     {
-        int rr = importP010Out(g, srcBuf, yStrideB, uvStrideB, fw, fh, &srcImg, p010Measured(env, istrides, uvBaseB));
+        int rr = importP010Out(g, srcBuf, yStrideB, uvStrideB, fw, fh, &srcImg, p010Measured(env, istrides, uvBaseB), sampleB);
         if (rr != VFVK_OK) return (rr == -20) ? -20 : rr;
     }
     const VkExtent3D extent{uint32_t(params.dims[0]), uint32_t(params.dims[1]), 1};

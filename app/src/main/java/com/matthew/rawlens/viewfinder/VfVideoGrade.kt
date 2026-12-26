@@ -454,8 +454,9 @@ internal object VfVideoGrade {
     external fun gradeLutUploadNative(halfBits: ShortArray): Int
     external fun recordCubeUploadNative(rgba: ShortArray?, size: Int, parameters: FloatArray?): Int
 
-    fun recordAsset(asset: String, bakeLut: Boolean): String =
-        if (bakeLut) asset.removeSuffix(".spv") + "_cube.spv" else asset
+    /** [eightBit] = the build that writes (or, for the monitor, reads) NV12. */
+    fun recordAsset(asset: String, bakeLut: Boolean, eightBit: Boolean = false): String =
+        asset.removeSuffix(".spv") + (if (bakeLut) "_cube" else "") + (if (eightBit) "_nv12" else "") + ".spv"
 
     /** Create the grade-YUV pipeline from SPIR-V bytes. Idempotent. */
     external fun initGradeYuvNative(spv: ByteArray): Int

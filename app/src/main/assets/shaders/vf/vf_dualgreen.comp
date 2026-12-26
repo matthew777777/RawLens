@@ -40,7 +40,12 @@ layout(local_size_x = 8, local_size_y = 8) in;
 // 1 = interior cells only (window path), 3 = edge cells only (mirrored
 // taps), 0 = both. Separate pipelines keep register allocation to the path
 // that runs.
+#ifdef DG_FLAT_PATH
+// Built with the optimizer for one path (CMakeLists.txt): no arrays or helper functions are left for the driver.
+const int DG_PATH = DG_FLAT_PATH;
+#else
 layout(constant_id = 0) const int DG_PATH = 0;
+#endif
 // CFA phase of the take, known when the pipeline is chosen: which quad
 // position ((y & 1) << 1 | (x & 1)) of a cell holds red; -1 = read it from the
 // uniforms. Blue is the opposite corner. A fixed phase leaves two green

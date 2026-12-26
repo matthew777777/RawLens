@@ -256,3 +256,9 @@ Java_com_matthew_rawlens_VfVulkan_releaseRawStageHostNative(JNIEnv*, jobject, ji
     st.key = nullptr;
     releaseStageHost(g, st);
 }
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_matthew_rawlens_VfVulkan_gpuNameNative(JNIEnv* env, jobject) {
+    const std::lock_guard<std::mutex> guard(gGpuNameMutex);
+    return gGpuName.empty() ? nullptr : env->NewStringUTF(gGpuName.c_str());
+}

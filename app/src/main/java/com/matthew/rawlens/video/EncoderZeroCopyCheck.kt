@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.matthew.rawlens
 
-import android.content.Context
 import android.graphics.ImageFormat
+import android.hardware.DataSpace
 import android.hardware.HardwareBuffer
 import android.media.Image
 import android.media.ImageWriter
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.os.Build
-import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import androidx.annotation.RequiresApi
@@ -18,16 +17,22 @@ import java.time.Duration
 import kotlin.math.abs
 
 /** Where an encoder picture keeps its planes, in bytes. Measured once per take. */
-internal data class EncoderLayout(val yStrideB: Int, val uvStrideB: Int, val uvBaseB: Int) {
-    fun strides(width: Int, height: Int) = intArrayOf(yStrideB, uvStrideB, width, height, uvBaseB)
+internal data class EncoderLayout(val yStrideB: Int, val uvStrideB: Int, val uvBaseB: Int, val eightBit: Boolean = false) {
+    /** For the native calls. The last value tells P010 (10) from NV12 (8). */
+    fun strides(width: Int, height: Int) = intArrayOf(yStrideB, uvStrideB, width, height, uvBaseB, if (eightBit) 8 else 10)
 
     companion object {
-        /** From Android's plane view; only luma followed by U,V,U,V 16-bit words can be written by our shaders. */
-        fun of(yStride: Int, uvStride: Int, pixelStrides: List<Int>, uOffset: Long, vOffset: Long, width: Int, height: Int): EncoderLayout {
-            check(pixelStrides == listOf(2, 4, 4) && vOffset == uOffset + 2) { "not P010: $pixelStrides, U $uOffset, V $vOffset" }
-            check(yStride >= width * 2 && uvStride >= width * 2 && yStride % 4 == 0 && uvStride % 4 == 0) { "rows $yStride / $uvStride" }
+        /** Our own buffer holding tight NV12. */
+        fun ownNv12(width: Int, height: Int) = EncoderLayout(width, width, width * height, eightBit = true)
+
+        /** From Android's plane view; only luma followed by U,V,U,V samples (P010, NV12) can be written by our shaders. */
+        fun of(yStride: Int, uvStride: Int, pixelStrides: List<Int>, uOffset: Long, vOffset: Long, width: Int, height: Int,
+               eightBit: Boolean = false): EncoderLayout {
+            val b = if (eightBit) 1 else 2
+            check(pixelStrides == listOf(b, 2 * b, 2 * b) && vOffset == uOffset + b) { "not ${if (eightBit) "NV12" else "P010"}: $pixelStrides, U $uOffset, V $vOffset" }
+            check(yStride >= width * b && uvStride >= width * b && yStride % 4 == 0 && uvStride % 4 == 0) { "rows $yStride / $uvStride" }
             check(uOffset % 4 == 0L && uOffset >= yStride.toLong() * height && uOffset < 1L shl 25) { "colour plane at $uOffset" }
-            return EncoderLayout(yStride, uvStride, uOffset.toInt())
+            return EncoderLayout(yStride, uvStride, uOffset.toInt(), eightBit)
         }
     }
 }
@@ -40,10 +45,19 @@ internal class EncoderTarget(val image: Image, val buffer: HardwareBuffer) {
     }
 
     companion object {
+        /**
+         * 8-bit pictures say "JPEG colours" (BT.601, full range) by default, and encoders write that into the
+         * file; ours are BT.709 limited. 10-bit ones keep the colours the encoder was configured with.
+         */
+        @RequiresApi(33)
+        fun tagged(image: Image): Image = image.apply {
+            if (format == ImageFormat.YUV_420_888) dataSpace = DataSpace.DATASPACE_BT709
+        }
+
         /** Next free encoder picture, ready to be written; waits while the encoder still holds them all. */
         fun next(writer: ImageWriter): EncoderTarget {
             if (Build.VERSION.SDK_INT < 33) error("Needs Android 13+")
-            val image = writer.dequeueInputImage()
+            val image = tagged(writer.dequeueInputImage())
             var buffer: HardwareBuffer? = null
             try {
                 // getHardwareBuffer does not wait for the encoder's last read; getPlanes would.
@@ -69,20 +83,20 @@ internal class EncoderTarget(val image: Image, val buffer: HardwareBuffer) {
 internal object EncoderZeroCopyCheck {
     private const val GRID = 16
     private const val SRC = 64
-    private const val TRIAL_FRAMES = 4
 
-    private fun layoutOf(writer: ImageWriter, width: Int, height: Int): EncoderLayout =
+    fun layoutOf(writer: ImageWriter, width: Int, height: Int, eightBit: Boolean): EncoderLayout =
         writer.dequeueInputImage().use { image ->
             val p = image.planes
             check(p.size == 3) { "${p.size} planes" }
             val o = checkNotNull(VfEglImport.planeOffsets(p[0].buffer, p[1].buffer, p[2].buffer)) { "planes not readable" }
-            EncoderLayout.of(p[0].rowStride, p[1].rowStride, p.map { it.pixelStride }, o[0], o[1], width, height)
+            EncoderLayout.of(p[0].rowStride, p[1].rowStride, p.map { it.pixelStride }, o[0], o[1], width, height, eightBit)
         }
 
-    /** Layout of the encoder's pictures, or throws with the reason they cannot be used. Nothing gets encoded. */
-    fun verify(writer: ImageWriter, width: Int, height: Int): EncoderLayout {
+    /** Layout of the encoder's pictures, or throws with the reason they cannot be used. Nothing gets encoded.
+     *  The develop pipelines must already be the ones for [eightBit]. */
+    fun verify(writer: ImageWriter, width: Int, height: Int, eightBit: Boolean): EncoderLayout {
         val t0 = System.nanoTime()
-        val layout = layoutOf(writer, width, height)
+        val layout = layoutOf(writer, width, height, eightBit)
         val target = EncoderTarget.next(writer)
         try {
             HardwareBuffer.create(SRC, SRC, HardwareBuffer.RGBA_FP16, 1,
@@ -99,15 +113,18 @@ internal object EncoderZeroCopyCheck {
                         check(rc == VfVulkan.OK) { "GPU cannot write it ($rc)" }
                     }
                     // Twice: some drivers read a picture the processor just wrote as empty the first time.
-                    repeat(2) { draw(reference, intArrayOf(width * 2, width * 2, width, height)) }
+                    repeat(2) { draw(reference, if (eightBit) EncoderLayout.ownNv12(width, height).strides(width, height)
+                        else intArrayOf(width * 2, width * 2, width, height)) }
                     draw(target.buffer, layout.strides(width, height))
-                    val expected = checkNotNull(VfEglImport.sampleLinearP010Grid(reference, width, height, GRID, GRID))
+                    val expected = checkNotNull(if (eightBit) VfEglImport.sampleLinearNv12Grid(reference, width, height, GRID, GRID)
+                        else VfEglImport.sampleLinearP010Grid(reference, width, height, GRID, GRID))
                     val planes = target.image.planes
                     check(planes.size == 3) { "${planes.size} planes" }
                     val bytes = planes.map { it.buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN) }
-                    compare(expected, width, height) { channel, x, y ->
+                    compare(expected, width, height, if (eightBit) 1 else 64) { channel, x, y ->
                         val p = planes[channel]
-                        bytes[channel].getShort(y * p.rowStride + x * p.pixelStride).toInt() and 0xffff
+                        val at = y * p.rowStride + x * p.pixelStride
+                        if (eightBit) bytes[channel].get(at).toInt() and 0xff else bytes[channel].getShort(at).toInt() and 0xffff
                     }
                 }
             }
@@ -123,7 +140,7 @@ internal object EncoderZeroCopyCheck {
      * Sends a few test pictures through an encoder of its own: some encoders accept such
      * pictures and stop on the first one. Throws unless video comes out.
      */
-    fun trial(name: String, colors: EncodedVideoProbe.Target) {
+    fun trial(name: String, colors: EncodedVideoProbe.Target, eightBit: Boolean = false) {
         if (Build.VERSION.SDK_INT < 33) error("Needs Android 13+")
         val (w, h) = colors.width to colors.height
         val encoder = MediaCodec.createByCodecName(name)
@@ -132,25 +149,15 @@ internal object EncoderZeroCopyCheck {
         try {
             EncodedVideoProbe.configureRecording(encoder, colors, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             surface = encoder.createInputSurface()
-            writer = newWriter(surface, w, h)
+            writer = newWriter(surface, w, h, eightBit)
             encoder.start()
-            verify(writer, w, h)
-            repeat(TRIAL_FRAMES) { n ->
-                val target = EncoderTarget.next(writer)
+            verify(writer, w, h, eightBit)
+            val out = writer
+            EncoderTrial.pictures(encoder, colors.fps) { ptsNs ->
+                val target = EncoderTarget.next(out)
                 target.buffer.close()
-                target.image.timestamp = n * 1_000_000_000L / colors.fps
-                writer.queueInputImage(target.image)
-            }
-            encoder.signalEndOfInputStream()
-            val info = MediaCodec.BufferInfo()
-            val until = SystemClock.elapsedRealtime() + 2_000
-            var frames = 0
-            while (frames < TRIAL_FRAMES) {
-                check(SystemClock.elapsedRealtime() < until) { "only $frames of $TRIAL_FRAMES test pictures came out" }
-                val i = encoder.dequeueOutputBuffer(info, 20_000)
-                if (i < 0) continue
-                if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) frames++
-                encoder.releaseOutputBuffer(i, false)
+                target.image.timestamp = ptsNs
+                out.queueInputImage(target.image)
             }
         } finally {
             runCatching { writer?.close() }
@@ -160,21 +167,21 @@ internal object EncoderZeroCopyCheck {
     }
 
     @RequiresApi(33)
-    fun newWriter(surface: Surface, width: Int, height: Int): ImageWriter {
+    fun newWriter(surface: Surface, width: Int, height: Int, eightBit: Boolean): ImageWriter {
         // Asked here, so an encoder never sees a failed allocation.
         val usage = EncodedVideoProbe.ZERO_COPY_USAGES.firstOrNull {
-            HardwareBuffer.isSupported(width, height, HardwareBuffer.YCBCR_P010, 1, it)
+            HardwareBuffer.isSupported(width, height, if (eightBit) HardwareBuffer.YCBCR_420_888 else HardwareBuffer.YCBCR_P010, 1, it)
         } ?: error("this phone has no such pictures")
         Log.i("EncodedVideo", "zero-copy pictures usage=0x${usage.toString(16)}")
         return ImageWriter.Builder(surface)
-            .setImageFormat(ImageFormat.YCBCR_P010)
+            .setImageFormat(if (eightBit) ImageFormat.YUV_420_888 else ImageFormat.YCBCR_P010)
             .setMaxImages(EncodedVideoProbe.WRITER_MAX_IMAGES)
             .setUsage(usage)
             .build()
     }
 
     /** [expected] = Y, U, V words per grid point, row by row; [read] takes plane coordinates. Pure. */
-    internal fun compare(expected: IntArray, width: Int, height: Int, read: (channel: Int, x: Int, y: Int) -> Int) {
+    internal fun compare(expected: IntArray, width: Int, height: Int, step: Int = 64, read: (channel: Int, x: Int, y: Int) -> Int) {
         var n = 0
         val seen = Array(3) { HashSet<Int>() }
         for (gy in 0 until GRID) for (gx in 0 until GRID) {
@@ -184,40 +191,28 @@ internal object EncoderZeroCopyCheck {
                 val want = expected[n++]
                 val got = if (channel == 0) read(0, x, y) else read(channel, x / 2, y / 2)
                 seen[channel].add(want)
-                // One 10-bit step (64) for rounding; anything more is a different place in memory.
-                check(abs(got - want) <= 64) { "plane $channel differs at $x,$y: $got, expected $want" }
+                // One [step] (a 10-bit code is 64) for rounding; anything more is a different place in memory.
+                check(abs(got - want) <= step) { "plane $channel differs at $x,$y: $got, expected $want" }
             }
         }
         check(seen.all { it.size > 2 }) { "test picture too flat to prove anything" }
     }
 }
 
-/** What this phone's encoders did with zero-copy pictures. Forgotten after a system update. */
-internal object ZeroCopyMemory {
-    private const val TRYING = "trying"
-    private const val OK = "ok"
-    private const val FAILED = "failed"
-    private fun prefs(ctx: Context) = ctx.getSharedPreferences("encoded_video_quirks", Context.MODE_PRIVATE)
-    private fun get(ctx: Context, key: String) = prefs(ctx).getString("zero_copy_$key", null)
-        ?.takeIf { it.endsWith("|" + Build.FINGERPRINT) }?.substringBefore('|')
-    // commit: the note must be on disk before a driver can take the app down.
-    private fun put(ctx: Context, key: String, state: String) {
-        prefs(ctx).edit().putString("zero_copy_$key", "$state|${Build.FINGERPRINT}").commit()
-    }
+/** Which takes hand 8-bit pictures over without a copy, and the names their trials are remembered by. */
+internal object ZeroCopyPlan {
+    fun key(codec: String, eightBit: Boolean) = "zero_copy_$codec" + if (eightBit) "_8bit" else ""
 
-    fun failed(ctx: Context, codec: String) = get(ctx, codec) == FAILED
-    fun markFailed(ctx: Context, codec: String) = put(ctx, codec, FAILED)
-
-    /** True once test pictures of this size went through; the first call runs them, a crash or failure counts as no. */
-    fun proven(ctx: Context, codec: String, colors: EncodedVideoProbe.Target): Boolean {
-        val key = "${codec}_${colors.width}x${colors.height}"
-        val known = get(ctx, key)
-        if (known != null) return known == OK
-        put(ctx, key, TRYING)
-        val t0 = SystemClock.elapsedRealtime()
-        val problem = try { EncoderZeroCopyCheck.trial(codec, colors); null } catch (e: Exception) { e.message ?: e.javaClass.simpleName }
-        put(ctx, key, if (problem == null) OK else FAILED)
-        Log.i("EncodedVideo", "zero-copy trial $key: ${problem ?: "ok"} in ${SystemClock.elapsedRealtime() - t0} ms")
-        return problem == null
+    /** A guess for loading the right shaders early; a wrong one costs only their late loading. */
+    fun expects8Bit(ctx: android.content.Context, codec: VideoCodec, force8Bit: Boolean, profile: EncodedVideoProfile,
+                    width: Int, height: Int, fps: Int, asked: Boolean? = null): Boolean {
+        val avc = codec == VideoCodec.H264
+        if (!avc && codec != VideoCodec.HEVC) return false
+        if (profile != EncodedVideoProfile.BT709 && profile != EncodedVideoProfile.ACES) return false
+        if (!avc && !force8Bit && !EncodedVideoRecorder.Hevc10Quirk.hevc10Broken(ctx)) return false
+        val name = (if (avc) EncodedVideoProbe.preferredAvcEncoderAt(width, height, fps)
+            else EncodedVideoProbe.preferredMain8EncoderAt(width, height, fps)) ?: return false
+        return EncodedVideoProbe.writerPathAvailable() &&
+            EncodedVideoProbe.zeroCopyWanted(name, asked, EncoderMemory.failed(ctx, key(name, true)))
     }
 }

@@ -55,6 +55,14 @@ internal object VfEglImport {
     external fun releaseRawBuffers()
 
     /**
+     * Encoded Video where Vulkan refuses camera buffers and GLES does not: the GPU copies the RAW rows into a
+     * BLOB of the same size. Any one thread; returns when the copy is done. 0 = done, below 0 = not possible.
+     */
+    external fun copyRawOnGpu(source: HardwareBuffer, target: HardwareBuffer, copyBytes: Int, totalBytes: Int): Int
+    external fun closeRawCopier()
+    external fun blobEquals(blob: HardwareBuffer, plane: java.nio.ByteBuffer, bytes: Int): Boolean
+
+    /**
      * BGU guide-sample handoff: export the current GL stream position as a
      * dup'd native fence fd, signaled when prior GL work completes. -1 on
      * failure; close with [closeSyncFd].
@@ -146,6 +154,13 @@ internal object VfEglImport {
 
     /** Allocator descriptor: width, height, stride, format, layers, usage (not proof of linearity). */
     external fun describeBuffer(buffer: HardwareBuffer): LongArray?
+
+    /** Our own tight NV12 into the planes of an 8-bit encoder picture; 0 = done. */
+    external fun copyNv12ToCodec(src: HardwareBuffer, y: java.nio.ByteBuffer, yStride: Int,
+        u: java.nio.ByteBuffer, uStride: Int, uPx: Int, v: java.nio.ByteBuffer, vStride: Int, vPx: Int, width: Int, height: Int): Int
+
+    /** [sampleLinearP010Grid] for our own tight NV12: bytes. */
+    external fun sampleLinearNv12Grid(buffer: HardwareBuffer, width: Int, height: Int, columns: Int, rows: Int): IntArray?
 
     /** One CPU lock; sparse Y/U/V word grid from app-owned linear BLOB staging only. */
     external fun sampleLinearP010Grid(buffer: HardwareBuffer, width: Int, height: Int,

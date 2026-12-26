@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.matthew.rawlens
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
@@ -18,7 +19,7 @@ class EncoderZeroCopyCheckTest {
         }
     }
 
-    @Test fun samePixelsPass() = EncoderZeroCopyCheck.compare(expected, w, h, ::word)
+    @Test fun samePixelsPass() = EncoderZeroCopyCheck.compare(expected, w, h, read = ::word)
 
     @Test fun swappedColourPlanesFail() {
         assertThrows(IllegalStateException::class.java) {
@@ -54,7 +55,7 @@ class EncoderZeroCopyCheckTest {
     @Test fun paddedPictureKeepsItsColourPlace() {
         // Qualcomm pads 2160 rows to 2176.
         val l = EncoderLayout.of(7680, 7680, listOf(2, 4, 4), 7680L * 2176, 7680L * 2176 + 2, 3840, 2160)
-        assertEquals(listOf(7680, 7680, 3840, 2160, 7680 * 2176), l.strides(3840, 2160).toList())
+        assertEquals(listOf(7680, 7680, 3840, 2160, 7680 * 2176, 10), l.strides(3840, 2160).toList())
     }
 
     @Test fun otherPictureShapesAreRefused() {
@@ -66,5 +67,20 @@ class EncoderZeroCopyCheckTest {
         of(listOf(2, 2, 2), end, end * 5 / 4)  // separate planes
         of(listOf(2, 4, 4), end + 2, end)  // V before U
         of(listOf(2, 4, 4), end - 4, end - 2)  // colour inside luma
+    }
+
+    @Test fun eightBitPicturesHaveOneByteSamples() {
+        val l = EncoderLayout.of(3840, 3840, listOf(1, 2, 2), 3840L * 2176, 3840L * 2176 + 1, 3840, 2160, eightBit = true)
+        assertArrayEquals(intArrayOf(3840, 3840, 3840, 2160, 3840 * 2176, 8), l.strides(3840, 2160))
+        assertArrayEquals(intArrayOf(1920, 1920, 1920, 1080, 1920 * 1080, 8), EncoderLayout.ownNv12(1920, 1080).strides(1920, 1080))
+        // V before U (NV21) and separate planes are not what the shaders write.
+        for ((px, u, v) in listOf(Triple(listOf(1, 2, 2), 3840L * 2176 + 1, 3840L * 2176), Triple(listOf(1, 1, 1), 3840L * 2176, 3840L * 2720)))
+            assertThrows(IllegalStateException::class.java) { EncoderLayout.of(3840, 3840, px, u, v, 3840, 2160, eightBit = true) }
+    }
+
+    @Test fun shaderBuilds() {
+        assertEquals("a/x.spv", VfVideoGrade.recordAsset("a/x.spv", false))
+        assertEquals("a/x_cube.spv", VfVideoGrade.recordAsset("a/x.spv", true))
+        assertEquals("a/x_cube_nv12.spv", VfVideoGrade.recordAsset("a/x.spv", true, eightBit = true))
     }
 }

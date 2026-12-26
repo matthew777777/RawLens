@@ -253,6 +253,10 @@ static int createContext(JNIEnv* env, jbyteArray spv, bool record, bool forGpuEn
         hasSemFd = semFd;
         hasF16 = f16;
         hasHostMem = hostMem;
+        {
+            const std::lock_guard<std::mutex> nameGuard(gGpuNameMutex);
+            gGpuName = devProps.deviceName;
+        }
         LOGI("vf-vk: selected device %s (gpu %u family %u)", devProps.deviceName, i, family);
     }
     if (ctx->gpu == VK_NULL_HANDLE) {
@@ -320,6 +324,19 @@ static int createContext(JNIEnv* env, jbyteArray spv, bool record, bool forGpuEn
         f16Features.shaderInt8 = VK_FALSE;
         f16Features.pNext = nullptr;
         devInfo.pNext = &f16Features;
+    }
+    // 16-bit stores, for writing 8-bit encoder pictures (core in Vulkan 1.1, optional feature).
+    VkPhysicalDevice16BitStorageFeatures s16{};
+    s16.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES;
+    if (record) {
+        VkPhysicalDeviceFeatures2 f2{};
+        f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        f2.pNext = &s16;
+        vkGetPhysicalDeviceFeatures2(ctx->gpu, &f2);
+        ctx->storage16 = s16.storageBuffer16BitAccess == VK_TRUE;
+        s16.uniformAndStorageBuffer16BitAccess = s16.storagePushConstant16 = s16.storageInputOutput16 = VK_FALSE;
+        s16.pNext = const_cast<void*>(devInfo.pNext);
+        if (ctx->storage16) devInfo.pNext = &s16;
     }
     // HIGH global queue priority (no permission needed, unlike REALTIME) so VF frames are
     // scheduled ahead of LK-R / MFSR merge dispatches. Retried without it if the driver
@@ -1568,6 +1585,20 @@ static void releaseSessionResources(Context* ctx) {
     ctx->outputOrder.clear();
     ctx->output = ImportedImage{};
     ctx->outputBuffer = nullptr;
+}
+
+// 8-bit takes develop straight into NV12: another build of the develop, monitor and test
+// shaders. Dropping the pipelines here makes the next init calls create the right ones.
+extern "C" JNIEXPORT jint JNICALL
+Java_com_matthew_rawlens_VfVulkan_setRecordDepthNative(JNIEnv*, jobject, jboolean eightBit) {
+    const std::lock_guard<std::mutex> vkGuard(vkMutex);
+    if (g == nullptr) return VFVK_NOT_INITIALIZED;
+    const bool out8 = eightBit == JNI_TRUE;
+    if (g->out8 == out8) return VFVK_OK;
+    if (out8 && !g->storage16) return VFVK_NO_EXTENSION;
+    releaseSessionResources(g);
+    g->out8 = out8;
+    return VFVK_OK;
 }
 
 extern "C" JNIEXPORT void JNICALL

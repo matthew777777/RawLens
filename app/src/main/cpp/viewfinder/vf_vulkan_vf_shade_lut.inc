@@ -325,14 +325,16 @@ void destroyFused(Context* ctx) {
     ctx->fusedGreenPipeline=VK_NULL_HANDLE;
     if (ctx->dgGreenModule != VK_NULL_HANDLE) vkDestroyShaderModule(ctx->device, ctx->dgGreenModule, nullptr);
     ctx->dgGreenModule = VK_NULL_HANDLE;
+    if (ctx->dgGreenFlatModule != VK_NULL_HANDLE) vkDestroyShaderModule(ctx->device, ctx->dgGreenFlatModule, nullptr);
+    ctx->dgGreenFlatModule = VK_NULL_HANDLE;
     for (int i = 0; i < 8; ++i) {
         VkPipeline& p = ctx->dgGreenFixed[i / 4][i % 4];
         if (p != VK_NULL_HANDLE) vkDestroyPipeline(ctx->device, p, nullptr);
         p = VK_NULL_HANDLE;
         ctx->dgGreenFixedTried[i / 4][i % 4] = false;
     }
-    if (ctx->dgFusedModule != VK_NULL_HANDLE) vkDestroyShaderModule(ctx->device, ctx->dgFusedModule, nullptr);
-    ctx->dgFusedModule = VK_NULL_HANDLE;
+    if (ctx->fusedModule != VK_NULL_HANDLE) vkDestroyShaderModule(ctx->device, ctx->fusedModule, nullptr);
+    ctx->fusedModule = VK_NULL_HANDLE;
     for (int i = 0; i < 32; ++i) {
         VkPipeline& p = ctx->dgFusedFixed[i / 16][i / 4 % 4][i % 4];
         if (p != VK_NULL_HANDLE) vkDestroyPipeline(ctx->device, p, nullptr);
@@ -346,6 +348,9 @@ void destroyFused(Context* ctx) {
         *p = VK_NULL_HANDLE;
     }
     for (auto& row : ctx->dgFusedScaledTried) for (bool& t : row) t = false;
+    ctx->dgFusedPipelineTried = false;
+    for (bool& t : ctx->dgGreenPipesTried) t = false;
+    for (bool& t : ctx->fusedPathTried) t = false;
     ctx->dgReady = false; ctx->dgLogged = -1;
     if (ctx->fusedPipeline != VK_NULL_HANDLE) vkDestroyPipeline(ctx->device, ctx->fusedPipeline, nullptr);
     if (ctx->fusedQueries != VK_NULL_HANDLE) vkDestroyQueryPool(ctx->device, ctx->fusedQueries, nullptr);

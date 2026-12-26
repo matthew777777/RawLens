@@ -184,6 +184,10 @@ class MainActivity : Activity() {
     internal var scopeRunnable: Runnable? = null
     private lateinit var orientationListener: OrientationEventListener
     internal var activityResumed = false
+    private val prepareChangedVideo = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key in RecordPipelinePrewarm.SETTINGS && isVideoMode && encodedVideoEnabled && !videoRecording &&
+            encodedVideoRecorder == null) RecordPipelinePrewarm.start(applicationContext, recordPipelineTake())
+    }
     /** Camera stream sizing must use the final viewport, not the full-screen XML placeholder. */
     private var cameraViewportReady = false
     /**
@@ -1509,6 +1513,7 @@ class MainActivity : Activity() {
         // time we come back so first install is fullscreen without a restart.
         ImmersiveMode.apply(window)
         activityResumed = true
+        lensPreferences().registerOnSharedPreferenceChangeListener(prepareChangedVideo)
         chromeBlur?.setResumed(true)
         if (::lastCapture.isInitialized) lastCapture.start()
         MemoryLeakDiagnostics.sampleAsync("activity-resumed")
@@ -1586,6 +1591,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         activityResumed = false
+        lensPreferences().unregisterOnSharedPreferenceChangeListener(prepareChangedVideo)
         chromeBlur?.setResumed(false)
         finishPanoramaSweep()
         recordingTools.stop()

@@ -175,6 +175,138 @@ Java_com_matthew_rawlens_VfEglImport_bindRawBuffer(
     return JNI_TRUE;
 }
 
+// Encoded Video on GPUs whose Vulkan refuses every camera buffer while GLES reads them (Adreno 830): the GPU
+// copies the RAW rows into a BLOB, which Vulkan does open. A GL context of its own, so the caller's stays as it was.
+struct RawCopier {
+    EGLDisplay display = EGL_NO_DISPLAY;
+    EGLContext context = EGL_NO_CONTEXT;
+    EGLSurface surface = EGL_NO_SURFACE;
+    std::vector<RawStorage> buffers;
+};
+static std::mutex rawCopierMutex;
+static RawCopier rawCopier;
+
+struct EglCurrent {
+    EGLDisplay display = eglGetCurrentDisplay();
+    EGLContext context = eglGetCurrentContext();
+    EGLSurface draw = eglGetCurrentSurface(EGL_DRAW), read = eglGetCurrentSurface(EGL_READ);
+    void restore() const {
+        if (context != EGL_NO_CONTEXT) eglMakeCurrent(display, draw, read, context);
+        else eglMakeCurrent(rawCopier.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    }
+};
+
+static bool startRawCopier() {
+    RawCopier& c = rawCopier;
+    if (c.context != EGL_NO_CONTEXT) return true;
+    c.display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    if (c.display == EGL_NO_DISPLAY || !eglInitialize(c.display, nullptr, nullptr)) return false;
+    const EGLint want[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_NONE};
+    EGLConfig config = nullptr;
+    EGLint count = 0;
+    if (!eglChooseConfig(c.display, want, &config, 1, &count) || count < 1) return false;
+    const EGLint version[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+    const EGLint size[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
+    c.surface = eglCreatePbufferSurface(c.display, config, size);
+    if (c.surface == EGL_NO_SURFACE) return false;
+    c.context = eglCreateContext(c.display, config, EGL_NO_CONTEXT, version);
+    return c.context != EGL_NO_CONTEXT;
+}
+
+static GLuint rawCopierBuffer(AHardwareBuffer* buf, GLsizeiptr bytes) {
+    constexpr GLenum STORAGE = 0x90D2;  // GL_SHADER_STORAGE_BUFFER
+    static const auto store = reinterpret_cast<PFNGLBUFFERSTORAGEEXTERNALEXTPROC>(
+        eglGetProcAddress("glBufferStorageExternalEXT"));
+    std::vector<RawStorage>& all = rawCopier.buffers;
+    for (const RawStorage& s : all) if (s.buffer == buf) return s.name;
+    EGLClientBuffer client = store ? eglGetNativeClientBufferANDROID(buf) : nullptr;
+    if (!client) return 0;
+    GLuint name = 0;
+    glGenBuffers(1, &name);
+    glBindBuffer(STORAGE, name);
+    store(STORAGE, 0, bytes, client, 0);
+    if (const GLenum error = glGetError(); error != GL_NO_ERROR) {
+        LOGW("vf-egl: RAW copy: storage buffer refused: %#x", error);
+        glDeleteBuffers(1, &name);
+        return 0;
+    }
+    if (all.size() >= RAW_STORAGE_CAP) {
+        dropRawStorage(all.front());
+        all.erase(all.begin());
+    }
+    AHardwareBuffer_acquire(buf);
+    all.push_back({rawCopier.context, buf, name});
+    return name;
+}
+
+// Copies the first [copyBytes] and waits for the GPU. [totalBytes] = size of both buffers.
+// 0 = done, -1 = no GL here, -2 = a buffer was refused, -3 = the copy failed.
+extern "C" JNIEXPORT jint JNICALL
+Java_com_matthew_rawlens_VfEglImport_copyRawOnGpu(
+    JNIEnv* env, jobject, jobject source, jobject target, jint copyBytes, jint totalBytes) {
+    constexpr GLenum COPY_READ = 0x8F36, COPY_WRITE = 0x8F37;
+    using CopySub = void (*)(GLenum, GLenum, GLintptr, GLintptr, GLsizeiptr);
+    static const auto copySub = reinterpret_cast<CopySub>(eglGetProcAddress("glCopyBufferSubData"));
+    if (!source || !target || !copySub || copyBytes < 4 || copyBytes > totalBytes) return -1;
+    AHardwareBuffer* src = AHardwareBuffer_fromHardwareBuffer(env, source);
+    AHardwareBuffer* dst = AHardwareBuffer_fromHardwareBuffer(env, target);
+    if (!src || !dst) return -1;
+    const std::lock_guard<std::mutex> guard(rawCopierMutex);
+    const EglCurrent before;
+    if (!startRawCopier() ||
+        !eglMakeCurrent(rawCopier.display, rawCopier.surface, rawCopier.surface, rawCopier.context)) {
+        before.restore();
+        return -1;
+    }
+    while (glGetError() != GL_NO_ERROR) {}
+    const GLsizeiptr all = totalBytes & ~3;
+    const GLuint from = rawCopierBuffer(src, all), to = from ? rawCopierBuffer(dst, all) : 0;
+    jint result = to ? 0 : -2;
+    if (to) {
+        glBindBuffer(COPY_READ, from);
+        glBindBuffer(COPY_WRITE, to);
+        copySub(COPY_READ, COPY_WRITE, 0, 0, std::min<GLsizeiptr>((copyBytes + 3) & ~3, all));
+        EGLSyncKHR sync = eglCreateSyncKHR(rawCopier.display, EGL_SYNC_FENCE_KHR, nullptr);
+        const bool done = sync != EGL_NO_SYNC_KHR &&
+            eglClientWaitSyncKHR(rawCopier.display, sync, EGL_SYNC_FLUSH_COMMANDS_BIT_KHR, 500000000LL) == EGL_CONDITION_SATISFIED_KHR;
+        if (sync != EGL_NO_SYNC_KHR) eglDestroySyncKHR(rawCopier.display, sync);
+        if (!done || glGetError() != GL_NO_ERROR) {
+            glFinish();   // nothing may still write the target when the caller falls back
+            result = -3;
+        }
+    }
+    before.restore();
+    return result;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_matthew_rawlens_VfEglImport_closeRawCopier(JNIEnv*, jobject) {
+    const std::lock_guard<std::mutex> guard(rawCopierMutex);
+    RawCopier& c = rawCopier;
+    if (c.display == EGL_NO_DISPLAY) return;
+    const EglCurrent before;
+    if (c.context != EGL_NO_CONTEXT && eglMakeCurrent(c.display, c.surface, c.surface, c.context))
+        for (const RawStorage& s : c.buffers) dropRawStorage(s);
+    c.buffers.clear();
+    before.restore();
+    if (c.context != EGL_NO_CONTEXT) eglDestroyContext(c.display, c.context);
+    if (c.surface != EGL_NO_SURFACE) eglDestroySurface(c.display, c.surface);
+    c = RawCopier{};
+}
+
+// The first [bytes] of both are the same; false also when the BLOB cannot be read.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_matthew_rawlens_VfEglImport_blobEquals(JNIEnv* env, jobject, jobject blob, jobject plane, jint bytes) {
+    AHardwareBuffer* buf = blob ? AHardwareBuffer_fromHardwareBuffer(env, blob) : nullptr;
+    const void* want = plane ? env->GetDirectBufferAddress(plane) : nullptr;
+    void* got = nullptr;
+    if (!buf || !want || bytes <= 0 || env->GetDirectBufferCapacity(plane) < bytes ||
+        AHardwareBuffer_lock(buf, AHARDWAREBUFFER_USAGE_CPU_READ_RARELY, -1, nullptr, &got) != 0) return JNI_FALSE;
+    const bool same = std::memcmp(got, want, static_cast<size_t>(bytes)) == 0;
+    AHardwareBuffer_unlock(buf, nullptr);
+    return same ? JNI_TRUE : JNI_FALSE;
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_matthew_rawlens_VfEglImport_releaseRawBuffers(JNIEnv*, jobject) {
     const EGLContext context = eglGetCurrentContext();
@@ -1101,6 +1233,71 @@ Java_com_matthew_rawlens_VfEglImport_copyP010ToCodec(
         }
     }
     return 0;
+}
+
+// Our own tight NV12 (8-bit takes) into the planes of an encoder picture, for the rest of a
+// take whose encoder stopped handing its pictures to the GPU.
+extern "C" JNIEXPORT jint JNICALL
+Java_com_matthew_rawlens_VfEglImport_copyNv12ToCodec(
+    JNIEnv* env, jobject, jobject srcBuffer, jobject yDst, jint yStride,
+    jobject uDst, jint uStride, jint uPx, jobject vDst, jint vStride, jint vPx, jint width, jint height) {
+    if (!srcBuffer || !yDst || !uDst || !vDst || width <= 0 || height <= 0 || (width & 1) || (height & 1)) return -1;
+    AHardwareBuffer* src = AHardwareBuffer_fromHardwareBuffer(env, srcBuffer);
+    auto* y = static_cast<uint8_t*>(env->GetDirectBufferAddress(yDst));
+    auto* u = static_cast<uint8_t*>(env->GetDirectBufferAddress(uDst));
+    auto* v = static_cast<uint8_t*>(env->GetDirectBufferAddress(vDst));
+    if (!src || !y || !u || !v) return -2;
+    const int64_t pairs = width / 2, rows = height / 2;
+    if (yStride < width || uPx < 1 || vPx < 1 || uStride < pairs || vStride < pairs ||
+        env->GetDirectBufferCapacity(yDst) < (int64_t)(height - 1) * yStride + width ||
+        env->GetDirectBufferCapacity(uDst) < (rows - 1) * uStride + (pairs - 1) * uPx + 1 ||
+        env->GetDirectBufferCapacity(vDst) < (rows - 1) * vStride + (pairs - 1) * vPx + 1) return -5;
+    AHardwareBuffer_Desc desc{};
+    AHardwareBuffer_describe(src, &desc);
+    if (desc.format != AHARDWAREBUFFER_FORMAT_BLOB || (int64_t)desc.width < (int64_t)width * height * 3 / 2) return -5;
+    void* data = nullptr;
+    if (AHardwareBuffer_lock(src, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, -1, nullptr, &data) != 0 || !data) return -4;
+    const auto* s = static_cast<const uint8_t*>(data);
+    for (int r = 0; r < height; ++r) memcpy(y + (size_t)r * yStride, s + (size_t)r * width, width);
+    const uint8_t* uv = s + (size_t)width * height;
+    const bool same = uPx == 2 && vPx == 2 && v == u + 1 && uStride == vStride;
+    for (int64_t r = 0; r < rows; ++r, uv += width) {
+        uint8_t* ur = u + r * uStride;
+        uint8_t* vr = v + r * vStride;
+        if (same) { memcpy(ur, uv, width - 1); vr[(pairs - 1) * 2] = uv[width - 1]; continue; }
+        for (int64_t i = 0; i < pairs; ++i) { ur[i * uPx] = uv[2 * i]; vr[i * vPx] = uv[2 * i + 1]; }
+    }
+    AHardwareBuffer_unlock(src, nullptr);
+    return 0;
+}
+
+// Y, U, V bytes on a grid of our own tight NV12; same grid as sampleLinearP010Grid.
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_matthew_rawlens_VfEglImport_sampleLinearNv12Grid(
+    JNIEnv* env, jobject, jobject hardwareBuffer, jint width, jint height, jint columns, jint rows) {
+    if (!hardwareBuffer || width < 2 || height < 2 || width > 16384 || height > 16384 ||
+        (width & 1) || (height & 1) || columns < 2 || rows < 2 || columns > 16 || rows > 16) return nullptr;
+    AHardwareBuffer* buf = AHardwareBuffer_fromHardwareBuffer(env, hardwareBuffer);
+    if (!buf) return nullptr;
+    AHardwareBuffer_Desc desc{};
+    AHardwareBuffer_describe(buf, &desc);
+    if (desc.format != AHARDWAREBUFFER_FORMAT_BLOB || desc.width < (uint64_t)width * height * 3 / 2) return nullptr;
+    void* data = nullptr;
+    if (AHardwareBuffer_lock(buf, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, -1, nullptr, &data) != 0 || !data) return nullptr;
+    const auto* p = static_cast<const uint8_t*>(data);
+    const auto* uv = p + (size_t)width * height;
+    std::vector<jint> values;
+    for (int gy = 0; gy < rows; ++gy) for (int gx = 0; gx < columns; ++gx) {
+        const int x = ((width - 2) * gx / (columns - 1)) & ~1;
+        const int y = ((height - 2) * gy / (rows - 1)) & ~1;
+        values.push_back(p[(size_t)y * width + x]);
+        values.push_back(uv[(size_t)(y / 2) * width + x]);
+        values.push_back(uv[(size_t)(y / 2) * width + x + 1]);
+    }
+    AHardwareBuffer_unlock(buf, nullptr);
+    jintArray out = env->NewIntArray((jsize)values.size());
+    if (out) env->SetIntArrayRegion(out, 0, (jsize)values.size(), values.data());
+    return out;
 }
 
 // Precision-probe readback: {Y, U, V} words at (x, y) from an app-owned
