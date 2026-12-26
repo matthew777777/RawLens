@@ -120,13 +120,39 @@ class DeviceLensProfilesTest {
         assertEquals(listOf("0.6x", "1x", "3x"), names("SM-S926B", true))
         assertEquals(listOf("0.6x", "1x", "3x", "H1x"), names("SM-S921U", false))
         DeviceLensProfiles.all.filter { it.id.startsWith("samsung_") }.forEach { p ->
-            assertTrue(p.id, DeviceLensProfiles.matching(p.models.first(), null, true).single().lenses.all { it.photo == null })
+            assertTrue(p.id, DeviceLensProfiles.matching(p.models.first(), null, true).single().lenses.all { it.photo == null || it.photo!!.samsungShot })
         }
+    }
+
+    /** Galaxy M35: 10 of 10 photos the way of SamsungShot on camera 0; any other way, camera or Exynos phone can restart. */
+    @Test fun m35TakesItsFullSizePhotoOnlyTheProvenWay() {
+        val lenses = DeviceLensProfiles.matching("SM-M356B", "m35x", true).single().lenses
+        assertEquals(listOf("0.6x", "1x", "H1x"), lenses.map { it.name })
+        val shots = DeviceLensProfiles.all.flatMap { p -> p.lenses.filter { it.photo?.samsungShot == true }.map { p.id to it } }
+        assertEquals(listOf("samsung_m35"), shots.map { it.first })
+        val lens = shots.single().second
+        assertEquals("0", lens.cameraId)
+        val photo = lens.photo!!
+        assertTrue(photo.separateSession && photo.vendorUsage && photo.cpuUsage && !photo.live && photo.preview == null && !photo.burstInSession)
+        assertEquals(listOf(8160, 6120, 1), listOf(photo.width, photo.height, photo.buffers))
+        assertEquals(listOf("samsung.android.control.cameraClient" to "4"), photo.scoped(VendorKeyScope.SESSION).entries.map { it.name to it.value })
+        // The preview must not carry the photo's own key.
+        assertEquals(listOf("samsung.android.control.cameraClient" to "4"), photo.scoped(VendorKeyScope.REQUEST).entries.map { it.name to it.value })
+        val recipe = mapOf("k" to LensRecipe(photo = photo))
+        assertEquals(recipe, LensRecipe.parse(LensRecipe.toJson(recipe), strict = true))
+        assertTrue(SamsungShot.proven("0", "SM-M356B"))
+        for ((camera, model) in listOf("23" to "SM-M356B", "0" to "SM-S921B", "0" to "SM-M346B", null to "SM-M356B")) assertFalse(SamsungShot.proven(camera, model))
+    }
+
+    @Test fun onlyARestartDuringThePhotoTurnsItOff() {
+        assertTrue(SamsungShot.restarted(7, 8, began = 1_000_000, bootedAt = 1_020_000))
+        assertFalse("same boot", SamsungShot.restarted(7, 7, began = 1_000_000, bootedAt = 1_020_000))
+        assertFalse("restarted the next day", SamsungShot.restarted(7, 8, began = 1_000_000, bootedAt = 87_400_000))
     }
 
     @Test fun everyGalaxyProfileIsConsistent() {
         val galaxies = DeviceLensProfiles.all.filter { it.id.startsWith("samsung_") }
-        assertEquals(10, galaxies.size)
+        assertEquals(11, galaxies.size)
         val models = galaxies.flatMap { it.models }
         assertEquals("a model in two profiles", models.size, models.toSet().size)
         assertEquals("samsung_s_fold_50mp", DeviceLensProfiles.matching("SM-S9210", null).single().id)
@@ -404,6 +430,10 @@ class DeviceLensProfilesTest {
         val fast = DeviceLensProfiles.plan(profile).filter { it.first.video != null }
         assertEquals(mapOf("1xD" to ("0" to 11), "3x60" to ("0/6" to 9), "5x60" to ("0/7" to 13)),
             fast.associate { (lens, _) -> lens.name to (lens.cameraId to lens.video!!.mode) })
+        // Where the hidden 52 and 54 open too (Android 17, Samsung app name), they refuse these modes: 0/6 and 0/7 stay.
+        val hidden = DeviceLensProfiles.resolve(DeviceLensProfiles.matching(model, "e3q", exynos = false).single()) { true }.lenses.associateBy { it.name }
+        assertEquals(listOf("0/7", "0/6", "0/7"), listOf("5xD", "3x60", "5x60").map { hidden.getValue(it).cameraId })
+        assertEquals("52", hidden.getValue("3x").cameraId)
         fast.forEach { (lens, key) ->
             val video = DeviceLensProfiles.videoMode(lens.cameraId, key, model)!!
             assertEquals(lens.video, video)
@@ -445,7 +475,9 @@ class DeviceLensProfilesTest {
     @Test fun sharpTakesItsFullSizePhotoAndroidsOwnWay() {
         val lenses = DeviceLensProfiles.matching("SH-51D", "SH-51D").single().lenses
         assertEquals(mapOf("1x" to "0", "H1x" to "0"), lenses.associate { it.name to it.cameraId })
-        val recipe = LensRecipe(photo = lenses.single { it.name == "H1x" }.photo)
+        // Beside RAW alone the phone's exposure stands still at 269 us, ISO 50.
+        assertTrue(lenses.all { it.companion?.running == true })
+        val recipe = lenses.single { it.name == "H1x" }.let { LensRecipe(photo = it.photo, companion = it.companion) }
         assertTrue(recipe.photo!!.let { it.maxResolution && it.separateSession && it.preview != null && it.stillEntries.isEmpty() })
         assertEquals(mapOf("x" to recipe), LensRecipe.parse(LensRecipe.toJson(mapOf("x" to recipe)), strict = true))
     }
@@ -454,12 +486,22 @@ class DeviceLensProfilesTest {
     @Test fun vivoX100UltraHasTheLensesTheProbeFound() {
         for (model in listOf("V2366HA", "V2366GA")) {
             val lenses = DeviceLensProfiles.matching(model, "PD2366").single().lenses
-            assertEquals(mapOf("0.6x" to "3", "1x" to "0", "2x" to "0", "3.7x" to "4", "7.4x" to "4", "SELF" to "1"), lenses.associate { it.name to it.cameraId })
+            assertEquals(mapOf("0.6x" to "3", "1x" to "0", "2x" to "0", "3.7x" to "4", "7.4x" to "4", "SELF" to "1"),
+                lenses.filter { it.photo == null }.associate { it.name to it.cameraId })
             for ((name, mode) in mapOf("2x" to "12", "7.4x" to "5"))
                 assertEquals(name, VendorKeyScope.entries.map { Triple(DeviceLensProfiles.FORCE_MODE, it, mode) },
                     lenses.single { it.name == name }.entries.map { Triple(it.name, it.scope, it.value) })
             assertEquals(setOf("2x", "7.4x"), lenses.filter { it.quad && it.quadCheck }.map { it.name }.toSet())
-            assertEquals(setOf("2x", "7.4x"), lenses.filter(ExperimentalLenses::special).map { it.name }.toSet())
+            // Check 1.91: beside RAW alone the exposure stood still and these six came out white; the photo lenses measured the light.
+            assertTrue(lenses.all { (it.companion?.running == true) == (it.photo == null) })
+            val photos = lenses.filter { it.photo != null }.associateBy { it.name }
+            assertEquals(setOf("2x", "7.4x") + photos.keys, lenses.filter(ExperimentalLenses::special).map { it.name }.toSet())
+            // The recipe of probe run 20261226_104031, camera and sensor mode by lens.
+            assertEquals(mapOf("H0.6" to "3/0", "H1x" to "0/0", "H3.7" to "4/14", "HSELF" to "1/0", "D1x" to "0/19"),
+                photos.mapValues { (_, l) -> "${l.cameraId}/${l.photo!!.stillEntries.map { it.value }.toSet().single()}" })
+            assertTrue(photos.values.all { it.photo!!.let { p -> p.vivoIds && p.vendorUsage && p.leadFrame && p.separateSession && !p.vivoStill } })
+            assertEquals(setOf("HSELF"), photos.values.filter { it.photo!!.block == 2 }.map { it.name }.toSet())
+            assertEquals(1023 to 16368, photos.getValue("D1x").photo!!.levels)
         }
     }
 
@@ -503,7 +545,10 @@ class DeviceLensProfilesTest {
         val lenses = profile.lenses.associateBy { it.name }
         assertEquals("com.meitu.meiyancamera", profile.callerPackage)
         assertEquals(mapOf("16mm" to "2", "24mm" to "0", "73mm" to "3", "SELF" to "1"), listOf("16mm", "24mm", "73mm", "SELF").associateWith { lenses.getValue(it).cameraId })
-        assertEquals(setOf("2"), lenses.getValue("48mm").entries.filter { it.name == OppoNativeFullRes.MODE_KEY }.map { it.value }.toSet())
+        for ((name, camera) in mapOf("48mm" to "0", "146mm" to "3")) {
+            assertEquals(name, camera, lenses.getValue(name).cameraId)
+            assertEquals(name, setOf("2"), lenses.getValue(name).entries.filter { it.name == OppoNativeFullRes.MODE_KEY }.map { it.value }.toSet())
+        }
         // Without the small preview beside it the photo fills only a quarter.
         for (name in listOf("H24", "H73", "HSELF")) assertEquals(name, 640, lenses.getValue(name).photo?.preview?.width)
         assertEquals(6528 to 4896, lenses.getValue("HSELF").photo!!.let { it.width to it.height })

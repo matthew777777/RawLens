@@ -1103,6 +1103,8 @@ class RawCameraController(
     private var companionSpec: DeviceLensProfiles.PrivateStream? = null
     /** Repeats beside the photo output in the photo session (DeviceLensProfiles.Photo.preview). */
     private var photoPreviewReader: ImageReader? = null
+    /** Outputs around the RAW of a [SamsungShot]. */
+    private var samsungStreams: SamsungShot.Streams? = null
     /** A full-size still owns the session: no repeating request until it ends. */
     private var photoBusy = false
     /** A [DeviceLensProfiles.Photo.live] still delivered its image. */
@@ -1157,6 +1159,7 @@ class RawCameraController(
     private var awbVerdictSawWorking = false
     /** Per-session AE verdict ([noteHalAeVerdict]); true = HAL runs no AE here. */
     private var halAeMissing = false
+    private val stuckExposure = StuckExposure()
     private var aeVerdictPending = false
     private var aeVerdictFirstMs = 0L
     private var aeVerdictSawWorking = false
@@ -2272,7 +2275,7 @@ class RawCameraController(
                 if (activeFramesRemaining.get() <= 0 && rawStreamImages++ == 0) {
                     selectedCameraId?.let(deviceFaultRecovery::onFrames)
                     cameraHandler.post { answerWatch.reset() }
-                    if (companionTargeted) {
+                    if (companionTargeted && companionSpec?.running != true) {
                         // Needed on every start request, then it only holds results back (rawr).
                         companionTargeted = false
                         cameraHandler.post {
@@ -2400,7 +2403,7 @@ class RawCameraController(
                     }
                     continue
                 }
-                if ((rawHistogramStreaming || ettrStreaming || programStreaming) && activeFramesRemaining.get() <= 0) {
+                if ((rawHistogramStreaming || ettrStreaming || programStreaming || stuckExposure.due(SystemClock.elapsedRealtime())) && activeFramesRemaining.get() <= 0) {
                     val cameraCharacteristics = characteristics
                     if (cameraCharacteristics == null) {
                         RawImageOwnership.release(image)
@@ -3256,6 +3259,7 @@ class RawCameraController(
         val known = key != null && key in lensVerdicts.noHalAeKeys()
         halAeMissing = known
         aeVerdictPending = key != null && !known
+        stuckExposure.start(aeVerdictPending && photoControlsBeforeVideo == null)
         if (known) Log.i(LOG_TAG, "Route $selectedCameraId: known no-HAL-AE ($key); RAW-metered AE from the first frame")
         if (wasMissing && !known) program.resetLoop()
     }
@@ -3297,15 +3301,40 @@ class RawCameraController(
         }
         if (aeVerdictFrames < AE_VERDICT_FRAMES || now - aeVerdictFirstMs < AE_VERDICT_MIN_MS) return
         aeVerdictPending = false
+        rawAeTakesOver(iso, time, "HAL ran no AE for $aeVerdictFrames frames/${now - aeVerdictFirstMs}ms, aeState=$state")
+    }
+
+    private fun rawAeTakesOver(iso: Int, time: Long, why: String) {
         if (!manualSensorUsable()) return
         halAeMissing = true
+        stuckExposure.start(false)
         aeVerdictKey?.let { lensVerdicts.markHalAe(it, working = false) }
-        Log.w(LOG_TAG, "Route $selectedCameraId: HAL ran no AE for $aeVerdictFrames frames/${now - aeVerdictFirstMs}ms " +
-            "(ISO $iso EXP ${formatExposure(time)} fixed, aeState=$state); RAW-metered AE takes over")
+        Log.w(LOG_TAG, "Route $selectedCameraId: $why (ISO $iso EXP ${formatExposure(time)} fixed); RAW-metered AE takes over")
         if (autoRawAeActive()) {
             updateDynamicExposureFromMetering(iso, time)
             updateRepeatingRequest(preserveRawZslBuffer = true)
         }
+    }
+
+    /** A HAL that calls its exposure ready passes [noteHalAeVerdict]; [StuckExposure] goes on watching it. */
+    private fun noteStuckExposure(request: CaptureRequest, result: TotalCaptureResult) {
+        if (halAeMissing) return
+        val physical = pinnedSensorResult(result)
+        fun <T> sensor(key: CaptureResult.Key<T>): T? = physical?.get(key) ?: result.get(key)
+        // A hold, a dialled-in correction, a flash or a photo keeps or bends the exposure on purpose.
+        if (request.get(CaptureRequest.CONTROL_AE_MODE) == CaptureRequest.CONTROL_AE_MODE_OFF || request.get(CaptureRequest.CONTROL_AE_LOCK) == true ||
+            exposureHoldRequested || exposureCompensation != 0 || flashPrecapture != null || captureInProgress.get()) return stuckExposure.again()
+        stuckExposure.onResult(sensor(CaptureResult.SENSOR_SENSITIVITY) ?: return, sensor(CaptureResult.SENSOR_EXPOSURE_TIME) ?: return,
+            SystemClock.elapsedRealtime())
+    }
+
+    private fun onStuckExposureLook(sample: EttrRawSample, result: CaptureResult) {
+        val iso = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: return
+        val time = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: return
+        val clipped = sample.frameBins?.let(HighlightFrames::clipped) ?: HighlightFrames.clipped(sample.saturated, sample.totals)
+        val lowest = LapisRootSession.isoRange(characteristics)?.lower ?: return
+        if (stuckExposure.onLook(clipped, RawProgramMeter.meanBrightness(sample), iso, time, lowest))
+            rawAeTakesOver(iso, time, "HAL AE says it is ready but never moved, %.0f %% of the picture is white".format(clipped * 100))
     }
 
     /** AUTO/PROGRAM on a route with no HAL AE: the RAW PROGRAM loop owns exposure. */
@@ -4972,7 +5001,7 @@ class RawCameraController(
         val px = fullSizePixels(photo)
         val resident = FullSizeBurstQueue.residentBytes()
         val footprint = if (resident > 0 && fullSizeIdleBytes > 0) (resident - fullSizeIdleBytes).coerceAtLeast(0) else 0L
-        val plan = if (!fullSizeMergeWanted()) {
+        val plan = if (!fullSizeMergeWanted() || photo.samsungShot) {
             val free = FullSizeBurstQueue.freeBeside(runHeadroom, fullSizeMergeBytes, footprint)
             FullSizeBurstQueue.Plan(0, 0).takeIf { free >= FullSizeBurstQueue.copyBytes(px) }
         } else FullSizeBurstQueue.plan(merging, headroom, runHeadroom, fullSizeMergeBytes, footprint, px,
@@ -4994,6 +5023,8 @@ class RawCameraController(
      */
     private fun fullSizeBurstFrames(outputFormat: CaptureFormat): Int {
         val photo = photoStream ?: return 0
+        // Each photo is a session of its own of about 2 s, and only single ones are proven.
+        if (photo.samsungShot) return 0
         val classicMfsr = !fullSizeMergeWanted() && mfsrSettings.enabled &&
             mfsrSettings.engine != MfsrEngine.LKR &&
             !hdrPlusSettings.enabled && photo.block == 1
@@ -7659,7 +7690,8 @@ class RawCameraController(
         val wantProgram = programCustomActive() && !ettrCaptureActive()
         val wantEttr = ettr.settings.enabled && ettrModeAvailable() &&
             selectedIso == null && selectedExposureNanos == null
-        if (!wantProgram && !wantEttr) {
+        val stuckDue = stuckExposure.due(now)
+        if (!wantProgram && !wantEttr && !stuckDue) {
             RawImageOwnership.release(image)
             return
         }
@@ -7681,12 +7713,13 @@ class RawCameraController(
         val nightMotionDue = wantProgram && (captureExposureMode == CaptureExposureMode.NIGHT || programMotion) &&
             SystemClock.elapsedRealtimeNanos() - nightMotionSampledNanos >=
             (if (opensPair) NightMotionMeter.PROGRAM_PAUSE_NANOS else NightMotionMeter.INTERVAL_NANOS)
-        if ((!programDue && !ettrDue && !nightMotionDue) || !meteringInFlight.compareAndSet(false, true)) {
+        if ((!programDue && !ettrDue && !nightMotionDue && !stuckDue) || !meteringInFlight.compareAndSet(false, true)) {
             RawImageOwnership.release(image)
             return
         }
         if (programDue) program.lastUpdateMs = now
         if (ettrDue) ettr.lastUpdateMs = now
+        if (stuckDue) stuckExposure.looking(now)
         if (nightMotionDue) {
             nightMotionSampledNanos = SystemClock.elapsedRealtimeNanos()
             motionPairOpen = opensPair
@@ -7719,7 +7752,7 @@ class RawCameraController(
                 // ETTR needs full-density tails; PROGRAM alone is served by the
                 // sparse region-cropped path, which shares one sample when both
                 // loops are due.
-                val sample = if (!programDue && !ettrDue) null else sampleSafely("metering") {
+                val sample = if (!programDue && !ettrDue && !stuckDue) null else sampleSafely("metering") {
                     if (ettrDue) RawEttrSampler.sample(image, cameraCharacteristics, frameResult, meteringLevels)
                     else RawEttrSampler.sampleProgram(
                         image, cameraCharacteristics, meteringMode, frameResult, meteringLevels, subject
@@ -7762,6 +7795,7 @@ class RawCameraController(
                                         ?: HighlightFrames.clipped(sample.saturated, sample.totals))
                                 if (programDue) updateProgramFromSample(sample, baselineIso, baselineShutter, frameResult)
                                 if (ettrDue) updateEttrFromSample(sample, baselineIso, baselineShutter, frameResult)
+                                if (stuckDue) onStuckExposureLook(sample, frameResult)
                             }
                         }
                     }
@@ -9496,6 +9530,7 @@ class RawCameraController(
                 noteThreeAProbe(request, result)
                 noteHalAwbVerdict(result)
                 noteHalAeVerdict(result)
+                noteStuckExposure(request, result)
                 noteHiddenManualProbe(request, result)
                 noteIgnoredManualExposure(request, result)
                 // P0: feed the flash precapture wait with every result's AE state.
@@ -12990,6 +13025,8 @@ class RawCameraController(
     private fun closePhotoOutputs() {
         photoPreviewReader?.let { it.setOnImageAvailableListener(null, null); it.close() }
         photoPreviewReader = null
+        samsungStreams?.close()
+        samsungStreams = null
         companionSpec = null
         photoReader?.let { it.setOnImageAvailableListener(null, null); retiredRawReaders.add(it) }
         photoReader = null
@@ -13242,6 +13279,10 @@ class RawCameraController(
                 finishCapture("CAPTURE ERROR: no exposure yet")
                 return
             }
+            if (photo.samsungShot && SamsungShot.stopped(context)) {
+                finishCapture("${photo.megapixels} MP OFF: IT RESTARTED THIS PHONE")
+                return
+            }
             val stills = fullSizeBurst?.takeIf { it.inSession && it.views.isEmpty() }?.target ?: 1
             activeFramesRemaining.set(stills)
             cameraCaptureSequenceActive = true
@@ -13249,7 +13290,7 @@ class RawCameraController(
             livePhotoImage = false
             livePhotoBinned = false
             photoLeadPending = 0
-            onState("CAPTURING ${photo.megapixels} MP")
+            onState("CAPTURING ${photo.megapixels} MP" + if (photo.samsungShot) " • AUTO EXPOSURE" else "")
             cancelCaptureTimeout()
             scheduleCaptureTimeout(captureId, exposureNs / 1_000_000L + FULL_SIZE_PAIR_TIMEOUT_MS)
             rawViewfinder?.expectFrameInterval(exposureNs + 10_000_000_000L)
@@ -13289,6 +13330,10 @@ class RawCameraController(
             }
             if (photo.separateSession) {
                 StillAwbRepair.holdForPhoto(lastPreviewSensorTimestamp, nextOfBurst = !fullSizeBurst?.views.isNullOrEmpty())
+                if (photo.samsungShot) {
+                    openSamsungShot(device, photo, ::live) { submit(it, "Samsung session") }
+                    return
+                }
                 openPhotoSession(device, photo, ::live, { submit(it, "photo session") },
                     afMode = seed.get(CaptureRequest.CONTROL_AF_MODE)
                         ?: CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
@@ -13418,7 +13463,11 @@ class RawCameraController(
     private fun fullSizeStill(
         device: CameraDevice, photo: DeviceLensProfiles.Photo, seed: CaptureRequest.Builder,
         iso: Int, exposureNs: Long, captureId: Int, frame: Int = 1, frames: Int = 1
-    ): CaptureRequest = createSensorRequest(device,
+    ): CaptureRequest = if (photo.samsungShot) samsungRequest(device, photo, CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+        checkNotNull(samsungStreams).still.forEach(::addTarget)
+        setTag(CaptureTag(captureId, frame, frames))
+        applyFullSizeKeys(this, SamsungShot.still, "Samsung still")
+    }.build() else createSensorRequest(device,
         if (photo.previewRequests && photo.separateSession) CameraDevice.TEMPLATE_PREVIEW
         else OisIntentPolicy.stillTemplate(hiddenOisRecentres())).apply {
         addTarget(checkNotNull(photoReader ?: rawReader).surface)
@@ -13533,6 +13582,63 @@ class RawCameraController(
             ?: preview?.let { physicalCaptureResult(it, activePhysicalCameraId) }?.get(CaptureResult.LENS_FOCUS_DISTANCE)
             ?: preview?.get(CaptureResult.LENS_FOCUS_DISTANCE))
             ?.takeIf { it.isFinite() && manualSensorUsable() }
+    }
+
+    /** The template as it comes, with the photo's keys: exposure and focus stay the phone's own, see [SamsungShot]. */
+    private fun samsungRequest(device: CameraDevice, photo: DeviceLensProfiles.Photo, template: Int): CaptureRequest.Builder =
+        device.createCaptureRequest(template).apply {
+            if (exposureCompensation != 0) set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, exposureCompensation)
+            (afRegion ?: heldAfRegion)?.let { set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it)) }
+            applyFullSizeKeys(this, photo.scoped(VendorKeyScope.REQUEST), "Samsung")
+        }
+
+    /** [SamsungShot]: preview for a moment, then it stops, then [ready] takes the photo. */
+    private fun openSamsungShot(
+        device: CameraDevice, photo: DeviceLensProfiles.Photo, live: () -> Boolean, ready: (CameraCaptureSession) -> Unit
+    ) {
+        samsungStreams?.close()
+        val streams = SamsungShot.Streams(photo, checkNotNull(photoReader).surface, cameraHandler).also { samsungStreams = it }
+        val (parameters, report) = VendorKeyApply.buildSessionParameters(device, photo.scoped(VendorKeyScope.SESSION),
+            checkNotNull(vendorKeyCharacteristics), log = { Log.i(LOG_TAG, it) })
+        if (parameters == null || report.skipped.isNotEmpty()) {
+            finishCapture("${photo.megapixels} MP KEYS REFUSED")
+            return
+        }
+        SamsungShot.begin(context)
+        val callback = object : CameraCaptureSession.StateCallback() {
+            override fun onConfigured(configured: CameraCaptureSession) {
+                if (!live()) {
+                    configured.close()
+                    return
+                }
+                session = configured
+                fun step(delayMs: Long, body: () -> Unit) {
+                    cameraHandler.postDelayed({
+                        if (session === configured && live()) try { body() } catch (failure: Exception) {
+                            Log.e(LOG_TAG, "Samsung photo session failed", failure)
+                            finishCapture("CAPTURE ERROR")
+                        }
+                    }, delayMs)
+                }
+                step(0L) {
+                    configured.setRepeatingRequest(samsungRequest(device, photo, CameraDevice.TEMPLATE_PREVIEW)
+                        .apply { streams.preview.forEach(::addTarget) }.build(), null, cameraHandler)
+                    step(SamsungShot.WARM_MS) {
+                        configured.stopRepeating()
+                        step(SamsungShot.REST_MS) { ready(configured) }
+                    }
+                }
+            }
+            override fun onConfigureFailed(failed: CameraCaptureSession) {
+                if (live()) finishCapture("${photo.megapixels} MP SESSION REFUSED")
+            }
+        }
+        photoSessionOpen = true
+        session?.let(::closeSessionQuietly)
+        session = null
+        refreshCaptureAvailability()
+        device.createCaptureSession(SessionConfiguration(SessionConfiguration.SESSION_REGULAR, streams.outputs, cameraExecutor, callback)
+            .apply { setSessionParameters(parameters) })
     }
 
     private fun openPhotoSession(
@@ -13670,6 +13776,12 @@ class RawCameraController(
     private fun endFullSizePhoto() {
         if (!photoBusy) return
         photoBusy = false
+        samsungStreams?.let { streams ->
+            samsungStreams = null
+            SamsungShot.end(context)
+            // The session closes first.
+            cameraHandler.postDelayed(streams::close, 1000L)
+        }
         // A frame of a one-session burst was lost: merge what arrived.
         fullSizeBurst?.takeIf { it.inSession }?.let { abortFullSizeBurst(it, "FULL-SIZE BURST ENDED EARLY") }
         val restore = photoSessionOpen

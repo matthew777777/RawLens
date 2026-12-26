@@ -19,6 +19,7 @@ internal object SamsungRawCompatibility {
     /**
      * Galaxy phones with Samsung's own chip: asking their camera for RAW 8160x6120 restarted a whole Galaxy M35 and a
      * Galaxy S24, and no other size above the normal one was accepted (RawLens Probe logs, 2026-12-24).
+     * One way is safe on the M35: [SamsungShot].
      */
     val exynos: Boolean by lazy {
         enabled && (Build.HARDWARE.orEmpty().let { it.startsWith("s5e", ignoreCase = true) || it.startsWith("exynos", ignoreCase = true) } ||

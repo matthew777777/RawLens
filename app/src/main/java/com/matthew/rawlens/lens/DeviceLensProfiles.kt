@@ -73,6 +73,9 @@ internal object DeviceLensProfiles {
     typealias PrivateStream = LensStream
     typealias Photo = LensPhoto
 
+    /** For phones that do not measure the light while RAW runs alone (Sharp, vivo X100 Ultra). */
+    private val RUNNING_PREVIEW = PrivateStream(640, 480, 0L, android.graphics.ImageFormat.YUV_420_888, running = true)
+
     private fun x300Photo(width: Int, height: Int) = Photo(width, height, separateSession = false,
         keys = listOf(
             (if (width > 10000) "vivo.control.ultra_highresolution" else "vivo.control.ai_highresolution") to 1,
@@ -88,6 +91,11 @@ internal object DeviceLensProfiles {
      */
     private fun vivoFrontPhoto() = Photo(8160, 6144, separateSession = true, buffers = 2, block = 2, vivoStill = false, vivoIds = true,
         holdFocus = true, vendorUsage = true, leadFrame = true, onLogicalRequest = true)
+
+    /** X100 Ultra photos as RawLens Probe 1.89 got them (2026-12-26): vivo's permission, the photo alone in its session, the sensor mode by number. */
+    private fun x100Photo(width: Int, height: Int, mode: Int, block: Int = 1, levels: Pair<Int, Int>? = null) =
+        Photo(width, height, separateSession = true, buffers = 2, block = block, vivoStill = false, vivoIds = true, stillEntries = vivoMode(mode),
+            binnedGuard = block == 1 && levels == null, holdFocus = true, vendorUsage = true, leadFrame = true, onLogicalRequest = true, levels = levels)
 
     private fun x200Photo(width: Int, height: Int, mode: Int, block: Int = 1, order: Int? = null) =
         Photo(width, height, separateSession = true, stillKeys = listOf(FORCE_MODE to mode),
@@ -398,15 +406,16 @@ internal object DeviceLensProfiles {
      * S24 Ultra 12-bit mode in 16:9 (RawLens Probe 1.38, Android 14, 2026-12-24): every code from 256 to 4095 is used, while
      * the phone still says white 1023. The same mode number in 4:3 stops the camera service.
      */
-    private fun galaxy12Bit(name: String, id: String, fps: Int, fallback: String? = null) =
-        galaxyMode(name, id, mode = 11, fps = fps, black = 256, white = 4095, sensor = 4080 to 3060, fallback = fallback)
+    private fun galaxy12Bit(name: String, id: String, fps: Int) =
+        galaxyMode(name, id, mode = 11, fps = fps, black = 256, white = 4095, sensor = 4080 to 3060)
     /**
      * A 16:9 sensor mode of the S24 Ultra, in photos and, at 60 fps, in video. Same run: 59.7 fps on the main camera (mode 11), 60.0 on
      * 3x (mode 9) and 5x (mode 13). [black] and [white] are the levels of the stored codes, [sensor] the size of the full sensor area.
+     * The tele lenses are 0/6 and 0/7 also where 52 and 54 open: those refuse every such mode (probe 1.77, Android 17, 2026-12-25).
      */
-    private fun galaxyMode(name: String, id: String, mode: Int, fps: Int, black: Int, white: Int, sensor: Pair<Int, Int>, fallback: String?) =
+    private fun galaxyMode(name: String, id: String, mode: Int, fps: Int, black: Int, white: Int, sensor: Pair<Int, Int>) =
         Lens(name, id, rawSize = "4000x2252", black = black.toDouble(), white = white.toDouble(), rawPreviewFps = fps,
-            fallbackId = fallback, unlistedSize = true,
+            unlistedSize = true, ownKey = true,
             entries = listOf(VendorKeyScope.SESSION, VendorKeyScope.REQUEST).map {
                 VendorKeyEntry(VendorSensorModePolicy.CURRENT_MODE, VendorKeyType.INT, it, "$mode") },
             video = if (fps != 60) null else SensorVideoMode(4000, 2252, rows = 2252, fps = 60, mode = mode, partners = emptySet(),
@@ -415,6 +424,10 @@ internal object DeviceLensProfiles {
     private val GALAXY_FRONT = Lens("SELF", "1", rawSize = "4000x3000")
     private val GALAXY_MAIN = Lens("1x", "0", rawSize = "4080x3060")
     private val GALAXY_MAIN_50 = Lens("H1x", "0", rawSize = "4080x3060", photo = samsungInSessionPhoto())
+    /** Galaxy M35: see [SamsungShot], the only full-size way that is safe on this Exynos phone. */
+    private fun samsungShotPhoto() = Photo(8160, 6120, separateSession = true, vivoStill = false, buffers = 1, stillKeys = listOf(SamsungShot.CLIENT),
+        vendorUsage = true, cpuUsage = true, binnedGuard = true, samsungShot = true)
+
     private val GALAXY_WIDE_50 =
         Lens("H0.6", "20/58", rawSize = "4080x3060", photo = samsungInSessionPhoto(), fallbackId = "0/2")
     private val GALAXY_5X_50 =
@@ -513,32 +526,46 @@ internal object DeviceLensProfiles {
             ),
         ),
         // Two RawLens Probe runs of one V2366HA (Android 16), 2026-12-24: the same modes switched both times, without vivo's permission.
-        // 2x / 7.4x: 2x2 colour blocks, as in-sensor zoom gives; the zoom itself was not measured, the tele saw too little light. Left
-        // out: main 13, ultra-wide 2 and 10, tele 4, 6 and 8 (no difference known), tele 7 (4x4 blocks), 50 / 200 MP (not decided).
+        // 2x / 7.4x: 2x2 colour blocks, as in-sensor zoom gives (check 1.92: plain Bayer on 2x), measured as 2.0x and 1.9x. Left
+        // out: main 13, ultra-wide 2 and 10, tele 4, 6 and 8 (no difference known), tele 7 (4x4 blocks).
+        // Run 1.89, 2026-12-26, with vivo's permission: the sensors really run 50 MP, buffers full. The tele
+        // has two such modes, 14 (Bayer) and 1 (Quad). D1x: codes 1030 to 16368 in steps of 1, the phone names white 1023. 200 MP crashes
+        // the camera service in every way. Main 20 to 28: the same size in coarser steps, or lower.
+        // "RawLens check" 1.91, 2026-12-26: colours of all photo lenses right, D1x levels too; tele mode 1 shows the same detail as
+        // H3.7 with more grain, so it is no lens. The six others came out white: beside RAW alone the exposure never moves though the phone calls it ready. It works with
+        // vivo's permission (photo lenses) or beside a small preview (run 1.89), so a preview keeps running:
+        // check 1.92 found all lenses right.
         Profile(
             id = "vivo_x100_ultra",
             name = "vivo X100 Ultra",
-            description = "Ultra-wide, main, 3.7× telephoto and front, 2x and 7.4x = in-sensor zoom. No root needed. Still being tested.",
+            description = "Ultra-wide, main, 3.7× telephoto and front, 2x and 7.4x = in-sensor zoom, H = 50 MP single photos, " +
+                "D1x = 14-bit single photos, 4096x2632. No root needed.",
             models = setOf("V2366HA", "V2366GA"),
             lenses = listOf(
-                Lens("0.6x", "3", rawSize = "4096x3072"),
-                Lens("1x", "0", rawSize = "4096x3072"),
-                Lens("2x", "0", rawSize = "4096x3072", quad = true, quadCheck = true, entries = vivoMode(12)),
-                Lens("3.7x", "4", rawSize = "4080x3072"),
-                Lens("7.4x", "4", rawSize = "4080x3072", quad = true, quadCheck = true, entries = vivoMode(5)),
-                Lens("SELF", "1", rawSize = "4080x3072"),
+                Lens("0.6x", "3", rawSize = "4096x3072", companion = RUNNING_PREVIEW),
+                Lens("1x", "0", rawSize = "4096x3072", companion = RUNNING_PREVIEW),
+                Lens("2x", "0", rawSize = "4096x3072", companion = RUNNING_PREVIEW, quad = true, quadCheck = true, entries = vivoMode(12)),
+                Lens("3.7x", "4", rawSize = "4080x3072", companion = RUNNING_PREVIEW),
+                Lens("7.4x", "4", rawSize = "4080x3072", companion = RUNNING_PREVIEW, quad = true, quadCheck = true, entries = vivoMode(5)),
+                Lens("SELF", "1", rawSize = "4080x3072", companion = RUNNING_PREVIEW),
+                Lens("H0.6", "3", rawSize = "4096x3072", photo = x100Photo(8192, 6144, 0)),
+                Lens("H1x", "0", rawSize = "4096x3072", photo = x100Photo(8192, 6144, 0)),
+                Lens("H3.7", "4", rawSize = "4080x3072", photo = x100Photo(8160, 6144, 14)),
+                Lens("HSELF", "1", rawSize = "4080x3072", photo = x100Photo(8160, 6144, 0, block = 2)),
+                Lens("D1x", "0", rawSize = "4096x3072", photo = x100Photo(4096, 2632, 19, levels = 1023 to 16368)),
             ),
         ),
         // RawLens Probe 1.76 on an SH-51D (Android 16), 2026-12-25: a full 7936x5952 Bayer frame in sensor mode 0 by Android's own way,
-        // only after a running preview. Front without RAW, no other mode answers.
+        // only after a running preview. Front without RAW, no other mode answers. Beside RAW alone the phone's exposure stays at 269 us,
+        // ISO 50 in any light (checks 1.77 and 1.89), so a small preview keeps running.
         Profile(
             id = "sharp_aquos_r8_pro",
             name = "Sharp AQUOS R8 pro",
             description = "Main camera, and H1x = 47 MP single photos. No root needed. Still being tested.",
             models = setOf("SH-51D"),
             lenses = listOf(
-                Lens("1x", "0", rawSize = "3968x2976"),
-                Lens("H1x", "0", rawSize = "3968x2976", photo = Photo(7936, 5952, separateSession = true, buffers = 2, vivoStill = false,
+                Lens("1x", "0", rawSize = "3968x2976", companion = RUNNING_PREVIEW),
+                Lens("H1x", "0", rawSize = "3968x2976", companion = RUNNING_PREVIEW, photo = Photo(7936, 5952, separateSession = true, buffers = 2, vivoStill = false,
                     binnedGuard = true, cpuUsage = true, settleMs = 1200L, maxResolution = true,
                     preview = PrivateStream(640, 480, 0L, android.graphics.ImageFormat.YUV_420_888))),
             ),
@@ -569,13 +596,13 @@ internal object DeviceLensProfiles {
                 Lens("SELF", "1", rawSize = "3264x2448"),
             ),
         ),
-        // RawLens Probe 1.63 on an RMX5051 (Android 15), 2026-12-25. The ultra-wide and tele show themselves only to some apps. 48mm:
-        // the phone's own mode data names the centre of the sensor for mode 2, the picture was too dark to see it. Left out: mode 7
-        // (named 60 fps, ran at 30), mode 11 and front mode 4 (nothing changes), mode 10 (the same zoom at 24 fps).
+        // RawLens Probe 1.63 on an RMX5051 (Android 15), 2026-12-25. The ultra-wide and tele show themselves only to some apps. 48mm
+        // and 146mm: DNGs of probe 1.83 show exactly the centre half of the 50 MP picture, with its detail. Left out: mode 7 (named
+        // 60 fps, ran at 30), main 11, tele 9 and 10, front 4 (the normal picture), main mode 10 (the same zoom at 24 fps).
         Profile(
             id = "realme_14_pro_plus",
             name = "realme 14 Pro+",
-            description = "16 / 24 / 73 mm and front, 48 mm = 2x in-sensor zoom, H = 50 MP and HSELF = 32 MP single photos. The phone shows the " +
+            description = "16 / 24 / 73 mm and front, 48 and 146 mm = 2x in-sensor zoom, H = 50 MP and HSELF = 32 MP single photos. The phone shows the " +
                 "ultra-wide and tele only to some apps, so \"Open camera as\" is set to $REALME_14_CALLER when it is off. No root needed. Still being tested.",
             models = setOf("RMX5051"),
             callerPackage = REALME_14_CALLER,
@@ -584,6 +611,7 @@ internal object DeviceLensProfiles {
                 Lens("24mm", "0", rawSize = "4096x3072"),
                 Lens("48mm", "0", rawSize = "4096x3072", entries = dodgeMode(2)),
                 Lens("73mm", "3", rawSize = "4096x3072"),
+                Lens("146mm", "3", rawSize = "4096x3072", entries = dodgeMode(2)),
                 Lens("SELF", "1", rawSize = "3264x2448"),
                 Lens("H24", "0", rawSize = "4096x3072", photo = dodgePhoto(8192, 6144)),
                 Lens("H73", "3", rawSize = "4096x3072", photo = dodgePhoto(8192, 6144)),
@@ -592,6 +620,7 @@ internal object DeviceLensProfiles {
         ),
         // RawLens Probe 1.53 and 1.60 on a BKQ-AN10 (Android 17), 2026-12-25. Left out: 50 and 200 MP (only a 12 MP picture in the
         // big buffer), 60 fps (refused), 14-bit (no sign of it), and camera 9, the same tele with another colour order.
+        // "RawLens check" 1.63, 2026-12-26: all 7 lenses give photos and bursts; the DNGs show right colours, camera 5's too.
         Profile(
             id = "honor_magic8_pro",
             name = "Honor Magic8 Pro",
@@ -846,9 +875,9 @@ internal object DeviceLensProfiles {
                 Lens("L1x", "0/5", photo = samsungLivePhoto(), ownKey = true),
                 GALAXY_5X_50,
                 galaxy12Bit("1xD", "0", 60),
-                galaxy12Bit("5xD", "54", 0, "0/7"),
-                galaxyMode("3x60", "52", mode = 9, fps = 60, black = 64, white = 1023, sensor = 4000 to 3000, fallback = "0/6"),
-                galaxyMode("5x60", "54", mode = 13, fps = 60, black = 256, white = 4095, sensor = 4080 to 3060, fallback = "0/7"),
+                galaxy12Bit("5xD", "0/7", 0),
+                galaxyMode("3x60", "0/6", mode = 9, fps = 60, black = 64, white = 1023, sensor = 4000 to 3000),
+                galaxyMode("5x60", "0/7", mode = 13, fps = 60, black = 256, white = 4095, sensor = 4080 to 3060),
                 GALAXY_FRONT,
             ),
         ),
@@ -889,6 +918,18 @@ internal object DeviceLensProfiles {
                 Lens("3x", "0/6", rawSize = "3648x2736"),
                 Lens("SELF", "1", rawSize = "4000x3000"),
                 Lens("SELF2", "3", rawSize = "3392x2544"),
+            ),
+        ),
+        // RawLens Probe on an SM-M356B (Android 17, no root), 2026-12-26: 10 of 10 photos of 50 MP, under a Samsung name and without one.
+        Profile(
+            id = "samsung_m35",
+            name = "Galaxy M35",
+            description = "Ultra-wide and main lenses, and H1x = 50 MP photos on the main camera. H1x takes about 2 seconds per photo, " +
+                "always with the phone's own exposure, and does not merge.",
+            models = setOf("SM-M356B", "SM-M356E"), devices = setOf("m35x"),
+            lenses = listOf(
+                Lens("0.6x", "2", rawSize = "3264x2448"), GALAXY_MAIN,
+                Lens("H1x", SamsungShot.CAMERA, rawSize = "4080x3060", photo = samsungShotPhoto()),
             ),
         ),
         Profile(
@@ -1189,7 +1230,7 @@ internal object DeviceLensProfiles {
     private fun stored(cameraId: String?, key: String?): Lens? {
         val recipe = LensRecipe.stored[key ?: return null] ?: return null
         // A ZIP from a Snapdragon Galaxy must not restart an Exynos one either.
-        val photo = recipe.photo?.takeUnless { SamsungRawCompatibility.exynos }
+        val photo = recipe.photo?.takeUnless { if (it.samsungShot) !SamsungShot.proven(cameraId) else SamsungRawCompatibility.exynos }
         return Lens(key.removePrefix(VirtualLens.READOUT_PREFIX), cameraId ?: return null, photo = photo, quad = recipe.quad,
             quadCheck = recipe.quadCheck, companion = recipe.companion, distortion = recipe.distortion, rows = recipe.rows)
     }
@@ -1263,7 +1304,7 @@ internal object DeviceLensProfiles {
         all.filter { model.trim() in it.models || device?.trim()?.lowercase() in it.devices }
             .map { p -> if (p.lenses.all { sdk <= it.maxSdk }) p else p.copy(lenses = p.lenses.filter { sdk <= it.maxSdk }) }
             .map { profile ->
-            val safe = profile.lenses.filter { it.photo == null }
+            val safe = profile.lenses.filter { it.photo == null || it.photo.samsungShot }
             if (!exynos || !profile.id.startsWith("samsung_") || safe.size == profile.lenses.size) profile
             else profile.copy(lenses = safe, description = "Lenses: " + safe.joinToString { it.name } +
                 ". Without 50 MP photos: on Galaxy phones with an Exynos chip they can restart the phone.")

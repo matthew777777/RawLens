@@ -22,6 +22,8 @@ Draft: [release notes](docs/releases/2.4.69-draft.md).
 - Galaxy S25 (Adreno 830): the graphics chip copies the camera's RAW frames for Encoded Video instead of the processor.
 - Pixel phones up to the 7 series: colours are no longer faded. These phones report plain sRGB as their colour matrix; RawLens now takes the real one from each frame, for the viewfinder, photos and DNGs, and repairs such DNGs when you open them. Checked on a Pixel 5 and a Pixel 6. RAW Video, saved bursts and Offline merge do the same, older recordings included; not tried on a phone yet.
 - Pixel 5: the camera works again.
+- Galaxy M35: a lens profile with 50 MP RAW photos on the main camera (H1x), always with the phone's own exposure and without merging. If such a photo ever restarts the phone, RawLens does not try it again. Works in RawLens Probe, not tried in the app yet.
+- When a phone calls its exposure ready but never moves it and the viewfinder stays almost white or black, RawLens now measures the light itself. Not tried on a phone yet.
 - When a merge fails, one frame of the burst is saved as a photo. Not tried on a phone yet.
 - LK-R Lite v2 at 1x: a light that flashes in only some frames no longer leaves a dark green ring, and there are fewer false colour spots. Costs about 0.3 s per photo on a Mali-G615; 2x is unchanged. Not yet checked on Snapdragon.
 - HDR+ merges are faster with practically the same picture: 8 frames of 12.5 MP take 0.55 s instead of 0.74 s in High quality and 0.30 s instead of 0.36 s in Fast on a Mali-G615. Tested with a command line program on the phone and 32 real bursts on a Mac, not yet in the app or on Snapdragon.
@@ -64,11 +66,11 @@ Draft: [release notes](docs/releases/2.4.69-draft.md).
 - vivo (not tried in RawLens on the phones yet): new X200 Pro profile (ultra-wide, main, 3.7×) that cuts the 72 empty rows off the main camera's photos and merges; X300 Pro gains its front camera and 50 MP front photos.
 - Sharp AQUOS R8 pro (SH-51D): new profile with the main camera and 47 MP photos (H1x); not tried in RawLens on the phone yet.
 - "Open camera as": on newer Android versions a name of another length than RawLens's own could be refused; fixed, not tried on a phone yet.
-- vivo X100 Ultra: new profile with ultra-wide, main, 3.7x and front, and the in-sensor zoom lenses 2x and 7.4x; not tried in RawLens on the phone yet.
+- vivo X100 Ultra: new profile with ultra-wide, main, 3.7x and front, the in-sensor zoom lenses 2x and 7.4x, 50 MP photos on all four cameras and 14-bit photos (D1x); not tried in RawLens on the phone yet.
 - vivo X200 Ultra: 2x in-sensor zoom lenses Z28, Z70 and Z170 at 30 fps, and 50 MP front photos (HSELF); not tried in RawLens on the phone yet.
 - Xiaomi 17 Ultra: the ultra-wide's 0.6D lens keeps its bright parts (12-bit white level). F4.3 (200 MP) is hidden on Android 17, where it stops the phone's camera service.
 - Xiaomi 14 Ultra: new 10x lens, the 2x in-sensor zoom of the 5x tele; not tried in RawLens on the phone yet.
-- realme 14 Pro+ profile: 16, 24 and 73 mm, front, 2x in-sensor zoom at 48 mm, 50 MP rear and 32 MP front photos, no root; not tried in RawLens on the phone yet.
+- realme 14 Pro+ profile: 16, 24 and 73 mm, front, 2x in-sensor zoom at 48 and 146 mm, 50 MP rear and 32 MP front photos, no root; not tried in RawLens on the phone yet.
 - Honor Magic8 Pro profile: 13, 23 and 85 mm, front, and in-sensor zoom at 46, 170 and 340 mm, no root; not tried in RawLens on the phone yet.
 - OnePlus 13 profile: 0.6x, 1x, 3x and front, in-sensor zoom at 2x and 6x, 12-bit ultra-wide (0.6D), 60 fps in 4:3, 50 MP rear and 32 MP front photos, no root; not tried in RawLens on the phone yet.
 - Galaxy S26 Ultra profile: new UW60 lens, the ultra-wide at 60 fps in 4:3; not tried in RawLens on the phone yet.
