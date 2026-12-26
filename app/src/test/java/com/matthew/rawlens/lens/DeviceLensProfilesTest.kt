@@ -496,6 +496,18 @@ class DeviceLensProfilesTest {
         assertEquals(mapOf("x" to recipe), LensRecipe.parse(LensRecipe.toJson(mapOf("x" to recipe)), strict = true))
     }
 
+    /** The three 50 MP photos as the lens profile ZIP of the tester's run holds them. */
+    @Test fun vivoX100ProHasTheLensesTheProbeFound() {
+        val lenses = DeviceLensProfiles.matching("V2324A").single().lenses
+        assertEquals(listOf("0.6x" to "4", "1x" to "2", "4.3x" to "3", "H0.6" to "4", "H1x" to "2", "H4.3x" to "3"), lenses.map { it.name to it.cameraId })
+        val (wide, main, tele) = lenses.mapNotNull { it.photo }
+        assertTrue(listOf(wide, main, tele).all { it.separateSession && it.vivoIds && it.vendorUsage && it.onLogicalRequest && it.buffers == 2 })
+        assertEquals(listOf(8160 to 6120, 8192 to 6144, 8192 to 6144), listOf(wide, main, tele).map { it.width to it.height })
+        assertEquals(listOf(2, 1, 2), listOf(wide, main, tele).map { it.block })
+        assertTrue(wide.preview == null && wide.stillEntries.isEmpty() && wide.leadFrame && main.preview != null && main.stillEntries.isEmpty() && main.plainPreview)
+        assertEquals(listOf("3", "3", "1"), tele.stillEntries.map { it.value })
+    }
+
     /** Probe runs 20261224_082937 and _085608: normal lenses by camera, zoom by vivo's sensor-mode key. */
     @Test fun vivoX100UltraHasTheLensesTheProbeFound() {
         for (model in listOf("V2366HA", "V2366GA")) {

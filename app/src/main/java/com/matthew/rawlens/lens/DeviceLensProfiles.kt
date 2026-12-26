@@ -109,6 +109,20 @@ internal object DeviceLensProfiles {
         Photo(width, height, separateSession = true, buffers = 2, block = block, vivoStill = false, vivoIds = true, stillEntries = vivoMode(mode),
             binnedGuard = block == 1 && levels == null, holdFocus = true, vendorUsage = true, leadFrame = true, onLogicalRequest = true, levels = levels)
 
+    /**
+     * X100 Pro 50 MP as RawLens Probe 1.89 got it (2026-12-26), always with vivo's permission: ultra-wide and tele alone in their
+     * session, the sensor's own Quad mosaic, the tele only with MediaTek's full-size keys; the main camera beside a small preview, plain Bayer.
+     */
+    private fun x100ProQuad(width: Int, height: Int, camera: Int? = null) = Photo(width, height, separateSession = true, buffers = 2, block = 2,
+        vivoStill = false, vivoIds = true, holdFocus = true, vendorUsage = true, leadFrame = true, onLogicalRequest = true,
+        stillEntries = if (camera == null) emptyList() else listOf(
+            VendorKeyEntry("com.mediatek.seamlessfeature.configCellFullSensorIds", VendorKeyType.INT_ARRAY, VendorKeyScope.SESSION, "$camera"),
+            VendorKeyEntry("com.mediatek.seamlessfeature.configCellFullSensorIds", VendorKeyType.INT_ARRAY, VendorKeyScope.REQUEST, "$camera"),
+            VendorKeyEntry("com.mediatek.control.capture.remosaicenable", VendorKeyType.INT_ARRAY, VendorKeyScope.REQUEST, "1")))
+    private fun x100ProMain() = Photo(8192, 6144, separateSession = true, buffers = 2, vivoStill = false, vivoIds = true, binnedGuard = true,
+        preview = PrivateStream(640, 480, 0L, android.graphics.ImageFormat.YUV_420_888), settleMs = 1200L, holdFocus = true, vendorUsage = true,
+        onLogicalRequest = true, plainPreview = true)
+
     private fun x200Photo(width: Int, height: Int, mode: Int, block: Int = 1, order: Int? = null) =
         Photo(width, height, separateSession = true, stillKeys = listOf(FORCE_MODE to mode),
             buffers = if (width > 10000) 2 else 4, block = block, colourOrder = order,
@@ -542,6 +556,22 @@ internal object DeviceLensProfiles {
                 Lens("H85", "5", null, "4080x3072", emptyList(), 64.0, 1023.0, x300Photo(8192, 6144)),
                 Lens("F35", "3", null, "4080x3064", emptyList(), 64.0, 1023.0, x300Photo(16320, 12256)),
                 Lens("F85", "5", null, "4080x3072", emptyList(), 64.0, 1023.0, x300Photo(16320, 12288)),
+            ),
+        ),
+        // RawLens Probe 1.89 on a V2324A (Android 17), 2026-12-26, dim light, stopped early, no DNGs seen yet. The front camera
+        // refuses every RAW session. 200 MP crashes the camera service or gives nothing.
+        Profile(
+            id = "vivo_x100_pro",
+            name = "vivo X100 Pro",
+            description = "Ultra-wide, main and 4.3× telephoto, H = 50 MP single photos. No root needed. Still being tested.",
+            models = setOf("V2324A"),
+            lenses = listOf(
+                Lens("0.6x", "4", rawSize = "4080x3060"),
+                Lens("1x", "2", rawSize = "4096x3072"),
+                Lens("4.3x", "3", rawSize = "4096x3072"),
+                Lens("H0.6", "4", rawSize = "4080x3060", photo = x100ProQuad(8160, 6120)),
+                Lens("H1x", "2", rawSize = "4096x3072", photo = x100ProMain()),
+                Lens("H4.3x", "3", rawSize = "4096x3072", photo = x100ProQuad(8192, 6144, camera = 3)),
             ),
         ),
         // Two RawLens Probe runs of one V2366HA (Android 16), 2026-12-24: the same modes switched both times, without vivo's permission.
