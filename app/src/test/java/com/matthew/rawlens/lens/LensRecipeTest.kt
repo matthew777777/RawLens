@@ -50,7 +50,9 @@ class LensRecipeTest {
             for ((lens, key) in DeviceLensProfiles.plan(p)) {
                 val what = "${p.id} ${lens.name}"
                 val photo = DeviceLensProfiles.photoLens(lens.cameraId, key, null, "Other phone", null)?.photo
-                assertEquals(what, lens.photo, photo)
+                // It can restart a phone it was not proven on: there the lens takes ordinary photos (SamsungShot.proven).
+                assertEquals(what, lens.photo?.takeUnless { it.samsungShot }, photo)
+                if (lens.photo?.samsungShot == true) assertEquals(what, lens.photo, LensRecipe.stored.getValue(key).photo)
                 assertEquals(what, lens.quad, DeviceLensProfiles.quadLens(lens.cameraId, key, "Other phone") != null)
                 assertEquals(what, lens.quad && lens.quadCheck, DeviceLensProfiles.quadLens(lens.cameraId, key, "Other phone")?.quadCheck == true)
                 assertEquals(what, lens.companion, DeviceLensProfiles.companion(lens.cameraId, key, "Other phone"))

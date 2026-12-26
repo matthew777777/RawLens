@@ -34,7 +34,9 @@ internal class ExperimentalLenses(context: Context) {
 
         /** Pure: asks the phone for something it does not offer to every app. */
         fun special(lens: DeviceLensProfiles.Lens): Boolean = lens.photo != null || lens.sessionKeys.isNotEmpty() ||
-            lens.requestKeys.isNotEmpty() || lens.entries.isNotEmpty() || lens.operatingMode != 0 || lens.companion != null || lens.unlistedSize
+            lens.requestKeys.isNotEmpty() || lens.entries.isNotEmpty() || lens.operatingMode != 0 ||
+            // A preview that simply keeps running is ordinary.
+            lens.companion?.running == false || lens.unlistedSize
 
         /** Pure: does this ending of a full-size photo speak against the lens? A press that came too early does not. */
         fun failed(message: String?): Boolean = message != null && (message == "CAPTURE ERROR" || message == "CAPTURE TIMEOUT" ||

@@ -21,13 +21,20 @@ class ProbeCoverageTest {
     /** Not what selects the sensor mode: lens position, stabilisation, preview hints. */
     private val ignored = Regex("zoomRatio|opticalStabilization|rawcbinfo|pixelMode|streamType")
 
+    /** Modes as the phone's own table lists them (report of run 20261226_104031), where a mode cannot be guessed from its size. */
+    private val listedModes = mapOf(
+        ("vivo X100 Ultra" to "4") to listOf(CameraDumpParser.SensorMode(1, MtkImgsensorElf.Size(8160, 6144), 24),
+            CameraDumpParser.SensorMode(2, MtkImgsensorElf.Size(4080, 3072), 30), CameraDumpParser.SensorMode(5, MtkImgsensorElf.Size(4080, 3072), 30), CameraDumpParser.SensorMode(14, MtkImgsensorElf.Size(8160, 6144), 24)),
+        ("vivo X100 Ultra" to "0") to listOf(CameraDumpParser.SensorMode(0, MtkImgsensorElf.Size(8192, 6144), 15),
+            CameraDumpParser.SensorMode(1, MtkImgsensorElf.Size(4096, 3072), 30), CameraDumpParser.SensorMode(12, MtkImgsensorElf.Size(4096, 3072), 30), CameraDumpParser.SensorMode(19, MtkImgsensorElf.Size(4096, 2632), 30)))
+
     private fun missing(all: List<Recipe>): List<String> = all.groupBy { it.phone }.flatMap { (phone, lenses) ->
         // Every Xiaomi defines its own tags, also where the profile needs none of them.
         val tags = lenses.flatMap { l -> l.keys.map { it.first } }.toSet() + if (phone.startsWith("xiaomi", true)) setOf("xiaomi.app.module") else emptySet()
         var most = 0
         lenses.filterNot { r ->
             // Session type (n + 1) << 16 means sensor mode n: only asked of a phone that lists its modes, as that phone does.
-            val modes = if (r.mode > 0xffff) listOf(CameraDumpParser.SensorMode((r.mode shr 16) - 1, r.size, 30)) else emptyList()
+            val modes = if (r.mode > 0xffff) listOf(CameraDumpParser.SensorMode((r.mode shr 16) - 1, r.size, 30)) else listedModes[r.phone to r.camera].orEmpty()
             val d = CameraDumpParser.Device(r.camera, "p", "BACK", r.normal, setOf(r.normal),
                 if (r.maxResolution) setOf(r.size) else emptySet(), emptyList(), emptyList(), 0, sensorModes = modes)
             val inputs = RootSensorScan.Inputs(emptyList(), emptyMap(), CameraDumpParser.Dump(listOf(d), 0, emptyList(), tags),
@@ -47,8 +54,9 @@ class ProbeCoverageTest {
 
     @Test fun ourProfilesAreRediscovered() {
         // A half-size mode packed into a full-size buffer looks like a fake size to the search. The probe finds it with its own
-        // "14-bit test" button, on that phone only; so it does with a mode that only root reaches.
-        val recipes = DeviceLensProfiles.all.flatMap { p -> p.lenses.filterNot { it.photo?.packedHalf == true || it.photo?.rootMode != null }.map { l ->
+        // "14-bit test" button, on that phone only; so it does with a mode that only root reaches, and
+        // with the Galaxy M35's 50 MP photo, which the search must not try because it can restart the phone.
+        val recipes = DeviceLensProfiles.all.flatMap { p -> p.lenses.filterNot { it.photo?.packedHalf == true || it.photo?.samsungShot == true || it.photo?.rootMode != null }.map { l ->
             val normal = size(l.rawSize) ?: MtkImgsensorElf.Size(4096, 3072)
             val photo = l.photo
             val keys = l.sessionKeys.map { it.first to "${it.second}" } + l.requestKeys.map { it.first to "${it.second}" } + l.entries.map { it.name to it.value } +

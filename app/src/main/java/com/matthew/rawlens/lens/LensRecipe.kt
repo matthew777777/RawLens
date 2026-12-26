@@ -9,6 +9,8 @@ internal data class LensStream(
     val format: Int = android.graphics.ImageFormat.PRIVATE,
     /** A video encoder's stream, also filled by the still: Qualcomm then lets the session type pick the sensor mode. */
     val videoEncode: Boolean = false,
+    /** A viewfinder companion that stays in every request; otherwise only the start needs it. Sharp: no auto exposure beside RAW alone. */
+    val running: Boolean = false,
 )
 
 /** rawr's full-size photo stream: the viewfinder stays binned, stills fill a second RAW16 output. */
@@ -106,6 +108,8 @@ internal data class LensPhoto(
      * only when its waiting frames are thrown away after the photo (5 s); [idleStream] instead is quicker (RawLens Probe 1.87).
      */
     val plainPreview: Boolean = false,
+    /** Separate session only: taken as [SamsungShot] says; of the other photo fields only size, levels and [stillKeys] count. */
+    val samsungShot: Boolean = false,
 ) {
     /**
      * Frame rate a separate photo session must name for itself, on the session, its preview and the still: the Xiaomi 15
@@ -114,7 +118,7 @@ internal data class LensPhoto(
     val slowFps: Int get() = if (separateSession && minFrameNs == 100_000_000L) 10 else 0
 
     /** Samsung reads its keys from the logical request, also on physical routes (rawr). */
-    val logicalKeys: Boolean get() = onLogicalRequest || preview != null || useCase == SAMSUNG_RAW_USE_CASE
+    val logicalKeys: Boolean get() = onLogicalRequest || samsungShot || preview != null || useCase == SAMSUNG_RAW_USE_CASE
     /** Session and request entries of the live session. */
     fun liveProfile(): VendorKeyProfile = profile()
         .mergedWith(scoped(VendorKeyScope.SESSION)).mergedWith(scoped(VendorKeyScope.REQUEST))
@@ -244,7 +248,7 @@ internal data class LensRecipe(
             "idleStream" to p.idleStream?.let(::streamJson), "onLogicalRequest" to flag(p.onLogicalRequest),
             "packedHalf" to flag(p.packedHalf), "cornerHalf" to flag(p.cornerHalf), "rows" to number(p.rows.toLong()), "blackLevel" to p.levels?.first?.toString(), "whiteLevel" to p.levels?.second?.toString(),
             "rootMode" to p.rootMode?.toString(), "burstInSession" to flag(p.burstInSession), "maxResolution" to flag(p.maxResolution),
-            "plainPreview" to flag(p.plainPreview)))
+            "plainPreview" to flag(p.plainPreview), "samsungShot" to flag(p.samsungShot)))
 
         private fun photoOf(f: Fields) = LensPhoto(
             width = f.size("width"), height = f.size("height"), separateSession = f.flag("separateSession"),
@@ -265,6 +269,7 @@ internal data class LensRecipe(
                 ?.also { require(it.first < it.second) { "Bad photo levels" } },
             rootMode = f.int("rootMode", -1, 0..31).takeIf { it >= 0 },
             burstInSession = f.flag("burstInSession"), maxResolution = f.flag("maxResolution"), plainPreview = f.flag("plainPreview"),
+            samsungShot = f.flag("samsungShot"),
         ).also {
             require(it.width.toLong() * it.height <= MAX_PIXELS) { "Photo too large" }
             require(it.rows <= it.height && it.rows % 2 == 0) { "Bad photo rows" }
@@ -272,10 +277,10 @@ internal data class LensRecipe(
         }
 
         private fun streamJson(s: LensStream): String = obj(listOf("width" to "${s.width}", "height" to "${s.height}",
-            "useCase" to number(s.useCase), "format" to "${s.format}", "videoEncode" to flag(s.videoEncode)))
+            "useCase" to number(s.useCase), "format" to "${s.format}", "videoEncode" to flag(s.videoEncode), "running" to flag(s.running)))
 
         private fun streamOf(f: Fields) = LensStream(f.size("width"), f.size("height"), f.long("useCase", 0L..Long.MAX_VALUE),
-            f.int("format", android.graphics.ImageFormat.PRIVATE, 1..0xffff), f.flag("videoEncode")).also { f.done() }
+            f.int("format", android.graphics.ImageFormat.PRIVATE, 1..0xffff), f.flag("videoEncode"), f.flag("running")).also { f.done() }
 
         private fun distortionOf(f: Fields): LensDistortion {
             val c = f.numbers("camera", 4)
