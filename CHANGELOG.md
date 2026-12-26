@@ -9,6 +9,7 @@ Notable changes to RawLens are documented here. The project follows [Semantic Ve
 [Release notes](docs/releases/3.0.0.md).
 
 - MFSRv2 merge: faster on Mali and Adreno; on older Snapdragon phones (Adreno 600 and 700 series) it no longer hangs, gives a broken picture or uses a wrong 1x kernel. Tested with a test program on those phones, not yet in the app.
+- MFSRv2 no longer crashes on very dark scenes when the phone cuts the shadows to pure black (seen on a Galaxy S24). Such a photo is merged with LK-R v2 instead.
 - MFSR v2 asks the graphics chip first whether it can run the merge. If not, the photo is merged with LK-R v2 instead of failing or coming out broken. No phone is known yet that needs this.
 - Offline merge repairs hot pixels as the live merge does: it uses the list saved in the burst, and also searches the burst itself. Not tried on a phone yet.
 - Merges run at normal processor priority, no longer at a low one. Speed not measured on a phone yet.

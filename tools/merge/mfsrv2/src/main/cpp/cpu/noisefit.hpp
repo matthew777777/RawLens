@@ -203,6 +203,7 @@ inline NoiseFit fitBurst(const std::vector<nf::Frame>& F, double floor) {
         std::vector<double> mu, tau;
         for (size_t i = 0; i < parts.size(); ++i)
             if (kPlane[i % 4][0] == c) mu.insert(mu.end(), parts[i].mu.begin(), parts[i].mu.end()), tau.insert(tau.end(), parts[i].tau.begin(), parts[i].tau.end());
+        if (mu.empty()) { why[c] = "!no usable patch: every one touches black or white"; return; }   // a dark scene whose blacks the phone cut off (Galaxy S24)
         const int nb = std::clamp((int)(mu.size() / (kMinPatches + 1)), 2, kBins);
         std::vector<double> xs, ys, ses;
         const int used = bins(mu, tau, nb, kSpatial, xs, ys, ses);
