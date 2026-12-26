@@ -203,7 +203,9 @@ internal object EncoderZeroCopyCheck {
 
 /** Which takes hand 8-bit pictures over without a copy, and the names their trials are remembered by. */
 internal object ZeroCopyPlan {
-    fun key(codec: String, eightBit: Boolean) = "zero_copy_$codec" + if (eightBit) "_8bit" else ""
+    /** "2": the first name also holds failures that were only a take without a camera, so every encoder is tried anew. */
+    const val KEY = "zero_copy2_"
+    fun key(codec: String, eightBit: Boolean) = "$KEY$codec" + if (eightBit) "_8bit" else ""
 
     /** A guess for loading the right shaders early; a wrong one costs only their late loading. */
     fun expects8Bit(ctx: android.content.Context, codec: VideoCodec, force8Bit: Boolean, profile: EncodedVideoProfile,
