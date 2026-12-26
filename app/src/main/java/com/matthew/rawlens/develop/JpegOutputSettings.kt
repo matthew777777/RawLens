@@ -27,8 +27,7 @@ data class JpegOutputSettings(
     val adaptiveExposureAuto: Boolean = true,
     /**
      * Sky protection: a bias input of the learned scene meter
-     * ([AdaptiveExposureTuning.skyProtection]) and the broad-highlight target
-     * of local highlight compression. Range 0.6..1.0; lower holds skies and
+     * ([AdaptiveExposureTuning.skyProtection]). Range 0.6..1.0; lower holds skies and
      * windows further below white. Default 0.85.
      */
     val highlightSoftHeadroom: Float = 0.85f,
@@ -51,22 +50,9 @@ data class JpegOutputSettings(
     val nightToneMapping: Boolean = false,
     val nightToneMapLux: Float = Float.NaN,
     /**
-     * Merged HDR JPEGs (LK-R HDR bracket / highlight reconstruction): locally compress small, very
-     * bright areas (lamps, sun) that the global curve would blow out ([LocalHighlightCompression]).
-     * Off by default. Skipped with Ultra HDR, whose gain map needs the uncompressed highlights.
-     */
-    val localHighlightCompression: Boolean = false,
-    /**
-     * Clipping protection for every RAW-developed JPEG (single frames, imported DNGs, all merges):
-     * runs [LocalHighlightCompression] on the final scene-linear frame, so only highlights that
-     * would blow out are darkened. Off by default: the default JPEG and the DNG are unchanged.
-     * Skipped with Ultra HDR.
-     */
-    val clippingProtection: Boolean = false,
-    /**
      * Shared local tone mapping ([Ltm], [GlesLtm]) before the display mapper, on every photo and
      * the RAW viewfinder: holds bright skies and lamps under the mapper's white and lifts deep
-     * shadows as far as their measured noise allows. Replaces [clippingProtection] while on.
+     * shadows as far as their measured noise allows.
      * Auto strength per mapper ([Ltm.autoStrength]). On by default.
      */
     val localToneMapping: Boolean = true,

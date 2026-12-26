@@ -857,7 +857,7 @@ class MergesActivity : Activity() {
     /** Uses the Photo tab's quality keys, slider and encoder ranges. */
     private fun exportPrefs(): SharedPreferences =
         getSharedPreferences("offline_merge_export", Context.MODE_PRIVATE).also {
-            DevelopQueueLook.ensureSeeded(this, it)
+            DevelopQueueLook.followCamera(this, it)
         }
 
     private fun showExportSettings() {
@@ -867,21 +867,33 @@ class MergesActivity : Activity() {
         val host = object : JpegLookHost {
             override val developedIsJpeg get() = developedFormat == DevelopedFormat.JPEG
             override fun jpegOutputSettings() = MergeScreenSettings.jpeg(prefs)
-            override fun applyPhotoOutputSettings(settings: JpegOutputSettings) = true
+            override fun applyPhotoOutputSettings(settings: JpegOutputSettings): Boolean {
+                DevelopQueueLook.markEdited(prefs)
+                return true
+            }
             override fun lensPreferences() = prefs
             override fun setStatus(message: String) = Unit
             override fun showPhotoLutSettings() = Unit
             override fun reshow() {
                 content.removeAllViews()
                 kit.subPages.clear()
-                content.addView(kit.sectionTitle("File format"))
+                content.addView(kit.sectionTitle("Camera look"))
+                content.addView(kit.settingsButton("Copy from camera settings").apply {
+                    setOnClickListener {
+                        DevelopQueueLook.copyFromCamera(this@MergesActivity, prefs)
+                        reshow()
+                    }
+                })
+                content.addView(kit.sectionDesc("Follows the look from Photo settings until you change something here. Copy goes back to it."))
                 if (!developedIsJpeg) {
+                    content.addView(kit.sectionTitle("File format"))
                     kit.showJxlSettings(MergeScreenSettings.jxl(prefs)) { settings ->
+                        DevelopQueueLook.markEdited(prefs)
                         MergeScreenSettings.saveJxl(prefs, settings)
                         true
                     }
                 }
-                JpegLookSettingsSection(kit, this, cameraOnly = false).show(1)
+                JpegLookSettingsSection(kit, this, cameraOnly = false).show(content.childCount)
                 kit.polish()
             }
         }
@@ -894,7 +906,7 @@ class MergesActivity : Activity() {
             subPageContent.addView(body)
             if (activeSubPage != title) {
                 activeSubPage = title
-                RawLensDialogBuilder(this).setTitle(title)
+                RawLensDialogBuilder(this).setTitle(title).asPage()
                     .setView(ScrollView(this).apply { addView(subPageContent) })
                     .setPositiveButton("Done", null)
                     .setOnDismissListener {
@@ -906,7 +918,7 @@ class MergesActivity : Activity() {
             }
         }
         host.reshow()
-        RawLensDialogBuilder(this).setTitle("${developedFormat.label} export settings")
+        RawLensDialogBuilder(this).setTitle("${developedFormat.label} export settings").asPage()
             .setView(ScrollView(this).apply { addView(content) })
             .setPositiveButton("Done", null).show()
     }

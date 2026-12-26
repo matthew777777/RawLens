@@ -23,7 +23,7 @@ internal object SettingsSearch {
             "Save GPS location (photos + MP4 video)", "Pause camera while in Settings"),
         1 to listOf("Develop DNGs", "Open camera as", "RAW ImageReader usage", "Redmi sensor modes",
             "Lenses shown in switcher", "Remove hot pixels in merges", "Clear hot-pixel maps", "Format", "Photo LUT",
-            "B&W: also keep colour DNG", "HDR local highlight compression", "Clipping protection (all photos)",
+            "B&W: also keep colour DNG",
             "Local tone mapping", "Display P3 JPEG", "Highlight reconstruction", "JPEG chroma subsampling", "Demosaic",
             "False-color suppression", "Purple defringe", "JPEG quality", "AgX look", "AgX purity boost",
             "Adaptive development exposure (all auto modes)", "Learned scene meter", "Night Sight tone mapping",

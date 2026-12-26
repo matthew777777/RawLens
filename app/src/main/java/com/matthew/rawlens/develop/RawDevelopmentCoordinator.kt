@@ -145,7 +145,7 @@ class RawDevelopmentCoordinator(context: Context) {
 
     private fun resolveMfsrExposure(
         rgb: ByteBuffer, width: Int, height: Int, settings: RawDevelopmentSettings,
-        metadata: RawFrameMetadata, output: JpegOutputSettings
+        metadata: RawFrameMetadata, rebuiltHighlights: Boolean
     ): Double {
         val fixed = settings.exposureEv + settings.baselineExposureEv
         if (settings.adaptiveExposureStrength <= 0f) {
@@ -154,9 +154,12 @@ class RawDevelopmentCoordinator(context: Context) {
         }
         val result = AdaptiveDevelopmentExposure.analyzeRgb(
             rgb, width, height, adaptiveWorkspace, settings.adaptiveExposureTuning,
-            CaptureExposure.from(metadata), Math.pow(2.0, settings.baselineExposureEv)
+            CaptureExposure.from(metadata), Math.pow(2.0, settings.baselineExposureEv),
+            ceiling = if (rebuiltHighlights) 1f else Float.POSITIVE_INFINITY
         ).forLtm(settings)
         val correction = result.correctionEv
+        Log.i(LOG_TAG, "Merged RGB develop fixedEV=%.2f adaptiveEV=%.2f lowKey=%s sceneEv100=%.1f".format(
+            java.util.Locale.US, fixed, correction, result.lowKey, result.sceneEv100))
         return fixed + correction *
             settings.adaptiveExposureStrength.coerceIn(0f, 1f)
     }
@@ -209,6 +212,34 @@ class RawDevelopmentCoordinator(context: Context) {
         if (!hgfCheckDue) return
         hgfCheckDue = false
         HgfCheck.usable(appContext, amaze)
+    }
+
+    /** Offline merges can wait: run [HgfCheck] before the photo, so the first one after an update has HGF-U too. */
+    fun prepareHgf(look: JpegOutputSettings) {
+        if (look.demosaic == JpegDemosaic.HGF) HgfCheck.usable(appContext, amaze)
+    }
+
+    /**
+     * Demosaic of a same-exposure merge: HGF-U when chosen and usable, else (or when it fails) AMaZE.
+     * Brackets keep AMaZE: their radiance far above white is outside what the network was trained on.
+     */
+    private fun <T> demosaicMerged(cfa: UnpackedRawCfa, look: JpegOutputSettings, bracket: Boolean,
+                                   run: (hgf: Boolean, noise: RawNoiseEstimate?) -> T): T {
+        if (bracket || look.demosaic != JpegDemosaic.HGF) return run(false, null)
+        if (HgfCheck.undecided(appContext)) {
+            hgfCheckDue = true
+            return run(false, null)
+        }
+        if (!HgfCheck.usable(appContext, amaze)) return run(false, null)
+        return try {
+            run(true, HgfWeights.estimate(cfa))
+        } catch (e: Exception) {
+            Log.w(LOG_TAG, "HGF merged develop failed, falling back to AMaZE", e)
+            HgfCheck.photoFailed()
+            // The failure may have taken the GL context with it.
+            discardDevelopGlSession()
+            run(false, null)
+        }
     }
 
     /** Called on the serial save worker before capture; no CFA or large staging allocation. */
@@ -783,7 +814,7 @@ class RawDevelopmentCoordinator(context: Context) {
             if (frame.texture.internalFormat == AmazeTextureFormat.RGBA8) {
                 jpegOutput.processEncoded(frame.texture, outputSettings)
             } else {
-                clipProtect(frame.texture, outputSettings) { jpegOutput.process(it, ltm(outputSettings)) }
+                nightToneMap(frame.texture, outputSettings) { jpegOutput.process(it, ltm(outputSettings)) }
             }
         }
     }
@@ -946,10 +977,8 @@ class RawDevelopmentCoordinator(context: Context) {
         return SceneLinearColorProcessor.resolve(SceneLinearColorMetadata.from(metadata), settings.exposureEv + correction)
     }
 
-    /** Local tone mapping replaces the CPU clipping protection: it holds the same highlights on the GPU. */
-    private fun clipProtectOn(o: JpegOutputSettings) = o.clippingProtection && !o.ultraHdr && !o.localToneMapping
     /** The fused AMaZE output has no LTM: the output tail ([Gles31JpegOutputProcessor]) applies it. */
-    private fun fusionOff(o: JpegOutputSettings) = cpuTailOn(o) || o.localToneMapping
+    private fun fusionOff(o: JpegOutputSettings) = nightToneMapOn(o) || o.localToneMapping
     /** Night of the frame the meter last read, for LTM ([Ltm.night]); 0 without a meter. */
     @Volatile private var ltmNight = 0f
     private fun <T : AdaptiveExposureResult?> T.forLtm(settings: RawDevelopmentSettings): T = also {
@@ -963,42 +992,30 @@ class RawDevelopmentCoordinator(context: Context) {
             r.params.saturation, r.params.vignette, r.meanGainEv, ms))
     }
     private fun nightToneMapOn(o: JpegOutputSettings) = o.nightToneMapping && o.nightToneMapLux.isFinite() && o.nightToneMapLux > 0f
-    /** Any CPU pass on the scene-linear frame before encoding: the output must not be fused. */
-    private fun cpuTailOn(o: JpegOutputSettings) = clipProtectOn(o) || nightToneMapOn(o)
 
     /**
-     * Clipping protection on a scene-linear ACEScg RGBA16F frame: readback, [LocalHighlightCompression]
-     * (only pixels that would blow out are darkened), re-upload. Passes [output] through unchanged
-     * when the option is off, the frame is not RGBA16F, or nothing exceeds white.
+     * [NightSightToneMap] on a scene-linear ACEScg RGBA16F frame: readback, tone map, re-upload.
+     * Passes [output] through unchanged when it is off, or the frame is not scene-linear RGBA16F.
      */
-    private fun <T> clipProtect(
+    private fun <T> nightToneMap(
         output: AmazeGpuOutput, o: JpegOutputSettings, externalContext: Boolean = false,
         consume: (AmazeGpuOutput) -> T
     ): T {
-        if (!cpuTailOn(o) || output.internalFormat != AmazeTextureFormat.RGBA16F ||
+        if (!nightToneMapOn(o) || output.internalFormat != AmazeTextureFormat.RGBA16F ||
             output.colorDomain == AmazeColorDomain.CAMERA_LINEAR) return consume(output)
         val t0 = SystemClock.elapsedRealtime()
         val pixels = runCatching {
             if (externalContext) amaze.readbackHalfFloatCurrentContext(output, nativeOwned = true)
             else amaze.readbackHalfFloat(output, nativeOwned = true)
-        }.onFailure { if (!externalContext) Log.w(LOG_TAG, "Clipping protection skipped (readback)", it) }
+        }.onFailure { if (!externalContext) Log.w(LOG_TAG, "Night Sight tone mapping skipped (readback)", it) }
             .getOrElse { if (externalContext) throw it else return consume(output) }
         try {
-            // Night Sight tone mapping first (it brightens), then clipping protection.
-            val night = if (!nightToneMapOn(o)) null else runCatching {
+            val night = runCatching {
                 NightSightToneMap.applyHalfRgba(pixels, output.width, output.height, o.nightToneMapLux.toDouble())
             }.onFailure { Log.w(LOG_TAG, "Night Sight tone mapping skipped", it) }.getOrNull()
-            night?.let { logNightToneMap(it, o, SystemClock.elapsedRealtime() - t0) }
-            val r = if (!clipProtectOn(o)) null else runCatching {
-                LocalHighlightCompression.applyHalfRgba(pixels, output.width, output.height,
-                    o.highlightSoftHeadroom.toDouble().coerceIn(0.5, 1.0), 1.0)
-            }.onFailure { Log.w(LOG_TAG, "Clipping protection skipped", it) }.getOrNull()
-            if (r == null && night == null) {
-                Log.i(LOG_TAG, "Clipping protection: nothing over white (${SystemClock.elapsedRealtime() - t0} ms)")
-                // External (merged) context: the caller consumes on the AMaZE context, so still copy across.
-                if (!externalContext) return consume(output)
-            } else if (r != null) Log.i(LOG_TAG, "Clipping protection: excess %.2f EV, min gain %.2f EV, touched %.3f %% in %d ms".format(
-                r.excessEv, r.minGainEv, r.touched * 100, SystemClock.elapsedRealtime() - t0))
+            if (night != null) logNightToneMap(night, o, SystemClock.elapsedRealtime() - t0)
+            // External (merged) context: the caller consumes on the AMaZE context, so still copy across.
+            else if (!externalContext) return consume(output)
             val identity = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
             return if (externalContext) amaze.transformCameraLinearFromExternalContext(
                 pixels, output.width, output.height, identity, consume)
@@ -1012,8 +1029,8 @@ class RawDevelopmentCoordinator(context: Context) {
         output: AmazeGpuOutput,
         outputSettings: JpegOutputSettings
     ): DevelopedJpeg {
-        if (output.internalFormat != AmazeTextureFormat.RGBA8 && cpuTailOn(outputSettings))
-            return clipProtect(output, outputSettings) { jpegOutput.process(it, ltm(outputSettings)) }
+        if (output.internalFormat != AmazeTextureFormat.RGBA8 && nightToneMapOn(outputSettings))
+            return nightToneMap(output, outputSettings) { jpegOutput.process(it, ltm(outputSettings)) }
         return if (output.internalFormat == AmazeTextureFormat.RGBA8) {
             jpegOutput.processEncoded(output, outputSettings)
         } else {
@@ -1099,25 +1116,29 @@ class RawDevelopmentCoordinator(context: Context) {
             SceneLinearColorProcessor.WHITE_WINDOW_LDR_END
         )
         return developWithTileDropRetry("merged-frame ${cfa.width}x${cfa.height}") {
-            amaze.process(
-                reconstructed,
-                clipPoint = reconstructed.values.maxOrNull()?.coerceAtLeast(1f) ?: 1f,
-                cameraToAcescgColumnMajor = transform.glslColumnMajorMatrix(),
-                cameraWhiteNormalized = transform.glslCameraWhiteNormalized(),
-                fusedOutputSettings = if ((settings.denoise.captureSharpening.enabled && !metadata.quadBayer) ||
-                    fusionOff(developOutput)) null else developOutput,
-                whiteWindow = whiteWindow,
-                cameraLinear = settings.denoise.captureSharpening.enabled && !metadata.quadBayer
-            ) { output ->
-                if (output.colorDomain == AmazeColorDomain.CAMERA_LINEAR) {
-                    consumeCaptureSharpened(output, transform, reconstructed.pattern,
-                        settings.denoise.captureSharpening, metadata, sharpeningClipState(cfa)) { aces ->
-                        finishJpeg(aces, developOutput)
+            demosaicMerged(reconstructed, developOutput, bracket = settings.hdrAdaptiveTuning != null) { hgf, noise ->
+                amaze.process(
+                    reconstructed,
+                    clipPoint = reconstructed.values.maxOrNull()?.coerceAtLeast(1f) ?: 1f,
+                    cameraToAcescgColumnMajor = transform.glslColumnMajorMatrix(),
+                    cameraWhiteNormalized = transform.glslCameraWhiteNormalized(),
+                    fusedOutputSettings = if ((settings.denoise.captureSharpening.enabled && !metadata.quadBayer) ||
+                        fusionOff(developOutput)) null else developOutput,
+                    whiteWindow = whiteWindow,
+                    cameraLinear = settings.denoise.captureSharpening.enabled && !metadata.quadBayer,
+                    hgf = hgf,
+                    hgfNoise = noise
+                ) { output ->
+                    if (output.colorDomain == AmazeColorDomain.CAMERA_LINEAR) {
+                        consumeCaptureSharpened(output, transform, reconstructed.pattern,
+                            settings.denoise.captureSharpening, metadata, sharpeningClipState(cfa)) { aces ->
+                            finishJpeg(aces, developOutput)
+                        }
+                    } else if (output.internalFormat == AmazeTextureFormat.RGBA8) {
+                        jpegOutput.processEncoded(output, developOutput)
+                    } else {
+                        finishJpeg(output, developOutput)
                     }
-                } else if (output.internalFormat == AmazeTextureFormat.RGBA8) {
-                    jpegOutput.processEncoded(output, developOutput)
-                } else {
-                    finishJpeg(output, developOutput)
                 }
             }
         }
@@ -1152,13 +1173,10 @@ class RawDevelopmentCoordinator(context: Context) {
         metadata.rawDevelopmentUnsupportedReason?.let { throw UnsupportedOperationException(it) }
         val sceneMetadata = SceneLinearColorMetadata.from(metadata)
         // A bracket merge keeps radiance above the reference clip. Exposure is metered exactly as
-        // for a normal merge (HDR must not darken the picture, user 2026-12-03); only the range above
-        // white is compressed (local highlight compression, then the tone mapper's shoulder).
-        val mergedHdr = hdrWhite > 1.02f
-        val guardedExposure = resolveMfsrExposure(rgb, width, height, settings, metadata, outputSettings)
-        // Night Sight tone mapping runs once, in finishJpeg -> clipProtect (ACEScg half readback).
-        if ((mergedHdr || settings.baselineExposureEv > MERGED_HDR_EV) && !outputSettings.ultraHdr)
-            compressMergedHighlights(rgb, width, height, sceneMetadata, guardedExposure, outputSettings)
+        // for a normal merge (HDR must not darken the picture, user 2026-12-03); local tone mapping and
+        // the tone mapper's shoulder hold the range above white.
+        val guardedExposure = resolveMfsrExposure(rgb, width, height, settings, metadata, highlightsRebuilt && hdrWhite <= 1f)
+        // Night Sight tone mapping runs once, in finishJpeg -> nightToneMap (ACEScg half readback).
         val transform = SceneLinearColorProcessor.resolve(sceneMetadata, guardedExposure)
         return amaze.processMfsrRgb(
             rgb, width, height,
@@ -1172,24 +1190,6 @@ class RawDevelopmentCoordinator(context: Context) {
                 capturePattern(metadata),
                 settings.denoise.captureSharpening, metadata) { aces -> finishJpeg(aces, outputSettings) }
         }
-    }
-
-    /** [JpegOutputSettings.localHighlightCompression] on merged RGB, in place: the DNG tail has already written these samples. */
-    private fun compressMergedHighlights(
-        rgb: ByteBuffer, width: Int, height: Int, sceneMetadata: SceneLinearColorMetadata,
-        exposureEv: Double, look: JpegOutputSettings
-    ) {
-        if (!look.localHighlightCompression) return
-        val t0 = SystemClock.elapsedRealtime()
-        runCatching {
-            LocalHighlightCompression.apply(rgb, width, height,
-                SceneLinearColorProcessor.resolve(sceneMetadata).cameraToAcescg.toDoubleArray(),
-                exposureEv, look.highlightSoftHeadroom.toDouble().coerceIn(0.5, 1.0), 1.0)
-        }.onSuccess { r ->
-            Log.i(LOG_TAG, if (r == null) "Local highlight compression: nothing over white" else
-                "Local highlight compression: excess %.2f EV, min gain %.2f EV, touched %.3f %% in %d ms".format(
-                    r.excessEv, r.minGainEv, r.touched * 100, SystemClock.elapsedRealtime() - t0))
-        }.onFailure { Log.w(LOG_TAG, "Local highlight compression skipped", it) }
     }
 
     /**
@@ -1259,11 +1259,11 @@ class RawDevelopmentCoordinator(context: Context) {
                 val transform = SceneLinearColorProcessor.resolve(SceneLinearColorMetadata.from(metadata), settings.exposureEv)
                 val pattern = capturePattern(metadata).shifted(input.crop.left, input.crop.top)
                 consumeCaptureSharpened(scene, transform, pattern, settings.denoise.captureSharpening, metadata, externalContext = true) {
-                    aces -> clipProtect(aces, outputSettings, externalContext = true) { jpegOutput.process(it, ltm(outputSettings)) }
+                    aces -> nightToneMap(aces, outputSettings, externalContext = true) { jpegOutput.process(it, ltm(outputSettings)) }
                 }
-            } else if (cpuTailOn(outputSettings)) {
-                // The protected copy lives on the AMaZE session context, like the sharpened branch above.
-                clipProtect(scene, outputSettings, externalContext = true) { jpegOutput.process(it, ltm(outputSettings)) }
+            } else if (nightToneMapOn(outputSettings)) {
+                // The tone-mapped copy lives on the AMaZE session context, like the sharpened branch above.
+                nightToneMap(scene, outputSettings, externalContext = true) { jpegOutput.process(it, ltm(outputSettings)) }
             } else mergedJpegOutput.process(scene, ltm(outputSettings))
         }
     }
@@ -1515,19 +1515,23 @@ class RawDevelopmentCoordinator(context: Context) {
             SceneLinearColorProcessor.WHITE_WINDOW_LDR_END
         )
         return developJxlWithTileDropRetry("merged-frame JXL ${cfa.width}x${cfa.height}") {
-            amaze.process(
-                reconstructed,
-                clipPoint = reconstructed.values.maxOrNull()?.coerceAtLeast(1f) ?: 1f,
-                cameraToAcescgColumnMajor = transform.glslColumnMajorMatrix(),
-                cameraWhiteNormalized = transform.glslCameraWhiteNormalized(),
-                fusedOutputSettings = null,
-                whiteWindow = whiteWindow,
-                cameraLinear = settings.denoise.captureSharpening.enabled && !metadata.quadBayer
-            ) { output ->
-                if (output.colorDomain == AmazeColorDomain.CAMERA_LINEAR) {
-                    consumeCaptureSharpened(output, transform, reconstructed.pattern,
-                        settings.denoise.captureSharpening, metadata, sharpeningClipState(cfa)) { aces -> finishJxl(aces, lookCapped, jxl) }
-                } else finishJxl(output, lookCapped, jxl)
+            demosaicMerged(reconstructed, lookCapped, bracket = settings.hdrAdaptiveTuning != null) { hgf, noise ->
+                amaze.process(
+                    reconstructed,
+                    clipPoint = reconstructed.values.maxOrNull()?.coerceAtLeast(1f) ?: 1f,
+                    cameraToAcescgColumnMajor = transform.glslColumnMajorMatrix(),
+                    cameraWhiteNormalized = transform.glslCameraWhiteNormalized(),
+                    fusedOutputSettings = null,
+                    whiteWindow = whiteWindow,
+                    cameraLinear = settings.denoise.captureSharpening.enabled && !metadata.quadBayer,
+                    hgf = hgf,
+                    hgfNoise = noise
+                ) { output ->
+                    if (output.colorDomain == AmazeColorDomain.CAMERA_LINEAR) {
+                        consumeCaptureSharpened(output, transform, reconstructed.pattern,
+                            settings.denoise.captureSharpening, metadata, sharpeningClipState(cfa)) { aces -> finishJxl(aces, lookCapped, jxl) }
+                    } else finishJxl(output, lookCapped, jxl)
+                }
             }
         }
     }
@@ -1554,9 +1558,7 @@ class RawDevelopmentCoordinator(context: Context) {
         MemoryLeakDiagnostics.stillCapture()
         metadata.rawDevelopmentUnsupportedReason?.let { throw UnsupportedOperationException(it) }
         val sceneMetadata = SceneLinearColorMetadata.from(metadata)
-        val exposure = resolveMfsrExposure(rgb, width, height, settings, metadata, look)
-        if ((hdrWhite > 1.02f || settings.baselineExposureEv > MERGED_HDR_EV) && jxl.hdrTransfer != JxlHdrTransfer.PQ)
-            compressMergedHighlights(rgb, width, height, sceneMetadata, exposure, look)
+        val exposure = resolveMfsrExposure(rgb, width, height, settings, metadata, highlightsRebuilt && hdrWhite <= 1f)
         val transform = SceneLinearColorProcessor.resolve(sceneMetadata, exposure)
         return amaze.processMfsrRgb(
             rgb, width, height,
@@ -1583,10 +1585,8 @@ class RawDevelopmentCoordinator(context: Context) {
         require(output.colorDomain == AmazeColorDomain.ACESCG) {
             "JXL develop needs scene-linear ACEScg, not camera-linear (camera-linear tail missing?)"
         }
-        // Same CPU tail as the JPEG (Night Sight tone mapping, clipping protection). A PQ file keeps its
-        // highlights, as Ultra HDR does.
-        val tail = look.copy(ultraHdr = jxl.hdrTransfer == JxlHdrTransfer.PQ)
-        return clipProtect(output, tail) { jxlOutput.process(it, ltm(look), jxl) }
+        // Same Night Sight tone mapping as the JPEG.
+        return nightToneMap(output, look) { jxlOutput.process(it, ltm(look), jxl) }
     }
 
     private fun developJxlWithTileDropRetry(tag: String, once: () -> DevelopedJxl): DevelopedJxl =
@@ -1651,8 +1651,6 @@ class RawDevelopmentCoordinator(context: Context) {
                     .invoke(null, "debug.rawlens.gpuopposed") as String
             }.getOrNull() != "0"
         private const val LOG_TAG = "RawLensDevelop"
-        /** log2(1.02): an imported merge DNG scaled by more than this carries highlights above the sensor clip. */
-        private const val MERGED_HDR_EV = 0.0286
         private const val RCD_OPPOSED_CPU_MAX_PIXELS = 25_000_000L
         /**
          * HDR-merge highlight-shoulder ceiling: full strength flattens rescued

@@ -141,7 +141,6 @@ If you get lost, use the reset button under the tone mapper's name. Double-tap a
 | Setting | What it does |
 |---|---|
 | Local tone mapping | Holds back bright skies and lifts dark areas in the same photo. |
-| Clipping protection | Darkens small lamps and bright spots a little, so they keep their shape. Saving takes longer. |
 | Adaptive development exposure | Picks the brightness of the finished photo from its content. |
 | Demosaic | Turns the sensor's colour pattern into a full picture. **HGF-U** is the default and gives the cleanest detail. **AMaZE** is the classic choice and takes over when your phone can't run HGF-U. |
 | Highlight reconstruction | Guesses lost colour in areas that are a little too bright. It can't bring back a completely white sky. |

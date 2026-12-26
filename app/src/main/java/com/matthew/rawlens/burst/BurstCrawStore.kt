@@ -140,12 +140,14 @@ internal object BurstCrawStore {
         /** Gyro + accelerometer over the burst, frozen at the shot; null = not recorded. */
         motion: BurstMotionLog.Snapshot? = null,
         /** The phone's saved bad-pixel map; ignored when its size is not the stored frame's. */
-        hotPixels: HotPixelMap.Entry? = null
+        hotPixels: HotPixelMap.Entry? = null,
+        /** Exposure mode, EV dial and focus point of the press, for the offline merge. */
+        press: PressDevelop? = null
     ): BurstDumpStats {
         val released = BooleanArray(frames.size)
         try {
             return write(frames, characteristics, realtimeTimestamps, output, deviceOrientationDegrees, boundPhysicalId,
-                mergeOrder, captureTimeMillis, motion?.takeIf { realtimeTimestamps }, hotPixels) { frame ->
+                mergeOrder, captureTimeMillis, motion?.takeIf { realtimeTimestamps }, hotPixels, press) { frame ->
                 if (releaseImages) {
                     released[frames.indexOfFirst { it === frame }] = true
                     RawImageOwnership.release(frame.image)
@@ -167,7 +169,7 @@ internal object BurstCrawStore {
         frames: List<BufferedRawFrame>, characteristics: CameraCharacteristics, realtimeTimestamps: Boolean, output: File,
         deviceOrientationDegrees: Int, boundPhysicalId: String?, mergeOrder: List<BufferedRawFrame>?,
         captureTimeMillis: Long, motion: BurstMotionLog.Snapshot?, hotPixels: HotPixelMap.Entry?,
-        onEncoded: (BufferedRawFrame) -> Unit
+        press: PressDevelop?, onEncoded: (BufferedRawFrame) -> Unit
     ): BurstDumpStats {
         require(frames.isNotEmpty()) { "Empty ZSL ring" }
         val cfa = characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
@@ -198,7 +200,8 @@ internal object BurstCrawStore {
             characteristics.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT)
         val baseJson = "{\"UniqueCameraModel\":\"${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}\"," +
             "\"width\":$width,\"height\":$height," +
-            "\"crop\":\"FULL\",\"sensorOrientation\":$orientation,\"exifOrientation\":$exifOrientation,\"deviceOrientationDegrees\":$deviceOrientationDegrees,\"encoder\":\"RawLens-Burst\"}"
+            "\"crop\":\"FULL\",\"sensorOrientation\":$orientation,\"exifOrientation\":$exifOrientation,\"deviceOrientationDegrees\":$deviceOrientationDegrees,\"encoder\":\"RawLens-Burst\"" +
+            (press?.let { ",\"${PressDevelop.KEY}\":${it.toJson()}" } ?: "") + "}"
         val mergeIndex = mergeOrder?.let { order ->
             ordered.associateWith { frame -> order.indexOfFirst { it === frame } }
         }

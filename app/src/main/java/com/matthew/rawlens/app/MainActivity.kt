@@ -4651,8 +4651,6 @@ class MainActivity : Activity() {
         sceneMeterNightLook = lensPreferences().getFloat(KEY_SCENE_METER_NIGHT_LOOK, 1f),
         nightModeNightLook = lensPreferences().getFloat(KEY_NIGHT_MODE_NIGHT_LOOK, 1f),
         nightModeToneMapping = lensPreferences().getBoolean(KEY_NIGHT_MODE_TONE_MAPPING, false),
-        localHighlightCompression = lensPreferences().getBoolean(KEY_JPEG_LOCAL_HIGHLIGHTS, false),
-        clippingProtection = lensPreferences().getBoolean(KEY_JPEG_CLIPPING_PROTECTION, false),
         localToneMapping = lensPreferences().getBoolean(KEY_JPEG_LOCAL_TONE_MAPPING, true),
         shadowLift = lensPreferences().getFloat(CameraToneBalance.KEY_SHADOW_LIFT, CameraToneBalance.DEFAULT_SHADOW_LIFT),
         highlightRecovery = lensPreferences().getFloat(CameraToneBalance.KEY_HIGHLIGHT_RECOVERY, 0f),
@@ -5565,8 +5563,6 @@ class MainActivity : Activity() {
         const val KEY_HDR_BRACKET_STOPS = "hdr_bracket_stops"
         const val KEY_LKR_HDR_DEBUG = "lkr_hdr_debug_bracket"
         const val KEY_JPEG_ULTRA_HDR = "jpeg_ultra_hdr"
-        const val KEY_JPEG_LOCAL_HIGHLIGHTS = "jpeg_local_highlight_compression"
-        const val KEY_JPEG_CLIPPING_PROTECTION = "jpeg_clipping_protection"
         const val KEY_JPEG_LOCAL_TONE_MAPPING = "jpeg_local_tone_mapping"
         const val KEY_JPEG_DISPLAY_P3 = "jpeg_display_p3"
         const val KEY_JPEG_QUALITY = "jpeg_quality"

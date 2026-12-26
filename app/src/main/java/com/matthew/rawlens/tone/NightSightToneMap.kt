@@ -38,7 +38,7 @@ import kotlin.math.sqrt
  * image x A_s are fused with those weights in a Laplacian pyramid on a 1/8
  * grid, turned into a log gain in [log A_h, log A_s], refined by a guided
  * filter on the 1/4 log brightness and upsampled edge-aware to full size
- * (fast guided filter, as [LocalHighlightCompression]). Cost: one read of
+ * (fast guided filter). Cost: one read of
  * half the rows for the 1/4 grid, one read + write of every row at the end
  * (row bulk access, LUT half decode, polynomial log2 / exp2). Our choices where the paper
  * gives no number: D = log2(p99.9 / p50) of the luminance over 10 stops (the
@@ -268,12 +268,12 @@ internal object NightSightToneMap {
         for (i in 0 until cn) { val t = ws[0][i] + ws[1][i]; ws[0][i] /= t; ws[1][i] /= t }
         var fused: Array<FloatArray>? = null
         for (e in 0..1) {
-            val lap = LocalHighlightCompression.Pyramid.laplacian(fs[e], cw, ch, levels)
-            val gau = LocalHighlightCompression.Pyramid.gaussian(ws[e], cw, ch, levels)
+            val lap = FloatPyramid.laplacian(fs[e], cw, ch, levels)
+            val gau = FloatPyramid.gaussian(ws[e], cw, ch, levels)
             val part = Array(levels + 1) { l -> FloatArray(lap[l].size) { lap[l][it] * gau[l][it] } }
             fused = fused?.let { f -> Array(levels + 1) { l -> FloatArray(f[l].size) { f[l][it] + part[l][it] } } } ?: part
         }
-        val out = LocalHighlightCompression.Pyramid.collapse(fused!!, cw, ch, levels)
+        val out = FloatPyramid.collapse(fused!!, cw, ch, levels)
         val lgc = FloatArray(cn) {
             (fastLog2((undisp(out[it].toDouble()) + FLOOR).toFloat()) - fastLog2(yc[it] + FLOOR.toFloat())).coerceIn(loG, hiG)
         }
@@ -300,7 +300,7 @@ internal object NightSightToneMap {
         // ---- guided filter (guide = log brightness) to full resolution ----
         val r = 2
         val eps = 0.05f
-        val box = LocalHighlightCompression.Pyramid::box
+        val box = FloatPyramid::box
         val mI = box(guide, lw, lh, r)
         val mP = box(lg, lw, lh, r)
         val mIP = box(FloatArray(n) { guide[it] * lg[it] }, lw, lh, r)
