@@ -55,8 +55,9 @@ class ProbeCoverageTest {
     @Test fun ourProfilesAreRediscovered() {
         // A half-size mode packed into a full-size buffer looks like a fake size to the search. The probe finds it with its own
         // "14-bit test" button, on that phone only; so it does with a mode that only root reaches, and
-        // with the Galaxy M35's 50 MP photo, which the search must not try because it can restart the phone.
-        val recipes = DeviceLensProfiles.all.flatMap { p -> p.lenses.filterNot { it.photo?.packedHalf == true || it.photo?.samsungShot == true || it.photo?.rootMode != null }.map { l ->
+        // with the Galaxy M35's 50 MP photo, which the search must not try because it can restart the phone, and with
+        // the X300 Pro's rear 50 MP photo ("50 MP test").
+        val recipes = DeviceLensProfiles.all.flatMap { p -> p.lenses.filterNot { it.photo?.packedHalf == true || it.photo?.samsungShot == true || it.photo?.jpegBeside == true || it.photo?.rootMode != null }.map { l ->
             val normal = size(l.rawSize) ?: MtkImgsensorElf.Size(4096, 3072)
             val photo = l.photo
             val keys = l.sessionKeys.map { it.first to "${it.second}" } + l.requestKeys.map { it.first to "${it.second}" } + l.entries.map { it.name to it.value } +

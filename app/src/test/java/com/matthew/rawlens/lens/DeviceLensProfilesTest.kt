@@ -610,6 +610,25 @@ class DeviceLensProfilesTest {
         assertEquals(0 to 0, video.sensorLeft to video.sensorTop)
     }
 
+    @Test fun vivoX300ProRearPhotosAreAskedForLikeVivosOwn() {
+        val lenses = DeviceLensProfiles.matching("V2502A").single().lenses.filter { it.photo?.jpegBeside == true }
+        assertEquals(listOf("H1x" to "2", "H3.5x" to "3"), lenses.map { it.name to it.cameraId })
+        assertEquals(listOf(100, 100, 125), listOf(null, 50, 125).map { JpegBeside.previewIso(it) })
+        assertEquals(listOf(false, false, true, true), listOf(null, 317, 100, 50).map { JpegBeside.settled(it, 50) })
+        // A distance asked for by number lands too near on this phone: autofocus stays on.
+        assertTrue(lenses.none { it.photo!!.holdFocus })
+        assertEquals(listOf(true, true, false, false, false), listOf(2 to 0, 4 to null, 2 to 1, 1 to 0, null to 0).map { (af, lens) -> JpegBeside.focused(af, lens) })
+        assertEquals(listOf(8192 to 6144, 8160 to 6144), lenses.map { it.photo!!.width to it.photo.height })
+        for (lens in lenses) {
+            val photo = lens.photo!!
+            assertTrue(ExperimentalLenses.special(lens) && photo.separateSession && photo.vivoIds && photo.block == 1 && !photo.vendorUsage)
+            assertEquals(1440 to 1080, photo.preview!!.width to photo.preview!!.height)
+            // Session, preview and photo carry the same keys.
+            for (scope in VendorKeyScope.entries) assertEquals(8, photo.scoped(scope).entries.onEach { it.validate() }.size)
+            assertEquals("2,1,0", photo.previewProfile().entries.single { it.name == "vivo.control.streamsUsage" }.value)
+        }
+    }
+
     @Test fun motorolaSignatureTakes14BitFromTheFirstQuarter() {
         val lenses = DeviceLensProfiles.matching("motorola signature", "vantage").single().lenses
         val dcg = lenses.first { it.name == "D1x" }.photo!!

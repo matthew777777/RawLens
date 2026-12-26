@@ -92,6 +92,18 @@ internal object DeviceLensProfiles {
     private fun vivoFrontPhoto() = Photo(8160, 6144, separateSession = true, buffers = 2, block = 2, vivoStill = false, vivoIds = true,
         holdFocus = true, vendorUsage = true, leadFrame = true, onLogicalRequest = true)
 
+    /**
+     * X300 Pro rear 50 MP as RawLens Probe 2.00 got it (2026-12-26): the photo request of vivo's own camera, 3 of 3 photos on main and
+     * tele, already plain Bayer. `currentModeEx`, which vivo sends too, is not known to other apps. The preview before
+     * the photo decides: above ISO 500 it comes out as 12 MP, so [JpegBeside.lowIsoPreview].
+     */
+    private fun vivoRearPhoto(width: Int) = Photo(width, 6144, separateSession = true, vivoStill = false, vivoIds = true, binnedGuard = true,
+        preview = PrivateStream(1440, 1080, 0L, android.graphics.ImageFormat.YUV_420_888), settleMs = 2500L, jpegBeside = true, burstInSession = true,
+        stillEntries = listOf("com.vivo.current_ui_module" to "16", "vivo.control.streamsUsage" to "2,1,0", "vivo.control.session.uiSwitch_state" to "0",
+            "vivo.control.ai_highresolution" to "1", "vivo.control.advance_fullsize" to "1", "vivo.control.is_pro_mode" to "1",
+            "vivo.control.isCapture" to "0", "vivo.control.echo.mode" to "1").flatMap { (name, value) -> VendorKeyScope.entries.map {
+                VendorKeyEntry(name, if (',' in value) VendorKeyType.INT_ARRAY else VendorKeyType.INT, it, value) } })
+
     /** X100 Ultra photos as RawLens Probe 1.89 got them (2026-12-26): vivo's permission, the photo alone in its session, the sensor mode by number. */
     private fun x100Photo(width: Int, height: Int, mode: Int, block: Int = 1, levels: Pair<Int, Int>? = null) =
         Photo(width, height, separateSession = true, buffers = 2, block = block, vivoStill = false, vivoIds = true, stillEntries = vivoMode(mode),
@@ -495,7 +507,7 @@ internal object DeviceLensProfiles {
         Profile(
             id = "vivo_x300_pro",
             name = "vivo X300 Pro",
-            description = "Ultra-wide, main, 3.5× telephoto and front at full RAW16 size, HSELF = 50 MP front photos. No root needed.",
+            description = "Ultra-wide, main, 3.5× telephoto and front at full RAW16 size, H = 50 MP single photos. No root needed.",
             models = setOf("V2514", "V2502A", "V2502DA"),
             lenses = listOf(
                 Lens("UW", "4", rawSize = "4080x3060"),
@@ -503,6 +515,8 @@ internal object DeviceLensProfiles {
                 Lens("3.5x", "3", rawSize = "4080x3072"),
                 Lens("SELF", "1", rawSize = "4080x3060"),
                 Lens("HSELF", "1", rawSize = "4080x3060", photo = vivoFrontPhoto()),
+                Lens("H1x", "2", rawSize = "4096x3072", photo = vivoRearPhoto(8192)),
+                Lens("H3.5x", "3", rawSize = "4080x3072", photo = vivoRearPhoto(8160)),
             ),
         ),
         Profile(
