@@ -663,6 +663,13 @@ class HdrPlusMerge(context: Context) {
     }
 
     companion object {
+        private var offlineMerger: HdrPlusMerge? = null
+
+        /** The one merger of all offline merges: each instance keeps its own Vulkan device until the app ends. */
+        @Synchronized
+        fun offline(context: Context): HdrPlusMerge =
+            offlineMerger ?: HdrPlusMerge(context).also { offlineMerger = it }
+
         private const val LOG_TAG = "HdrPlusMerge"
         private const val U16_BYTES = 2L
         /** Upstream kMaxFrequencyFrames (align-store slots); spatial allows more. */

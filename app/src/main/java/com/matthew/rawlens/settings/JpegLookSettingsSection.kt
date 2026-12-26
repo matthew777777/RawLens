@@ -61,8 +61,6 @@ internal class JpegLookSettingsSection(
             host.lensPreferences().edit()
                 .putString(ActiveDLighting.PREFERENCE_KEY, resolved.activeDLighting.name)
                 .putBoolean(MainActivity.KEY_JPEG_ULTRA_HDR, resolved.ultraHdr)
-                .putBoolean(MainActivity.KEY_JPEG_LOCAL_HIGHLIGHTS, resolved.localHighlightCompression)
-                .putBoolean(MainActivity.KEY_JPEG_CLIPPING_PROTECTION, resolved.clippingProtection)
                 .putBoolean(MainActivity.KEY_JPEG_LOCAL_TONE_MAPPING, resolved.localToneMapping)
                 .putBoolean(MainActivity.KEY_JPEG_DISPLAY_P3, resolved.displayP3)
                 .putInt(MainActivity.KEY_JPEG_QUALITY, resolved.jpegQuality)
@@ -147,39 +145,6 @@ internal class JpegLookSettingsSection(
             }
         })
         kit.content.addView(SettingsSwitch(activity).apply {
-            text = "HDR local highlight compression"
-            setTextColor(activity.getColor(R.color.text_primary))
-            isChecked = currentJpegSettings.localHighlightCompression
-            setOnCheckedChangeListener { button, enabled ->
-                if (enabled == currentJpegSettings.localHighlightCompression) return@setOnCheckedChangeListener
-                if (!applyJpegOutputSettings(currentJpegSettings.copy(localHighlightCompression = enabled))) {
-                    button.isChecked = currentJpegSettings.localHighlightCompression
-                }
-            }
-        })
-        kit.content.addView(kit.sectionDesc(
-            "LK-R v2 HDR merges: brings lamps, sun and other small very bright areas back into the JPEG " +
-                "(bulb shape and filament instead of a white blob). Only areas that would blow out are " +
-                "darkened; the rest of the picture is unchanged. Not applied with Ultra HDR."
-        ))
-        kit.content.addView(SettingsSwitch(activity).apply {
-            text = "Clipping protection (all photos)"
-            setTextColor(activity.getColor(R.color.text_primary))
-            isChecked = currentJpegSettings.clippingProtection
-            setOnCheckedChangeListener { button, enabled ->
-                if (enabled == currentJpegSettings.clippingProtection) return@setOnCheckedChangeListener
-                if (!applyJpegOutputSettings(currentJpegSettings.copy(clippingProtection = enabled))) {
-                    button.isChecked = currentJpegSettings.clippingProtection
-                }
-            }
-        })
-        kit.content.addView(kit.sectionDesc(
-            "Every JPEG developed from RAW (single shots, imported DNGs, merges): highlights the RAW still " +
-                "holds but the JPEG would turn solid white (string lights, lamps, bright sky) are gently " +
-                "darkened locally. Legitimate whites and the rest of the picture are unchanged; the DNG is " +
-                "never touched. Slower save. Not applied with Ultra HDR."
-        ))
-        kit.content.addView(SettingsSwitch(activity).apply {
             text = "Local tone mapping"
             setTextColor(activity.getColor(R.color.text_primary))
             isChecked = currentJpegSettings.localToneMapping
@@ -193,7 +158,7 @@ internal class JpegLookSettingsSection(
         kit.content.addView(kit.sectionDesc(
             "Every photo and the RAW viewfinder: bright skies and lamps are held under white and deep " +
                 "shadows are lifted, only as far as their noise allows (not at night). Works with every " +
-                "tone mapper and replaces clipping protection while on. The DNG is never touched."
+                "tone mapper. The DNG is never touched."
         ))
         kit.content.addView(SettingsSwitch(activity).apply {
             text = "Display P3 JPEG"
@@ -224,6 +189,8 @@ internal class JpegLookSettingsSection(
             })
             kit.content.addView(android.widget.EditText(activity).apply {
                 hint = "Title (empty = phone name)"
+                background = null // the card is its frame
+                minHeight = kit.dp(56)
                 setText(current().title)
                 setSingleLine()
                 setTextColor(activity.getColor(R.color.text_primary))
@@ -279,7 +246,7 @@ internal class JpegLookSettingsSection(
             } }
         }
         kit.content.addView(demosaicButton)
-        kit.content.addView(kit.sectionDesc("HGF-U is the default for single photos: our own small neural network, with cleaner fine detail and less colour moire. If this phone's GPU cannot run it, AMaZE is used instead. AMaZE is the classic demosaic; RCD runs the Vulkan RCD modes. Quad Bayer photos are first converted to Bayer by the same kind of network, then use the demosaic chosen here."))
+        kit.content.addView(kit.sectionDesc("HGF-U is the default for single photos and HDR+: our own small neural network, with cleaner fine detail and less colour moire. If this phone's GPU cannot run it, AMaZE is used instead. AMaZE is the classic demosaic; RCD runs the Vulkan RCD modes. Quad Bayer photos are first converted to Bayer by the same kind of network, then use the demosaic chosen here."))
         // The camera has this on Settings → Remosaic; the queues keep their own copy here.
         if (!cameraOnly) kit.content.addView(SettingsSwitch(activity).apply {
             text = "Quad and 200 MP: HGF-U in one step"
@@ -441,11 +408,11 @@ internal class JpegLookSettingsSection(
                     val selected = currentJpegSettings.toneMapper == mode
                     isSelected = selected
                     contentDescription = "${mode.label} tone mapper${if (selected) ", selected" else ""}"
-                    setTextColor(if (selected) android.graphics.Color.BLACK else activity.getColor(R.color.text_primary))
-                    background = android.graphics.drawable.GradientDrawable().apply {
-                        cornerRadius = kit.dp(10).toFloat()
-                        setColor(if (selected) android.graphics.Color.WHITE else activity.getColor(R.color.surface_container))
-                    }
+                    RawLensUi.styleButton(this, selected)
+                    // Four names share the row: one line each, smaller before they break.
+                    setPadding(kit.dp(4), 0, kit.dp(4), 0)
+                    maxLines = 1
+                    setAutoSizeTextTypeUniformWithConfiguration(9, 13, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
                     setOnClickListener {
                         if (mode != currentJpegSettings.toneMapper &&
                             applyJpegOutputSettings(currentJpegSettings.copy(toneMapper = mode))) {

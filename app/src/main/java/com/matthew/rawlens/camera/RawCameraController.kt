@@ -4260,7 +4260,8 @@ class RawCameraController(
         frames: List<BufferedRawFrame>, c: CameraCharacteristics, output: java.io.File, orientation: Int,
         done: (BurstCrawStore.BurstDumpStats?) -> Unit
     ) {
-        val extras = burstExtras(frames)
+        // A ring dump never froze an active mode: the dial is the press.
+        val extras = burstExtras(frames, captureExposureMode)
         val realtime = rawZslRealtimeTimestamps
         val physicalId = activePhysicalCameraId
         val first = frames.first().image
@@ -4288,7 +4289,8 @@ class RawCameraController(
         }) {
             val stats = try {
                 BurstCrawStore.writeZslRingToCraw(inputs.frames(), c, realtime, output, orientation, physicalId,
-                    releaseImages = false, motion = extras.motion, hotPixels = extras.hotPixelKey?.let(HotPixelMap::lookup))
+                    releaseImages = false, motion = extras.motion, hotPixels = extras.hotPixelKey?.let(HotPixelMap::lookup),
+                    press = extras.press)
             } catch (failure: Exception) {
                 Log.w(LOG_TAG, "BURST craw failed", failure)
                 null
@@ -5674,7 +5676,7 @@ class RawCameraController(
                 frames, characteristics, rawZslRealtimeTimestamps, file,
                 deviceOrientationDegrees, boundPhysicalId, releaseImages = false,
                 mergeOrder = mergeOrder, captureTimeMillis = captureTimeMillis,
-                motion = extras.motion, hotPixels = extras.hotPixelKey?.let(HotPixelMap::lookup)
+                motion = extras.motion, hotPixels = extras.hotPixelKey?.let(HotPixelMap::lookup), press = extras.press
             )
             Log.i(
                 LOG_TAG,
@@ -7431,13 +7433,13 @@ class RawCameraController(
     fun setScopeMode(mode: ScopeMode) {
         if (!isOnCameraThread()) {
             cameraHandler.post { setScopeMode(mode) }
-    /** The part of the picture the scopes measure: what a video take keeps, or null for all of it. */
-    fun setScopeFrame(frame: RecordedFrame?) = scopes.setFrame(frame)
-
             return
         }
         scopes.setMode(mode)
     }
+
+    /** The part of the picture the scopes measure: what a video take keeps, or null for all of it. */
+    fun setScopeFrame(frame: RecordedFrame?) = scopes.setFrame(frame)
 
     /** Focus-peaking master switch. Peaking samples the running RAW VF stream, so no session rebuild. */
     fun setFocusPeakingEnabled(enabled: Boolean) {
@@ -12064,9 +12066,9 @@ class RawCameraController(
     }
 
     /** What a CRAW of [frames] needs besides the frames; taken at the shot, before a queue wait ages it. */
-    private class BurstExtras(val motion: BurstMotionLog.Snapshot?, val hotPixelKey: String?)
+    private class BurstExtras(val motion: BurstMotionLog.Snapshot?, val hotPixelKey: String?, val press: PressDevelop? = null)
 
-    private fun burstExtras(frames: List<BufferedRawFrame>): BurstExtras {
+    private fun burstExtras(frames: List<BufferedRawFrame>, mode: CaptureExposureMode = activeCaptureExposureMode): BurstExtras {
         if (frames.isEmpty()) return BurstExtras(null, null)
         val from = frames.minOf { it.result.get(CaptureResult.SENSOR_TIMESTAMP) ?: it.timestampNanos }
         val to = frames.maxOf { frame ->
@@ -12075,7 +12077,9 @@ class RawCameraController(
                 (frame.result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW) ?: 0L)
         }
         val key = runCatching { frames.first().image.let { hotPixelKey(it.format, it.width, it.height) } }.getOrNull()
-        return BurstExtras(if (rawZslRealtimeTimestamps) burstMotion.snapshot(from, to) else null, key)
+        return BurstExtras(if (rawZslRealtimeTimestamps) burstMotion.snapshot(from, to) else null, key,
+            PressDevelop(mode, DeviceLensProfiles.programMeterStrength(), developBiasEv(mode), developMaxLiftEv(mode), developFocusView,
+                if (mode == CaptureExposureMode.NIGHT) nightSceneLux().toFloat() else Float.NaN))
     }
 
     /**

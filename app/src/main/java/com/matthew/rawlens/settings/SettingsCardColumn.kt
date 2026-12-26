@@ -10,6 +10,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.view.View
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 
@@ -49,7 +50,7 @@ internal class SettingsCardColumn(context: Context) : LinearLayout(context) {
     private fun isHeading(view: View) = view.tag == SECTION_TAG
 
     /** Text that belongs to the control next to it: a slider's label or a row's note. */
-    private fun isNote(view: View) = view is TextView && view !is Button
+    private fun isNote(view: View) = view is TextView && view !is Button && view !is EditText
 
     private fun collectCards() {
         cards.clear()

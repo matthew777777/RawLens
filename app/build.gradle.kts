@@ -654,11 +654,11 @@ tasks.register<Exec>("verifyFreshCloneSigning") {
     }
 }
 
-// MFSR bench builds compile only the bench test (other androidTest files may lag main-tree refactors).
+// MFSR bench builds compile only the bench and offline stress tests (other androidTest files may lag main-tree refactors).
 if (project.hasProperty("mfsrBench")) {
     tasks.matching { it.name == "compileGithubDeviceTestAndroidTestKotlin" }.configureEach {
         (this as org.jetbrains.kotlin.gradle.tasks.KotlinCompile).exclude { f ->
-            f.file.path.contains("/androidTest/") && f.file.name.endsWith("Test.kt") && f.file.name != "MergeMemoryDeviceTest.kt"
+            f.file.path.contains("/androidTest/") && f.file.name.endsWith("Test.kt") && f.file.name !in setOf("MergeMemoryDeviceTest.kt", "OfflineMergeStressDeviceTest.kt")
         }
     }
 }

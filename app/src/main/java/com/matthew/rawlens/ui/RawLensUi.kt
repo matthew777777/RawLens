@@ -191,6 +191,8 @@ internal object RawLensUi {
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         window.setLayout(minOf(windowSize(context).x - dp(context, 24), dp(context, 560)), ViewGroup.LayoutParams.WRAP_CONTENT)
         fun polish(view: View) {
+            // Settings cards arrive styled by SettingsKit; dialog buttons would turn their rows into pills.
+            if (view is SettingsCardColumn) return
             view.isVerticalScrollBarEnabled = false
             view.isHorizontalScrollBarEnabled = false
             view.scrollIndicators = 0

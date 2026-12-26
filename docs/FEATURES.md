@@ -35,7 +35,7 @@ Everything RawLens can do, with its limits. The [user guide](user-guide/user-gui
 |---|---|
 | Demosaic | HGF-U (default, a small neural network), AMaZE, RCD |
 | Tone mappers | Sigmoid (default), AgX Base and Punchy, ACES 2.0, OpenDRT |
-| Light | Local tone mapping, clipping protection, D-Lighting, learned scene brightness, sky protection, a separate look for night photos |
+| Light | Local tone mapping, D-Lighting, learned scene brightness, sky protection, a separate look for night photos |
 | Colour | Presets, kelvin and tint, a personal shift for automatic white balance, Display P3, `.cube` LUTs |
 | Cleaning | Raw noise removal, capture sharpening, false colour and purple fringe removal, highlight reconstruction, hot pixel maps |
 | Ultra HDR | JPEG with a gain map. Android 14 or newer |

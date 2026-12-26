@@ -32,6 +32,52 @@ internal object PhotonBurstFields {
     private val CFA = listOf("RGGB", "GRBG", "GBRG", "BGGR")
 
     /**
+     * PhotonCamera bursts of early December 2026 hold the calibration only in `sensor`, as fractions, without the names
+     * the merge reads. Adds those; a container that has them is returned as it is.
+     */
+    fun completeContainer(json: String): String {
+        val root = JSONObject(json)
+        val sensor = root.optJSONObject("sensor")
+        if (root.has("sensorArrangment") || sensor == null || !sensor.has("cfa")) return json
+        root.put("sensorArrangment", sensor.getString("cfa").lowercase(Locale.ROOT))
+            .put("blackLevel", sensor.getJSONArray("black_level")).put("whiteLevel", sensor.getInt("white_level"))
+        for (n in 1..2) {
+            for ((from, to) in listOf("color_matrix" to "colorMatrix", "forward_matrix" to "forwardMatrix", "calibration" to "calibrationMatrix")) {
+                val matrix = sensor.optJSONArray("$from$n")?.takeIf { it.length() == 9 } ?: continue
+                root.put("$to$n", JSONArray((0 until 9).map { matrix.getJSONArray(it).let { f -> f.getDouble(0) / f.getDouble(1) } }))
+            }
+            if (sensor.has("illuminant$n")) root.put("referenceIlluminant$n", sensor.getInt("illuminant$n"))
+        }
+        root.optJSONObject("video")?.let { root.put("sensorOrientation", it.optInt("rotation", 0)) }
+        return root.toString()
+    }
+
+    /** The frame record of such a burst; [container] is the completed one. */
+    fun completeFrame(container: String, json: String, timestamp: Long): String {
+        val frame = JSONObject(json)
+        if (frame.has("timestamp")) return json
+        val sensor = JSONObject(container).optJSONObject("sensor") ?: return json
+        frame.put("timestamp", timestamp.toString())
+        for (side in listOf("width", "height")) if (!frame.has(side)) frame.put(side, sensor.getInt(side))
+        if (frame.has("exposure_ns")) frame.put("exposureTime", frame.getLong("exposure_ns"))
+        sensor.optJSONArray("white_point")?.let { frame.put("asShotNeutral", it) }
+        sensor.optJSONArray("noise_profile")?.let { frame.put("noiseProfile", it) }
+        val gains = sensor.optJSONArray("gain_map")
+        val columns = sensor.optInt("gain_map_width")
+        val rows = sensor.optInt("gain_map_height")
+        if (gains != null && columns > 0 && rows > 0 && gains.length() == columns * rows * 4) {
+            // Camera2 order (R, G even row, G odd row, B) to planes R, Gr, Gb, B.
+            val redOnEvenRow = sensor.getString("cfa").uppercase(Locale.ROOT) in listOf("RGGB", "GRBG")
+            frame.put("lensShadingMapWidth", columns).put("lensShadingMapHeight", rows)
+            frame.put("lensShadingMap", JSONArray((0 until 4).map { plane ->
+                val channel = if (!redOnEvenRow && plane in 1..2) 3 - plane else plane
+                JSONArray((0 until columns * rows).map { gains.getDouble(it * 4 + channel) })
+            }))
+        }
+        return frame.toString()
+    }
+
+    /**
      * PhotonCamera `photon_burst_version` 1 calibration (`BurstReprocessor.readMeta`):
      * `sensor` (cfa, size, levels, neutral, ProPhoto matrices, RGB noise, gain map),
      * `video.rotation`, `camera` and `lens`, all from the merge reference [anchor].

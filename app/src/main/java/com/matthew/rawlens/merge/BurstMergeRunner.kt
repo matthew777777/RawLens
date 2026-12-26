@@ -56,9 +56,13 @@ internal class BurstMergeRunner(private val appContext: Context) {
         val developedFormat: DevelopedFormat = DevelopedFormat.JPEG,
         val frameSelection: OfflineFrameSelection = OfflineFrameSelection(),
         val rotation: ExportRotation = ExportRotation.FROM_DNG,
+        /** From the take itself ([atPress]); null for takes that do not carry it. */
+        val press: PressDevelop? = null,
     ) {
+        internal fun atPress(press: PressDevelop?) = if (press == null) this else copy(press = press, jpeg = press.look(jpeg))
+
         /** Brightness as for the same merge from the shutter: the scene meter, when Auto exposure is on. */
-        internal fun mergedRgbDevelopment() = RawDevelopmentSettings(
+        internal fun mergedRgbDevelopment() = press?.development(jpeg, denoise) ?: RawDevelopmentSettings(
             denoise = denoise,
             adaptiveExposureStrength = if (jpeg.adaptiveExposureAuto) 1f else 0f,
             adaptiveExposureTuning = AdaptiveExposureTuning.fromOutputSettings(jpeg)
@@ -73,7 +77,7 @@ internal class BurstMergeRunner(private val appContext: Context) {
         take: File,
         method: Method,
         format: CaptureFormat,
-        inputs: Inputs = Inputs(),
+        requested: Inputs = Inputs(),
         listener: Listener = Listener { }
     ): Completed {
         require(BurstCrawStore.isBurstFile(take)) { "Not a burst take: ${take.name}" }
@@ -81,12 +85,14 @@ internal class BurstMergeRunner(private val appContext: Context) {
         val inBytes = take.length()
         val handle = CrawReader.open(take.absolutePath)
         val nativeBufs = ArrayList<ByteBuffer>()
+        var inputs = requested
         try {
             val timestamps = CrawReader.frameTimestamps(handle)
                 ?: throw IllegalStateException("Frame index unreadable: ${take.name}")
             require(timestamps.isNotEmpty()) { "Take holds no frames: ${take.name}" }
-            val containerJson = CrawReader.containerMetadata(handle)
-                ?: throw IllegalStateException("Container metadata unreadable: ${take.name}")
+            val containerJson = PhotonBurstFields.completeContainer(CrawReader.containerMetadata(handle)
+                ?: throw IllegalStateException("Container metadata unreadable: ${take.name}"))
+            inputs = requested.atPress(PressDevelop.from(containerJson))
             val poolCap = when (method) {
                 Method.MFSR -> inputs.mfsr.copy(engine = MfsrEngine.MFSR).activeFrameCount(timestamps.size)
                 Method.LKR -> inputs.mfsr.copy(engine = MfsrEngine.LKR).activeFrameCount(timestamps.size)
@@ -102,8 +108,8 @@ internal class BurstMergeRunner(private val appContext: Context) {
                 .map { timestamps[it] }
             require(pool.size >= 2) { "Take holds fewer than 2 frames" }
             val frames = pool.mapIndexed { i, ts ->
-                val meta = CrawReader.frameMetadata(handle, ts)
-                    ?: throw IllegalStateException("Frame metadata unreadable ts=$ts")
+                val meta = PhotonBurstFields.completeFrame(containerJson, CrawReader.frameMetadata(handle, ts)
+                    ?: throw IllegalStateException("Frame metadata unreadable ts=$ts"), ts)
                 val json = org.json.JSONObject(meta)
                 val w = json.getInt("width")
                 val h = json.getInt("height")
@@ -239,24 +245,28 @@ internal class BurstMergeRunner(private val appContext: Context) {
             }
             if (format.includesJpeg) {
                 val developer = RawDevelopmentCoordinator(appContext)
-                if (inputs.developedFormat == DevelopedFormat.JXL) {
-                    val developed = developer.developMfsrJxl(merged.rgb, merged.width, merged.height,
-                        outputMetadata, inputs.mergedRgbDevelopment(),
-                        look = inputs.jpeg, jxl = inputs.jxl, hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f, highlightsRebuilt = merged.highlightsRebuilt)
-                    outputs += JxlSaver(appContext).save(developed, outputMetadata, null,
-                        captureTimeMillis = captureId,
-                        typeSuffix = suffix)
-                } else {
-                    val developed = developer.developMfsrJpeg(merged.rgb, merged.width, merged.height,
-                        outputMetadata, inputs.mergedRgbDevelopment(), inputs.jpeg, hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f, highlightsRebuilt = merged.highlightsRebuilt)
-                    try {
-                        outputs += JpegSaver(appContext).save(developed, outputMetadata, null,
+                try {
+                    if (inputs.developedFormat == DevelopedFormat.JXL) {
+                        val developed = developer.developMfsrJxl(merged.rgb, merged.width, merged.height,
+                            outputMetadata, inputs.mergedRgbDevelopment(),
+                            look = inputs.jpeg, jxl = inputs.jxl, hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f, highlightsRebuilt = merged.highlightsRebuilt)
+                        outputs += JxlSaver(appContext).save(developed, outputMetadata, null,
                             captureTimeMillis = captureId,
-                            typeSuffix = suffix, gps = null,
-                            description = LinearRgbDngWriter.provenanceBlock(provenance))
-                    } finally {
-                        developed.bitmap.recycle()
+                            typeSuffix = suffix)
+                    } else {
+                        val developed = developer.developMfsrJpeg(merged.rgb, merged.width, merged.height,
+                            outputMetadata, inputs.mergedRgbDevelopment(), inputs.jpeg, hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f, highlightsRebuilt = merged.highlightsRebuilt)
+                        try {
+                            outputs += JpegSaver(appContext).save(developed, outputMetadata, null,
+                                captureTimeMillis = captureId,
+                                typeSuffix = suffix, gps = null,
+                                description = LinearRgbDngWriter.provenanceBlock(provenance))
+                        } finally {
+                            developed.bitmap.recycle()
+                        }
                     }
+                } finally {
+                    developer.close()
                 }
             }
             return Completed(outputs, merged.keptCount, ordered.size, mergeMs,
@@ -304,22 +314,26 @@ internal class BurstMergeRunner(private val appContext: Context) {
             }
             if (format.includesJpeg) {
                 val developer = RawDevelopmentCoordinator(appContext)
-                if (inputs.developedFormat == DevelopedFormat.JXL) {
-                    val developed = developer.developMfsrJxl(merged.rgb, merged.width, merged.height,
-                        outputMetadata, inputs.mergedRgbDevelopment(),
-                        look = inputs.jpeg, jxl = inputs.jxl, hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f, highlightsRebuilt = merged.highlightsRebuilt)
-                    outputs += JxlSaver(appContext).save(developed, outputMetadata, null,
-                        captureTimeMillis = captureId, typeSuffix = CaptureFileNames.TYPE_LKR)
-                } else {
-                    val developed = developer.developMfsrJpeg(merged.rgb, merged.width, merged.height,
-                        outputMetadata, inputs.mergedRgbDevelopment(), inputs.jpeg, hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f, highlightsRebuilt = merged.highlightsRebuilt)
-                    try {
-                        outputs += JpegSaver(appContext).save(developed, outputMetadata, null,
-                            captureTimeMillis = captureId, typeSuffix = CaptureFileNames.TYPE_LKR, gps = null,
-                            description = LinearRgbDngWriter.provenanceBlock(provenance))
-                    } finally {
-                        developed.bitmap.recycle()
+                try {
+                    if (inputs.developedFormat == DevelopedFormat.JXL) {
+                        val developed = developer.developMfsrJxl(merged.rgb, merged.width, merged.height,
+                            outputMetadata, inputs.mergedRgbDevelopment(),
+                            look = inputs.jpeg, jxl = inputs.jxl, hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f, highlightsRebuilt = merged.highlightsRebuilt)
+                        outputs += JxlSaver(appContext).save(developed, outputMetadata, null,
+                            captureTimeMillis = captureId, typeSuffix = CaptureFileNames.TYPE_LKR)
+                    } else {
+                        val developed = developer.developMfsrJpeg(merged.rgb, merged.width, merged.height,
+                            outputMetadata, inputs.mergedRgbDevelopment(), inputs.jpeg, hdrWhite = if (merged.hdrBracket) merged.hdrWhite else 1f, highlightsRebuilt = merged.highlightsRebuilt)
+                        try {
+                            outputs += JpegSaver(appContext).save(developed, outputMetadata, null,
+                                captureTimeMillis = captureId, typeSuffix = CaptureFileNames.TYPE_LKR, gps = null,
+                                description = LinearRgbDngWriter.provenanceBlock(provenance))
+                        } finally {
+                            developed.bitmap.recycle()
+                        }
                     }
+                } finally {
+                    developer.close()
                 }
             }
             return Completed(outputs, merged.keptCount, frames.size, merged.mergeMs,
@@ -345,7 +359,7 @@ internal class BurstMergeRunner(private val appContext: Context) {
         listener: Listener
     ): Completed {
         val captureId = take.lastModified()
-        val processor = HdrPlusMerge(appContext)
+        val processor = HdrPlusMerge.offline(appContext)
         val mergedInputs = frames.map { frame ->
             HdrPlusMerge.FrameInput(
                 image = null,
@@ -411,24 +425,29 @@ internal class BurstMergeRunner(private val appContext: Context) {
         if (format.includesJpeg) {
             Log.i("BurstMergeRunner", "Offline HDR+ developing ${inputs.developedFormat}")
             val developer = RawDevelopmentCoordinator(appContext)
-            if (inputs.developedFormat == DevelopedFormat.JXL) {
-                val developed = developer.developMergedJxl(merged, refMeta,
-                    RawDevelopmentSettings(denoise = inputs.denoise, exposureEv = 0.0),
-                    look = inputs.jpeg, jxl = inputs.jxl)
-                outputs += JxlSaver(appContext).save(developed, refMeta, null,
-                    captureTimeMillis = captureId,
-                    typeSuffix = CaptureFileNames.TYPE_HDRPLUS)
-            } else {
-                val developed = developer.developMergedJpeg(merged, refMeta,
-                    RawDevelopmentSettings(denoise = inputs.denoise, exposureEv = 0.0), inputs.jpeg)
-                try {
-                    outputs += JpegSaver(appContext).save(developed, refMeta, null,
+            try {
+                developer.prepareHgf(inputs.jpeg)
+                if (inputs.developedFormat == DevelopedFormat.JXL) {
+                    val developed = developer.developMergedJxl(merged, refMeta,
+                        inputs.mergedRgbDevelopment(),
+                        look = inputs.jpeg, jxl = inputs.jxl)
+                    outputs += JxlSaver(appContext).save(developed, refMeta, null,
                         captureTimeMillis = captureId,
-                        typeSuffix = CaptureFileNames.TYPE_HDRPLUS, gps = null,
-                        description = HdrPlusDngWriter.provenanceBlock(provenance))
-                } finally {
-                    developed.bitmap.recycle()
+                        typeSuffix = CaptureFileNames.TYPE_HDRPLUS)
+                } else {
+                    val developed = developer.developMergedJpeg(merged, refMeta,
+                        inputs.mergedRgbDevelopment(), inputs.jpeg)
+                    try {
+                        outputs += JpegSaver(appContext).save(developed, refMeta, null,
+                            captureTimeMillis = captureId,
+                            typeSuffix = CaptureFileNames.TYPE_HDRPLUS, gps = null,
+                            description = HdrPlusDngWriter.provenanceBlock(provenance))
+                    } finally {
+                        developed.bitmap.recycle()
+                    }
                 }
+            } finally {
+                developer.close()
             }
         }
         return Completed(outputs, keptFrames.size, frames.size, mergeMs,

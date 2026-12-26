@@ -22,12 +22,14 @@ internal object DevelopQueueLook {
     private const val KEY_FORMAT = "queue_developed_format"
     private const val KEY_EXPOSURE = "queue_exposure_ev"
     private const val KEY_SEEDED = "queue_seeded"
+    private const val KEY_EDITED = "look_edited"
 
     fun prefs(context: Context): SharedPreferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     /** Every key the JPEG look reads: tone, AgX, Sigmoid/ACES/Basic, OpenDRT, colour, highlights, Active D-Lighting. */
     private fun isLookKey(key: String) = key.startsWith("jxl_") || key.startsWith("jpeg_") || key.startsWith("tone_") ||
-        key.startsWith("odrt_") || key == ActiveDLighting.PREFERENCE_KEY
+        key.startsWith("odrt_") || key.startsWith("scene_meter_") || key == ActiveDLighting.PREFERENCE_KEY ||
+        key == MainActivity.KEY_NIGHT_MODE_NIGHT_LOOK || key == MainActivity.KEY_NIGHT_MODE_TONE_MAPPING
 
     /** Replace the queue's look with the camera's current look. Queue-only values such as exposure are kept. */
     fun copyFromCamera(context: Context, target: SharedPreferences = prefs(context)) {
@@ -45,7 +47,7 @@ internal object DevelopQueueLook {
                 is Set<*> -> edit.putStringSet(key, value.filterIsInstance<String>().toSet())
             }
         }
-        edit.putBoolean(KEY_SEEDED, true)
+        edit.putBoolean(KEY_SEEDED, true).putBoolean(KEY_EDITED, false)
         check(edit.commit()) { "Could not save develop queue look" }
     }
 
@@ -53,6 +55,25 @@ internal object DevelopQueueLook {
     fun ensureSeeded(context: Context, target: SharedPreferences = prefs(context)) {
         if (!target.getBoolean(KEY_SEEDED, false)) copyFromCamera(context, target)
     }
+
+    /** Keeps [target] on the camera look until it gets settings of its own ([markEdited]). */
+    fun followCamera(context: Context, target: SharedPreferences) {
+        val edited = if (target.contains(KEY_EDITED)) target.getBoolean(KEY_EDITED, false) else {
+            // Saved before this was tracked: a look that differs from the camera's may be the user's choice.
+            val camera = context.getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE)
+            (target.getBoolean(KEY_SEEDED, false) &&
+                (MergeScreenSettings.jpeg(target).withoutMeter() != MergeScreenSettings.jpeg(camera).withoutMeter() ||
+                    MergeScreenSettings.jxl(target) != MergeScreenSettings.jxl(camera)))
+                .also { if (it) markEdited(target) }
+        }
+        if (!edited) copyFromCamera(context, target)
+    }
+
+    fun markEdited(target: SharedPreferences) = target.edit().putBoolean(KEY_EDITED, true).apply()
+
+    /** Older copies left these keys behind, so they say nothing about an edit. */
+    private fun JpegOutputSettings.withoutMeter() = copy(sceneMeterNetwork = true, sceneMeterNightLook = 1f,
+        nightModeNightLook = 1f, nightModeToneMapping = false)
 
     /** The queue's JPEG output settings (no mono: that is a camera capture mode). */
     fun settings(context: Context): JpegOutputSettings = MergeScreenSettings.jpeg(prefs(context))

@@ -149,7 +149,7 @@ internal class PanoramaStitchJob(private val context: Context, private val dir: 
     private fun mergeAll(takes: List<File>, engine: PanoramaEngine, developer: RawDevelopmentCoordinator,
                          listener: Listener, total: Int): List<Shot>? {
         val runner = BurstMergeRunner(context)
-        val hdrPlus = if (engine == PanoramaEngine.HDRPLUS) HdrPlusMerge(context) else null
+        val hdrPlus = if (engine == PanoramaEngine.HDRPLUS) HdrPlusMerge.offline(context) else null
         // The user's HDR+ choice; Auto is decided on the first shot and kept, so noise matches across seams.
         var hdr = HdrPlusSettings.fromPreferences(prefs.all)
         val mfsr = MfsrSettings.fromPreferences(prefs.all).copy(engine = MfsrEngine.MFSR, mfsrFullRes = false)

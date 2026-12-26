@@ -229,8 +229,8 @@ object AdaptiveDevelopmentExposure {
     }
 
     /**
-     * Camera-linear interleaved float RGB, before WB / colour conversion.
-     * Each sampled pixel votes R:G:B = 1:2:1, matching Bayer's population.
+     * Camera-linear interleaved float RGB, before WB / colour conversion, read like a Bayer frame of the same scene:
+     * as many positions as [analyze] and one channel at each, so both kinds of merge get the same exposure.
      * Absolute reads on a duplicate preserve the native merge buffer's state.
      */
     fun analyzeRgb(
@@ -241,7 +241,9 @@ object AdaptiveDevelopmentExposure {
         tuning: AdaptiveExposureTuning = AdaptiveExposureTuning(),
         capture: CaptureExposure? = null,
         /** Brings the samples back to the capture's own level: 2^BaselineExposure of a scaled DNG. */
-        gain: Double = 1.0
+        gain: Double = 1.0,
+        /** Highest level the meter sees: 1 for highlights rebuilt above the sensor clip, which say nothing about the scene's range. */
+        ceiling: Float = Float.POSITIVE_INFINITY
     ): AdaptiveExposureResult {
         require(width > 0 && height > 0)
         require(gain.isFinite() && gain > 0.0)
@@ -251,16 +253,15 @@ object AdaptiveDevelopmentExposure {
         require(rgb.remaining() >= bytes)
         val input = rgb.duplicate().order(ByteOrder.nativeOrder())
         val origin = input.position()
-        val stride = maxOf(1, (pixels + MAX_SAMPLES / 4 - 1) / (MAX_SAMPLES / 4))
+        val stride = bayerSampleStride(pixels)
         workspace.count = 0
         var pixel = 0
         while (pixel < pixels) {
-            val x = (pixel % width + 0.5f) / width
-            val y = (pixel / width + 0.5f) / height
-            for (vote in 0..3) {
-                val channel = when (vote) { 0 -> 0; 3 -> 2; else -> 1 }
-                workspace.add(input.getFloat(origin + pixel * 12 + channel * 4) * g, x, y)
-            }
+            val x = pixel % width
+            val y = pixel / width
+            val channel = if ((x + y) and 1 == 1) 1 else if (y and 1 == 0) 0 else 2
+            workspace.add(minOf(input.getFloat(origin + pixel * 12 + channel * 4) * g, ceiling),
+                (x + 0.5f) / width, (y + 0.5f) / height)
             pixel += stride
         }
         return finish(workspace, tuning, capture?.ev100)
