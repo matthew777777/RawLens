@@ -222,7 +222,7 @@ class Gles31MergedDevelopProcessor(context: Context) {
             MemoryLeakDiagnostics.sample("merged-develop-complete")
             return result
         } finally {
-            GLES31.glDeleteTextures(1, outTexture, 0)
+            GlDelete.textures(1, outTexture, 0)
             MemoryLeakDiagnostics.glTextureReleased(outBytes)
             MemoryLeakDiagnostics.sample("merged-develop-released")
         }

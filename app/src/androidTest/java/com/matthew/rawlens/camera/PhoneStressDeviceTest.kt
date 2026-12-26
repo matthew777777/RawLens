@@ -252,6 +252,45 @@ class PhoneStressDeviceTest {
 
     private fun shutter() = ins.runOnMainSync { activity.findViewById<View>(R.id.shutter).performClick() }
 
+    /** Three seconds of RAW Lite where the phone offers it. The take is copied to the app's own folder, to be converted and looked at on a computer. */
+    private fun rawLite() {
+        val offered = CrawWriter.normalizeCodec(CrawWriter.CODEC_RAW_LITE) == CrawWriter.CODEC_RAW_LITE
+        Log.i(TAG, "RAW LITE offered=$offered encoder=${RawLiteEncoder.hardware?.let { "${it.name} ${it.maxWidth}x${it.maxHeight}" }}")
+        if (!offered) return
+        val prefs = context.getSharedPreferences(MainActivity.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+        val had = prefs.contains(MainActivity.KEY_VIDEO_CRAW_CODEC)
+        val codec = prefs.getInt(MainActivity.KEY_VIDEO_CRAW_CODEC, 0)
+        prefs.edit().putInt(MainActivity.KEY_VIDEO_CRAW_CODEC, CrawWriter.CODEC_RAW_LITE).commit()
+        try {
+            val before = files()
+            step("RAW Lite starts", 30_000, {
+                ins.runOnMainSync { activity.encodedVideoEnabled = false; activity.enterVideoMode() }
+                SystemClock.sleep(1500)
+                shutter()
+            }) { activity.videoRecording }
+            if (activity.videoRecording) {
+                SystemClock.sleep(3000)
+                activity.videoRecorder?.snapshot()?.let { Log.i(TAG, "RAW LITE acquired=${it.framesAcquired} encoded=${it.framesEncoded} dropped=${it.framesDropped} " +
+                    "gaps=${it.cameraGaps} encodeMs=${it.encodeMsAvg}/${it.encodeMsMax} bytes=${it.fileBytes}") }
+                step("RAW Lite saves", 30_000, { shutter() }) { !activity.videoRecording && files() > before && newestVideoPlays() }
+                runCatching { keepRawLite() }.onFailure { Log.w(TAG, "RAW LITE copy", it) }
+            }
+            step("viewfinder after RAW Lite", 20_000, { ins.runOnMainSync { activity.exitVideoMode() }; SystemClock.sleep(700) })
+        } finally {
+            prefs.edit().apply { if (had) putInt(MainActivity.KEY_VIDEO_CRAW_CODEC, codec) else remove(MainActivity.KEY_VIDEO_CRAW_CODEC) }.commit()
+        }
+    }
+
+    private fun keepRawLite() = context.contentResolver.query(MediaStore.Files.getContentUri("external"),
+        arrayOf(MediaStore.Files.FileColumns._ID), "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE ?", arrayOf("%_LITE.craw"),
+        "${MediaStore.Files.FileColumns._ID} DESC")?.use { c ->
+        if (!c.moveToFirst()) return@use
+        val source = android.content.ContentUris.withAppendedId(MediaStore.Files.getContentUri("external"), c.getLong(0))
+        context.contentResolver.openInputStream(source)?.use { from ->
+            java.io.File(context.getExternalFilesDir(null), "take_LITE.craw").outputStream().use { from.copyTo(it, 1 shl 20) }
+        }
+    }
+
     /** Newest video of this app: name, size, length and whether a frame decodes (RAW video has no player: size only). */
     private fun newestVideoPlays(): Boolean = context.contentResolver.query(MediaStore.Files.getContentUri("external"),
         arrayOf(MediaStore.Files.FileColumns._ID, MediaStore.Files.FileColumns.DISPLAY_NAME, MediaStore.Files.FileColumns.SIZE),
@@ -333,6 +372,32 @@ class PhoneStressDeviceTest {
         assertTrue("failed steps: $failed", failed.isEmpty())
     }
 
+    /** JPEG photos one after the other for a minute, for a driver that hangs now and then; stops at the first photo that is not saved. */
+    @Test fun manyPhotos() {
+        assumeTrue("no RAW camera", begin())
+        try {
+            step("start", 25_000)
+            ins.runOnMainSync { controller.setCaptureFormat(CaptureFormat.JPEG_DNG) }
+            val end = SystemClock.elapsedRealtime() + 60_000
+            var taken = 0
+            while (failed.isEmpty() && SystemClock.elapsedRealtime() < end) {
+                val before = files()
+                step("photo ${++taken}", 25_000, {
+                    wait(8_000) { saved() && activity.findViewById<View>(R.id.shutter).isEnabled }
+                    ins.runOnMainSync { controller.capture() }
+                }) { files() > before && saved() }
+            }
+        } finally { end() }
+        assertTrue("failed steps: $failed", failed.isEmpty())
+    }
+
+    /** Only the RAW Lite take, for phones that passed the rest already. */
+    @Test fun rawLiteOnly() {
+        assumeTrue("no RAW camera", begin())
+        try { step("start", 25_000); rawLite() } finally { end() }
+        assertTrue("failed steps: $failed", failed.isEmpty())
+    }
+
     /** The shortest useful look at a release, about 20 s: start, photo, HDR+ photo, a video with the app's own button, photo. */
     @Test fun releaseCheck() {
         assumeTrue("no RAW camera", begin())
@@ -378,6 +443,7 @@ class PhoneStressDeviceTest {
                     step("RAW video saves", 30_000, { shutter() }) { !activity.videoRecording && files() > rawBefore && newestVideoPlays() }
                 }
                 step("viewfinder after RAW video", 20_000, { ins.runOnMainSync { activity.exitVideoMode() }; SystemClock.sleep(700) })
+                rawLite()
                 val sharp = controller.mfsrSettings()
                 for (engine in MfsrEngine.entries) {
                     wait(10_000) { saved() && controller.setMfsrSettings(sharp.copy(enabled = true, engine = engine)) }
