@@ -502,11 +502,12 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
                     current, { CrawWriter.codecDisplayName(it) }) { next ->
                     lensPreferences().edit().putInt(MainActivity.KEY_VIDEO_CRAW_CODEC, next).apply()
                     if (next == CrawWriter.CODEC_AUTO) measureCrawAuto(0L)
+                    refreshVideoSensorInfo()
                     refresh()
                 }
             }
         })
-        content.addView(sectionDesc("CRAW Live is the fastest. CRAW Dense makes smaller files and needs about twice the CPU; opening them needs a reader with codec 5. Both keep every RAW sample exactly. CRAW Live VL is visually lossless: it rounds away part of the sensor noise it measures while recording, so files shrink most at high ISO; opening them needs a reader with codec 6. CRAW Auto, the default, measures this phone and uses the smallest lossless files it can record in time for the size and frame rate. Applies to the next take." +
+        content.addView(sectionDesc("CRAW Live is the fastest. CRAW Dense makes smaller files and needs about twice the CPU; opening them needs a reader with codec 5. Both keep every RAW sample exactly. CRAW Live VL is visually lossless: it rounds away part of the sensor noise it measures while recording, so files shrink most at high ISO; opening them needs a reader with codec 6. RAW Lite is experimental and lossy: the video chip compresses the RAW, which makes the smallest files but softens grain and the finest texture. It records only as much of the sensor as the chip can take, shown by frame lines, and its files need converting in Cinematic RAW Studio before editing. CRAW Auto, the default, measures this phone and uses the smallest lossless files it can record in time for the size and frame rate. Applies to the next take." +
             (CrawAuto.describe()?.let { " On this phone: $it." } ?: "")))
         content.addView(rawCropRow)
         content.addView(sectionDesc("Turn off encoded video to change the RAW video crop."))

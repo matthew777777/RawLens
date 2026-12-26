@@ -86,4 +86,17 @@ class VideoLetterboxTest {
         assertEquals(raw.height.toFloat() / 2448, (frame[3] - bars.bar * 2) / frame[3], .001f)
     }
 
+
+    @Test fun recordedPartFollowsTheSensorMount() {
+        // 3840x2176 out of 4080x3060, picture filling a 1080x1440 view.
+        val w = 3840 / 4080f
+        val h = 2176 / 3060f
+        val side = VideoLetterbox.part(intArrayOf(0, 0, 1080, 1440), w, h, 90)
+        assertEquals(1080 * h, side[2] - side[0], 0.01f)
+        assertEquals(1440 * w, side[3] - side[1], 0.01f)
+        assertEquals(1080f, side[0] + side[2], 0.01f)
+        val flat = VideoLetterbox.part(intArrayOf(-100, 0, 1280, 960), w, h, 180)
+        assertEquals(1280 * w, flat[2] - flat[0], 0.01f)
+        assertEquals(1080f, flat[0] + flat[2], 0.01f)
+    }
 }

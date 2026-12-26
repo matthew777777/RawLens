@@ -2733,9 +2733,10 @@ class MainActivity : Activity() {
             controller.start()
             return
         }
+        val rawCodec = CrawWriter.normalizeCodec(lensPreferences().getInt(KEY_VIDEO_CRAW_CODEC, CrawWriter.DEFAULT_CODEC))
         val file = try {
-            DirectRecordingOutput.create(this,
-                "${CaptureFileNames.stem(System.currentTimeMillis())}_VID.craw", "application/octet-stream")
+            DirectRecordingOutput.create(this, CaptureFileNames.stem(System.currentTimeMillis()) +
+                (if (rawCodec == CrawWriter.CODEC_RAW_LITE) "_LITE.craw" else "_VID.craw"), "application/octet-stream")
         } catch (e: Exception) {
             Log.w(LOG_TAG, "Recording destination unavailable", e)
             lapisRecordingLease?.close()
@@ -2747,7 +2748,7 @@ class MainActivity : Activity() {
             sensorMode = sensorVideoMode()
             fps = rawVideoFpsPref()
             crop = videoCrop
-            compressionCodec = CrawWriter.normalizeCodec(lensPreferences().getInt(KEY_VIDEO_CRAW_CODEC, CrawWriter.DEFAULT_CODEC))
+            compressionCodec = rawCodec
             binning = lensPreferences().getBoolean(KEY_VIDEO_BINNING, VIDEO_BINNING_DEFAULT)
             binningRgb = lensPreferences().getString(KEY_VIDEO_BINNING_MODE, BINNING_RGB) != BINNING_CFA
             dctDenoise = lensPreferences().getBoolean(KEY_VIDEO_RAW_DCT_DENOISE, false)
@@ -3741,7 +3742,25 @@ class MainActivity : Activity() {
         setRawVideoCrop(values[(values.indexOf(videoCrop) + 1) % values.size])
     }
 
+    /** The part of the sensor picture the next take keeps, when it is a RAW Lite take. */
+    private fun rawLiteWindow(): Pair<RawLiteWindow, android.util.Size>? {
+        if (encodedVideoEnabled || android.os.Build.VERSION.SDK_INT < 33) return null
+        if (CrawWriter.normalizeCodec(lensPreferences().getInt(KEY_VIDEO_CRAW_CODEC, CrawWriter.DEFAULT_CODEC)) != CrawWriter.CODEC_RAW_LITE) return null
+        return runCatching {
+            val chip = RawLiteEncoder.hardware ?: return null
+            val manager = getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+            val size = videoCameraInfo(manager)?.second ?: return null
+            val picture = android.util.Size(size.width, sensorVideoMode()?.rows ?: size.height)
+            val crop = videoCrop.resolve(picture.width, picture.height)
+            RawLiteWindow.of(picture.width, crop.top, crop.height, chip.maxWidth, chip.maxHeight) to picture
+        }.getOrNull()
+    }
+
     internal fun setRawVideoCrop(next: VideoCrop) {
+        if (videoRecorder != null && rawLiteWindow() != null) {
+            setStatus("STOP RECORDING TO CHANGE THE CROP")
+            return
+        }
         videoCrop = next
         lensPreferences().edit().putString(KEY_VIDEO_CROP, videoCrop.name).apply()
         videoRecorder?.crop = videoCrop // mid-record safe, no session reconfig
@@ -3755,10 +3774,20 @@ class MainActivity : Activity() {
     internal fun refreshVideoSensorInfo() {
         if (!isVideoMode) return
         if (encodedVideoEnabled && videoRecorder == null) {
+            guideOverlay.recordedPart = null
             val width = encodedVideoResPref().width
             val size = if (width == 3840 && encodedVideoCrop() != VideoCrop.OPEN_GATE) "4K" else "${width}×${EncodedVideoLadder.encodedVideoHeight(width, encodedVideoCrop())}"
             findViewById<TextView>(R.id.sensorInfo)?.text = "$size · ${encodedVideoFpsPref()} fps"
             findViewById<TextView>(R.id.dngInfo)?.text = "· ${encodedVideoOutputProfileLabel()}"
+            return
+        }
+        val lite = rawLiteWindow()
+        guideOverlay.recordedPart = lite?.let { (window, picture) ->
+            window.width / picture.width.toFloat() to window.height / picture.height.toFloat()
+        }
+        if (lite != null) {
+            findViewById<TextView>(R.id.sensorInfo)?.text = "${lite.first.width}x${lite.first.height} • ${rawVideoFpsPref()}FPS"
+            findViewById<TextView>(R.id.dngInfo)?.text = "· ${videoCrop.label.uppercase(Locale.US)} • LITE"
             return
         }
         val rec = videoRecorder
