@@ -217,6 +217,23 @@ deleted afterwards. Less than about 6 GB of free storage leaves the recording ou
 Cameras that appear only under another app's name are now also tried in their other sensor modes of the normal size (OPPO, OnePlus, realme). When
 the picture is too dark to show an in-sensor zoom, the phone's own mode data decides, and the result says so.
 
+## vivo X100 Pro: first profile (2.08)
+
+A run of 1.89 on a V2324A found RAW on all three rear cameras (hidden ids 4, 2 and 3) and a 50 MP photo on each of them with vivo's
+permission, without root: ultra-wide 8160x6120 and tele 8192x6144 in the sensor's own 2x2 colour blocks, main 8192x6144 as plain Bayer. The
+room was dim and the run was stopped early, so nobody has looked at the pictures yet. "RawLens check" now tries the six lenses. The front camera
+refuses RAW, and 200 MP crashes the camera service.
+
+## vivo X300 Pro: autofocus stays on (2.07)
+
+With 2.05 both 50 MP lenses were full in both checks, up to ISO 983, but still a little soft. The new `focus:` line shows why: a focus
+distance asked for by number lands a fixed step too near, +0.432 on the main camera and +0.042 on the tele, the same in both checks.
+"50 MP test" never names a distance and its photos are sharp. So the photo session now leaves autofocus on, waits for ten frames in a row
+that are in focus with the lens at rest and the low ISO, and the photo leaves it on too. The report has a `photo session:` line for it.
+
+The ordinary lenses sometimes lost one photo of a burst on this phone. The check could overlook a picture that came before the phone said its
+photo had begun; that is fixed, and a `missing photo:` line now says what did arrive.
+
 ## Motorola Signature: the zoom switch breaks full size (2.06)
 
 Version 2.04 ran on a phone that had been restarted six minutes before. 48MP and H3x came out full, 6x did not zoom. Then the check
@@ -227,6 +244,26 @@ quarter of the photo, on both cameras. Setting the switch to 0 did not help. It 
 - "Run" no longer sends the switch on this phone, and "RawLens check" no longer tests it.
 - When a full-size photo is only a quarter full, the check says that the phone should be restarted.
 - Not known yet: whether Motorola's own camera turns the switch on too.
+
+## vivo X300 Pro: sharp 50 MP photos (2.05)
+
+A tester's 2.01 runs showed that both 50 MP lenses work and come out as bright as the normal photos. Two things still went wrong in
+"RawLens check":
+
+- The tele photo was only a quarter full when the room needed ISO 596 or 711, and full at ISO 414. That fits the preview rule
+  described for 2.04, which this version already follows.
+- The main camera's 50 MP photo was blurred although the viewfinder was sharp. The photo session focused again from scratch. Now it
+  keeps the viewfinder's focus and waits until the lens is still and the low ISO has arrived.
+
+The report of every lens now has a `focus:` line: the distance of the viewfinder, the one asked for, the one the photo reports, and
+whether the lens was still.
+
+## vivo X300 Pro: the preview's ISO decides (2.04)
+
+The public test notes of [rawr-x300Pro](https://github.com/PredatorWoah/rawr-x300Pro/blob/main/docs/vivo-x300-pro.md) (V2514) agree with our
+50 MP run and add what we were missing: the phone looks at the ISO of the preview right before the photo. Above 500 only a quarter of the
+photo is filled; after a preview at ISO 100 a photo at ISO 640 was full. "RawLens check" and RawLens now hold that preview at ISO 100. They found no
+200 MP RAW either. Only their notes were read, not their code.
 
 ## Motorola Signature: the zoom switch (2.03)
 
