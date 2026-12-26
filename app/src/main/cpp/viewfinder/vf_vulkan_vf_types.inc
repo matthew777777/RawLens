@@ -731,6 +731,15 @@ struct Context {
         VkDescriptorPool pool = VK_NULL_HANDLE;
         VkDescriptorSet sets[3] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
         VkCommandBuffer cmd[3] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+        // A ring frame's own memory as luma and chroma textures (no copy); view[0] null = not possible here.
+        struct Source { VkImage image[2] = {}; VkImageView view[2] = {}; bool fresh = true; };
+        std::map<VkBuffer, Source> sources;
+        bool inPlace = false;
+        uint32_t group[2] = {32, 4};   // fastest of four shapes on Mali-G615, same picture
+        VkImage meshImage = VK_NULL_HANDLE;
+        VkDeviceMemory meshImageMem = VK_NULL_HANDLE;
+        VkImageView meshView = VK_NULL_HANDLE;
+        // Fallback: the frame copied, scratch shared by all slots.
         VkImage image[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};  // luma, chroma
         VkDeviceMemory imageMem[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
         VkImageView view[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
@@ -741,6 +750,10 @@ struct Context {
         int32_t meshW = 0, meshH = 0, w = 0, h = 0;
         bool full = false;  // 4:2:2 chroma
         bool out8 = false;  // writes NV12
+        VkQueryPool queries = VK_NULL_HANDLE;  // 3 per slot: start, textures filled, done
+        bool queried[3] = {false, false, false};
+        double logCopy = 0.0, logWarp = 0.0, logMax = 0.0;
+        uint32_t logN = 0;
     } stabLive;
 
     // Swaps in a per-slot command buffer for the scope; restores afterwards

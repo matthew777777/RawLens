@@ -153,12 +153,16 @@ class EncodedVideoMatrixDeviceTest {
         val cameraId = manager.cameraIdList.first { id ->
             manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
         }
+        // -e live true: one 10-bit take, stabilized while it records.
+        val live = args.getString("live") == "true"
         val problems = ArrayList<String>()
         for ((name, bits8, options) in listOf(Triple("ten", false, VideoEncodingOptions()),
-            Triple("eight", true, VideoEncodingOptions(realTiming = true, keyFrameS = 0.5f, fullRange = true)))) {
+            Triple("eight", true, VideoEncodingOptions(realTiming = true, keyFrameS = 0.5f, fullRange = true))).take(if (live) 1 else 2)) {
             val file = File(context.getExternalFilesDir(null), "short_$name.mp4").apply { delete() }
             val rec = EncodedVideoRecorder(manager, cameraId, context)
             rec.audioEnabled = false
+            rec.stabEnabled = live
+            rec.stabLiveRequested = live
             rec.width = 3840; rec.height = 2160; rec.fps = 30
             rec.bitrate = EncodedVideoProbe.defaultBitrateFor(3840, 2160)
             rec.force8Bit = bits8
@@ -171,7 +175,7 @@ class EncodedVideoMatrixDeviceTest {
                     forGpuEncoder = false, bakeLut = false,
                     cfaRed = manager.getCameraCharacteristics(cameraId).get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT) ?: -1,
                     width = rec.width, height = rec.height, profileId = EncodedVideoProfile.BT709.wireId,
-                    guard = true, chroma422 = false, eightBit = bits8, stabilized = false))
+                    guard = true, chroma422 = false, eightBit = bits8, stabilized = live))
                 RecordPipelinePrewarm.whenReady { ready.countDown() }
             }
             ready.await(60, java.util.concurrent.TimeUnit.SECONDS)
@@ -180,10 +184,10 @@ class EncodedVideoMatrixDeviceTest {
                 val from = SystemClock.elapsedRealtime()
                 rec.start(file)
                 val startMs = SystemClock.elapsedRealtime() - from
-                SystemClock.sleep(3_500)
+                SystemClock.sleep(if (live) 8_000 else 3_500)
                 val st = rec.stop()
                 Log.i(TAG, "SHORT $name startMs=$startMs size=${rec.width}x${rec.height} acq=${st.framesAcquired} graded=${st.framesGraded} drop=${st.framesDropped} " +
-                    "degraded=${st.degradedFrames} errors=${st.frameErrors} tenBit=${st.true10Bit} bytes=${file.length()}")
+                    "live=${live && !rec.stabLiveUnavailable} degraded=${st.degradedFrames} errors=${st.frameErrors} tenBit=${st.true10Bit} bytes=${file.length()}")
                 val r = android.media.MediaMetadataRetriever()
                 try {
                     r.setDataSource(file.absolutePath)

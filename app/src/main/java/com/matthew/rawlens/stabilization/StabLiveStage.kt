@@ -211,7 +211,7 @@ internal class StabLiveStage private constructor(
                 val planner = StabLive(StabLive.Config(
                     h.encodeW, h.encodeH, h.sensorH,
                     h.cropLeft.toDouble(), h.cropTop.toDouble(), h.cropW.toDouble(), h.cropH.toDouble(),
-                    lens, look, gyroOffsetNs = offset))
+                    lens, look, gyroOffsetNs = offset, frameNs = 1e9 / h.fps))
                 Log.i(TAG, "live stab on: ${h.encodeW}x${h.encodeH}@${h.fps} lookahead=$look ring=${ring.size} " +
                     "(${bytes * ring.size shr 20} MB) gyro=${motion != null} tracker=${tracker != 0L} " +
                     "lens=${if (lens.calibrated) "calibrated" else "pinhole"} offset=${offset / 1e6}ms")

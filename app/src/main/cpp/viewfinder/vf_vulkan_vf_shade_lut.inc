@@ -428,6 +428,7 @@ void destroyGrade(Context* ctx) {
         AHardwareBuffer_release(entry.first);
     }
     ctx->recOuts.clear();
+    destroyStabLiveSources(ctx);  // textures over the buffers below
     for (auto& entry : ctx->yuvOuts) {
         destroyImportedBuffer(ctx, &entry.second);
         AHardwareBuffer_release(entry.first);
