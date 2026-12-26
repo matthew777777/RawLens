@@ -398,7 +398,7 @@ internal object ProbeSession {
         say("tests: opening every camera", Tone.HEAD)
         cameraTests(context, cameras, File(job, "camera2"), "tests") { run() }
         val reach = if (cancelled) emptyMap() else openCameras(context, cameras)
-        val candidates = RootSensorScan.candidates(inputs) + RootSensorScan.featureCandidates(inputs) +
+        val candidates = ReportedSettings.candidates(inputs, Build.MODEL) + RootSensorScan.candidates(inputs) + RootSensorScan.featureCandidates(inputs) +
             RootSensorScan.blindCandidates(inputs, publicIds)
         val devices = cameras.associate { it.id to it.device }.toMutableMap()
         fun usable(id: String) = reach[id]?.baseline != null

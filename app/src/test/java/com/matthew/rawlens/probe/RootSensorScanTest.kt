@@ -265,6 +265,9 @@ class RootSensorScanTest {
         val transsion = setOf("com.mediatek.control.capture.remosaicenable", "com.transsion.remosaiccustomsensormode")
         assertEquals("9", RootSensorScan.blindCandidates(inputs(transsion), setOf("0"))[9].noRoot.single().keys.single().value)
         assertTrue(RootSensorScan.blindCandidates(inputs(setOf("com.mediatek.seamlessfeature.forceSensorMode")), emptySet()).isEmpty())
+        // Higher numbers only where owners name them.
+        assertEquals(RootSensorScan.BLIND_MODES + listOf(33, 34, 42), RootSensorScan.blindCandidates(inputs(setOf(OppoNativeFullRes.MODE_KEY)), setOf("0")).map { it.index })
+        assertEquals(RootSensorScan.BLIND_MODES + 32, RootSensorScan.blindCandidates(inputs(setOf("vivo.control.forceSensorMode")), setOf("0")).map { it.index })
     }
 
     /** Synthetic file in the layout of the Edge 50 Pro one: a full-size mode, a binned RAW12 one and a centre crop. */

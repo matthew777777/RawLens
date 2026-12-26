@@ -106,7 +106,12 @@ internal object RootSensorScan {
                      /** Sent without the maker's own app name, which every other Xiaomi route carries. */
                      val nameless: Boolean = false,
                      /** Frame rate asked for from the start, 0 = the phone's own: some full-size modes run at 10. */
-                     val slowFps: Int = 0)
+                     val slowFps: Int = 0,
+                     /** More streams the camera wants to see before it changes the sensor mode. */
+                     val extras: List<Extra> = emptyList()) {
+        /** A readable YUV stream, or with [encoder] one for a video encoder. Not [filled] = only set up, no request goes to it. */
+        data class Extra(val width: Int, val height: Int, val encoder: Boolean, val filled: Boolean)
+    }
     /**
      * [source] = MTK driver name or "HAL id N" (Qualcomm); [index] = force-mode value.
      * [noRoot] / [root] = switches found on this phone that may reach the mode; empty = none known.
@@ -130,6 +135,9 @@ internal object RootSensorScan {
     const val BLIND_WHY = "mode number not listed anywhere"
     /** All low numbers, then the higher ones that rawr's and our lens profiles use (X300 Ultra, 15 Ultra, Find X9 Ultra). */
     internal val BLIND_MODES = (0..25).toList() + listOf(31, 38, 39, 45)
+    /** Higher numbers that owners name: 12-bit on OnePlus 13 and Find X7 Ultra, 120 fps on the X300 Ultra. */
+    internal val OPPO_MORE_MODES = listOf(33, 34, 42)
+    internal val VIVO_MORE_MODES = listOf(32)
     /** Full-size mode numbers on OPPO (agingtest) and vivo phones, from the same profiles. */
     private val OPPO_FULL_MODES = listOf(0, 5, 8, 13, 25)
     private val OPPO_X7_FULL_MODES = listOf(16, 17, 19, 32, 35)
@@ -203,7 +211,7 @@ internal object RootSensorScan {
         XIAOMI_SUPER_REMOSAIC, "$MOTO_QUAD.do_remosaic", "com.lenovo.moto.control.session_mode", "com.lenovo.moto.clientapp.is_motcamera2",
         "$HUAWEI.professionalMode", "$HUAWEI.hwCamera2Flag", "$HUAWEI.cameraSaveRawMode",
         OPLUS_MODE, "com.oplus.is.sdk.camera.package", "com.oplus.is.from.extension",
-        "com.xiaomi.sessionparams.clientName") + VIVO_HIGH_RES
+        "com.xiaomi.sessionparams.clientName") + VIVO_HIGH_RES + ReportedSettings.TAGS
 
     /** Full-size switches known by name only, asked for like [ROUTE_TAGS]; [unknownFullKeys] then makes the tries. */
     val FULL_TAGS = listOf("com.oplus.ultra.resolution.mode", "com.oplus.ultra.high.resolution.enable", "com.oplus.rear.remosaic.enable",
@@ -463,7 +471,8 @@ internal object RootSensorScan {
         val own = OPLUS_MODE in i.dump?.vendorTags.orEmpty()
         return i.dump?.devices.orEmpty().filter { it.id in cameraIds && (it.sensorModes.isEmpty() || own) }.flatMap { d ->
             val size = d.rawSizes.maxByOrNull { it.width.toLong() * it.height } ?: return@flatMap emptyList()
-            BLIND_MODES.mapNotNull { n ->
+            val more = if (own) OPPO_MORE_MODES else if ("vivo.control.forceSensorMode" in i.dump?.vendorTags.orEmpty()) VIVO_MORE_MODES else emptyList()
+            (BLIND_MODES + more).mapNotNull { n ->
                 // The second route is Xiaomi's DCG form of the same number; it is skipped when the plain one works.
                 val routes = noRootRoutes(i, n, size, Offer.PUBLIC, null, full = false, mtk = mtk, dcg = true).filter { it.probe && !it.video }
                     // A Xiaomi with HDR keys too (15 Ultra) has another form in between; its DCG session must not drop out.
