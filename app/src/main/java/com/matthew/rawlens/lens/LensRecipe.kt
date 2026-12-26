@@ -110,6 +110,8 @@ internal data class LensPhoto(
     val plainPreview: Boolean = false,
     /** Separate session only: taken as [SamsungShot] says; of the other photo fields only size, levels and [stillKeys] count. */
     val samsungShot: Boolean = false,
+    /** Separate session with [preview] only: a full-size JPEG and a normal RAW are taken with the photo, see [JpegBeside]. The photo reader has no usage flag. */
+    val jpegBeside: Boolean = false,
 ) {
     /**
      * Frame rate a separate photo session must name for itself, on the session, its preview and the still: the Xiaomi 15
@@ -248,7 +250,7 @@ internal data class LensRecipe(
             "idleStream" to p.idleStream?.let(::streamJson), "onLogicalRequest" to flag(p.onLogicalRequest),
             "packedHalf" to flag(p.packedHalf), "cornerHalf" to flag(p.cornerHalf), "rows" to number(p.rows.toLong()), "blackLevel" to p.levels?.first?.toString(), "whiteLevel" to p.levels?.second?.toString(),
             "rootMode" to p.rootMode?.toString(), "burstInSession" to flag(p.burstInSession), "maxResolution" to flag(p.maxResolution),
-            "plainPreview" to flag(p.plainPreview), "samsungShot" to flag(p.samsungShot)))
+            "plainPreview" to flag(p.plainPreview), "samsungShot" to flag(p.samsungShot), "jpegBeside" to flag(p.jpegBeside)))
 
         private fun photoOf(f: Fields) = LensPhoto(
             width = f.size("width"), height = f.size("height"), separateSession = f.flag("separateSession"),
@@ -269,10 +271,11 @@ internal data class LensRecipe(
                 ?.also { require(it.first < it.second) { "Bad photo levels" } },
             rootMode = f.int("rootMode", -1, 0..31).takeIf { it >= 0 },
             burstInSession = f.flag("burstInSession"), maxResolution = f.flag("maxResolution"), plainPreview = f.flag("plainPreview"),
-            samsungShot = f.flag("samsungShot"),
+            samsungShot = f.flag("samsungShot"), jpegBeside = f.flag("jpegBeside"),
         ).also {
             require(it.width.toLong() * it.height <= MAX_PIXELS) { "Photo too large" }
             require(it.rows <= it.height && it.rows % 2 == 0) { "Bad photo rows" }
+            require(!it.jpegBeside || it.separateSession && it.preview != null) { "A JPEG beside the photo needs its own session and a preview" }
             f.done()
         }
 

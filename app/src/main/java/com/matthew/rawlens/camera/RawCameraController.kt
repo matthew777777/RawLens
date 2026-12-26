@@ -1105,6 +1105,7 @@ class RawCameraController(
     private var photoPreviewReader: ImageReader? = null
     /** Outputs around the RAW of a [SamsungShot]. */
     private var samsungStreams: SamsungShot.Streams? = null
+    private var jpegBeside: JpegBeside? = null
     /** A full-size still owns the session: no repeating request until it ends. */
     private var photoBusy = false
     /** A [DeviceLensProfiles.Photo.live] still delivered its image. */
@@ -12952,7 +12953,7 @@ class RawCameraController(
         // The session's own RAW reader is the photo output; a root-only photo has its own camera session.
         if (livePhoto() != null || photo.rootMode != null) return
         photoReader = ImageReader.newInstance(photo.width, photo.height, photo.format, photo.buffers,
-            if (photo.vendorUsage) RawSizePreferenceStore.VENDOR_READER_USAGE or
+            if (photo.jpegBeside) 0L else if (photo.vendorUsage) RawSizePreferenceStore.VENDOR_READER_USAGE or
                 (if (photo.cpuUsage) HardwareBuffer.USAGE_CPU_READ_OFTEN else 0L)
             else if (photo.cpuReadable) HardwareBuffer.USAGE_CPU_READ_OFTEN else HardwareBuffer.USAGE_GPU_DATA_BUFFER
         ).also { reader ->
@@ -13027,6 +13028,8 @@ class RawCameraController(
         photoPreviewReader = null
         samsungStreams?.close()
         samsungStreams = null
+        jpegBeside?.close()
+        jpegBeside = null
         companionSpec = null
         photoReader?.let { it.setOnImageAvailableListener(null, null); retiredRawReaders.add(it) }
         photoReader = null
@@ -13474,6 +13477,7 @@ class RawCameraController(
         // rawr includePreview=false on OPPO: the still fills the photo stream only.
         if (!photo.separateSession && photo.vivoStill) addTarget(checkNotNull(rawReader).surface)
         if (photo.preview?.videoEncode == true) photoPreviewReader?.let { addTarget(it.surface) }
+        if (photo.jpegBeside) checkNotNull(jpegBeside).surfaces.forEach(::addTarget)
         setTag(CaptureTag(captureId, frame, frames))
         val minimumFrame = if (photo.separateSession && photo.width.toLong() * photo.height > 100_000_000L) 142_857_143L
             else maxOf(33_333_333L, photo.minFrameNs)
@@ -13524,7 +13528,10 @@ class RawCameraController(
             // rather than forcing a carried-over dioptre value; manual focus holds as before.
             val converged = photoSessionFocusDistance
             val seedAf = seed.get(CaptureRequest.CONTROL_AF_MODE)
-            if (selectedFocusDistanceDiopters == null && converged != null && converged.isFinite()) {
+            if (selectedFocusDistanceDiopters == null && photo.jpegBeside) {
+                JpegBeside.keepFocusing(this)
+                (afRegion ?: heldAfRegion)?.let { set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it)) }
+            } else if (selectedFocusDistanceDiopters == null && converged != null && converged.isFinite()) {
                 set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
                 set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
                 set(CaptureRequest.LENS_FOCUS_DISTANCE, converged)
@@ -13653,8 +13660,13 @@ class RawCameraController(
         })
         val preview = photo.preview?.let { spec ->
             (photoPreviewReader ?: drainedReader(spec).also { photoPreviewReader = it }).surface.also {
-                outputs += boundOutput(it, spec.useCase)
+                // vivo's streamsUsage names the outputs by place, the preview first.
+                outputs.add(if (photo.jpegBeside) 0 else outputs.size, boundOutput(it, spec.useCase))
             }
+        }
+        if (photo.jpegBeside) {
+            val raw = checkNotNull(rawReader)
+            outputs += (jpegBeside ?: JpegBeside(photo, raw.width, raw.height, cameraHandler).also { jpegBeside = it }).surfaces.map { boundOutput(it, 0L) }
         }
         photo.idleStream?.takeIf { preview == null }?.let { spec ->
             outputs += boundOutput((photoPreviewReader ?: drainedReader(spec).also { photoPreviewReader = it }).surface, spec.useCase)
@@ -13708,6 +13720,10 @@ class RawCameraController(
                             }
                             slowPhotoRange(vendorKeys(selectedCameraId), photo)?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
                             applyFullSizeKeys(this, photo.previewProfile(), "photo preview")
+                            if (photo.jpegBeside) {
+                                JpegBeside.lowIsoPreview(this, vendorKeyCharacteristics)
+                                if (manual == null) JpegBeside.keepFocusing(this)
+                            }
                         }
                         val sessionAfMode = request.get(CaptureRequest.CONTROL_AF_MODE)
                         val oneShotStart = sessionAfMode == CaptureRequest.CONTROL_AF_MODE_AUTO ||
@@ -13719,6 +13735,16 @@ class RawCameraController(
                         val callback = object : CameraCaptureSession.CaptureCallback() {
                             override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) {
                                 val lens = result.get(CaptureResult.LENS_STATE)
+                                if (photo.jpegBeside) {
+                                    // No distance is kept: the still leaves autofocus on too.
+                                    restingFrames = if (JpegBeside.ready(result, vendorKeyCharacteristics)) restingFrames + 1 else 0
+                                    if (restingFrames == JpegBeside.READY_FRAMES) {
+                                        Log.i(LOG_TAG, "Photo session in focus fd=${result.get(CaptureResult.LENS_FOCUS_DISTANCE)} after " +
+                                            "${SystemClock.elapsedRealtime() - started} ms")
+                                        ready(configured)
+                                    }
+                                    return
+                                }
                                 if (held != null) {
                                     // The still repeats this request's focus, so it commands no move of its own.
                                     restingFrames = if (lens == CameraMetadata.LENS_STATE_STATIONARY) restingFrames + 1 else 0

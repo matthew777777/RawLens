@@ -8,7 +8,7 @@ plugins {
 val sharedSources = listOf(
     "RootSensorScan", "ReportedSettings", "SensorModeProbe", "SamsungOutput", "CameraDumpParser", "MtkImgsensorElf", "QcomSensorModule",
     "VendorKeys", "VendorKeyJson", "VendorKeyAndroid", "VendorKeyApply", "VendorKeyStore", "VendorSessionConfiguration",
-    "VirtualLens", "LensRecipe", "VivoCameraGate", "SamsungRawCompatibility", "SamsungShot", "RawSizePreferenceStore", "RawFormatPreferenceStore", "PackedRawFormat", "EncodedVideoSettingsMigration",
+    "VirtualLens", "LensRecipe", "VivoCameraGate", "SamsungRawCompatibility", "SamsungShot", "JpegBeside", "RawSizePreferenceStore", "RawFormatPreferenceStore", "PackedRawFormat", "EncodedVideoSettingsMigration",
     "SettingsBackup", "CrawFormat", "LensProfilesBackup", "LensListStore", "DngMetadataOverrides", "ProgramAeProfile",
     "Log", "LogcatFileWriter", "PackageSpoof", "CallerNames", "ForcedMode",
     "DeviceLensProfiles", "ProfileLensDistortion", "RawCrop", "SensorVideoMode", "PackedFrames", "VideoManualPolicy", "VendorSensorModePolicy", "OppoNativeFullRes", "XiaomiUltraRaw50",
