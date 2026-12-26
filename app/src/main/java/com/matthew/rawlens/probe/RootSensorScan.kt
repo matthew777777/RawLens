@@ -515,7 +515,8 @@ internal object RootSensorScan {
                 Route("EnableHDRDCGMode $word + numHDRexposure $n", ints(dcg, word) + count + off))
         }
         if (has(QCOM_DCG_STATS)) add("DCG", Route("request $QCOM_DCG_STATS 1", ints(QCOM_DCG_STATS, 1).drop(1)))
-        if (has(MOTO_CROP)) add("ISZ 2x", Route("$MOTO_CROP 1, zoom 2x", ints(MOTO_CROP, 1), zoom = 2f))
+        // Not on the Motorola Signature: once sent, its full-size photos stay a quarter full until the camera service restarts (2026-12-26).
+        if (has(MOTO_CROP) && !"motorola signature".equals(Build.MODEL, ignoreCase = true)) add("ISZ 2x", Route("$MOTO_CROP 1, zoom 2x", ints(MOTO_CROP, 1), zoom = 2f))
         if (has(lofic)) add("LOFIC", Route("session $lofic 1", ints(lofic, 1)))
         val module = if (has("xiaomi.app.module")) ints("xiaomi.app.module", 163) else emptyList()
         for (key in listOf("$QCOM_SESSION.EnableInsensorZoom", QCOM_ISZ_STATE).filter(::has)) {
