@@ -4,9 +4,9 @@
 
 Notable changes to RawLens are documented here. The project follows [Semantic Versioning](https://semver.org/) for public releases.
 
-## [2.4.69] - Unreleased
+## [3.0.0] - 2026-12-26
 
-Draft: [release notes](docs/releases/2.4.69-draft.md).
+[Release notes](docs/releases/3.0.0.md).
 
 - MFSRv2 merge: faster on Mali and Adreno; on older Snapdragon phones (Adreno 600 and 700 series) it no longer hangs, gives a broken picture or uses a wrong 1x kernel. Tested with a test program on those phones, not yet in the app.
 - MFSR v2 asks the graphics chip first whether it can run the merge. If not, the photo is merged with LK-R v2 instead of failing or coming out broken. No phone is known yet that needs this.
@@ -20,6 +20,9 @@ Draft: [release notes](docs/releases/2.4.69-draft.md).
 - Galaxy S22 Ultra, S21, A52s and Note20 Ultra: the first 10-bit HEVC take is no longer lost. The phone's encoder is tested before the take, and recording goes to 8-bit if it cannot do 10-bit.
 - Snapdragon phones with Adreno 6xx graphics (S21, Note20 Ultra, A52s): the DualGreen demosaic runs up to eight times faster with the same picture. The S21 no longer drops frames in 4K, and the Note20 Ultra records at all.
 - Galaxy S25 (Adreno 830): the graphics chip copies the camera's RAW frames for Encoded Video instead of the processor.
+- Recording straight into the encoder is now tried on every phone, not only MediaTek and Snapdragon. Each phone tests its encoder once and copies the frames as before if that fails.
+- Settings, Video, "Encoder and file": Real capture timing (frames keep the time the sensor took them instead of even spacing), Full-range levels, key frame spacing (type any number of seconds up to 60, 0 = every frame), H.264 High or Main profile, and Direct to encoder (on by default). The stabilized copy made after a take keeps the timing, levels and key frames.
+- The stabilized copy made after a take uses the right gyro data for every frame again when frames were dropped while recording; before, the frames after a drop were matched to later ones.
 - Pixel phones up to the 7 series: colours are no longer faded. These phones report plain sRGB as their colour matrix; RawLens now takes the real one from each frame, for the viewfinder, photos and DNGs, and repairs such DNGs when you open them. Checked on a Pixel 5 and a Pixel 6. RAW Video, saved bursts and Offline merge do the same, older recordings included; not tried on a phone yet.
 - Pixel 5: the camera works again.
 - Galaxy M35: a lens profile with 50 MP RAW photos on the main camera (H1x), always with the phone's own exposure and without merging. If such a photo ever restarts the phone, RawLens does not try it again. Works in RawLens Probe, not tried in the app yet.

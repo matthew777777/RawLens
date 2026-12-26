@@ -2960,6 +2960,7 @@ class MainActivity : Activity() {
             recordingCrop = encodedVideoCrop()
             videoDemosaic = videoDemosaic()
             dualGreenGuard = videoDualGreenGuardPref()
+            encoding = VideoEncodingOptions.load(lensPreferences())
             videoCodec = takeCodec
             force8Bit = takeBitDepth == 8
             apvQuality = apvQualityPref()

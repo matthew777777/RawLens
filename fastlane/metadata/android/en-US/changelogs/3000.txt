@@ -1,0 +1,8 @@
+RawLens 3.0.0
+- LK-R v2, MFSR v2 and HDR+ merging rewritten: more detail, fewer ghosts
+- New panorama mode, crop, Look panel and local tone mapping
+- Learned demosaic and highlight recovery
+- Save a merged photo with all its RAW frames in one CRAW file
+- CineForm video, faster APV and CRAW, less copying for HEVC and H.264
+- New camera and video screens
+- Many new lens profiles; fixes for Pixel, Galaxy and more

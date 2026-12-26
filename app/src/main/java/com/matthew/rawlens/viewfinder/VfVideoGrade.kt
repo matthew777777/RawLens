@@ -514,6 +514,9 @@ internal object VfVideoGrade {
     /** Fused record pass writes 4:2:2 chroma (P210 staging, APV takes); false = P010 4:2:0. */
     external fun setChroma422Native(on: Boolean)
 
+    /** Following develop and monitor submits use full-range YUV codes (0..1023) instead of video range (64..940). */
+    external fun setFullRangeNative(on: Boolean)
+
     external fun fusedYuvSubmitNative(
         cfaBuffer: HardwareBuffer,
         p010Buffer: HardwareBuffer,

@@ -66,10 +66,10 @@ struct FusedParams {
     vec4 gCcmR;
     vec4 gCcmG;
     vec4 gCcmB;
-    vec4 gMisc;       // exposureEV, yStrideW, uvStrideW, uvBaseOffB
+    vec4 gMisc;       // black level, yStrideW, uvStrideW, uvBaseOffB
     ivec4 sDims;      // shade rows, cols, enable, outMode
     vec4 sActive;     // shade active l, t, 1/w, 1/h (sensor pixels)
-    vec4 gTone;       // shadows, highlights, contrast of applyTone
+    vec4 gTone;       // shadows, highlights, contrast of applyTone, chroma span
 };
 layout(binding = 2) readonly buffer Fused { FusedParams u; };
 // Reserved for upcoming LUT support: still bound every submit (the
@@ -642,17 +642,26 @@ vec3 rgbToYuv(vec3 rgb, int mode) {
     return vec3(y, cb, cc);
 }
 
+// Levels of the YUV codes. The host sends the black level and the chroma span: 64 and 896 for
+// video range (64..940, 64..960), 0 and nearly everything for full range. Chroma stays centred on 512.
 #ifdef OUT8
-uint pack10(float v, float low, float high) {
-    return uint(round((clamp(v, 0.0, 1.0) * (high - low) + low) * 0.25));
+#define Y_LV vec2(u.gMisc.x, 1020.0 - 2.25 * u.gMisc.x)
+#else
+#define Y_LV vec2(u.gMisc.x, 1023.0 - 2.296875 * u.gMisc.x)
+#endif
+#define C_LV vec2(512.0 - 0.5 * u.gTone.w, u.gTone.w)
+
+#ifdef OUT8
+uint pack10(float v, vec2 lv) {
+    return uint(round((clamp(v, 0.0, 1.0) * lv.y + lv.x) * 0.25));
 }
 void storeY2(uint idx, uint a, uint b, bool hasB) {
     buf_out.words[idx >> 1u] = uint16_t(a | (b << 8u));   // host: even strides, base and width
 }
 #define UV_BASE uint(u.gMisc.w)
 #else
-uint pack10(float v, float low, float high) {
-    uint code = uint(round(clamp(v, 0.0, 1.0) * (high - low) + low));
+uint pack10(float v, vec2 lv) {
+    uint code = uint(round(clamp(v, 0.0, 1.0) * lv.y + lv.x));
     return (code << 6) & 0xFFC0u;
 }
 #define UV_BASE uint(u.gMisc.w) / 2u
@@ -691,13 +700,13 @@ void storeUV(ivec2 ij, vec3 sumTop, vec3 sumBot) {
         + uint(ij.y / 2) * uint(u.gMisc.z) + uint(ij.x);
     if ((u.sDims.w & 16) != 0) {
         vec3 top = sumTop * 0.5, bot = sumBot * 0.5;
-        storeY2(pairIdx, pack10(top.g, 64.0, 960.0), pack10(top.b, 64.0, 960.0), true);
+        storeY2(pairIdx, pack10(top.g, C_LV), pack10(top.b, C_LV), true);
         if (ij.y + 1 < u.oDims.y)
-            storeY2(pairIdx + uint(u.gMisc.z) / 2u, pack10(bot.g, 64.0, 960.0), pack10(bot.b, 64.0, 960.0), true);
+            storeY2(pairIdx + uint(u.gMisc.z) / 2u, pack10(bot.g, C_LV), pack10(bot.b, C_LV), true);
         return;
     }
     vec3 meanUV = (sumTop + sumBot) * 0.25;
-    storeY2(pairIdx, pack10(meanUV.g, 64.0, 960.0), pack10(meanUV.b, 64.0, 960.0), true);
+    storeY2(pairIdx, pack10(meanUV.g, C_LV), pack10(meanUV.b, C_LV), true);
 }
 // ---- DualGreen 1:1 takes ----
 // One 2x2 cell from the site plane of the 3x3 cells around it plus its own CFA
@@ -788,12 +797,12 @@ void dgCell(ivec2 ij) {
     uint yIdx = uint(ij.y * yStride + ij.x);
     vec3 a0 = rgbToYuv(gradeRgb(dgLinear(0, 0, c.x)), outMode);
     vec3 b0 = hasB ? rgbToYuv(gradeRgb(dgLinear(1, 0, c.y)), outMode) : a0;
-    storeY2(yIdx, pack10(a0.x, 64.0, 940.0), pack10(b0.x, 64.0, 940.0), hasB);
+    storeY2(yIdx, pack10(a0.x, Y_LV), pack10(b0.x, Y_LV), hasB);
     vec3 a1 = a0, b1 = b0;
     if (hasR) {
         a1 = rgbToYuv(gradeRgb(dgLinear(0, 1, c.z)), outMode);
         b1 = hasB ? rgbToYuv(gradeRgb(dgLinear(1, 1, c.w)), outMode) : a1;
-        storeY2(yIdx + uint(yStride), pack10(a1.x, 64.0, 940.0), pack10(b1.x, 64.0, 940.0), hasB);
+        storeY2(yIdx + uint(yStride), pack10(a1.x, Y_LV), pack10(b1.x, Y_LV), hasB);
     }
     storeUV(ij, a0 + b0, a1 + b1);
 }
@@ -834,11 +843,11 @@ void main() {
         && loadCellWindow(ij)) {
         vec3 a0 = rgbToYuv(gradeRgb(linearW(0, 0)), outMode);
         vec3 b0 = rgbToYuv(gradeRgb(linearW(1, 0)), outMode);
-        storeY2(yIdx, pack10(a0.x, 64.0, 940.0), pack10(b0.x, 64.0, 940.0), true);
+        storeY2(yIdx, pack10(a0.x, Y_LV), pack10(b0.x, Y_LV), true);
         sumTop = a0 + b0;
         vec3 a1 = rgbToYuv(gradeRgb(linearW(0, 1)), outMode);
         vec3 b1 = rgbToYuv(gradeRgb(linearW(1, 1)), outMode);
-        storeY2(yIdx + uint(yStride), pack10(a1.x, 64.0, 940.0), pack10(b1.x, 64.0, 940.0), true);
+        storeY2(yIdx + uint(yStride), pack10(a1.x, Y_LV), pack10(b1.x, Y_LV), true);
         // Finish here: nothing of this path stays live into the fallback's
         // join (the shared tail made Mali spill 4 bytes in path 1).
         storeUV(ij, sumTop, a1 + b1);
@@ -852,7 +861,7 @@ void main() {
         vec3 yuvB = rgbToYuv(gradeRgb(linearLog(pb)), outMode);
         if (ij.y + r < u.oDims.y) {
             uint idx = yIdx + uint(r) * uint(yStride);
-            storeY2(idx, pack10(yuvA.x, 64.0, 940.0), pack10(yuvB.x, 64.0, 940.0), ij.x + 1 < u.oDims.x);
+            storeY2(idx, pack10(yuvA.x, Y_LV), pack10(yuvB.x, Y_LV), ij.x + 1 < u.oDims.x);
         }
         vec3 sum = yuvA + yuvB;
         if (r == 0) sumTop = sum; else sumBot = sum;

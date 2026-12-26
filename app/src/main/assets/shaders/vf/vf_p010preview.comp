@@ -9,8 +9,8 @@
 //
 // The kernel box-downsamples luma 1:1 with the chroma grid (box x box Y taps
 // + (box/2) x (box/2) UV pairs, box = 4 at 4K -> 540p), then applies the
-// exact inverse of vf_gradeyuv's rgbToYuv + pack10 (BT.709 limited range).
-// Layout mirrors PreviewParams in vf_vulkan_vf.cpp (push block, 32 bytes).
+// exact inverse of vf_gradeyuv's rgbToYuv + pack10 (BT.709).
+// Layout mirrors PreviewParams in vf_vulkan_vf.cpp (push block, 48 bytes).
 //
 // Regenerate the SPIR-V with:
 //   glslangValidator -V --target-env vulkan1.1 vf_p010preview.comp -o vf_p010preview.spv
@@ -27,6 +27,7 @@ layout(push_constant) uniform Params {
     ivec2 u_dims;      // preview W/H
     ivec2 u_srcDims;   // encode W/H (P010 domain)
     ivec4 u_strides;   // yStrideW, uvStrideW (u16 units), uvBaseOffB, box
+    vec4 u_levels;     // luma black and span, chroma low and span (10-bit codes)
 } p;
 
 #ifdef OUT8
@@ -110,12 +111,12 @@ void main() {
     float y = ySum / float(box * box);
     float u = uSum / float(hbox * hbox);
     float v = vSum / float(hbox * hbox);
-    // Limited-range -> unorm, then the inverse of vf_gradeyuv's rgbToYuv
+    // Codes -> unorm, then the inverse of vf_gradeyuv's rgbToYuv
     // (BT.709, Kr = 0.2126, Kb = 0.0722). The P010 already holds
     // profile-encoded components, so this lands directly in display RGB.
-    float yn = (y - 64.0) / (940.0 - 64.0);
-    float cb = (u - 64.0) / (960.0 - 64.0) - 0.5;
-    float cr = (v - 64.0) / (960.0 - 64.0) - 0.5;
+    float yn = (y - p.u_levels.x) / p.u_levels.y;
+    float cb = (u - p.u_levels.z) / p.u_levels.w - 0.5;
+    float cr = (v - p.u_levels.z) / p.u_levels.w - 0.5;
     float r = yn + 2.0 * (1.0 - 0.2126) * cr;
     float b = yn + 2.0 * (1.0 - 0.0722) * cb;
     float g = (yn - 0.2126 * r - 0.0722 * b) / 0.7152;

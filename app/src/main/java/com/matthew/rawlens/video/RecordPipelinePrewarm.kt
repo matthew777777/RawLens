@@ -36,7 +36,7 @@ internal object RecordPipelinePrewarm {
     /** The settings [Take] comes from: changing one prepares the new kind at once, not at the tap on record. */
     val SETTINGS = setOf(MainActivity.KEY_VIDEO_CODEC, MainActivity.KEY_VIDEO_BIT_DEPTH, MainActivity.KEY_ENCODED_VIDEO_RES,
         MainActivity.KEY_ENCODED_VIDEO_PROFILE, MainActivity.KEY_VIDEO_DEMOSAIC, MainActivity.KEY_VIDEO_DG_GUARD,
-        MainActivity.KEY_VIDEO_STAB_OUTPUT)
+        MainActivity.KEY_VIDEO_STAB_OUTPUT, VideoEncodingOptions.KEY_DIRECT)
 
     /** Starts the work if it has not run for [take] yet. True while it is still running. */
     fun start(context: Context, take: Take): Boolean {
@@ -106,6 +106,6 @@ internal fun MainActivity.recordPipelineTake(): RecordPipelinePrewarm.Take {
         cfaRed = red, width = res.width, height = res.height, profileId = profile.wireId,
         guard = videoDualGreenGuardPref(), chroma422 = codec == VideoCodec.APV || codec == VideoCodec.CINEFORM,
         eightBit = ZeroCopyPlan.expects8Bit(this, codec, videoBitDepthPref() == 8, profile, res.width, res.height,
-            encodedVideoFpsPref()),
+            encodedVideoFpsPref(), direct = VideoEncodingOptions.load(lensPreferences()).direct),
         stabilized = stabOutputMode() == StabOutputMode.LIVE)
 }

@@ -355,6 +355,69 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
         gradeSlider("vibrance", KEY_ENCODED_VIDEO_VIBRANCE, encodedVideoVibrancePref(), -1f, 1f) { l, v -> l.copy(vibrance = v) }
         gradeSlider("brilliance", KEY_ENCODED_VIDEO_BRILLIANCE, encodedVideoBrilliancePref(), -1f, 1f) { l, v -> l.copy(brilliance = v) }
         content.addView(sectionDesc("Saturation scales all color about luma (1.00 = neutral). Vibrance boosts muted colors more than already-saturated ones (0.00 = neutral). Brilliance lifts shadows, holds highlights and adds midtone contrast for a less flat look (0.00 = neutral). Different phones calibrate color differently; tune per device. Applies live, including mid-take."))
+        content.addView(sectionTitle("Encoder and file"))
+        fun encoding() = VideoEncodingOptions.load(lensPreferences())
+        content.addView(p.kit.settingsCheck("Real capture timing", encoding().realTiming).apply {
+            setOnCheckedChangeListener { _, checked ->
+                lensPreferences().edit().putBoolean(VideoEncodingOptions.KEY_REAL_TIMING, checked).apply()
+                setStatus("REAL CAPTURE TIMING • ${if (checked) "ON" else "OFF"} — NEXT TAKE")
+            }
+        })
+        content.addView(sectionDesc("Real capture timing, all codecs. On: every frame is stored with the moment the sensor took it, so movement keeps its true timing even when the camera slows down in the dark or skips a frame. Off: frames are evenly spaced, which editing programs handle best."))
+        content.addView(p.kit.settingsCheck("Full-range levels", encoding().fullRange).apply {
+            setOnCheckedChangeListener { _, checked ->
+                lensPreferences().edit().putBoolean(VideoEncodingOptions.KEY_FULL_RANGE, checked).apply()
+                setStatus("FULL-RANGE LEVELS • ${if (checked) "ON" else "OFF"} — NEXT TAKE")
+            }
+        })
+        content.addView(sectionDesc("Full-range levels, HEVC and H.264. Uses all brightness steps the file has room for, about 17 % more than normal video levels: a little more room for grading. Players and editors that ignore the file's note about it show too much contrast, with crushed shadows and highlights. Leave it off for sharing."))
+        content.addView(Button(this).apply {
+            fun refresh() { text = "Key frame every: ${VideoEncodingOptions.keyFrameLabel(encoding().keyFrameS)}" }
+            refresh()
+            setOnClickListener {
+                val input = android.widget.EditText(this@showVideoSettings).apply {
+                    inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+                    // Some keyboards write the decimal point as a comma.
+                    keyListener = android.text.method.DigitsKeyListener.getInstance("0123456789.,")
+                    isSingleLine = true
+                    hint = "Seconds, 0-60"
+                    setText(VideoEncodingOptions.keyFrameNumber(encoding().keyFrameS))
+                    setSelectAllOnFocus(true)
+                }
+                RawLensDialogBuilder(this@showVideoSettings).setTitle("Key frame every (seconds)")
+                    .setMessage("Any number from 0 to 60, for example 0.5. 0 makes every frame a key frame.")
+                    .setView(input)
+                    .setPositiveButton("Apply") { _, _ ->
+                        VideoEncodingOptions.parseKeyFrame(input.text.toString())?.let { next ->
+                            lensPreferences().edit().putFloat(VideoEncodingOptions.KEY_KEY_FRAME_S, next).apply()
+                            refresh()
+                            setStatus("KEY FRAME EVERY • ${VideoEncodingOptions.keyFrameLabel(next)} — NEXT TAKE")
+                        }
+                    }
+                    .setNegativeButton("Cancel", null).show()
+            }
+        })
+        content.addView(sectionDesc("Key frames, HEVC and H.264. A key frame is a complete picture; the frames between them store only what changed. Shorter gaps make scrubbing and cutting smoother, longer gaps leave more of the bitrate for detail. With every frame a key frame, raise the video bitrate."))
+        content.addView(Button(this).apply {
+            fun refresh() { text = "H.264 profile: ${encoding().avcProfile.label}" }
+            refresh()
+            setOnClickListener {
+                p.kit.chooseEnum("H.264 profile", encoding().avcProfile, { it.label }) { next ->
+                    lensPreferences().edit().putString(VideoEncodingOptions.KEY_AVC_PROFILE, next.name).apply()
+                    refresh()
+                    setStatus("H.264 PROFILE • ${next.label} — NEXT TAKE")
+                }
+            }
+        })
+        content.addView(sectionDesc("H.264 profile. High looks better at the same file size and plays on nearly everything. Main is for old players and TVs. HEVC has no such choice: its profile follows the bit depth."))
+        content.addView(p.kit.settingsCheck("Direct to encoder", encoding().direct).apply {
+            setOnCheckedChangeListener { _, checked ->
+                if (checked) EncoderMemory.forgetDirectFailures(this@showVideoSettings)
+                lensPreferences().edit().putBoolean(VideoEncodingOptions.KEY_DIRECT, checked).apply()
+                setStatus("DIRECT TO ENCODER • ${if (checked) "ON" else "OFF"} — NEXT TAKE")
+            }
+        })
+        content.addView(sectionDesc("Direct to encoder, HEVC and H.264. The graphics chip writes each frame straight into the encoder's memory, so nothing is copied on the way: fewer dropped frames and less battery. RawLens tests this once on your phone and copies the frames if the test fails, or if it stops working during a recording. Turn it off if recordings look broken."))
         content.addView(sectionTitle("Monitoring & LUTs"))
         content.addView(sectionDesc("ACES fitted is a baked filmic approximation in Rec.709 gamma 2.4, not ACES scene data. S-Log3 uses S-Gamut3.Cine primaries; interpret data levels as Video/limited."))
         content.addView(Button(this).apply {
@@ -586,6 +649,7 @@ internal fun MainActivity.showVideoSettings(p: SettingsPage) {
             "Encoded Video crop:", "Output profile:", "HEVC bit depth:", "Video bitrate:", "APV quality:",
             "Demosaic:", "DualGreen false-colour guard")
         p.kit.dropEmptySections()
+        p.kit.collapseSection("Encoder and file", "Encoder and file", "Frame timing, levels, key frames, H.264 profile")
         p.kit.collapseSection("Monitoring & LUTs", "Monitoring & LUTs", "S-Log3 assist and LUT settings")
         p.kit.collapseSection("RAW Video", "RAW video", "CRAW compression, crop and capture options")
         p.kit.collapseSection("Locks on record", "Locks on record", "Exposure, white balance and focus")

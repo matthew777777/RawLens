@@ -296,6 +296,12 @@ class EncodedVideoRecorder internal constructor(
      */
     @Volatile var customBitrate: Boolean = false
 
+    /** Timing, hand-over, key frames, H.264 profile and levels (Video tab). Decided at take start. */
+    @Volatile internal var encoding: VideoEncodingOptions = VideoEncodingOptions()
+
+    /** This take's codes are full range: asked for, and the pictures reach the encoder as YUV. */
+    private var fullRangeTake = false
+
     /** User picked 8-bit HEVC: skip the 10-bit rungs, go straight to the SDR/EGL encoder. */
     @Volatile var force8Bit: Boolean = false
 
@@ -886,7 +892,7 @@ class EncodedVideoRecorder internal constructor(
         VfVulkan.setRecordSessionNative(true, bakeLut = sessionRecordLut != null, forGpuEncoder = videoCodec.isOwnGpu)
         gpuSessionPinned = true
         gpuOut8 = !(stabEnabled && stabLiveRequested) && ZeroCopyPlan.expects8Bit(appContext, videoCodec, force8Bit,
-            sessionProfile, width, height, fps, zeroCopyAsked())
+            sessionProfile, width, height, fps, zeroCopyAsked(), encoding.direct)
         try {
             initGpuStages(geometry.crop, geometry.preferMhc)
         } catch (e: IllegalStateException) {
@@ -964,7 +970,8 @@ class EncodedVideoRecorder internal constructor(
         sensorW = raw.width, sensorH = sensorMode?.rows ?: raw.height,
         cropLeft = crop.left, cropTop = crop.top,
         cropW = crop.width, cropH = crop.height,
-        mapperVersion = GyroCameraFrameMapper.MAPPER_VERSION
+        mapperVersion = GyroCameraFrameMapper.MAPPER_VERSION,
+        realTiming = encoding.realTiming, fullRange = fullRangeTake, keyFrameS = encoding.keyFrameS
     )
 
     /** Stage outputs [startTake] threads into the later stages. */
@@ -1276,6 +1283,9 @@ class EncodedVideoRecorder internal constructor(
         // P010 4:2:0. Always set: the native switch outlives the take.
         chroma422 = wantsChroma422()
         VfVideoGrade.setChroma422Native(chroma422)
+        // Video range until an encoder is found: the encoder tests compare against it.
+        fullRangeTake = false
+        VfVideoGrade.setFullRangeNative(false)
         if (videoCodec == VideoCodec.APV) {
             startApvEncoder()
             return
@@ -1322,7 +1332,8 @@ class EncodedVideoRecorder internal constructor(
             val cw = candidate.width
             val ch = candidate.height
             val colors = outputProfile.targetColors()
-                .copy(width = cw, height = ch, fps = fps, bitrate = bitrate)
+                .copy(width = cw, height = ch, fps = fps, bitrate = bitrate,
+                    colorRange = encoding.colorRange, iFrameIntervalS = encoding.keyFrameS)
             // Advertised picks first; the force pick (any HW encoder covering
             // the rung, regardless of advertised profile) follows because
             // drivers under-report: MTK advertises [Main] yet configures
@@ -1468,8 +1479,9 @@ class EncodedVideoRecorder internal constructor(
                     .copy(
                         mime = if (avc) MediaFormat.MIMETYPE_VIDEO_AVC else EncodedVideoProbe.MIME,
                         width = cw, height = ch, fps = fps, bitrate = bitrate,
-                        profile = if (avc) MediaCodecInfo.CodecProfileLevel.AVCProfileHigh
-                            else MediaCodecInfo.CodecProfileLevel.HEVCProfileMain
+                        profile = if (avc) encoding.avcProfile.codecProfile
+                            else MediaCodecInfo.CodecProfileLevel.HEVCProfileMain,
+                        colorRange = encoding.colorRange, iFrameIntervalS = encoding.keyFrameS
                     )
                 // The GPU writes the encoder's own 8-bit pictures. Any refusal goes on below, over EGL.
                 val direct = if (wantsZeroCopy(name, eightBit = true)) startZeroCopyEncoder(name, colors, eightBit = true) else null
@@ -1490,7 +1502,9 @@ class EncodedVideoRecorder internal constructor(
                 var surface: Surface? = null
                 var pusher: EglPusher? = null
                 try {
-                    EncodedVideoProbe.configureRecording(configured, colors, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                    // RGB pictures: the encoder makes the YUV itself, and only video range is certain there.
+                    EncodedVideoProbe.configureRecording(configured, colors.copy(colorRange = MediaFormat.COLOR_RANGE_LIMITED),
+                        MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                     surface = configured.createInputSurface()
                     pusher = EglPusher(surface)
                     if (!pusher.makeCurrent()) error("egl makeCurrent failed")
@@ -1554,14 +1568,19 @@ class EncodedVideoRecorder internal constructor(
             "nativeLayoutAllowed=${EncodedVideoProbe.gpuWriterStorageLayoutSupported(codecName)}")
         codec = encoder
         activeCodecName = codecName
+        fullRangeTake = encoding.fullRange && !eightBitMode && photoRcdRenderer == null && !validatePublicPhotoRcd
+        VfVideoGrade.setFullRangeNative(fullRangeTake)
+        if (encoding.fullRange && !fullRangeTake) Log.w(TAG, "full range is not possible on this path; recording video range")
         val target = outputProfile.targetColors()
-            .copy(width = width, height = height, fps = fps, bitrate = bitrate)
+            .copy(width = width, height = height, fps = fps, bitrate = bitrate,
+                colorRange = if (fullRangeTake) MediaFormat.COLOR_RANGE_FULL else MediaFormat.COLOR_RANGE_LIMITED)
         val inputLabel = when {
             eightBitMode -> EncodedVideoProbe.EncoderInputMode.SDR_EGL
             else -> inputMode
         }
         Log.i(TAG, "output profile=${outputProfile.name} inputProfile=${sessionProfile.name} lutBaked=${sessionRecordLut != null} codec=$codecName input=$inputLabel " +
-            "cs=${target.colorStandard} xfer=${target.colorTransfer} range=${target.colorRange}")
+            "cs=${target.colorStandard} xfer=${target.colorTransfer} range=${target.colorRange} keyFrameS=${encoding.keyFrameS} realTiming=${encoding.realTiming} " +
+            "direct=${encoding.direct}" + if (avc) " h264=${encoding.avcProfile}" else "")
         if (!encoderStarted) encoder.start()
         if (validatePublicPhotoRcd && validatePhotoRcdGpuWriter && writerMode &&
             EncodedVideoProbe.gpuWriterStorageLayoutSupported(codecName)) {
@@ -1588,13 +1607,13 @@ class EncodedVideoRecorder internal constructor(
     private fun worksIn10Bit(name: String, colors: EncodedVideoProbe.Target, mode: EncodedVideoProbe.EncoderInputMode) =
         EncoderMemory.proven(appContext, "copy_${name}_${mode.name}") { EncoderTrial.copied10Bit(name, colors, mode) }
 
-    /** debug.rawlens.rec_zerocopy: 1 = also try where it is not the default, 0 = always copy. */
+    /** debug.rawlens.rec_zerocopy: 1 = use it without the one-time test, 0 = always copy. */
     private fun zeroCopyAsked(): Boolean? =
         zeroCopyOverride ?: when (debugProp("debug.rawlens.rec_zerocopy")) { "1" -> true; "0" -> false; else -> null }
 
     private fun wantsZeroCopy(name: String, eightBit: Boolean = false): Boolean {
         if (validatePublicPhotoRcd || photoRcdRenderer != null || !EncodedVideoProbe.writerPathAvailable()) return false
-        return EncodedVideoProbe.zeroCopyWanted(name, zeroCopyAsked(), EncoderMemory.failed(appContext, ZeroCopyPlan.key(name, eightBit)))
+        return EncodedVideoProbe.zeroCopyWanted(zeroCopyAsked(), encoding.direct, EncoderMemory.failed(appContext, ZeroCopyPlan.key(name, eightBit)))
     }
 
     /**
@@ -1634,12 +1653,15 @@ class EncodedVideoRecorder internal constructor(
         }
     }
 
+    private fun fullRangeSpace(): Int? =
+        if (fullRangeTake && Build.VERSION.SDK_INT >= 33) VideoEncodingOptions.fullRangeSpace(outputProfile) else null
+
     /** Next encoder picture for the GPU; null = this frame goes through the copy. Camera thread. */
     private fun nextEncoderTarget(): EncoderTarget? {
         if (!gpuWriterMode) return null
         return try {
             check(zeroCopyFailAfter < 0 || zeroCopyFrames.get() < zeroCopyFailAfter) { "test" }
-            EncoderTarget.next(imageWriter ?: return null)
+            EncoderTarget.next(imageWriter ?: return null, fullRangeSpace())
         } catch (e: Exception) {
             stopZeroCopy("no encoder picture: ${e.message}")
             null
@@ -2959,8 +2981,8 @@ class EncodedVideoRecorder internal constructor(
             timeOriginNs = ts
             Log.i(TAG, "file starts after ${warmStart.skipped} warm-up frames")
         }
-        // Constant frame rate for the real-time paths: PTS comes from the submit-order frame index
-        // on the ideal 1/fps grid — never from the sensor timestamp. Sensor
+        // Constant frame rate, unless the take asks for the real capture times: PTS comes from the submit-order frame index
+        // on the ideal 1/fps grid, not from the sensor timestamp. Sensor
         // jitter and AE exposure wander would otherwise bake uneven PTS
         // into the file (variable frame rate); the grid keeps every sample
         // duration identical. Audio stays sensor-relative against the same
@@ -2969,7 +2991,8 @@ class EncodedVideoRecorder internal constructor(
         // remain timestamp gaps, never compressed onto an ideal CFR timeline.
         // A dropped frame skips its grid slots, so the picture never runs ahead of the sound.
         val frameSlot = if (warming) 0L else nextGridIndex(gridIndex, ts - timeOriginNs, fps)
-        val cfrUs = if (validatePublicPhotoRcd) (ts - timeOriginNs) / 1000L else constantPtsUs(frameSlot, fps)
+        val cfrUs = if (warming) 0L
+            else VideoEncodingOptions.framePtsUs(validatePublicPhotoRcd || encoding.realTiming, ts - timeOriginNs, frameSlot, fps)
         val (levels, white) = blackWhite(c, result)
         // Same result feeds WB/CCM and shading, so the three never disagree.
         val (shadeD, shadeG) = snapshotShading(result)
@@ -4247,7 +4270,7 @@ class EncodedVideoRecorder internal constructor(
             return null
         }
         val wImage = try {
-            writer.dequeueInputImage().also { if (Build.VERSION.SDK_INT >= 33) EncoderTarget.tagged(it) }
+            writer.dequeueInputImage().also { if (Build.VERSION.SDK_INT >= 33) EncoderTarget.tagged(it, fullRangeSpace()) }
         } catch (_: Exception) {
             Log.w(TAG, "writer pool dry (seq=${job.seq}); starving frame")
             inputStarved.incrementAndGet()

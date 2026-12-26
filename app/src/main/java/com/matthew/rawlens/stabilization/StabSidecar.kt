@@ -6,7 +6,7 @@ import java.util.Locale
 /**
  * Post-record stabilization take sidecar: the full-take gyro log plus the
  * `frameIndex -> SENSOR_TIMESTAMP` table the warp pass needs to align
- * encoded frames (constant CFR grid PTS) with the gyro timeline (boot-time
+ * encoded frames (even or real capture PTS) with the gyro timeline (boot-time
  * ns). Written by [EncodedVideoRecorder.stop] next to the staged MP4, consumed
  * once by the warp pass, then deleted.
  *
@@ -49,6 +49,10 @@ internal object StabSidecar {
         val cropW: Int,
         val cropH: Int,
         val mapperVersion: Int,
+        /** How the take was encoded; its stabilized copy keeps it. Older sidecars have none of these. */
+        val realTiming: Boolean = false,
+        val fullRange: Boolean = false,
+        val keyFrameS: Float = 1f,
     )
 
     data class Take(
@@ -59,7 +63,12 @@ internal object StabSidecar {
         val gyro: List<GyroSample>,
         /** v2 stabilization metadata; null for v1 takes (planner degrades). */
         val extras: Extras? = null,
-    )
+    ) {
+        /** File time of each frame, to find the frame a decoded picture belongs to. */
+        val framePtsUs: LongArray by lazy {
+            VideoEncodingOptions.framePtsUs(header.realTiming, frameTimestampsNs, header.timeOriginNs, header.fps)
+        }
+    }
 
     /** One OIS lens-shift sample (Camera2 OisSample, sensor pixels). */
     data class OisSample(val timestampNs: Long, val xShift: Float, val yShift: Float)
@@ -125,6 +134,9 @@ internal object StabSidecar {
         sb.append("\"cropW\":").append(h.cropW).append(',')
         sb.append("\"cropH\":").append(h.cropH).append(',')
         sb.append("\"mapperVersion\":").append(h.mapperVersion).append(',')
+        if (h.realTiming) sb.append("\"realTiming\":true,")
+        if (h.fullRange) sb.append("\"fullRange\":true,")
+        if (h.keyFrameS != 1f) sb.append("\"keyFrameS\":").append(num(h.keyFrameS)).append(',')
         sb.append("\"frames\":[")
         take.frameTimestampsNs.forEachIndexed { i, ts ->
             if (i > 0) sb.append(',')
@@ -259,7 +271,9 @@ internal object StabSidecar {
         val header = Header(
             fps, encodeW, encodeH, origin, orientation, front,
             focal, sensorWMm, sensorHMm, sensorW, sensorH,
-            cropLeft, cropTop, cropW, cropH, mapper
+            cropLeft, cropTop, cropW, cropH, mapper,
+            root["realTiming"] == true, root["fullRange"] == true,
+            num("keyFrameS")?.toFloat()?.takeIf { it.isFinite() && it >= 0f } ?: 1f
         )
         val extras = if (version >= 2) parseExtras(root, frameTs.size) ?: return null else null
         return Take(header, frameTs, gyro, extras)

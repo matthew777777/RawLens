@@ -25,9 +25,9 @@ import java.nio.ByteBuffer
  * and the caller keeps the OG file (fail-closed). A partial [output] is
  * always deleted on failure.
  *
- * Frame mapping is by PTS, not ordinal: decoded PTS on the take's CFR
- * grid gives the sidecar frame index ([frameIndexForPts]), so any
- * decoder reorder is transparent. Video encodes first, audio copies
+ * Frame mapping is by PTS, not ordinal: the sidecar frame whose file time
+ * is closest ([VideoEncodingOptions.nearest]), so decoder reorder and frames
+ * dropped while recording are transparent. Video encodes first, audio copies
  * after (each track monotonic; the file stays valid, interleaving
  * merely unoptimized).
  */
@@ -146,7 +146,8 @@ class EncodedVideoStabilizer(private val appContext: Context) {
                 EncodedVideoProbe.BITRATE, EncodedVideoProbe.maxBitrateMbps
             )
             val target = profile.targetColors()
-                .copy(width = w, height = h, fps = fps, bitrate = bitrate)
+                .copy(width = w, height = h, fps = fps, bitrate = bitrate, iFrameIntervalS = take.header.keyFrameS,
+                    colorRange = if (take.header.fullRange) MediaFormat.COLOR_RANGE_FULL else MediaFormat.COLOR_RANGE_LIMITED)
             // Same picks as the recorder: advertised Main10 first, then the
             // force pick (MTK advertises [Main] yet configures Main10, which
             // is how the take itself was encoded). A force pick must pass a
@@ -211,7 +212,9 @@ class EncodedVideoStabilizer(private val appContext: Context) {
                 encoder.configure(
                     EncodedVideoProbe.toMediaFormat(
                         target.copy(
-                            profile = MediaCodecInfo.CodecProfileLevel.HEVCProfileMain
+                            profile = MediaCodecInfo.CodecProfileLevel.HEVCProfileMain,
+                            // RGB pictures below: only video range is certain.
+                            colorRange = MediaFormat.COLOR_RANGE_LIMITED
                         ),
                         MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
                     ),
@@ -264,9 +267,12 @@ class EncodedVideoStabilizer(private val appContext: Context) {
             VideoLocationMetadata.copyFrom(appContext, source, muxer)
 
             val pass = VideoPass(
-                extractor, decoder, encoder, muxer, staging, plan, w, h, fps,
+                extractor, decoder, encoder, muxer, staging, plan, w, h, take.framePtsUs,
                 srcYStrideB, srcUvStrideB, videoTrack, audioFormat, onProgress,
-                writer, sdrEgl, sdrRgb8?.buffer, sdrProgram, sdrTexture, sdrQuad
+                writer, sdrEgl, sdrRgb8?.buffer, sdrProgram, sdrTexture, sdrQuad,
+                take.header.fullRange,
+                if (take.header.fullRange && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+                    VideoEncodingOptions.fullRangeSpace(profile) else null
             )
             val warped = pass.run()
             check(warped.warped > 0 && warped.degraded == 0 && pass.videoSamples == warped.warped) {
@@ -454,7 +460,8 @@ class EncodedVideoStabilizer(private val appContext: Context) {
         val plan: WarpPlan,
         val w: Int,
         val h: Int,
-        val fps: Int,
+        /** File time per planned frame. */
+        val framePtsUs: LongArray,
         val srcYStrideB: Int,
         val srcUvStrideB: Int,
         val videoTrack: Int,
@@ -468,6 +475,9 @@ class EncodedVideoStabilizer(private val appContext: Context) {
         val sdrProgram: Int = 0,
         val sdrTexture: Int = 0,
         val sdrQuad: java.nio.FloatBuffer? = null,
+        val fullRange: Boolean = false,
+        /** Picture tag of a full-range take, else null. */
+        val fullRangeSpace: Int? = null,
     ) {
         var videoSamples = 0
             private set
@@ -611,7 +621,7 @@ class EncodedVideoStabilizer(private val appContext: Context) {
         }
 
         private fun warpFrame(image: android.media.Image, ptsUs: Long) {
-            val idx = frameIndexForPts(ptsUs, fps, plan.frameCount)
+            val idx = VideoEncodingOptions.nearest(framePtsUs, ptsUs).coerceAtMost(plan.frameCount - 1)
             val planes = image.planes
             if (planes.size < 3) {
                 degraded++
@@ -660,7 +670,7 @@ class EncodedVideoStabilizer(private val appContext: Context) {
                 val cfd = VfRgb8Convert.rgb8SubmitNative(
                     staging, dst,
                     intArrayOf(w, h), intArrayOf(w, h),
-                    intArrayOf(srcYStrideB, srcUvStrideB, w, h),
+                    intArrayOf(srcYStrideB, srcUvStrideB, w, h, 0, 10, if (fullRange) 1 else 0),
                     (warped % 3 + 3) % 3
                 )
                 if (cfd < 0) return false
@@ -700,7 +710,7 @@ class EncodedVideoStabilizer(private val appContext: Context) {
             val wr = writer
             if (wr != null) {
                 val img = try {
-                    wr.dequeueInputImage()
+                    wr.dequeueInputImage().also { if (Build.VERSION.SDK_INT >= 33) EncoderTarget.tagged(it, fullRangeSpace) }
                 } catch (_: Exception) {
                     return false
                 }
@@ -958,19 +968,6 @@ class EncodedVideoStabilizer(private val appContext: Context) {
          * pass aborts (each iteration waits ≤3ms, so ~90s of wedge).
          */
         private const val CODEC_STALL_MS = 5_000L
-
-        /**
-         * Sidecar frame index for a decoded [ptsUs] on the take's CFR grid
-         * (frame i sits at i * 1e6 / [fps]), clamped to the table. Pure —
-         * unit-tested.
-         */
-        fun frameIndexForPts(ptsUs: Long, fps: Int, frameCount: Int): Int {
-            require(fps > 0) { "fps must be positive" }
-            require(frameCount > 0) { "frameCount must be positive" }
-            if (ptsUs <= 0) return 0
-            val idx = ((ptsUs * fps + 500_000L) / 1_000_000L).toInt()
-            return idx.coerceIn(0, frameCount - 1)
-        }
 
         /**
          * Decoder output depth from the luma pixel stride (flexible YUV:

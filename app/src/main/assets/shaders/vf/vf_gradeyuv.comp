@@ -55,8 +55,8 @@ layout(push_constant) uniform Params {
     vec4 u_ccmG;
     vec4 u_ccmB;
     vec4 u_misc;        // bypass, yStrideW, uvStrideW, uvBaseOffB
-    vec4 u_misc2;       // fullRgb, outMode, vibrance, unused
-    vec4 u_tone;        // shadows, highlights, contrast of applyTone, unused
+    vec4 u_misc2;       // fullRgb, outMode, vibrance, black level
+    vec4 u_tone;        // shadows, highlights, contrast of applyTone, chroma span
 } p;
 
 // Source texel to linear RGB. Superpixel mode (fullRgb == 0): the
@@ -218,11 +218,20 @@ vec3 rgbToYuv(vec3 rgb, int mode) {
     return vec3(y, cb, cc);
 }
 
-uint pack10(float v, float low, float high) {
+// Levels of the YUV codes. The host sends the black level and the chroma span: 64 and 896 for
+// video range (64..940, 64..960), 0 and nearly everything for full range. Chroma stays centred on 512.
 #ifdef OUT8
-    return uint(round((clamp(v, 0.0, 1.0) * (high - low) + low) * 0.25));
+#define Y_LV vec2(p.u_misc2.w, 1020.0 - 2.25 * p.u_misc2.w)
+#else
+#define Y_LV vec2(p.u_misc2.w, 1023.0 - 2.296875 * p.u_misc2.w)
 #endif
-    uint code = uint(round(clamp(v, 0.0, 1.0) * (high - low) + low));
+#define C_LV vec2(512.0 - 0.5 * p.u_tone.w, p.u_tone.w)
+
+uint pack10(float v, vec2 lv) {
+#ifdef OUT8
+    return uint(round((clamp(v, 0.0, 1.0) * lv.y + lv.x) * 0.25));
+#endif
+    uint code = uint(round(clamp(v, 0.0, 1.0) * lv.y + lv.x));
     return (code << 6) & 0xFFC0u;
 }
 
@@ -236,15 +245,15 @@ void main() {
     vec3 yuv0 = rgbToYuv(pixelLog(ij), outMode);
     vec3 yuv1 = rgbToYuv(pixelLog(min(ij + ivec2(1,0), p.u_dims - 1)), outMode);
     uint yIdx = uint(ij.y) * uint(yStride) + uint(ij.x);
-    buf_out.words[yIdx >> 1u] = PAIR(pack10(yuv0.x,64.0,940.0), pack10(yuv1.x,64.0,940.0));
+    buf_out.words[yIdx >> 1u] = PAIR(pack10(yuv0.x, Y_LV), pack10(yuv1.x, Y_LV));
     vec3 sumTop = yuv0 + yuv1;
     vec3 yuv2 = rgbToYuv(pixelLog(min(ij + ivec2(0,1), p.u_dims - 1)), outMode);
     vec3 yuv3 = rgbToYuv(pixelLog(min(ij + ivec2(1,1), p.u_dims - 1)), outMode);
     if (ij.y + 1 < p.u_dims.y) {
         uint nextIdx = yIdx + uint(yStride);
-        buf_out.words[nextIdx >> 1u] = PAIR(pack10(yuv2.x,64.0,940.0), pack10(yuv3.x,64.0,940.0));
+        buf_out.words[nextIdx >> 1u] = PAIR(pack10(yuv2.x, Y_LV), pack10(yuv3.x, Y_LV));
     }
     vec3 mean = (sumTop + (yuv2 + yuv3)) * 0.25;
     uint pairIdx = UV_BASE + uint(ij.y / 2) * uint(p.u_misc.z) + uint(ij.x);
-    buf_out.words[pairIdx >> 1u] = PAIR(pack10(mean.g,64.0,960.0), pack10(mean.b,64.0,960.0));
+    buf_out.words[pairIdx >> 1u] = PAIR(pack10(mean.g, C_LV), pack10(mean.b, C_LV));
 }
