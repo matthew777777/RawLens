@@ -1970,7 +1970,7 @@ class EncodedVideoRecorder internal constructor(
             tapFocus.reset()
             val startDevice = device!!
             fun recordRequest() = startDevice.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
-                addTarget(r.surface)
+                addTarget(sensorRun?.cameraSurface(r) ?: r.surface)
                 sensorPreview?.surface?.let { addTarget(it) }
                 // Sensor exposure/WB/focus tiles + lock-on-record switches;
                 // shading map is applied inside the helper.
@@ -2150,7 +2150,7 @@ class EncodedVideoRecorder internal constructor(
         val dev = device ?: return
         val sess = session ?: return
         val surf = try {
-            reader?.surface
+            reader?.let { sensorRun?.cameraSurface(it) ?: it.surface }
         } catch (_: Exception) {
             null
         } ?: return
@@ -4785,7 +4785,7 @@ class EncodedVideoRecorder internal constructor(
         val config = if (Build.VERSION.SDK_INT >= 28) {
             SessionConfiguration(
                 SessionConfiguration.SESSION_REGULAR,
-                listOf(videoRoute.bind(OutputConfiguration(r.surface))) + listOfNotNull(sensorPreview?.surface?.let { videoRoute.bind(OutputConfiguration(it)) }),
+                listOf(videoRoute.bind(OutputConfiguration(sensorRun?.cameraSurface(r) ?: r.surface))) + listOfNotNull(sensorPreview?.surface?.let { videoRoute.bind(OutputConfiguration(it)) }),
                 java.util.concurrent.Executor { handler.post(it) },
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(s: CameraCaptureSession) {

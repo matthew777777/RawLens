@@ -594,6 +594,16 @@ class DeviceLensProfilesTest {
         assertTrue(photo.separateSession && photo.vendorUsage && photo.vivoIds && photo.sessionKeyNames.isEmpty() && photo.stillEntries.isEmpty())
     }
 
+    @Test fun motorolaSignatureRecordsTheWholeSensorIn14Bit() {
+        val profile = DeviceLensProfiles.matching("motorola signature", "vantage").single()
+        val (lens, key) = DeviceLensProfiles.plan(profile).single { it.first.name == "VF1x" }
+        val video = DeviceLensProfiles.videoMode("2", key, "motorola signature")!!
+        assertEquals(lens.video, video)
+        assertTrue(video.packed && !video.direct && video.partners == setOf(3))
+        assertEquals(listOf(4000, 3000, 3000, 30, 4, 64, 15408), listOf(video.width, video.height, video.rows, video.fps, video.mode, video.black, video.white))
+        assertEquals(0 to 0, video.sensorLeft to video.sensorTop)
+    }
+
     @Test fun motorolaSignatureTakes14BitFromTheFirstQuarter() {
         val lenses = DeviceLensProfiles.matching("motorola signature", "vantage").single().lenses
         val dcg = lenses.first { it.name == "D1x" }.photo!!
@@ -636,7 +646,7 @@ class DeviceLensProfilesTest {
 
     @Test fun motorolaSignatureRecords14BitInALensOfItsOwn() {
         val profile = DeviceLensProfiles.matching("motorola signature", "vantage").single()
-        val (lens, key) = DeviceLensProfiles.plan(profile).single { it.first.video != null }
+        val (lens, key) = DeviceLensProfiles.plan(profile).single { it.first.name == "V1x" }
         val mode = lens.video!!
         assertEquals(Triple(8, 60, setOf(7)), Triple(mode.mode, mode.fps, mode.partners))
         assertEquals(374, mode.sensorTop)

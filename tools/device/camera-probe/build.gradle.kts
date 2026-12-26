@@ -11,7 +11,7 @@ val sharedSources = listOf(
     "VirtualLens", "LensRecipe", "VivoCameraGate", "SamsungRawCompatibility", "SamsungShot", "RawSizePreferenceStore", "RawFormatPreferenceStore", "PackedRawFormat", "EncodedVideoSettingsMigration",
     "SettingsBackup", "CrawFormat", "LensProfilesBackup", "LensListStore", "DngMetadataOverrides", "ProgramAeProfile",
     "Log", "LogcatFileWriter", "PackageSpoof", "CallerNames", "ForcedMode",
-    "DeviceLensProfiles", "ProfileLensDistortion", "RawCrop", "SensorVideoMode", "VideoManualPolicy", "VendorSensorModePolicy", "OppoNativeFullRes", "XiaomiUltraRaw50",
+    "DeviceLensProfiles", "ProfileLensDistortion", "RawCrop", "SensorVideoMode", "PackedFrames", "VideoManualPolicy", "VendorSensorModePolicy", "OppoNativeFullRes", "XiaomiUltraRaw50",
 )
 
 /** Galaxies show cameras such as 50 and 52 only to apps with a Samsung name: -PsamsungName builds the probe under one. */
