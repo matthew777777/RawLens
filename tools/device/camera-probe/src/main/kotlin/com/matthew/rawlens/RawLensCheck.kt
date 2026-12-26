@@ -199,7 +199,8 @@ internal object RawLensCheck {
     }
 
     /** Never throws for a camera that fails. [stopped] ends it early. */
-    fun check(context: Context, lens: DeviceLensProfiles.Lens, gate: VivoCameraGate?, save: Save, stopped: () -> Boolean): Outcome {
+    fun check(context: Context, lens: DeviceLensProfiles.Lens, gate: VivoCameraGate?, save: Save,
+              /** Look for another way when a photo is missing. */ search: Boolean = true, stopped: () -> Boolean): Outcome {
         val notes = ArrayList<String>()
         if (lens.photo?.rootMode != null) return Outcome(lens, notes, "needs root, not tested", 0, 0, false)
         val held = lens.photo != null && gate != null
@@ -223,7 +224,7 @@ internal object RawLensCheck {
             problem = run?.lost?.get() ?: e.message ?: e.javaClass.simpleName
         } finally {
             run?.let { photos = it.photos; asked = it.asked; it.close() }
-            if (problem != null && (photos == 0 || NOT_FULL in problem) && run?.photoMissing == true && !stopped())
+            if (search && problem != null && (photos == 0 || NOT_FULL in problem) && run?.photoMissing == true && !stopped())
                 runCatching {
                     if (!retries(context, lens, notes, save, stopped, run!!) && NOT_FULL in problem) bySearch(context, lens, notes, stopped)
                 }.onFailure { Log.w(TAG, "retries", it) }
@@ -235,6 +236,11 @@ internal object RawLensCheck {
         if (!up) problem = (problem?.let { "$it; " } ?: "") + "the phone's camera service stopped and had to restart"
         return Outcome(lens, notes, problem, photos, asked, !up)
     }
+
+    const val MOTO_SIGNATURE = "motorola_signature"
+    /** The only known reason on this phone, see DeviceLensProfiles.motoFullPhoto. */
+    const val MOTO_RESTART = "Motorola's zoom switch is on (another camera app or an older probe did that): restart the phone, then try again"
+    fun quarterFull(problem: String?) = problem != null && NOT_FULL in problem
 
     /** The verdict stays as it is; this only finds out what would bring the photo. False: no way did. */
     private fun retries(context: Context, lens: DeviceLensProfiles.Lens, notes: MutableList<String>, save: Save, stopped: () -> Boolean, failed: Run): Boolean {

@@ -641,6 +641,7 @@ internal object ProbeSession {
         val gate = VivoCameraGate.create(context)
         val summary = ArrayList<Pair<String, Tone>>()
         val folder = "$DIR$name-photos/"
+        val driver = DriverLog(File(job, "driver-log.txt"))
         try {
             for (base in DeviceLensProfiles.matching()) {
                 val caller = base.callerPackage
@@ -650,6 +651,7 @@ internal object ProbeSession {
                 val profile = RawLensCheck.profiles(with).first { it.id == base.id }
                 note("${profile.name}: ${profile.lenses.size} lenses, a photo and a short burst with each. Keep the phone still", Tone.HEAD)
                 note("${CoolDown.read(context)}")
+                val moto = profile.id == RawLensCheck.MOTO_SIGNATURE
                 for (lens in profile.lenses) {
                     if (cancelled) break
                     rest(context)
@@ -664,7 +666,7 @@ internal object ProbeSession {
                         else RootSensorScan.export(context, "$file.dng", "image/x-adobe-dng", folder) { out -> out.buffered(1 shl 20).use { PlainDng.write(it, p.data, p.stride, info) } }
                     }
                     usingCamera = true
-                    val o = try { guarded(what) { RawLensCheck.check(with, lens, gate, saver) { cancelled } } } finally { usingCamera = false }
+                    val o = try { guarded(what) { RawLensCheck.check(with, lens, gate, saver, search = !moto) { cancelled } } } finally { usingCamera = false }
                     if (o == null) { summary += "${lens.name}: left out, it stopped the app or the phone last time" to Tone.FAIL; note(summary.last().first, Tone.FAIL); continue }
                     o.notes.forEach { note("  $it") }
                     // The camera service forgets the app name when it restarts.
@@ -676,6 +678,7 @@ internal object ProbeSession {
                         else -> "FAILED: ${o.problem}" to Tone.FAIL
                     }
                     note("${lens.name} (camera ${lens.cameraId}): $text", tone)
+                    if (moto && RawLensCheck.quarterFull(o.problem)) note("  likely ${RawLensCheck.MOTO_RESTART}", Tone.WARN)
                     summary += "${lens.name}: $text" to tone
                 }
                 if (caller != null) PackageSpoof.restore(context)
@@ -684,6 +687,7 @@ internal object ProbeSession {
             usingCamera = false
             PackageSpoof.restore(context)
             if (gate?.held() == true) say("vivo: the permission was not put back, open this app again to retry", Tone.FAIL)
+            driver.result()?.let { say("root: the camera driver's own log is saved ($it)", Tone.OK) }
         }
         say("result", Tone.HEAD)
         summary.forEach { (line, tone) -> say(line, tone) }
