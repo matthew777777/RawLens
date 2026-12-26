@@ -12387,7 +12387,20 @@ class RawCameraController(
         } catch (_: RejectedExecutionException) {
             // Full queue: the last save's job still runs; its merge tail releases a merged developer itself.
         }
-        stopAsync(onStopped)
+        stopAfterShot(SystemClock.elapsedRealtime() + SHOT_BEFORE_STOP_MS, onStopped)
+    }
+
+    /**
+     * A tap and then the home gesture at once: closing the camera would cancel the exposure and the photo with it.
+     * The camera stays open until the shot has its frames, [deadline] at the latest. Behind a tap that is still on
+     * its way to the camera thread.
+     */
+    private fun stopAfterShot(deadline: Long, onStopped: () -> Unit) {
+        cameraHandler.post {
+            if (running && captureInProgress.get() && SystemClock.elapsedRealtime() < deadline)
+                cameraHandler.postDelayed({ stopAfterShot(deadline, onStopped) }, 30L)
+            else stopAsync(onStopped)
+        }
     }
 
     /** [stop] on the camera thread (closing a session blocks); [onStopped] then runs on the main thread. */
@@ -14114,6 +14127,8 @@ class RawCameraController(
     )
 
     companion object {
+        /** Longest wait for a shot in progress when the app is left ([stopAfterShot]). */
+        private const val SHOT_BEFORE_STOP_MS = 3_000L
         /** Night's own Program profile: neutral (no locks, bias or limits), centre-weighted. */
         private val NIGHT_PROFILE = ProgramAeProfile()
         private const val CAPTURE_TIMEOUT_MS = 8_000L
