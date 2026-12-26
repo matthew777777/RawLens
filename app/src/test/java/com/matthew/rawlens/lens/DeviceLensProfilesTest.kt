@@ -594,6 +594,12 @@ class DeviceLensProfilesTest {
         assertTrue(photo.separateSession && photo.vendorUsage && photo.vivoIds && photo.sessionKeyNames.isEmpty() && photo.stillEntries.isEmpty())
     }
 
+    @Test fun motorolaSignatureNeverSendsTheSwitchThatBreaksFullSize() {
+        val lenses = DeviceLensProfiles.matching("motorola signature", "vantage").single().lenses
+        assertTrue(lenses.none { l -> l.name == "6x" || (l.entries + l.photo?.stillEntries.orEmpty()).any { "in_sensor_crop" in it.name } })
+        assertTrue(lenses.map { it.name }.containsAll(listOf("48MP", "H3x", "2x")))
+    }
+
     @Test fun motorolaSignatureRecordsTheWholeSensorIn14Bit() {
         val profile = DeviceLensProfiles.matching("motorola signature", "vantage").single()
         val (lens, key) = DeviceLensProfiles.plan(profile).single { it.first.name == "VF1x" }

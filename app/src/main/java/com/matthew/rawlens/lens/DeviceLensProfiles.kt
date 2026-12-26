@@ -325,8 +325,9 @@ internal object DeviceLensProfiles {
     /**
      * Full sensor, 4:3 (sensor mode 0), 48 MP on the main and 50 MP on the tele: Motorola's own remosaic key on the photo beside
      * a small preview, no root (RawLens Probe 1.59 on an unrooted phone, 2026-12-25). Plain Bayer in the normal levels, buffer
-     * full, three photos in one session. OPEN: the lens search got the full size in both its runs, the request built here in 1 of 5
-     * checks, else a quarter of it, in good light too and with or without the photo's keys on the preview (2026-12-26). Cause unknown.
+     * full, three photos in one session. Works as long as nothing has sent com.lenovo.moto.in_sensor_crop.enable 1 since the camera
+     * service started: after that both cameras fill only a quarter, and a 0 does not undo it (RawLens Probe 2.04 on a phone restarted
+     * minutes before, 2026-12-26). So no lens here may send it.
      */
     private fun motoFullPhoto(width: Int, height: Int) = Photo(width, height, separateSession = true, buffers = 2, vivoStill = false,
         binnedGuard = true, holdFocus = true, vendorUsage = true, settleMs = 1200L, onLogicalRequest = true, burstInSession = true, plainPreview = true,
@@ -334,11 +335,6 @@ internal object DeviceLensProfiles {
             VendorKeyEntry("com.lenovo.moto.quadra_cfa.do_remosaic", VendorKeyType.INT, VendorKeyScope.REQUEST, "1"),
             VendorKeyEntry("com.lenovo.moto.clientapp.is_motcamera2", VendorKeyType.INT, VendorKeyScope.SESSION, "1"),
             VendorKeyEntry("com.lenovo.moto.clientapp.is_motcamera2", VendorKeyType.INT, VendorKeyScope.REQUEST, "1")))
-
-    /** In-sensor 2x of the tele as the probe reached it, zoom after the first frame ([VendorSensorModePolicy]); its sensor mode by number was not tried with success. */
-    private val MOTO_TELE_ZOOM = VendorKeyScope.entries.map {
-        VendorKeyEntry("org.codeaurora.qcamera3.sessionParameters.EnableInsensorZoom", VendorKeyType.INT, it, "1") } +
-        VendorKeyEntry(VendorSensorModePolicy.ZOOM_RATIO, VendorKeyType.FLOAT, VendorKeyScope.REQUEST, "2.0")
 
     private const val XIAOMI_REMOSAIC = "xiaomi.remosaic.enabled"
 
@@ -1213,7 +1209,7 @@ internal object DeviceLensProfiles {
             name = "Motorola Signature",
             description = "13 / 23 / 70 mm and front, D1x = 14-bit DCG photos with cleaner shadows, H1x = 36 MP photos in 16:9, " +
                 "V1x = 14-bit DCG video in 16:9 at 60 fps, VF1x = the same of the full sensor, 4:3 at 30 fps, " +
-                "2x and 6x = in-sensor zoom, 48MP and H3x = full-size photos of the main and tele lens. No root needed. " +
+                "2x = in-sensor zoom, 48MP and H3x = full-size photos of the main and tele lens. No root needed. " +
                 "The extra lenses are new and still being tested.",
             models = setOf("motorola signature"),
             devices = setOf("vantage"),
@@ -1228,7 +1224,7 @@ internal object DeviceLensProfiles {
                 Lens("48MP", "2", rawSize = "4000x3000", photo = motoFullPhoto(8000, 6000)),
                 Lens("H3x", "5", rawSize = "4096x3072", photo = motoFullPhoto(8192, 6144)),
                 Lens("2x", "2", rawSize = "4000x3000", quad = true, quadCheck = true, entries = motoMode(2)),
-                Lens("6x", "5", rawSize = "4096x3072", quad = true, quadCheck = true, entries = MOTO_TELE_ZOOM),
+                // No 6x: the tele only zooms after the switch that breaks 48MP and H3x, see motoFullPhoto. H3x has the same pixels.
                 Lens("SELF", "1", rawSize = "4096x3072"),
             ),
         ),

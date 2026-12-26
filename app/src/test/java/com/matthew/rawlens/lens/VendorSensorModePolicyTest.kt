@@ -12,8 +12,8 @@ class VendorSensorModePolicyTest {
     }
     @Test fun `in sensor zoom starts at 1x and zooms after the first frame`() {
         val zoom = VendorKeyEntry(VendorSensorModePolicy.ZOOM_RATIO, VendorKeyType.FLOAT, VendorKeyScope.REQUEST, "2.0")
-        val lens = DeviceLensProfiles.matching("motorola signature", "vantage").single().lenses.single { it.name == "6x" }
-        val profile = VendorKeyProfile(lens.entries)
+        val profile = VendorKeyProfile(listOf(zoom, VendorKeyEntry("org.codeaurora.qcamera3.sessionParameters.EnableInsensorZoom",
+            VendorKeyType.INT, VendorKeyScope.REQUEST, "1")))
         assertTrue(zoom in profile.entries && VendorSensorModePolicy.staged(profile))
         assertEquals(profile.entries - zoom, VendorSensorModePolicy.startupProfile(profile, false).entries)
         assertEquals(profile, VendorSensorModePolicy.startupProfile(profile, true))

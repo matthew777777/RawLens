@@ -45,7 +45,9 @@ class RawLensCheckTest {
     }
 
     @Test fun aZoomThatNeverStartedIsAFault() {
-        val six = DeviceLensProfiles.matching("motorola signature", "vantage").single().lenses.single { it.name == "6x" }
+        val six = DeviceLensProfiles.Lens("6x", "5", quad = true, quadCheck = true, entries = listOf(
+            VendorKeyEntry("org.codeaurora.qcamera3.sessionParameters.EnableInsensorZoom", VendorKeyType.INT, VendorKeyScope.REQUEST, "1"),
+            VendorKeyEntry(VendorSensorModePolicy.ZOOM_RATIO, VendorKeyType.FLOAT, VendorKeyScope.REQUEST, "2.0")))
         assertTrue("did not start" in RawLensCheck.faults(six, good).single())
         assertEquals(emptyList<String>(), RawLensCheck.faults(six, good.copy(block = 2)))
     }
