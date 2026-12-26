@@ -217,6 +217,30 @@ deleted afterwards. Less than about 6 GB of free storage leaves the recording ou
 Cameras that appear only under another app's name are now also tried in their other sensor modes of the normal size (OPPO, OnePlus, realme). When
 the picture is too dark to show an in-sensor zoom, the phone's own mode data decides, and the result says so.
 
+## Motorola Signature: the zoom switch breaks full size (2.06)
+
+Version 2.04 ran on a phone that had been restarted six minutes before. 48MP and H3x came out full, 6x did not zoom. Then the check
+turned on Motorola's zoom switch `com.lenovo.moto.in_sensor_crop.enable`: 6x zoomed, and from then on 48MP and H3x filled only a
+quarter of the photo, on both cameras. Setting the switch to 0 did not help. It stays that way until the camera service restarts.
+
+- RawLens no longer has a 6x lens for this phone. H3x takes the same part of the picture with the same pixels.
+- "Run" no longer sends the switch on this phone, and "RawLens check" no longer tests it.
+- When a full-size photo is only a quarter full, the check says that the phone should be restarted.
+- Not known yet: whether Motorola's own camera turns the switch on too.
+
+## Motorola Signature: the zoom switch (2.03)
+
+48MP / H3x and the 6x zoom never worked in the same "RawLens check". The full run sends `com.lenovo.moto.in_sensor_crop.enable` 1 and nothing
+turned it off again: in all three checks after such a run 6x zoomed and the full-size photos were a quarter, and in the check after the
+camera service had restarted it was the other way round. So the check now ends with these lenses once more, the switch on and off, and
+prints what is expected if the switch is the reason. RawLens itself does not send it before that is known.
+
+## Camera driver log in "RawLens check" (2.02, root)
+
+On a rooted phone "RawLens check" also saves `driver-log.txt`: the camera lines of the system log and the kernel log, read as root. It is there
+for the Motorola Signature, where the same 48 MP and 50 MP request gives a full photo at one time and a quarter of one at another. Without
+root the check is the same as before.
+
 ## vivo X300 Pro: rear 50 MP works (2.01)
 
 "50 MP test" 2.00 gave the first real rear 50 MP RAWs on this phone: main 8192x6144 and tele 8160x6144, 3 of 3 each, plain Bayer, black 64,
