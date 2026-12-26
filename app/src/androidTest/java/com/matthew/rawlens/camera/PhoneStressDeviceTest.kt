@@ -69,6 +69,14 @@ class PhoneStressDeviceTest {
         if (!ok) failed += name
         Log.i(TAG, "STEP $name ${if (ok) "ok" else "FAILED"} ${SystemClock.elapsedRealtime() - start}ms fps=${fps()} " +
             "lens=${get(controller, "selectedCameraId")} images=${get(controller, "rawStreamImages")} pss=${android.os.Debug.getPss() / 1024}MB")
+        if (!ok) stacks()
+    }
+
+    /** After a failed step: what every thread that is not idle is doing, so that a hang shows its place. */
+    private fun stacks() = Thread.getAllStackTraces().forEach { (thread, trace) ->
+        if (trace.any { "rawlens" in it.className } || trace.firstOrNull()?.className?.startsWith("android.opengl") == true) {
+            Log.w(TAG, "STACK ${thread.name} ${thread.state}: " + trace.take(14).joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" })
+        }
     }
 
     private fun open() {
