@@ -222,7 +222,7 @@ class ProbeActivity : AppCompatActivity() {
             .setTitle("50 MP test")
             .setMessage("Point the rear cameras at something bright with detail, a few metres away, and keep the phone still, best on a table. It tries full-size " +
                 "photos on the main and tele cameras with vivo's own camera permission. No root needed. The camera software may crash and come back " +
-                "several times: that is expected. It takes about two minutes, longer if the camera software crashes. Keep the app on screen, and close other camera apps first.")
+                "several times: that is expected. It takes about seven minutes, longer if the camera software crashes. Keep the app on screen. Before you start, close vivo's own camera app and all other camera apps (swipe them away): in the background they make full-size photos fail.")
             .setPositiveButton("Start") { _, _ -> startRun(forced = true) }
             .setNegativeButton("Cancel", null)
             .show()
