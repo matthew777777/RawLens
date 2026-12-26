@@ -821,7 +821,7 @@ internal object ProbeSession {
         }
         /** One camera, one full size: every way until one works. Returns the way that did. */
         fun tryAll(rear: VivoShot.Rear, times: Int): String? {
-            for ((n, way) in VivoShot.ways(times).withIndex()) for (size in VivoShot.sizes(VivoShot.Size2(rear.raw.width, rear.raw.height), times)) {
+            for ((n, way) in VivoShot.waysFor(Build.MODEL, times).withIndex()) for (size in VivoShot.sizes(VivoShot.Size2(rear.raw.width, rear.raw.height), times)) {
                 if (cancelled || !alive) return null
                 if (!ready()) { alive = false; return null }
                 val what = "camera ${rear.id} $size ${way.name}"
@@ -830,6 +830,9 @@ internal object ProbeSession {
                 val s = guarded(what) { VivoShot.take(context, rear, way, size, normals[rear.id], file) } ?: continue
                 val up = SensorModeProbe.awaitCameras(context.getSystemService(android.hardware.camera2.CameraManager::class.java), rear.id)
                 val stats = s.stats
+                if (way.fresh.isNotEmpty()) (way.fresh - way.taken).let { if (it.isNotEmpty()) note("  the phone did not take: ${it.joinToString()}", Tone.WARN) }
+                way.facts.forEach { note("  $it") }
+                way.facts.clear()
                 if (stats == null) note("$what: ${s.error}" + if (up) "" else ", the camera software crashed", Tone.FAIL)
                 else {
                     note("$what: ${if (s.works) "WORKS" else if (s.empty) "photos came but EMPTY, every pixel 0" else "a photo came, not proven"} (${s.photos}), ${s.fill}, " +

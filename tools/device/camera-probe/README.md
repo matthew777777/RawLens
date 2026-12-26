@@ -217,6 +217,20 @@ deleted afterwards. Less than about 6 GB of free storage leaves the recording ou
 Cameras that appear only under another app's name are now also tried in their other sensor modes of the normal size (OPPO, OnePlus, realme). When
 the picture is too dark to show an in-sensor zoom, the phone's own mode data decides, and the result says so.
 
+## vivo X200 Pro and X300 Pro: vivo's own request (1.98)
+
+Before the blind numbers of 1.97 the "50 MP test" now sends what vivo's own camera sends for a full-size RAW on an X300 Ultra, as recorded by
+rawr (GPL-3.0, `docs/vivo-fullres.md`): `echo.mode`, `uiSwitch_state`, `streamsUsage`, module 74 on every request, and as outputs a preview, the
+full RAW without buffer flags, a full-size YUV and the normal RAW. Then the same with another buffer flag, without the YUV, and rawr's
+`advance_fullsize` set. The X300 Ultra has a Qualcomm chip, these two MediaTek's, so it is a try.
+
+## vivo X200 Pro and X300 Pro: three untried settings (1.97)
+
+Both phones give empty 50 / 200 MP photos on the tele whatever the buffer flags (X200 Pro: the main crashes instead). They list
+`vivo.control.advance_fullsize`, `vivo.control.raw_capture_type` (0 in normal photos) and `vivo.parameter.highResolutionDngType`, values
+unknown. On these two the "50 MP test" tries only them, alone with small numbers and together; other vivos get them after the old ways.
+`full-size.txt` now says which settings the phone did not take, its mode values, and whether the normal RAW beside a photo held pixels.
+
 ## 50 MP test on vivo (1.34, 1.36)
 
 Own button on phones with vivo's camera permission. The 1.34 run of an X300 Pro: the X300 Ultra way as RawLens takes it (reader usage

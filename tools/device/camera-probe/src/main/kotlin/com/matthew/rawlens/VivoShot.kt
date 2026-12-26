@@ -41,10 +41,14 @@ internal object VivoShot {
     private const val AE_MS = 1800L
     private const val DECISION_MS = 1500L
     private const val PHOTO_MS = 10_000L
+    private const val BESIDE_MS = 1000L
     /** The first photo after a sensor switch may be the empty one. */
     private const val PHOTOS = 3
     /** Side of the saved centre piece: a whole 200 MP frame is 400 MB. */
     private const val PIECE = 2048
+    private const val UI_MODULE = "com.vivo.current_ui_module"
+    /** Parts of the names of result values that may tell which mode the sensor ran in. */
+    private val TELLING = listOf("sensorMode", "raw_capture_type", "fullsize", "DngType", "highresolution", "emosaic")
 
     fun offered(): Boolean = VivoCameraGate.supported()
 
@@ -74,7 +78,16 @@ internal object VivoShot {
         listOf(Size2(raw.width * times, raw.height * times), Size2(4096 * times, 3072 * times), Size2(4080 * times, 3072 * times)).distinct().take(2)
     data class Size2(val width: Int, val height: Int) { override fun toString() = "${width}x$height" }
 
-    class Way(val name: String, val keys: List<VendorKeyEntry>, /** Of the photo's reader. */ val usage: Long)
+    /** What the session holds beside the full-size RAW. In all but [VIEWFINDER] only the small YUV picture runs before the photo. */
+    enum class Outputs { /** RawLens's way. */ VIEWFINDER, /** vivo's own camera: preview, full-size YUV, normal RAW. */ VIVO, VIVO_NO_FULL_YUV, PREVIEW_ONLY,
+        /** The outputs of vivo's camera on an X300 Pro: preview, full RAW, full JPEG, normal RAW. The preview never stops. */ RUNNING_JPEG }
+
+    class Way(val name: String, val keys: List<VendorKeyEntry>, /** Of the photo's reader. */ val usage: Long, /** The settings this way is about. */ val fresh: Set<String> = emptySet(),
+                    val outputs: Outputs = Outputs.VIEWFINDER, /** On the photo's request only. */ val stillKeys: List<VendorKeyEntry> = emptyList()) {
+        /** Settings the phone took, and what it said about each photo. */
+        val taken: MutableSet<String> = java.util.concurrent.ConcurrentSkipListSet()
+        val facts: MutableList<String> = java.util.concurrent.CopyOnWriteArrayList()
+    }
 
     /**
      * Pure: RawLens's X300 Ultra way (photo inside the running viewfinder session, after a decision frame) with other buffer flags,
@@ -87,6 +100,69 @@ internal object VivoShot {
         return listOf(Way("buffer flag 0x100000", photo, vendor), Way("buffer flag 0x100000 + CPU", photo, vendor or HardwareBuffer.USAGE_CPU_READ_OFTEN),
             Way("buffer flag CPU", photo, HardwareBuffer.USAGE_CPU_READ_OFTEN), Way("buffer flag GPU_DATA", photo, HardwareBuffer.USAGE_GPU_DATA_BUFFER),
             Way("buffer flag 0x100000, no ProRaw key", photo.filterNot { it.name == "vivo.control.is_ProRaw_on" }, vendor))
+    }
+
+    /** X200 Pro and X300 Pro: [ways] gave only empty photos or crashes in every run up to 1.95, so they are not repeated there. */
+    private val oldWaysFail = setOf("V2413", "V2413A", "V2502A")
+
+    /**
+     * Pure: three settings both phones list and nobody has tried. Their values are unknown, so small numbers: each alone, then together.
+     * raw_capture_type reads 0 in every normal photo, so 0 is left out.
+     */
+    fun newWays(times: Int): List<Way> {
+        val first = ways(times).first()
+        val full = "vivo.control.advance_fullsize"; val type = "vivo.control.raw_capture_type"; val dng = "vivo.parameter.highResolutionDngType"
+        fun way(vararg values: Pair<String, Int>) = Way(
+            values.joinToString(" + ") { "${it.first.substringAfterLast('.')} ${it.second}" },
+            first.keys + values.flatMap { (name, value) -> VendorKeyScope.entries.map { VendorKeyEntry(name, VendorKeyType.INT, it, "$value") } },
+            first.usage, values.map { it.first }.toSet())
+        return listOf(way(full to 1), way(type to 1), way(type to 2), way(dng to 1), way(dng to 2), way(full to 1, type to 1, dng to 1))
+    }
+
+    fun waysFor(model: String, times: Int): List<Way> = recordedWays(times) + (if (model.uppercase() in oldWaysFail) emptyList() else ways(times)) + vivoWays(times) + newWays(times)
+
+    /**
+     * Pure: the 50 MP tele photo of vivo's own camera, as the camera service of an X300 Pro listed it (tester, 2026-12-26). It shows
+     * the photo's request only: whether the session and the preview carry the same keys is unknown, so both are tried. Reader usage
+     * there: CPU read. The main camera, the X200 Pro and 200 MP were not seen; 200 MP is left out.
+     */
+    fun recordedWays(times: Int): List<Way> {
+        if (times != 2) return emptyList()
+        val photo = listOf(UI_MODULE to "16", "vivo.control.streamsUsage" to "2,1,0", "vivo.control.echo.mode" to "1",
+            "vivo.control.session.uiSwitch_state" to "0", "vivo.control.ai_highresolution" to "1", "vivo.control.advance_fullsize" to "1").map { (name, value) ->
+            VendorKeyEntry(name, if (',' in value) VendorKeyType.INT_ARRAY else VendorKeyType.INT, VendorKeyScope.REQUEST, value) }
+        val all = photo.map { it.copy(scope = VendorKeyScope.SESSION) } + photo
+        val told = photo.map { it.name }.toSet()
+        fun way(name: String, usage: Long, keys: List<VendorKeyEntry> = all, still: List<VendorKeyEntry> = emptyList()) =
+            Way("X300 Pro's own photo$name", keys, usage, told, Outputs.RUNNING_JPEG, still)
+        val cpu = HardwareBuffer.USAGE_CPU_READ_OFTEN
+        return listOf(way("", cpu), way(", keys on the photo only", cpu, emptyList(), photo), way(", no buffer flag", 0L),
+            way(", buffer flag 0x100000", RawSizePreferenceStore.VENDOR_READER_USAGE))
+    }
+
+    /**
+     * Pure: what vivo's own camera sends for a 50 / 200 MP RAW on an X300 Ultra, and a second set with advance_fullsize. Key names, values
+     * and outputs as recorded by rawr (GPL-3.0, docs/vivo-fullres.md and tools/vivo_fullres_probe). That phone has a Qualcomm chip.
+     */
+    fun vivoWays(times: Int): List<Way> {
+        val big = times > 2
+        fun keys(vararg values: Pair<String, String>) = values.flatMap { (name, value) -> VendorKeyScope.entries.map {
+            VendorKeyEntry(name, if (',' in value) VendorKeyType.INT_ARRAY else VendorKeyType.INT, it, value) } }
+        val size = arrayOf("vivo.control.ultra_highresolution" to if (big) "1" else "0") + if (big) emptyArray() else arrayOf("vivo.control.ai_highresolution" to "1")
+        val own = keys(*size, "vivo.control.is_pro_mode" to "1", "vivo.control.is_ProRaw_on" to "2", UI_MODULE to "74", "vivo.control.echo.mode" to "2",
+            "vivo.control.camera_scenery_pro" to "1", "vivo.control.scenery.subfunction" to "5", "vivo.control.session.uiSwitch_state" to "2",
+            "vivo.control.streamsUsage" to if (big) "4,1,0,5" else "5,0,1,0,5,0")
+        val still = listOf("onlyDng" to 1, "isCapture" to 0, "sensorMode" to 0, "isUpscale" to if (big) 1 else 0, "isPAPNeeded" to 1).map { (name, value) ->
+            VendorKeyEntry("vivo.control.$name", if (name == "isPAPNeeded") VendorKeyType.BYTE else VendorKeyType.INT, VendorKeyScope.REQUEST, "$value") }
+        val told = setOf("vivo.control.echo.mode", "vivo.control.session.uiSwitch_state", "vivo.control.streamsUsage", UI_MODULE)
+        val vendor = RawSizePreferenceStore.VENDOR_READER_USAGE
+        val full = keys(*size, UI_MODULE to "16", "vivo.control.is_pro_mode" to "1", "vivo.control.echo.mode" to "1", "vivo.control.eis.config.enable" to "0",
+            "vivo.control.advance_fullsize" to "1", "vivo.control.reprocessMode" to "0", "vivo.control.streamsUsage" to "7") +
+            VendorKeyEntry("vivo.control.currentModeEx", VendorKeyType.LONG, VendorKeyScope.REQUEST, "256")
+        return listOf(Way("vivo's own request", own, 0L, told, Outputs.VIVO, still),
+            Way("vivo's own request, buffer flag 0x100000", own, vendor, told, Outputs.VIVO, still),
+            Way("vivo's own request, no full-size YUV", own, 0L, told, Outputs.VIVO_NO_FULL_YUV, still),
+            Way("advance_fullsize set", full, 0L, setOf("vivo.control.advance_fullsize", "vivo.control.streamsUsage", "vivo.control.currentModeEx"), Outputs.PREVIEW_ONLY))
     }
 
     /** Main and tele: on the ultra-wide every way crashed the camera service (1.34). */
@@ -133,6 +209,8 @@ internal object VivoShot {
         val thread = HandlerThread("vivo-shot").apply { start() }
         val handler = Handler(thread.looper)
         val lost = AtomicReference<String>()
+        /** Names of the maker settings the phone took. */
+        val taken: MutableSet<String> = java.util.concurrent.ConcurrentSkipListSet()
         val readers = ArrayList<ImageReader>()
         val chars: CameraCharacteristics
         val device: CameraDevice
@@ -164,7 +242,9 @@ internal object VivoShot {
                     override fun onConfigured(s: CameraCaptureSession) { session = s; done.countDown() }
                     override fun onConfigureFailed(s: CameraCaptureSession) { done.countDown() }
                 })
-            if (keys.entries.isNotEmpty()) VendorKeyApply.buildSessionParameters(device, keys, chars, { Log.d(TAG, it) }).first?.let(config::setSessionParameters)
+            if (keys.entries.isNotEmpty()) VendorKeyApply.buildSessionParameters(device, keys, chars, { Log.d(TAG, it) }).let { (parameters, report) ->
+                parameters?.let(config::setSessionParameters); taken += report.applied
+            }
             device.createCaptureSession(config)
             done.await(OPEN_MS, TimeUnit.MILLISECONDS)
             return session != null
@@ -172,7 +252,7 @@ internal object VivoShot {
 
         fun request(template: Int, targets: List<ImageReader>, keys: VendorKeyProfile): CaptureRequest.Builder = device.createCaptureRequest(template).apply {
             targets.forEach { addTarget(it.surface) }
-            if (keys.entries.isNotEmpty()) VendorKeyApply.applyRequestKeys(this, keys, chars, null) { Log.d(TAG, it) }
+            if (keys.entries.isNotEmpty()) taken += VendorKeyApply.applyRequestKeys(this, keys, chars, null) { Log.d(TAG, it) }.applied
         }
 
         override fun close() {
@@ -238,7 +318,7 @@ internal object VivoShot {
                     } catch (e: RuntimeException) { readable.set("the photo came but could not be read: $e") }
                     finally { frames.incrementAndGet() }
                 }
-                if (!viewfinderPhotos(cam, rear, photo, keys, watch, frames) { refused = false }) return Shot(cam.lost.get() == null, cam.lost.get() ?: "session refused")
+                if (!try { viewfinderPhotos(cam, rear, photo, keys, watch, frames, way) { refused = false } } finally { way.taken += cam.taken }) return Shot(cam.lost.get() == null, cam.lost.get() ?: "session refused")
                 shot.get()?.also { it.photos = seen.joinToString() }
                     ?: Shot(false, readable.get() ?: cam.lost.get() ?: "no photo arrived (${frames.get()} frames, ${watch.failed.get()} failed)", frames.get())
             }
@@ -253,18 +333,32 @@ internal object VivoShot {
      * then companion-only frames at the lowest ISO make the camera software choose full size, and [PHOTOS] photos follow one by one with nothing repeating.
      * False = session refused. [photos] counts the pictures that arrived.
      */
-    private fun viewfinderPhotos(cam: Camera, rear: Rear, photo: ImageReader, keys: VendorKeyProfile, watch: Watch, photos: AtomicInteger, configured: () -> Unit): Boolean {
+    private fun viewfinderPhotos(cam: Camera, rear: Rear, photo: ImageReader, keys: VendorKeyProfile, watch: Watch, photos: AtomicInteger, way: Way, configured: () -> Unit): Boolean {
         val raw = cam.reader(rear.raw.width, rear.raw.height, ImageFormat.RAW_SENSOR, 4, HardwareBuffer.USAGE_CPU_READ_OFTEN)
+        val photosBegun = AtomicBoolean()
         val yuv = cam.chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(ImageFormat.YUV_420_888).orEmpty().filter { it.width >= 320 && it.height >= 240 }
         val area = compareBy<Size> { it.width.toLong() * it.height }
         val small = yuv.filter { kotlin.math.abs(it.width.toLong() * rear.raw.height - it.height.toLong() * rear.raw.width) <= it.width.toLong() * rear.raw.height / 100 }
             .minWithOrNull(area) ?: yuv.minWithOrNull(area) ?: Size(640, 480)
-        val companion = cam.reader(small.width, small.height, ImageFormat.YUV_420_888, 4, HardwareBuffer.USAGE_CPU_READ_OFTEN)
-        drain(raw, cam.handler); drain(companion, cam.handler)
-        if (!cam.configure(listOf(raw, companion, photo), keys)) return false
+        val own = way.outputs != Outputs.VIEWFINDER
+        val view = if (own) yuv.firstOrNull { it.width == 1440 && it.height == 1080 } ?: small else small
+        val fullYuv = if (way.outputs == Outputs.VIVO) cam.reader(photo.width, photo.height, ImageFormat.YUV_420_888, 1, HardwareBuffer.USAGE_CPU_READ_OFTEN).also { drain(it, cam.handler) } else null
+        val companion = cam.reader(view.width, view.height, ImageFormat.YUV_420_888, 4, HardwareBuffer.USAGE_CPU_READ_OFTEN)
+        val running = way.outputs == Outputs.RUNNING_JPEG
+        val picture = AtomicReference<String>()
+        val jpeg = if (running) cam.reader(photo.width, photo.height, ImageFormat.JPEG, 2, HardwareBuffer.USAGE_CPU_READ_OFTEN).also { r -> drain(r, cam.handler) { picture.set(jpegText(it)) } } else null
+        // Is the normal RAW taken together with the photo empty too?
+        val beside = AtomicReference<String>()
+        drain(raw, cam.handler) { img ->
+            if (photosBegun.get()) beside.set(img.planes[0].let { ModeShot.stats(it.buffer, it.rowStride, img.width, img.height) }.let { s -> "${s.cell.minOf { it.min }}..${s.cell.maxOf { it.max }}" })
+        }
+        drain(companion, cam.handler)
+        // vivo's order: streamsUsage names the outputs by their place.
+        val outputs = if (own) listOfNotNull(companion, photo, fullYuv, jpeg, raw.takeIf { way.outputs != Outputs.PREVIEW_ONLY }) else listOf(raw, companion, photo)
+        if (!cam.configure(outputs, keys)) return false
         configured()
         val session = cam.session!!
-        session.setRepeatingRequest(cam.request(CameraDevice.TEMPLATE_PREVIEW, listOf(raw, companion), keys).build(), watch, cam.handler)
+        session.setRepeatingRequest(cam.request(CameraDevice.TEMPLATE_PREVIEW, if (own) listOf(companion) else listOf(raw, companion), keys).build(), watch, cam.handler)
         Thread.sleep(AE_MS)
         val seen = watch.newest.get() ?: throw IllegalStateException(cam.lost.get() ?: "the viewfinder beside it gives no frame")
         val ns = seen.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 33_333_333L
@@ -274,9 +368,10 @@ internal object VivoShot {
             set(CaptureRequest.SENSOR_EXPOSURE_TIME, ns); set(CaptureRequest.SENSOR_SENSITIVITY, gain)
             set(CaptureRequest.SENSOR_FRAME_DURATION, maxOf(ns, 33_333_333L))
         }
-        val still = keys.mergedWith(VivoCameraGate.uiModule)
+        // vivo's own sets name their module themselves.
+        val still = if (own) keys else keys.mergedWith(VivoCameraGate.uiModule)
         val decided = CountDownLatch(1)
-        session.setRepeatingRequest(cam.request(CameraDevice.TEMPLATE_PREVIEW, listOf(companion), still)
+        if (!running) session.setRepeatingRequest(cam.request(CameraDevice.TEMPLATE_PREVIEW, listOf(companion), still)
             .manual(cam.chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.lower ?: 100).apply {
                 cam.chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.filter { it.upper <= 30 }?.maxByOrNull { it.upper - it.lower }
                     ?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
@@ -284,24 +379,44 @@ internal object VivoShot {
                 override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) = decided.countDown()
                 override fun onCaptureFailed(s: CameraCaptureSession, r: CaptureRequest, f: CaptureFailure) = decided.countDown()
             }, cam.handler)
-        decided.await(DECISION_MS, TimeUnit.MILLISECONDS)
-        session.stopRepeating()
+        if (!running) {
+            decided.await(DECISION_MS, TimeUnit.MILLISECONDS)
+            session.stopRepeating()
+        }
+        photosBegun.set(true)
         val shots = Watch()
         repeat(PHOTOS) { n ->
             val before = photos.get()
-            session.capture(cam.request(CameraDevice.TEMPLATE_STILL_CAPTURE, listOf(photo, raw), still.mergedWith(VivoCameraGate.stillKeys(System.currentTimeMillis())))
-                .manual(iso).build(), shots, cam.handler)
+            session.capture(cam.request(CameraDevice.TEMPLATE_STILL_CAPTURE, listOfNotNull(photo, jpeg, raw.takeIf { it in outputs }), still.mergedWith(VendorKeyProfile(way.stillKeys)).mergedWith(VivoCameraGate.stillKeys(System.currentTimeMillis())))
+                .apply { if (!running) manual(iso) }.build(), shots, cam.handler)
             val end = SystemClock.elapsedRealtime() + PHOTO_MS
             while (photos.get() == before && shots.failed.get() == 0 && cam.lost.get() == null && SystemClock.elapsedRealtime() < end) Thread.sleep(20)
             shots.newest.get()?.let { result ->
-                val mode = result.keys.filter { "sensorMode" in it.name }.joinToString { k ->
+                val mode = result.keys.filter { k -> TELLING.any { it in k.name } }.joinToString { k ->
                     val value = runCatching { result.get(k) }.getOrNull()
                     "${k.name.substringAfterLast('.')}=${(value as? IntArray)?.contentToString() ?: value}" }
+                // It comes on its own, often just after the photo.
+                val until = SystemClock.elapsedRealtime() + BESIDE_MS
+                while (raw in outputs && beside.get() == null && cam.lost.get() == null && SystemClock.elapsedRealtime() < until) Thread.sleep(20)
+                while (jpeg != null && picture.get() == null && cam.lost.get() == null && SystemClock.elapsedRealtime() < until) Thread.sleep(20)
+                way.facts += "photo ${n + 1}: ${mode.ifEmpty { "no mode named" }}, normal RAW beside it: ${beside.getAndSet(null) ?: "none"}" +
+                    if (jpeg == null) "" else ", JPEG: ${picture.getAndSet(null) ?: "none"}"
                 Log.i(TAG, "photo ${n + 1}: ${(result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L) / 1000} us, ISO ${result.get(CaptureResult.SENSOR_SENSITIVITY)}, ${mode.ifEmpty { "no mode named" }}")
             }
             if (photos.get() == before) { watch.failed.addAndGet(shots.failed.get()); return true }
         }
         return true
+    }
+
+    /** Whether a JPEG holds a picture: an empty RAW beside a good JPEG says the sensor did run at full size. */
+    private fun jpegText(img: Image): String {
+        val bytes = img.planes[0].buffer.let { b -> ByteArray(b.remaining()).also(b::get) }
+        val small = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = 32 })
+            ?: return "${bytes.size / 1024} KB, not readable"
+        val pixels = IntArray(small.width * small.height).also { small.getPixels(it, 0, small.width, 0, 0, small.width, small.height) }
+        small.recycle()
+        val green = pixels.map { it shr 8 and 0xff }
+        return "${bytes.size / 1024} KB, " + if (green.max() - green.min() < 8) "one flat colour" else "holds a picture"
     }
 
     private fun measure(img: Image, chars: CameraCharacteristics, result: CaptureResult?, normal: SensorModeProbe.View?, way: Way, dng: File, /** Whether a photo with (true) or without pixels goes to the DNG. */ keep: (Boolean) -> Boolean): Shot {
