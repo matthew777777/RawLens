@@ -142,6 +142,28 @@ class StabLiveTest {
         assertTrue("kick ${kicks[worst]} at frame ${worst + 1}: ${kicks.subList(maxOf(0, worst - 4), minOf(kicks.size, worst + 5)).map { "%.1f".format(it) }}, pulled ${o.count { it.pulled }}", kicks[worst] < 3.0)
     }
 
+    /** 4K takes that lost every few frames: counted per frame, the pan slowed down and hurried around each gap. */
+    @Test fun `a steady pan stays steady across lost frames`() {
+        val w = 0.25 // rad/s = 24 px per frame time
+        val lost = setOf(63, 70, 71, 78, 85, 86, 87, 95, 103, 104, 111)
+        val slots = (0 until 170).filter { it !in lost }
+        val s = StabLive(cfg(22))
+        val o = ArrayList<StabLive.Out>()
+        var t = -0.05
+        for ((seq, i) in slots.withIndex()) {
+            while (t < i * dt + 0.05) { s.addGyro((t * 1e9).toLong(), 0f, w.toFloat(), 0f); t += 0.0025 }
+            s.addFrame(seq.toLong(), (i * dt * 1e9).toLong(), 0, 0)
+            s.next()?.let { o.add(it) }
+        }
+        while (true) o.add(s.next(flush = true) ?: break)
+        assertInside(o)
+        val path = o.map { f * w * slots[it.seq.toInt()] * dt - (node(it, cx, cy).first - 1920.0) }
+        for (k in 1 until o.size) if (slots[k] in 45..125) {
+            val speed = (path[k] - path[k - 1]) / (slots[k] - slots[k - 1])
+            assertEquals("speed at ${slots[k]}", 24.0, speed, 1.0) // counted per frame: 16.5 off
+        }
+    }
+
     /** Output content position (encode px) of a yaw-only take. */
     private fun yawPath(o: List<StabLive.Out>, yaw: (Double) -> Double) =
         o.map { f * yaw(it.seq * dt) - (node(it, cx, cy).first - 1920.0) }
@@ -168,6 +190,19 @@ class StabLiveTest {
         val path = yawPath(o) { t -> amp * sin(w * t) }.drop(180).dropLast(30)
         val left = (path.max() - path.min()) / 2
         assertTrue("$left of 180 px left", left < 0.4 * 180)
+    }
+
+    /** Walking bobs the view up and down more than it sways it, and there is less room for it. */
+    @Test fun `walking bob is held`() {
+        val amp = 90 / f
+        val w = 2 * PI * 0.5
+        for (look in listOf(30, 22)) {
+            val o = run(360, look) { t -> doubleArrayOf(if (t < 0) 0.0 else amp * w * kotlin.math.cos(w * t), 0.0, 0.0) }
+            assertInside(o)
+            val path = o.map { f * amp * sin(w * it.seq * dt) + (node(it, cx, cy).second - 1088.0) }.drop(180).dropLast(look)
+            val left = (path.max() - path.min()) / 2
+            assertTrue("look $look: $left of 90 px left", left < 5.5) // 8.0 before the pitch axis resisted more
+        }
     }
 
     @Test fun `a pan that stops does not swing past its end`() {

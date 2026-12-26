@@ -440,6 +440,15 @@ int importAhb(Context* ctx, AHardwareBuffer* buf, VkImageUsageFlags usage,
     return VFVK_OK;
 }
 
+// Queue must be idle; before the ring buffers' memory goes.
+void destroyStabLiveSources(Context* ctx) {
+    for (auto& e : ctx->stabLive.sources) for (int i = 0; i < 2; ++i) {
+        if (e.second.view[i]) vkDestroyImageView(ctx->device, e.second.view[i], nullptr);
+        if (e.second.image[i]) vkDestroyImage(ctx->device, e.second.image[i], nullptr);
+    }
+    ctx->stabLive.sources.clear();
+}
+
 // Import an AHB as a storage buffer: byte-exact, no pitch/tiling/format risk.
 // The shader does explicit (y * pitch + x) addressing with the Image plane's
 // stride, the same value the correct CPU path uses.

@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Live stabilization warp: one developed frame (P010 or P210 staging, copied
-// into two sampled images by the host) -> warped staging, the bytes the
-// encoder gets. The mesh holds the source position (luma px) of every 64th
-// output px (StabLive: rotation, rolling shutter, lens distortion, zoom);
-// cells are 4 workgroups wide, so an invocation reads four nodes and
-// interpolates. Luma: Catmull-Rom from four gathers (exact weights; a
+// Live stabilization warp: one developed frame (P010 or P210 staging, seen as
+// two sampled images: in place, or copied by the host) -> warped staging, the
+// bytes the encoder gets. The mesh holds the source position (luma px) of
+// every 64th output px (StabLive: rotation, rolling shutter, lens distortion,
+// zoom); an invocation reads its cell's four nodes and interpolates. The nodes
+// come from a texture: as buffer reads they were 4 of the 6 memory cycles that
+// limited this shader on Mali (malioc G615: 6.0 -> 2.1). Luma: Catmull-Rom from four gathers (exact weights; a
 // bilinear warp visibly softens the picture and its softness pulses with the
 // sub-pixel phase). Chroma: bilinear from one gather per channel. Integer
 // textures, because Vulkan requires them everywhere while 16-bit unorm is
 // optional: Mali-G615 cannot filter RG16 unorm.
 //
+// One invocation per pair of output px.
 // Mirrors StabLiveParams in vf_vulkan_vf_stab_live.inc. Write discipline as
-// vf_stabwarp.comp: even-x invocations own the Y pair word, and the UV word
+// vf_stabwarp.comp: an invocation owns the Y pair word, and the UV word
 // on even rows (every row with 4:2:2).
 //
 // Regenerate the SPIR-V with tools/gpu/shader-analysis/build_vf_spv.sh.
@@ -22,11 +24,11 @@
 #ifdef OUT8
 #extension GL_EXT_shader_16bit_storage : require
 #endif
-layout(local_size_x = 16, local_size_y = 16) in;
+layout(local_size_x_id = 0, local_size_y_id = 1) in;
 
 layout(binding = 0) uniform highp usampler2D u_y;
 layout(binding = 1) uniform highp usampler2D u_uv;
-layout(std430, binding = 2) readonly buffer Mesh { vec2 node[]; } mesh;
+layout(binding = 2) uniform highp sampler2D u_mesh;
 #ifdef OUT8
 layout(std430, binding = 3) writeonly buffer Dst { uint16_t words[]; } dst;
 #define PAIR(a, b) uint16_t((a) | ((b) << 8u))
@@ -37,7 +39,7 @@ layout(std430, binding = 3) writeonly buffer Dst { uint words[]; } dst;
 
 layout(push_constant) uniform Params {
     ivec4 u_dims;     // W, H, mesh nodes per row, 4:2:2 chroma (0/1)
-    ivec4 u_out;      // y stride, uv row stride, uv base (samples: u16, or bytes with OUT8), 0
+    ivec4 u_out;      // y stride, uv row stride, uv base (samples: u16, or bytes with OUT8), mesh rows
 } p;
 
 const float CELL = 64.0;
@@ -73,13 +75,13 @@ float luma(vec2 s) {
 }
 
 void main() {
-    ivec2 ij = ivec2(gl_GlobalInvocationID.xy);
-    if ((ij.x & 1) != 0 || any(greaterThanEqual(ij, p.u_dims.xy))) return;
+    ivec2 ij = ivec2(int(gl_GlobalInvocationID.x) * 2, int(gl_GlobalInvocationID.y));
+    if (any(greaterThanEqual(ij, p.u_dims.xy))) return;
     ivec2 cell = ij >> 6;
     vec2 t = vec2(ij & 63) / CELL;
-    int n = cell.y * p.u_dims.z + cell.x;
-    vec2 a = mesh.node[n], b = mesh.node[n + 1];
-    vec2 c = mesh.node[n + p.u_dims.z], d = mesh.node[n + p.u_dims.z + 1];
+    vec2 corner = vec2(cell + 1) / vec2(p.u_dims.z, p.u_out.w);
+    vec4 gx = textureGather(u_mesh, corner, 0), gy = textureGather(u_mesh, corner, 1);
+    vec2 a = vec2(gx.w, gy.w), b = vec2(gx.z, gy.z), c = vec2(gx.x, gy.x), d = vec2(gx.y, gy.y);
     vec2 l = mix(a, c, t.y), r = mix(b, d, t.y);
     vec2 dx = (r - l) / CELL;
     vec2 s = l + (r - l) * t.x;

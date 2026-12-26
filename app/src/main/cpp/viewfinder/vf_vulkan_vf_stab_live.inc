@@ -2,9 +2,11 @@
 // Encoded Video take with stabilization while recording: the developed frame
 // waits in a ring of P010/P210 staging buffers, and this stage warps the
 // oldest one into the slot staging the encoder reads. Per submit: ring buffer
-// -> two integer sampled images (R16 luma, RG16 chroma) -> one dispatch -> slot
-// buffer, all in one command buffer per slot. The images are scratch shared
-// by all slots: submits run in order on one queue and the barriers here order
+// as two integer sampled images (R16 luma, RG16 chroma) -> one dispatch -> slot
+// buffer, all in one command buffer per slot. On Mali the images lie over the
+// ring buffer's own memory; elsewhere the frame is copied into scratch images
+// (7.5 ms of a 4K frame on a G615). Scratch and mesh texture are shared by all
+// slots: submits run in order on one queue and the barriers here order
 // the reuse. Same slot gate and sync-fd export as the other record submits.
 
 namespace {
@@ -17,6 +19,11 @@ static_assert(sizeof(StabLiveParams) == 32, "live stab push layout drift");
 
 static void destroyStabLiveSized(Context* ctx) {
     auto& s = ctx->stabLive;
+    destroyStabLiveSources(ctx);
+    if (s.meshView) vkDestroyImageView(ctx->device, s.meshView, nullptr);
+    if (s.meshImage) vkDestroyImage(ctx->device, s.meshImage, nullptr);
+    if (s.meshImageMem) vkFreeMemory(ctx->device, s.meshImageMem, nullptr);
+    s.meshView = VK_NULL_HANDLE; s.meshImage = VK_NULL_HANDLE; s.meshImageMem = VK_NULL_HANDLE;
     for (int i = 0; i < 2; ++i) {
         if (s.view[i]) vkDestroyImageView(ctx->device, s.view[i], nullptr);
         if (s.image[i]) vkDestroyImage(ctx->device, s.image[i], nullptr);
@@ -35,12 +42,30 @@ void destroyStabLive(Context* ctx) {
     auto& s = ctx->stabLive;
     destroyStabLiveSized(ctx);
     if (s.cmd[0]) vkFreeCommandBuffers(ctx->device, ctx->commandPool, 3, s.cmd);
+    if (s.queries) vkDestroyQueryPool(ctx->device, s.queries, nullptr);
     if (s.pool) vkDestroyDescriptorPool(ctx->device, s.pool, nullptr);
     if (s.pipeline) vkDestroyPipeline(ctx->device, s.pipeline, nullptr);
     if (s.layout) vkDestroyPipelineLayout(ctx->device, s.layout, nullptr);
     if (s.setLayout) vkDestroyDescriptorSetLayout(ctx->device, s.setLayout, nullptr);
     if (s.sampler) vkDestroySampler(ctx->device, s.sampler, nullptr);
     s = Context::StabLive{};
+}
+
+// GPU time of the slot's previous warp, logged every 120 frames. The slot is idle, so nothing waits.
+static void stabLiveTiming(Context* ctx, int slot) {
+    auto& s = ctx->stabLive;
+    uint64_t t[3];
+    if (!s.queried[slot] || vkGetQueryPoolResults(ctx->device, s.queries, uint32_t(slot) * 3u, 3, sizeof t, t, sizeof(uint64_t),
+                                                  VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) return;
+    s.queried[slot] = false;
+    const double ms = ctx->fusedTsPeriodNs * 1e-6;
+    s.logCopy += double(t[1] - t[0]) * ms;
+    s.logWarp += double(t[2] - t[1]) * ms;
+    s.logMax = std::max(s.logMax, double(t[2] - t[0]) * ms);
+    if (++s.logN < 120) return;
+    LOGI("vf-vk: live stab gpu %dx%d textures=%.2f warp=%.2f total=%.2f/%.2f ms (avg/max, n=%u)", s.w, s.h,
+         s.logCopy / s.logN, s.logWarp / s.logN, (s.logCopy + s.logWarp) / s.logN, s.logMax, s.logN);
+    s.logN = 0; s.logCopy = s.logWarp = s.logMax = 0.0;
 }
 
 static bool createStabLivePipeline(Context* ctx, const std::vector<uint32_t>& code) {
@@ -55,7 +80,7 @@ static bool createStabLivePipeline(Context* ctx, const std::vector<uint32_t>& co
         b[i].binding = i;
         b[i].descriptorCount = 1;
         b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-        b[i].descriptorType = i < 2 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        b[i].descriptorType = i < 3 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     }
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     li.bindingCount = 4; li.pBindings = b;
@@ -72,12 +97,15 @@ static bool createStabLivePipeline(Context* ctx, const std::vector<uint32_t>& co
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; ci.stage.module = module; ci.stage.pName = "main";
+    const VkSpecializationMapEntry entries[2] = {{0, 0, 4}, {1, 4, 4}};
+    const VkSpecializationInfo spec{2, entries, sizeof s.group, s.group};
+    ci.stage.pSpecializationInfo = &spec;
     ci.layout = s.layout;
     const VkResult r = vkCreateComputePipelines(ctx->device, pipelineCacheFor(ctx), 1, &ci, nullptr, &s.pipeline);
     vkDestroyShaderModule(ctx->device, module, nullptr);
     if (r != VK_SUCCESS) { LOGW("vf-vk: live stab pipeline failed %d", r); return false; }
     savePipelineCache(ctx);
-    VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 6}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6}};
+    VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 9}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3}};
     VkDescriptorPoolCreateInfo di{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     di.maxSets = 3; di.poolSizeCount = 2; di.pPoolSizes = sizes;
     if (vkCreateDescriptorPool(ctx->device, &di, nullptr, &s.pool) != VK_SUCCESS) return false;
@@ -86,43 +114,113 @@ static bool createStabLivePipeline(Context* ctx, const std::vector<uint32_t>& co
     ai.descriptorPool = s.pool; ai.descriptorSetCount = 3; ai.pSetLayouts = ls;
     if (vkAllocateDescriptorSets(ctx->device, &ai, s.sets) != VK_SUCCESS) return false;
     VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    if (ctx->fusedQueries != VK_NULL_HANDLE) {   // = this queue has timestamps
+        VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        qi.queryType = VK_QUERY_TYPE_TIMESTAMP; qi.queryCount = 9;
+        if (vkCreateQueryPool(ctx->device, &qi, nullptr, &s.queries) != VK_SUCCESS) s.queries = VK_NULL_HANDLE;
+    }
     ca.commandPool = ctx->commandPool; ca.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY; ca.commandBufferCount = 3;
     return vkAllocateCommandBuffers(ctx->device, &ca, s.cmd) == VK_SUCCESS;
+}
+
+static const VkFormat kStabLiveFormats[2] = {VK_FORMAT_R16_UINT, VK_FORMAT_R16G16_UINT};
+
+static bool stabLiveView(Context* ctx, VkImage image, VkFormat format, VkImageView* view) {
+    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vi.image = image; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = format;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    return vkCreateImageView(ctx->device, &vi, nullptr, view) == VK_SUCCESS;
+}
+
+static bool stabLiveTexture(Context* ctx, VkFormat format, uint32_t w, uint32_t h, VkImage* image, VkDeviceMemory* mem, VkImageView* view) {
+    VkPhysicalDeviceMemoryProperties mp{};
+    vkGetPhysicalDeviceMemoryProperties(ctx->gpu, &mp);
+    VkFormatProperties fp{};
+    vkGetPhysicalDeviceFormatProperties(ctx->gpu, format, &fp);
+    const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+    if ((fp.optimalTilingFeatures & need) != need) {
+        LOGW("vf-vk: live stab: format %d not sampled (features 0x%x)", format, fp.optimalTilingFeatures);
+        return false;
+    }
+    VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ii.imageType = VK_IMAGE_TYPE_2D; ii.format = format;
+    ii.extent = {w, h, 1};
+    ii.mipLevels = ii.arrayLayers = 1; ii.samples = VK_SAMPLE_COUNT_1_BIT;
+    ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ii.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (vkCreateImage(ctx->device, &ii, nullptr, image) != VK_SUCCESS) return false;
+    VkMemoryRequirements rq{};
+    vkGetImageMemoryRequirements(ctx->device, *image, &rq);
+    const uint32_t type = pickMemoryTypeProps(rq.memoryTypeBits, mp, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (type == UINT32_MAX) return false;
+    VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    ma.allocationSize = rq.size; ma.memoryTypeIndex = type;
+    return vkAllocateMemory(ctx->device, &ma, nullptr, mem) == VK_SUCCESS &&
+        vkBindImageMemory(ctx->device, *image, *mem, 0) == VK_SUCCESS && stabLiveView(ctx, *image, format, view);
+}
+
+// The scratch textures of the copying way; made when first needed.
+static bool stabLiveScratch(Context* ctx) {
+    auto& s = ctx->stabLive;
+    for (int i = 0; i < 2; ++i)
+        if (!s.view[i] && !stabLiveTexture(ctx, kStabLiveFormats[i], (uint32_t)(i ? s.w / 2 : s.w),
+                                           (uint32_t)(i && !s.full ? s.h / 2 : s.h), &s.image[i], &s.imageMem[i], &s.view[i])) return false;
+    return true;
+}
+
+// [src] seen as linear textures. Null when the driver wants other rows or offsets than the frame has:
+// the caller copies then, and this take does not ask again.
+static Context::StabLive::Source* stabLiveSource(Context* ctx, const ImportedBuffer& src) {
+    auto& s = ctx->stabLive;
+    if (!s.inPlace) return nullptr;
+    const auto known = s.sources.find(src.buffer);
+    if (known != s.sources.end()) return &known->second;
+    Context::StabLive::Source o;
+    const char* why = nullptr;
+    for (int i = 0; i < 2 && !why; ++i) {
+        VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ii.imageType = VK_IMAGE_TYPE_2D; ii.format = kStabLiveFormats[i];
+        ii.extent = {(uint32_t)(i ? s.w / 2 : s.w), (uint32_t)(i && !s.full ? s.h / 2 : s.h), 1};
+        ii.mipLevels = ii.arrayLayers = 1; ii.samples = VK_SAMPLE_COUNT_1_BIT;
+        ii.tiling = VK_IMAGE_TILING_LINEAR; ii.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
+        ii.initialLayout = VK_IMAGE_LAYOUT_PREINITIALIZED;  // the develop pass wrote it: keep it
+        VkFormatProperties fp{};
+        vkGetPhysicalDeviceFormatProperties(ctx->gpu, ii.format, &fp);
+        if (!(fp.linearTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) { why = "format"; break; }
+        if (vkCreateImage(ctx->device, &ii, nullptr, &o.image[i]) != VK_SUCCESS) { why = "image"; break; }
+        const VkDeviceSize at = i ? (VkDeviceSize)s.w * 2 * s.h : 0;
+        VkMemoryRequirements rq{};
+        vkGetImageMemoryRequirements(ctx->device, o.image[i], &rq);
+        const VkImageSubresource sub{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0};
+        VkSubresourceLayout l{};
+        vkGetImageSubresourceLayout(ctx->device, o.image[i], &sub, &l);
+        const VkDeviceSize frame = (VkDeviceSize)s.w * s.h * (s.full ? 4 : 3);
+        if (l.offset != 0 || l.rowPitch != (VkDeviceSize)s.w * 2) why = "rows";
+        else if (at % rq.alignment != 0 || at + rq.size > frame + 4096) why = "place";
+        else if (vkBindImageMemory(ctx->device, o.image[i], src.memory, at) != VK_SUCCESS) why = "memory";
+        else if (!stabLiveView(ctx, o.image[i], ii.format, &o.view[i])) why = "view";
+    }
+    if (why) {
+        for (int i = 0; i < 2; ++i) {
+            if (o.view[i]) vkDestroyImageView(ctx->device, o.view[i], nullptr);
+            if (o.image[i]) vkDestroyImage(ctx->device, o.image[i], nullptr);
+        }
+        LOGI("vf-vk: live stab copies its frames (%s)", why);
+        s.inPlace = false;
+        return nullptr;
+    }
+    return &(s.sources[src.buffer] = o);
 }
 
 static bool createStabLiveSized(Context* ctx, int w, int h, bool full) {
     auto& s = ctx->stabLive;
     VkPhysicalDeviceMemoryProperties mp{};
     vkGetPhysicalDeviceMemoryProperties(ctx->gpu, &mp);
-    const VkFormat fmt[2] = {VK_FORMAT_R16_UINT, VK_FORMAT_R16G16_UINT};
-    for (int i = 0; i < 2; ++i) {
-        VkFormatProperties fp{};
-        vkGetPhysicalDeviceFormatProperties(ctx->gpu, fmt[i], &fp);
-        const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
-        if ((fp.optimalTilingFeatures & need) != need) {
-            LOGW("vf-vk: live stab: format %d not sampled (features 0x%x)", fmt[i], fp.optimalTilingFeatures);
-            return false;
-        }
-        VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-        ii.imageType = VK_IMAGE_TYPE_2D; ii.format = fmt[i];
-        ii.extent = {(uint32_t)(i ? w / 2 : w), (uint32_t)(i && !full ? h / 2 : h), 1};
-        ii.mipLevels = ii.arrayLayers = 1; ii.samples = VK_SAMPLE_COUNT_1_BIT;
-        ii.tiling = VK_IMAGE_TILING_OPTIMAL;
-        ii.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-        if (vkCreateImage(ctx->device, &ii, nullptr, &s.image[i]) != VK_SUCCESS) return false;
-        VkMemoryRequirements rq{};
-        vkGetImageMemoryRequirements(ctx->device, s.image[i], &rq);
-        uint32_t type = pickMemoryTypeProps(rq.memoryTypeBits, mp, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (type == UINT32_MAX) return false;
-        VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        ma.allocationSize = rq.size; ma.memoryTypeIndex = type;
-        if (vkAllocateMemory(ctx->device, &ma, nullptr, &s.imageMem[i]) != VK_SUCCESS ||
-            vkBindImageMemory(ctx->device, s.image[i], s.imageMem[i], 0) != VK_SUCCESS) return false;
-        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-        vi.image = s.image[i]; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = fmt[i];
-        vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        if (vkCreateImageView(ctx->device, &vi, nullptr, &s.view[i]) != VK_SUCCESS) return false;
-    }
+    s.w = w; s.h = h; s.full = full;
+    // Tried on Mali only. debug.rawlens.stab_inplace = 0 | 1 for A/B runs and other makers.
+    char prop[PROP_VALUE_MAX] = {0};
+    s.inPlace = __system_property_get("debug.rawlens.stab_inplace", prop) > 0 ? atoi(prop) != 0 : ctx->arm;
+    if (!s.inPlace && !stabLiveScratch(ctx)) return false;
     s.meshW = (w + 63) / 64 + 1;
     s.meshH = (h + 63) / 64 + 1;
     VkPhysicalDeviceProperties props{};
@@ -130,7 +228,8 @@ static bool createStabLiveSized(Context* ctx, int w, int h, bool full) {
     const VkDeviceSize align = std::max<VkDeviceSize>(props.limits.minStorageBufferOffsetAlignment, 256);
     s.meshStride = ((VkDeviceSize)s.meshW * s.meshH * 8 + align - 1) / align * align;
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    bi.size = s.meshStride * 3; bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    if (!stabLiveTexture(ctx, VK_FORMAT_R32G32_SFLOAT, (uint32_t)s.meshW, (uint32_t)s.meshH, &s.meshImage, &s.meshImageMem, &s.meshView)) return false;
+    bi.size = s.meshStride * 3; bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     if (vkCreateBuffer(ctx->device, &bi, nullptr, &s.mesh) != VK_SUCCESS) return false;
     VkMemoryRequirements rq{};
     vkGetBufferMemoryRequirements(ctx->device, s.mesh, &rq);
@@ -144,7 +243,6 @@ static bool createStabLiveSized(Context* ctx, int w, int h, bool full) {
         vkBindBufferMemory(ctx->device, s.mesh, s.meshMem, 0) != VK_SUCCESS ||
         vkMapMemory(ctx->device, s.meshMem, 0, VK_WHOLE_SIZE, 0, &map) != VK_SUCCESS) return false;
     s.meshMap = static_cast<uint8_t*>(map);
-    s.w = w; s.h = h; s.full = full;
     return true;
 }
 
@@ -172,7 +270,7 @@ Java_com_matthew_rawlens_VfStabLive_initNative(JNIEnv* env, jobject, jbyteArray 
     }
     if (!createStabLiveSized(g, w, h, full == JNI_TRUE)) { destroyStabLive(g); return VFVK_DEVICE_FAILED; }
     s.out8 = out8;
-    LOGI("vf-vk: live stab ready %dx%d 4:2:%d %d-bit", w, h, full ? 2 : 0, out8 ? 8 : 10);
+    LOGI("vf-vk: live stab ready %dx%d 4:2:%d %d-bit inPlace=%d", w, h, full ? 2 : 0, out8 ? 8 : 10, s.inPlace);
     return VFVK_OK;
 }
 
@@ -237,48 +335,77 @@ Java_com_matthew_rawlens_VfStabLive_submitNative(JNIEnv* env, jobject, jobject s
     env->GetFloatArrayRegion(mesh, 0, nodes, node);
     if (env->ExceptionCheck()) return -VFVK_BAD_ARGUMENT;
 
-    VkDescriptorImageInfo img[2];
-    for (int i = 0; i < 2; ++i) img[i] = {s.sampler, s.view[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkDescriptorBufferInfo buf[2] = {{s.mesh, s.meshStride * slot, (VkDeviceSize)nodes * 4}, {dst.buffer, 0, VK_WHOLE_SIZE}};
+    Context::StabLive::Source* own = stabLiveSource(g, src);
+    if (!own && !stabLiveScratch(g)) return -VFVK_DEVICE_FAILED;
+    VkDescriptorImageInfo img[3];
+    for (int i = 0; i < 2; ++i) img[i] = {s.sampler, own ? own->view[i] : s.view[i],
+                                          own ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    img[2] = {s.sampler, s.meshView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    const VkDescriptorBufferInfo out{dst.buffer, 0, VK_WHOLE_SIZE};
     VkWriteDescriptorSet wr[4]{};
     for (uint32_t i = 0; i < 4; ++i) {
         wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         wr[i].dstSet = s.sets[slot]; wr[i].dstBinding = i; wr[i].descriptorCount = 1;
-        wr[i].descriptorType = i < 2 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        if (i < 2) wr[i].pImageInfo = &img[i]; else wr[i].pBufferInfo = &buf[i - 2];
+        wr[i].descriptorType = i < 3 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        if (i < 3) wr[i].pImageInfo = &img[i]; else wr[i].pBufferInfo = &out;
     }
     vkUpdateDescriptorSets(g->device, 4, wr, 0, nullptr);
 
     VkCommandBuffer cmd = s.cmd[slot];
+    const bool timed = gFusedTiming && s.queries != VK_NULL_HANDLE;
+    if (timed) stabLiveTiming(g, slot);
     vkResetCommandBuffer(cmd, 0);
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     if (vkBeginCommandBuffer(cmd, &begin) != VK_SUCCESS) return -VFVK_SUBMIT_FAILED;
-    stabLiveBuffer(g, cmd, src.buffer, true, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    if (timed) {
+        vkCmdResetQueryPool(cmd, s.queries, uint32_t(slot) * 3u, 3);
+        // After the develop pass of this frame, or its time would count here.
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 0, nullptr);
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, s.queries, uint32_t(slot) * 3u);
+    }
+    const VkPipelineStageFlags readStage = own ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_TRANSFER_BIT;
+    const VkAccessFlags readAccess = own ? VK_ACCESS_SHADER_READ_BIT : VK_ACCESS_TRANSFER_READ_BIT;
+    stabLiveBuffer(g, cmd, src.buffer, true, readStage, readAccess);
     stabLiveBuffer(g, cmd, dst.buffer, true, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
-    const VkDeviceSize uvBase = (VkDeviceSize)yStrideB * s.h;
-    for (int i = 0; i < 2; ++i) {
-        // Old pixels are discarded, after the previous warp finished sampling them.
-        layoutBarrier(cmd, s.image[i], VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
+    // Old pixels are discarded, after the previous warp finished sampling them.
+    const auto fill = [&](VkImage image, VkBuffer from, VkDeviceSize at, int iw, int ih) {
+        layoutBarrier(cmd, image, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
                       VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                       VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                       VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED);
         VkBufferImageCopy c{};
-        c.bufferOffset = i ? uvBase : 0;
+        c.bufferOffset = at;
         c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        c.imageExtent = {(uint32_t)(i ? s.w / 2 : s.w), (uint32_t)(i && !s.full ? s.h / 2 : s.h), 1};
-        vkCmdCopyBufferToImage(cmd, src.buffer, s.image[i], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
-        layoutBarrier(cmd, s.image[i], VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+        c.imageExtent = {(uint32_t)iw, (uint32_t)ih, 1};
+        vkCmdCopyBufferToImage(cmd, from, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+        layoutBarrier(cmd, image, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT,
                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                       VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED);
+    };
+    fill(s.meshImage, s.mesh, s.meshStride * slot, s.meshW, s.meshH);
+    for (int i = 0; i < 2; ++i) {
+        if (own) {
+            // The develop pass wrote these pixels through the buffer; the texture cache must not keep older ones.
+            layoutBarrier(cmd, own->image[i], VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT,
+                          own->fresh ? VK_IMAGE_LAYOUT_PREINITIALIZED : VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                          VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED);
+        } else fill(s.image[i], src.buffer, i ? (VkDeviceSize)yStrideB * s.h : 0, i ? s.w / 2 : s.w, i && !s.full ? s.h / 2 : s.h);
     }
-    StabLiveParams pc{{s.w, s.h, s.meshW, s.full ? 1 : 0}, {dstLayout ? st[0] / dstB : s.w, dstLayout ? st[1] / dstB : s.w, (int32_t)(dstUvBase / dstB), 0}};
+    if (own) own->fresh = false;
+    if (timed) vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, s.queries, uint32_t(slot) * 3u + 1u);
+    StabLiveParams pc{{s.w, s.h, s.meshW, s.full ? 1 : 0}, {dstLayout ? st[0] / dstB : s.w, dstLayout ? st[1] / dstB : s.w, (int32_t)(dstUvBase / dstB), s.meshH}};
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 1, &s.sets[slot], 0, nullptr);
     vkCmdPushConstants(cmd, s.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
-    vkCmdDispatch(cmd, (uint32_t)(s.w + 15) / 16, (uint32_t)(s.h + 15) / 16, 1);
-    stabLiveBuffer(g, cmd, src.buffer, false, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    vkCmdDispatch(cmd, (uint32_t(s.w) / 2 + s.group[0] - 1) / s.group[0], (uint32_t(s.h) + s.group[1] - 1) / s.group[1], 1);
+    if (timed) {
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, s.queries, uint32_t(slot) * 3u + 2u);
+        s.queried[slot] = true;
+    }
+    stabLiveBuffer(g, cmd, src.buffer, false, readStage, readAccess);
     stabLiveBuffer(g, cmd, dst.buffer, false, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
     if (vkEndCommandBuffer(cmd) != VK_SUCCESS) return -VFVK_SUBMIT_FAILED;
 

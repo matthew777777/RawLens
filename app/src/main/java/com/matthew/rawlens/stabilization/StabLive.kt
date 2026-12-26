@@ -60,6 +60,8 @@ internal class StabLive(private val c: Config) {
         val borderPx: Double = 2.0,
         /** Follow the camera more in frames smeared by their own exposure (0 = off). */
         val blurRefPx: Double = 0.01 * encodeW,
+        /** Time between frames when none is lost; the path weights are per frame of this length. */
+        val frameNs: Double = 1e9 / 30,
     )
 
     /** Warp for one frame: [mesh] = source x,y (encode px) per node, row-major. */
@@ -143,14 +145,16 @@ internal class StabLive(private val c: Config) {
      * a hand adds beyond the gyro between frames, so something passing by.
      */
     @Synchronized fun addVision(ref: Long, seq: Long, tx: Double, ty: Double, roll: Double, scale: Double): Boolean {
-        if (hypot(tx, ty) > MAX_SHIFT * c.encodeW || abs(roll) > MAX_SHIFT || abs(scale) > MAX_SHIFT) return false
+        val a = find(ref)
+        val b = find(seq)
+        // Lost frames leave the hand more time.
+        val most = MAX_SHIFT * if (a == null || b == null) 1.0 else ((b.centre - a.centre) / c.frameNs).coerceIn(1.0, 3.0)
+        if (hypot(tx, ty) > most * c.encodeW || abs(roll) > most || abs(scale) > most) return false
         val span = (seq - ref).coerceAtLeast(1)
         // A pair over a gap spreads its motion over the frames in between.
         for (f in frames) if (f.seq in ref + 1..seq) {
             f.extra = doubleArrayOf(ty / fye / span, -tx / fxe / span, -roll / span, scale / span)
         }
-        val a = find(ref)
-        val b = find(seq)
         if (span == 1L && a != null && b != null) sync(a, b, -roll)
         return true
     }
@@ -241,6 +245,11 @@ internal class StabLive(private val c: Config) {
         val lam = DoubleArray(n) { j ->
             if (c.blurRefPx <= 0) 1.0 else 1.0 + (frames[j].blur / c.blurRefPx).let { it * it }
         }
+        // When each frame was taken, in frames; the three emitted ones first.
+        val time = DoubleArray(n + 3)
+        for (j in 0 until n) time[j + 3] = (frames[j].centre - frames[0].centre) / c.frameNs
+        for (k in 0..2) time[2 - k] = past.getOrNull(past.size - 1 - k)
+            ?.let { (it.frame.centre - frames[0].centre) / c.frameNs } ?: (time[3 - k] - 1.0)
         val d = DoubleArray(AXES)
         val lo = DoubleArray(n)
         val hi = DoubleArray(n)
@@ -250,7 +259,7 @@ internal class StabLive(private val c: Config) {
                 lo[j] = f.room!!.limit(f.plan, a, 0)
                 hi[j] = f.room!!.limit(f.plan, a, 1)
             }
-            val s = solve(p[a], lo, hi, s0[a], lam, c.lookahead)
+            val s = solve(p[a], lo, hi, s0[a], lam, c.lookahead, time, STILL[a])
             for (j in 0 until n) frames[j].plan[a] = s[j] - p[a][j]
             d[a] = frames[0].plan[a]
         }
@@ -478,13 +487,37 @@ internal class StabLive(private val c: Config) {
         private const val TRIM_NS = 1_000_000_000L
         private const val REF_LOOKAHEAD = 30.0
         private val W = doubleArrayOf(1e3, 3e3, 1e3)
+        /**
+         * How much more each axis (pitch, yaw, roll, zoom) resists moving at all. Walking sways the view
+         * mostly up and down, and people pan sideways: this takes a third to a half of the 0.2-1 Hz sway
+         * that was left and still ends a pan without a swing. More runs into the crop limit on a rough walk.
+         */
+        private val STILL = doubleArrayOf(3.0, 2.0, 1.0, 1.0)
         /** Pull to the camera with the correction at zero and at the crop limit. */
         private const val PULL_MIN = 0.03
         private const val PULL_MAX = 10.0
         private const val REWEIGHTS = 3
         /** ADMM step weight, near the stiffness of the path terms: ~8x fewer steps than 1. */
         private const val RHO = 30.0
-        private val D = arrayOf(doubleArrayOf(-1.0, 1.0), doubleArrayOf(1.0, -2.0, 1.0), doubleArrayOf(-1.0, 3.0, -3.0, 1.0))
+        /** Shortest and longest step the path terms see: beyond, they would get too stiff or let go of the path. */
+        private const val MIN_STEP = 0.5
+        private const val MAX_STEP = 6.0
+
+        /**
+         * Weights that turn the values at [order]+1 frames, from [first], into the path's
+         * derivative there, times the root of the time each term stands for. At an even pace: −1 1,
+         * 1 −2 1, −1 3 −3 1. After lost frames the longer step is a longer time, not a jump:
+         * counted per frame, a steady pan was bent around every gap.
+         */
+        private fun stencil(t: DoubleArray, first: Int, order: Int): DoubleArray {
+            var k = sqrt((t[first + order] - t[first]) / order)
+            for (i in 2..order) k *= i
+            return DoubleArray(order + 1) { a ->
+                var v = k
+                for (b in 0..order) if (b != a) v /= t[first + a] - t[first + b]
+                v
+            }
+        }
 
         /**
          * Smoothed path over [p] (window), corrections between -[lo] and
@@ -492,8 +525,11 @@ internal class StabLive(private val c: Config) {
          * extra pull to the camera per frame (1 = none). The weights are set
          * for a 30-frame look-ahead; a shorter one shortens the filter with it
          * (w_k ∝ L^k), else it plans further than it can see and overshoots.
+         * [time] = when the three past values and the window were taken, in frames; null = evenly.
+         * [still] = extra weight on standing still ([STILL]).
          */
-        internal fun solve(p: DoubleArray, lo: DoubleArray, hi: DoubleArray, s0: DoubleArray, ease: DoubleArray, lookahead: Int): DoubleArray {
+        internal fun solve(p: DoubleArray, lo: DoubleArray, hi: DoubleArray, s0: DoubleArray, ease: DoubleArray, lookahead: Int,
+                           time: DoubleArray? = null, still: Double = 1.0): DoubleArray {
             val n = p.size
             val scale = (DoubleArray(n) { 0.5 * (lo[it] + hi[it]) }.also { it.sort() })[n / 2].coerceAtLeast(1e-9)
             val r = lookahead.coerceIn(2, 60) / REF_LOOKAHEAD
@@ -503,10 +539,12 @@ internal class StabLive(private val c: Config) {
             val bot = DoubleArray(n) { q[it] - lo[it] / scale }
             val top = DoubleArray(n) { q[it] + hi[it] / scale }
             val old = DoubleArray(3) { (s0[it] - p[0]) / scale }
+            val at = DoubleArray(n + 3)
+            for (j in 1 until n + 3) at[j] = at[j - 1] + (if (time == null) 1.0 else (time[j] - time[j - 1]).coerceIn(MIN_STEP, MAX_STEP))
             for (o in 0 until 3) {
-                val w = W[o] * r.pow(o + 1)
-                val e = D[o]
+                val w = W[o] * r.pow(o + 1) * (if (o == 0) still else 1.0)
                 for (row in 0 until n) {
+                    val e = stencil(at, row + 2 - o, o + 1)
                     var known = 0.0
                     for (a in e.indices) { val x = row - o - 1 + a; if (x < 0) known += e[a] * old[3 + x] }
                     for (a in e.indices) {
