@@ -217,6 +217,20 @@ deleted afterwards. Less than about 6 GB of free storage leaves the recording ou
 Cameras that appear only under another app's name are now also tried in their other sensor modes of the normal size (OPPO, OnePlus, realme). When
 the picture is too dark to show an in-sensor zoom, the phone's own mode data decides, and the result says so.
 
+## Settings named by phone owners (1.99)
+
+`ReportedSettings` holds settings without root that owners describe and the general search missed: Xiaomi session types 0x9008, 0x9002, 0x900b and
+0x900d (Snapdragon) and 0x900c (MediaTek), Xiaomi's f-number, Samsung's 60 fps key, Motorola's own mode beside an unused video stream, and the
+Pixel 11 Pro tele with its exact set of streams. OPPO, OnePlus and realme are also asked for modes 33, 34 and 42, vivo for 32. None of it was proven
+here before: the picture, or for the aperture the f-number the lens reports, decides. The Pixel try comes last because a wrong set of streams
+stops the camera service. Only setting names and numbers were taken over, no code or files.
+
+New for every camera: the black level is measured with the shortest exposure and compared with what the phone says. Sony phones also show the
+sensor's name and are asked for 0.5 s and 2 s, with and without Sony's own key.
+
+The "50 MP test" on vivo starts with the photo request of vivo's own camera on an X300 Pro, as its camera service listed it: preview, full RAW,
+full JPEG and normal RAW, the preview never stopping. The log says for each photo whether the RAWs and the JPEG hold a picture.
+
 ## vivo X200 Pro and X300 Pro: vivo's own request (1.98)
 
 Before the blind numbers of 1.97 the "50 MP test" now sends what vivo's own camera sends for a full-size RAW on an X300 Ultra, as recorded by

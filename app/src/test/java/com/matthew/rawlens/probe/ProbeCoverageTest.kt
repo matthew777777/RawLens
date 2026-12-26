@@ -39,7 +39,7 @@ class ProbeCoverageTest {
                 if (r.maxResolution) setOf(r.size) else emptySet(), emptyList(), emptyList(), 0, sensorModes = modes)
             val inputs = RootSensorScan.Inputs(emptyList(), emptyMap(), CameraDumpParser.Dump(listOf(d), 0, emptyList(), tags),
                 setOf(r.camera), emptyList(), emptyList(), emptyList(), "", emptyList())
-            val plan = SensorModeProbe.plan(RootSensorScan.candidates(inputs) + RootSensorScan.featureCandidates(inputs) +
+            val plan = SensorModeProbe.plan(ReportedSettings.candidates(inputs, phone) + RootSensorScan.candidates(inputs) + RootSensorScan.featureCandidates(inputs) +
                 RootSensorScan.blindCandidates(inputs, setOf(r.camera)), setOf(r.camera))
             most = maxOf(most, plan.size)
             r.keys.isEmpty() && r.size == r.normal || plan.any { a ->

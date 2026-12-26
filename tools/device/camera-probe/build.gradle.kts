@@ -6,7 +6,7 @@ plugins {
 
 /** The scan, the probe and the lens stores are RawLens's own files: one copy, so formats cannot drift. */
 val sharedSources = listOf(
-    "RootSensorScan", "SensorModeProbe", "SamsungOutput", "CameraDumpParser", "MtkImgsensorElf", "QcomSensorModule",
+    "RootSensorScan", "ReportedSettings", "SensorModeProbe", "SamsungOutput", "CameraDumpParser", "MtkImgsensorElf", "QcomSensorModule",
     "VendorKeys", "VendorKeyJson", "VendorKeyAndroid", "VendorKeyApply", "VendorKeyStore", "VendorSessionConfiguration",
     "VirtualLens", "LensRecipe", "VivoCameraGate", "SamsungRawCompatibility", "SamsungShot", "RawSizePreferenceStore", "RawFormatPreferenceStore", "PackedRawFormat", "EncodedVideoSettingsMigration",
     "SettingsBackup", "CrawFormat", "LensProfilesBackup", "LensListStore", "DngMetadataOverrides", "ProgramAeProfile",
@@ -40,8 +40,8 @@ android {
         applicationId = if (samsungName) "com.samsung.rawlens.probe" else "com.matthew.rawlens.probe"
         minSdk = 29
         targetSdk = 37
-        versionCode = 99
-        versionName = "1.98"
+        versionCode = 100
+        versionName = "1.99"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         externalNativeBuild { cmake { arguments("-DCMAKE_BUILD_TYPE=Release") } }

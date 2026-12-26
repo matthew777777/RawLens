@@ -203,7 +203,7 @@ internal object SensorModeProbe {
         }.distinctBy { listOf(it.cameraId, it.size, it.route, it.candidate.feature) }.let { all ->
             // One camera after the other, so it stays open; numbers tried blindly come last, for whoever stops early.
             val order = all.map { it.cameraId }.distinct()
-            all.sortedWith(compareBy({ it.candidate.why == RootSensorScan.BLIND_WHY }, { order.indexOf(it.cameraId) }))
+            all.sortedWith(compareBy({ it.candidate.why == ReportedSettings.RISKY }, { it.candidate.why == RootSensorScan.BLIND_WHY }, { order.indexOf(it.cameraId) }))
         }
 
     /**
@@ -237,6 +237,12 @@ internal object SensorModeProbe {
         if (gotSize != a.size) return Verdict.FAILED to "got $gotSize, not ${a.size}"
         if (flat) return Verdict.FAILED to "frame is flat (no picture)"
         if (a.unlistedSize && filled != null && filled.startsWith(PARTLY)) return Verdict.FAILED to "not a real ${a.size}: $filled"
+        ReportedSettings.apertureReached(a.candidate.feature, modeValues[ReportedSettings.APERTURE])?.let { reached ->
+            val now = modeValues[ReportedSettings.APERTURE]; val before = baseline?.modeValues?.get(ReportedSettings.APERTURE)
+            return if (!reached) Verdict.FAILED to "the lens stayed at f/$now"
+                else if (before == null || before == now) Verdict.UNCONFIRMED to "the phone names f/$now, but nothing shows that it changed"
+                else Verdict.WORKS to "the lens went from f/$before to f/$now"
+        }
         val own = a.route.keys.map { it.name }.toSet()
         val lens = modeValues[ACTIVE_LENS]; val normalLens = baseline?.modeValues?.get(ACTIVE_LENS)
         if (lens != null && normalLens != null && lens != normalLens) return Verdict.FAILED to "the phone changed to lens $lens instead"
@@ -252,7 +258,7 @@ internal object SensorModeProbe {
             if (ran != normal) return Verdict.UNCONFIRMED to "the sensor runs mode $ran, not ${a.candidate.index} (normally $normal)"
             if (crop <= 1 && block <= maxOf(1, baseline.block)) return Verdict.FAILED to "frames arrive but $STAYED $ran"
         }
-        val proof = modeValues.filterKeys { it !in own && it != ACTIVE_LENS }.filter { (k, v) ->
+        val proof = modeValues.filterKeys { it !in own && it != ACTIVE_LENS && it != ReportedSettings.APERTURE }.filter { (k, v) ->
             a.candidate.index >= 0 && v.split(',').lastOrNull()?.trim() == a.candidate.index.toString() && baseline?.modeValues?.get(k) != v
         }
         if (proof.isNotEmpty() && !slow) return Verdict.WORKS to "HAL reports ${proof.entries.first().let { "${it.key.substringAfterLast('.')}=${it.value}" }}"
@@ -649,6 +655,8 @@ internal object SensorModeProbe {
         val thumbnail = more(2, 320, 240)
         val fullJpeg = more(3, size.width, size.height, ImageFormat.JPEG)
         val fullYuv = more(3, size.width, size.height)
+        val extras = route.extras.map { it to if (it.encoder) ImageReader.newInstance(it.width, it.height, ImageFormat.PRIVATE, 4, android.hardware.HardwareBuffer.USAGE_VIDEO_ENCODE)
+            else ImageReader.newInstance(it.width, it.height, ImageFormat.YUV_420_888, 3) }
         var session: CameraCaptureSession? = null
         try {
             val frames = ArrayList<Long>()
@@ -668,7 +676,7 @@ internal object SensorModeProbe {
             val previews = java.util.concurrent.atomic.AtomicInteger()
             val photo = java.util.concurrent.ConcurrentLinkedQueue<String>()
             side?.setOnImageAvailableListener({ r -> while (true) { (runCatching { r.acquireNextImage() }.getOrNull() ?: break).close(); previews.incrementAndGet() } }, handler)
-            for (r in listOfNotNull(readable, thumbnail, fullYuv)) r.setOnImageAvailableListener({ while (true) (runCatching { it.acquireNextImage() }.getOrNull() ?: break).close() }, handler)
+            for (r in listOfNotNull(readable, thumbnail, fullYuv) + extras.map { it.second }) r.setOnImageAvailableListener({ while (true) (runCatching { it.acquireNextImage() }.getOrNull() ?: break).close() }, handler)
             for (one in listOfNotNull(jpeg, fullJpeg)) one.setOnImageAvailableListener({ r -> runCatching { r.acquireNextImage() }.getOrNull()?.use { photo += "JPEG ${it.width}x${it.height}, ${it.planes[0].buffer.remaining()} bytes" } }, handler)
             reader.setOnImageAvailableListener({ r ->
                 // Drain every image: acquireLatestImage would skip frames and halve the measured rate.
@@ -716,7 +724,7 @@ internal object SensorModeProbe {
                         ?: chars.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)?.getOffsetForIndex(0, 0)?.toFloat()
                     val top = runCatching { result.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL) }.getOrNull() ?: white
                     if (black != null && top != Int.MAX_VALUE) told.set(Told(black, top))
-                    for (k in keysOf(result, chars)) if (k.name == ACTIVE_LENS || MODE_RESULT.containsMatchIn(k.name)) {
+                    for (k in keysOf(result, chars)) if (k.name == ACTIVE_LENS || k.name == ReportedSettings.APERTURE || MODE_RESULT.containsMatchIn(k.name)) {
                         val v = valueText(result, k) ?: continue
                         synchronized(modeValues) { modeValues[k.name] = v }
                         if (k.name == SENSOR_MODE) settled = if (v == normalMode) settled + 1 else 0
@@ -749,6 +757,7 @@ internal object SensorModeProbe {
             // Android refuses a maximum-resolution photo that also goes to an ordinary stream.
             if (!route.maxRes && (route.video || side != null && !route.beside && !route.live)) builder.addTarget(side!!.surface)
             if (route.shared) builder.addTarget(side!!.surface)
+            for ((extra, r) in extras) if (extra.filled) builder.addTarget(r.surface)
             if (route.jpegShot) builder.addTarget(jpeg!!.surface)
             // Samsung takes its JPEG and thumbnail in one photo.
             for (r in listOfNotNull(fullJpeg, thumbnail)) builder.addTarget(r.surface)
@@ -765,7 +774,7 @@ internal object SensorModeProbe {
                 if (route.maxRes && Build.VERSION.SDK_INT >= 31) it.addSensorPixelModeUsed(CaptureRequest.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION)
             }, side?.let { output(it, SamsungOutput.PREVIEW) }, jpeg?.let { output(it, SamsungOutput.PICTURE) },
                 readable?.let { output(it, SamsungOutput.PREVIEW) }, fullJpeg?.let { output(it, SamsungOutput.PICTURE) },
-                fullYuv?.let { output(it, SamsungOutput.PICTURE) }, thumbnail?.let { output(it, SamsungOutput.THUMBNAIL) })
+                fullYuv?.let { output(it, SamsungOutput.PICTURE) }, thumbnail?.let { output(it, SamsungOutput.THUMBNAIL) }) + extras.map { OutputConfiguration(it.second.surface) }
             // The other apps' own order: rawr names its normal RAW first, Unspektrawesome its preview last.
             val outputs = if (route.rawBeside) listed.reversed() else if (route.shared) listed.filterIndexed { i, _ -> i != 1 } + listed[1] else listed
             if (physical != null) outputs.forEach { it.setPhysicalCameraId(physical) }
@@ -839,7 +848,7 @@ internal object SensorModeProbe {
                 if ((still || route.live) && side != null) " (preview images ${previews.get()}; ${photo.distinct().joinToString().ifEmpty { "nothing at all from the photo" }})" else "") }
         } finally {
             runCatching { session?.close() }
-            closeReaders(handler, reader, side, jpeg, readable, thumbnail, fullJpeg, fullYuv)
+            closeReaders(handler, reader, side, jpeg, readable, thumbnail, fullJpeg, fullYuv, *extras.map { it.second }.toTypedArray())
         }
     }
 
@@ -1054,7 +1063,7 @@ internal object SensorModeProbe {
         photo && !beside && !unlisted && !route.maxRes && !route.live && !route.vivoGate && route.slowFps == 0
 
     /** RawLens can use this route: a stream use case only on photos so far, Samsung's marks and maximum resolution beside a video not at all yet. */
-    internal fun usable(a: Attempt): Boolean = a.route.size == null && !(a.route.maxRes && a.route.video) && !a.route.marks && !a.route.previewKeys && !a.route.shared && if (isPhoto(a)) !onlyFaster(a) else a.route.useCase == 0L && !a.route.vivoGate
+    internal fun usable(a: Attempt): Boolean = a.route.size == null && !(a.route.maxRes && a.route.video) && !a.route.marks && !a.route.previewKeys && !a.route.shared && a.route.extras.isEmpty() && if (isPhoto(a)) !onlyFaster(a) else a.route.useCase == 0L && !a.route.vivoGate
 
     /** A 60 fps mode beside a video stream: as a photo it is only a smaller picture. */
     private fun onlyFaster(a: Attempt) = a.route.video && a.candidate.fps >= 48 && a.size.width.toLong() * a.size.height < STILL_ONLY_PIXELS
