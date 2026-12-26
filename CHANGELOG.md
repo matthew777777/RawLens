@@ -10,6 +10,7 @@ Notable changes to RawLens are documented here. The project follows [Semantic Ve
 
 - MFSRv2 merge: faster on Mali and Adreno; on older Snapdragon phones (Adreno 600 and 700 series) it no longer hangs, gives a broken picture or uses a wrong 1x kernel. Tested with a test program on those phones, not yet in the app.
 - MFSRv2 no longer crashes on very dark scenes when the phone cuts the shadows to pure black (seen on a Galaxy S24). Such a photo is merged with LK-R v2 instead.
+- Pixel 10: photos no longer get stuck while they are saved. The graphics driver of this phone could crash while a photo was developed, and no photo was saved after that. Phones with a PowerVR graphics chip now get the work in small steps, and RawLens develops the photo again if the chip stops answering. 29 photos in a row were saved in the test.
 - MFSR v2 asks the graphics chip first whether it can run the merge. If not, the photo is merged with LK-R v2 instead of failing or coming out broken. No phone is known yet that needs this.
 - Offline merge repairs hot pixels as the live merge does: it uses the list saved in the burst, and also searches the burst itself. Not tried on a phone yet.
 - Merges run at normal processor priority, no longer at a low one. Speed not measured on a phone yet.
@@ -48,6 +49,7 @@ Notable changes to RawLens are documented here. The project follows [Semantic Ve
 - Focus peaking and the focus loupe are now drawn by the GPU as part of the viewfinder picture, so they no longer trail behind when you move. This works in the RAW and BGU viewfinders; the plain ISP preview and the Encoded Video monitor still use the separate layer. Compared with the old lines on a Mac; not tried on a phone yet.
 - LK-R: fewer coloured dots in very dark parts of exposure brackets, and impossible pixel values are replaced from the reference frame.
 - Night mode on the Photo / Video / Night switcher; learned exposure and white balance.
+- RAW Lite, a new experimental choice for RAW video compression: the phone's HEVC encoder compresses the camera's RAW (Android 13 and later). Lossy, about 1 MB per frame in our clips, middle of the picture only. On a Redmi a 60-second take dropped no frames.
 - CRAW Dense (codec 5), CRAW Auto (default) and CRAW Live VL (codec 6, visually lossless).
 - CRAW Auto: low-end phones always record Live; Dense workers use all fast cores instead of only the prime core on 1+3+4 chips; Auto changes to Live when frames take too long to encode, before the camera skips many, and stays there longer each time. Checked on one phone with its CPU slowed down, not on a low-end phone.
 - LK-R merges original Quad / 4×4 samples; background 50 MP merges; crop mode 28–75 mm.

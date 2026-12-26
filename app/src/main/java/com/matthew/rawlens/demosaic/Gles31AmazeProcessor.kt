@@ -403,7 +403,7 @@ class Gles31AmazeProcessor(
                     }
                 }
             } finally {
-                GLES31.glDeleteTextures(1, intArrayOf(importId), 0)
+                GlDelete.textures(1, intArrayOf(importId), 0)
                 VfEglImport.destroyEGLImage(eglImage)
                 session.textures.release(assembled)
             }
@@ -564,7 +564,7 @@ class Gles31AmazeProcessor(
                     rcdFinal(session, importId, width, height, cameraToAcescgColumnMajor,
                         cameraWhiteNormalized, cameraLinear, luma, whiteWindow, rgbLens, consume)
                 } finally {
-                    GLES31.glDeleteTextures(1, intArrayOf(importId), 0)
+                    GlDelete.textures(1, intArrayOf(importId), 0)
                 }
             } finally {
                 VfEglImport.destroyEGLImage(eglImage)
@@ -754,7 +754,7 @@ class Gles31AmazeProcessor(
                     session.textures.release(output)
                 }
             } finally {
-                GLES31.glDeleteTextures(1, intArrayOf(uploadId), 0)
+                GlDelete.textures(1, intArrayOf(uploadId), 0)
             }
         }
     }
@@ -1021,6 +1021,37 @@ class Gles31AmazeProcessor(
         cameraLinear: Boolean = false,
         luma: RawLumaResidual? = null,
         hgf: Boolean = false,
+        hgfNoise: RawNoiseEstimate? = null,
+        consume: (AmazeGpuOutput) -> T
+    ): T {
+        repeat(HUNG_RETRIES) {
+            try {
+                return processOnce(input, clipPoint, cameraToAcescgColumnMajor, cameraWhiteNormalized, fusedOutputSettings, whiteWindow,
+                    cameraLinear, luma, hgf, hgfNoise, consume)
+            } catch (hung: GpuHungException) {
+                // Thrown before [consume]. The old context is not closed: any call on it would block for good.
+                Log.w(LOG_TAG, "developing again in a new GL context", hung)
+                processingSession = null
+                processingThread = null
+            }
+        }
+        return processOnce(input, clipPoint, cameraToAcescgColumnMajor, cameraWhiteNormalized, fusedOutputSettings, whiteWindow,
+            cameraLinear, luma, hgf, hgfNoise, consume)
+    }
+
+    private fun <T> processOnce(
+        input: AmazeInput,
+        clipPoint: Float,
+        cameraToAcescgColumnMajor: FloatArray,
+        cameraWhiteNormalized: FloatArray,
+        fusedOutputSettings: JpegOutputSettings?,
+        whiteWindow: FloatArray = floatArrayOf(
+            SceneLinearColorProcessor.WHITE_WINDOW_LDR_START,
+            SceneLinearColorProcessor.WHITE_WINDOW_LDR_END
+        ),
+        cameraLinear: Boolean = false,
+        luma: RawLumaResidual? = null,
+        hgf: Boolean = false,
         /** Own estimate of the mosaic's noise (never the DNG profile); picks the HGF weights and feeds the network. */
         hgfNoise: RawNoiseEstimate? = null,
         consume: (AmazeGpuOutput) -> T
@@ -1090,6 +1121,7 @@ class Gles31AmazeProcessor(
                 // GL object deletion/reuse is command-ordered, so a blocking glFinish is not
                 // needed here. The final glReadPixels is the one unavoidable synchronization.
                 executor.releaseIntermediates()
+                if (GlDelete.hung) throw GpuHungException()
                 val result = consume(
                     AmazeGpuOutput(
                         executor.output.id,
@@ -1323,6 +1355,7 @@ class Gles31AmazeProcessor(
                 if (guide == null) opposedRaw(raw, codes, gains, localBlack, active, it, destination)
                 else if (guide.rgba.isNotEmpty()) guidedHighlights(raw, guide, codes, gains, localBlack, active, it, destination)
             }
+            GlDelete.submit()
             releaseTexture(codes)
             releaseTexture(gains)
         }
@@ -1422,7 +1455,7 @@ class Gles31AmazeProcessor(
                     "${(System.nanoTime() - started) / 1_000_000}ms")
             } finally {
                 GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, 0)
-                GLES31.glDeleteBuffers(1, ssbo, 0)
+                GlDelete.buffers(1, ssbo, 0)
                 releaseTexture(seg)
                 releaseTexture(dilated)
                 releaseTexture(mask)
@@ -1445,8 +1478,8 @@ class Gles31AmazeProcessor(
                     // One GPU submission per tile. Unflushed, the whole frame (12 tiles x ~20
                     // passes at 12 MP) reaches KGSL as one command at the first fence; on
                     // Adreno 610 that ran >2 s, tripped the GPU fault ("IOCTL_KGSL_GPU_COMMAND
-                    // failed: errno 35") and lost the context. glFlush does not block.
-                    GLES31.glFlush()
+                    // failed: errno 35") and lost the context. glFlush does not block; PowerVR waits here.
+                    GlDelete.submit()
                 }
             }
             // The fused output is read back via FBO/glReadPixels. Make the tile image stores
@@ -2053,7 +2086,7 @@ class Gles31AmazeProcessor(
         override fun close() {
             if (closed) return
             closed = true
-            GLES31.glDeleteTextures(1, intArrayOf(id), 0)
+            GlDelete.textures(1, intArrayOf(id), 0)
             MemoryLeakDiagnostics.glTextureReleased(byteSize)
         }
     }
@@ -2129,6 +2162,7 @@ class Gles31AmazeProcessor(
             )
             check(surface != EGL14.EGL_NO_SURFACE) { "Could not create EGL pbuffer" }
             makeCurrent()
+            GlDelete.newContext()
             MemoryLeakDiagnostics.eglContextAllocated()
         }
 
@@ -2177,6 +2211,7 @@ class Gles31AmazeProcessor(
         // when the camera closes/backgrounds; full-resolution sensor/output textures are excluded.
         const val MAX_RETAINED_TEXTURE_BYTES = 256L * 1024L * 1024L
         const val GAINMAP_DOWNSCALE = 4
+        const val HUNG_RETRIES = 2
         const val LOG_TAG = "RawLensDevelop"
         val UNIT_WHITE = floatArrayOf(1f, 1f, 1f)
         val IDENTITY_MATRIX = floatArrayOf(

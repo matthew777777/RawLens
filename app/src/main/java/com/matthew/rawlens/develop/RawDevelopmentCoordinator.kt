@@ -1304,11 +1304,11 @@ class RawDevelopmentCoordinator(context: Context) {
                     outputSettings
                 )
             } finally {
-                GLES31.glDeleteTextures(1, intArrayOf(rcTex), 0)
+                GlDelete.textures(1, intArrayOf(rcTex), 0)
                 MemoryLeakDiagnostics.glTextureReleased((width / 2).toLong() * (height / 2) * 4L)
             }
         } finally {
-            GLES31.glDeleteTextures(1, intArrayOf(mergedTex), 0)
+            GlDelete.textures(1, intArrayOf(mergedTex), 0)
             MemoryLeakDiagnostics.glTextureReleased(width.toLong() * height * 16L)
         }
     }
@@ -1337,7 +1337,7 @@ class RawDevelopmentCoordinator(context: Context) {
             }
             return tex[0]
         } catch (t: Throwable) {
-            GLES31.glDeleteTextures(1, tex, 0)
+            GlDelete.textures(1, tex, 0)
             MemoryLeakDiagnostics.glTextureReleased(width.toLong() * height * 16L)
             throw t
         }
@@ -1367,7 +1367,7 @@ class RawDevelopmentCoordinator(context: Context) {
             }
             return tex[0]
         } catch (t: Throwable) {
-            GLES31.glDeleteTextures(1, tex, 0)
+            GlDelete.textures(1, tex, 0)
             MemoryLeakDiagnostics.glTextureReleased(width.toLong() * height * 4L)
             throw t
         }
