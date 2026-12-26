@@ -339,6 +339,7 @@ internal object RawLensCheck {
         private var photoReader: ImageReader? = null
         private var photoPreview: ImageReader? = null
         private var samsung: SamsungShot.Streams? = null
+        private var jpegBeside: JpegBeside? = null
         private var seenView: SensorModeProbe.View? = null
         private var exposure = ModeShot.Exposure(0, 0)
         private var focus: Float? = null
@@ -405,6 +406,7 @@ internal object RawLensCheck {
             ?.filter { it.upper == lens.rawPreviewFps }?.maxByOrNull { it.lower }
 
         private fun photoReader(p: LensPhoto) = reader(p.width, p.height, p.format, p.buffers, when {
+            p.jpegBeside -> 0L
             p.vendorUsage -> RawSizePreferenceStore.VENDOR_READER_USAGE or (if (p.cpuUsage) HardwareBuffer.USAGE_CPU_READ_OFTEN else 0L)
             p.cpuReadable -> HardwareBuffer.USAGE_CPU_READ_OFTEN
             else -> HardwareBuffer.USAGE_GPU_DATA_BUFFER })
@@ -674,13 +676,19 @@ internal object RawLensCheck {
                     VendorKeyApply.applyRequestKeys(this, keys, chars, physical, ::log)
                 }.build() }
                 if (count == 1) session!!.capture(stills[0], watch, handler) else session!!.captureBurst(stills, watch, handler)
-                var got = 0
+                var looked = 0
+                // A picture can come before the phone says that its photo began: it counts once that is known.
+                val passed = HashSet<Long>()
+                fun got() = looked + passed.count { it in watch.started }
                 val end = SystemClock.elapsedRealtime() + PHOTO_MS
-                while (got + watch.failed.get() < count && SystemClock.elapsedRealtime() < end) {
+                while (got() + watch.failed.get() < count && SystemClock.elapsedRealtime() < end) {
                     val img = r.newest(1000) ?: continue
-                    img.use { if (it.timestamp in watch.started) { got++; judge(it, watch)?.let { bad -> return bad } } }
+                    img.use { if (it.timestamp in watch.started) { looked++; judge(it, watch)?.let { bad -> return bad } } else passed += it.timestamp }
                 }
-                if (got < count) return if (count == 1) "the photo did not arrive" else "the burst lost ${count - got} of $count photos"
+                if (got() < count) {
+                    note("missing photo: ${watch.started.size} of $count began, data came for ${watch.done.get()}, ${watch.failed.get()} failed, ${passed.size} viewfinder frames in between")
+                    return if (count == 1) "the photo did not arrive" else "the burst lost ${count - got()} of $count photos"
+                }
             }
             return null
         }
@@ -768,7 +776,11 @@ internal object RawLensCheck {
             })
             val spec = p.preview ?: p.idleStream
             val beside = spec?.let { photoPreview ?: drained(it, if (Way.THREE in ways) 3 else 4).also { r -> photoPreview = r } }
-            beside?.let { outputs += bound(it.surface, spec.useCase) }
+            beside?.let { outputs.add(if (p.jpegBeside) 0 else outputs.size, bound(it.surface, spec.useCase)) }
+            if (p.jpegBeside) {
+                val r = raw ?: return "no viewfinder"
+                outputs += (jpegBeside ?: JpegBeside(p, r.width, r.height, handler).also { jpegBeside = it }).surfaces.map { bound(it, 0L) }
+            }
             val (parameters, report) = VendorKeyApply.buildSessionParameters(device, keys.mergedWith(p.scoped(VendorKeyScope.SESSION))
                 .let { if (p.slowFps == 0) it else it.copy(rawPreviewFps = p.slowFps) }, chars, ::log,
                 if (p.previewRequests) CameraDevice.TEMPLATE_PREVIEW else CameraDevice.TEMPLATE_STILL_CAPTURE)
@@ -786,7 +798,9 @@ internal object RawLensCheck {
                 if (Way.QUICK in ways && r.get(CaptureResult.CONTROL_AE_STATE).let { it == CaptureResult.CONTROL_AE_STATE_CONVERGED ||
                         it == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED }) ready.countDown()
                 if (Way.QUICK in ways) Unit
-                else if (held != null) {
+                else if (p.jpegBeside) {
+                    if (JpegBeside.ready(r, chars)) { if (resting.incrementAndGet() >= JpegBeside.READY_FRAMES) ready.countDown() } else resting.set(0)
+                } else if (held != null) {
                     if (r.get(CaptureResult.LENS_STATE) == CaptureResult.LENS_STATE_STATIONARY) { if (resting.incrementAndGet() >= RESTING_FRAMES) ready.countDown() }
                     else resting.set(0)
                 } else {
@@ -800,8 +814,12 @@ internal object RawLensCheck {
                 else if (Way.SPARE !in ways) { set(CaptureRequest.CONTROL_AF_MODE, continuousAf()); set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE) }
                 slowRange(p)?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
                 if (Way.BARE !in ways) photoKeys(this, p.previewProfile())
+                if (p.jpegBeside) { JpegBeside.lowIsoPreview(this, chars); JpegBeside.keepFocusing(this) }
             }.build(), watch, handler)
+            val start = SystemClock.elapsedRealtime()
             waitFor(p.settleMs) { ready.count == 0L }
+            if (p.jpegBeside) note("photo session: " + (if (ready.count == 0L) "in focus after ${SystemClock.elapsedRealtime() - start} ms" else "NOT in focus after ${p.settleMs} ms") +
+                (watch.newest.get()?.let { r -> ", focus ${r.get(CaptureResult.LENS_FOCUS_DISTANCE)}, state ${r.get(CaptureResult.CONTROL_AF_STATE)}, ISO ${r.get(CaptureResult.SENSOR_SENSITIVITY)}" } ?: ", no preview frame"))
             return null
         }
 
@@ -844,6 +862,7 @@ internal object RawLensCheck {
                 addTarget(photoReader!!.surface)
                 if (!p.separateSession && p.vivoStill) raw?.let { addTarget(it.surface) }
                 if (p.preview?.videoEncode == true) photoPreview?.let { addTarget(it.surface) }
+                if (p.jpegBeside) jpegBeside!!.surfaces.forEach(::addTarget)
                 if (p.maxResolution && Build.VERSION.SDK_INT >= 31) set(CaptureRequest.SENSOR_PIXEL_MODE, CaptureRequest.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION)
                 val spare = Way.SPARE in ways
                 val shortest = if (p.separateSession && p.width.toLong() * p.height > 100_000_000L) 142_857_143L else maxOf(33_333_333L, p.minFrameNs)
@@ -865,6 +884,7 @@ internal object RawLensCheck {
                         set(CaptureRequest.CONTROL_AF_MODE, mode)
                         set(CaptureRequest.CONTROL_AF_TRIGGER, if (focusLocked) CaptureRequest.CONTROL_AF_TRIGGER_IDLE else CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
                     }
+                    p.jpegBeside -> JpegBeside.keepFocusing(this)
                     p.separateSession && sessionFocus != null || p.separateSession && continuousAf() == CaptureRequest.CONTROL_AF_MODE_OFF -> {
                         set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
                         distance?.let { set(CaptureRequest.LENS_FOCUS_DISTANCE, it) }
@@ -930,6 +950,8 @@ internal object RawLensCheck {
                 saved = true
                 note("photo: ${p.width}x${p.height}, ${modeOf(result)}, ${seen.fill}, colour blocks ${seen.block}, codes ${seen.low}..${seen.high} (middle ${seen.middle}) in steps of ${stats.step}, " +
                     "black %.0f, white %.0f, ${e.ns / 1000} us, ISO ${e.iso}".format(java.util.Locale.US, black, white) + (if (result == null) ", no data came with it" else "") + light(result))
+                note("focus: viewfinder ${focus ?: "not said"}, asked for the photo ${sessionFocus ?: "nothing"}, photo ${result?.let { of(it, CaptureResult.LENS_FOCUS_DISTANCE) } ?: "not said"}, " +
+                    "lens " + when (result?.let { of(it, CaptureResult.LENS_STATE) }) { CaptureResult.LENS_STATE_STATIONARY -> "still"; CaptureResult.LENS_STATE_MOVING -> "moving"; else -> "not said" })
                 val matrix = chars.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1)
                 val cfa = when (photo?.colourOrder ?: chars.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)) {
                     1 -> listOf(1, 0, 2, 1); 2 -> listOf(1, 2, 0, 1); 3 -> listOf(2, 1, 1, 0); else -> listOf(0, 1, 1, 2) }
@@ -948,6 +970,7 @@ internal object RawLensCheck {
             runCatching { session?.close() }
             runCatching { device.close() }
             samsung?.close()
+            jpegBeside?.close()
             SensorModeProbe.closeReaders(handler, *readers.toTypedArray())
             thread.quitSafely()
         }
