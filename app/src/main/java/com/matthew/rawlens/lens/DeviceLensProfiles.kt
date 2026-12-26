@@ -1192,6 +1192,21 @@ internal object DeviceLensProfiles {
                 Lens("SELF", "1", rawSize = "2304x1728"),
             ),
         ),
+        // RawLens Probe 2.08, 2026-12-26 (Android 15, no root, little light): 2 and 3 are hidden but open directly. The phone lists 50 and
+        // 64 MP, but every try filled a quarter or gave no photo. No sensor-mode switch changed the picture.
+        Profile(
+            id = "nubia_z60_ultra",
+            name = "nubia Z60 Ultra",
+            description = "18 mm ultra-wide, 35 mm main, 85 mm tele and front, all at normal size.",
+            models = setOf("NX721J"),
+            devices = setOf("pq83a01"),
+            lenses = listOf(
+                Lens("18mm", "2", rawSize = "4096x3072"),
+                Lens("35mm", "0", rawSize = "4096x3072"),
+                Lens("85mm", "3", rawSize = "4624x3472", fallbackId = "4/3"),
+                Lens("SELF", "1", rawSize = "1920x1080"),
+            ),
+        ),
         // rawr utalpt fork 13f4868 xiaomi_15_ultra v1. Left out: live 50 MP viewfinder lenses (highResLive), the
         // 50>25 "half" output, phase fit.
         // H14, H69 and H32 from a RawLens Probe 1.33 run (HyperOS 3, Android 16, 2026-12-24): full buffers, plain Bayer, 64 / 1023.

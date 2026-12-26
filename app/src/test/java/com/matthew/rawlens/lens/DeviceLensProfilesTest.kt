@@ -348,6 +348,7 @@ class DeviceLensProfilesTest {
             Triple("23127PN0CG", "houji", "xiaomi_14"),
             Triple("Redmi K30 Pro Zoom Edition", "lmipro", "redmi_k30_pro_zoom"),
             Triple("NX713J", "PQ82A02", "nubia_nx713j"),
+            Triple("NX721J", "PQ83A01", "nubia_z60_ultra"),
             Triple("2602DPT53G", "chagall", "xiaomi_17t"),
         )) {
             val profile = DeviceLensProfiles.matching(model, device).single()
