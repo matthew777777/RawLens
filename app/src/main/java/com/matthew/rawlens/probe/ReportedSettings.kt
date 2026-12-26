@@ -20,7 +20,7 @@ internal object ReportedSettings {
     private const val SAMSUNG_FPS = "samsung.android.control.recordingMaxFps"
     private const val XIAOMI_CLIENT = "com.xiaomi.sessionparams.clientName"
     private const val XIAOMI_APERTURE_MODE = "com.xiaomi.lens.apertureMode"
-    private const val XIAOMI_APERTURE = "com.xiaomi.lens.aperture"
+    const val XIAOMI_APERTURE = "com.xiaomi.lens.aperture"
     private const val XIAOMI_FIRST_APERTURE = "com.xiaomi.sessionparams.initAperture"
     private const val XIAOMI_MODULE = "xiaomi.app.module"
     private const val XIAOMI_HDR_RAW = "xiaomi.hdr.raw.enabled"
