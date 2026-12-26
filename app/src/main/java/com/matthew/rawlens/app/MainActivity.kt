@@ -3137,6 +3137,9 @@ class MainActivity : Activity() {
                 val valid = stats != null && stats.containerFrames > 0
                 if (destination?.finish(valid) == true) {
                     saved = destination.uri
+                } else if (stats != null && !valid && destination != null && stats.fileBytes < 1_000_000) {
+                    // Stopped before the first frame (a double tap): only a header, nothing to rescue.
+                    DirectRecordingOutput.delete(this, destination.uri)
                 }
             } catch (failure: Exception) {
                 Log.e(LOG_TAG, "Recording finalization failed at ${destination?.uri}", failure)
@@ -3357,6 +3360,7 @@ class MainActivity : Activity() {
             refreshCaptureFormatControl()
             setStatus(
                 if (stats == null) "REC FAILED • CHECK RECORDING FOLDER"
+                else if (saved == null && stats.containerFrames == 0L) "NO FRAMES"
                 else if (saved == null) "FINALIZATION FAILED • CHECK RECORDING FOLDER"
                 else "SAVED • ${stats.containerFrames}F • ${"%.0f".format(mb)}MB" +
                     (if (stats.hasAudio) "" else " • SILENT") +
