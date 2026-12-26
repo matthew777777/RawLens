@@ -447,7 +447,8 @@ internal object RawLensCheck {
             return false
         }
 
-        private fun mapSizes(format: Int) = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(format).orEmpty()
+        private fun mapSizes(format: Int): List<android.util.Size> = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP).let { map ->
+            if (format in CameraApiScan.RAW_FORMATS) SensorModeProbe.listedSizes(map, format) else map?.getOutputSizes(format).orEmpty().toList() }
 
         /** RAW-only viewfinder as RawLens runs it; beside a small preview when the phone gives nothing alone. Returns what went wrong. */
         fun viewfinder(first: Boolean, onOpen: () -> Unit = {}): String? {

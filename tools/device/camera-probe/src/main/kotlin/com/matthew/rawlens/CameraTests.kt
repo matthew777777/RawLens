@@ -146,8 +146,10 @@ internal class CameraTests(private val context: Context, private val cam: Camera
         if (format == ImageFormat.RAW_SENSOR && hiddenRaw != null) ImageReader.newInstance(size.width, size.height, format, images, SensorModeProbe.HIDDEN_RAW_USAGE)
         else ImageReader.newInstance(size.width, size.height, format, images)
     private fun sizes(format: Int): List<Size> = runCatching {
-        chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(format)
-    }.getOrNull().orEmpty().ifEmpty { if (format == ImageFormat.RAW_SENSOR) listOfNotNull(hiddenRaw).toTypedArray() else emptyArray() }.sortedByDescending { it.width.toLong() * it.height }
+        val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        // RAW also from the list of slow sizes; previews and JPEGs keep to the fast ones.
+        if (format in CameraApiScan.RAW_FORMATS) SensorModeProbe.listedSizes(map, format) else map?.getOutputSizes(format)?.toList()
+    }.getOrNull().orEmpty().ifEmpty { if (format == ImageFormat.RAW_SENSOR) listOfNotNull(hiddenRaw) else emptyList() }.sortedByDescending { it.width.toLong() * it.height }
     private fun largest(format: Int): Size? = sizes(format).firstOrNull()
     private fun preview(): Size? = sizes(ImageFormat.YUV_420_888).let { all -> all.firstOrNull { it.width <= 1440 } ?: all.lastOrNull() }
 

@@ -460,4 +460,12 @@ class SensorModeProbeTest {
         assertFalse(SensorModeProbe.warmsUpAlone(photo = true, beside = false, unlisted = true, route = plain))
         assertFalse(SensorModeProbe.warmsUpAlone(photo = true, beside = false, unlisted = false, route = plain.copy(maxRes = true)))
     }
+
+    /** Zenfone 9, camera 3: the normal list has no RAW, the slow one has 8192x6144. */
+    @Test fun rawInTheListOfSlowSizesCounts() {
+        assertEquals(listOf("8192x6144"), SensorModeProbe.bothLists({ emptyArray() }, { arrayOf("8192x6144") }))
+        assertEquals(listOf("4096x3072", "8192x6144"), SensorModeProbe.bothLists({ arrayOf("4096x3072") }, { arrayOf("4096x3072", "8192x6144") }))
+        assertEquals(listOf("4096x3072"), SensorModeProbe.bothLists({ arrayOf("4096x3072") }, { throw IllegalStateException() }))
+        assertEquals(emptyList<String>(), SensorModeProbe.bothLists<String>({ null }, { null }))
+    }
 }

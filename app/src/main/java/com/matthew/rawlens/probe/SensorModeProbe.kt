@@ -15,6 +15,7 @@ import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
+import android.hardware.camera2.params.StreamConfigurationMap
 import android.media.ImageReader
 import android.os.Build
 import android.os.Handler
@@ -554,10 +555,21 @@ internal object SensorModeProbe {
                           val modeValues: Map<String, String>, val levels: Levels?, val view: View?, val block: Int, val filled: String? = null, val told: Told? = null,
                           /** What did arrive around a photo. */ val story: String = "")
 
+    /**
+     * Every size the phone lists for [format], the slow ones included: Android keeps sizes under 20 fps in a list of their own.
+     * A Zenfone 9's hidden camera 3 has its only RAW there, 8192x6144 at 10 fps (2026-12-26).
+     */
+    internal fun listedSizes(map: StreamConfigurationMap?, format: Int): List<Size> =
+        bothLists({ map?.getOutputSizes(format) }, { map?.getHighResolutionOutputSizes(format) })
+
+    /** Pure: a list the phone cannot read counts as empty. */
+    internal fun <T> bothLists(normal: () -> Array<T>?, slow: () -> Array<T>?): List<T> =
+        listOf(normal, slow).flatMap { runCatching(it).getOrNull()?.toList().orEmpty() }.distinct()
+
     /** The RAW size to try on a camera that lists none, as RawLens does on Samsung (Galaxy M35); null when RAW is listed. */
     internal fun hiddenRaw(chars: CameraCharacteristics): Size? = runCatching {
         chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-            ?.takeIf { it.getOutputSizes(ImageFormat.RAW_SENSOR).isNullOrEmpty() }?.let { SamsungRawCompatibility.hiddenSize(chars, it) }
+            ?.takeIf { listedSizes(it, ImageFormat.RAW_SENSOR).isEmpty() }?.let { SamsungRawCompatibility.hiddenSize(chars, it) }
     }.getOrNull()
 
     /** The camera service only lets an unlisted RAW through to the phone's camera software with the vendor flag (RawReaderUsage). */
@@ -566,7 +578,7 @@ internal object SensorModeProbe {
     private fun baseline(manager: CameraManager, id: String, link: Link): Baseline? {
         val chars = manager.getCameraCharacteristics(openId(id, manager).let { it.second ?: it.first })
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
-        val raw = map.getOutputSizes(ImageFormat.RAW_SENSOR)?.maxByOrNull { it.width.toLong() * it.height } ?: hiddenRaw(chars) ?: return null
+        val raw = listedSizes(map, ImageFormat.RAW_SENSOR).maxByOrNull { it.width.toLong() * it.height } ?: hiddenRaw(chars) ?: return null
         fun take(company: Boolean): Baseline {
             val c = capture(manager, id, chars, MtkImgsensorElf.Size(raw.width, raw.height), false,
                 VendorKeyProfile(), RootSensorScan.Route(""), still = false, fps = 0, link, company = company)
@@ -637,8 +649,8 @@ internal object SensorModeProbe {
         val template = if (still || route.live) CameraDevice.TEMPLATE_STILL_CAPTURE else CameraDevice.TEMPLATE_PREVIEW
         val reader = ImageReader.newInstance(size.width, size.height, if (route.raw10) ImageFormat.RAW10 else ImageFormat.RAW_SENSOR, if (still) 2 else 3,
             if (route.live || route.shared) usage or android.hardware.HardwareBuffer.USAGE_CPU_READ_OFTEN else usage)
-        val normalRaw = if (!route.rawBeside) null else chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-            ?.getOutputSizes(ImageFormat.RAW_SENSOR)?.maxByOrNull { it.width.toLong() * it.height }
+        val normalRaw = if (!route.rawBeside) null else listedSizes(chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP), ImageFormat.RAW_SENSOR)
+            .maxByOrNull { it.width.toLong() * it.height }
         val side = when {
             normalRaw != null -> ImageReader.newInstance(normalRaw.width, normalRaw.height, ImageFormat.RAW_SENSOR, 3, android.hardware.HardwareBuffer.USAGE_CPU_READ_OFTEN)
             route.video -> ImageReader.newInstance(1920, 1080, ImageFormat.PRIVATE, 4, android.hardware.HardwareBuffer.USAGE_VIDEO_ENCODE)

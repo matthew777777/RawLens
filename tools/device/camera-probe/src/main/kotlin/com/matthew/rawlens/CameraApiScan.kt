@@ -36,7 +36,7 @@ internal object CameraApiScan {
         "xiaomi.scaler.availableLimitStreamConfigurations")
     private val TYPES = listOf(IntArray::class.java, ByteArray::class.java, FloatArray::class.java, LongArray::class.java,
         DoubleArray::class.java, Array<android.util.Rational>::class.java)
-    private val RAW_FORMATS = listOf(32, 36, 37, 38)
+    internal val RAW_FORMATS = listOf(32, 36, 37, 38)
 
     class Camera(val id: String, val isPublic: Boolean, val chars: CameraCharacteristics,
                  val values: Map<String, List<String>>, val native: List<NativeTags.Tag>?, val device: CameraDumpParser.Device)
@@ -189,9 +189,7 @@ internal object CameraApiScan {
     }
 
     private fun rawStreams(map: StreamConfigurationMap?): List<String> = RAW_FORMATS.flatMap { f ->
-        // High-resolution sizes are the ones too slow for the normal list: full-size RAW often sits there.
-        val sizes = listOf(runCatching { map?.getOutputSizes(f) }.getOrNull(), runCatching { map?.getHighResolutionOutputSizes(f) }.getOrNull())
-        sizes.flatMap { it.orEmpty().toList() }.distinct().flatMap { listOf("$f", "${it.width}", "${it.height}", "OUTPUT") }
+        SensorModeProbe.listedSizes(map, f).flatMap { listOf("$f", "${it.width}", "${it.height}", "OUTPUT") }
     }
 
     fun tokens(v: Any): List<String> = when (v) {
