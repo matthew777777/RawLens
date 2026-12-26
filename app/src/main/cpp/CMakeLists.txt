@@ -599,7 +599,13 @@ add_custom_command(OUTPUT "${MHC_GREEN_GENERATED}/vf_dualgreen_spv.h"
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/demosaic/mhc-highlights/embed_spirv.py" "${MHC_GREEN_GENERATED}/vf_dualgreen.spv" "${MHC_GREEN_GENERATED}/vf_dualgreen_spv.h" kDualGreenSpv
     DEPENDS "${DUALGREEN_SOURCE}" "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/demosaic/mhc-highlights/embed_spirv.py"
     VERBATIM)
-add_custom_target(rawLensMhcGreenSpirv DEPENDS "${MHC_GREEN_GENERATED}/vf_mhc_green_spv.h" "${MHC_GREEN_GENERATED}/vf_dualgreen_spv.h")
+# Its inner-area pass again, flattened by the optimizer, for Adreno 6xx (dgGreenInterior).
+add_custom_command(OUTPUT "${MHC_GREEN_GENERATED}/vf_dualgreen_flat_spv.h"
+    COMMAND "${GLSLC}" -O -DDG_FLAT_PATH=1 --target-env=vulkan1.1 -fshader-stage=compute "${DUALGREEN_SOURCE}" -o "${MHC_GREEN_GENERATED}/vf_dualgreen_flat.spv"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/demosaic/mhc-highlights/embed_spirv.py" "${MHC_GREEN_GENERATED}/vf_dualgreen_flat.spv" "${MHC_GREEN_GENERATED}/vf_dualgreen_flat_spv.h" kDualGreenFlatSpv
+    DEPENDS "${DUALGREEN_SOURCE}" "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/demosaic/mhc-highlights/embed_spirv.py"
+    VERBATIM)
+add_custom_target(rawLensMhcGreenSpirv DEPENDS "${MHC_GREEN_GENERATED}/vf_mhc_green_spv.h" "${MHC_GREEN_GENERATED}/vf_dualgreen_spv.h" "${MHC_GREEN_GENERATED}/vf_dualgreen_flat_spv.h")
 foreach(_mhc_target rawLensVfEgl rawLensDualRaw)
     add_dependencies(${_mhc_target} rawLensMhcGreenSpirv)
     target_include_directories(${_mhc_target} PRIVATE "${MHC_GREEN_GENERATED}")

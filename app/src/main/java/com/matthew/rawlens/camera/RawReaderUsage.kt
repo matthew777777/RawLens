@@ -51,7 +51,9 @@ object RawReaderUsage {
         height: Int,
         maxImages: Int,
         /** The size is in no public list: only this flag makes the camera take it, as in RawLens Probe. */
-        unlisted: Boolean = false
+        unlisted: Boolean = false,
+        /** GLES will read the buffers ([RawGpuCopy]); Adreno refuses them without this flag. */
+        gpuData: Boolean = false
     ): android.media.ImageReader {
         val format = android.graphics.ImageFormat.RAW_SENSOR
         if (unlisted) return android.media.ImageReader.newInstance(width, height, format, maxImages, RawSizePreferenceStore.VENDOR_READER_USAGE)
@@ -61,7 +63,10 @@ object RawReaderUsage {
                     .get(android.hardware.camera2.CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
                     ?.getOutputSizes(format)?.isNotEmpty() == true
             }.getOrDefault(true)
-            override(mode(ctx), advertised, HardwareBuffer.USAGE_CPU_READ_OFTEN)
+            if (gpuData && advertised && mode(ctx) == Mode.AUTO &&
+                HardwareBuffer.isSupported(width, height, format, 1, SessionRecoveryPolicy.DATA_READER_USAGE))
+                SessionRecoveryPolicy.DATA_READER_USAGE
+            else override(mode(ctx), advertised, HardwareBuffer.USAGE_CPU_READ_OFTEN)
         }
         return if (usage != null) android.media.ImageReader.newInstance(width, height, format, maxImages, usage)
         else android.media.ImageReader.newInstance(width, height, format, maxImages)

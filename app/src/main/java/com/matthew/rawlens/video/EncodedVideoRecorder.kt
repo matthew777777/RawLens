@@ -419,6 +419,12 @@ class EncodedVideoRecorder internal constructor(
     /** This take started with the GPU writing the encoder's own pictures (it may have fallen back since). */
     @Volatile private var zeroCopyTake = false
     private var encoderLayout: EncoderLayout? = null
+
+    /** This take's encoder takes 8-bit pictures (NV12) written by the GPU; [eightBitMode] is the older way over EGL. */
+    private var nv12Take = false
+    /** The develop shaders now loaded write NV12. With live stabilization only the warp does, so they stay 10-bit. */
+    private var gpuOut8 = false
+    private var gpuStagesFor: Pair<EncodedVideoLadder.Crop, Boolean>? = null
     /** Tests: true / false forces zero copy on or off; null = the phone's default. */
     internal var zeroCopyOverride: Boolean? = null
     /** Tests of the fallback: 0 = refused at the start, n = breaks after n frames, -1 = off. */
@@ -580,6 +586,9 @@ class EncodedVideoRecorder internal constructor(
     // mapping, 2 = multi-threaded copy into a mapped GPU buffer. 0 = not yet
     // staged this take; rawStageOff = both failed, use the BLOB upload.
     private var rawStageOff = false
+    // The GPU copies the camera rows (RawGpuCopy): tried before the CPU tiers. Checks left against the CPU's rows.
+    private var rawGpuCopyOff = false
+    private var rawGpuCopyChecks = 0
     private var rawStageTier = 0
     /** Tier 1 in use: each job drops its import at its fence, before the Image closes. */
     @Volatile private var rawStageHost = false
@@ -773,6 +782,7 @@ class EncodedVideoRecorder internal constructor(
         fun clearHevc10Broken(ctx: android.content.Context) {
             ctx.getSharedPreferences(QUIRK_PREFS, android.content.Context.MODE_PRIVATE)
                 .edit().remove(KEY_HEVC10_BROKEN).apply()
+            EncoderMemory.forgetCopyTrials(ctx)
         }
     }
 
@@ -875,19 +885,53 @@ class EncodedVideoRecorder internal constructor(
             }
         VfVulkan.setRecordSessionNative(true, bakeLut = sessionRecordLut != null, forGpuEncoder = videoCodec.isOwnGpu)
         gpuSessionPinned = true
-        initGpuStages(geometry.crop, geometry.preferMhc)
+        gpuOut8 = !(stabEnabled && stabLiveRequested) && ZeroCopyPlan.expects8Bit(appContext, videoCodec, force8Bit,
+            sessionProfile, width, height, fps, zeroCopyAsked())
+        try {
+            initGpuStages(geometry.crop, geometry.preferMhc)
+        } catch (e: IllegalStateException) {
+            if (!gpuOut8) throw e
+            Log.w(TAG, "8-bit pictures from the GPU unavailable: ${e.message}")
+            gpuOut8 = false
+            initGpuStages(geometry.crop, geometry.preferMhc)
+        }
         val ring = if (stabEnabled && stabLiveRequested && photoRcdRenderer == null)
             StabLiveStage.Ring(width, height, fps, wantsChroma422(), spareMemoryBytes()) else null
         try {
             startEncoder()
+            check(loadGpuStages(nv12Take && ring == null)) { "recorder GPU stages failed" }
             allocateBuffers(geometry.export)
         } catch (e: Throwable) {
             ring?.close()
             throw e
         }
         startStabLive(ring)
+        // Stabilization refused after all: the develop pass writes the encoder's pictures itself.
+        if (nv12Take && stabLive == null) check(loadGpuStages(true)) { "recorder GPU stages failed" }
         startStreams(output, geometry.chars, geometry.size)
     }
+
+    /** Swaps the develop shaders between P010 and NV12; false = the GPU cannot, the old ones are back. */
+    private fun loadGpuStages(eightBit: Boolean): Boolean {
+        if (gpuOut8 == eightBit) return true
+        val (crop, preferMhc) = checkNotNull(gpuStagesFor)
+        val t0 = SystemClock.elapsedRealtime()
+        return try {
+            gpuOut8 = eightBit
+            initGpuStages(crop, preferMhc)
+            Log.i(TAG, "GPU stages now ${if (eightBit) 8 else 10}-bit in ${SystemClock.elapsedRealtime() - t0} ms")
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "${if (eightBit) 8 else 10}-bit GPU stages failed: ${e.message}")
+            gpuOut8 = !eightBit
+            initGpuStages(crop, preferMhc)
+            false
+        }
+    }
+
+    /** Strides of our own buffers for what the develop shaders write now. */
+    private fun ownStrides() = if (gpuOut8) EncoderLayout.ownNv12(width, height).strides(width, height)
+        else intArrayOf(ourYStrideB, ourUvStrideB, width, height)
 
     private fun wantsChroma422() = (videoCodec == VideoCodec.APV || videoCodec == VideoCodec.CINEFORM) &&
         useFused && photoRcdRenderer == null
@@ -904,7 +948,7 @@ class EncodedVideoRecorder internal constructor(
         if (raw != null && crop != null && photoRcdRenderer == null) {
             val take = StabSidecar.Take(stabHeader(raw, crop), LongArray(0), emptyList(), buildStabExtras(LongArray(0), emptyList()))
             stabLive = StabLiveStage.create(appContext, take, "${videoRoute.openCameraId}/$cameraId/${raw.width}x${raw.height}",
-                stabMotion, chroma422, ourYStrideB, ourUvStrideB, spareMemoryBytes(), ring)
+                stabMotion, chroma422, ourYStrideB, ourUvStrideB, spareMemoryBytes(), ring, eightBit = nv12Take)
         } else ring?.close()
         stabLiveUnavailable = stabLive == null
         if (stabLive != null) previewView?.setCrop(StabLive.CROP_MARGIN)
@@ -956,6 +1000,7 @@ class EncodedVideoRecorder internal constructor(
         true10Bit = false
         writerMode = false; imageWriter = null; writerSurface = null
         gpuWriterMode = false; zeroCopyTake = false; zeroCopyFrames.set(0)
+        nv12Take = false; encoderLayout = null
         eightBitMode = false; sdrEgl = null; sdrSurface = null
         sdrProgram = 0; sdrTexture = 0; sdrQuad = null
         sdrEglCurrent = false; sdrConvertFailed = false
@@ -1104,15 +1149,17 @@ class EncodedVideoRecorder internal constructor(
 
     /** Stage 3: Vulkan demosaic/grade pipelines and the take monitor. */
     private fun initGpuStages(crop: EncodedVideoLadder.Crop, effPreferMhc: Boolean) {
+        gpuStagesFor = crop to effPreferMhc
         // Vulkan pipelines (idempotent; shared device with the viewfinder).
         val spv = appContext.assets.open("shaders/vf/vf_superpixel_linear.spv").use { it.readBytes() }
         val f16spv = appContext.assets.open("shaders/vf/vf_superpixel_f16.spv").use { it.readBytes() }
         val bakeLut = sessionRecordLut != null
-        val yuvspv = appContext.assets.open(VfVideoGrade.recordAsset("shaders/vf/vf_gradeyuv.spv", bakeLut)).use { it.readBytes() }
+        val yuvspv = appContext.assets.open(VfVideoGrade.recordAsset("shaders/vf/vf_gradeyuv.spv", bakeLut, gpuOut8)).use { it.readBytes() }
         val gradespv = appContext.assets.open("shaders/vf/vf_videograde.spv").use { it.readBytes() }
         VfVulkan.setPipelineCachePathNative(
             VulkanPipelineCache.pathFor(appContext.cacheDir, VulkanPipelineCache.HOST_VF))
         check(VfVulkan.initNative(spv) == VfVulkan.OK) { "vulkan init failed" }
+        check(VfVulkan.setRecordDepthNative(gpuOut8) == VfVulkan.OK) { "no 16-bit stores" }
         val cube = sessionRecordLut
         check(VfVideoGrade.recordCubeUploadNative(cube?.rgbaHalfBits(), cube?.size ?: 0,
             cube?.gpuParameters(sessionLutIntensity)) == VfVulkan.OK) { "Recorded LUT upload failed" }
@@ -1134,7 +1181,7 @@ class EncodedVideoRecorder internal constructor(
                 // Mali test phone (MT6878) the f16 twin is SLOWER, 4K fused
                 // 34.9-35.0 ms vs 33.1-34.1 ms (and MHC-only 31.5 vs 26.4).
                 // Re-enable per GPU only with a measurement that wins.
-                val asset = VfVideoGrade.recordAsset(VfVideoGrade.fusedAsset(f16Math = false), bakeLut)
+                val asset = VfVideoGrade.recordAsset(VfVideoGrade.fusedAsset(f16Math = false), bakeLut, gpuOut8)
                 Log.i(TAG, "fused asset $asset")
                 val fusedspv = appContext.assets.open(asset).use { it.readBytes() }
                 if (VfVideoGrade.initFusedYuvNative(fusedspv) == VfVulkan.OK) {
@@ -1210,7 +1257,7 @@ class EncodedVideoRecorder internal constructor(
         // disables the monitor, the encode is unaffected. Preview dims are
         // derived after encode-size negotiation below.
         try {
-            val pvspv = appContext.assets.open("shaders/vf/vf_p010preview.spv").use { it.readBytes() }
+            val pvspv = appContext.assets.open(VfVideoGrade.recordAsset("shaders/vf/vf_p010preview.spv", false, gpuOut8)).use { it.readBytes() }
             if (VfRecordPreview.initPreviewNative(pvspv) == VfVulkan.OK) {
                 previewEnabled = true
             } else {
@@ -1264,6 +1311,7 @@ class EncodedVideoRecorder internal constructor(
         var codecName = ""
         var inputMode = EncodedVideoProbe.EncoderInputMode.DIRECT_P010
         var encoderStarted = false
+        var failed10 = ""
         val avc = videoCodec == VideoCodec.H264
         val sdrProfile = sessionProfile in listOf(EncodedVideoProfile.BT709, EncodedVideoProfile.ACES)
         val learned8 = !avc && !force8Bit && sdrProfile && Hevc10Quirk.hevc10Broken(appContext)
@@ -1299,7 +1347,11 @@ class EncodedVideoRecorder internal constructor(
                     zeroCopyTake = true
                 }
             }
-            if (attempt == null && directTry != null && !(requestGpuWriter && writerAllowed)) {
+            if (attempt == null && directTry != null && !(requestGpuWriter && writerAllowed) &&
+                !worksIn10Bit(directTry, colors, EncodedVideoProbe.EncoderInputMode.DIRECT_P010)) {
+                tried += "$directTry direct-P010: failed its test"
+                failed10 = directTry
+            } else if (attempt == null && directTry != null && !(requestGpuWriter && writerAllowed)) {
                 val configured = MediaCodec.createByCodecName(directTry)
                 var directOk = false
                 try {
@@ -1323,6 +1375,12 @@ class EncodedVideoRecorder internal constructor(
                     // on the same rung before dropping to the next rung.
                     attempt = null
                 }
+            }
+            if (attempt == null && surfaceTry != null && !requestGpuWriter &&
+                !worksIn10Bit(surfaceTry, colors, EncodedVideoProbe.EncoderInputMode.IMAGE_WRITER)) {
+                tried += "$surfaceTry writer: failed its test"
+                failed10 = surfaceTry
+                continue
             }
             if (attempt == null && surfaceTry != null) {
                 val configured = MediaCodec.createByCodecName(surfaceTry)
@@ -1413,6 +1471,21 @@ class EncodedVideoRecorder internal constructor(
                         profile = if (avc) MediaCodecInfo.CodecProfileLevel.AVCProfileHigh
                             else MediaCodecInfo.CodecProfileLevel.HEVCProfileMain
                     )
+                // The GPU writes the encoder's own 8-bit pictures. Any refusal goes on below, over EGL.
+                val direct = if (wantsZeroCopy(name, eightBit = true)) startZeroCopyEncoder(name, colors, eightBit = true) else null
+                if (direct != null) {
+                    if (cw != width || ch != height) Log.w(TAG, "encode fallback ${width}x$height -> ${cw}x$ch (${tried.joinToString("; ")})")
+                    width = cw
+                    height = ch
+                    codecName = name
+                    inputMode = EncodedVideoProbe.EncoderInputMode.IMAGE_WRITER
+                    encoderStarted = true
+                    zeroCopyTake = true
+                    nv12Take = true
+                    mc = direct
+                    break
+                }
+                if (!loadGpuStages(false)) { tried += "$name: no 10-bit GPU stages"; continue }
                 val configured = MediaCodec.createByCodecName(name)
                 var surface: Surface? = null
                 var pusher: EglPusher? = null
@@ -1457,6 +1530,11 @@ class EncodedVideoRecorder internal constructor(
                 mc = configured
                 break
             }
+        }
+        // Every way to hand 10-bit pictures over failed its test: later takes, and Settings, know it at once.
+        if (mc != null && !want8 && (eightBitMode || nv12Take) && failed10.isNotEmpty()) {
+            Log.w(TAG, "HEVC 10-bit does not work on this phone ($failed10); recording 8-bit")
+            Hevc10Quirk.markHevc10Broken(appContext, failed10)
         }
         if (mc == null && want8 && sessionProfile !in listOf(EncodedVideoProfile.BT709, EncodedVideoProfile.ACES)) {
             error("8-bit ${if (avc) "H.264" else "HEVC"} records BT.709 only; " +
@@ -1503,25 +1581,35 @@ class EncodedVideoRecorder internal constructor(
             Log.i(TAG, "preview ${width}x$height -> ${previewWidth}x$previewHeight box=$previewBox")
         }
         EncodedVideoBreadcrumb.mark(appContext, "codec-started")
-        true10Bit = !eightBitMode
+        true10Bit = !eightBitMode && !nv12Take
     }
+
+    /** One-time test of a way to hand 10-bit pictures over by copying them; see [EncoderTrial]. */
+    private fun worksIn10Bit(name: String, colors: EncodedVideoProbe.Target, mode: EncodedVideoProbe.EncoderInputMode) =
+        EncoderMemory.proven(appContext, "copy_${name}_${mode.name}") { EncoderTrial.copied10Bit(name, colors, mode) }
 
     /** debug.rawlens.rec_zerocopy: 1 = also try where it is not the default, 0 = always copy. */
     private fun zeroCopyAsked(): Boolean? =
         zeroCopyOverride ?: when (debugProp("debug.rawlens.rec_zerocopy")) { "1" -> true; "0" -> false; else -> null }
 
-    private fun wantsZeroCopy(name: String): Boolean {
+    private fun wantsZeroCopy(name: String, eightBit: Boolean = false): Boolean {
         if (validatePublicPhotoRcd || photoRcdRenderer != null || !EncodedVideoProbe.writerPathAvailable()) return false
-        return EncodedVideoProbe.zeroCopyWanted(name, zeroCopyAsked(), ZeroCopyMemory.failed(appContext, name))
+        return EncodedVideoProbe.zeroCopyWanted(name, zeroCopyAsked(), EncoderMemory.failed(appContext, ZeroCopyPlan.key(name, eightBit)))
     }
 
     /**
      * HEVC encoder whose own pictures the GPU writes, so no pixel is copied by the processor.
      * Started and checked with a test picture; null (logged, everything released) = use the copy.
      */
-    private fun startZeroCopyEncoder(name: String, colors: EncodedVideoProbe.Target): MediaCodec? {
+    private fun startZeroCopyEncoder(name: String, colors: EncodedVideoProbe.Target, eightBit: Boolean = false): MediaCodec? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
-        if (zeroCopyAsked() == null && !ZeroCopyMemory.proven(appContext, name, colors)) return null
+        val sizeKey = ZeroCopyPlan.key(name, eightBit) + "_${colors.width}x${colors.height}"
+        // A stabilized 8-bit take develops in 10-bit. Once proven, it only looks the layout up
+        // instead of loading the 8-bit shaders for one test picture.
+        val drawTest = gpuOut8 == eightBit || zeroCopyAsked() != null || !EncoderMemory.worked(appContext, sizeKey)
+        if (drawTest && !loadGpuStages(eightBit)) return null
+        if (zeroCopyAsked() == null && !EncoderMemory.proven(appContext, sizeKey) {
+                EncoderZeroCopyCheck.trial(name, colors, eightBit) }) return null
         var encoder: MediaCodec? = null
         var surface: Surface? = null
         var writer: ImageWriter? = null
@@ -1529,10 +1617,11 @@ class EncodedVideoRecorder internal constructor(
             encoder = MediaCodec.createByCodecName(name)
             EncodedVideoProbe.configureRecording(encoder, colors, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             surface = encoder.createInputSurface()
-            writer = EncoderZeroCopyCheck.newWriter(surface, colors.width, colors.height)
+            writer = EncoderZeroCopyCheck.newWriter(surface, colors.width, colors.height, eightBit)
             encoder.start()
             check(zeroCopyFailAfter != 0) { "test" }
-            encoderLayout = EncoderZeroCopyCheck.verify(writer, colors.width, colors.height)
+            encoderLayout = if (drawTest) EncoderZeroCopyCheck.verify(writer, colors.width, colors.height, eightBit)
+                else EncoderZeroCopyCheck.layoutOf(writer, colors.width, colors.height, eightBit)
             imageWriter = writer
             writerSurface = surface
             return encoder
@@ -1559,7 +1648,8 @@ class EncodedVideoRecorder internal constructor(
 
     /** Where a stabilized frame goes: the encoder's picture ([taken]), or our own buffer for the copy. */
     private fun warpTarget(s: Slot, taken: (EncoderTarget) -> Unit): Pair<android.hardware.HardwareBuffer, IntArray?> {
-        val t = nextEncoderTarget() ?: return s.p010!!.buffer to null
+        val t = nextEncoderTarget() ?: return s.p010!!.buffer to
+            if (nv12Take) EncoderLayout.ownNv12(width, height).strides(width, height) else null
         taken(t)
         return t.buffer to encoderLayout?.strides(width, height)
     }
@@ -1839,8 +1929,12 @@ class EncodedVideoRecorder internal constructor(
         Log.i(TAG, "reader images=$readerImages queue=${RecordPressure.queueDepth(readerImages)}")
         Log.i(TAG, if (live != null) "recording from the running viewfinder session" else "opening a recording session")
         if (live != null) { device = live.device; session = live.session }
+        // Asked now: the recording GPU is known by here.
+        val gpuCopy = RawGpuCopy.wanted(VfVulkan.gpuNameNative(), debugProp("debug.rawlens.rec_rawgpu"))
+        rawGpuCopyOff = !gpuCopy; rawGpuCopyChecks = RawGpuCopy.CHECKS
         val r = live?.reader
-            ?: RawReaderUsage.videoReader(appContext, cameraManager, videoRoute.openCameraId, size.width, size.height, readerImages, sensorMode?.direct == true)
+            ?: RawReaderUsage.videoReader(appContext, cameraManager, videoRoute.openCameraId, size.width, size.height, readerImages, sensorMode?.direct == true,
+                gpuData = gpuCopy)
         reader = r
         sensorRun = sensorMode?.let { SensorVideoRun(it, c, { refreshVideoRequest() }, ::failRecording) }
         sensorPreview = sensorRun?.companion ?: LapisVideoPreview.create(lapisLease?.spec,handler)
@@ -2569,7 +2663,7 @@ class EncodedVideoRecorder internal constructor(
         // storage write before the muxer and recording destination are closed.
         try { drainThread?.join() } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
         if (outBufs.get() == 0 && writeFailure == null) {
-            if (zeroCopyFrames.get() > 0) ZeroCopyMemory.markFailed(appContext, activeCodecName)
+            if (zeroCopyFrames.get() > 0) EncoderMemory.markFailed(appContext, ZeroCopyPlan.key(activeCodecName, nv12Take))
             writeFailure = java.io.IOException("Encoder produced no video samples")
         }
         val mux = muxer
@@ -2955,7 +3049,7 @@ class EncodedVideoRecorder internal constructor(
             strides = checkNotNull(encoderLayout).strides(width, height)
             p010Buf = target.buffer
         } else {
-            strides = intArrayOf(ourYStrideB, ourUvStrideB, width, height)
+            strides = ownStrides()
             p010Buf = live?.target() ?: s.p010!!.buffer
         }
         val f = FrameSubmit(
@@ -3267,6 +3361,10 @@ class EncodedVideoRecorder internal constructor(
             // tap (mhcyuv mirrors within the crop, taps reach +-2px), so rows past the crop
             // bottom plus margin are never read — skip their memcpy. Staging keeps full geometry.
             val copyBytes = planeUploadCopyBytes(plane.rowStride, f.image.height, f.crop.top, f.crop.height)
+            if (!rawGpuCopyOff) {
+                val copy = copyRawOnGpu(f, src, copyBytes, bytes)
+                if (copy != null) return@submit submit(copy)
+            }
             if (!rawStageOff) {
                 // Tier 1 tries the zero-copy import; it latches off natively after one refusal.
                 val tier = VfVulkan.stageRawInputNative(f.hb, src, minOf(copyBytes, src.remaining()),
@@ -3301,6 +3399,29 @@ class EncodedVideoRecorder internal constructor(
             }
             submit(staging.buffer)
         }
+
+    /** The camera rows in this slot's BLOB, copied by the GPU; null = not on this phone, the CPU copies from here on. */
+    private fun copyRawOnGpu(f: FrameSubmit, src: java.nio.ByteBuffer, copyBytes: Int, bytes: Int): android.hardware.HardwareBuffer? {
+        val why = try {
+            val blob = (f.s.rawUpload ?: HardwareBufferRef(android.hardware.HardwareBuffer.create(
+                bytes, 1, android.hardware.HardwareBuffer.BLOB, 1,
+                android.hardware.HardwareBuffer.USAGE_CPU_READ_RARELY or
+                    android.hardware.HardwareBuffer.USAGE_CPU_WRITE_OFTEN or
+                    android.hardware.HardwareBuffer.USAGE_GPU_DATA_BUFFER)).also { f.s.rawUpload = it }).buffer
+            val copied = minOf(copyBytes, src.remaining())
+            val rc = VfEglImport.copyRawOnGpu(f.hb, blob, copied, bytes)
+            if (rc != 0) "refused ($rc)"
+            else if (rawGpuCopyChecks > 0 && !VfEglImport.blobEquals(blob, src, copied)) "differs from the CPU's reading"
+            else {
+                if (rawGpuCopyChecks > 0 && --rawGpuCopyChecks == 0) Log.i(TAG, "RAW copied by the GPU, verified: $copied bytes")
+                return blob
+            }
+        } catch (e: Exception) { e.toString() }
+        Log.w(TAG, "RAW copy on the GPU not possible here: $why")
+        try { VfEglImport.closeRawCopier() } catch (_: Exception) {}
+        rawGpuCopyOff = true
+        return null
+    }
 
     /** processFrame branch: fused MHC+grade, one dispatch (the record path). Returns the final sync fd, or null on a counted drop. */
     private fun submitFused(f: FrameSubmit): Int? {
@@ -3438,7 +3559,7 @@ class EncodedVideoRecorder internal constructor(
                 source ?: s.p010!!.buffer, previewBuf,
                 intArrayOf(previewWidth, previewHeight),
                 intArrayOf(width, height),
-                sourceStrides ?: intArrayOf(ourYStrideB, ourUvStrideB, width, height),
+                sourceStrides ?: ownStrides(),
                 previewBox, slotIndex
             )
             if (pfd < 0) {
@@ -3779,7 +3900,7 @@ class EncodedVideoRecorder internal constructor(
             return ReadyQueue(-1, null, 0, job.writerImage)
         }
         if (apvMode) return processApvJob(job, early)
-        val diagnosticSource = if (!eightBitMode) sampleDiagnosticStaging(job) else null
+        val diagnosticSource = if (!eightBitMode && !nv12Take) sampleDiagnosticStaging(job) else null
         if (writerMode) return processWriterCopyJob(job, diagnosticSource)
         if (eightBitMode) return processSdrCopyJob(job)
         val mc = codec
@@ -3984,7 +4105,7 @@ class EncodedVideoRecorder internal constructor(
     }
 
     private fun logDiagnosticImage(stage: String, job: CopyJob, image: Image, expected: IntArray? = null) {
-        if (!EncodedVideoDiagnostics.shouldSample(job.seq)) return
+        if (nv12Take || !EncodedVideoDiagnostics.shouldSample(job.seq)) return
         runCatching {
             val started = SystemClock.elapsedRealtimeNanos()
             runCatching { image.hardwareBuffer?.use { logDiagnosticBuffer(stage, job.seq, it) } }
@@ -4126,7 +4247,7 @@ class EncodedVideoRecorder internal constructor(
             return null
         }
         val wImage = try {
-            writer.dequeueInputImage()
+            writer.dequeueInputImage().also { if (Build.VERSION.SDK_INT >= 33) EncoderTarget.tagged(it) }
         } catch (_: Exception) {
             Log.w(TAG, "writer pool dry (seq=${job.seq}); starving frame")
             inputStarved.incrementAndGet()
@@ -4143,7 +4264,13 @@ class EncodedVideoRecorder internal constructor(
             }
         }
         val t0 = android.os.SystemClock.elapsedRealtimeNanos()
-        val rc = VfEglImport.copyP010ToCodec(
+        val rc = if (nv12Take) VfEglImport.copyNv12ToCodec(
+            job.p010.buffer,
+            wImage.planes[0].buffer, wyStrideB,
+            wImage.planes[1].buffer, wuvStrideB, wuvPxStrideB,
+            wImage.planes[2].buffer, wvStrideB, wvPxStrideB,
+            width, height
+        ) else VfEglImport.copyP010ToCodec(
             job.p010.buffer,
             wImage.planes[0].buffer, wyStrideB,
             wImage.planes[1].buffer, wuvStrideB, wuvPxStrideB,
@@ -4453,7 +4580,7 @@ class EncodedVideoRecorder internal constructor(
                 // c2.qti.hevc: P010 refused at start, ImageWriter P010 crashes
                 // on the first frame): remember it so later takes go 8-bit.
                 if (zeroCopyTake && outBufs.get() == 0) {
-                    ZeroCopyMemory.markFailed(appContext, activeCodecName)
+                    EncoderMemory.markFailed(appContext, ZeroCopyPlan.key(activeCodecName, nv12Take))
                     failRecording(IllegalStateException("The video encoder stopped; the next take uses the safer way"))
                 } else if (!eightBitMode && outBufs.get() == 0) {
                     Hevc10Quirk.markHevc10Broken(appContext, activeCodecName)
@@ -4758,6 +4885,7 @@ class EncodedVideoRecorder internal constructor(
         try { stabLive?.close() } catch (e: Exception) { Log.w(TAG, "live stabilization shutdown", e) }
         stabLive = null
         // Release any still-held fds (stop-flush failures).
+        if (!rawGpuCopyOff) try { VfEglImport.closeRawCopier() } catch (_: Exception) {}
         for (s in slots) {
             if (s.fd != -1) {
                 try { VfEglImport.closeSyncFd(s.fd) } catch (_: Exception) {}

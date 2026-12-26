@@ -37,35 +37,58 @@ class EncoderZeroCopyDeviceTest {
         assumeTrue(Build.VERSION.SDK_INT >= 33)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         fun spv(name: String) = context.assets.open("shaders/vf/$name.spv").use { it.readBytes() }
-        check(VfVulkan.initNative(spv("vf_superpixel_linear")) == VfVulkan.OK)
-        check(VfVulkan.initF16Native(spv("vf_superpixel_f16")) == VfVulkan.OK)
-        check(VfVideoGrade.initGradeNative(spv("vf_videograde")) == VfVulkan.OK)
-        check(VfVideoGrade.initGradeYuvNative(spv("vf_gradeyuv")) == VfVulkan.OK)
-        check(VfVideoGrade.gradeLutUploadNative(VfVideoGrade.bakeLut(VfVideoGrade.DEFAULT_CONTRAST)) == VfVulkan.OK)
+        fun load(eightBit: Boolean): Boolean {
+            check(VfVulkan.initNative(spv("vf_superpixel_linear")) == VfVulkan.OK)
+            if (VfVulkan.setRecordDepthNative(eightBit) != VfVulkan.OK) return false
+            check(VfVulkan.initF16Native(spv("vf_superpixel_f16")) == VfVulkan.OK)
+            check(VfVideoGrade.initGradeNative(spv("vf_videograde")) == VfVulkan.OK)
+            check(VfVideoGrade.initGradeYuvNative(spv(if (eightBit) "vf_gradeyuv_nv12" else "vf_gradeyuv")) == VfVulkan.OK)
+            check(VfVideoGrade.gradeLutUploadNative(VfVideoGrade.bakeLut(VfVideoGrade.DEFAULT_CONTRAST)) == VfVulkan.OK)
+            return true
+        }
+        VfVulkan.setRecordSessionNative(true, bakeLut = false, forGpuEncoder = false)
         say("phone ${Build.MANUFACTURER} ${Build.MODEL} ${Build.HARDWARE} soc=${Build.SOC_MODEL} sdk=${Build.VERSION.SDK_INT}")
         val bad = ArrayList<String>()
-        for ((w, h) in listOf(3840 to 2160, 2560 to 1440, 1920 to 1080, 3840 to 1608)) {
-            val result = try { oneSize(w, h) } catch (e: Throwable) { "FAILED ${e.javaClass.simpleName}: ${e.message}" }
-            say("RESULT ${w}x$h $result")
-            if (result.startsWith("FAILED")) bad += "${w}x$h $result"
+        try {
+            for (kind in Kind.entries) {
+                if (!load(kind.eightBit)) { say("RESULT $kind REFUSED no 16-bit stores"); continue }
+                for ((w, h) in listOf(3840 to 2160, 2560 to 1440, 1920 to 1080, 3840 to 1608)) {
+                    val result = try { oneSize(kind, w, h) } catch (e: Throwable) { "FAILED ${e.javaClass.simpleName}: ${e.message}" }
+                    say("RESULT $kind ${w}x$h $result")
+                    if (result.startsWith("FAILED")) bad += "$kind ${w}x$h $result"
+                }
+            }
+        } finally {
+            VfVulkan.setRecordSessionNative(false, bakeLut = false, forGpuEncoder = false)
         }
         assertTrue(bad.joinToString("; "), bad.isEmpty())
     }
 
-    private fun oneSize(w: Int, h: Int): String {
+    private enum class Kind(val eightBit: Boolean) { HEVC10(false), HEVC8(true), AVC(true) }
+
+    private fun oneSize(kind: Kind, w: Int, h: Int): String {
+        val eight = kind.eightBit
         if (Build.VERSION.SDK_INT < 33) return "SKIPPED"
-        val name = EncodedVideoProbe.preferredHwEncoderAt(w, h, 30) ?: EncodedVideoProbe.preferredForce10EncoderAt(w, h, 30)
+        val name = (if (kind == Kind.AVC) EncodedVideoProbe.preferredAvcEncoderAt(w, h, 30)
+            else if (eight) EncodedVideoProbe.preferredMain8EncoderAt(w, h, 30) else null)
+            ?: if (eight) return "SKIPPED no hardware encoder" else EncodedVideoProbe.preferredHwEncoderAt(w, h, 30) ?: EncodedVideoProbe.preferredForce10EncoderAt(w, h, 30)
             ?: return "SKIPPED no hardware encoder"
         val encoder = MediaCodec.createByCodecName(name)
         var writer: ImageWriter? = null
         var decoder: MediaCodec? = null
         try {
-            val target = EncodedVideoProfile.BT709.targetColors().copy(width = w, height = h, fps = 30, bitrate = 60_000_000)
+            val target = EncodedVideoProfile.BT709.targetColors().copy(width = w, height = h, fps = 30, bitrate = 60_000_000).let {
+                when (kind) {
+                    Kind.HEVC10 -> it
+                    Kind.HEVC8 -> it.copy(profile = MediaCodecInfo.CodecProfileLevel.HEVCProfileMain)
+                    Kind.AVC -> it.copy(mime = MediaFormat.MIMETYPE_VIDEO_AVC, profile = MediaCodecInfo.CodecProfileLevel.AVCProfileHigh)
+                }
+            }
             EncodedVideoProbe.configureRecording(encoder, target, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             val surface = encoder.createInputSurface()
-            writer = try { EncoderZeroCopyCheck.newWriter(surface, w, h) } catch (e: Exception) { return "REFUSED $name: ${e.message}" }
+            writer = try { EncoderZeroCopyCheck.newWriter(surface, w, h, eight) } catch (e: Exception) { return "REFUSED $name: ${e.message}" }
             encoder.start()
-            val layout = try { EncoderZeroCopyCheck.verify(writer, w, h) } catch (e: Exception) { return "REFUSED $name: ${e.message}" }
+            val layout = try { EncoderZeroCopyCheck.verify(writer, w, h, eight) } catch (e: Exception) { return "REFUSED $name: ${e.message}" }
 
             val truth = ArrayList<IntArray>()
             val packets = ArrayList<Pair<ByteArray, MediaCodec.BufferInfo>>()
@@ -97,10 +120,11 @@ class EncoderZeroCopyDeviceTest {
                             check(rc == VfVulkan.OK) { "draw $rc" }
                             return (System.nanoTime() - t) / 1e6
                         }
-                        val tight = intArrayOf(w * 2, w * 2, w, h)
+                        val tight = if (eight) EncoderLayout.ownNv12(w, h).strides(w, h) else intArrayOf(w * 2, w * 2, w, h)
                         draw(own, tight)
                         ownMs += draw(own, tight)
-                        truth += VfEglImport.sampleLinearP010Grid(own, w, h, GRID, GRID)!!
+                        truth += if (eight) VfEglImport.sampleLinearNv12Grid(own, w, h, GRID, GRID)!!.map { it shl 8 }.toIntArray()
+                            else VfEglImport.sampleLinearP010Grid(own, w, h, GRID, GRID)!!
                         val t = EncoderTarget.next(writer)
                         directMs += draw(t.buffer, layout.strides(w, h))
                         t.image.timestamp = n * 33_333_333L
@@ -114,15 +138,16 @@ class EncoderZeroCopyDeviceTest {
             drain.join()
             // Expected on Snapdragon 8 Gen 1: the app's own trial must notice and keep the copy.
             broke?.let { e ->
-                val trial = try { EncoderZeroCopyCheck.trial(name, target); "MISSED" } catch (t: Exception) { "caught" }
+                val trial = try { EncoderZeroCopyCheck.trial(name, target, eight); "MISSED" } catch (t: Exception) { "caught" }
                 return (if (trial == "caught") "BREAKS, trial caught it" else "FAILED, trial missed it") + " $name: ${e.javaClass.simpleName} ${e.message}"
             }
             val video = packets.filter { it.second.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0 && it.first.isNotEmpty() }
             check(video.size == FRAMES) { "${video.size} of $FRAMES frames came out" }
 
-            decoder = MediaCodec.createDecoderByType(EncodedVideoProbe.MIME)
-            decoder.configure(MediaFormat.createVideoFormat(EncodedVideoProbe.MIME, w, h).apply {
-                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUVP010)
+            decoder = MediaCodec.createDecoderByType(target.mime)
+            decoder.configure(MediaFormat.createVideoFormat(target.mime, w, h).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, if (eight) MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
+                    else MediaCodecInfo.CodecCapabilities.COLOR_FormatYUVP010)
             }, null, null, 0)
             decoder.start()
             var sent = 0

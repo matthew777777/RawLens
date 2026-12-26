@@ -185,6 +185,7 @@ internal class StabLiveStage private constructor(
         fun create(
             context: Context, take: StabSidecar.Take, lensKey: String, motion: MotionRecorder?,
             full422: Boolean, yStrideB: Int, uvStrideB: Int, spareBytes: Long, prepared: Ring?,
+            eightBit: Boolean = false,
         ): StabLiveStage? {
             val h = take.header
             val ring = ArrayList<Entry>()
@@ -199,7 +200,8 @@ internal class StabLiveStage private constructor(
                 val look = ready.look
                 check(look > 0) { "not enough memory (${spareBytes shr 20} MB spare)" }
                 val rc = VfStabLive.initNative(
-                    context.assets.open("shaders/vf/vf_stablive.spv").use { it.readBytes() }, h.encodeW, h.encodeH, full422)
+                    context.assets.open(VfVideoGrade.recordAsset("shaders/vf/vf_stablive.spv", false, eightBit)).use { it.readBytes() },
+                    h.encodeW, h.encodeH, full422, eightBit)
                 check(rc == VfVulkan.OK) { "GPU stage failed ($rc)" }
                 tracker = VfStabLive.trackerCreate(h.encodeW, h.encodeH)
                 check(motion != null || tracker != 0L) { "no gyro and no picture tracking" }

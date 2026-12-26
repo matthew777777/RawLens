@@ -341,6 +341,10 @@ struct RecordCubeState {
     bool enabled = false;
 };
 
+// The device picked last (VfVulkan.gpuNameNative).
+std::mutex gGpuNameMutex;
+std::string gGpuName;
+
 struct Context {
     RecordCubeState recordCube;
     VkInstance instance = VK_NULL_HANDLE;
@@ -379,6 +383,8 @@ struct Context {
     bool hasExtendedStorageFormats = false;
     VkPipelineCache pipelineCache = VK_NULL_HANDLE;
     bool arm = false;
+    bool out8 = false;           // develop, monitor and test shaders are the NV12 ones (setRecordDepthNative)
+    bool storage16 = false;      // storageBuffer16BitAccess, which those need
     bool prewarmedLut = false;   // the ready-made record pipelines are the burned-in LUT ones
     bool forGpuEncoder = false;  // recorder device made for a take our GPU encoder codes
     std::string pipelineCachePath;  // empty = in-memory cache only
@@ -616,21 +622,26 @@ struct Context {
     // Optional: any creation failure leaves dgReady false and takes keep the
     // vf_mhc_green path. dgGreenPipes: [0] all cells, [1] interior, [2] border.
     VkPipeline dgGreenPipes[3] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+    bool dgGreenPipesTried[3] = {};
     // Interior pass built for one take shape: [1:1 = 1][red's place in a crop cell]
     // (half the green estimates of dgGreenPipes[1]). Made on first use; a
     // failure keeps dgGreenPipes[1].
     VkShaderModule dgGreenModule = VK_NULL_HANDLE;
+    VkShaderModule dgGreenFlatModule = VK_NULL_HANDLE;   // interior pass without arrays, Adreno 6xx
     VkPipeline dgGreenFixed[2][4] = {};   // [1:1][red]
     bool dgGreenFixedTried[2][4] = {};
     VkPipeline dgFusedPipeline = VK_NULL_HANDLE;
+    bool dgFusedPipelineTried = false;
+    bool fusedPathTried[3] = {};
     VkPipeline dgFusedScaled[2][4] = {};         // [2:1 rather than 3:2][red place]; made on first use
     bool dgFusedScaledTried[2][4] = {};
     // 1:1 pass for one take shape: [guard][red's place in a crop cell][output profile].
     // Made on first use; a failure keeps dgFusedPipeline.
-    VkShaderModule dgFusedModule = VK_NULL_HANDLE;
+    VkShaderModule fusedModule = VK_NULL_HANDLE;
     VkPipeline dgFusedFixed[2][4][4] = {};
     bool dgFusedFixedTried[2][4][4] = {};
     bool dgReady = false;
+    bool fusedLogged = false;   // the first times come after 10 frames, for short takes
     int dgLogged = -1;   // last DualGreen/MHC choice logged (one line per change)
     VkBuffer fusedGreenBufs[3] = {VK_NULL_HANDLE,VK_NULL_HANDLE,VK_NULL_HANDLE};
     VkDeviceMemory fusedGreenMems[3] = {VK_NULL_HANDLE,VK_NULL_HANDLE,VK_NULL_HANDLE};
@@ -719,6 +730,7 @@ struct Context {
         VkDeviceSize meshStride = 0;
         int32_t meshW = 0, meshH = 0, w = 0, h = 0;
         bool full = false;  // 4:2:2 chroma
+        bool out8 = false;  // writes NV12
     } stabLive;
 
     // Swaps in a per-slot command buffer for the scope; restores afterwards

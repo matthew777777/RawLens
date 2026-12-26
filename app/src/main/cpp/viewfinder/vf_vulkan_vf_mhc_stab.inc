@@ -248,18 +248,15 @@ Java_com_matthew_rawlens_VfVideoGrade_setFusedGreenOverrideNative(JNIEnv* env, j
     return VFVK_OK;
 }
 
-// Interior DualGreen pass for this take's CFA phase and scale.
-static VkPipeline dgGreenInterior(Context* g, const FusedParams& params) {
-    const int red = params.cChans[0] ^ (((params.cOrigin[1] & 1) << 1) | (params.cOrigin[0] & 1));
-    const int full = params.cDims[0] == params.oDims[0] && params.cDims[1] == params.oDims[1];
-    if (g->dgGreenModule == VK_NULL_HANDLE || red < 0 || red > 3 || params.cChans[3] != 3 - params.cChans[0])
-        return g->dgGreenPipes[1];
-    VkPipeline& pipe = g->dgGreenFixed[full][red];
-    if (!g->dgGreenFixedTried[full][red]) {
-        g->dgGreenFixedTried[full][red] = true;
-        const int32_t values[3] = {1, red, full};
-        const VkSpecializationMapEntry entries[3] = {{0, 0, 4}, {1, 4, 4}, {2, 8, 4}};
-        const VkSpecializationInfo spec{3, entries, sizeof(values), values};
+// DualGreen green pass: [0] all cells, [1] interior of any take, [2] border. Made on first use: a normal take
+// needs only the border one beside dgGreenInterior's.
+static VkPipeline dgGreenPipe(Context* g, int which) {
+    VkPipeline& pipe = g->dgGreenPipes[which];
+    if (!g->dgGreenPipesTried[which] && g->dgGreenModule != VK_NULL_HANDLE) {
+        g->dgGreenPipesTried[which] = true;
+        const int32_t path = which == 2 ? 3 : which;
+        const VkSpecializationMapEntry entry{0, 0, sizeof(int32_t)};
+        const VkSpecializationInfo spec{1, &entry, sizeof(int32_t), &path};
         VkComputePipelineCreateInfo info{};
         info.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
         info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -270,9 +267,36 @@ static VkPipeline dgGreenInterior(Context* g, const FusedParams& params) {
         info.layout = g->fusedPipelineLayout;
         if (vkCreateComputePipelines(g->device, pipelineCacheFor(g), 1, &info, nullptr, &pipe) != VK_SUCCESS) pipe = VK_NULL_HANDLE;
         else savePipelineCache(g);
-        LOGI("vf-vk: DualGreen interior red=%d full=%d %s", red, full, pipe != VK_NULL_HANDLE ? "ready" : "FAILED, generic used");
+        LOGI("vf-vk: DualGreen green pass %d %s", which, pipe != VK_NULL_HANDLE ? "ready" : "FAILED");
     }
-    return pipe != VK_NULL_HANDLE ? pipe : g->dgGreenPipes[1];
+    return pipe;
+}
+
+// Interior DualGreen pass for this take's CFA phase and scale.
+static VkPipeline dgGreenInterior(Context* g, const FusedParams& params) {
+    const int red = params.cChans[0] ^ (((params.cOrigin[1] & 1) << 1) | (params.cOrigin[0] & 1));
+    const int full = params.cDims[0] == params.oDims[0] && params.cDims[1] == params.oDims[1];
+    if (g->dgGreenModule == VK_NULL_HANDLE || red < 0 || red > 3 || params.cChans[3] != 3 - params.cChans[0])
+        return dgGreenPipe(g, 1);
+    VkPipeline& pipe = g->dgGreenFixed[full][red];
+    if (!g->dgGreenFixedTried[full][red]) {
+        g->dgGreenFixedTried[full][red] = true;
+        const int32_t values[3] = {1, red, full};
+        const VkSpecializationMapEntry entries[3] = {{0, 0, 4}, {1, 4, 4}, {2, 8, 4}};
+        const VkSpecializationInfo spec{3, entries, sizeof(values), values};
+        VkComputePipelineCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+        info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        info.stage.module = g->dgGreenFlatModule != VK_NULL_HANDLE ? g->dgGreenFlatModule : g->dgGreenModule;
+        info.stage.pName = "main";
+        info.stage.pSpecializationInfo = &spec;
+        info.layout = g->fusedPipelineLayout;
+        if (vkCreateComputePipelines(g->device, pipelineCacheFor(g), 1, &info, nullptr, &pipe) != VK_SUCCESS) pipe = VK_NULL_HANDLE;
+        else savePipelineCache(g);
+        LOGI("vf-vk: DualGreen interior red=%d full=%d flat=%d %s", red, full, g->dgGreenFlatModule != VK_NULL_HANDLE, pipe != VK_NULL_HANDLE ? "ready" : "FAILED, generic used");
+    }
+    return pipe != VK_NULL_HANDLE ? pipe : dgGreenPipe(g, 1);
 }
 
 // vf_mhcyuv with {FUSED_PATH, DG_DELTA, FUSED_RED, FUSED_MODE} fixed.
@@ -283,7 +307,7 @@ static VkPipeline makeDgFused(Context* g, const int32_t (&values)[4]) {
     info.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
     info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-    info.stage.module = g->dgFusedModule;
+    info.stage.module = g->fusedModule;
     info.stage.pName = "main";
     info.stage.pSpecializationInfo = &spec;
     info.layout = g->fusedPipelineLayout;
@@ -291,6 +315,36 @@ static VkPipeline makeDgFused(Context* g, const int32_t (&values)[4]) {
     if (vkCreateComputePipelines(g->device, pipelineCacheFor(g), 1, &info, nullptr, &pipe) != VK_SUCCESS) return VK_NULL_HANDLE;
     savePipelineCache(g);
     return pipe;
+}
+
+// vf_mhcyuv's MHC take shapes (FUSED_PATH 1..3), made on first use; VK_NULL_HANDLE = the all-path pipeline does it.
+static VkPipeline fusedPath(Context* g, int path) {
+    VkPipeline& pipe = g->fusedPathPipelines[path - 1];
+    if (!g->fusedPathTried[path - 1]) {
+        g->fusedPathTried[path - 1] = true;
+        const int32_t values[4] = {path, 0, -1, -1};
+        pipe = makeDgFused(g, values);
+        LOGI("vf-vk: MHC path %d %s", path, pipe != VK_NULL_HANDLE ? "ready" : "FAILED, generic used");
+    }
+    return pipe;
+}
+
+// Crop to output ratios inside the shader's 2:1 / 3:2 window.
+static bool fusedDownscales(const FusedParams& params) {
+    auto near = [](float r) { return std::fabs(r - 2.0f) < 0.019f || std::fabs(r - 1.5f) < 0.014f; };
+    return near(float(params.cDims[0]) / float(params.oDims[0])) && near(float(params.cDims[1]) / float(params.oDims[1]));
+}
+
+// DualGreen for every take the two shapes below do not cover. Seconds to compile, so only when needed.
+static VkPipeline dgFusedGeneric(Context* g) {
+    if (!g->dgFusedPipelineTried) {
+        g->dgFusedPipelineTried = true;
+        const int32_t values[4] = {0, kDualGreenBits, -1, -1};
+        g->dgFusedPipeline = makeDgFused(g, values);
+        LOGI("vf-vk: DualGreen any-shape %s", g->dgFusedPipeline != VK_NULL_HANDLE ? "ready" : "FAILED");
+        if (g->dgFusedPipeline == VK_NULL_HANDLE) g->dgReady = false;   // next frame: MHC
+    }
+    return g->dgFusedPipeline;
 }
 
 // DualGreen 1:1 pass for this take, or VK_NULL_HANDLE when the take needs the
@@ -301,7 +355,7 @@ static VkPipeline dgFusedAligned(Context* g, const FusedParams& params, bool gua
     const int mode = params.sDims[3] & 15;
     const long yStride = long(params.gMisc[1]), uvStride = long(params.gMisc[2]), uvBase = long(params.gMisc[3]) / 2;
     const long rowStep = (params.sDims[3] & 16) != 0 ? uvStride / 2 : uvStride;
-    if (g->dgFusedModule == VK_NULL_HANDLE || red < 0 || red > 3 || params.cChans[3] != 3 - params.cChans[0] || mode > 3 ||
+    if (g->fusedModule == VK_NULL_HANDLE || red < 0 || red > 3 || params.cChans[3] != 3 - params.cChans[0] || mode > 3 ||
         params.cDims[0] != params.oDims[0] || params.cDims[1] != params.oDims[1] || params.cDims[0] < 6 || params.cDims[1] < 6 ||
         ((params.cDims[0] | params.cDims[1] | params.cOrigin[0] | params.cPitch) & 1) != 0 ||
         ((yStride | uvStride | rowStep | uvBase) & 1) != 0) return VK_NULL_HANDLE;
@@ -319,7 +373,7 @@ static VkPipeline dgFusedAligned(Context* g, const FusedParams& params, bool gua
 // DualGreen 2:1 / 3:2 pass for this take's CFA phase; VK_NULL_HANDLE = use the all-path pipeline.
 static VkPipeline dgFusedDownscale(Context* g, const FusedParams& params) {
     const int red = params.cChans[0] ^ (((params.cOrigin[1] & 1) << 1) | (params.cOrigin[0] & 1));
-    if (g->dgFusedModule == VK_NULL_HANDLE || red < 0 || red > 3 || params.cChans[3] != 3 - params.cChans[0]) return VK_NULL_HANDLE;
+    if (g->fusedModule == VK_NULL_HANDLE || red < 0 || red > 3 || params.cChans[3] != 3 - params.cChans[0]) return VK_NULL_HANDLE;
     const int half = params.cDims[0] * 4 > params.oDims[0] * 7 ? 1 : 0;   // dgPlus() in vf_mhcyuv
     VkPipeline& pipe = g->dgFusedScaled[half][red];
     if (!g->dgFusedScaledTried[half][red]) {
@@ -475,15 +529,16 @@ Java_com_matthew_rawlens_VfVideoGrade_fusedYuvSubmitNative(
         params.oDims[0] > VFVK_MAX_EDGE * 2 || params.oDims[1] > VFVK_MAX_EDGE * 2) {
         return -VFVK_BAD_ARGUMENT;
     }
-    const int yStrideB = st[0], uvStrideB = st[1];
+    const int yStrideB = st[0], uvStrideB = st[1], sampleB = outSampleBytes(g, env, istrides);
     const int fw = st[2], fh = st[3];
-    if (yStrideB < fw * 2 || uvStrideB < fw * 2 || fw <= 0 || fh <= 0 || (fh % 2) != 0 ||
+    if (!sampleB || (sampleB == 1 && ((fw & 1) || gChroma422)) ||
+        yStrideB < fw * sampleB || uvStrideB < fw * sampleB || fw <= 0 || fh <= 0 || (fh % 2) != 0 ||
         (yStrideB % 2) != 0 || (uvStrideB % 4) != 0) {
         LOGW("vf-vk: fused strides implausible y=%d uv=%d %dx%d", yStrideB, uvStrideB, fw, fh);
         return -VFVK_BAD_ARGUMENT;
     }
-    params.gMisc[1] = (float)(yStrideB / 2);
-    params.gMisc[2] = (float)(uvStrideB / 2);
+    params.gMisc[1] = (float)(yStrideB / sampleB);
+    params.gMisc[2] = (float)(uvStrideB / sampleB);
     const int64_t uvBaseB = p010UvBase(env, istrides, yStrideB, fh);
     params.gMisc[3] = (float)uvBaseB;
     VkImageView shadeView = VK_NULL_HANDLE;
@@ -513,7 +568,7 @@ Java_com_matthew_rawlens_VfVideoGrade_fusedYuvSubmitNative(
     // P010 bytes out (shared tight validation; -20 aborts loudly).
     ImportedBuffer dstImg;
     {
-        int r = importP010Out(g, dstBuf, yStrideB, uvStrideB, fw, fh, &dstImg, p010Measured(env, istrides, uvBaseB));
+        int r = importP010Out(g, dstBuf, yStrideB, uvStrideB, fw, fh, &dstImg, p010Measured(env, istrides, uvBaseB), sampleB);
         if (r != VFVK_OK) return (r == -20) ? -20 : -r;
     }
     const bool diffPlanes = params.cDims[0] != params.oDims[0] || params.cDims[1] != params.oDims[1];
@@ -651,7 +706,8 @@ Java_com_matthew_rawlens_VfVideoGrade_fusedYuvSubmitNative(
             g->fusedLogGreen += green; g->fusedLogMain += main;
             g->fusedLogGreenMax = std::max(g->fusedLogGreenMax, green);
             g->fusedLogMainMax = std::max(g->fusedLogMainMax, main);
-            if (++g->fusedLogN >= 120) {
+            if (++g->fusedLogN >= (g->fusedLogged ? 120u : 10u)) {
+                g->fusedLogged = true;
                 LOGI("vf-vk: fused gpu %dx%d->%dx%d path=%d green=%.2f/%.2f main=%.2f/%.2f total=%.2f ms (avg/max, n=%u)",
                      g->fusedLogDims[0], g->fusedLogDims[1], g->fusedLogDims[2], g->fusedLogDims[3], g->fusedLogPath,
                      g->fusedLogGreen / g->fusedLogN, g->fusedLogGreenMax, g->fusedLogMain / g->fusedLogN, g->fusedLogMainMax,
@@ -673,9 +729,18 @@ Java_com_matthew_rawlens_VfVideoGrade_fusedYuvSubmitNative(
         // else the all-cells pipeline. Same counts as the shader's borderCell.
         const int cw = params.cDims[0], ch = params.cDims[1];
         const int cellsX = (cw + 1) / 2, cellsY = (ch + 1) / 2;
-        const bool split = g->dgGreenPipes[1] != VK_NULL_HANDLE && g->dgGreenPipes[2] != VK_NULL_HANDLE &&
-            (params.cOrigin[0] & 1) == 0 && (params.cPitch & 1) == 0 && cellsX >= 5 && cellsY >= 5;
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, split ? dgGreenInterior(g, params) : g->dgGreenPipes[0]);
+        VkPipeline green = VK_NULL_HANDLE;
+        if ((params.cOrigin[0] & 1) == 0 && (params.cPitch & 1) == 0 && cellsX >= 5 && cellsY >= 5 &&
+            dgGreenPipe(g, 2) != VK_NULL_HANDLE) green = dgGreenInterior(g, params);
+        const bool split = green != VK_NULL_HANDLE;
+        if (!split) green = dgGreenPipe(g, 0);
+        if (green == VK_NULL_HANDLE) {
+            g->dgReady = false;   // next frame: MHC
+            vkEndCommandBuffer(cmd);
+            vkDestroySemaphore(g->device, sem, nullptr);
+            return -VFVK_PIPELINE_FAILED;
+        }
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, green);
         const uint32_t span = 16u;   // vf_dualgreen: 8x8 cells = 16x16 px per group
         vkCmdDispatch(cmd, (uint32_t(cw) + span - 1) / span, (uint32_t(ch) + span - 1) / span, 1);
         if (split) {
@@ -710,26 +775,29 @@ Java_com_matthew_rawlens_VfVideoGrade_fusedYuvSubmitNative(
     if (params.cDims[0] == params.oDims[0] && params.cDims[1] == params.oDims[1]) {
         // Interior pipeline + border pipeline (needs even pitch: the shader's
         // interior test; and >= 4 cells per axis for the border indexing).
-        if (g->fusedPathPipelines[0] != VK_NULL_HANDLE && g->fusedPathPipelines[2] != VK_NULL_HANDLE &&
-            (params.cPitch & 1) == 0 && cellsX >= 4 && cellsY >= 4) {
+        if (!dualGreen && g->fusedPathOverride != 0 && (params.cPitch & 1) == 0 && cellsX >= 4 && cellsY >= 4 &&
+            fusedPath(g, 1) != VK_NULL_HANDLE && fusedPath(g, 3) != VK_NULL_HANDLE) {
             fusedPipe = g->fusedPathPipelines[0];
             borderPipe = g->fusedPathPipelines[2];
         }
-    } else if (g->fusedPathPipelines[1] != VK_NULL_HANDLE) {
-        auto near = [](float r) { return std::fabs(r - 2.0f) < 0.019f || std::fabs(r - 1.5f) < 0.014f; };
-        if (near(float(params.cDims[0]) / float(params.oDims[0])) &&
-            near(float(params.cDims[1]) / float(params.oDims[1]))) fusedPipe = g->fusedPathPipelines[1];
+    } else if (!dualGreen && g->fusedPathOverride != 0 && fusedDownscales(params) && fusedPath(g, 2) != VK_NULL_HANDLE) {
+        fusedPipe = g->fusedPathPipelines[1];
     }
     if (g->fusedPathOverride == 0) { fusedPipe = g->fusedPipeline; borderPipe = VK_NULL_HANDLE; }
     if (dualGreen) {
         // Same take-shape choice for DualGreen; its 1:1 pass covers the border
         // cells itself. Never a non-DualGreen kernel: the planes differ.
         const bool one2one = params.cDims[0] == params.oDims[0] && params.cDims[1] == params.oDims[1];
-        const bool scaled = fusedPipe == g->fusedPathPipelines[1] && fusedPipe != VK_NULL_HANDLE;
+        const bool scaled = !one2one && fusedDownscales(params);
         VkPipeline f = g->fusedPathOverride == 0 ? VK_NULL_HANDLE : one2one ? dgFusedAligned(g, params, gDualGreenGuard) : scaled ? dgFusedDownscale(g, params) : VK_NULL_HANDLE;
         dgPath = f == VK_NULL_HANDLE ? 0 : one2one ? 1 : 2;
-        fusedPipe = f != VK_NULL_HANDLE ? f : g->dgFusedPipeline;
+        fusedPipe = f != VK_NULL_HANDLE ? f : dgFusedGeneric(g);
         borderPipe = VK_NULL_HANDLE;
+        if (fusedPipe == VK_NULL_HANDLE) {
+            vkEndCommandBuffer(cmd);
+            vkDestroySemaphore(g->device, sem, nullptr);
+            return -VFVK_PIPELINE_FAILED;
+        }
     }
     const int pathUsed = dualGreen ? dgPath : fusedPipe == g->fusedPathPipelines[0] ? 1 : fusedPipe == g->fusedPathPipelines[1] ? 2 : 0;
     if (pathUsed != g->fusedLogPath || params.cDims[0] != g->fusedLogDims[0] || params.oDims[0] != g->fusedLogDims[2]) {

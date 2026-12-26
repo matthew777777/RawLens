@@ -16,23 +16,38 @@
 // on even rows (every row with 4:2:2).
 //
 // Regenerate the SPIR-V with tools/gpu/shader-analysis/build_vf_spv.sh.
+// OUT8 (the _nv12 builds): 8-bit takes, NV12 straight into the encoder's picture.
+// One byte per sample; two neighbours are one 16-bit store, so no two invocations share a word.
 #version 450
+#ifdef OUT8
+#extension GL_EXT_shader_16bit_storage : require
+#endif
 layout(local_size_x = 16, local_size_y = 16) in;
 
 layout(binding = 0) uniform highp usampler2D u_y;
 layout(binding = 1) uniform highp usampler2D u_uv;
 layout(std430, binding = 2) readonly buffer Mesh { vec2 node[]; } mesh;
+#ifdef OUT8
+layout(std430, binding = 3) writeonly buffer Dst { uint16_t words[]; } dst;
+#define PAIR(a, b) uint16_t((a) | ((b) << 8u))
+#else
 layout(std430, binding = 3) writeonly buffer Dst { uint words[]; } dst;
+#define PAIR(a, b) ((a) | ((b) << 16u))
+#endif
 
 layout(push_constant) uniform Params {
     ivec4 u_dims;     // W, H, mesh nodes per row, 4:2:2 chroma (0/1)
-    ivec4 u_out;      // y stride, uv row stride (u16 units), uv base (u16 units), 0
+    ivec4 u_out;      // y stride, uv row stride, uv base (samples: u16, or bytes with OUT8), 0
 } p;
 
 const float CELL = 64.0;
 const float CODE = 1.0 / 64.0; // P010 word -> 10-bit code
 
+#ifdef OUT8
+uint pack10(float v) { return uint(clamp(v * CODE * 0.25 + 0.5, 0.0, 255.0)); }
+#else
 uint pack10(float v) { return uint(clamp(v * CODE + 0.5, 0.0, 1023.0)) << 6; }
+#endif
 
 float luma(vec2 s) {
     vec2 size = vec2(p.u_dims.xy);
@@ -69,7 +84,7 @@ void main() {
     vec2 dx = (r - l) / CELL;
     vec2 s = l + (r - l) * t.x;
     uint yi = uint(ij.y * p.u_out.x + ij.x);
-    dst.words[yi >> 1u] = pack10(luma(s)) | (pack10(luma(s + dx)) << 16u);
+    dst.words[yi >> 1u] = PAIR(pack10(luma(s)), pack10(luma(s + dx)));
     bool full = p.u_dims.w != 0;
     if (full || (ij.y & 1) == 0) {
         // Chroma sample of this pair, sited as vf_stabwarp.comp: identity maps it onto itself.
@@ -84,6 +99,6 @@ void main() {
         vec2 uv = vec2(dot(w, vec4(textureGather(u_uv, at, 0))), dot(w, vec4(textureGather(u_uv, at, 1))));
         int row = full ? ij.y : ij.y >> 1;
         uint ui = uint(p.u_out.z + row * p.u_out.y + ij.x);
-        dst.words[ui >> 1u] = pack10(uv.x) | (pack10(uv.y) << 16u);
+        dst.words[ui >> 1u] = PAIR(pack10(uv.x), pack10(uv.y));
     }
 }

@@ -139,6 +139,31 @@ class EncodedVideoRecordDeviceTest {
             // -e zeroCopy true|false: force the GPU-written encoder input on or off.
             args.getString("zeroCopy")?.let { rec.zeroCopyOverride = it.toBoolean() }
             args.getString("zeroCopyFailAfter")?.let { rec.zeroCopyFailAfter = it.toInt() }
+            // -e bits 8, -e codec H264.
+            if (args.getString("bits") == "8") rec.force8Bit = true
+            args.getString("codec")?.let { rec.videoCodec = VideoCodec.valueOf(it) }
+            // -e dualgreen 1: force DualGreen on (1) or off (0).
+            args.getString("dualgreen")?.let {
+                instrumentation.uiAutomation.executeShellCommand("setprop debug.rawlens.dualgreen $it").close()
+                SystemClock.sleep(300)
+            }
+            // -e prewarm true: compile the GPU programs first, as the app does when video mode opens.
+            if (args.getString("prewarm") == "true") {
+                val ready = java.util.concurrent.CountDownLatch(1)
+                val from = SystemClock.elapsedRealtime()
+                instrumentation.runOnMainSync {
+                    RecordPipelinePrewarm.start(context, RecordPipelinePrewarm.Take(
+                        forGpuEncoder = false, bakeLut = false,
+                        cfaRed = chars.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT) ?: -1,
+                        width = rec.width, height = rec.height, profileId = EncodedVideoProfile.BT709.wireId,
+                        guard = true, chroma422 = false,
+                        eightBit = args.getString("bits") == "8" || args.getString("codec") == "H264",
+                        stabilized = args.getString("stab") == "true"))
+                    RecordPipelinePrewarm.whenReady { ready.countDown() }
+                }
+                assertTrue("prewarm hangs", ready.await(60, java.util.concurrent.TimeUnit.SECONDS))
+                Log.i(TAG, "SPIKE prewarm ms=${SystemClock.elapsedRealtime() - from}")
+            }
             // -e stab true: live stabilization in the take.
             if (args.getString("stab") == "true") { rec.stabEnabled = true; rec.stabLiveRequested = true }
             rec.computeStep = step
@@ -262,8 +287,9 @@ class EncodedVideoRecordDeviceTest {
             // The drain thread must keep the codec pool wet: a starved
             // dequeue loses an already-graded frame.
             assertEquals("[$label] starved codec inputs", 0, stats.inputStarved)
-            // P010 direct input (true 10-bit content, no EGL surface).
-            assertTrue("[$label] P010 direct path inactive", stats.true10Bit)
+            // 10-bit unless the take asked for 8-bit or this phone's encoder failed its 10-bit test.
+            val asked8 = args.getString("bits") == "8" || args.getString("codec") == "H264"
+            assertEquals("[$label] bit depth", !asked8 && !EncodedVideoRecorder.Hevc10Quirk.hevc10Broken(context), stats.true10Bit)
             assertTrue("[$label] no encoder output", stats.outputBuffers > 0 && stats.outputBytes > 0)
             assertTrue("[$label] no file", file.exists() && file.length() > 0)
             // Durable eyeball copy: external files are pullable via adb
@@ -274,7 +300,7 @@ class EncodedVideoRecordDeviceTest {
             )
             file.copyTo(eyeball, overwrite = true)
             Log.i(TAG, "SPIKE encoded_video [$label] eyeball copy: ${eyeball.absolutePath}")
-            validateMp4(file, seconds, label, singleMode)
+            validateMp4(file, seconds, label, singleMode, stats.true10Bit)
             if (singleMode) {
                 val retriever = android.media.MediaMetadataRetriever()
                 try {
@@ -305,7 +331,7 @@ class EncodedVideoRecordDeviceTest {
         }
     }
 
-    private fun validateMp4(file: File, seconds: Int, label: String, single: Boolean = false) {
+    private fun validateMp4(file: File, seconds: Int, label: String, single: Boolean = false, tenBit: Boolean = true) {
         val ext = MediaExtractor()
         try {
             ext.setDataSource(file.absolutePath)
@@ -314,17 +340,17 @@ class EncodedVideoRecordDeviceTest {
             var audioTrack = -1
             for (t in 0 until ext.trackCount) {
                 when (ext.getTrackFormat(t).getString(MediaFormat.KEY_MIME)) {
-                    MediaFormat.MIMETYPE_VIDEO_HEVC -> videoTrack = t
+                    MediaFormat.MIMETYPE_VIDEO_HEVC, MediaFormat.MIMETYPE_VIDEO_AVC -> videoTrack = t
                     MediaFormat.MIMETYPE_AUDIO_AAC -> audioTrack = t
                 }
             }
-            assertTrue("[$label] no HEVC track", videoTrack >= 0)
+            assertTrue("[$label] no video track", videoTrack >= 0)
             assertTrue("[$label] no AAC track", audioTrack >= 0)
             val vfmt = ext.getTrackFormat(videoTrack)
             val afmt = ext.getTrackFormat(audioTrack)
             assertEquals(InstrumentationRegistry.getArguments().getString("width")?.toInt() ?: 3840, vfmt.getInteger(MediaFormat.KEY_WIDTH))
             assertEquals(InstrumentationRegistry.getArguments().getString("height")?.toInt() ?: 2160, vfmt.getInteger(MediaFormat.KEY_HEIGHT))
-            if (single && vfmt.containsKey(MediaFormat.KEY_PROFILE))
+            if (single && tenBit && vfmt.containsKey(MediaFormat.KEY_PROFILE))
                 assertEquals("MHC output must remain Main10", android.media.MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
                     vfmt.getInteger(MediaFormat.KEY_PROFILE))
             // Developed-file color signalling: the pixels are sRGB-OETF

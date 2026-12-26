@@ -1,5 +1,6 @@
 #include "vf_mhc_green_spv.h"
 #include "vf_dualgreen_spv.h"
+#include "vf_dualgreen_flat_spv.h"
 // Sampled-image twin of createPipeline: binding 0 is the R16 raw sampler,
 // bindings 1-3 (storage output, shading sampler, LUT) match the buffer
 // pipeline so push packing and the export path are shared.
@@ -1047,36 +1048,17 @@ bool createFusedPipeline(Context* ctx, const uint32_t* code, size_t words) {
     // GPUs size registers for the largest path in a pipeline, so 1:1 and
     // 2:1 / 3:2 takes each get a pipeline holding only their fast path.
     // Modules without the constant ignore the entry (same code, harmless).
-    for (int path = 1; path <= 3; ++path) {
-        const int32_t value = path;
-        VkSpecializationMapEntry entry{0, 0, sizeof(int32_t)};
-        VkSpecializationInfo spec{1, &entry, sizeof(int32_t), &value};
-        pipeInfo.stage.pSpecializationInfo = &spec;
-        r = vkCreateComputePipelines(ctx->device, pipelineCacheFor(ctx), 1, &pipeInfo, nullptr,
-                                     &ctx->fusedPathPipelines[path - 1]);
-        if (r != VK_SUCCESS) {
-            // Optional speed-up: fall back to the all-path pipeline.
-            LOGW("vf-vk: fused path %d pipeline failed %d", path, r);
-            ctx->fusedPathPipelines[path - 1] = VK_NULL_HANDLE;
-        }
-    }
+    // Made on first use (fusedPath): a DualGreen take binds none of them.
     // DualGreen variants of the fused kernel: same module, DG_DELTA (constant
-    // 1) set. The all-path one uses every bit; the take-shape ones come on first
-    // use (dgFusedAligned, dgFusedDownscale). Optional: a
-    // failure, or a module without the constant, leaves dgReady false (MHC).
+    // 1) set. All come on first use (dgFusedAligned, dgFusedDownscale, and
+    // dgFusedGeneric for other shapes, which alone compiled for 6.6 s on a Mali-G615
+    // before every first take). A module without the constant leaves dgReady false (MHC).
     bool dgOk = spirvHasSpecId(code, words, 1);
-    if (dgOk) {
-        const VkSpecializationMapEntry entries[2] = {{0, 0, sizeof(int32_t)}, {1, sizeof(int32_t), sizeof(int32_t)}};
-        const int32_t all[2] = {0, kDualGreenBits};
-        const VkSpecializationInfo allSpec{2, entries, sizeof(all), all};
-        pipeInfo.stage.pSpecializationInfo = &allSpec;
-        dgOk = vkCreateComputePipelines(ctx->device, pipelineCacheFor(ctx), 1, &pipeInfo, nullptr,
-                                        &ctx->dgFusedPipeline) == VK_SUCCESS;
-        if (!dgOk) ctx->dgFusedPipeline = VK_NULL_HANDLE;
+    {
+        char prop[PROP_VALUE_MAX] = {0};
+        gDualGreenProp = (__system_property_get("debug.rawlens.dualgreen", prop) > 0) ? atoi(prop) : -1;
     }
-    pipeInfo.stage.pSpecializationInfo = nullptr;
-    if (dgOk) ctx->dgFusedModule = module;   // dgFusedAligned
-    else vkDestroyShaderModule(ctx->device, module, nullptr);
+    ctx->fusedModule = module;   // fusedPath, makeDgFused
     // Field A/B switch: debug.rawlens.fusedpath=0 binds the all-path
     // pipeline for every take (the pre-2026-11-17 single-pipeline layout).
     {
@@ -1099,9 +1081,7 @@ bool createFusedPipeline(Context* ctx, const uint32_t* code, size_t words) {
             qi.queryType = VK_QUERY_TYPE_TIMESTAMP; qi.queryCount = 9;
             if (vkCreateQueryPool(ctx->device, &qi, nullptr, &ctx->fusedQueries) != VK_SUCCESS) ctx->fusedQueries = VK_NULL_HANDLE;
         }
-        LOGI("vf-vk: fused record pipelines ready gpu=%s paths=%d/%d/%d fusedpath=%d timing=%s",
-             props.deviceName, ctx->fusedPathPipelines[0] != VK_NULL_HANDLE, ctx->fusedPathPipelines[1] != VK_NULL_HANDLE,
-             ctx->fusedPathPipelines[2] != VK_NULL_HANDLE,
+        LOGI("vf-vk: fused record pipelines ready gpu=%s fusedpath=%d timing=%s", props.deviceName,
              ctx->fusedPathOverride, ctx->fusedQueries != VK_NULL_HANDLE ? "on" : "unsupported");
     }
     // The private green prepass uses the same layout/slot descriptors.
@@ -1112,35 +1092,28 @@ bool createFusedPipeline(Context* ctx, const uint32_t* code, size_t words) {
     r=vkCreateComputePipelines(ctx->device,pipelineCacheFor(ctx),1,&pipeInfo,nullptr,&ctx->fusedGreenPipeline);
     vkDestroyShaderModule(ctx->device,module,nullptr);
     if(r!=VK_SUCCESS) return false;
-    // DualGreen prepass (same layout): [0] all cells, [1] interior, [2] border.
+    // DualGreen prepass (same layout). Its pipelines come on first use (dgGreenPipe).
     if (dgOk) {
         modInfo.codeSize = sizeof(kDualGreenSpv);
         modInfo.pCode = kDualGreenSpv;
         if (vkCreateShaderModule(ctx->device, &modInfo, nullptr, &module) == VK_SUCCESS) {
-            pipeInfo.stage.module = module;
-            const int32_t paths[3] = {0, 1, 3};
-            for (int i = 0; i < 3; ++i) {
-                VkSpecializationMapEntry entry{0, 0, sizeof(int32_t)};
-                VkSpecializationInfo spec{1, &entry, sizeof(int32_t), &paths[i]};
-                pipeInfo.stage.pSpecializationInfo = &spec;
-                if (vkCreateComputePipelines(ctx->device, pipelineCacheFor(ctx), 1, &pipeInfo, nullptr,
-                                             &ctx->dgGreenPipes[i]) != VK_SUCCESS) {
-                    ctx->dgGreenPipes[i] = VK_NULL_HANDLE;
-                }
+            ctx->dgGreenModule = module;   // dgGreenPipe, dgGreenInterior
+            // Adreno 6xx: its compiler leaves this shader's sample window out of the registers. 100 ms a frame on an
+            // S21 (660), a killed GPU context on a Note20 Ultra (650); flattened beforehand 12 and 14 ms, same picture.
+            VkPhysicalDeviceProperties props; vkGetPhysicalDeviceProperties(ctx->gpu, &props);
+            char prop[PROP_VALUE_MAX] = {0};
+            const bool forced = __system_property_get("debug.rawlens.dgflat", prop) > 0;
+            if (forced ? atoi(prop) != 0 : std::strstr(props.deviceName, "Adreno (TM) 6") != nullptr) {
+                modInfo.codeSize = sizeof(kDualGreenFlatSpv);
+                modInfo.pCode = kDualGreenFlatSpv;
+                if (vkCreateShaderModule(ctx->device, &modInfo, nullptr, &ctx->dgGreenFlatModule) != VK_SUCCESS)
+                    ctx->dgGreenFlatModule = VK_NULL_HANDLE;
             }
-            pipeInfo.stage.pSpecializationInfo = nullptr;
-            ctx->dgGreenModule = module;   // dgGreenInterior
         }
-        ctx->dgReady = ctx->dgGreenPipes[0] != VK_NULL_HANDLE && ctx->dgFusedPipeline != VK_NULL_HANDLE;
+        ctx->dgReady = ctx->dgGreenModule != VK_NULL_HANDLE;
     }
-    {
-        char prop[PROP_VALUE_MAX] = {0};
-        gDualGreenProp = (__system_property_get("debug.rawlens.dualgreen", prop) > 0) ? atoi(prop) : -1;
-    }
-    LOGI("vf-vk: DualGreen demosaic %s (green %d/%d/%d fused %d prop=%d)",
+    LOGI("vf-vk: DualGreen demosaic %s (prop=%d)",
          ctx->dgReady ? "available" : "UNAVAILABLE, MHC green only",
-         ctx->dgGreenPipes[0] != VK_NULL_HANDLE, ctx->dgGreenPipes[1] != VK_NULL_HANDLE, ctx->dgGreenPipes[2] != VK_NULL_HANDLE,
-         ctx->dgFusedPipeline != VK_NULL_HANDLE,
          gDualGreenProp);
     savePipelineCache(ctx);
     VkDescriptorPoolSize poolSizes[2]{};

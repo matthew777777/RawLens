@@ -13,10 +13,11 @@ manifest="$here/vf_spv_manifest.txt"
 : > "$manifest.tmp"
 for spv in *.spv; do
     name="${spv%.spv}"; src="$name"; def=()
-    case "$name" in *_cube) src="${name%_cube}"; def=(-DRECORD_CUBE) ;; esac
+    case "$src" in *_nv12) src="${src%_nv12}"; def+=(-DOUT8) ;; esac
+    case "$src" in *_cube) src="${src%_cube}"; def+=(-DRECORD_CUBE) ;; esac
     glslangValidator -V --target-env vulkan1.1 ${def[@]+"${def[@]}"} "$src.comp" -o "$spv" > /dev/null
     deps=("$src.comp")
-    [ ${#def[@]} -gt 0 ] && deps+=("../record_cube.glsl")
+    case "${def[*]-}" in *RECORD_CUBE*) deps+=("../record_cube.glsl") ;; esac
     echo "$spv $(shasum -a 256 "$spv" | cut -d' ' -f1) $(cat "${deps[@]}" | shasum -a 256 | cut -d' ' -f1) ${deps[*]}" >> "$manifest.tmp"
 done
 mv "$manifest.tmp" "$manifest"

@@ -14,6 +14,7 @@
 //
 // Regenerate the SPIR-V with:
 //   glslangValidator -V --target-env vulkan1.1 vf_p010preview.comp -o vf_p010preview.spv
+// OUT8 (the _nv12 build) reads the same picture from NV12 bytes, as 10-bit codes.
 #version 450
 layout(local_size_x = 16, local_size_y = 16) in;
 
@@ -28,6 +29,17 @@ layout(push_constant) uniform Params {
     ivec4 u_strides;   // yStrideW, uvStrideW (u16 units), uvBaseOffB, box
 } p;
 
+#ifdef OUT8
+uint pairAt(uint idx) { return (words[idx >> 2u] >> ((idx & 2u) * 8u)) & 0xFFFFu; }
+uint yCodeAt(int ox, int oy) {
+    uint idx = uint(oy) * uint(p.u_strides.x) + uint(ox);
+    return ((words[idx >> 2u] >> ((idx & 3u) * 8u)) & 0xFFu) << 2u;
+}
+uvec2 uvPairAt(int cx, int cy) {
+    uint w = pairAt(uint(p.u_strides.z) + uint(cy) * uint(p.u_strides.y) + uint(cx) * 2u);
+    return uvec2(w & 0xFFu, w >> 8u) << 2u;
+}
+#else
 uint yCodeAt(int ox, int oy) {
     uint idx = uint(oy) * uint(p.u_strides.x) + uint(ox);
     uint w = words[idx >> 1u];
@@ -44,6 +56,7 @@ uvec2 uvPairAt(int cx, int cy) {
     uint w = words[pairIdx >> 1u];
     return uvec2((w & 0xFFFFu) >> 6u, (w >> 16u) >> 6u);
 }
+#endif
 
 void main() {
     ivec2 ij = ivec2(gl_GlobalInvocationID.xy);
@@ -61,6 +74,11 @@ void main() {
         for (int dy = 0; dy < box; ++dy) {
             uint base = uint(ij.y * box + dy) * uint(p.u_strides.x) + uint(ij.x * box);
             for (int dx = 0; dx < box; dx += 2) {
+#ifdef OUT8
+                uint two = pairAt(base + uint(dx));
+                total += ((two & 0xFFu) + (two >> 8u)) << 2u;
+                continue;
+#endif
                 uint pair = words[(base + uint(dx)) >> 1u];
                 total += ((pair & 0xffffu) >> 6u) + (pair >> 22u);
             }

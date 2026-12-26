@@ -235,6 +235,9 @@ internal object VfVulkan {
      * [shadeGains] the Camera2-order HAL map (rows*cols*4 fp16 bits),
      * hardware-bilinear sampled; per-quad-channel, pre-WB like the VF.
      */
+    /** Name of the GPU the Vulkan side runs on; null before the first device. */
+    external fun gpuNameNative(): String?
+
     /**
      * Encoded Video RAW staging when the camera AHB cannot be imported. Stages
      * [src] (the Image plane, direct) for [slot]'s next [computeSubmitNative] /
@@ -273,7 +276,14 @@ internal object VfVulkan {
     external fun setRecordSessionNative(active: Boolean, bakeLut: Boolean, forGpuEncoder: Boolean)
 
     /** Build the recorder's device and pipelines in the background; see [RecordPipelinePrewarm]. */
-    external fun prewarmRecordNative(spvs: Array<ByteArray>, bakeLut: Boolean, shape: IntArray, forGpuEncoder: Boolean): Int
+    external fun prewarmRecordNative(spvs: Array<ByteArray>, bakeLut: Boolean, shape: IntArray, forGpuEncoder: Boolean,
+        eightBitDevelop: Boolean, eightBitStab: Boolean): Int
+
+    /**
+     * The recorder writes NV12 (8-bit) or P010 pictures. A change drops the pipelines; the init calls
+     * must follow with the matching [VfVideoGrade.recordAsset] shaders. Not every GPU can do 8-bit.
+     */
+    external fun setRecordDepthNative(eightBit: Boolean): Int
 
     /** Evict all cached imports (session boundary). Keeps device + pipeline. */
     external fun resetNative()
