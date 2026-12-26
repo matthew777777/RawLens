@@ -11,7 +11,7 @@ RawLens is an open-source camera built around its own scene-referred RAW pipelin
 
 Free and open source. No ads, no accounts, no tracking. Your photos stay on your phone.
 
-[Download](https://github.com/matthew777777/RawLens/releases) · [User guide](docs/user-guide/user-guide.md) · [Telegram group](https://t.me/RawLensDev) · [What's new](CHANGELOG.md)
+[Download](https://github.com/matthew777777/RawLens/releases) · [User guide](docs/user-guide/user-guide.md) · [Discussions](https://github.com/matthew777777/RawLens/discussions) · [Telegram group](https://t.me/RawLensDev) · [What's new](CHANGELOG.md)
 
 ## What you can do with it
 
@@ -33,7 +33,7 @@ The [feature list](docs/FEATURES.md) has every option and its limits.
 
 You need Android 10 or newer and a phone that lets apps read raw data from the camera. Many phones do, but some allow it only for certain lenses. RawLens checks this the first time it starts. Encoded video needs Android 13.
 
-How many lenses you get, whether 50 MP works and how fast video can go depends on the phone maker. If something is missing on your phone, ask in the Telegram group; there is often a way.
+How many lenses you get, whether 50 MP works and how fast video can go depends on the phone maker. If something is missing on your phone, ask in [Discussions](https://github.com/matthew777777/RawLens/discussions) or the Telegram group; there is often a way.
 
 ## Installing
 
