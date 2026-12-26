@@ -1085,31 +1085,31 @@ internal object DeviceLensProfiles {
         ),
         // Modes from the RawLens Probe run and sensor files of 2026-12-23. The main sensor (LYT-900) obeys current_mode
         // only through logical camera 0; opened as camera 2 it stays in its normal mode.
+        // RUNNING_PREVIEW: opened directly, cameras 1 to 5 mostly run no exposure, focus or white balance beside RAW alone. 3.2x, 5x and 10x
+        // came out blurred and without a white balance (HyperOS 4, 2026-12-26). Focus and white balance did run beside a preview (2026-12-24).
         Profile(
             id = "xiaomi_14_ultra",
             name = "Xiaomi 14 Ultra",
             description = "Standard lenses, H = 50 MP photos, 1xD = finer 14-bit RAW, 1xD+ = finest 14-bit RAW in 16:9, " +
-                "2x and 10x = in-sensor zoom, f2.8 and f4 = main lens with a smaller aperture. The extra lenses are new and still being tested.",
+                "2x and 10x = in-sensor zoom. The extra lenses are new and still being tested.",
             models = setOf("24030PN60G", "24031PN0DC"),
             devices = setOf("aurora"),
             lenses = listOf(
-                Lens("0.5x", "3"),
+                Lens("0.5x", "3", companion = RUNNING_PREVIEW),
                 Lens("1x", "0"),
-                Lens("3.2x", "4"),
-                Lens("5x", "5"),
-                Lens("SELF", "1"),
-                // Owners set the f-number this way without root (2026-12-26); the main lens closes from f/1.6.
-                Lens("f2.8", "0", entries = ReportedSettings.aperture("2.8")),
-                Lens("f4", "0", entries = ReportedSettings.aperture("4.0")),
+                Lens("3.2x", "4", companion = RUNNING_PREVIEW),
+                Lens("5x", "5", companion = RUNNING_PREVIEW),
+                Lens("SELF", "1", companion = RUNNING_PREVIEW),
+                // No f2.8 / f4 lens: with those settings the photo kept the brightness and the blur of 1x (check on HyperOS 4, 2026-12-26).
                 Lens("1xD", "0", rawSize = "4096x3072", entries = auroraMode(7)),
                 Lens("1xD+", "0", rawSize = "4096x2304", entries = auroraMode(23)),
                 Lens("2x", "0", rawSize = "4096x3072", quad = true, quadCheck = true, entries = auroraMode(6)),
                 // Mode 3 in the tele's sensor file: the centre 4096x3072 of 8192x6144 at 30 fps, with focus pixels. The 3.2x has no such mode.
-                Lens("10x", "5", rawSize = "4096x3072", quad = true, quadCheck = true, entries = auroraMode(3)),
-                Lens("H0.5", "3", rawSize = "4096x3072", photo = auroraPhoto(12)),
-                Lens("H1x", "2", rawSize = "4096x3072", photo = auroraPhoto(22)),
-                Lens("H3.2", "4", rawSize = "4096x3072", photo = auroraPhoto(12)),
-                Lens("H5x", "5", rawSize = "4096x3072", photo = auroraPhoto(15)),
+                Lens("10x", "5", rawSize = "4096x3072", companion = RUNNING_PREVIEW, quad = true, quadCheck = true, entries = auroraMode(3)),
+                Lens("H0.5", "3", rawSize = "4096x3072", companion = RUNNING_PREVIEW, photo = auroraPhoto(12)),
+                Lens("H1x", "2", rawSize = "4096x3072", companion = RUNNING_PREVIEW, photo = auroraPhoto(22)),
+                Lens("H3.2", "4", rawSize = "4096x3072", companion = RUNNING_PREVIEW, photo = auroraPhoto(12)),
+                Lens("H5x", "5", rawSize = "4096x3072", companion = RUNNING_PREVIEW, photo = auroraPhoto(15)),
                 Lens("H0.5B", "3", rawSize = "4096x3072", photo = auroraOldPhoto(), maxSdk = 36),
                 Lens("H1xB", "2", rawSize = "4096x3072", photo = auroraOldPhoto(), maxSdk = 36),
                 Lens("H3.2B", "4", rawSize = "4096x3072", photo = auroraOldPhoto(), maxSdk = 36),
