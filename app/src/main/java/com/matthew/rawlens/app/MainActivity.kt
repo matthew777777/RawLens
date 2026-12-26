@@ -461,6 +461,10 @@ class MainActivity : Activity() {
         // Only the visible engine applies (the hidden one sends nothing, but
         // the guard makes a route-switch race harmless).
         val rawVfView = findViewById<RawViewfinder>(R.id.rawViewfinder)
+        guideOverlay.onRecordedFrameChanged = {
+            if (::controller.isInitialized) controller.setScopeFrame(guideOverlay.recorded())
+            seatScopeSlot()
+        }
         val bguVfView = findViewById<BguViewfinder>(R.id.bguViewfinder)
         rawVfView?.onContentRectChanged = { geo -> onVfContentGeometry(rawVfView, geo) }
         bguVfView?.onContentRectChanged = { geo -> onVfContentGeometry(bguVfView, geo) }
@@ -2062,7 +2066,16 @@ class MainActivity : Activity() {
         // Both scope views share one slot and size: compute once, apply to both.
         // Idempotent: recompute from the base every time instead of adding to
         // the previous margin, so repeated rotations never drift.
-        val bottomMargin = ScopeSlot.bottomMarginPx(quarterTurn, widthPx, heightPx, baseBottomMargin)
+        // In video the scope stays inside the recorded picture, clear of the crop bars.
+        val root = scope.parent as? View
+        val picture = guideOverlay.visibleRecordedFrame()?.takeIf { root != null && root.width > 0 && root.height > 0 }
+        val besidePanel = maxOf(baseBottomMargin,
+            if (picture == null) 0 else root!!.height - guideOverlay.top - picture[3].toInt() + dp(SCOPE_GAP_DP))
+        val bottomMargin = ScopeSlot.bottomMarginPx(quarterTurn, widthPx, heightPx, besidePanel)
+        val barStart = if (picture == null) 0 else guideOverlay.left + picture[0].toInt()
+        val barEnd = if (picture == null) 0 else root!!.width - guideOverlay.left - picture[2].toInt()
+        val startMargin = ScopeSlot.sideMarginPx(quarterTurn, widthPx, heightPx, barStart, dp(SCOPE_EDGE_DP), 0)
+        val endMargin = ScopeSlot.sideMarginPx(quarterTurn, widthPx, heightPx, barEnd, dp(SCOPE_EDGE_DP), squareRailPx)
         // Video landscape: the stats strip owns the user-top edge, so the
         // scope yields to the opposite edge (90° only — at 270° the strip is
         // already opposite). Photo mode always keeps START.
@@ -2070,8 +2083,8 @@ class MainActivity : Activity() {
         scopeViews().forEach { view ->
             (view.layoutParams as? FrameLayout.LayoutParams)?.let { params ->
                 params.gravity = Gravity.BOTTOM or (if (yieldEnd) Gravity.END else Gravity.START)
-                params.marginStart = if (yieldEnd) 0 else dp(SCOPE_EDGE_DP)
-                params.marginEnd = if (yieldEnd) dp(SCOPE_EDGE_DP) + squareRailPx else 0
+                params.marginStart = if (yieldEnd) 0 else startMargin
+                params.marginEnd = if (yieldEnd) endMargin else 0
                 params.bottomMargin = bottomMargin
                 view.layoutParams = params
             }

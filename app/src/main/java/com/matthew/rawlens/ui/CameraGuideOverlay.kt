@@ -48,8 +48,9 @@ class CameraGuideOverlay @JvmOverloads constructor(
      */
     var videoCrop: VideoCrop? = null
         set(value) {
+            if (field == value) return
             field = value
-            invalidate()
+            recordedFrameChanged()
         }
     /**
      * RAW Lite: the share of the sensor picture's width and height the take keeps, because the video chip limits both.
@@ -59,13 +60,30 @@ class CameraGuideOverlay @JvmOverloads constructor(
         set(value) {
             if (field == value) return
             field = value
-            invalidate()
+            recordedFrameChanged()
         }
     var videoActive: Boolean = false
         set(value) {
+            if (field == value) return
             field = value
-            invalidate()
+            recordedFrameChanged()
         }
+    /** The recorded picture changed or moved in the view; the scope follows it. */
+    var onRecordedFrameChanged: (() -> Unit)? = null
+
+    private fun recordedFrameChanged() {
+        invalidate()
+        onRecordedFrameChanged?.invoke()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (videoActive) onRecordedFrameChanged?.invoke()
+    }
+
+    /** What the take keeps, or null outside video. */
+    fun recorded(): RecordedFrame? = if (videoActive) RecordedFrame(videoCrop?.ratio?.toFloat(), recordedPart) else null
+
     /** A take is running: the recorded frame gets a red outline. */
     var recording: Boolean = false
         set(value) {
@@ -112,7 +130,7 @@ class CameraGuideOverlay @JvmOverloads constructor(
         previewFrameWidth = frameWidth
         previewFrameHeight = frameHeight
         previewRotationDegrees = rotationDegrees
-        invalidate()
+        if (videoActive) recordedFrameChanged() else invalidate()
     }
 
     fun setContentInsets(top: Int, end: Int, bottom: Int) {
@@ -125,7 +143,7 @@ class CameraGuideOverlay @JvmOverloads constructor(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val framed = !videoActive && cropFrame > 1.001f
-        if (gridEnabled) drawGuide(canvas, if (framed) cropFrame else 1f)
+        if (gridEnabled) drawGuide(canvas, recordedFrame() ?: photoFrame(if (framed) cropFrame else 1f))
         if (framed) drawCropFrame(canvas)
         if (videoActive) {
             drawVideoLetterbox(canvas)
@@ -133,12 +151,11 @@ class CameraGuideOverlay @JvmOverloads constructor(
         }
     }
 
-    private fun drawGuide(canvas: Canvas, frame: Float = 1f) {
-        val fullW = (width - contentEnd).coerceAtLeast(0f)
-        val fullH = (height - contentBottom - contentTop).coerceAtLeast(0f)
-        // With frame lines the grid divides the photo, not the whole view.
-        val w = fullW / frame
-        val h = fullH / frame
+    /** The lines divide [frame] (left, top, right, bottom): the picture that is kept, not the whole view. */
+    private fun drawGuide(canvas: Canvas, frame: FloatArray) {
+        val w = frame[2] - frame[0]
+        val h = frame[3] - frame[1]
+        if (w <= 0f || h <= 0f) return
         if (guidePathFor != guide || guidePathWidth != w || guidePathHeight != h) {
             guidePath.rewind()
             for (line in guide.polylines(w, h)) {
@@ -150,9 +167,18 @@ class CameraGuideOverlay @JvmOverloads constructor(
             guidePathHeight = h
         }
         canvas.save()
-        canvas.translate((fullW - w) / 2f, contentTop + (fullH - h) / 2f)
+        canvas.translate(frame[0], frame[1])
         canvas.drawPath(guidePath, gridPaint)
         canvas.restore()
+    }
+
+    /** The photo inside the view: all of it, or the crop mode's frame lines. */
+    private fun photoFrame(frame: Float): FloatArray {
+        val fullW = (width - contentEnd).coerceAtLeast(0f)
+        val fullH = (height - contentBottom - contentTop).coerceAtLeast(0f)
+        val l = (fullW - fullW / frame) / 2f
+        val t = contentTop + (fullH - fullH / frame) / 2f
+        return floatArrayOf(l, t, l + fullW / frame, t + fullH / frame)
     }
 
     private fun drawCropFrame(canvas: Canvas) {
@@ -179,79 +205,58 @@ class CameraGuideOverlay @JvmOverloads constructor(
     }
 
     private fun drawTally(canvas: Canvas) {
-        val w = width - contentEnd
-        val h = height - contentBottom
-        recordedRect()?.let {
-            val half = tallyPaint.strokeWidth / 2f
-            canvas.drawRect(maxOf(it[0], 0f) + half, maxOf(it[1], contentTop) + half, minOf(it[2], w) - half, minOf(it[3], h) - half, tallyPaint)
-            return
-        }
-        val bars = videoCrop?.ratio?.let {
-            val frame = if (previewFrameWidth > 0 && previewFrameHeight > 0) VfAspectFit.fill(w.toInt().coerceAtLeast(1),
-                (h - contentTop).toInt().coerceAtLeast(1), previewFrameWidth, previewFrameHeight, previewRotationDegrees)
-            else intArrayOf(0, 0, w.toInt(), (h - contentTop).toInt())
-            VideoLetterbox.compute(frame[2].toFloat(), frame[3].toFloat(), it.toFloat(), previewRotationDegrees)
-                ?.let { b -> if (b.topBottom) 0f to frame[1] + b.bar else frame[0] + b.bar to 0f }
-        } ?: (0f to 0f)
-        val inset = tallyPaint.strokeWidth / 2f
-        val x = bars.first.coerceAtLeast(0f) + inset
-        val y = bars.second.coerceAtLeast(0f) + inset
-        canvas.drawRect(x, contentTop + y, w - x, h - y, tallyPaint)
+        val frame = visibleRecordedFrame() ?: return
+        val half = tallyPaint.strokeWidth / 2f
+        canvas.drawRect(frame[0] + half, frame[1] + half, frame[2] - half, frame[3] - half, tallyPaint)
     }
 
-    /** [recordedPart] in view pixels: left, top, right, bottom; edges can lie outside the view. */
-    private fun recordedRect(): FloatArray? {
-        val part = recordedPart ?: return null
+    /** The recorded picture in view pixels: left, top, right, bottom; edges can lie outside the view. Null outside video. */
+    private fun recordedFrame(): FloatArray? {
+        if (!videoActive) return null
         val w = (width - contentEnd).toInt()
         val h = (height - contentBottom - contentTop).toInt()
         if (w <= 0 || h <= 0) return null
-        val frame = if (previewFrameWidth > 0 && previewFrameHeight > 0)
-            VfAspectFit.fill(w, h, previewFrameWidth, previewFrameHeight, previewRotationDegrees) else intArrayOf(0, 0, w, h)
-        return VideoLetterbox.part(frame, part.first, part.second, previewRotationDegrees).also { it[1] += contentTop; it[3] += contentTop }
+        val shown = previewFrameWidth > 0 && previewFrameHeight > 0
+        val picture = if (shown) VfAspectFit.fill(w, h, previewFrameWidth, previewFrameHeight, previewRotationDegrees)
+            else intArrayOf(0, 0, w, h)
+        val turned = previewRotationDegrees % 180 != 0
+        val across = if (turned) picture[3] else picture[2]
+        val down = if (turned) picture[2] else picture[3]
+        val part = RecordedFrame(videoCrop?.ratio?.toFloat(), recordedPart).share(across, down)
+        return VideoLetterbox.part(picture, part.first, part.second, previewRotationDegrees)
+            .also { it[1] += contentTop; it[3] += contentTop }
     }
 
-    private fun drawRecordedPart(canvas: Canvas, rect: FloatArray) {
+    /** [recordedFrame] cut to what the view shows. */
+    fun visibleRecordedFrame(): FloatArray? = recordedFrame()?.let {
+        val right = (width - contentEnd).coerceAtLeast(0f)
+        val bottom = (height - contentBottom).coerceAtLeast(contentTop)
+        floatArrayOf(it[0].coerceIn(0f, right), it[1].coerceIn(contentTop, bottom),
+            it[2].coerceIn(0f, right), it[3].coerceIn(contentTop, bottom))
+    }
+
+    /** Dims what the take cuts off, with a line on every edge of the recorded picture that is in view. */
+    private fun drawVideoLetterbox(canvas: Canvas) {
+        if (recordedPart == null && videoCrop?.ratio == null) return
+        val (l, t, r, b) = visibleRecordedFrame() ?: return
         val right = width - contentEnd
         val bottom = height - contentBottom
-        val l = rect[0].coerceIn(0f, right)
-        val t = rect[1].coerceIn(contentTop, bottom)
-        val r = rect[2].coerceIn(0f, right)
-        val b = rect[3].coerceIn(contentTop, bottom)
         canvas.drawRect(0f, contentTop, right, t, letterboxPaint)
         canvas.drawRect(0f, b, right, bottom, letterboxPaint)
         canvas.drawRect(0f, t, l, b, letterboxPaint)
         canvas.drawRect(r, t, right, b, letterboxPaint)
-        canvas.drawRect(l, t, r, b, letterboxEdgePaint)
+        if (t > contentTop) canvas.drawLine(l, t, r, t, letterboxEdgePaint)
+        if (b < bottom) canvas.drawLine(l, b, r, b, letterboxEdgePaint)
+        if (l > 0f) canvas.drawLine(l, t, l, b, letterboxEdgePaint)
+        if (r < right) canvas.drawLine(r, t, r, b, letterboxEdgePaint)
     }
+}
 
-    /** Map the recorder's crop into the same aspect-fill frame used by the preview. */
-    private fun drawVideoLetterbox(canvas: Canvas) {
-        recordedRect()?.let { drawRecordedPart(canvas, it); return }
-        val ratio = (videoCrop?.ratio ?: return).toFloat()
-        val right = (width - contentEnd).coerceAtLeast(0f)
-        val bottom = (height - contentBottom).coerceAtLeast(contentTop)
-        if (right <= 0f || bottom <= contentTop) return
-        val frame = if (previewFrameWidth > 0 && previewFrameHeight > 0) {
-            VfAspectFit.fill(right.toInt().coerceAtLeast(1), (bottom - contentTop).toInt().coerceAtLeast(1),
-                previewFrameWidth, previewFrameHeight, previewRotationDegrees)
-        } else intArrayOf(0, 0, right.toInt(), (bottom - contentTop).toInt())
-        val bars = VideoLetterbox.compute(frame[2].toFloat(), frame[3].toFloat(), ratio, previewRotationDegrees) ?: return
-        if (bars.topBottom) {
-            val first = contentTop + frame[1] + bars.bar
-            val second = contentTop + frame[1] + frame[3] - bars.bar
-            canvas.drawRect(0f, contentTop, right, first.coerceIn(contentTop, bottom), letterboxPaint)
-            canvas.drawRect(0f, second.coerceIn(contentTop, bottom), right, bottom, letterboxPaint)
-            if (first > contentTop && first < bottom) canvas.drawLine(0f, first, right, first, letterboxEdgePaint)
-            if (second > contentTop && second < bottom) canvas.drawLine(0f, second, right, second, letterboxEdgePaint)
-        } else {
-            val first = frame[0] + bars.bar
-            val second = frame[0] + frame[2] - bars.bar
-            canvas.drawRect(0f, contentTop, first.coerceIn(0f, right), bottom, letterboxPaint)
-            canvas.drawRect(second.coerceIn(0f, right), contentTop, right, bottom, letterboxPaint)
-            if (first > 0f && first < right) canvas.drawLine(first, contentTop, first, bottom, letterboxEdgePaint)
-            if (second > 0f && second < right) canvas.drawLine(second, contentTop, second, bottom, letterboxEdgePaint)
-        }
-    }
+/** What a take keeps of the sensor picture: a [ratio] cut from its rows, or a fixed [part] of its width and height. */
+data class RecordedFrame(val ratio: Float?, val part: Pair<Float, Float>?) {
+    /** The kept share of a [width] x [height] sensor picture, always centred. */
+    fun share(width: Int, height: Int): Pair<Float, Float> =
+        part ?: (1f to (if (ratio == null) 1f else (width / ratio / height).coerceAtMost(1f)))
 }
 
 /** Sensor-to-preview crop geometry shared by RAW video and Encoded Video framing guides. */

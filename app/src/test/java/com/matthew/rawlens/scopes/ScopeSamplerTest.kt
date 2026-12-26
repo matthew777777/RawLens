@@ -89,6 +89,21 @@ class ScopeSamplerTest {
         assertNull(ScopeSampler.sample(image, 5, black, 1023, ScopeMode.WAVEFORM, null))
     }
 
+    @Test fun onlyTheRecordedPictureIsMeasured() {
+        // White where a 2.39:1 take cuts rows off, then where RAW Lite cuts columns off too.
+        val rows = (w / 2.39f).toInt()
+        val wide = RecordedFrame(2.39f, null)
+        val bars = frame { _, y -> if (y < (h - rows) / 2 - 4 || y > (h + rows) / 2 + 4) 1023 else 64 }
+        val part = RecordedFrame(null, 0.5f to 0.5f)
+        val around = frame { x, y -> if (x < w / 4 - 4 || x > w * 3 / 4 + 4 || y < h / 4 - 4 || y > h * 3 / 4 + 4) 1023 else 64 }
+        for ((image, kept) in listOf(bars to wide, around to part)) {
+            val bins = ScopeSampler.sample(image, 0, black, 1023, ScopeMode.HISTOGRAM, null, frame = kept)!!.histogram!!
+            assertEquals(ScopeSampler.COLUMNS * ScopeSampler.ROWS, bins.green[0])
+            val scope = ScopeSampler.sample(image, 0, black, 1023, ScopeMode.WAVEFORM, null, frame = kept)!!.waveform!!
+            for (c in 0 until scope.columns) assertEquals(ScopeSampler.WAVE_ROWS, scope.green[c * scope.levels])
+        }
+    }
+
     @Test fun savedPictureUsesTheSameGrid() {
         for (value in 0..255) {
             val bins = ScopeSampler.samplePicture(300, 400, ScopeMode.HISTOGRAM) { _, line ->
