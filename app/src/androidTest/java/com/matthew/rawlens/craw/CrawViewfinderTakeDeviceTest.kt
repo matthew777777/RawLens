@@ -18,7 +18,7 @@ import org.junit.Test
 /**
  * A RAW take in the real app with the RAW viewfinder on screen: both must hold 30 fps.
  * `-e crawViewfinderTake true [-e codec 5] [-e seconds 60]`; needs an unlocked phone.
- * Restores the settings it changes and deletes its recording.
+ * Restores the settings it changes and deletes its recording (`-e keep true` leaves it; codec 100 = RAW Lite).
  */
 class CrawViewfinderTakeDeviceTest {
     @Test fun viewfinderAndRecordingHold30Fps() {
@@ -92,7 +92,8 @@ class CrawViewfinderTakeDeviceTest {
                 keys.forEach(::remove)
                 saved.forEach { (k, v) -> if (v is Boolean) putBoolean(k, v) else if (v is Int) putInt(k, v) }
             }.commit()
-            uri?.let { DirectRecordingOutput.delete(context, it) }
+            if (args.getString("keep") == "true") Log.i("CrawViewfinderTake", "kept $uri")
+            else uri?.let { DirectRecordingOutput.delete(context, it) }
         }
     }
 }
