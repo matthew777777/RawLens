@@ -386,12 +386,13 @@ class DeviceLensProfilesTest {
 
     @Test fun reportedLensesAreExperimentalUntilTheyWork() {
         fun lens(model: String, device: String?, name: String) = DeviceLensProfiles.matching(model, device).single().lenses.single { it.name == name }
-        for ((name, f) in listOf("f2.8" to "2.8", "f4" to "4.0")) lens("24030PN60G", "aurora", name).let { l ->
+        lens("2304FPN6DG", "ishtar", "f4").let { l ->
             assertEquals("0", l.cameraId)
-            assertEquals(setOf(f), l.entries.filter { it.name == "com.xiaomi.lens.aperture" || it.name.endsWith("initAperture") }.map { it.value }.toSet())
+            assertEquals(setOf("4.0"), l.entries.filter { it.name == "com.xiaomi.lens.aperture" || it.name.endsWith("initAperture") }.map { it.value }.toSet())
             assertTrue(ExperimentalLenses.special(l))
         }
-        assertEquals("0", lens("2304FPN6DG", "ishtar", "f4").cameraId)
+        // The 14 Ultra took the same settings and changed nothing (2026-12-26).
+        assertTrue(DeviceLensProfiles.matching("24030PN60G", "aurora").single().lenses.none { it.name.startsWith("f") })
         for ((name, camera, mode) in listOf(Triple("Z28", "4", 21), Triple("Z70", "3", 10))) lens("V2562", null, name).let { l ->
             assertEquals(camera to listOf(DeviceLensProfiles.FORCE_MODE to mode), l.cameraId to l.sessionKeys)
             assertTrue(l.quad && l.quadCheck && ExperimentalLenses.special(l))
@@ -400,6 +401,8 @@ class DeviceLensProfilesTest {
 
     @Test fun xiaomi14UltraModesGoThroughCamera0AndPhotosOpenTheSensorDirectly() {
         val lenses = DeviceLensProfiles.matching("24030PN60G", "aurora", sdk = 37).single().lenses
+        // Beside RAW alone these cameras do not focus; camera 0 does.
+        assertTrue(lenses.all { (it.companion?.running == true) == (it.cameraId != "0") })
         // Before HyperOS 4 the earlier way stays beside the new one.
         val older = DeviceLensProfiles.matching("24030PN60G", "aurora", sdk = 36).single().lenses
         assertEquals(lenses, older.filter { it.maxSdk > 36 })
