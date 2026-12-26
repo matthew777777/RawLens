@@ -202,9 +202,9 @@ class Gles31JpegOutputProcessor(context: Context) {
             MemoryLeakDiagnostics.sample("jpeg-frame-complete")
             return DevelopedJpeg(base.bitmap, resolved, gainmap)
         } finally {
-            GLES31.glDeleteTextures(1, encodedTexture, 0)
+            GlDelete.textures(1, encodedTexture, 0)
             if (encodedTracked) MemoryLeakDiagnostics.glTextureReleased(encodedBytes)
-            if (gainTexture[0] != 0) GLES31.glDeleteTextures(1, gainTexture, 0)
+            if (gainTexture[0] != 0) GlDelete.textures(1, gainTexture, 0)
             if (gainTracked) MemoryLeakDiagnostics.glTextureReleased(gainBytes)
             MemoryLeakDiagnostics.sample("jpeg-temporaries-released")
         }

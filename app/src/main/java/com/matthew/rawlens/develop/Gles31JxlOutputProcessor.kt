@@ -184,9 +184,9 @@ class Gles31JxlOutputProcessor(context: Context) {
             MemoryLeakDiagnostics.sample("jxl-frame-complete")
             return DevelopedJxl(pixels, scene.width, scene.height, resolved)
         } finally {
-            GLES31.glDeleteTextures(1, encodedTexture, 0)
+            GlDelete.textures(1, encodedTexture, 0)
             if (encodedTracked) MemoryLeakDiagnostics.glTextureReleased(encodedBytes)
-            if (dummyGainTexture[0] != 0) GLES31.glDeleteTextures(1, dummyGainTexture, 0)
+            if (dummyGainTexture[0] != 0) GlDelete.textures(1, dummyGainTexture, 0)
             MemoryLeakDiagnostics.sample("jxl-temporaries-released")
         }
     }
