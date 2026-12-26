@@ -50,6 +50,14 @@ class RawLensCheckTest {
         assertEquals(null, RawLensCheck.wrongAperture(plain, 2f))
     }
 
+    /** Xiaomi 14 Ultra, 2.11: the 10x lens passed with the 5x picture. */
+    @Test fun aSensorModeThatDidNotStartIsNoticed() {
+        val zoom = plain.copy(entries = listOf(VendorKeyEntry(VendorSensorModePolicy.CURRENT_MODE, VendorKeyType.INT, VendorKeyScope.REQUEST, "3")))
+        assertTrue("mode 1" in RawLensCheck.otherMode(zoom, "1")!!)
+        for (now in listOf("3", null, "not a number")) assertEquals(null, RawLensCheck.otherMode(zoom, now))
+        assertEquals(null, RawLensCheck.otherMode(plain, "1"))
+    }
+
     @Test fun theLightIsMeasuredFromTheRaw() {
         assertEquals(16.0, RawLensCheck.missingLight(65, 64.0, 1023.0), 1e-9)
         assertEquals(1.0, RawLensCheck.missingLight(160, 64.0, 1024.0), 1e-9)

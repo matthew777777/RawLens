@@ -174,7 +174,7 @@ internal class CameraTests(private val context: Context, private val cam: Camera
         largest(ImageFormat.YUV_420_888)?.let { ask("preview + YUV $it", listOf(yuv, it to ImageFormat.YUV_420_888)) }
         // Sizes the camera hides from the normal list: a "yes" here is worth a lens.
         val hidden = cam.device.maxResRawSizes + cam.device.vendorRawSizes.keys
-        for (s in hidden.filter { it !in cam.device.rawSizes }) ask("hidden RAW $s", listOf(Size(s.width, s.height) to ImageFormat.RAW_SENSOR), s in cam.device.maxResRawSizes)
+        for (s in hidden.filter { it !in cam.device.rawSizes }) ask("hidden RAW $s", listOf(Size(s.width, s.height) to if (s in cam.device.maxResRaw10) ImageFormat.RAW10 else ImageFormat.RAW_SENSOR), s in cam.device.maxResRawSizes)
     }
 
     /** Real sessions, nothing is taken: which part of a full-size photo does the camera refuse? The question above answers "yes" to everything. */

@@ -135,6 +135,25 @@ class RootSensorScanTest {
         assertTrue(plan(emptySet()).none { it.route.maxRes })
     }
 
+    /** Pixel 8 Pro, 2026-12-26: 50 MP is listed as RAW10 only, and the hidden cameras open only through camera 0. */
+    @Test fun aPackedMaximumResolutionIsAskedForAsRaw10() {
+        fun asked(vararg formats: String) = CameraDumpParser.device("3", mapOf(
+            "android.sensor.info.pixelArraySize" to listOf("4000", "3000"),
+            "android.scaler.availableStreamConfigurations" to listOf("32", "4000", "3000", "OUTPUT"),
+            "android.scaler.availableStreamConfigurationsMaximumResolution" to formats.flatMap { listOf(it, "8000", "6000", "OUTPUT") })).let { d ->
+            SensorModeProbe.plan(RootSensorScan.candidates(RootSensorScan.Inputs(emptyList(), emptyMap(),
+                CameraDumpParser.Dump(listOf(d), 0, emptyList(), emptySet()), setOf("0"), emptyList(), emptyList(), emptyList(), "", emptyList())), setOf("0"))
+        }.filter { it.route.maxRes }
+        val packed = asked("37")
+        assertTrue(packed.size >= 2 && packed.all { it.route.raw10 && "RAW10" in it.route.text })
+        assertTrue(asked("32", "37").let { it.isNotEmpty() && it.none { a -> a.route.raw10 } })
+        val behind = SensorModeProbe.Reach("0/3", null, null, direct = false)
+        assertEquals(listOf("0/3"), behind.idsFor(packed.first()))
+        assertEquals("3", behind.copy(direct = true).idFor(packed.first()))
+        val photo = SensorModeProbe.recipeOf(SensorModeProbe.Outcome(packed.first { it.route.beside }, SensorModeProbe.Verdict.WORKS, "", frames = 1))!!.photo!!
+        assertTrue(photo.format == 37 && photo.maxResolution && photo.cpuUsage && !photo.vendorUsage)
+    }
+
     @Test fun reportFromCollectedFolder() {
         val dir = System.getenv("ROOTSCAN_DIR")?.let(::File)
         assumeTrue(dir != null && dir.isDirectory)

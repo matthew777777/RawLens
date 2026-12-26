@@ -217,6 +217,29 @@ deleted afterwards. Less than about 6 GB of free storage leaves the recording ou
 Cameras that appear only under another app's name are now also tried in their other sensor modes of the normal size (OPPO, OnePlus, realme). When
 the picture is too dark to show an in-sensor zoom, the phone's own mode data decides, and the result says so.
 
+## Exposure of the vivo X300's 50 MP main camera (2.14)
+
+With vivo's 50 MP permission the main camera's own exposure stopped at 66 us, ISO 50 in a dim room and the photo came out black. H1x now
+keeps a small preview running, which helped on the X100 Ultra. When an exposure still gets stuck far too dark, the check says so, measures
+the light from the RAW as RawLens does, and takes the photo with that.
+
+## Full size on Pixels (2.14)
+
+A Pixel 8 Pro lists its 50 MP sizes only as RAW10, a packed format. The probe asked for ordinary RAW, and Android refused before the camera
+was even asked. It now asks in the format the phone lists. Hidden cameras that open only through the main camera (the ultra-wide is 0/3) are
+now asked for their full size that way too.
+
+## Main camera of the Galaxy A13 (2.13)
+
+The Galaxy A13 lists no RAW, so the probe and RawLens have to guess the size. They only looked at the sizes Android calls quick, found
+2400x1080 and were refused. The whole sensor, 4080x3060, is in the list of slow sizes and is asked for now.
+
+## Focus of full-size photos, sensor modes that do not start (2.12)
+
+2.11 made the 14 Ultra's tele lenses sharp. Its 50 MP tele photos were still soft: the lens had not reached the asked distance yet. More
+frames now pass before the photo, and the check lists the focus of every photo. The check also waits up to 5 s for the focus, and says so
+when a lens asks for a sensor mode and the phone stays in another one. That is how the 14 Ultra's 10x lens was found out: it was the 5x picture.
+
 ## Focus and aperture in "RawLens check", vivo X300 (2.11)
 
 A Xiaomi 14 Ultra passed the check with blurred tele photos: opened directly, those cameras do not focus beside RAW alone. Its lenses now

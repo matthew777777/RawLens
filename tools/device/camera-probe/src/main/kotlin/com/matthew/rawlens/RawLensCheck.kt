@@ -41,6 +41,9 @@ import java.util.concurrent.atomic.AtomicReference
 internal object RawLensCheck {
     private const val TAG = "RawLensCheck"
     private const val VIEWFINDER_MS = 2500L
+    /** More time for the focus, when it needs it. */
+    private const val FOCUS_MS = 2500L
+    private val AF_READY = setOf(CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED, CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED)
     private const val PHOTO_MS = 10_000L
     private const val RETRY_MS = 6_000L
     private const val FIRST_FRAME_MS = 3500L
@@ -136,6 +139,13 @@ internal object RawLensCheck {
     fun wrongAperture(lens: DeviceLensProfiles.Lens, reported: Float?): String? {
         val wanted = lens.entries.firstOrNull { it.name == ReportedSettings.XIAOMI_APERTURE }?.value ?: return null
         return if (ReportedSettings.apertureReached("f/$wanted", reported?.toString()) == false) "the aperture stayed at f/$reported, the lens asks for f/$wanted" else null
+    }
+
+    /** Pure: [lens] asks for a sensor mode and the phone reports another one: the photo may be an ordinary one. */
+    fun otherMode(lens: DeviceLensProfiles.Lens, reported: String?): String? {
+        val wanted = lens.entries.firstOrNull { it.name == VendorSensorModePolicy.CURRENT_MODE }?.value ?: return null
+        val now = reported?.trim()?.takeIf { it.toIntOrNull() != null } ?: return null
+        return if (now == wanted) null else "the lens asks for sensor mode $wanted, the phone reports mode $now: it may be the same picture as without it"
     }
 
     /** Pure: nothing but noise around black. */
@@ -564,6 +574,13 @@ internal object RawLensCheck {
                     }
                 }
             }
+            // People wait for the focus before they press; the photo of a camera that is still searching says nothing about the lens.
+            if (first && frames != null && continuousAf() != CaptureRequest.CONTROL_AF_MODE_OFF && !focusDead(afStates, distances)) {
+                fun focused() = watch.newest.get()?.let { of(it, CaptureResult.CONTROL_AF_STATE) } in AF_READY
+                val end = SystemClock.elapsedRealtime() + FOCUS_MS
+                while (!focused() && SystemClock.elapsedRealtime() < end && !stopped()) frames.newest(100)?.close()
+                if (!focused()) note("autofocus found nothing sharp within ${(VIEWFINDER_MS + FOCUS_MS) / 1000} s")
+            }
             val r = watch.newest.get() ?: return "the viewfinder reports nothing"
             exposure = ModeShot.Exposure(of(r, CaptureResult.SENSOR_EXPOSURE_TIME) ?: return "no exposure time reported", of(r, CaptureResult.SENSOR_SENSITIVITY) ?: 100)
             val alive = pairs.size > 1 || states.any { it in AE_RESULTS }
@@ -573,17 +590,19 @@ internal object RawLensCheck {
                     ", states ${states.sorted().joinToString("/").ifEmpty { "not said" }}")
                 if ((chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f) > 0f && focusDead(afStates, distances))
                     note("autofocus did nothing in this viewfinder, the photo may be out of focus")
-                if (!alive && manualSensor()) {
-                    note("the phone's own exposure does not run beside this RAW. RawLens then measures the light from the RAW, so this check does too")
+                // RawLens notices this one by the picture, see [StuckExposure].
+                val lowest = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.lower ?: 100
+                val short = exposure.ns.toDouble() * exposure.iso / lowest <= 10_000_000.0
+                val stuck = alive && searching && short && middleOf(frames)?.let { missingLight(it, blackLevel(), whiteLevel()) >= 8.0 } == true
+                if ((!alive || stuck) && manualSensor()) {
+                    note((if (stuck) "the phone's own exposure got stuck far too dark" else "the phone's own exposure does not run") + " beside this RAW. RawLens then measures the light from the RAW, so this check does too")
                     var e = exposure
                     for (n in 1..5) {
                         repeat(true, e)
                         val end = SystemClock.elapsedRealtime() + 500L
                         while (SystemClock.elapsedRealtime() < end && !stopped()) frames.newest(100)?.close()
-                        val middle = frames.newest(FIRST_FRAME_MS)?.use { img ->
-                            val p = pixels(img); ModeShot.stats(p.data, p.stride, p.width, p.height).cell.maxOf { it.middle } } ?: break
-                        val black = lens.black ?: chars.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)?.let { b -> IntArray(4).also { b.copyTo(it, 0) }.average() } ?: 64.0
-                        val factor = missingLight(middle, black, lens.white ?: chars.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL)?.toDouble() ?: 1023.0)
+                        val middle = middleOf(frames) ?: break
+                        val factor = missingLight(middle, blackLevel(), whiteLevel())
                         if (factor in 0.7..1.4 || stopped()) break
                         val iso = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
                         val next = brighter(e, factor, (iso?.lower ?: 100)..(iso?.upper ?: 3200))
@@ -598,6 +617,10 @@ internal object RawLensCheck {
             focus = of(r, CaptureResult.LENS_FOCUS_DISTANCE)?.takeIf { it.isFinite() && manualSensor() }
             return null
         }
+        private fun middleOf(frames: ImageReader): Int? = frames.newest(FIRST_FRAME_MS)?.use { img ->
+            val p = pixels(img); ModeShot.stats(p.data, p.stride, p.width, p.height).cell.maxOf { it.middle } }
+        private fun blackLevel(): Double = lens.black ?: chars.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)?.let { b -> IntArray(4).also { b.copyTo(it, 0) }.average() } ?: 64.0
+        private fun whiteLevel(): Double = lens.white ?: chars.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL)?.toDouble() ?: 1023.0
         private var companionSurface: Surface? = null
         private var viewfinder: Watch? = null
 
@@ -608,8 +631,9 @@ internal object RawLensCheck {
         private fun <T> of(r: TotalCaptureResult, key: CaptureResult.Key<T>): T? =
             physical?.let { id -> @Suppress("DEPRECATION") r.physicalCameraResults[id]?.get(key) } ?: r.get(key)
 
-        private fun modeOf(r: TotalCaptureResult?): String = r?.let { result ->
-            SensorModeProbe.keysOf(result, chars).firstOrNull { it.name == MODE }?.let { SensorModeProbe.valueText(result, it) } }?.let { "sensor mode $it" } ?: "sensor mode not said"
+        private fun modeOf(r: TotalCaptureResult?): String = modeNumber(r)?.let { "sensor mode $it" } ?: "sensor mode not said"
+        private fun modeNumber(r: TotalCaptureResult?): String? = r?.let { result ->
+            SensorModeProbe.keysOf(result, chars).firstOrNull { it.name == MODE }?.let { SensorModeProbe.valueText(result, it) } }
 
         /** What the camera says about light and heat; Motorola may choose the sensor mode by it. */
         private fun light(r: TotalCaptureResult?): String = r?.let { result -> SensorModeProbe.keysOf(result, chars).filter { it.name.startsWith(MOTO_INFO) && it.name.removePrefix(MOTO_INFO) in MOTO_VALUES }
@@ -742,8 +766,10 @@ internal object RawLensCheck {
                 }
                 if (stopped()) return "stopped"
             }
+            if (frames > 1) note("focus of the $frames photos: ${photoFocus.takeLast(frames).joinToString()}")
             return null
         }
+        private val photoFocus = ArrayList<String>()
 
         /** Up to 1.5 s for a locked focus, then the photo goes out anyway. */
         private fun lockFocus() {
@@ -959,6 +985,7 @@ internal object RawLensCheck {
             val seen = Seen(SensorModeProbe.filled(p.data, p.stride, p.width, p.height), shape?.second ?: 0, stats.cell.minOf { it.low }, stats.cell.maxOf { it.middle },
                 stats.cell.maxOf { it.high }, tops[0].takeIf { it == tops[1] && it > 1000 }, black, white, seenView?.let { v -> shape?.first?.cropOf(v) } ?: 0)
             photos++
+            photoFocus += result?.let { of(it, CaptureResult.LENS_FOCUS_DISTANCE) }?.toString() ?: "not said"
             val e = result?.let { of(it, CaptureResult.SENSOR_EXPOSURE_TIME)?.let { ns -> ModeShot.Exposure(ns, of(it, CaptureResult.SENSOR_SENSITIVITY) ?: exposure.iso) } } ?: exposure
             // A full-size mode may stop at a low ISO: the room is as dark as the viewfinder measured it (Xiaomi 15, H23).
             val dark = darkRoom(exposure)
@@ -969,6 +996,7 @@ internal object RawLensCheck {
                     "black %.0f, white %.0f, ${e.ns / 1000} us, ISO ${e.iso}".format(java.util.Locale.US, black, white) + (if (result == null) ", no data came with it" else "") + light(result))
                 note("focus: viewfinder ${focus ?: "not said"}, asked for the photo ${sessionFocus ?: "nothing"}, photo ${result?.let { of(it, CaptureResult.LENS_FOCUS_DISTANCE) } ?: "not said"}, " +
                     "lens " + when (result?.let { of(it, CaptureResult.LENS_STATE) }) { CaptureResult.LENS_STATE_STATIONARY -> "still"; CaptureResult.LENS_STATE_MOVING -> "moving"; else -> "not said" })
+                otherMode(lens, modeNumber(result))?.let(::note)
                 val matrix = chars.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1)
                 val cfa = when (photo?.colourOrder ?: chars.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)) {
                     1 -> listOf(1, 0, 2, 1); 2 -> listOf(1, 2, 0, 1); 3 -> listOf(2, 1, 1, 0); else -> listOf(0, 1, 1, 2) }

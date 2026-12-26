@@ -22,7 +22,9 @@ internal object CameraDumpParser {
         /** The camera lists no RAW at all: [rawSizes] is the size worth a try ([SamsungRawCompatibility]). */
         val rawHidden: Boolean = false,
         /** Big sizes a vendor key names without offering them as RAW (a photo or YUV list, a plain width and height), with that key. */
-        val namedSizes: Map<MtkImgsensorElf.Size, String> = emptyMap()) {
+        val namedSizes: Map<MtkImgsensorElf.Size, String> = emptyMap(),
+        /** The [maxResRawSizes] offered only as packed RAW10: asked for as ordinary RAW, Android refuses them (Pixel 8 Pro). */
+        val maxResRaw10: Set<MtkImgsensorElf.Size> = emptySet()) {
         /** Two camera ids with the same key show the same lens. */
         val lensKey: String get() = if (focalMm == 0) "id $id" else "$facing $focalMm mm $pixelArray"
     }
@@ -99,10 +101,10 @@ internal object CameraDumpParser {
 
     /** [keys] = printed values per characteristics key; also built from Camera2 when there is no root. */
     internal fun device(name: String, keys: Map<String, List<String>>): Device {
-        fun sizes(key: String): Set<MtkImgsensorElf.Size> {
+        fun sizes(key: String, formats: Set<Int> = RAW_FORMATS): Set<MtkImgsensorElf.Size> {
             val t = keys[key] ?: return emptySet()
             // Public keys print OUTPUT/INPUT; vendor copies print 0 (output) / 1 (input).
-            return t.chunked(4).filter { it.size == 4 && (it[3] == "OUTPUT" || it[3] == "0") && it[0].toIntOrNull() in RAW_FORMATS }
+            return t.chunked(4).filter { it.size == 4 && (it[3] == "OUTPUT" || it[3] == "0") && it[0].toIntOrNull() in formats }
                 .mapNotNull { c -> c[1].toIntOrNull()?.let { w -> c[2].toIntOrNull()?.let { MtkImgsensorElf.Size(w, it) } } }
                 .toSet()
         }
@@ -126,6 +128,7 @@ internal object CameraDumpParser {
             modeTable(keys[QCOM_MODE_TABLE].orEmpty().mapNotNull(String::toIntOrNull)),
             OPTION_KEYS.mapNotNull { k -> keys[k]?.mapNotNull(String::toIntOrNull)?.takeIf { it.isNotEmpty() }?.let { k to it } }.toMap(),
             if (focal == null || sensor.size != 2) 0 else Math.round(focal * 43.27f / Math.hypot(sensor[0].toDouble(), sensor[1].toDouble()).toFloat()),
-            namedSizes = vendor.filter { SIZE_KEY.containsMatchIn(it) }.flatMap { k -> namedSizes(keys[k].orEmpty()).map { it to k } }.toMap())
+            namedSizes = vendor.filter { SIZE_KEY.containsMatchIn(it) }.flatMap { k -> namedSizes(keys[k].orEmpty()).map { it to k } }.toMap(),
+            maxResRaw10 = "android.scaler.availableStreamConfigurationsMaximumResolution".let { sizes(it, setOf(37)) - sizes(it, setOf(32)) })
     }
 }

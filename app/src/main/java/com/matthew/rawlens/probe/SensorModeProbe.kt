@@ -113,11 +113,12 @@ internal object SensorModeProbe {
 
     /** How a camera can be opened, and what it delivers there without any keys. */
     data class Reach(val cameraId: String, val baseline: Baseline?, val error: String?,
-                     /** Another way in that needs a preview beside the RAW: a Xiaomi 15 fills its 50 MP photos only there. */ val photo: Reach? = null) {
+                     /** Another way in that needs a preview beside the RAW: a Xiaomi 15 fills its 50 MP photos only there. */ val photo: Reach? = null,
+                     /** The camera opens by its own number. A Pixel 8 Pro opens its hidden ones only through the logical camera. */ val direct: Boolean = true) {
         /** The camera id [a] is tried on. */
         fun idFor(a: Attempt): String =
             // The camera that lists the size for its maximum resolution, not the same sensor behind another one (Sharp SH-51D).
-            if (a.route.maxRes) a.cameraId else (photo?.takeIf { a.route.beside } ?: this).cameraId
+            if (a.route.maxRes && direct) a.cameraId else (photo?.takeIf { a.route.beside } ?: this).cameraId
 
         /**
          * All ids [a] is tried on. A DCG session also goes to the sensor opened directly: the Xiaomi 15 Ultra refuses it on 0 and
@@ -341,7 +342,7 @@ internal object SensorModeProbe {
                 .fold({ Reach(route, it, if (it == null) "no RAW size" else null) }, { Reach(route, null, it.message ?: it.javaClass.simpleName) })
                 .also { onRoute(it); link.drop(); if (it.error != null) awaitCameras(manager) }
         }
-        best(tried) ?: Reach(id, null, tried.first().error)
+        best(tried)?.copy(direct = tried.any { it.cameraId == id && it.baseline != null }) ?: Reach(id, null, tried.first().error)
     }
 
     /** The open camera, kept for the next try on the same id: opening costs more than most tries. */

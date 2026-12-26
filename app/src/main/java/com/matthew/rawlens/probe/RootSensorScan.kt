@@ -681,10 +681,13 @@ internal object RootSensorScan {
                 if (sensorMode != null && sensorMode < 15) add(Route("session type 0x%x beside a video stream + android.sensor.pixelMode 1".format((sensorMode + 1) shl 16),
                     listOf(pixelMode), operatingMode = (sensorMode + 1) shl 16, video = true, maxRes = true))
             }
+            val packed = size in d.maxResRaw10
+            val format = if (packed) "RAW10" else "RAW"
             Candidate("HAL id ${d.id}", NO_MODE, "$size",
                 if (maxRes) "size only in the maximum-resolution map" else "size only in vendor key ${vendorKey?.substringAfterLast('.')}",
-                (if (maxRes) listOf(Route("RAW $size + android.sensor.pixelMode 1 beside a preview (maximum resolution)", listOf(pixelMode), beside = true, maxRes = true),
-                    Route("RAW $size + android.sensor.pixelMode 1 (maximum resolution)", listOf(pixelMode), maxRes = true)) else emptyList()) + pushed +
+                (if (maxRes) listOf(Route("$format $size + android.sensor.pixelMode 1 beside a preview (maximum resolution)", listOf(pixelMode), beside = true, maxRes = true),
+                    Route("$format $size + android.sensor.pixelMode 1 (maximum resolution)", listOf(pixelMode), maxRes = true)) + pushed else emptyList())
+                    .map { if (packed) it.copy(raw10 = true) else it } +
                     noRootRoutes(i, null, size, if (vendorKey != null) Offer.VENDOR else null, vendorKey,
                         pixels == largest && largest > 20_000_000L, mtk = mediatek(i)) +
                     (if (pixels == largest && largest > 20_000_000L) mtkFullRoutes(i, d) else emptyList()),
