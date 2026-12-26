@@ -36,6 +36,20 @@ class RawLensCheckTest {
         assertEquals(emptyList<String>(), RawLensCheck.faults(plain, good.copy(low = 63, middle = 80, high = 300)))
     }
 
+    /** Xiaomi 14 Ultra, 2.08: blurred tele photos and f-number lenses without effect passed the check. */
+    @Test fun aDeadAutofocusAndAWrongApertureAreNoticed() {
+        assertTrue(RawLensCheck.focusDead(setOf(0), setOf(2.457f)))
+        assertTrue(RawLensCheck.focusDead(setOf(0, 6), setOf(2.457f, 2.46f)))
+        assertTrue(!RawLensCheck.focusDead(setOf(0, 2), setOf(2.457f)))
+        assertTrue(!RawLensCheck.focusDead(setOf(0), setOf(2.457f, 1.2f)))
+        assertTrue(!RawLensCheck.focusDead(emptySet(), setOf(1f)))
+        val f4 = plain.copy(entries = ReportedSettings.aperture("4.0"))
+        assertEquals("the aperture stayed at f/2.0, the lens asks for f/4.0", RawLensCheck.wrongAperture(f4, 2f))
+        assertEquals(null, RawLensCheck.wrongAperture(f4, 4f))
+        assertEquals(null, RawLensCheck.wrongAperture(f4, null))
+        assertEquals(null, RawLensCheck.wrongAperture(plain, 2f))
+    }
+
     @Test fun theLightIsMeasuredFromTheRaw() {
         assertEquals(16.0, RawLensCheck.missingLight(65, 64.0, 1023.0), 1e-9)
         assertEquals(1.0, RawLensCheck.missingLight(160, 64.0, 1024.0), 1e-9)

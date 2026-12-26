@@ -127,6 +127,17 @@ internal object RawLensCheck {
     /** Pure: an exposure this long and sensitive is the room's darkness, not a camera stuck at a short one (Sharp: 269 us, ISO 50). */
     fun darkRoom(e: ModeShot.Exposure): Boolean = e.ns.toDouble() * e.iso >= 25_000_000.0 * 1600
 
+    /** Pure: autofocus reported nothing but "off" or "not in focus" and the lens never moved. RawCameraController.noteThreeAProbe's rule. */
+    fun focusDead(afStates: Set<Int>, distances: Set<Float>): Boolean = afStates.isNotEmpty() && distances.isNotEmpty() &&
+        afStates.all { it == CaptureResult.CONTROL_AF_STATE_INACTIVE || it == CaptureResult.CONTROL_AF_STATE_PASSIVE_UNFOCUSED } &&
+        distances.max() - distances.min() <= 0.02f
+
+    /** Pure: [lens] asks for an f-number and the phone reports another one. */
+    fun wrongAperture(lens: DeviceLensProfiles.Lens, reported: Float?): String? {
+        val wanted = lens.entries.firstOrNull { it.name == ReportedSettings.XIAOMI_APERTURE }?.value ?: return null
+        return if (ReportedSettings.apertureReached("f/$wanted", reported?.toString()) == false) "the aperture stayed at f/$reported, the lens asks for f/$wanted" else null
+    }
+
     /** Pure: nothing but noise around black. */
     fun almostBlack(s: Seen): Boolean =
         s.high > s.black * 0.9 && s.middle - s.black < (s.white - s.black) * 0.01 && s.high - s.black < (s.white - s.black) * 0.05
@@ -509,11 +520,14 @@ internal object RawLensCheck {
             val watch = Watch(); viewfinder = watch
             // RawCameraController.noteHalAeVerdict's rule: an exposure that moves or reports a result is alive.
             val pairs = ConcurrentHashMap.newKeySet<Pair<Long, Int>>(); val states = ConcurrentHashMap.newKeySet<Int>()
+            val afStates = ConcurrentHashMap.newKeySet<Int>(); val distances = ConcurrentHashMap.newKeySet<Float>()
             watch.each = { r ->
                 if (of(r, CaptureResult.CONTROL_AE_MODE) != CaptureResult.CONTROL_AE_MODE_OFF) {
                     of(r, CaptureResult.SENSOR_EXPOSURE_TIME)?.let { t -> of(r, CaptureResult.SENSOR_SENSITIVITY)?.let { pairs += t to it } }
                     of(r, CaptureResult.CONTROL_AE_STATE)?.let { states += it }
                 }
+                of(r, CaptureResult.CONTROL_AF_STATE)?.let { afStates += it }
+                of(r, CaptureResult.LENS_FOCUS_DISTANCE)?.takeIf { it.isFinite() }?.let { distances += it }
             }
             fun repeat(started: Boolean, fixed: ModeShot.Exposure? = null) {
                 val use = VendorSensorModePolicy.startupProfile(keys, started)
@@ -557,6 +571,8 @@ internal object RawLensCheck {
             if (first && frames != null) {
                 note("exposure: ${exposure.ns / 1000} us, ISO ${exposure.iso}, " + (if (pairs.size > 1) "it moved" else "it never moved") +
                     ", states ${states.sorted().joinToString("/").ifEmpty { "not said" }}")
+                if ((chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f) > 0f && focusDead(afStates, distances))
+                    note("autofocus did nothing in this viewfinder, the photo may be out of focus")
                 if (!alive && manualSensor()) {
                     note("the phone's own exposure does not run beside this RAW. RawLens then measures the light from the RAW, so this check does too")
                     var e = exposure
@@ -964,7 +980,7 @@ internal object RawLensCheck {
                     when (chars.get(CameraCharacteristics.SENSOR_ORIENTATION)) { 90 -> 6; 180 -> 3; 270 -> 8; else -> 1 }, seen.block)) }
                     .onFailure { note("the photo could not be saved: ${it.message}"); Log.w(TAG, "save", it) }
             }
-            return faults(lens, seen, dark, searching, still).takeIf { it.isNotEmpty() }?.joinToString("; ")
+            return (faults(lens, seen, dark, searching, still) + listOfNotNull(wrongAperture(lens, result?.let { of(it, CaptureResult.LENS_APERTURE) }))).takeIf { it.isNotEmpty() }?.joinToString("; ")
         }
 
         override fun close() {

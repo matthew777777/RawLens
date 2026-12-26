@@ -217,10 +217,24 @@ deleted afterwards. Less than about 6 GB of free storage leaves the recording ou
 Cameras that appear only under another app's name are now also tried in their other sensor modes of the normal size (OPPO, OnePlus, realme). When
 the picture is too dark to show an in-sensor zoom, the phone's own mode data decides, and the result says so.
 
+## Focus and aperture in "RawLens check", vivo X300 (2.11)
+
+A Xiaomi 14 Ultra passed the check with blurred tele photos: opened directly, those cameras do not focus beside RAW alone. Its lenses now
+run a small preview as well. The check warns when autofocus did nothing, and a lens that asks for an f-number fails when the phone reports
+another one. That phone's f2.8 and f4 lenses changed nothing and are gone.
+
+The vivo X300 has a profile: the X300 Pro's request gives full 50 MP photos on its main camera and its tele.
+
 ## Motorola: full size is blocked until a restart (2.10)
 
 On the Motorola Signature all 11 lenses work after a restart. Once Motorola's own camera has been open, even at 1x, 48MP and H3x fill
 only a quarter of the photo until the phone restarts. The check now says so. RawLens shows a message as well and suggests H1x (36 MP).
+
+## Full-size RAW in Android's list of slow sizes (2.09)
+
+Android keeps sizes that run under 20 fps in a separate list. A Zenfone 9 has a hidden camera whose only RAW, 8192x6144 at 10 fps, is in
+that list. The probe read only the normal list, took the camera for one without RAW, asked for a guessed 4096x3072 and was refused. RAW
+sizes now come from both lists.
 
 ## vivo X100 Pro: first profile (2.08)
 
