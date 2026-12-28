@@ -1,6 +1,6 @@
 # Feature list
 
-Everything RawLens can do, with its limits. The [user guide](user-guide/user-guide.md) explains how to use it. What you actually get depends on your phone, because every maker opens a different part of the camera to apps.
+Everything RawLens can do, with its limits. The [user guide](user-guide/user-guide.md) explains how to use it. What you actually get depends on your phone, because every maker opens a different part of the camera to apps. A feature below can be missing on your lens even though it is listed here.
 
 ## Photos
 
@@ -25,7 +25,7 @@ Everything RawLens can do, with its limits. The [user guide](user-guide/user-gui
 |---|---|
 | HDR+ | Less noise. Measures noise and movement itself, so there is no strength to set |
 | MFSR v2 | More detail and less noise, at normal size or 2×. Needs a 64-bit phone |
-| LK-R v2 | More detail and less noise, with zoom of 1×, 1.5× or 2×, highlight rebuilding and optional HDR brackets |
+| LK-R v2 | More detail and less noise, with 1×, 1.5× or 2× output, highlight rebuilding and optional HDR brackets |
 | Full-size merges | 50 MP bursts are merged in the background while you keep shooting |
 | Merge later | Save a burst as a `.craw` file and merge it at any time, with any method |
 
@@ -55,7 +55,7 @@ Everything RawLens can do, with its limits. The [user guide](user-guide/user-gui
 | Focus | Tap, continuous or locked; face priority; peaking; 4× magnifier; manual focus |
 | Framing | Thirds, 4×4 to 8×8 grids, centre cross, golden ratio, diagonals, spirals, level |
 
-## Encoded Video
+## Encoded video
 
 Needs Android 13 or newer.
 
@@ -69,7 +69,7 @@ Needs Android 13 or newer.
 | Stabilization | Live, or a second file after recording |
 | Sound | AAC or uncompressed 48 kHz 16-bit stereo |
 
-## RAW Video
+## RAW video
 
 | Feature | Details |
 |---|---|

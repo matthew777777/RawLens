@@ -6,7 +6,7 @@
 - [Feature list](FEATURES.md): every option in one place, with its limits.
 - [How burst merging works](BURST_RECONSTRUCTION.md): what MFSR v2 and LK-R v2 do with your photos.
 - [What's new](../CHANGELOG.md) and [release notes](releases/).
-- [Privacy](../PRIVACY.md).
+- [Privacy](../PRIVACY.md): what the app does with your data.
 
 ## I want to change the code
 

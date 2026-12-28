@@ -1,39 +1,34 @@
 # RawLens
 
-**Redefining photography and videography on Android.**
-
-RawLens is an open-source camera built around its own scene-referred RAW pipeline. Every photo starts with the pure sensor data, and RawLens does the rest: burst merging, learned demosaic, highlight recovery and film-like tone mapping, all running on your phone.
-
-- **Burst merging from the research labs.** LK-R v2, MFSR v2 and HDR+ turn a burst into one photo with more detail and less noise.
-- **A darkroom under your thumb.** AgX, ACES 2.0, OpenDRT and Sigmoid, your own LUTs and local tone mapping, with a live preview.
-- **Serious video.** Lossless RAW video, plus APV, CineForm and HEVC in 10-bit, with log profiles and stabilization.
-- **Full control.** Manual exposure, focus peaking, and scopes and zebras that read the sensor itself.
+RawLens is a free, open-source camera for Android. It works from the raw data of the sensor, before the phone sharpens and brightens it for you. You can save that data as a DNG, let RawLens turn it into a finished photo on the phone, or do both with one press.
 
 Free and open source. No ads, no accounts, no tracking. Your photos stay on your phone.
 
 [Download](https://github.com/matthew777777/RawLens/releases) · [User guide](docs/user-guide/user-guide.md) · [Discussions](https://github.com/matthew777777/RawLens/discussions) · [Telegram group](https://t.me/RawLensDev) · [What's new](CHANGELOG.md)
 
-## What you can do with it
-
-**Take photos your way.** Let the app choose the exposure, set only the shutter time, or control everything yourself. Night mode takes a series of photos and merges them. Panorama joins several raw shots into one wide picture.
-
-**Save the file you need.** DNG for editing, JPEG for sharing, JPEG XL or Ultra HDR if your screen and apps support them.
-
-**Get more from a small sensor.** RawLens can merge a burst into one photo with less noise and more detail. There are three methods: HDR+, MFSR v2 and LK-R v2. You can also save the burst and merge it later.
-
-**Choose the look.** Four tone mappers (Sigmoid, AgX, ACES 2.0 and OpenDRT), your own LUTs, black and white made directly from the sensor data, and frames with the camera settings.
-
-**Judge exposure properly.** Histogram, waveform, zebras and false colour read the raw sensor data instead of the picture on the screen.
-
-**Record video.** HEVC, H.264, APV or CineForm, in a ready-to-share or a flat log profile, with stabilization. Or record raw video in the open `.craw` format.
-
-The [feature list](docs/FEATURES.md) has every option and its limits.
-
 ## Will it work on my phone?
 
-You need Android 10 or newer and a phone that lets apps read raw data from the camera. Many phones do, but some allow it only for certain lenses. RawLens checks this the first time it starts. Encoded video needs Android 13.
+You need Android 10 or newer, and a phone that lets apps read raw data from the camera. Many phones do, but some allow it only for certain lenses. RawLens checks this the first time it starts. Encoded video needs Android 13 or newer.
 
-How many lenses you get, whether 50 MP works and how fast video can go depends on the phone maker. If something is missing on your phone, ask in [Discussions](https://github.com/matthew777777/RawLens/discussions) or the Telegram group; there is often a way.
+What you get after that depends on the phone maker: which lenses appear, whether a 50 MP mode works, how fast video can go. If a lens you expect is missing, ask in [Discussions](https://github.com/matthew777777/RawLens/discussions) or the Telegram group. There is often a way to get it working.
+
+## Photos
+
+Let the app choose the exposure in AUTO, set only the shutter time in S, or control everything yourself in MANUAL. Night mode takes a series of photos and merges them. Panorama joins raw shots taken on guide dots, on the back camera and on 64-bit phones only.
+
+Zero shutter lag keeps 1 to 59 raw frames in memory (16 unless you change it; the phone may allow fewer), so the photo you asked for is already there when you press the button.
+
+There are three ways to merge a burst into one photo with less noise or more detail. HDR+ measures noise and movement itself, so there is no strength to set. MFSR v2 gives more detail at normal size or 2×, and needs a 64-bit phone. LK-R v2 gives more detail at 1×, 1.5× or 2×, with highlight rebuilding and optional HDR brackets. You can also save the burst as a `.craw` file and merge it later, with any method.
+
+Developing happens on the phone: HGF-U (the default, a small neural network), AMaZE or RCD demosaicing; Sigmoid (the default), AgX, ACES 2.0 or OpenDRT tone mapping; your own `.cube` LUTs and local tone mapping, with a live preview. The histogram, waveform, zebras and false colour read the raw sensor data, not the picture on the screen.
+
+Save a DNG for editing, a JPEG for sharing, or JPEG XL and Ultra HDR if your phone and apps support them. Ultra HDR needs Android 14 or newer. The [feature list](docs/FEATURES.md) has every option and its limits.
+
+## Video
+
+Encoded Video makes a normal MP4 you can share: HEVC (the default, small files), H.264, and APV or CineForm for editing where the phone's encoder supports them. The phone's own APV encoder needs Android 16. Profiles are Rec.709, which looks finished, S-Log3, which looks flat and grey until you grade it, and HLG.
+
+RAW Video is separate. It saves the raw data of every frame as a `.craw` file. The files are very large and you need desktop software to develop them. CRAW Auto chooses Live or Dense for each recording; both are lossless. Live VL makes smaller files and is visually lossless.
 
 ## Installing
 
@@ -53,7 +48,7 @@ cd RawLens
 
 The APK appears in `app/build/outputs/apk/github/debug/`. If you cloned without submodules, run `git submodule update --init --recursive` first.
 
-The [development guide](docs/DEVELOPMENT.md) explains how the code is organised, and [Contributing](CONTRIBUTING.md) how to send a change. All other documents are listed in the [documentation index](docs/README.md).
+The [development guide](docs/DEVELOPMENT.md) explains how the code is organised, how to test, and how a release is made. [Contributing](CONTRIBUTING.md) says what to check before you send a change. All other documents are listed in the [documentation index](docs/README.md).
 
 ## Licence
 
