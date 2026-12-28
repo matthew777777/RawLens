@@ -1,28 +1,28 @@
 # Documentation
 
-## I use RawLens
+## Using RawLens
 
-- [User guide](user-guide/user-guide.md): how to take photos and videos, from the first shot to the advanced settings.
-- [Feature list](FEATURES.md): every option in one place, with its limits.
-- [How burst merging works](BURST_RECONSTRUCTION.md): what MFSR v2 and LK-R v2 do with your photos.
+- [User guide](user-guide/user-guide.md): capture photos and videos, and configure the camera.
+- [Feature reference](FEATURES.md): available options and their constraints.
+- [Burst reconstruction](BURST_RECONSTRUCTION.md): how MFSR v2 and LK-R v2 process captured frames.
 - [What's new](../CHANGELOG.md) and [release notes](releases/).
-- [Privacy](../PRIVACY.md).
+- [Privacy](../PRIVACY.md): what the app does with data and network access.
 
-## I want to change the code
+## Developing RawLens
 
-- [Development guide](DEVELOPMENT.md): build, find your way around, test, release.
-- [Contributing](../CONTRIBUTING.md): what to check before you send a change.
-- [How the app is put together](CURRENT_STATE.md): which parts do what, and which choices are the default.
-- [Tools](../tools/README.md): command-line versions of the merges, shader checks, training scripts.
-- [Building for F-Droid](fdroid.md) and [source code for releases](release-source.md).
-- [Translating the app](../tools/i18n/README.md).
+- [Development guide](DEVELOPMENT.md): build requirements, project structure, tests and releases.
+- [Contributing](../CONTRIBUTING.md): checks to make before submitting a change.
+- [Current architecture](CURRENT_STATE.md): the capture-to-development pipeline, defaults and supported processing paths.
+- [Tools](../tools/README.md): command-line merge tools, shader checks and training scripts.
+- [Building for F-Droid](fdroid.md) and [release source code](release-source.md).
+- [Translations](../tools/i18n/README.md): working with app strings.
 
-## I want to know why it works this way
+## Research and engineering notes
 
-These are working notes. They are dated, they can be long and technical, and they describe the code as it was on that day. Some describe ideas that failed, so nobody has to try them again. When a note disagrees with the guides above, trust the guides.
+The documents in these sections record experiments, comparisons and implementation decisions. They are working notes, not necessarily current descriptions of the application. Each note is dated; some document approaches that were tested and rejected. For the current behaviour, use the user guide, feature reference and development guide.
 
-- [Audits](audits/README.md): one area checked at a time, such as colour, metadata or licences.
-- [Studies](refactor/README.md): how a method was chosen, what was compared, what was measured.
-- [Speed and quality tests](performance/README.md), mostly of the burst merges.
+- [Audits](audits/README.md): reviews of individual areas, including colour, metadata and licences.
+- [Studies](refactor/README.md): method comparisons, experiments and measurements.
+- [Performance tests](performance/README.md): speed and image-quality results, mainly for burst reconstruction.
 - [Tone mapping and rendering](rendering/README.md).
-- [Notes on single phones](device-profiles/README.md).
+- [Device profiles](device-profiles/README.md): notes on specific phones.
