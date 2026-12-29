@@ -1,4 +1,5 @@
 # RawLens
+<img width="1920" height="1080" alt="12-end-screen-landscape" src="https://github.com/user-attachments/assets/7b791204-84d4-4e93-b8a7-0e2b7f52f3c1" />
 
 RawLens is a free, open-source camera for Android. It works from the raw data of the sensor, before the phone sharpens and brightens it for you. You can save that data as a DNG, let RawLens turn it into a finished photo on the phone, or do both with one press.
 
