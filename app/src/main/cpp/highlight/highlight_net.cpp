@@ -18,11 +18,10 @@ constexpr float kLo = 0.93f, kHi = 0.985f, kEps = 1e-3f;      // what the networ
 constexpr float kFixLo = 0.97f, kFixHi = 0.987f;              // where pixels really change, shaders/raw/highlight_net.glsl has the same
 constexpr float kNearClip = 0.98f;                            // the plain donors go right up to here
 constexpr int kRise = 12;                                      // blocks from the edge of a fully clipped area to the full dome
-constexpr int kFade = 48;                                      // and to neutral, for the plain rule
 constexpr int kDeep = 60;                                      // distances are measured up to here
 constexpr float kLevelOff = 20.f;                              // blocks after which the growing light levels off
-constexpr int kInputs = 17, kGrid = 256;
-constexpr int kLevels = 6, kVotes = kLevels + 2, kOutputs = 2 * kVotes + 4;    // donor distances + whole image + neutral, for two colours
+constexpr int kSeen = 17, kInputs = kSeen + 3, kGrid = 256;    // block statistics, then the plain rule: two colours and how much the neighbours disagree
+constexpr int kLevels = 6, kWhite = kLevels + 1, kRule = kLevels + 2, kVotes = kLevels + 3, kOutputs = 2 * kVotes + 4;    // donor distances + whole image + white + plain rule, for two colours
 
 double now() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
@@ -226,9 +225,9 @@ public:
     }
 };
 
-std::shared_ptr<const Net> load(const uint8_t* p, size_t bytes) {              // "HLN1", levels, channels..., half floats
+std::shared_ptr<const Net> load(const uint8_t* p, size_t bytes) {              // "HLN2", levels, channels..., half floats
     int32_t n = 0;
-    if (!p || bytes < 8 || std::memcmp(p, "HLN1", 4) != 0) return nullptr;
+    if (!p || bytes < 8 || std::memcmp(p, "HLN2", 4) != 0) return nullptr;
     std::memcpy(&n, p + 4, 4);
     if (n < 2 || n > 8 || bytes < 8 + size_t(n) * 4) return nullptr;
     auto net = std::make_shared<Net>();
@@ -276,7 +275,7 @@ struct Pixel { float v[3], lost[3]; bool out[3]; };          // value (1 = clip)
 template <class Get>
 bool statistics(Map& f, Map& donors, Map& plain, const Get& get, int W, int H, int b, int step, const float lwb[3], int threads) {
     const int bw = (W + b - 1) / b, bh = (H + b - 1) / b;
-    f = Map(kInputs, bh, bw), donors = Map(6, bh, bw), plain = Map(4, bh, bw);
+    f = Map(kInputs, bh, bw), donors = Map(5, bh, bw), plain = Map(6, bh, bw);
     std::atomic<bool> any{false};
     parallel(bh, threads, [&](int by) {
         const int y0 = by * b, y1 = std::min(H, y0 + b);
@@ -300,7 +299,7 @@ bool statistics(Map& f, Map& donors, Map& plain, const Get& get, int W, int H, i
         bool hit = false;
         for (int bx = 0; bx < bw; ++bx) {
             const int i0 = bx * b / step, i1 = std::min(tw, (bx * b + b) / step);
-            double q = 0, d4[6] = {}, p4[4] = {}, dn[3] = {}, hot = 0, hq = 0, cl[3] = {}, al[3] = {}, mean[3] = {}, peak = 0;
+            double q = 0, d4[5] = {}, p6[6] = {}, dn[3] = {}, hot = 0, hq = 0, cl[3] = {}, al[3] = {}, mean[3] = {}, peak = 0;
             int n = 0;
             float near = 0;                                    // nothing clipped here or next to it: the neighbours need no look
             for (int r = 0; r <= th + 1; ++r) for (int i = std::max(i0 - 1, 0); i < std::min(i1 + 1, tw); ++i) near = std::max(near, gone[size_t(r) * tw + i]);
@@ -324,19 +323,19 @@ bool statistics(Map& f, Map& donors, Map& plain, const Get& get, int W, int H, i
                     const float e = std::clamp((t - .35f) / .6f, 0.f, 1.f), e2 = e * e, e4 = e2 * e2, bright = e4 * e4 + 1e-7f;    // the plain rule: sky, not the rocks below it
                     if (round <= 0) d4[0] += br, d4[1] += br * (l[1] - .5f * (l[0] + l[2]));       // green against red + blue
                     if (redBlue <= 0) d4[2] += br, d4[3] += br * (l[0] - l[2]);                    // red against blue, green may be lost
-                    if (!rough) p4[0] += bright, p4[1] += bright * (l[1] - .5f * (l[0] + l[2]));
-                    if (!roughRb) p4[2] += bright, p4[3] += bright * (l[0] - l[2]);
-                    d4[4] += std::min({p.lost[0], p.lost[1], p.lost[2]});                          // nothing left
-                    d4[5] += soft(std::min({p.v[0], p.v[1], p.v[2]}), kFixLo, kFixHi);             // the same, as the pixel rule sees it
+                    const float green = l[1] - .5f * (l[0] + l[2]), warm = l[0] - l[2];
+                    if (!rough) p6[0] += bright, p6[1] += bright * green, p6[4] += bright * (green * green + .25f * warm * warm), p6[5] += bright * warm;
+                    if (!roughRb) p6[2] += bright, p6[3] += bright * warm;
+                    d4[4] += soft(std::min({p.v[0], p.v[1], p.v[2]}), kFixLo, kFixHi);             // nothing left, as the pixel rule sees it
                     hot += h, hq += h + 1e-6f;
                     for (int c = 0; c < 3; ++c) cl[c] += (h + 1e-6f) * l[c];
                     ++n;
                 }
-            const double v[kInputs] = {dn[0] / q, dn[1] / q, dn[2] / q * .5, std::sqrt(q / n), hot / n, cl[0] / hq * .5, cl[1] / hq * .5, cl[2] / hq * .5,
+            const double v[kSeen] = {dn[0] / q, dn[1] / q, dn[2] / q * .5, std::sqrt(q / n), hot / n, cl[0] / hq * .5, cl[1] / hq * .5, cl[2] / hq * .5,
                                        al[0] / n, al[1] / n, al[2] / n, mean[0] / n * .5, mean[1] / n * .5, mean[2] / n * .5, peak, lwb[0], lwb[2]};
-            for (int k = 0; k < kInputs; ++k) f.row(k, by)[bx] = float(v[k]);
-            for (int k = 0; k < 6; ++k) donors.row(k, by)[bx] = float(d4[k] / n);
-            for (int k = 0; k < 4; ++k) plain.row(k, by)[bx] = float(p4[k] / n);
+            for (int k = 0; k < kSeen; ++k) f.row(k, by)[bx] = float(v[k]);
+            for (int k = 0; k < 5; ++k) donors.row(k, by)[bx] = float(d4[k] / n);
+            for (int k = 0; k < 6; ++k) plain.row(k, by)[bx] = float(p6[k] / n);
             hit |= hot > 0;
         }
         if (hit) any = true;
@@ -367,25 +366,48 @@ Map blur(const Map& x, float sigma, int threads) {             // Gaussian, edge
     });
     return y;
 }
-// The plain answer (net.py rule2): mean colour of the bright neighbours, from wide to narrow, each window counts as far as it has donors.
-// Two maps: green against red + blue, red against blue.
+// The plain rule (net.py plain): mean colour of the bright neighbours, from wide to narrow, each window counts as far as it has donors.
+// Three maps: green against red + blue, red against blue, and how much the neighbours disagree about both.
 Map neighbours(const Map& s, int threads) {
-    Map r(2, s.h, s.w);
+    constexpr int kPairs[4][2] = {{1, 0}, {3, 2}, {4, 0}, {5, 0}};              // sum and its weight
+    Map r(4, s.h, s.w), out(3, s.h, s.w);
     const int n = s.h * s.w;
-    for (int k = 0; k < 2; ++k) {
+    for (int k = 0; k < 4; ++k) {
         double q = 0, v = 0;
-        for (int i = 0; i < n; ++i) q += s.row(2 * k, 0)[i], v += s.row(2 * k + 1, 0)[i];
+        for (int i = 0; i < n; ++i) v += s.row(kPairs[k][0], 0)[i], q += s.row(kPairs[k][1], 0)[i];
         std::fill(r.row(k, 0), r.row(k, 0) + n, float((v / n) / (q / n + 1e-3)));
     }
-    if (std::min(s.h, s.w) < 2) return r;
-    for (float sigma : {48.f, 24.f, 8.f, 3.f}) {
+    if (std::min(s.h, s.w) > 1) for (float sigma : {48.f, 24.f, 8.f, 3.f}) {
         const Map b = blur(s, std::min(sigma, std::min(s.h, s.w) / 3.f), threads);
-        for (int k = 0; k < 2; ++k) for (int i = 0; i < n; ++i) {
-            const float q = b.row(2 * k, 0)[i], t = q / (q + .02f);
-            r.row(k, 0)[i] = t * b.row(2 * k + 1, 0)[i] / (q + 1e-8f) + (1 - t) * r.row(k, 0)[i];
+        for (int k = 0; k < 4; ++k) {
+            const float *v = b.row(kPairs[k][0], 0), *w = b.row(kPairs[k][1], 0);
+            float* d = r.row(k, 0);
+            for (int i = 0; i < n; ++i) { const float t = w[i] / (w[i] + .02f); d[i] = t * v[i] / (w[i] + 1e-8f) + (1 - t) * d[i]; }
         }
     }
-    return r;
+    for (int i = 0; i < n; ++i) {
+        const float gm = r.row(0, 0)[i], wc = r.row(3, 0)[i];
+        out.row(0, 0)[i] = gm, out.row(1, 0)[i] = r.row(1, 0)[i];
+        out.row(2, 0)[i] = std::sqrt(std::max(r.row(2, 0)[i] - gm * gm - .25f * wc * wc, 0.f) + 1e-6f);
+    }
+    return out;
+}
+// A coarse level of the donors, smoothed (1 2 1, twice): enlarged as it is, a vote would end at a block edge and paint a patch.
+Map soften(const Map& x) {
+    Map a = x, b(x.c, x.h, x.w);
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int k = 0; k < x.c; ++k) for (int y = 0; y < x.h; ++y) {
+            const float* s = a.row(k, y);
+            float* d = b.row(k, y);
+            for (int i = 0; i < x.w; ++i) d[i] = (s[std::max(i - 1, 0)] + 2 * s[i] + s[std::min(i + 1, x.w - 1)]) * .25f;
+        }
+        for (int k = 0; k < x.c; ++k) for (int y = 0; y < x.h; ++y) {
+            const float *u = b.row(k, std::max(y - 1, 0)), *m = b.row(k, y), *l = b.row(k, std::min(y + 1, x.h - 1));
+            float* d = a.row(k, y);
+            for (int i = 0; i < x.w; ++i) d[i] = (u[i] + 2 * m[i] + l[i]) * .25f;
+        }
+    }
+    return a;
 }
 
 // Shrinks an area of blocks by one, again and again (square and cross in turn: eight-sided steps), and hands over what is left each time.
@@ -411,23 +433,17 @@ void shrink(Map& e, int steps, int threads, const std::function<void(int, const 
 }
 // How far a block lies inside a fully clipped area. 0: the area itself. 1: how far the dome may rise, 0 in and beside every block where some
 // channel survived, 1 from kRise blocks inwards; the survivors get no dome, so without this slope a noisy sky at the clipping point breaks
-// up into dots of two brightnesses. 2: how much of the neighbours' colour stays, 1 at the edge, 0 from kFade blocks inwards; a quick fade
-// shows as a grey patch in a coloured sky. 3: distance from the edge in blocks.
+// up into dots of two brightnesses. 2: distance from the edge in blocks.
 Map inside(const float* gone, int h, int w, int threads) {
-    Map e(1, h, w), r(4, h, w);
+    Map e(1, h, w), r(3, h, w);
     const int n = h * w;
     for (int i = 0; i < n; ++i) e.v[i] = std::clamp((gone[i] - .95f) / .05f, 0.f, 1.f);
     std::copy(e.v.begin(), e.v.end(), r.row(0, 0));
     shrink(e, kDeep, threads, [&](int k, const float* d) {
-        float *up = r.row(1, 0), *far = r.row(2, 0), *deep = r.row(3, 0);
+        float *up = r.row(1, 0), *deep = r.row(2, 0);
         if (k >= 1 && k <= kRise) for (int i = 0; i < n; ++i) up[i] += d[i] * (1.f / kRise);
-        if (k >= 1 && k <= kFade) for (int i = 0; i < n; ++i) far[i] += d[i] * (1.f / kFade);
         for (int i = 0; i < n; ++i) deep[i] += d[i];
     });
-    Map q(1, h, w);
-    for (int i = 0; i < n; ++i) q.v[i] = 1.f - r.row(2, 0)[i];
-    if (std::min(h, w) > 1) q = blur(q, 2.f, threads);
-    std::copy(q.v.begin(), q.v.end(), r.row(2, 0));
     return r;
 }
 // The light goes on growing inside a fully clipped area as it did in the clipped sky just outside it, then levels off. If it stopped at the
@@ -464,23 +480,68 @@ Map climb(const Map& x, const Map& c, const Map& in, int threads) {
         const Map b = blur(p, std::min(sigma, std::min(h, w) / 3.f), threads);
         for (int i = 0; i < n; ++i) { const float m = b.row(0, 0)[i], t = m / (m + .002f); r.v[i] = t * b.row(1, 0)[i] / (m + 1e-8f) + (1 - t) * r.v[i]; }
     }
-    for (int i = 0; i < n; ++i) r.v[i] *= kLevelOff * (1.f - std::exp(-in.row(3, 0)[i] / kLevelOff));
+    for (int i = 0; i < n; ++i) r.v[i] *= kLevelOff * (1.f - std::exp(-in.row(2, 0)[i] / kLevelOff));
     r = blur(r, 1.f, threads);
     for (int i = 0; i < n; ++i) r.v[i] *= in.v[i];
     return r;
 }
-// Half network, half plain answer: better than either alone on photos neither had seen. The network's votes on the donors at every distance -> colour of the clipped pixels (net.py colour): log R - G, log B - G, slope, dome.
-Map colour(const Map& o, const Map& f, const Map& donors, const Map& plain, int threads) {
+// Where nothing was measured the answer may waver from block to block, which shows as spots of another colour (net.py calm). Colours spread
+// between blocks whose clipped pixels hold the same values, never between things the sensor tells apart. Four rounds, reaching 1, 2, 4 and 8
+// blocks far. x: the network's inputs, r: the answer, whose two colours change.
+void calm(const Map& x, Map& r, int threads) {
+    constexpr float kTap[5] = {1, 4, 6, 4, 1}, kValue = 2 / .12f, kShare = 1 / .1f;      // how alike: clipped values (stored halved), clipped share
+    const int h = r.h, w = r.w;
+    std::vector<float> key(size_t(h) * w * 8);                 // six values, how much is clipped, spare
+    for (int y = 0; y < h; ++y) for (int i = 0; i < w; ++i) {
+        float* k = &key[(size_t(y) * w + i) * 8];
+        for (int c = 0; c < 3; ++c) k[c] = x.row(5 + c, y)[i] * kValue, k[3 + c] = x.row(8 + c, y)[i] * kShare;
+        k[6] = x.row(4, y)[i] + 1e-4f;
+    }
+    Map a(2, h, w), b(2, h, w);
+    std::copy(r.v.begin(), r.v.begin() + ptrdiff_t(a.v.size()), a.v.begin());
+    for (int d = 1; d <= 8 && std::min(h, w) > 2 * d; d *= 2) {
+        parallel(h, threads, [&](int y) {
+            for (int i = 0; i < w; ++i) {
+                const float* me = &key[(size_t(y) * w + i) * 8];
+                float hot = 0;                                 // nothing clipped here or next to it: no pixel reads this block
+                for (int j = std::max(y - 1, 0); j <= std::min(y + 1, h - 1); ++j) for (int k = std::max(i - 1, 0); k <= std::min(i + 1, w - 1); ++k) hot = std::max(hot, x.row(4, j)[k]);
+                if (hot <= 0) { b.row(0, y)[i] = a.row(0, y)[i], b.row(1, y)[i] = a.row(1, y)[i]; continue; }
+                float sum = 0, s0 = 0, s1 = 0;
+                for (int j = -2; j <= 2; ++j) {
+                    const int yy = std::clamp(y + j * d, 0, h - 1);
+                    const float *c0 = a.row(0, yy), *c1 = a.row(1, yy);
+                    for (int k = -2; k <= 2; ++k) {
+                        const int xx = std::clamp(i + k * d, 0, w - 1);
+                        const float* you = &key[(size_t(yy) * w + xx) * 8];
+                        float far = 0;
+                        for (int c = 0; c < 6; ++c) { const float t = you[c] - me[c]; far += t * t; }
+                        if (far > 40) continue;                // weight below 2e-9
+                        const float g = kTap[j + 2] * kTap[k + 2] * std::exp(-.5f * far) * you[6];
+                        sum += g, s0 += g * c0[xx], s1 += g * c1[xx];
+                    }
+                }
+                b.row(0, y)[i] = s0 / sum, b.row(1, y)[i] = s1 / sum;
+            }
+        });
+        std::swap(a.v, b.v);
+    }
+    std::copy(a.v.begin(), a.v.end(), r.v.begin());
+}
+// The network and what it votes on: the donors at every distance, white and the plain rule -> colour of the clipped pixels (net.py colour):
+// log R - G, log B - G, slope, dome.
+Map answer(const Net& net, Map& f, const Map& donors, const Map& plain, int threads) {
     const Map near = neighbours(plain, threads);
+    std::copy(near.v.begin(), near.v.end(), f.row(kSeen, 0));
+    const Map o = net.run(f, threads);
     const int h = o.h, w = o.w;
-    const Map in = inside(donors.row(5, 0), h, w, threads);
+    const Map in = inside(donors.row(4, 0), h, w, threads);
     std::vector<Map> level;
     Map p(4, h, w);
     std::copy(donors.v.begin(), donors.v.begin() + ptrdiff_t(p.v.size()), p.v.begin());
     float all[4] = {};
     for (int k = 0; k < 4; ++k) { double s = 0; for (int i = 0; i < h * w; ++i) s += donors.row(k, 0)[i]; all[k] = float(s / (h * w)); }
     for (int j = 0; j < kLevels; ++j) {
-        level.push_back(j ? Net::resize(p, h, w, threads) : p);
+        level.push_back(j ? Net::resize(soften(p), h, w, threads) : p);
         Map q(4, (p.h + 1) / 2, (p.w + 1) / 2);
         for (int k = 0; k < 4; ++k) for (int y = 0; y < q.h; ++y) for (int x = 0; x < q.w; ++x) {
             float s = 0; int n = 0;
@@ -500,18 +561,16 @@ Map colour(const Map& o, const Map& f, const Map& donors, const Map& plain, int 
                     const float a = std::exp(std::clamp(o.row(k * kVotes + j, y)[x], -8.f, 8.f)) * q / (q + 3e-3f);
                     num += a * v / (q + 1e-8f), den += a;
                 }
-                c[k] = num / (den + .1f * std::exp(std::clamp(o.row(k * kVotes + kLevels + 1, y)[x], -8.f, 8.f)));
+                const float rule = std::exp(std::clamp(o.row(k * kVotes + kRule, y)[x], -8.f, 8.f));
+                c[k] = (num + rule * near.row(k, y)[x]) / (den + rule + .1f * std::exp(std::clamp(o.row(k * kVotes + kWhite, y)[x], -8.f, 8.f)));
             }
             const float gm = c[0] + .3f * std::tanh(o.row(2 * kVotes, y)[x]), wc = c[1] + .5f * std::tanh(o.row(2 * kVotes + 1, y)[x]);
-            float core = 0; int n = 0;                         // the dome starts at the edge of a fully clipped area and grows inwards
-            for (int b = std::max(y - 6, 0); b <= std::min(y + 6, h - 1); ++b) for (int a = std::max(x - 6, 0); a <= std::min(x + 6, w - 1); ++a) core += donors.row(4, b)[a], ++n;
-            core = std::clamp((core / n - .5f) * 2.f, 0.f, 1.f);
-            const float g = .5f * (gm + in.row(2, y)[x] * near.row(0, y)[x]), warm = .5f * (wc + in.row(2, y)[x] * near.row(1, y)[x]);
-            r.row(0, y)[x] = .5f * warm - g, r.row(1, y)[x] = -.5f * warm - g;
-            r.row(2, y)[x] = .5f * o.row(2 * kVotes + 2, y)[x];
-            r.row(3, y)[x] = core > 0 ? .5f * core * in.row(1, y)[x] * std::log1p(std::exp(o.row(2 * kVotes + 3, y)[x] - 3.f)) : 0.f;
+            r.row(0, y)[x] = .5f * wc - gm, r.row(1, y)[x] = -.5f * wc - gm;
+            r.row(2, y)[x] = o.row(2 * kVotes + 2, y)[x];
+            r.row(3, y)[x] = .5f * in.row(1, y)[x] * std::log1p(std::exp(o.row(2 * kVotes + 3, y)[x] - 3.f));
         }
     });
+    calm(f, r, threads);
     const Map more = climb(f, r, in, threads);
     for (int i = 0; i < h * w; ++i) r.row(3, 0)[i] += more.v[i];
     return r;
@@ -566,7 +625,7 @@ Result recoverRgb(const Net& net, float* rgb, int W, int H, const float wb[3], f
     r.msStats = float(now() - t);
     if (!any) return r;
     t = now();
-    const Map o = colour(net.run(f, threads), f, donors, plain, threads);
+    const Map o = answer(net, f, donors, plain, threads);
     r.msNet = float(now() - t), t = now();
     const Field field{o, block};
     std::vector<std::vector<float>> over(H);
@@ -621,7 +680,7 @@ Result recoverBayer(const Net& net, float* cfa, int W, int H, const int cell[4],
     r.msStats = float(now() - t);
     if (!any) return r;
     t = now();
-    const Map o = colour(net.run(f, threads), f, donors, plain, threads);
+    const Map o = answer(net, f, donors, plain, threads);
     r.msNet = float(now() - t), t = now();
     const Field field{o, block * 2};
     std::vector<float> out(size_t(W) * H);
@@ -677,7 +736,7 @@ Guide look(const Net& net, const uint16_t* raw, int stride, int W, int H, const 
     Guide g;
     g.block = block * 2;
     if (!any) return g;
-    const Map o = colour(net.run(f, threads), f, donors, plain, threads);
+    const Map o = answer(net, f, donors, plain, threads);
     g.width = o.w, g.height = o.h, g.rgba.resize(size_t(o.w) * o.h * 4);
     for (int k = 0; k < 4; ++k) for (int i = 0; i < o.w * o.h; ++i) g.rgba[size_t(i) * 4 + k] = o.row(k, 0)[i];
     return g;
