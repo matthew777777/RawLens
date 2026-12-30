@@ -1,45 +1,65 @@
 # RawLens
-<img width="1920" height="1080" alt="12-end-screen-landscape" src="https://github.com/user-attachments/assets/7b791204-84d4-4e93-b8a7-0e2b7f52f3c1" />
 
-RawLens is a free, open-source camera for Android. It works from the raw data of the sensor, before the phone sharpens and brightens it for you. You can save that data as a DNG, let RawLens turn it into a finished photo on the phone, or do both with one press.
+RawLens is an open-source Android camera with a RAW-first capture and image-processing pipeline.
 
-Free and open source. No ads, no accounts, no tracking. Your photos stay on your phone.
+It captures sensor data, processes single frames or bursts, and develops photos on the device. The processing pipeline includes demosaicing, noise reduction, highlight reconstruction, colour transforms and tone mapping. RawLens also supports encoded video and a separate RAW video format.
+
+## Main features
+
+- **RAW capture:** DNG output, manual exposure and focus controls, zero-shutter-lag capture and configurable bursts.
+- **Burst reconstruction:** HDR+, MFSR v2 and LK-R v2 combine multiple frames to reduce noise or recover detail.
+- **RAW development:** HGF-U, AMaZE and RCD demosaicing; AgX, ACES 2.0, OpenDRT and Sigmoid tone mapping; custom LUTs and local tone mapping.
+- **Exposure tools:** raw-data histogram and waveform, zebras, false colour and metering overlays.
+- **Photo formats:** DNG, JPEG, JPEG XL and Ultra HDR, subject to device and Android support.
+- **Video:** HEVC, H.264, APV and CineForm, as well as RAW recording to the `.craw` format.
+
+RawLens is free software. It has no ads, accounts or tracking. Photos are processed and stored on the device.
 
 [Download](https://github.com/matthew777777/RawLens/releases) · [User guide](docs/user-guide/user-guide.md) · [Discussions](https://github.com/matthew777777/RawLens/discussions) · [Telegram group](https://t.me/RawLensDev) · [What's new](CHANGELOG.md)
 
-## Will it work on my phone?
+## Photo capture
 
-You need Android 10 or newer, and a phone that lets apps read raw data from the camera. Many phones do, but some allow it only for certain lenses. RawLens checks this the first time it starts. Encoded video needs Android 13 or newer.
+RawLens supports automatic exposure, program mode, shutter priority and manual exposure. Zero-shutter-lag capture keeps a configurable number of RAW frames in memory, subject to the limits imposed by the device. Night mode captures a sequence for merging. Panorama mode combines multiple RAW shots.
 
-What you get after that depends on the phone maker: which lenses appear, whether a 50 MP mode works, how fast video can go. If a lens you expect is missing, ask in [Discussions](https://github.com/matthew777777/RawLens/discussions) or the Telegram group. There is often a way to get it working.
+Output options include DNG, JPEG, JPEG XL and Ultra HDR. Some formats and resolutions require specific Android versions or device capabilities.
 
-## Photos
+## Burst reconstruction
 
-Let the app choose the exposure in AUTO, set only the shutter time in S, or control everything yourself in MANUAL. Night mode takes a series of photos and merges them. Panorama joins raw shots taken on guide dots, on the back camera and on 64-bit phones only.
+A burst can be processed with one of three methods:
 
-Zero shutter lag keeps 1 to 59 raw frames in memory (16 unless you change it; the phone may allow fewer), so the photo you asked for is already there when you press the button.
+- **HDR+:** combines frames to reduce noise.
+- **MFSR v2:** reconstructs detail and reduces noise, with normal-size and 2× output options.
+- **LK-R v2:** combines alignment and reconstruction, with selectable output scaling and additional highlight-recovery options.
 
-There are three ways to merge a burst into one photo with less noise or more detail. HDR+ measures noise and movement itself, so there is no strength to set. MFSR v2 gives more detail at normal size or 2×, and needs a 64-bit phone. LK-R v2 gives more detail at 1×, 1.5× or 2×, with highlight rebuilding and optional HDR brackets. You can also save the burst as a `.craw` file and merge it later, with any method.
+You can also save a burst as a `.craw` file and process it later. Results depend on the source frames, camera pipeline and device.
 
-Developing happens on the phone: HGF-U (the default, a small neural network), AMaZE or RCD demosaicing; Sigmoid (the default), AgX, ACES 2.0 or OpenDRT tone mapping; your own `.cube` LUTs and local tone mapping, with a live preview. The histogram, waveform, zebras and false colour read the raw sensor data, not the picture on the screen.
+## Photo development
 
-Save a DNG for editing, a JPEG for sharing, or JPEG XL and Ultra HDR if your phone and apps support them. Ultra HDR needs Android 14 or newer. The [feature list](docs/FEATURES.md) has every option and its limits.
+The RAW development pipeline offers HGF-U, AMaZE and RCD demosaicing; several tone-mapping operators; white-balance and colour controls; custom `.cube` LUTs; noise reduction; sharpening; and highlight reconstruction.
+
+The [feature list](docs/FEATURES.md) records the available options and known constraints.
 
 ## Video
 
-Encoded Video makes a normal MP4 you can share: HEVC (the default, small files), H.264, and APV or CineForm for editing where the phone's encoder supports them. The phone's own APV encoder needs Android 16. Profiles are Rec.709, which looks finished, S-Log3, which looks flat and grey until you grade it, and HLG.
+RawLens records encoded video using supported device codecs, including HEVC and H.264. APV and CineForm availability depends on the Android version and device encoder. Video profiles include Rec.709, S-Log3 and HLG.
 
-RAW Video is separate. It saves the raw data of every frame as a `.craw` file. The files are very large and you need desktop software to develop them. CRAW Auto chooses Live or Dense for each recording; both are lossless. Live VL makes smaller files and is visually lossless.
+RAW video is recorded separately in the open `.craw` format. See the [feature list](docs/FEATURES.md) and [user guide](docs/user-guide/user-guide.md) for format and recording details.
+
+## Device support
+
+RawLens requires Android 10 or newer and a camera device that exposes RAW sensor output through Android Camera2. Encoded video features require Android 13 or newer. Individual lenses, resolutions, frame rates, codecs and manual controls vary by manufacturer and device.
+
+If a lens or feature is unavailable, check the device-specific notes or ask in [Discussions](https://github.com/matthew777777/RawLens/discussions).
 
 ## Installing
 
-Download the APK from the [releases page](https://github.com/matthew777777/RawLens/releases) and open it on your phone. This version can check for updates if you allow it. The F-Droid version leaves updates to F-Droid and never goes online. The [privacy page](PRIVACY.md) explains exactly what the app does with your data.
+Download the APK from the [releases page](https://github.com/matthew777777/RawLens/releases) and install it on your phone. The GitHub build can check for updates if you allow it. The F-Droid build leaves update handling to F-Droid and does not connect to the network. See the [privacy page](PRIVACY.md) for details.
 
-Prefer automatic updates from GitHub? Add `https://github.com/matthew777777/RawLens` to [Obtainium](https://github.com/ImranR98/Obtainium). If it asks which file you want, take `arm64-v8a`; it fits almost every phone.
+For automatic updates from GitHub, add `https://github.com/matthew777777/RawLens` to [Obtainium](https://github.com/ImranR98/Obtainium). Choose the APK variant that matches your device architecture.
 
-## Building it yourself
+## Building from source
 
-Install JDK 27, Android SDK 37, NDK 30.0.16248370 and CMake 4.4.5. Then:
+Install JDK 27, Android SDK 37, NDK 30.0.16248370 and CMake 4.4.5. Then run:
 
 ```bash
 git clone --recurse-submodules https://github.com/matthew777777/RawLens.git
@@ -47,10 +67,14 @@ cd RawLens
 ./gradlew assembleGithubDebug -PfreezeVersion
 ```
 
-The APK appears in `app/build/outputs/apk/github/debug/`. If you cloned without submodules, run `git submodule update --init --recursive` first.
+The APK is written to `app/build/outputs/apk/github/debug/`. If you cloned the repository without submodules, initialise them with:
 
-The [development guide](docs/DEVELOPMENT.md) explains how the code is organised, how to test, and how a release is made. [Contributing](CONTRIBUTING.md) says what to check before you send a change. All other documents are listed in the [documentation index](docs/README.md).
+```bash
+git submodule update --init --recursive
+```
 
-## Licence
+The [development guide](docs/DEVELOPMENT.md) describes the project structure, build variants, tests and release process. See [Contributing](CONTRIBUTING.md) before submitting a change. The [documentation index](docs/README.md) lists the remaining guides and engineering notes.
 
-RawLens is free software under the GNU General Public License, version 3 or later. It builds on the work of many other projects. They are credited in [NOTICE.md](NOTICE.md) and in the [list of research and references](references/README.md).
+## Licence and acknowledgements
+
+RawLens is free software under the GNU General Public License, version 3 or later. The project uses and adapts work from other projects and published research. See [NOTICE.md](NOTICE.md) and the [research and references index](references/README.md) for acknowledgements and source material.

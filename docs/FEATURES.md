@@ -1,6 +1,8 @@
-# Feature list
+# Feature reference
 
-Everything RawLens can do, with its limits. The [user guide](user-guide/user-guide.md) explains how to use it. What you actually get depends on your phone, because every maker opens a different part of the camera to apps. A feature below can be missing on your lens even though it is listed here.
+This document lists the features exposed by RawLens and notes important constraints. The [user guide](user-guide/user-guide.md) explains how to use them.
+
+Feature availability depends on the phone's camera hardware, Android version and manufacturer implementation. A feature listed here may be unavailable for a particular lens or device.
 
 ## Photos
 
@@ -19,17 +21,17 @@ Everything RawLens can do, with its limits. The [user guide](user-guide/user-gui
 | Flash | Off or on, with a metering flash first. Merges don't use flash |
 | Timer | 2 or 5 seconds |
 
-## Merging bursts
+## Burst reconstruction
 
 | Feature | Details |
 |---|---|
-| HDR+ | Less noise. Measures noise and movement itself, so there is no strength to set |
-| MFSR v2 | More detail and less noise, at normal size or 2×. Needs a 64-bit phone |
-| LK-R v2 | More detail and less noise, with 1×, 1.5× or 2× output, highlight rebuilding and optional HDR brackets |
+| HDR+ | Reduces noise. The method estimates noise and motion; there is no user-adjustable strength setting |
+| MFSR v2 | Reconstructs detail and reduces noise, at normal size or 2×. Needs a 64-bit phone |
+| LK-R v2 | Reconstructs detail and reduces noise, with 1×, 1.5× or 2× output, highlight rebuilding and optional HDR brackets |
 | Full-size merges | 50 MP bursts are merged in the background while you keep shooting |
-| Merge later | Save a burst as a `.craw` file and merge it at any time, with any method |
+| Merge later | Save a burst as a `.craw` file and merge it later with a selected method |
 
-## Developing
+## RAW development
 
 | Feature | Details |
 |---|---|
@@ -43,7 +45,7 @@ Everything RawLens can do, with its limits. The [user guide](user-guide/user-gui
 | Frames | Border, info strip, gallery, postcard, or text on the photo |
 | Develop queue | Import DNG files from anywhere and export them with one look |
 
-## Exposure and focus help
+## Exposure and focus tools
 
 | Feature | Details |
 |---|---|
@@ -57,7 +59,7 @@ Everything RawLens can do, with its limits. The [user guide](user-guide/user-gui
 
 ## Encoded video
 
-Needs Android 13 or newer.
+Encoded video requires Android 13 or newer.
 
 | Feature | Details |
 |---|---|
@@ -65,7 +67,7 @@ Needs Android 13 or newer.
 | Resolution | 1080p, 1440p, 4K |
 | Profiles | Rec.709, ACES look in Rec.709, S-Log3 in S-Gamut3.Cine, HLG |
 | Demosaic | DualGreen (default), MHC, Super pixel |
-| LUTs | Up to 16 of your own, to watch while recording or to save into the video |
+| LUTs | Up to 16 of your own, to monitor while recording or to save into the video |
 | Stabilization | Live, or a second file after recording |
 | Sound | AAC or uncompressed 48 kHz 16-bit stereo |
 
@@ -74,24 +76,24 @@ Needs Android 13 or newer.
 | Feature | Details |
 |---|---|
 | Format | `.craw`, an open format. Sound, motion data and lens shading are inside the file |
-| Compression | CRAW Auto picks Live or Dense for each recording. Both are lossless. Live VL is visually lossless |
+| Compression | CRAW Auto selects Live or Dense for each recording. Both are lossless. Live VL is visually lossless |
 | Size | Full sensor, 16:9, 2.39:1 or 2.00:1, with optional half-size recording in colour or as a raw mosaic |
 | Extras | Optional noise removal, a `.gcsv` file for Gyroflow, playable up to the last saved frame after a crash |
 
-While recording either kind of video you can lock exposure, white balance or focus, move focus between two marks, and turn the preview off to save power.
+During either type of video recording, you can lock exposure, white balance or focus, move focus between two marks, and turn off the preview to save power.
 
-## Lenses and the camera
+## Lenses and camera configuration
 
-- Finds every lens that can deliver raw data and groups duplicates.
+- Detects lenses that expose RAW output and groups duplicates.
 - Lets you choose, order and name the lens buttons.
 - Saves RAW size, format, exposure limits, vignetting correction and DNG calibration for each lens.
-- Can set hidden options from the phone maker ("vendor keys").
-- Exports all of this as one ZIP file for another phone of the same model.
-- Offers a viewfinder drawn from raw data, and two that use less power.
+- Can set manufacturer-specific camera options ("vendor keys").
+- Exports these settings as a ZIP file for use on another phone of the same model.
+- Provides a RAW-based viewfinder and two lower-power viewfinder modes.
 
-## CRAW codec numbers
+## CRAW codec identifiers
 
-You may see a codec number in a file or a report. RawLens can open all of them. It records with 3, 5 and 6.
+Codec identifiers may appear in a file or diagnostic report. RawLens can open all listed versions and records using versions 3, 5 and 6.
 
 | Number | Name | Notes |
 |---:|---|---|
@@ -102,4 +104,4 @@ You may see a codec number in a file or a report. RawLens can open all of them. 
 | 5 | CRAW Dense | Lossless, smallest |
 | 6 | CRAW Live VL | Visually lossless |
 
-Speed and size measurements are in the [format's own documentation](https://github.com/matthew777777/CinematicRAWStudio-Spec/blob/main/BENCHMARKS.md).
+Speed and file-size measurements are maintained in the [CRAW format benchmarks](https://github.com/matthew777777/CinematicRAWStudio-Spec/blob/main/BENCHMARKS.md).
