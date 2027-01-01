@@ -19,11 +19,11 @@ RawLens is free software. It has no ads, accounts or tracking. Photos are proces
 
 ## Values
 
-RawLens is built from a love of photography — and of the world photography lets us notice. My values are grounded in the Bible, and they shape how this project is made:
+RawLens is built from a love of photography and of the world photography lets us notice. My values are grounded in the Bible, and they shape how this project is made. Quotations are from the King James Version (KJV).
 
-- **Wonder at creation.** “The heavens declare the glory of God” (Psalm 19:1). A camera is a tool for paying attention to creation, frame by frame.
-- **Work honestly and diligently.** “Whatever you do, work at it with all your heart, as working for the Lord” (Colossians 3:23). RawLens is built honestly, only from open-source material and our own implementations of methods published in research papers — no proprietary code has been used in it, nothing is reverse-engineered from proprietary products, and no AI-assisted reverse engineering was used. Every open-source project and published work we build on is credited, with its licence, in [NOTICE.md](NOTICE.md); if an attribution is ever missing, tell us and we will fix it.
-- **Give freely and serve others.** “It is more blessed to give than to receive” (Acts 20:35). RawLens is free software under GPL-3.0-or-later: no ads, no accounts, no tracking, and your photos stay on your device. Everyone is welcome to use it and to contribute, whatever they believe.
+- **Wonder at creation.** "The heavens declare the glory of God; and the firmament sheweth his handywork." (Psalm 19:1) A camera is a tool for paying attention to creation, frame by frame.
+- **Work honestly and diligently.** "And whatsoever ye do, do it heartily, as to the Lord, and not unto men." (Colossians 3:23) RawLens is built honestly, only from open source material and our own implementations of methods published in research papers. No proprietary code has been used in it. Nothing is reverse engineered from proprietary products, and no AI assisted reverse engineering was used. Every open source project and published work we build on is credited, with its licence, in [NOTICE.md](NOTICE.md). If an attribution is ever missing, tell us and we will fix it.
+- **Give freely and serve others.** "It is more blessed to give than to receive." (Acts 20:35) RawLens is free software under GPL-3.0-or-later. It has no ads, no accounts and no tracking, and your photos stay on your device. Everyone is welcome to use it and to contribute, whatever they believe.
 
 ## Photo capture
 
